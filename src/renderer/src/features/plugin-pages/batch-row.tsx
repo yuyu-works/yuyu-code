@@ -20,7 +20,7 @@ import type {
 } from '@shared/plugin-pages'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
-import { Progress } from '@renderer/components/ui/progress'
+import { Bar } from '@renderer/components/ui/bar'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
@@ -716,11 +716,7 @@ export function ProgressCard({ node }: { node: PageProgress }) {
       )}
 
       {active && (
-        <Progress
-          value={progress ?? null}
-          className="kpp-progress__bar"
-          aria-label={t(`job.${state}`)}
-        />
+        <Bar value={progress ?? null} className="kpp-progress__bar" label={t(`job.${state}`)} />
       )}
 
       {showFailure && liveJob && (

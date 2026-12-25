@@ -21,6 +21,7 @@ import {
 } from '@shared/remote-settings-inputs'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browser'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
@@ -336,7 +337,7 @@ export function PortDiscoveryRow() {
   }
 
   const copyAddress = (url: string) => {
-    void navigator.clipboard.writeText(url).then(() => {
+    void copyOrTell(url, () => {
       toast(t('remote.tunnels.client.copied', { url }))
     })
   }
@@ -388,7 +389,7 @@ export function PortDiscoveryRow() {
                       ) : (
                         <button
                           type="button"
-                          className="rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-muted"
+                          className="rounded px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-primary hover:bg-muted"
                           disabled={busy}
                           onClick={() => void handleOpenTunnel(entry.port)}
                         >

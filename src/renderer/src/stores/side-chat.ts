@@ -5,7 +5,9 @@ import type { AgentId, SideChatImage, SideChatQueuedItem, SideChatView } from '@
 import type { SideChatAskResult, SideChatImageInput } from '@shared/agent-host'
 import { PrepareImageError, prepareImage } from '@renderer/features/session/composer/image-work'
 import { leaveThread, sideChatPlace } from '@renderer/features/session/reading-position'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
+import { sendOnce } from '@renderer/lib/send-once'
 import {
   nextGeneratedAttachmentNumber,
   resolveAttachmentName,
@@ -86,7 +88,7 @@ interface SideChatStore {
   draftVersions: Record<string, SideDraftVersion>
   /** By session id: side-chat agent/model/effort/fast overrides (all null = follow current session). */
   overrides: Record<string, SideConfigOverride>
-  /** Bumped to move the focus into a session's side chat input once it shows. */
+  /** Asks for the focus in a session's side chat input once it shows; gone when it was taken. */
   focus: Record<string, number>
   /** By session id: when the newest answer the side chat has shown ended. */
   seen: Record<string, number>
@@ -433,38 +435,84 @@ export function attachSideImages(
     }
   })
   setSideDraft(sessionId, { images: [...current, ...added] })
-  added.forEach((item, index) => {
-    const file = taken[index]!
-    void prepareImage(file, { preserveAnimated: false }).then(
-      (prepared) => {
-        if (!hasSideDraftImage(sessionId, item.key)) {
-          revokeObjectUrlIfBlob(prepared.thumb)
-          return
-        }
-        patchSideDraftImage(sessionId, item.key, {
-          status: 'ready',
-          mimeType: prepared.mimeType,
-          size: prepared.bytes.byteLength,
-          thumb: prepared.thumb,
-          pixels: { width: prepared.width, height: prepared.height },
-          scaled: prepared.scaled,
-          data: bytesToBase64(prepared.bytes),
-          error: null,
-        })
-      },
-      (reason: unknown) => {
-        if (!hasSideDraftImage(sessionId, item.key)) return
-        patchSideDraftImage(sessionId, item.key, {
-          status: 'failed',
-          error:
-            reason instanceof PrepareImageError
-              ? { code: reason.code }
-              : { code: 'raw', message: errorMessage(reason) },
-        })
-      },
-    )
-  })
+  added.forEach((item, index) => prepareSideImage(sessionId, item.key, taken[index]!))
   return { added: added.length, skippedNonImages, overflow }
+}
+
+function prepareSideImage(sessionId: string, key: string, file: File): void {
+  void prepareImage(file, { preserveAnimated: false }).then(
+    (prepared) => {
+      if (!hasSideDraftImage(sessionId, key)) {
+        revokeObjectUrlIfBlob(prepared.thumb)
+        return
+      }
+      patchSideDraftImage(sessionId, key, {
+        status: 'ready',
+        mimeType: prepared.mimeType,
+        size: prepared.bytes.byteLength,
+        thumb: prepared.thumb,
+        pixels: { width: prepared.width, height: prepared.height },
+        scaled: prepared.scaled,
+        data: bytesToBase64(prepared.bytes),
+        error: null,
+      })
+    },
+    (reason: unknown) => {
+      if (!hasSideDraftImage(sessionId, key)) return
+      patchSideDraftImage(sessionId, key, {
+        status: 'failed',
+        error:
+          reason instanceof PrepareImageError
+            ? { code: reason.code }
+            : { code: 'raw', message: errorMessage(reason) },
+      })
+    },
+  )
+}
+
+/**
+ * Adds a picture of a message to a session's side-chat draft; its slot is held while `read` brings
+ * the file. Returns false when the draft is full. Throws when it cannot be read, leaving none.
+ */
+export async function attachSidePicture(
+  sessionId: string,
+  picture: { name: string | null; thumb?: string | null },
+  read: () => Promise<File>,
+): Promise<boolean> {
+  if (sideImageRoom(sessionId) <= 0) return false
+  const current = sideDraft(sessionId).images
+  const key = `si${nextSideImageKey++}`
+  const useGenerated = picture.name === null
+  const item: SideDraftImage = {
+    key,
+    name: picture.name ?? '',
+    ...(useGenerated
+      ? {
+          generatedName: { kind: 'image', number: nextGeneratedAttachmentNumber(current, 'image') },
+        }
+      : {}),
+    status: 'adding',
+    mimeType: null,
+    size: null,
+    thumb: picture.thumb ?? null,
+    pixels: null,
+    scaled: null,
+    data: null,
+    blob: null,
+    error: null,
+  }
+  setSideDraft(sessionId, { images: [...current, item] })
+  try {
+    const file = await read()
+    if (file.type === 'image/svg+xml') {
+      throw new Error(i18n.t('session:media.unsupportedShort'))
+    }
+    prepareSideImage(sessionId, key, file)
+    return true
+  } catch (error) {
+    removeSideImage(sessionId, key)
+    throw error
+  }
 }
 
 /** Removes one staged image from a session's side-chat draft. */
@@ -617,6 +665,20 @@ export function openSideChat(sessionId: string, quote?: string): void {
 }
 
 /**
+ * Whether the focus was asked for in a session's side chat, which holds once: a request kept would
+ * take the focus each time the session is shown again.
+ */
+export function takeSideChatFocus(sessionId: string): boolean {
+  if (!(sessionId in useSideChatStore.getState().focus)) return false
+  useSideChatStore.setState((s) => {
+    const focus = { ...s.focus }
+    delete focus[sessionId]
+    return { focus }
+  })
+  return true
+}
+
+/**
  * Mod+J: selects the side chat's tab and moves the focus into it, and folds the side panel away
  * when the focus is already in it.
  */
@@ -654,7 +716,10 @@ export function useSideChatNews(sessionId: string | null): boolean {
   return !open && seen !== undefined && latest > seen
 }
 
-/** Asks a side question; while answering, queues or steers according to `mode`. */
+/**
+ * Asks a side question; while answering, queues or steers according to `mode`. `onArrived` hears
+ * of one that failed for want of an answer and had been asked all the same.
+ */
 export function askSide(
   sessionId: string,
   question: string,
@@ -663,6 +728,7 @@ export function askSide(
   mode?: 'queue' | 'steer',
   images?: readonly SideChatImageInput[],
   overrides?: SideAskOverrides,
+  onArrived?: () => void,
 ): Promise<SideChatAskResult> {
   // What is answered by now counts as seen, so an answer that ends while the chat is closed or
   // the session is elsewhere shows on the button.
@@ -672,7 +738,7 @@ export function askSide(
   useSideChatStore.setState((s) => ({ seen: { ...s.seen, [sessionId]: latest } }))
   // Asked while the pane is closed, the question shows once it opens rather than the old place.
   leaveThread(sideChatPlace(sessionId), null)
-  return host('sessions.sideAsk', {
+  const params = {
     sessionId,
     question,
     ...(quote ? { quote } : {}),
@@ -680,8 +746,17 @@ export function askSide(
     ...(overrides?.model ? { model: overrides.model } : {}),
     ...(overrides?.effort ? { effort: overrides.effort } : {}),
     ...(overrides?.fast !== undefined ? { fast: overrides.fast } : {}),
-    ...(mode ? { mode } : {}),
     ...(images && images.length > 0 ? { images: [...images] } : {}),
+  }
+  return sendOnce({
+    place: 'side-chat',
+    hostId: sessionHost(sessionId),
+    scope: sessionId,
+    // Not the mode: whether an answer still runs may have changed by the time it is sent again.
+    sent: params,
+    send: (requestId) =>
+      host('sessions.sideAsk', { ...params, ...(mode ? { mode } : {}), requestId }),
+    onArrived,
   })
 }
 

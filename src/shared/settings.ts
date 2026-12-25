@@ -24,6 +24,7 @@ import {
   type NotificationSoundMap,
   type NotificationSoundTiming,
 } from './notification-sounds'
+import type { DirectListen } from './remote/listen'
 import type { DirectAddress } from './remote/protocol'
 import {
   isOwnRelayId,
@@ -38,6 +39,7 @@ import type { HostWorkspace } from './host-workspaces'
 
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
 export type { HostWorkspace }
+import { SIDEBAR_PAGES, type SidebarPage } from './sidebar-pages'
 import { DEFAULT_STARTED_SESSIONS, type StartedSessionSettings } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import {
@@ -48,6 +50,8 @@ import {
   type SidebarStyle,
 } from './sidebar-style'
 import type { AgentId, HarnessId } from './thread'
+import type { PluginNoticeChoices } from './plugin-notice-choices'
+import type { PluginSlotChoices } from './plugin-slot-key'
 import {
   DEFAULT_TOOLBAR_HIDDEN,
   DEFAULT_TOOLBAR_LEFT,
@@ -89,6 +93,7 @@ export {
   DEFAULT_TOOLBAR_LEFT,
   DEFAULT_TOOLBAR_RIGHT,
   isDefaultToolbar,
+  isKettuToolbarItem,
   isToolbarHideableItem,
   isToolbarHiddenList,
   isToolbarItem,
@@ -97,6 +102,7 @@ export {
   normalizeToolbarSettings,
   TOOLBAR_HIDEABLE_ITEMS,
   TOOLBAR_ITEMS,
+  type KettuToolbarItem,
   type ToolbarHideableItem,
   type ToolbarItem,
   type ToolbarLayout,
@@ -204,6 +210,16 @@ export const LIGHT_MODEL_CHARS = 200
 /** Max characters for optional custom session title naming constraints. */
 export const MAX_SESSION_TITLE_CONSTRAINTS_CHARS = 500
 
+/** Date placeholders the naming constraints' hint shows; any combination of the parts works. */
+export const SESSION_TITLE_DATE_PLACEHOLDERS = [
+  '{{YYYY}}',
+  '{{MM}}',
+  '{{DD}}',
+  '{{YYYY-MM-DD}}',
+  '{{YYYYMMDD}}',
+  '{{MMDD}}',
+] as const
+
 /**
  * Normalizes custom session title naming constraints for storage and prompt building: converts
  * line breaks and tabs to spaces, strips control characters, collapses repeated whitespace, trims,
@@ -252,10 +268,15 @@ export function normalizeEffortStyle(value: unknown): EffortStyle | null {
   return isEffortStyle(value) ? value : null
 }
 
+export const DEFAULT_AGENT_UNSET = ['last', 'ask'] as const
+export type DefaultAgentUnset = (typeof DEFAULT_AGENT_UNSET)[number]
+
 export interface SettingsFile {
   /** Local only. The default root is implicit and always searched. */
   agentInstall: { location: string | null; previous: string[] }
   version: 1
+  /** Never in the file: it is there but could not be read, and these stand in for its settings. */
+  unread?: true
   agentRegistrationVersion?: 1
   /** Set once direct connections were turned on for a host that already had remote access on. */
   remoteDirectVersion?: 1
@@ -263,17 +284,30 @@ export interface SettingsFile {
   startedSessionsLimitsVersion?: 1
   /** Set once Usage on this computer was turned on for a file from when it defaulted to off. */
   usageLogsVersion?: 1
+  /** The changes of a project's folder the settings have followed, by id. */
+  projectMoves?: string[]
   initialSetup: InitialSetup
   general: {
     language: LanguageSetting
-    defaultAgent: AgentId | null // null: pick one on the New session screen each time
+    defaultAgent: AgentId | null // the agent chosen for new sessions; null: see defaultAgentUnset
+    /**
+     * What New session starts with while no default agent is chosen: the agent the user last used on
+     * this computer, or none, so they pick one each time. Absent from older hosts, which ask.
+     */
+    defaultAgentUnset?: DefaultAgentUnset
+    /**
+     * The agent of the session the user last started or switched on this computer, which the agent
+     * host reports. It is never synced; absent from older hosts.
+     */
+    lastUsedAgent?: AgentId | null
     sendKey: 'enter' | 'mod-enter' // Shift+Enter adds a new line for 'enter'; Enter does for 'mod-enter'
     runningSend: RunningSend // what sending while a turn runs does; the other shortcut flips it
     restoreLastSession: boolean
     newSessionList: NewSessionList // what New session lists under the input
     confirmQuitWhileRunning: boolean
     openAtLogin: boolean // start at login, so routines keep their schedule
-    background: boolean // keep running with the tray icon after the last window closes
+    background: boolean // keep running after the last window closes
+    minimizeOnClose: boolean // with `background`, minimize that window instead of hiding it; see close-behavior.ts
     trayIcon: boolean // show the icon in the menu bar, notification area or system tray
     sponsoredProviders: boolean // yuyu: list sponsored provider presets for adding one
     sessionTitles: boolean // a small model titles a session its agent leaves untitled
@@ -282,8 +316,6 @@ export interface SettingsFile {
     routinePausePercent: number // the use of a plan limit, in percent, that pauses routines
     /** Automatically resume interrupted sessions after an app update restart (on by default). */
     autoResumeAfterUpdate: boolean
-    /** Legacy setting retained for compatibility. Account changes require an explicit retry. */
-    autoSwitchAccountOnLimit: boolean
     /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档）。 */
     autoArchiveFinishedSessions: boolean
     /** 允许自动归档已完成的 Bot 工作会话（默认关闭；关闭后保留在侧栏并由用户手动归档）。 */
@@ -335,6 +367,10 @@ export interface SettingsFile {
     theme: 'system' | 'light' | 'dark' // the color mode, which picks a theme's variant
     colorTheme: string // an installed theme's id, or BUILTIN_THEME_ID
     themeMix: ThemeMix // replaced whole; absent part follows the chosen theme
+    // By part of the interface: the installed theme it is drawn by, or BUILTIN_THEME_ID. Replaced whole.
+    themeComponents: Record<string, string>
+    /** Draws approvals, sign-in and the like in Kettu's own look, out of the reach of themes. */
+    trustInKettuLook: boolean
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
     /** macOS opt-in: also write custom app icon metadata to the signed .app bundle (off by default). */
     macSyncAppBundleIcon: boolean
@@ -342,6 +378,8 @@ export interface SettingsFile {
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
     effortGlow: boolean // ambient depth glow at the bottom of the model picker card
+    effortTranslated: boolean // effort levels in the interface's language, not as the agent names them
+    uiSize: UiSize // interface text in px (12-16, default 13); every step and row follows it
     textSize: TextSize // the composer in px (12-22, default 15); thread prose a pixel less
     codeSize: CodeSize // code blocks, inline code, editor and diffs in px (10-20, default 12)
     codeLigatures: boolean // draw the code font's ligatures in code, the editor and diffs
@@ -349,6 +387,7 @@ export interface SettingsFile {
     codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
     reduceMotion: ReduceMotion
+    backgroundMotion: boolean // keep animations playing in a visible window without the focus
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     showPet: boolean // a small pet sits on New session's composer
@@ -361,8 +400,10 @@ export interface SettingsFile {
     sidebarArrangement: SidebarArrangement // how the sidebar lays out several computers: by computer or flat
     projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
     thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
-    sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
+    // Every page of Kettu's once and any of plugins', as the sidebar lists them; replaced whole.
+    sidebarOrder: SidebarPage[]
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
+    pluginSlots: PluginSlotChoices // plugins' entries the user turned on or off, by entry; replaced whole
     toolbarLeft: ToolbarItem[] // optional title bar buttons in the left group, in order; replaced whole
     toolbarRight: ToolbarItem[] // optional title bar buttons in the right group, in order; replaced whole
     toolbarHidden: ToolbarHideableItem[] // toolbar entries the user turned off (history allowed); replaced whole
@@ -379,6 +420,8 @@ export interface SettingsFile {
     botWork: boolean // a Bot's background work session finished a turn or failed
     updates: boolean // Kettu's new version downloaded, or waiting for a step of the user's
     planLimits: boolean // a plan limit window at 90%, used up, or reset after it was used up
+    plugins: boolean // what plugins say with the system.notify permission
+    pluginKinds: PluginNoticeChoices // how the kinds of notices plugins declare show, by entry; replaced whole
     sound: boolean
     soundTiming: NotificationSoundTiming // play only in background or always
     sounds: NotificationSoundMap // per-scenario preset; merged by scenario on update
@@ -472,6 +515,8 @@ export interface SettingsFile {
     channel: UpdateChannel
     /** Automatically update low-risk Marketplace extensions (content plugins, unchanged-permission sandbox plugins, skills, themes) with rollback preserved. */
     autoUpdateSafeExtensions: boolean
+    /** Look for the agents' newer versions and offer them; off leaves only a check by hand. */
+    checkAgents: boolean
   }
   privacy: { hideAccount: boolean } // kept so older files still parse; loading turns it off
   // Detailed records are on until this time (ms since the epoch); null when off.
@@ -539,8 +584,15 @@ export interface SettingsFile {
   computerUse: ComputerUseSettings
   // Local host settings for optional remote desktop access (enabling is restricted to the local host).
   remoteDesktop: RemoteDesktopSettings
-  // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
-  shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
+  // Local/client customizable shortcut overrides and the desktop's own shortcuts, empty for off.
+  shortcuts: {
+    overrides: CustomShortcutOverrides
+    toggleWindow: string
+    // Captures an area of the screen into the composer; macOS only.
+    captureArea: string
+    // Whether it works while Kettu is in the background too.
+    captureAreaGlobal: boolean
+  }
   // Client-local saved multi-host workspaces for sidebar switching (not synced across devices).
   hostWorkspaces: HostWorkspace[]
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
@@ -689,6 +741,27 @@ export function orderedEnabledOwnRelays(
   return ordered
 }
 
+/** A relay switched on for devices to reach the host through: a cloud pool, or one of the owner's. */
+export type RelayTurnedOn = 'official' | 'community' | { name: string | null; url: string }
+
+/**
+ * The relays whose switches are on, in the order they stand. Local mode uses no cloud relay
+ * whatever its switches say. None left means devices only connect directly.
+ */
+export function relaysTurnedOn(
+  remote: Pick<
+    SettingsFile['remote'],
+    'officialRelay' | 'communityRelay' | 'ownRelays' | 'relayOrder' | 'ownRelayEnabled' | 'ownRelay'
+  >,
+  cloud: boolean,
+): RelayTurnedOn[] {
+  return [
+    ...(PRO_RELAY && cloud && remote.officialRelay ? (['official'] as const) : []),
+    ...(cloud && remote.communityRelay ? (['community'] as const) : []),
+    ...orderedEnabledOwnRelays(remote).map(({ name, url }) => ({ name, url })),
+  ]
+}
+
 /** Keeps legacy single-relay fields (`relay`, `ownRelayEnabled`, `ownRelay`) synchronized with multi-relay fields. */
 export function syncLegacyRelayFields(remote: SettingsFile['remote']): void {
   if (!isRelayRoutingMode(remote.relayMode)) remote.relayMode = 'priority'
@@ -716,42 +789,23 @@ export interface DirectSettings {
   // forwarded ports stay valid.
   port: number | null
   addresses: DirectAddress[] // the owner's own, such as a forwarded port, listed before the found
+  // The interfaces and addresses to listen on; null, or absent in an older file, for every one.
+  listen?: DirectListen
 }
 
 /** Where a link opens: the system's default browser, or the session's page in Kettu's browser. */
 export type LinkDestination = 'browser' | 'session'
 export type OpenLinksIn = LinkDestination | 'ask'
 
-/** The pages under New session in the sidebar, in their default order. */
-export const SIDEBAR_PAGES = [
-  'overview',
-  'artifacts',
-  'routines',
-  'marketplace',
-  'usage',
-  'remoteDesktop',
-] as const
-export type SidebarPage = (typeof SIDEBAR_PAGES)[number]
-
-export function isSidebarPage(value: unknown): value is SidebarPage {
-  return (SIDEBAR_PAGES as readonly unknown[]).includes(value)
-}
-
-/** The known pages of a stored list, each once; anything else, such as a later version's, dropped. */
-export function readSidebarPages(value: unknown): SidebarPage[] {
-  return Array.isArray(value) ? [...new Set<unknown>(value)].filter(isSidebarPage) : []
-}
-
-/** A stored order, with each page it lacks put back after the page it follows by default. */
-export function readSidebarOrder(value: unknown): SidebarPage[] {
-  const order = readSidebarPages(value)
-  SIDEBAR_PAGES.forEach((page, i) => {
-    if (order.includes(page)) return
-    const before = i === 0 ? -1 : order.indexOf(SIDEBAR_PAGES[i - 1]!)
-    order.splice(before + 1, 0, page)
-  })
-  return order
-}
+export {
+  isOwnSidebarPage,
+  isSidebarPage,
+  readSidebarOrder,
+  readSidebarPages,
+  SIDEBAR_PAGES,
+  type OwnSidebarPage,
+  type SidebarPage,
+} from './sidebar-pages'
 
 /** The most sites the "Always open" choice remembers. */
 export const MAX_LINK_SITES = 500
@@ -858,6 +912,23 @@ export function isAppIcon(value: unknown): value is AppIcon {
 export function normalizeAppIcon(value: unknown): AppIcon | null {
   if (value === 'default') return 'kettu'
   return isAppIcon(value) ? value : null
+}
+
+/** Interface text size bounds, default and presets (in px); replies, code and the terminal keep theirs. */
+export const UI_SIZE_MIN = 12
+export const UI_SIZE_MAX = 16
+export const DEFAULT_UI_SIZE = 13
+export const UI_SIZE_PRESETS = [12, 13, 14, 15, 16] as const
+export type UiSize = number
+
+/** A whole number of pixels from 12 to 16; null otherwise. */
+export function normalizeUiSize(value: unknown): UiSize | null {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= UI_SIZE_MIN &&
+    value <= UI_SIZE_MAX
+    ? value
+    : null
 }
 
 /** Text size bounds, default and presets (composer in px; thread prose 1 px less). */
@@ -987,7 +1058,7 @@ export function isTokenUnit(value: unknown): value is TokenUnit {
 }
 
 /** Live usage indicators that can appear on the session composer bar. */
-export const USAGE_INDICATORS = ['context', 'quota', 'reset'] as const
+export const USAGE_INDICATORS = ['context', 'quota', 'reset', 'cacheHit'] as const
 export type UsageIndicator = (typeof USAGE_INDICATORS)[number]
 
 export const DEFAULT_USAGE_INDICATORS: readonly UsageIndicator[] = ['context', 'quota', 'reset']
@@ -1259,6 +1330,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   general: {
     language: 'system',
     defaultAgent: null,
+    defaultAgentUnset: 'last',
+    lastUsedAgent: null,
     sendKey: 'enter',
     runningSend: 'queue',
     restoreLastSession: true,
@@ -1266,6 +1339,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     confirmQuitWhileRunning: true,
     openAtLogin: false,
     background: false,
+    minimizeOnClose: false,
     trayIcon: true,
     sponsoredProviders: true, // yuyu: shown until the user turns them off
     sessionTitles: true,
@@ -1273,7 +1347,6 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     continueAfterLimit: true,
     routinePausePercent: DEFAULT_ROUTINE_PAUSE_PERCENT,
     autoResumeAfterUpdate: true,
-    autoSwitchAccountOnLimit: false,
     autoArchiveFinishedSessions: true,
     autoArchiveFinishedBotWork: false,
     archiveInactiveDays: null,
@@ -1317,12 +1390,16 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     theme: 'system',
     colorTheme: BUILTIN_THEME_ID,
     themeMix: {},
+    themeComponents: {},
+    trustInKettuLook: true,
     appIcon: 'kettu',
     macSyncAppBundleIcon: false,
     trayIconStyle: null,
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',
     effortGlow: false,
+    effortTranslated: true,
+    uiSize: DEFAULT_UI_SIZE,
     textSize: DEFAULT_TEXT_SIZE,
     codeSize: DEFAULT_CODE_SIZE,
     codeLigatures: false,
@@ -1330,6 +1407,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     codeBlockWrap: false,
     codeBlockExpand: false,
     reduceMotion: 'system',
+    backgroundMotion: false,
     // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
     zoom: 1,
     alwaysOnTop: false,
@@ -1345,6 +1423,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
+    pluginSlots: {},
     toolbarLeft: [...DEFAULT_TOOLBAR_LEFT],
     toolbarRight: [...DEFAULT_TOOLBAR_RIGHT],
     toolbarHidden: [...DEFAULT_TOOLBAR_HIDDEN],
@@ -1361,6 +1440,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     botWork: false,
     updates: true,
     planLimits: true,
+    plugins: true,
+    pluginKinds: {},
     sound: false,
     soundTiming: DEFAULT_NOTIFICATION_SOUND_TIMING,
     sounds: { ...DEFAULT_NOTIFICATION_SOUNDS },
@@ -1385,7 +1466,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   cli: { agents: { ...DEFAULT_CLI_SETTINGS.agents } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
-  idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null },
+  idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null, compact: false },
   workflow: {
     enabled: true,
     maxWorkingSteps: DEFAULT_WORKING_STEPS,
@@ -1400,6 +1481,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     source: 'auto',
     channel: 'stable',
     autoUpdateSafeExtensions: true,
+    checkAgents: true,
   },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
@@ -1413,7 +1495,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   remote: {
     enabled: false,
     name: null,
-    direct: { enabled: true, web: false, port: null, addresses: [] },
+    direct: { enabled: true, web: false, port: null, addresses: [], listen: null },
     terminal: true,
     relay: true,
     relayMode: 'priority',
@@ -1443,7 +1525,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     stopShortcut: '',
   },
   remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
-  shortcuts: { overrides: {}, toggleWindow: '' },
+  shortcuts: { overrides: {}, toggleWindow: '', captureArea: '', captureAreaGlobal: false },
   hostWorkspaces: [],
   cloud: { enabled: true, marketplaceCatalog: false },
   onboarding: { done: false, step: 'welcome' },
@@ -1563,7 +1645,13 @@ export interface SettingsPatch {
     enabled?: boolean
     name?: string | null
     // `port` from 1024: below it a port may need privileges; the list is replaced whole.
-    direct?: { enabled?: boolean; web?: boolean; port?: number; addresses?: DirectAddress[] }
+    direct?: {
+      enabled?: boolean
+      web?: boolean
+      port?: number
+      addresses?: DirectAddress[]
+      listen?: DirectListen
+    }
     terminal?: boolean
     // Boolean switches cloud relay pools; legacy choice strings remain accepted.
     relay?: RelayChoice | boolean
@@ -1605,6 +1693,8 @@ export interface HostWebhookRouteInfo {
 
 /** The part of the settings the agent host receives. */
 export interface HostSettings {
+  /** The settings could not be read and these stand in, so nothing is cleaned up by them. */
+  unread?: true
   locale: Locale // the language of the text the host writes for the user
   hostName?: string | null // custom name for this computer (`remote.name`); null falls back to OS hostname
   /** Resolved Bot webhook ingress summary (official connectors vs self-hosted relay). */
@@ -1645,8 +1735,6 @@ export interface HostSettings {
   sponsoredProviders?: boolean // yuyu: `providers.presets` lists sponsored presets; omitted lists them
   /** Automatically resume interrupted sessions after an app update restart; omitted/true means enabled. */
   autoResumeAfterUpdate?: boolean
-  /** Legacy setting retained for compatibility. Account changes require an explicit retry. */
-  autoSwitchAccountOnLimit?: boolean
   /** 允许智能体按需归档普通顶层会话；缺省或 true 表示授予归档权限，false 表示禁止。 */
   autoArchiveFinishedSessions?: boolean
   /** 允许自动归档已完成的 Bot 工作会话；缺省或 false 表示关闭。 */
@@ -1683,6 +1771,8 @@ export interface HostSettings {
   marketplaceCatalog?: boolean
   /** Automatically apply low-risk Marketplace extension updates; defaults to true when omitted. */
   autoUpdateSafeExtensions?: boolean
+  /** Look for the agents' newer versions by itself; defaults to true when omitted. */
+  checkAgentUpdates?: boolean
 }
 
 /**

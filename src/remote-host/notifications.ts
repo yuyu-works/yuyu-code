@@ -5,16 +5,19 @@
 
 import { BOT_NAME_CHARS, isBotId } from '@shared/bots'
 import { template, type MessageTemplate, type TemplateValue } from '@shared/message-templates'
+import { attentionBackgroundTasks } from '@shared/attention'
+import { parseAttentionParts } from '@shared/attention-parts'
 import { t } from '@shared/hosts-text'
 import type {
+  HostActivityBackground,
   HostActivityLimit,
-  HostActivityRecent,
   HostActivityRunning,
   HostActivitySnapshot,
   HostActivityWaitingMeta,
 } from '@shared/host-control'
 import { addLogSecret } from '@shared/log/process-log'
 import type { PairedDevice } from '@shared/remote/device'
+import type { HostAttention } from '@shared/remote/host-admin'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   DEFAULT_CHOICES,
@@ -31,6 +34,7 @@ import {
 } from '@shared/remote/push'
 import type { RelayKey } from '@shared/remote/relay'
 import { MAX_WITHDRAWN, type NotificationsWithdrawn } from '@shared/remote/web-push'
+import { cutText } from '@shared/whole-text'
 import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes, type DeviceStore } from './devices'
 import {
@@ -106,7 +110,7 @@ function parseQuickOptions(value: unknown): LiveQuickOptions | null {
     if (typeof entry !== 'object' || entry === null) continue
     const item = entry as Record<string, unknown>
     if (!isId(item.id) || typeof item.label !== 'string') continue
-    const label = item.label.trim().slice(0, 80)
+    const label = cutText(item.label.trim(), 80)
     if (!label) continue
     const style =
       typeof item.style === 'string' && OPTION_STYLES.has(item.style as LiveQuickOptionStyle)
@@ -182,6 +186,8 @@ export function parseAttention(value: unknown): Attention | null {
     body,
     request,
     front,
+    reminder,
+    parts,
   } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
   if (typeof title !== 'string' || typeof body !== 'string') return null
@@ -206,6 +212,9 @@ export function parseAttention(value: unknown): Attention | null {
   } else {
     if (!isId(sessionId)) return null
     attention.sessionId = sessionId
+    if (kind === 'turn-ended' && typeof reminder === 'object' && reminder !== null) {
+      attention.reminder = true
+    }
     if (isId(agentId)) attention.agentId = agentId
     if (
       typeof changedFiles === 'number' &&
@@ -231,6 +240,12 @@ export function parseAttention(value: unknown): Attention | null {
       }
       const parsedPrimary = parsePrimaryDeliverable(primaryDeliverable)
       if (parsedPrimary) attention.primaryDeliverable = parsedPrimary
+    }
+    const background = attentionBackgroundTasks(value as HostAttention)
+    if (background > 0) attention.body = t('push.stillRunning', { count: background, body })
+    const made = parseAttentionParts(parts)
+    if (made && (made.kind === 'turn-ended' ? kind === 'turn-ended' : kind === 'permission')) {
+      attention.parts = made
     }
   }
   if (kind === 'permission' && typeof request === 'object' && request !== null) {
@@ -330,32 +345,33 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
             done: planRaw.done,
             total: planRaw.total,
             ...(typeof planRaw.current === 'string' && planRaw.current
-              ? { current: planRaw.current.slice(0, 200) }
+              ? { current: cutText(planRaw.current, 200) }
               : {}),
             ...(typeof planRaw.lastCompleted === 'string' && planRaw.lastCompleted
-              ? { lastCompleted: planRaw.lastCompleted.slice(0, 200) }
+              ? { lastCompleted: cutText(planRaw.lastCompleted, 200) }
               : {}),
           }
         : undefined
     running.push({
       sessionId: r.sessionId,
       agentId: r.agentId,
-      title: r.title.slice(0, 200),
+      title: cutText(r.title, 200),
       turnStartedAt: r.turnStartedAt,
-      ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 120) } : {}),
+      ...(typeof r.project === 'string' && r.project ? { project: cutText(r.project, 120) } : {}),
       ...(typeof r.body === 'string' && r.body
-        ? { body: r.body.slice(0, 300), bodyTemplate: readTemplate(r.bodyTemplate) }
+        ? { body: cutText(r.body, 300), bodyTemplate: readTemplate(r.bodyTemplate) }
         : {}),
-      ...(typeof r.phase === 'string' && r.phase ? { phase: r.phase.slice(0, 40) } : {}),
+      ...(typeof r.phase === 'string' && r.phase ? { phase: cutText(r.phase, 40) } : {}),
       ...(typeof r.activityKind === 'string' && r.activityKind
         ? { activityKind: r.activityKind.slice(0, 40) }
         : {}),
       ...(plan ? { plan } : {}),
       ...(typeof r.parentId === 'string' || r.parentId === null ? { parentId: r.parentId } : {}),
+      ...(r.waitsOnBackground === true ? { waitsOnBackground: true as const } : {}),
     })
   }
-  const parseRecent = (arr: unknown[]): HostActivityRecent[] => {
-    const out: HostActivityRecent[] = []
+  const parseRecent = (arr: unknown[]): HostActivityBackground[] => {
+    const out: HostActivityBackground[] = []
     for (const item of arr.slice(0, 10)) {
       if (typeof item !== 'object' || item === null) continue
       const r = item as Record<string, unknown>
@@ -370,12 +386,12 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
       out.push({
         sessionId: r.sessionId,
         agentId: r.agentId,
-        title: r.title.slice(0, 200),
+        title: cutText(r.title, 200),
         endedAt: r.endedAt,
         ...(typeof r.body === 'string' && r.body
-          ? { body: r.body.slice(0, 300), bodyTemplate: readTemplate(r.bodyTemplate) }
+          ? { body: cutText(r.body, 300), bodyTemplate: readTemplate(r.bodyTemplate) }
           : {}),
-        ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 120) } : {}),
+        ...(typeof r.project === 'string' && r.project ? { project: cutText(r.project, 120) } : {}),
         ...(typeof r.workedMs === 'number' && Number.isFinite(r.workedMs) && r.workedMs >= 0
           ? { workedMs: r.workedMs }
           : {}),
@@ -387,6 +403,12 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
         ...(typeof r.exitCode === 'number' && Number.isInteger(r.exitCode)
           ? { exitCode: r.exitCode }
           : {}),
+        ...(typeof r.backgroundTasks === 'number' &&
+        Number.isInteger(r.backgroundTasks) &&
+        r.backgroundTasks > 0
+          ? { backgroundTasks: r.backgroundTasks }
+          : {}),
+        ...(r.turnOpen === true ? { turnOpen: true as const } : {}),
       })
     }
     return out
@@ -397,9 +419,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
     if (isId(l.agentId) && typeof l.label === 'string' && l.label) {
       limit = {
         agentId: l.agentId,
-        label: l.label.slice(0, 60),
+        label: cutText(l.label, 60),
         ...(typeof l.planLabel === 'string' && l.planLabel
-          ? { planLabel: l.planLabel.slice(0, 80) }
+          ? { planLabel: cutText(l.planLabel, 80) }
           : {}),
         ...(typeof l.resetsAt === 'number' ? { resetsAt: l.resetsAt } : {}),
         ...(typeof l.pausedSessions === 'number' && l.pausedSessions > 0
@@ -423,9 +445,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
       if (!isId(m.agentId) || typeof m.title !== 'string' || typeof m.since !== 'number') continue
       waitingMeta[sid] = {
         agentId: m.agentId,
-        title: m.title.slice(0, 200),
+        title: cutText(m.title, 200),
         since: m.since,
-        ...(typeof m.project === 'string' && m.project ? { project: m.project.slice(0, 120) } : {}),
+        ...(typeof m.project === 'string' && m.project ? { project: cutText(m.project, 120) } : {}),
       }
     }
   }
@@ -433,6 +455,7 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
     running,
     error: parseRecent(raw.error),
     ended: parseRecent(raw.ended),
+    ...(Array.isArray(raw.background) ? { background: parseRecent(raw.background) } : {}),
     limit,
     waitingMeta,
   }

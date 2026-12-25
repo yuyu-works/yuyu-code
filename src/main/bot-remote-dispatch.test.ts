@@ -8,9 +8,10 @@ import {
   type BotAccountContextData,
   type BotMoveBundle,
   type BotRemoteCall,
+  type BotWorkSessionState,
 } from '@shared/bots'
 import { PortRequestError } from '@shared/port-rpc'
-import type { HostStatus } from '@shared/remote/hosts'
+import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
   ARCHIVED_SESSIONS_LAZY_FEATURE,
   LOAD_FEATURE,
@@ -18,6 +19,9 @@ import {
   SESSION_SCOPE_FEATURE,
 } from '@shared/remote/protocol'
 import { TURN_ORIGINS } from '@shared/turn-origin'
+import type { WorktreeInspection } from '@shared/git'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import {
   archiveRemoteBotSession,
   botRemoteErrorAnswer,
@@ -26,7 +30,10 @@ import {
   deleteRemoteBotSession,
   dispatchRemoteBotSession,
   handleBotRemoteCall,
+  readRemoteBotSessionReply,
   listRemoteBotTargets,
+  readRemoteBotSessionState,
+  remoteBotWorkDelivery,
   REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
   stopRemoteBotSession,
   type BotDispatchRemoteCall,
@@ -849,6 +856,23 @@ describe('checkRemoteBotFolder (#3472)', () => {
 })
 
 describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
+  /**
+   * The timers of this length that were set and not cleared since. The clock's own count takes in
+   * those that tests of other files left running in this worker.
+   */
+  function watchTimers(ms: number): () => number {
+    const set = vi.spyOn(globalThis, 'setTimeout')
+    const cleared = vi.spyOn(globalThis, 'clearTimeout')
+    return () => {
+      const timers = set.mock.calls.flatMap(([, delay], i) =>
+        delay === ms ? [set.mock.results[i]!.value as unknown] : [],
+      )
+      expect(timers.length).toBeGreaterThan(0)
+      const gone = new Set(cleared.mock.calls.map(([timer]) => timer as unknown))
+      return timers.filter((timer) => !gone.has(timer)).length
+    }
+  }
+
   it('counts starting, running, and awaiting_permission listed sessions identically to local countHostWorkingSessions', async () => {
     const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
     const offlineHost: HostStatus = {
@@ -998,6 +1022,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
       expect(REMOTE_HOST_DISCOVERY_TIMEOUT_MS).toBeGreaterThan(0)
       expect(REMOTE_HOST_DISCOVERY_TIMEOUT_MS).toBeLessThan(10_000)
 
+      const left = watchTimers(250)
       const pending = listRemoteBotTargets({
         hosts: [healthyHost, hungHost, partialHost],
         openHostIds: new Set([healthyHost.id, hungHost.id, partialHost.id]),
@@ -1008,7 +1033,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
       await vi.advanceTimersByTimeAsync(250)
       const targets = await pending
 
-      expect(vi.getTimerCount()).toBe(0)
+      expect(left()).toBe(0)
       expect(targets).toHaveLength(3)
       expect(targets[0]).toMatchObject({
         hostId: healthyHost.id,
@@ -1041,6 +1066,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
       for (const reject of lateRejectors) reject(new Error('late disconnect'))
       await Promise.resolve()
     } finally {
+      vi.restoreAllMocks()
       vi.useRealTimers()
     }
   })
@@ -1059,6 +1085,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
         return []
       })
 
+      const left = watchTimers(5_000)
       const res = await handleBotRemoteCall({
         call: { kind: 'list_targets' },
         hosts: [okHost, failingHost],
@@ -1073,7 +1100,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
         perHostTimeoutMs: 5_000,
       })
 
-      expect(vi.getTimerCount()).toBe(0)
+      expect(left()).toBe(0)
       expect(res.ok).toBe(true)
       if (res.ok) {
         expect(res.data).toEqual([
@@ -1100,6 +1127,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
         ])
       }
     } finally {
+      vi.restoreAllMocks()
       vi.useRealTimers()
     }
   })
@@ -1503,6 +1531,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: {
         status: 'awaiting_permission',
         permissionCount: 1,
+        model: null,
         error: null,
         lastTurnEndedAt: 1234,
         lastTurnReason: 'end_turn',
@@ -1593,17 +1622,13 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
   })
 
-  it('在旧版远端主机缺失新 RPC 时，send_session / archive_session / respond_permission 自动回退兼容方法', async () => {
+  it('在旧版远端主机缺失新 RPC 时，archive_session / respond_permission 自动回退兼容方法', async () => {
     const unknown = (method: string) =>
       new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
     const methods: string[] = []
     const callHost = vi.fn(async (_hostId: string, method: string) => {
       methods.push(method)
-      if (
-        method === 'sessions.toolSend' ||
-        method === 'sessions.toolArchive' ||
-        method === 'sessions.toolRespondPermission'
-      ) {
+      if (method === 'sessions.toolArchive' || method === 'sessions.toolRespondPermission') {
         throw unknown(method)
       }
       return null
@@ -1615,19 +1640,6 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
       callHost,
     }
-
-    expect(
-      await handleBotRemoteCall({
-        ...base,
-        call: {
-          kind: 'send_session',
-          hostId: HOST_ID,
-          sessionId: 's1',
-          text: 'hi',
-          from: { sessionId: 'main-1', title: 'Bot' },
-        },
-      }),
-    ).toEqual({ ok: true, data: null })
 
     expect(
       await handleBotRemoteCall({
@@ -1650,13 +1662,40 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     ).toEqual({ ok: true, data: null })
 
     expect(methods).toEqual([
-      'sessions.toolSend',
-      'sessions.queue',
       'sessions.toolArchive',
       'sessions.archive',
       'sessions.toolRespondPermission',
       'permissions.respond',
     ])
+  })
+
+  it.each([
+    ['from a Bot', { from: { sessionId: 'main-1', title: 'Bot' } }],
+    ['from the owner', {}],
+  ])('sends nothing %s to a computer without the method, and names it', async (_who, from) => {
+    const host = makeHost([SESSION_SCOPE_FEATURE])
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method !== 'sessions.toolSend') return null
+      throw new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
+    })
+    const answer = await handleBotRemoteCall({
+      hosts: [host],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+      call: { kind: 'send_session', hostId: HOST_ID, sessionId: 's1', text: 'hi', ...from },
+    })
+    expect(answer).toEqual({
+      ok: false,
+      code: 'outdated',
+      message: expect.stringContaining(
+        `Nothing was sent: ${PRODUCT_NAME} on ${hostDisplayName(host)} is too old`,
+      ),
+    })
+    expect(answer.ok ? '' : answer.message).toContain(
+      `Update ${PRODUCT_NAME} on ${hostDisplayName(host)} to 0.1.43`,
+    )
+    expect(callHost.mock.calls.map(([, method]) => method)).toEqual(['sessions.toolSend'])
   })
 
   it('目标主机离线时返回 offline，并准确映射纯对象 PortError 避免出现 [object Object] 或误报离线', async () => {
@@ -1709,10 +1748,13 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
   })
 
-  it('botRemoteSessionUpdateEvent 完整保留 deliveryAt 与 interrupted 字段', () => {
+  it('botRemoteSessionUpdateEvent 完整保留 deliveryAt、interrupted 与当前智能体、模型和强度', () => {
     const summary = {
       id: 'work-9',
       status: 'awaiting_permission',
+      agentId: 'codex',
+      model: 'gpt-a',
+      effort: 'low',
       permissionCount: 2,
       title: 'Fix build',
       branch: 'bot/fix-build',
@@ -1728,6 +1770,9 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       hostId: HOST_ID,
       sessionId: 'work-9',
       status: 'awaiting_permission',
+      agentId: 'codex',
+      model: 'gpt-a',
+      effort: 'low',
       permissionCount: 2,
       error: null,
       title: 'Fix build',
@@ -1739,6 +1784,19 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       interrupted: { reason: 'restart', at: 4500 },
       deliveryAt: 6000,
     })
+  })
+
+  it('says a session runs each call at its own level only when its computer says so', async () => {
+    const read = async (more: Partial<SessionSummary>) => {
+      const work = { id: 'work-1', status: 'ready', permissionCount: 0, ...more }
+      const answer = await readRemoteBotSessionState({
+        call: { kind: 'session_state', hostId: HOST_ID, sessionId: 'work-1' },
+        callHost: async () => [work],
+      })
+      return answer.ok && (answer.data as BotWorkSessionState).outsideTurns
+    }
+    expect(await read({ botOutsideTurns: true })).toBe(true)
+    expect(await read({ botOutsideOnly: true })).toBeUndefined()
   })
 
   it('forwards now=true and returns ToolDelivery on sendRemoteBotSession (#6061)', async () => {
@@ -1810,6 +1868,18 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(legacyPayloads).toHaveLength(2)
     expect(legacyPayloads[0]?.from).toEqual(from)
     expect(legacyPayloads[1]?.from).toBeUndefined()
+
+    // What someone else's text opened is never started as if it were the owner's.
+    const outside = await dispatchRemoteBotSession({
+      call: makeCall({ from: { ...from, outside: true } }),
+      host: makeHost([SESSION_SCOPE_FEATURE]),
+      callHost: legacyCallHost,
+    })
+    expect(outside).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('from must be a valid session origin'),
+    })
+    expect(legacyPayloads).toHaveLength(3)
   })
 
   it('reports real worktree status from remote SessionSummary for non-Git and Git projects (#6622)', async () => {
@@ -1994,6 +2064,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         state: {
           status: 'closed',
           permissionCount: 0,
+          model: null,
           error: null,
           lastTurnEndedAt: 2450,
           lastTurnReason: 'end_turn',
@@ -2466,6 +2537,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: {
         status: 'running',
         permissionCount: 0,
+        model: null,
         error: null,
         lastTurnEndedAt: null,
         lastTurnReason: null,
@@ -2706,5 +2778,177 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         },
       ],
     })
+  })
+})
+
+describe('the reply of work on another computer', () => {
+  const user = (id: string) => ({ kind: 'user', id, content: [{ type: 'text', text: 'Go on' }] })
+  const agent = (id: string, markdown: string) => ({ kind: 'agent', id, markdown, attachments: [] })
+  const end = (id: string) => ({ kind: 'turn_end', id, stopReason: 'end_turn', durationMs: 1 })
+  const first = [user('u1'), agent('a1', 'First reply'), end('e1')]
+
+  it.each([
+    ['its latest turn', [...first, user('u2'), agent('a2', 'Second'), end('e2')], 'Second'],
+    ['nothing at all', [...first, user('u2'), agent('a2', '\n'), end('e2')], { empty: true }],
+    ['work without words', [...first, user('u2'), { kind: 'tool', id: 't2' }, end('e2')], null],
+    ['the turn that ended', [...first, user('u2'), { kind: 'tool', id: 't2' }], 'First reply'],
+  ])('is that of %s', async (_what, entries, data) => {
+    const call = { kind: 'read_session_reply', hostId: 'far', sessionId: 'work-1' } as const
+    const answer = await readRemoteBotSessionReply({ call, callHost: async () => ({ entries }) })
+    expect(answer).toEqual({ ok: true, data })
+  })
+})
+
+describe('remoteBotWorkDelivery discard safety on older hosts', () => {
+  const baseInspection: WorktreeInspection = {
+    exists: true,
+    branchExists: true,
+    head: 'abc1234',
+    uncommitted: 0,
+    unpushed: 0,
+    merged: true,
+  }
+
+  function hostWithVersion(version: string): HostStatus {
+    return {
+      ...makeHost(),
+      version,
+    }
+  }
+
+  it('keeps a dirty worktree on 0.2.12 without calling sessions.botWorkDelivery', async () => {
+    const called: string[] = []
+    const answer = await remoteBotWorkDelivery({
+      call: {
+        kind: 'work_delivery',
+        hostId: 'h-old',
+        sessionId: 'work-1',
+        op: 'clean',
+        why: 'discarded',
+      },
+      host: hostWithVersion('0.2.12'),
+      callHost: async (_hostId, method) => {
+        called.push(method)
+        if (method === 'worktrees.inspect') return { ...baseInspection, uncommitted: 2 }
+        return { result: 'removed' }
+      },
+    })
+
+    expect(answer).toEqual({ ok: true, data: { result: 'kept' } })
+    expect(called).toEqual(['worktrees.inspect'])
+  })
+
+  it('keeps an unpushed unmerged worktree on 0.2.11 without discarding', async () => {
+    const called: string[] = []
+    const answer = await remoteBotWorkDelivery({
+      call: {
+        kind: 'work_delivery',
+        hostId: 'h-old',
+        sessionId: 'work-1',
+        op: 'clean',
+        why: 'discarded',
+      },
+      host: hostWithVersion('0.2.11'),
+      callHost: async (_hostId, method) => {
+        called.push(method)
+        if (method === 'worktrees.inspect') {
+          return { ...baseInspection, unpushed: 1, merged: false }
+        }
+        return { result: 'removed' }
+      },
+    })
+
+    expect(answer).toEqual({ ok: true, data: { result: 'kept' } })
+    expect(called).toEqual(['worktrees.inspect'])
+  })
+
+  it('discards a clean merged worktree on 0.2.12 after inspecting', async () => {
+    const called: string[] = []
+    const answer = await remoteBotWorkDelivery({
+      call: {
+        kind: 'work_delivery',
+        hostId: 'h-old',
+        sessionId: 'work-1',
+        op: 'clean',
+        why: 'discarded',
+      },
+      host: hostWithVersion('0.2.12'),
+      callHost: async (_hostId, method) => {
+        called.push(method)
+        if (method === 'worktrees.inspect') return baseInspection
+        return { result: 'removed' }
+      },
+    })
+
+    expect(answer).toEqual({ ok: true, data: { result: 'removed' } })
+    expect(called).toEqual(['worktrees.inspect', 'sessions.botWorkDelivery'])
+  })
+
+  it('refuses discard on 0.2.12 when the worktree changed since expected inspection', async () => {
+    const called: string[] = []
+    const answer = await remoteBotWorkDelivery({
+      call: {
+        kind: 'work_delivery',
+        hostId: 'h-old',
+        sessionId: 'work-1',
+        op: 'clean',
+        why: 'discarded',
+        expected: baseInspection,
+      },
+      host: hostWithVersion('0.2.12'),
+      callHost: async (_hostId, method) => {
+        called.push(method)
+        if (method === 'worktrees.inspect') return { ...baseInspection, uncommitted: 1 }
+        return { result: 'removed' }
+      },
+    })
+
+    expect(answer.ok).toBe(false)
+    expect(called).toEqual(['worktrees.inspect'])
+  })
+
+  it('discards on 0.2.12 when expected matches the current dirty state', async () => {
+    const dirty: WorktreeInspection = { ...baseInspection, uncommitted: 1 }
+    const called: string[] = []
+    const answer = await remoteBotWorkDelivery({
+      call: {
+        kind: 'work_delivery',
+        hostId: 'h-old',
+        sessionId: 'work-1',
+        op: 'clean',
+        why: 'discarded',
+        expected: dirty,
+      },
+      host: hostWithVersion('0.2.12'),
+      callHost: async (_hostId, method) => {
+        called.push(method)
+        if (method === 'worktrees.inspect') return dirty
+        return { result: 'removed' }
+      },
+    })
+
+    expect(answer).toEqual({ ok: true, data: { result: 'removed' } })
+    expect(called).toEqual(['worktrees.inspect', 'sessions.botWorkDelivery'])
+  })
+
+  it('forwards directly on 0.2.13+ hosts without an extra worktrees.inspect call', async () => {
+    const called: string[] = []
+    const answer = await remoteBotWorkDelivery({
+      call: {
+        kind: 'work_delivery',
+        hostId: 'h-new',
+        sessionId: 'work-1',
+        op: 'clean',
+        why: 'discarded',
+      },
+      host: hostWithVersion(SINCE_KETTU_0_1_107),
+      callHost: async (_hostId, method) => {
+        called.push(method)
+        return { result: 'kept' }
+      },
+    })
+
+    expect(answer).toEqual({ ok: true, data: { result: 'kept' } })
+    expect(called).toEqual(['sessions.botWorkDelivery'])
   })
 })

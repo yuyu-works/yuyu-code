@@ -9,15 +9,24 @@ import {
   AiMagicIcon,
   Alert02Icon,
   File01Icon,
+  GithubIcon,
   InformationCircleIcon,
   Message01Icon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
-import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
+import { CATEGORIES } from '@shared/market-categories'
+import type {
+  ListingOrigin,
+  ListingOrigins,
+  PublishCandidate,
+  PublishThemeCheckSummary,
+} from '@shared/market-inspect'
 import { listingTextIssues, pickLocalized, UNKNOWN_LANGUAGE } from '@shared/listing-locale'
 import {
+  followedListing,
+  followedOrigins,
   hasText,
   languageState,
   listingFacts,
@@ -48,7 +57,6 @@ import {
   savesListingText,
   suggestedPublisherName,
   type ListingChange,
-  type MarketIconType,
   type MarketProblem,
   type MineListing,
   type PublishDraftEdits,
@@ -81,6 +89,8 @@ import { openMarketplace } from '@renderer/stores/view'
 import { DiscoverRowPreview } from './discover-views'
 import { useChoosableAgents } from './hooks'
 import { ItemFactsStrip, type FactItem } from './item-page-parts'
+import { GithubNeedAction } from './github-need'
+import { githubNeedOf, type GithubNeed } from './github-need-model'
 import { ListingFrame } from './parts'
 import { homeShort } from './model'
 import {
@@ -89,6 +99,7 @@ import {
   closePublishFlow,
   getPublishFlow,
   markPublishFlowDone,
+  openPublishReview,
   pickPublishCandidate,
   problemsOf,
   reconcilePublishFlowOnUnmount,
@@ -97,20 +108,15 @@ import {
   type PublishFlow,
   type PublishFlowCloseReason,
 } from './publish-flow'
-import { CATEGORIES } from './publish-categories'
-import {
-  CategoryPicker,
-  ExamplesBlock,
-  LinksBlock,
-  RefusedHere,
-  ScreenshotsBlock,
-} from './publish-extras'
+import { CategoryPicker, ExamplesBlock, LinksBlock, RefusedHere } from './publish-extras'
 import { PublishLiveDialog } from './publish-live'
 import {
   Editable,
   LanguageMenu,
   LeftMenu,
   LineEditor,
+  OriginTag,
+  PinnedTag,
   PublishBar,
   SourceTag,
   type BarState,
@@ -118,10 +124,12 @@ import {
   type PublishMode,
   type SourceKind,
 } from './publish-page'
+import { ScreenshotsBlock } from './publish-screenshots'
+import { usePublishShots } from './publish-shots'
 import { languageName } from './publish-language'
 import { PublishPanel } from './publish-panel'
 import { FlowError, PickCard, ProblemList } from './publish-parts'
-import { checkRows, failedCount } from './publish-review-model'
+import { checkRows, failedCount, problemLine } from './publish-review-model'
 import { useKindName } from './publish-sources'
 import { usePublishedIcon, usePublishedStore } from './published-hooks'
 import { publishedItem } from './published-keys'
@@ -153,7 +161,7 @@ function ThemeCheckGrid({ theme }: { theme: PublishThemeCheckSummary }) {
       ? t('redesign.publish.themeCheck.contrastOk')
       : t('redesign.publish.themeCheck.contrastWarn', { count: theme.contrastIssues }),
   ]
-  const cells = [
+  const cells: { title: string; text: ReactNode; wide?: boolean }[] = [
     {
       title: t('redesign.publish.themeCheck.manifestTitle'),
       text: theme.hasCss
@@ -175,11 +183,20 @@ function ThemeCheckGrid({ theme }: { theme: PublishThemeCheckSummary }) {
       title: t('redesign.publish.themeCheck.channelTitle'),
       text: t('redesign.publish.themeCheck.channelDirect'),
     },
+    ...(theme.hints
+      ? [
+          {
+            title: t('redesign.publish.themeCheck.hintsTitle'),
+            text: theme.hints.map((hint, at) => <span key={at}>{problemLine(hint)}</span>),
+            wide: true,
+          },
+        ]
+      : []),
   ]
   return (
     <div className="pf-cells">
       {cells.map((cell) => (
-        <div key={cell.title}>
+        <div key={cell.title} data-wide={cell.wide || undefined}>
           <b>{cell.title}</b>
           <small>{cell.text}</small>
         </div>
@@ -332,8 +349,11 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const id = flow.id
   const draft = flow.draftId ? (published?.drafts.find((d) => d.id === flow.draftId) ?? null) : null
   // What the publisher left on this page before, kept on the host with the folder's draft.
-  const stored: PublishDraftEdits | null =
-    published?.drafts.find((d) => d.path === flow.folder)?.edits ?? null
+  const folderDraft = published?.drafts.find((d) => d.path === flow.folder) ?? null
+  const stored: PublishDraftEdits | null = folderDraft?.edits ?? null
+  // What the Marketplace found in the folder, until a version of it passes.
+  const refusedDraft = draft ?? folderDraft
+  const refusedProblems = refusedDraft?.problems ?? []
 
   const [plan, setPlan] = useState<PublishPlan | null>(flow.plan)
   const [checkError, setCheckError] = useState<string | null>(null)
@@ -352,7 +372,6 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     ...(flow.edits?.homepage !== undefined ? { homepage: flow.edits.homepage } : {}),
     ...(flow.edits?.license !== undefined ? { license: flow.edits.license } : {}),
   }))
-  const [uploading, setUploading] = useState(false)
   const [notes, setNotes] = useState(flow.edits?.notes ?? stored?.notes ?? first?.notes ?? '')
   const [visibility, setVisibility] = useState<PublishVisibility>(
     offeredVisibility(flow.edits?.visibility ?? stored?.visibility ?? first?.visibility),
@@ -374,9 +393,13 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const [busy, setBusy] = useState(false)
   const [converting, setConverting] = useState(false)
   const [discarding, setDiscarding] = useState(false)
-  const [failure, setFailure] = useState<{ message: string; problems: MarketProblem[] } | null>(
-    null,
-  )
+  const [failure, setFailure] = useState<{
+    message: string
+    problems: MarketProblem[]
+    need?: GithubNeed | null
+  } | null>(null)
+  // The field being set back to follow the repository.
+  const [unpinning, setUnpinning] = useState<string | null>(null)
   const [result, setResult] = useState<PublishResult | null>(null)
 
   // What the publisher has changed stays when a check runs again; the rest follows the files.
@@ -485,21 +508,25 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const ask = plan?.ask ?? null
   const fresh = ask !== null && ask.listingId === null
   const newVersion = ask !== null && ask.listingId !== null
-  const listing: MineListing | null =
+  const stands: MineListing | null =
     ask?.listingId != null
       ? (published?.mine?.listings.find((item) => item.id === ask.listingId) ?? null)
       : null
+  // A version of the listing's repository changes what is not pinned, so the page shows that.
+  const follows = Boolean(stands?.pins && plan?.origins)
+  const listing =
+    stands && ask && plan && follows ? followedListing(stands, ask.item, plan) : stands
   const problems = plan?.problems ?? []
   const rows = ask ? checkRows(ask, problems, t) : []
   const failedRows = failedCount(rows)
 
-  // A service that keeps a listing's text with the listing gives each listing its categories;
-  // only then does the page offer the blocks and the visibility that came with it.
+  // The page leaves out the blocks and the visibility that came with this only for a service that
+  // says it does not keep a listing's text; one that says nothing gives its reason when it refuses.
   // yuyu: text that was reviewed changes only with a version, from its files, so it is shown as
-  // the version has it and not edited here.
+  // the version has it and not edited here. Extra listing blocks also wait on LISTING_TEXT.
   const textLocked = listing?.textLocked === true
   const textMode: PublishMode = textLocked ? 'preview' : mode
-  const textApi = savesListingText(published?.mine) && !textLocked
+  const textApi = LISTING_TEXT && savesListingText(published?.mine) && !textLocked
   // An existing listing's text is written to it as each block is done, where the service can.
   const writesLive = textApi && listing !== null
   // What was changed and is not on the listing yet. Where edits save at once, the rest of a kept
@@ -573,15 +600,36 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   useEffect(() => {
     shownNow.current = shownLanguage
   }, [shownLanguage])
+  // Where the repository gave each block, of what is still as it gave it. A listing keeps its own
+  // text, so of a new version only its number and notes are the repository's.
+  const origins: ListingOrigins = plan?.origins ?? {}
+  const textOrigins: ListingOrigins =
+    listing && follows
+      ? followedOrigins(origins, listing.pins ?? [])
+      : listing || under
+        ? {}
+        : origins
+  const lineTouched = ownText !== null
+  const extraOrigin = <K extends 'examples' | 'homepage' | 'license'>(key: K) =>
+    key in ownExtras ? undefined : textOrigins[key]
   // Where the service keeps a README per language, another language than the original has its own;
   // else the page has the one README, which only its original language writes.
   const readmeIn = (code: string): string | null =>
     writesLive && listing && text && !sameCode(code, text.original)
       ? (ownReadmes[code] ?? unsaved.readmes?.[code] ?? listing.locales?.[code]?.readme ?? '')
       : null
-  const otherReadme = readmeIn(shownLanguage)
-  const readmeLocked = !isOriginal && otherReadme === null
-  const readmeLanguage = readmeLocked && text ? text.original : shownLanguage
+  const ownOther = readmeIn(shownLanguage)
+  // The repository's own, which a first publish sends as it is.
+  const repositoryReadme = listing
+    ? null
+    : ((isOriginal
+        ? ownAbout === null && about === ''
+          ? plan?.readmes?.['']
+          : undefined
+        : plan?.readmes?.[shownLanguage]) ?? null)
+  const otherReadme = ownOther ?? repositoryReadme
+  const readmeLocked = repositoryReadme !== null || (!isOriginal && ownOther === null)
+  const readmeLanguage = readmeLocked && !repositoryReadme && text ? text.original : shownLanguage
   const readmeDraft = readmeLocked ? null : (readmeDrafts[shownLanguage] ?? null)
   const dropReadmeDraft = () =>
     setReadmeDrafts((now) =>
@@ -843,6 +891,40 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       textApi ? { categories: next, category: next[0] ?? null } : { category: next[0] ?? null },
     )
   }
+  /** Has a field follow the repository again, and shows what the repository gives. */
+  const unpin = async (path: string) => {
+    if (!listing || unpinning) return
+    setUnpinning(path)
+    try {
+      await scope.request('market.unpinField', { id: listing.id, path })
+      await store.getState().load()
+      const [first, code] = path.split('.')
+      const last = path.split('.').pop()
+      if (last === 'name' || last === 'description') {
+        setOwnText(null)
+        updatePublishFlowEdits(id, { text: undefined })
+      } else if (path === 'readme') {
+        setOwnAbout(null)
+        updatePublishFlowEdits(id, { about: undefined })
+      } else if (last === 'readme') {
+        setOwnReadmes((now) =>
+          Object.fromEntries(Object.entries(now).filter(([language]) => language !== code)),
+        )
+      } else if (first === 'category') {
+        setOwnCategories(undefined)
+        updatePublishFlowEdits(id, { categories: undefined })
+      } else {
+        setOwnExtras((now) =>
+          Object.fromEntries(Object.entries(now).filter(([key]) => key !== first)),
+        )
+        updatePublishFlowEdits(id, { [first as 'examples']: undefined })
+      }
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setUnpinning(null)
+    }
+  }
   const setExamples = (next: string[]) => {
     setOwnExtras((now) => ({ ...now, examples: next }))
     updatePublishFlowEdits(id, { examples: next })
@@ -855,25 +937,15 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     changing({ [key]: next })
     writeBack({ [key]: next })
   }
-  const uploadScreenshot = (type: MarketIconType, data: string) => {
-    if (!listing || uploading) return
-    setUploading(true)
-    scope
-      .request('market.uploadScreenshot', { id: listing.id, type, data })
-      .then(
-        () => void store.getState().load(),
-        (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
-      )
-      .finally(() => {
-        if (alive.current) setUploading(false)
-      })
-  }
-  const removeScreenshot = (sha256: string) => {
-    if (!listing?.screenshots) return
-    writeBack({
-      screenshots: listing.screenshots.map((shot) => shot.sha256).filter((each) => each !== sha256),
-    })
-  }
+  const shots = usePublishShots({
+    flowId: id,
+    listing: writesLive ? listing : null,
+    // Hosts before 0.1.105 publish the folder's own whatever the page says.
+    own: fresh && plan?.takesScreenshots ? flow.edits?.screenshots : undefined,
+    folder: planText?.screenshots ?? [],
+    onSaved: () => void store.getState().load(),
+  })
+  const shotsChange = writesLive || (fresh && plan?.takesScreenshots === true)
 
   /** Has the lightweight model pick the category from the files; the publisher can change it. */
   const pickCategory = async () => {
@@ -959,9 +1031,11 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const asked = draft !== null && draft.error === null && agentLabel !== null
   const icon = usePublishedIcon(ask?.listingId)
 
+  const waiting = flow.next ?? []
   const closeFlow = (reason: PublishFlowCloseReason) => {
     if (reason !== 'cancel') kept.current.done = true
     closePublishFlow(id, reason, discardStaged)
+    if (reason === 'cancel') for (const other of waiting) discardStaged(other.folder)
   }
 
   const leave = () => {
@@ -1005,14 +1079,13 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
 
   const fixWithAgent = () => {
     const now = getPublishFlow(id) ?? latest.current
-    const list = problems
-      .map((item) => `- ${item.path ? `${item.path}: ` : ''}${item.text ?? item.message}`)
-      .join('\n')
-    const reason = refusal ? `\n- ${refusal.reason}` : ''
+    const lines = [...problems, ...refusedProblems].map(problemLine)
+    if (refusal && refusedProblems.length === 0) lines.push(refusal.reason)
+    const list = [...new Set(lines)].map((line) => `- ${line}`).join('\n')
     const source = publishFlowSourceLabel(now, t('marketplace:publishFlow.review.crumb'))
     const prompt = t('marketplace:redesign.publish.fixWithAgentPrompt', {
       source,
-      problems: `${list}${reason}` || checkError || '',
+      problems: list || checkError || '',
     })
     askAgent(prompt, publishFlowFixProjectPath(now))
   }
@@ -1057,7 +1130,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         categoryRequired,
         category,
         failedChecks: failedRows,
-        readme: about,
+        readme: about || (listing ? '' : (plan?.readmes?.[''] ?? '')),
         ownReadme: readmeIn(mine) ?? undefined,
         ...(issues ? { issues } : {}),
       })
@@ -1114,6 +1187,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       ...(textApi && examples.length > 0 ? { examples } : {}),
       ...(textApi && homepage ? { homepage } : {}),
       ...(textApi && license ? { license } : {}),
+      ...(textApi && shots.picked ? { screenshots: shots.picked } : {}),
     }
   }
 
@@ -1237,6 +1311,14 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
           { tone: 'success' },
         )
       }
+      if (sent.textError) {
+        const said = { name: sent.name, reason: sent.textError }
+        toast(t('marketplace:publishPage.toast.textKept', said), undefined, { tone: 'warning' })
+      }
+      if (sent.screenshotsError) {
+        const said = { name: sent.name, reason: sent.screenshotsError }
+        toast(t('marketplace:publishPage.toast.shotsKept', said), undefined, { tone: 'warning' })
+      }
       void store.getState().load()
       setPanel(false)
       setResult(sent)
@@ -1245,6 +1327,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       setFailure({
         message: message,
         problems: problemsOf(error),
+        need: githubNeedOf(error),
       })
     } finally {
       setBusy(false)
@@ -1298,6 +1381,13 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       : hasText(ownLanguage)
         ? 'confirmed'
         : null
+  const nameOrigin = isOriginal ? textOrigins.name : undefined
+  const lineSource =
+    lineTouched || shownLine.trim() === ''
+      ? undefined
+      : isOriginal
+        ? textOrigins.description
+        : textOrigins.locales?.[shownLanguage]
   const publisherHandle = published?.mine?.publisher?.handle ?? null
   const authorName =
     publishedAccount?.name?.trim() ||
@@ -1338,12 +1428,40 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     ? t('marketplace:publishPage.bar.previewSub')
     : refusal
       ? t('marketplace:publishPage.bar.reason', { reason: refusal.reason })
-      : t('marketplace:publishPage.bar.from', { source })
+      : [
+          t('marketplace:publishPage.bar.from', { source }),
+          ...(waiting.length > 0
+            ? [t('marketplace:publishPage.bar.waiting', { count: waiting.length })]
+            : []),
+        ].join(' · ')
   const primaryLabel = refusal
     ? t('marketplace:publishPage.resubmit')
     : newVersion && ask.version
       ? t('session:marketPublish.publishVersion', { version: ask.version })
       : t('session:marketPublish.publish')
+
+  const list = (items: string[]) => new Intl.ListFormat(mine, { type: 'conjunction' }).format(items)
+  // A plugin's permissions against the version people have now.
+  const before = listing?.versions.find((each) => each.version === ask.previous)?.permissions
+  const after = ask.plugin?.permissions
+  const added = after?.filter((each) => !before?.includes(each)) ?? []
+  const removed = before?.filter((each) => !after?.includes(each)) ?? []
+  const permissionsChanged = added.length > 0 || removed.length > 0
+  const permissionsLine =
+    before && after
+      ? permissionsChanged
+        ? [
+            added.length > 0
+              ? t('marketplace:publishPage.version.permissionsAdded', { list: list(added) })
+              : null,
+            removed.length > 0
+              ? t('marketplace:publishPage.version.permissionsRemoved', { list: list(removed) })
+              : null,
+          ]
+            .filter(Boolean)
+            .join(t('marketplace:publishPage.version.joiner'))
+        : t('marketplace:publishPage.version.permissionsSame')
+      : null
 
   const goEdit = (code: string | undefined, what: Editing) => {
     setMode('edit')
@@ -1485,7 +1603,6 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       return state === 'machine' || state === 'later'
     })
     .map(languageName)
-  const list = (items: string[]) => new Intl.ListFormat(mine, { type: 'conjunction' }).format(items)
 
   const facts: FactItem[] = [
     {
@@ -1497,9 +1614,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
             <span className="pp-sub">
               {newVersion && ask.previous
                 ? t('marketplace:publishPage.fact.previous', { version: ask.previous })
-                : t('marketplace:publishPage.fact.auto')}
+                : !origins.version && t('marketplace:publishPage.fact.auto')}
             </span>
           )}
+          {edit && origins.version && <OriginTag origin={origins.version} />}
         </>
       ),
     },
@@ -1566,11 +1684,47 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       : []),
   ]
 
+  /** The tag of a field changed in Kettu, or where the repository gave it. */
+  const pinned = (path: string) => edit && listing?.pins?.includes(path) === true
+  const tagOf = (origin: ListingOrigin | undefined, path?: string) =>
+    path !== undefined && pinned(path) ? (
+      <PinnedTag busy={unpinning !== null} onUnpin={() => void unpin(path)} />
+    ) : edit && origin ? (
+      <OriginTag origin={origin} />
+    ) : null
+  /** Where a pin keeps `field` of the language shown. */
+  const pathOf = (field: 'name' | 'description' | 'readme') =>
+    isOriginal ? field : `locales.${shownLanguage}.${field}`
+  const needAction = failure?.need ? (
+    <GithubNeedAction
+      need={failure.need}
+      onLeave={() => setPanel(false)}
+      {...(fresh
+        ? {
+            onOnlyYou: () => {
+              edited.current.visibility = true
+              setVisibility('private')
+              setFailure(null)
+              updatePublishFlowEdits(id, { visibility: 'private' })
+            },
+          }
+        : {})}
+    />
+  ) : null
+
   const readmeEnd = (() => {
     if (!edit) return null
     if (readmeDraft !== null) return null
+    if (pinned(pathOf('readme'))) return tagOf(undefined, pathOf('readme'))
     if (shownAbout.trim() === '')
       return <span className="pp-ph">{t('marketplace:publishPage.later')}</span>
+    const origin = isOriginal ? textOrigins.readme : textOrigins.readmes?.[shownLanguage]
+    if (
+      origin &&
+      (repositoryReadme !== null ||
+        (isOriginal ? ownAbout === null : follows && !(shownLanguage in ownReadmes)))
+    )
+      return <OriginTag origin={origin} />
     return (
       <SourceTag kind="file">
         {t('marketplace:publishPage.lang.originalTag', { language: languageName(text.original) })}
@@ -1862,6 +2016,29 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         />
       )}
 
+      {refusedDraft && refusedProblems.length > 0 && !(failure?.problems.length && !panel) && (
+        <FlowError
+          icon={<Icon icon={Alert02Icon} size={18} />}
+          title={t('marketplace:publishFlow.review.refusedTitle', {
+            count: refusedProblems.length,
+          })}
+          message={t('marketplace:publishFlow.review.refusedText')}
+          problems={refusedProblems}
+          action={
+            problems.length === 0 && (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Icon icon={Message01Icon} size={14} />}
+                onClick={fixWithAgent}
+              >
+                {t('marketplace:publishFlow.review.fixWithAgent')}
+              </Button>
+            )
+          }
+        />
+      )}
+
       {writeError && (
         <FlowError
           icon={<Icon icon={Alert02Icon} size={18} />}
@@ -1882,14 +2059,17 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
           message={failure.message}
           problems={failure.problems}
           action={
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Icon icon={RefreshIcon} size={14} />}
-              onClick={checkAgain}
-            >
-              {t('marketplace:publishFlow.review.checkAgain')}
-            </Button>
+            <>
+              {needAction}
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Icon icon={RefreshIcon} size={14} />}
+                onClick={checkAgain}
+              >
+                {t('marketplace:publishFlow.review.checkAgain')}
+              </Button>
+            </>
           }
         />
       )}
@@ -1917,6 +2097,9 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
               />
               <div className="pp-ie__f">
                 <span>{t('marketplace:publishPage.version.notesHint')}</span>
+                {origins.notes && notes !== '' && notes === ask.notes && (
+                  <OriginTag origin={origins.notes} />
+                )}
                 <span className="pp-sp" />
                 <span className="pp-ie__cnt">
                   {notes.length} / {LISTING_NOTES_CHARS}
@@ -1932,6 +2115,22 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                 : t('marketplace:publishPage.version.files')}
             </h3>
             <div className="pp-diff">
+              {plan?.github?.commit && (
+                <div>
+                  <Icon icon={GithubIcon} size={15} />
+                  <b>{t('marketplace:publishPage.version.sourceRow')}</b>
+                  <span data-selectable="">
+                    {plan.github.tag
+                      ? t('marketplace:publishPage.version.sourceRelease', {
+                          tag: plan.github.tag,
+                          commit: plan.github.commit.slice(0, 7),
+                        })
+                      : t('marketplace:publishPage.version.sourceCommit', {
+                          commit: plan.github.commit.slice(0, 7),
+                        })}
+                  </span>
+                </div>
+              )}
               <div data-k="chg">
                 <Icon icon={File01Icon} size={15} />
                 <b>{t('marketplace:publishPage.version.filesRow')}</b>
@@ -1954,11 +2153,22 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                           .join(t('marketplace:publishPage.version.joiner'))}
                 </span>
               </div>
+              {permissionsLine && (
+                <div data-k={permissionsChanged ? 'chg' : undefined}>
+                  <Icon icon={File01Icon} size={15} />
+                  <b>{t('marketplace:publishPage.version.permissionsRow')}</b>
+                  <span>{permissionsLine}</span>
+                </div>
+              )}
               {!textLocked && (
                 <div>
                   <Icon icon={File01Icon} size={15} />
                   <b>{t('marketplace:publishPage.version.textRow')}</b>
-                  <span>{t('marketplace:publishPage.version.textKept')}</span>
+                  <span>
+                    {follows
+                      ? t('marketplace:publishPage.version.textFollows')
+                      : t('marketplace:publishPage.version.textKept')}
+                  </span>
                 </div>
               )}
               <div>
@@ -1979,6 +2189,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         <div className="pp-pvrow">
           <small>{t('marketplace:publishPage.inDiscover')}</small>
           <DiscoverRowPreview
+            kind={ask.item.kind}
             tile={tile('row')}
             name={shownName}
             publisher={authorName}
@@ -2022,19 +2233,23 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                 {shownName}
               </Editable>
             )}
+            {editing !== 'name' && tagOf(lineTouched ? undefined : nameOrigin, pathOf('name'))}
           </h1>
           <div className="mx-hero__by">
             {authorName && <span className="mx-hero__pub">{authorName}</span>}
             <span>{kindName(ask.item.kind)}</span>
             {(categoryRequired || categories.length > 0) && (
-              <CategoryPicker
-                mode={textMode}
-                value={categories}
-                max={maxCategories}
-                open={categoryOpen}
-                onOpenChange={setCategoryOpen}
-                onChange={setCategories}
-              />
+              <span className="pp-cats">
+                <CategoryPicker
+                  mode={textMode}
+                  value={categories}
+                  max={maxCategories}
+                  open={categoryOpen}
+                  onOpenChange={setCategoryOpen}
+                  onChange={setCategories}
+                />
+                {tagOf(ownCategories === undefined ? textOrigins.category : undefined, 'category')}
+              </span>
             )}
           </div>
           {whyAt('name')}
@@ -2081,7 +2296,8 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                     </span>
                   )}
                 </Editable>
-                {edit && lineOrigin && (
+                {tagOf(lineSource, pathOf('description'))}
+                {edit && lineOrigin && !lineSource && !pinned(pathOf('description')) && (
                   <SourceTag kind={lineOrigin}>
                     {lineOrigin === 'file'
                       ? ask.manifest
@@ -2114,14 +2330,20 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
 
       <div className="pp-body">
         {textApi && (
-          <Section title={t('marketplace:publishPage.block.screenshots')}>
+          <Section
+            title={t('marketplace:publishPage.block.screenshots')}
+            end={tagOf(
+              listing || shots.picked ? undefined : textOrigins.screenshots,
+              'screenshots',
+            )}
+          >
             <ScreenshotsBlock
               mode={mode}
-              shots={listing ? (listing.screenshots ?? []) : null}
-              folderShots={planText?.screenshots ?? []}
-              uploading={uploading}
-              onUpload={writesLive ? uploadScreenshot : null}
-              onRemove={writesLive ? removeScreenshot : null}
+              shots={shots.shown}
+              busy={shots.busy}
+              undone={shots.undone}
+              onAdd={shotsChange ? shots.add : null}
+              onArrange={shotsChange ? shots.arrange : null}
             />
             {whyAt('screenshots')}
           </Section>
@@ -2199,7 +2421,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         )}
 
         {textApi && (
-          <Section title={t('marketplace:publishPage.block.examples')}>
+          <Section
+            title={t('marketplace:publishPage.block.examples')}
+            end={tagOf(examples.length > 0 ? extraOrigin('examples') : undefined, 'examples')}
+          >
             <ExamplesBlock mode={mode} examples={examples} onChange={setExamples} />
             {whyAt('examples')}
           </Section>
@@ -2218,6 +2443,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
               homepage={homepage}
               onLicense={(next) => setLink('license', next)}
               onHomepage={(next) => setLink('homepage', next)}
+              tags={{
+                license: tagOf(extraOrigin('license'), 'license'),
+                homepage: tagOf(extraOrigin('homepage'), 'homepage'),
+              }}
             />
             {whyAt('links')}
           </Section>
@@ -2282,7 +2511,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
               : null
           }
           busy={busy}
-          failure={failure}
+          failure={failure && { ...failure, action: needAction }}
           submitLabel={
             fresh && visibility !== 'private'
               ? t('marketplace:publishPage.panel.submitReview')
@@ -2297,9 +2526,12 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         <PublishLiveDialog
           result={result}
           version={ask.version ?? result.current ?? ''}
+          more={waiting.length > 0}
           onDone={() => {
             closeFlow('complete')
-            back()
+            const [next, ...rest] = waiting
+            if (next) openPublishReview({ ...next, next: rest })
+            else back()
           }}
           onView={() => {
             closeFlow('complete')

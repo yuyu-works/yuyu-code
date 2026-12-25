@@ -19,9 +19,9 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
-import { shortDuration } from '@renderer/lib/format'
+import { longAgo, shortDuration } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
-import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
+import { secondsTime, subscribeSeconds, useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import {
   childSummaries,
@@ -31,6 +31,7 @@ import {
 } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
+import { useHeaderChip, type HeaderChip } from './header-chip'
 import { stepTime } from './plan-times'
 import { familyMemberStatus, type FamilyMemberStatus } from './session-family-model'
 import { awaitsAnswer } from './turn-phase' // yuyu: what the waiting step waits for
@@ -140,7 +141,10 @@ export function PlanChip({
   )
 }
 
-/** Standalone plan step list wired to the live session stores, shared with the header overflow popover. */
+/**
+ * The plan's steps wired to the live session stores, for the chip's popover and the header overflow.
+ * Only this follows the thread, which changes on every streamed frame, so mount it only while open.
+ */
 export function PlanChipPopoverContent({
   sessionId,
   state,
@@ -148,8 +152,10 @@ export function PlanChipPopoverContent({
   onClose,
 }: {
   sessionId: string
-  state: SessionPlanState
+  state: Pick<SessionPlanState, 'plan' | 'items' | 'tone'>
   open: boolean
+  /** Drops the trail's own card when another panel already frames it. */
+  flat?: boolean
   onClose: () => void
 }) {
   const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
@@ -230,6 +236,7 @@ export function PlanChipPopoverContent({
   return (
     <PlanPopoverBody
       items={items}
+      updatedAt={plan.updatedAt}
       stepTimes={stepTimes}
       stepSessions={stepSessions}
       parentAgentId={parentAgentId}
@@ -256,6 +263,7 @@ function Chip({
   tone: Tone
 }) {
   const { t } = useTranslation('session')
+  const draw = useHeaderChip()
   const reduceMotion = useReducedMotion()
   const noHover = useNoHover()
   const phone = usePhoneWindow()
@@ -263,80 +271,6 @@ function Chip({
   const tapToOpen = noHover || (isWeb && phone)
   const [open, setOpen] = useState(false)
   const waitingText = useWaitingText(sessionId) // yuyu
-
-  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
-  const parentAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-
-  const hasExplicitLinks = useMemo(
-    () => items.some((item) => (item.sessionIds?.length ?? 0) > 0),
-    [items],
-  )
-  const referencedIds = useMemo(() => {
-    const ids = new Set<string>()
-    if (hasExplicitLinks) {
-      for (const item of items) {
-        for (const id of item.sessionIds ?? []) ids.add(id)
-      }
-    } else {
-      for (const id of collectPlanTurnChildIds(plan, threadState)) ids.add(id)
-    }
-    return [...ids]
-  }, [hasExplicitLinks, items, plan, threadState])
-
-  // Select only sessions relevant to this plan so unrelated session updates do not re-render the header.
-  const relevantSummaries = useSessionsStore(
-    useShallow((s): readonly SessionSummary[] => {
-      if (hasExplicitLinks) {
-        const out: SessionSummary[] = []
-        for (const id of referencedIds) {
-          const summary = s.byId[id]
-          if (summary) out.push(summary)
-        }
-        return out.length > 0 ? out : EMPTY_SUMMARIES
-      }
-      const seen = new Set<string>()
-      const out: SessionSummary[] = []
-      for (const id of referencedIds) {
-        const summary = s.byId[id]
-        if (summary) {
-          seen.add(id)
-          out.push(summary)
-        }
-      }
-      if (out.length === 0) {
-        for (const summary of childSummaries(s.byId, sessionId)) {
-          if (!summary.prepared && !seen.has(summary.id)) {
-            seen.add(summary.id)
-            out.push(summary)
-          }
-        }
-      }
-      return out.length > 0 ? out : EMPTY_SUMMARIES
-    }),
-  )
-
-  const sessionsById = useMemo(() => {
-    const out: Record<string, SessionSummary> = {}
-    for (const summary of relevantSummaries) out[summary.id] = summary
-    return out
-  }, [relevantSummaries])
-
-  const stepTimes = useMemo(
-    () => items.map((item, i) => stepTime(sessionId, item, i)),
-    [sessionId, items],
-  )
-
-  const stepSessions = useMemo(
-    () =>
-      resolvePlanStepSessions({
-        plan,
-        threadState,
-        sessionsById,
-        parentSessionId: sessionId,
-        stepTimes,
-      }),
-    [plan, threadState, sessionsById, sessionId, stepTimes],
-  )
 
   const total = items.length
   const doing = items.findIndex((item) => item.status === 'in_progress')
@@ -353,9 +287,13 @@ function Chip({
   // yuyu: the ring shows the wait by its color alone
   const label = tone === 'waiting' ? `${stepLabel} (${waitingText})` : stepLabel
 
+  const count = t('planChip.count', { step: done, total })
+  const look: HeaderChip = { id: 'plan', label, tone, text: text ?? undefined, count }
+  const ring = <PlanRing items={items} tone={tone} />
+
   const triggerBody = (
     <>
-      <PlanRing items={items} tone={tone} />
+      {ring}
       {text && (
         // The step's text hides once the bar enters compact tiers, leaving the ring and count.
         <span className="ks-chip__text ks-plan-chip__text">
@@ -374,26 +312,17 @@ function Chip({
         </span>
       )}
       <span aria-hidden className="ks-chip__dim ks-plan-chip__count tabular">
-        {t('planChip.count', { step: done, total })}
+        {count}
       </span>
     </>
   )
 
-  const handleOpenSubagent = (child: SessionSummary) => {
-    setOpen(false)
-    openSession(child.id, child.projectPath)
-  }
-
   const content = (
-    <PlanPopoverBody
-      items={items}
-      stepTimes={stepTimes}
-      stepSessions={stepSessions}
-      parentAgentId={parentAgentId}
-      tone={tone}
-      waitingText={waitingText}
+    <PlanChipPopoverContent
+      sessionId={sessionId}
+      state={{ plan, items, tone }}
       open={open}
-      onOpenSubagent={handleOpenSubagent}
+      onClose={() => setOpen(false)}
     />
   )
 
@@ -404,7 +333,7 @@ function Chip({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           aria-label={label}
-          render={<button type="button" />}
+          render={draw(<button type="button" />, look, ring)}
           className="ks-chip ks-plan-chip"
           data-tone={tone}
         >
@@ -429,14 +358,16 @@ function Chip({
         delay={200}
         closeDelay={200}
         aria-label={label}
-        render={
+        render={draw(
           <button
             type="button"
             onClick={() => {
               if (!open) setOpen(true)
             }}
-          />
-        }
+          />,
+          look,
+          ring,
+        )}
         className="ks-chip ks-plan-chip"
         data-tone={tone}
       >
@@ -458,6 +389,7 @@ function Chip({
 /** The plan's steps as one trail, inside the top-bar PlanChip popover/hover-card and the header overflow. */
 export function PlanPopoverBody({
   items,
+  updatedAt,
   stepTimes,
   stepSessions,
   parentAgentId,
@@ -467,6 +399,8 @@ export function PlanPopoverBody({
   onOpenSubagent,
 }: {
   items: readonly PlanItem[]
+  /** When the agent last set the plan; absent for one from before the host kept it. */
+  updatedAt?: number
   stepTimes: ReadonlyArray<{ startedAt?: number; durationMs?: number }>
   stepSessions: readonly (readonly SessionSummary[])[]
   parentAgentId: SessionSummary['agentId'] | null
@@ -520,6 +454,8 @@ export function PlanPopoverBody({
     })
   const getTime = ticking ? secondsTime : noTime
   const now = useSyncExternalStore(ticking ? subscribeSeconds : noSubscribe, getTime, getTime)
+
+  const minute = useNow()
 
   const fallbackSubagent = t('subagent.fallbackTitle')
 
@@ -590,6 +526,11 @@ export function PlanPopoverBody({
         <AgentTrail
           steps={steps}
           title={t('planChip.title')}
+          note={
+            updatedAt === undefined
+              ? undefined
+              : t('planChip.updated', { ago: longAgo(updatedAt, minute) })
+          }
           formatTime={shortDuration}
           className="ks-plan-trail"
           labels={{

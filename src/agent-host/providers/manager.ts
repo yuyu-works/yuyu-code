@@ -13,6 +13,7 @@ import type {
 } from '@shared/agent-providers'
 import {
   decodeProviderModelChoice,
+  mergeProviderBindings,
   moveProviderRefs,
   resolveProviderRoute,
   routedModel,
@@ -30,9 +31,8 @@ import type { AgentId, HarnessId, SessionProviderView } from '@shared/thread'
 import { defaultProviderModel } from '@shared/yuyu/model-order'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
-import { AgentRequestError } from '../connection'
+import { RefusedLightModels } from '../light-refusals'
 import { getEnv, type Env } from '../find-command'
-import type { ModelPick } from '../outline-titles'
 import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
@@ -48,18 +48,21 @@ import {
   resolveRequiredProviderRoute,
   scanDiscoveredProvidersWithSecrets,
   writeTerminalProviderConfig,
+  type TerminalWriteParams,
   type ClaudeNativeEndpointInfo,
   type DiscoverContext,
   type SessionBridgeLease,
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
+import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import { leaseForMarker, sendsHeaders, type RequestMarker } from '../letter/marker' // yuyu: ours
 import { managedProviderKey, validateModelId } from './backup'
 import { clientDiscovery, clientProvider } from './client-view'
 import { geminiProviderHome } from './gemini-home'
-import { unconfirmedKeyError } from './library'
+import type { CodexTerminalCatalogs } from './codex-terminal-catalog'
+import { providerGoneError, unconfirmedKeyError } from './library'
 import type { ProviderLibraryPort } from './port'
 import { providerFailureNotice } from './turn-failure'
 
@@ -91,6 +94,7 @@ export interface AgentProviderManagerDeps {
   home?: string
   port: ProviderLibraryPort
   backups: SealedConfigBackups
+  codexCatalogs?: CodexTerminalCatalogs
   /** Optional local protocol conversion supervisor; started only when a session needs conversion. */
   bridge?: ProtocolBridgeSupervisor
   /** Kettu's folder for the homes a harness on a provider runs with instead of the user's. */
@@ -172,6 +176,8 @@ function formatBridgeBaseUrl(origin: string, agentProtocol: ProviderProtocol): s
 }
 
 export class AgentProviderManager {
+  /** Small models a provider refused, until it changes or its models are asked for again. */
+  private readonly refusedLightModels = new RefusedLightModels()
   private port: ProviderLibraryPort
   private unsubProviders: (() => void) | null = null
   private readonly changeListeners = new Set<
@@ -329,6 +335,11 @@ export class AgentProviderManager {
       bindings: config.bindings.filter((b) => !cleared.has(b.providerId)),
       ...(defaultSelection && keepsDefault ? { defaultSelection } : {}),
     }
+  }
+
+  /** What the providers list now, and when that changes. */
+  get library(): Pick<ProviderLibraryPort, 'getProviderSync' | 'onProvidersChanged'> {
+    return this.port
   }
 
   /** Whether the user unticked every model of the provider, so nothing may pick one by itself. */
@@ -511,8 +522,11 @@ export class AgentProviderManager {
   /** Ensures every added Codex instance with bound providers has its isolated config.toml synced. */
   async refreshAddedCodexConfigs(): Promise<void> {
     for (const agentId of this.deps.agents.listAgentIds()) {
-      if (!this.isAddedCodexAgent(agentId)) continue
-      await this.syncAddedCodexConfigForAgent(agentId)
+      if (this.isAddedCodexAgent(agentId)) await this.syncAddedCodexConfigForAgent(agentId)
+      else if (this.deps.agents.harnessOf(agentId) === 'codex') {
+        const ctx = this.terminalContext(agentId)
+        await this.deps.codexCatalogs?.refresh(ctx, this.deps.backups)
+      }
     }
   }
 
@@ -552,7 +566,7 @@ export class AgentProviderManager {
             ...ctx,
             backups: this.deps.backups,
           })
-          if (cleared) await this.deps.onTerminalConfigChanged?.(agentId, true)
+          if (cleared) await this.terminalCleared(agentId)
           return
         }
       }
@@ -621,12 +635,12 @@ export class AgentProviderManager {
             ...ctx,
             backups: this.deps.backups,
           })
-          if (cleared) await this.deps.onTerminalConfigChanged?.(agentId, true)
+          if (cleared) await this.terminalCleared(agentId)
         }
         return
       }
 
-      const { written } = await writeTerminalProviderConfig({
+      const { written } = await this.writeTerminal({
         ...ctx,
         provider: chosen.provider,
         binding: chosen.binding,
@@ -1071,12 +1085,19 @@ export class AgentProviderManager {
     const mainModelChangedIds: string[] = []
     for (const sel of selections) {
       const provider = await this.port.getProvider(sel.providerId)
-      if (!provider) continue
-      // Verify the provider is reachable directly or via protocol conversion for this harness.
-      const routeWithConvert = resolveRequiredProviderRoute(ctx.harnessId, provider, {
-        convert: true,
-      })
       const prev = byId.get(sel.providerId)
+      if (!provider) {
+        // The list may not have been read in full. Removing a provider takes its bindings away.
+        if (prev) nextBindings.push(prev)
+        continue
+      }
+      // Verify the provider is reachable directly or via protocol conversion for this harness.
+      // One that is bound already and cannot be reached any more does not block the others.
+      const routeWithConvert = (prev ? resolveProviderRoute : resolveRequiredProviderRoute)(
+        ctx.harnessId,
+        provider,
+        { convert: true },
+      )
       if (routeWithConvert.kind !== 'direct' && prev?.terminal?.enabled) {
         await this.disableTerminalForBinding(ctx, prev)
       }
@@ -1108,6 +1129,7 @@ export class AgentProviderManager {
           ? { terminal: prev.terminal }
           : {}),
         ...(typeof nextConvert === 'boolean' ? { convert: nextConvert } : {}),
+        ...(prev?.auto ? { auto: true } : {}),
       })
     }
 
@@ -1175,7 +1197,10 @@ export class AgentProviderManager {
     })
   }
 
-  /** Updates a single provider binding's model roles, context window, terminal write, and conversion toggle. */
+  /**
+   * Updates the model roles, context window, terminal write and conversion toggle of a provider the
+   * agent uses. Rejects for one it does not use.
+   */
   updateBinding(
     agentId: AgentId,
     input: AgentProviderBindingUpdateInput,
@@ -1194,12 +1219,14 @@ export class AgentProviderManager {
 
     const current = this.getConfig(agentId)
     const existing = current.bindings.find((b) => b.providerId === input.providerId)
-    let nextTerminal = existing?.terminal
-    const nextConvert = input.convert !== undefined ? input.convert : existing?.convert
+    // Changing a setting never turns a provider on: the agent's switch and an import do.
+    if (!existing) throw new Error(`Provider is not enabled for this agent: ${input.providerId}`)
+    let nextTerminal = existing.terminal
+    const nextConvert = input.convert !== undefined ? input.convert : existing.convert
 
     const fallbackModel = startingModel(ctx.harnessId, provider)
     const resolvedMainModel =
-      input.mainModel !== undefined ? input.mainModel.trim() : existing?.mainModel || fallbackModel
+      input.mainModel !== undefined ? input.mainModel.trim() : existing.mainModel || fallbackModel
 
     const updatedBase: AgentProviderBinding = {
       providerId: input.providerId,
@@ -1207,17 +1234,17 @@ export class AgentProviderManager {
       fastModel:
         input.fastModel !== undefined
           ? input.fastModel?.trim() || null
-          : (existing?.fastModel ?? null),
+          : (existing.fastModel ?? null),
       subagentModel:
         input.subagentModel !== undefined
           ? input.subagentModel?.trim() || null
-          : (existing?.subagentModel ?? null),
+          : (existing.subagentModel ?? null),
       contextWindow:
         input.contextWindow !== undefined
           ? typeof input.contextWindow === 'number' && input.contextWindow > 0
             ? input.contextWindow
             : null
-          : (existing?.contextWindow ?? null),
+          : (existing.contextWindow ?? null),
       ...(typeof nextConvert === 'boolean' ? { convert: nextConvert } : {}),
     }
 
@@ -1239,9 +1266,9 @@ export class AgentProviderManager {
           provider,
           updatedBase,
           effectiveRoute.protocol,
-          existing?.terminal,
+          existing.terminal,
         )
-      } else if (existing?.terminal?.enabled) {
+      } else if (existing.terminal?.enabled) {
         await this.disableTerminalForBinding(ctx, existing)
         nextTerminal = {
           enabled: false,
@@ -1250,16 +1277,16 @@ export class AgentProviderManager {
       } else {
         nextTerminal = {
           enabled: false,
-          backedUp: existing?.terminal?.backedUp,
+          backedUp: existing.terminal?.backedUp,
         }
       }
-    } else if (effectiveRoute.kind !== 'direct' && existing?.terminal?.enabled) {
+    } else if (effectiveRoute.kind !== 'direct' && existing.terminal?.enabled) {
       await this.disableTerminalForBinding(ctx, existing)
       nextTerminal = {
         enabled: false,
         backedUp: existing.terminal.backedUp,
       }
-    } else if (effectiveRoute.kind === 'direct' && existing?.terminal?.enabled) {
+    } else if (effectiveRoute.kind === 'direct' && existing.terminal?.enabled) {
       nextTerminal = await this.enableTerminalForBinding(
         ctx,
         provider,
@@ -1274,7 +1301,7 @@ export class AgentProviderManager {
       ...(nextTerminal ? { terminal: nextTerminal } : {}),
     }
 
-    const others = current.bindings.map((b) => {
+    const bindings = current.bindings.map((b) => {
       if (b.providerId === input.providerId) return nextBinding
       if (input.terminal?.enabled && b.terminal?.enabled) {
         return {
@@ -1284,7 +1311,6 @@ export class AgentProviderManager {
       }
       return b
     })
-    const bindings = existing ? others : [...others, nextBinding]
     let defaultSelection = current.defaultSelection
     if (
       defaultSelection?.kind === 'provider' &&
@@ -1312,7 +1338,7 @@ export class AgentProviderManager {
     if (
       ctx.harnessId === 'opencode' &&
       input.mainModel !== undefined &&
-      resolvedMainModel !== (existing?.mainModel ?? '')
+      resolvedMainModel !== (existing.mainModel ?? '')
     ) {
       await this.runOpenCodeCacheTask(agentId, async () => {
         this.clearOpenCodeSessionActiveModel(agentId, input.providerId)
@@ -1390,8 +1416,9 @@ export class AgentProviderManager {
       const agentId = id as AgentId
       await this.runConfigMutation(agentId, async () => {
         const current = this.getConfig(agentId)
-        const next = moveProviderRefs(current, fromId, toId)
-        if (next === current) return
+        const moved = moveProviderRefs(current, fromId, toId)
+        if (moved === current) return
+        const next = { ...moved, bindings: mergeProviderBindings(moved.bindings) }
         const terminal = current.bindings.find(
           (b) => b.providerId === fromId && b.terminal?.enabled,
         )
@@ -1596,7 +1623,6 @@ export class AgentProviderManager {
             mainModel,
             ...(discovered.fastModel ? { fastModel: discovered.fastModel } : {}),
             ...(discovered.subagentModel ? { subagentModel: discovered.subagentModel } : {}),
-            ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
           },
         ])
       })
@@ -1640,6 +1666,15 @@ export class AgentProviderManager {
    * - On-demand local protocol conversion with a per-process session token lease when protocols
    *   differ and conversion is enabled on the binding.
    */
+  /** The window Kettu knows for a model of a provider this agent uses, or null. */
+  contextWindowOf(agentId: AgentId, view: { providerId: string; model: string }): number | null {
+    const provider = this.port.getProviderSync?.(view.providerId)
+    if (!provider) return null
+    const { providerId } = view
+    const binding = this.getConfig(agentId).bindings.find((b) => b.providerId === providerId)
+    return resolveBindingContextWindow(provider, binding ?? { providerId }, view.model)
+  }
+
   async prepareSessionLaunch(params: {
     agentId: AgentId
     providerId: string
@@ -1652,7 +1687,7 @@ export class AgentProviderManager {
       throw new Error(`Model providers are not supported for ${params.agentId}`)
     }
     let provider = await this.port.getProvider(params.providerId)
-    if (!provider) throw new Error(`Provider ${params.providerId} not found`)
+    if (!provider) throw providerGoneError(params.providerId)
     if (provider.key?.unconfirmed) throw unconfirmedKeyError(provider.name)
 
     if (!params.model && providerModelsCleared(provider)) {
@@ -1904,13 +1939,9 @@ export class AgentProviderManager {
    *
    * Returns `undefined` when the task should use the agent's native/official account.
    */
-  async prepareLightTaskLaunch(params: {
-    agentId: AgentId
-    model: ModelPick
-    preferredProvider?: { providerId: string; model?: string | null } | null
-    /** True when the agent is known to lack native/official sign-in (e.g. account.kind === 'none'). */
-    missingOfficialSignIn?: boolean
-  }): Promise<SessionProviderLaunchSpec | undefined> {
+  async prepareLightTaskLaunch(
+    params: LightLaunchParams,
+  ): Promise<SessionProviderLaunchSpec | undefined> {
     const harnessId = this.deps.agents.harnessOf(params.agentId)
     if (!harnessId || !supportsModelProviders(harnessId)) return undefined
     const cfg = await this.offeringConfig(params.agentId)
@@ -1932,7 +1963,7 @@ export class AgentProviderManager {
         providerId,
         model,
       })
-      return prepared.launch
+      return noteLightLaunch(prepared.launch, provider, prepared.model)
     }
 
     if (params.model.pinned) {
@@ -2058,45 +2089,17 @@ export class AgentProviderManager {
     return undefined
   }
 
-  /**
-   * Runs `execute` for a hidden lightweight task with the agent's bound provider launch spec.
-   * Always releases any acquired protocol-bridge lease, and if the agent initially ran without a
-   * provider because its sign-in state was still unknown on cold start and then failed with
-   * `auth_required`, retries once using a configured provider binding.
-   */
-  async runLightTaskWithProvider<T>(
-    params: {
-      agentId: AgentId
-      model: ModelPick
-      preferredProvider?: { providerId: string; model?: string | null } | null
-      missingOfficialSignIn?: boolean
-    },
+  /** Runs a hidden lightweight task on the agent's provider; see `runLightLaunch`. */
+  runLightTaskWithProvider<T>(
+    params: LightLaunchParams,
     execute: (providerLaunch: SessionProviderLaunchSpec | undefined) => Promise<T>,
   ): Promise<T> {
-    const firstLaunch = await this.prepareLightTaskLaunch(params)
-    try {
-      return await execute(firstLaunch)
-    } catch (error) {
-      if (
-        firstLaunch !== undefined ||
-        params.missingOfficialSignIn ||
-        !(error instanceof AgentRequestError && error.kind === 'auth_required')
-      ) {
-        throw error
-      }
-      const fallbackLaunch = await this.prepareLightTaskLaunch({
-        ...params,
-        missingOfficialSignIn: true,
-      })
-      if (!fallbackLaunch) throw error
-      try {
-        return await execute(fallbackLaunch)
-      } finally {
-        fallbackLaunch.bridgeLease?.release()
-      }
-    } finally {
-      firstLaunch?.bridgeLease?.release()
+    const host = {
+      refused: this.refusedLightModels,
+      prepare: (asked: LightLaunchParams) => this.prepareLightTaskLaunch(asked),
+      log: (message: string) => this.deps.log?.('warn', message),
     }
+    return runLightLaunch(host, params, execute)
   }
 
   /** Where the agent's own folders are, for a harness that runs on a mirror of one of them. */
@@ -2179,7 +2182,7 @@ export class AgentProviderManager {
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
-    const { backupId, written } = await writeTerminalProviderConfig({
+    const { backupId, written } = await this.writeTerminal({
       ...ctx,
       provider,
       binding,
@@ -2197,6 +2200,18 @@ export class AgentProviderManager {
     }
   }
 
+  private writeTerminal(params: TerminalWriteParams) {
+    const { codexCatalogs } = this.deps
+    return codexCatalogs && params.harnessId === 'codex'
+      ? codexCatalogs.writeConfig(params)
+      : writeTerminalProviderConfig(params)
+  }
+
+  private async terminalCleared(agentId: AgentId): Promise<void> {
+    await this.deps.codexCatalogs?.remove(agentId)
+    await this.deps.onTerminalConfigChanged?.(agentId, true)
+  }
+
   private async disableTerminalForBinding(
     ctx: TerminalConfigContext,
     binding: AgentProviderBinding,
@@ -2208,7 +2223,7 @@ export class AgentProviderManager {
         backups: this.deps.backups,
       }).catch(() => false)
       if (cleared) {
-        await this.deps.onTerminalConfigChanged?.(ctx.agentId, true)
+        await this.terminalCleared(ctx.agentId)
       }
     }
   }

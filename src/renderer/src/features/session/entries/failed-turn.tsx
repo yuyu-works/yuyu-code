@@ -23,6 +23,7 @@ import { limitPhrase, resetTime, tokens } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { openProvidersSettings } from '@renderer/stores/agent-providers'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -66,12 +67,16 @@ export function FailedTurnActions({
   sessionId,
   entryId,
   error,
+  providerKey,
 }: {
   sessionId: string
   entryId: string
   /** What the report carries as the error. */
   error: string
+  /** Set when a model gateway refused the turn: the way to its key goes first. */
+  providerKey?: { providerId: string | null }
 }) {
+  const { t } = useTranslation('session')
   const { content, hasRetry, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
   const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId)
   const hostId = useSessionsStore((s) => {
@@ -79,9 +84,21 @@ export function FailedTurnActions({
     return summary ? hostOfSession(summary) : null
   })
   if (!hasRetry) return null
+  const checkKey = () =>
+    providerKey?.providerId
+      ? openHostSettingsItem(hostId, 'providers', providerKey.providerId)
+      : openHostSettingsItem(hostId, 'agents', agentId ?? null)
   return (
     <>
       <FailedActions
+        action={
+          providerKey &&
+          content && (
+            <Button type="button" size="compact" onClick={checkKey}>
+              {t('failed.checkProviderKey')}
+            </Button>
+          )
+        }
         className="col-start-2 mt-2 min-w-0"
         onRetry={content ? () => retry() : undefined}
         retrying={retrying}

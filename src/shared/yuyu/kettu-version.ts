@@ -5,7 +5,14 @@
 // tools/yuyu/sync-upstream.mjs writes both constants when it merges a release.
 
 /** The release's version, without the `v` of its tag. */
-export const KETTU_VERSION = '0.1.96'
+export const KETTU_VERSION = '0.1.107'
 
 /** The commit that release was built from: `main` in tools/yuyu/upstream-bases.json. */
-export const KETTU_COMMIT = '43e39c2ad578c46c65a28f093edeb62a51ce5c0d'
+export const KETTU_COMMIT = '32e74b384474c56b5d2bf8fb48285f23899c04e3'
+
+/**
+ * The first Yuyu Code release with what came in after Kettu 0.1.96, up to 0.1.107. Kettu tells what
+ * an older host can do by its own numbers, while hosts here report Yuyu Code's, so every check for
+ * something of those versions goes by this one. Set it to the release that ships them.
+ */
+export const SINCE_KETTU_0_1_107 = '0.2.13'

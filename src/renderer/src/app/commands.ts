@@ -1,3 +1,5 @@
+import { snoozeFromNotification } from '@renderer/features/reminders/notices'
+import { completeReminder } from '@renderer/stores/reminders'
 import { useEffect } from 'react'
 import {
   createDeepLinkNavigationCoordinator,
@@ -9,6 +11,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openProviderForm } from '@renderer/features/settings/providers/open-provider-form' // yuyu: ours
+import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
@@ -16,18 +19,20 @@ import { recordAction, watchNavigation } from '@renderer/lib/action-log'
 import { sessionHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
+import { multiHost } from '@renderer/lib/platform'
 import {
   hostSupportsArchivedLazy,
   hydrateSessionSummaryResult,
 } from '@renderer/stores/archived-sessions'
 import { landArtifact } from '@renderer/stores/artifact-walk'
 import { useConnectionStore } from '@renderer/stores/connection'
+import { openPlacedLine } from '@renderer/features/slots/placed-line'
 import { confirmDebugRestart } from '@renderer/stores/debug'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
+import { takeScreenBack } from '@renderer/stores/screen-windows'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -53,6 +58,7 @@ import {
   type SettingsSection,
 } from '@renderer/stores/view'
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
+import { takeAreaCaptures } from './area-capture'
 import { setWindowHidden } from './bootstrap'
 import { closeCurrent } from './close'
 import { navigateHistory, toggleHistory } from './history'
@@ -144,13 +150,14 @@ export function useAppCommands(): void {
           tasksLoaded: tasks.loaded,
           tasksError: tasks.error,
           localHostFailed: connection === 'failed' || connection === 'revoked',
-          remoteHostsDisabled: isWeb,
+          remoteHostsDisabled: !multiHost,
           selfHostId: hosts.status?.self.hostId ?? null,
           remoteHosts: hosts.status?.hosts ?? null,
           remoteHostsKeyFailed: hosts.status?.keyFailed === true,
           isRemoteHostListed: hostListed,
           isRemoteHostListsFailed: hostListsFailed,
           isRemoteHostTasksSettled: (hostId) => Boolean(tasks.remoteSettled[hostId]),
+          isRemoteHostTasksFailed: (hostId) => hostId in tasks.remoteErrors,
           canHydrateSession: hostSupportsArchivedLazy,
         }
       },
@@ -247,6 +254,14 @@ export function useAppCommands(): void {
           break
         case 'open-session':
           coordinator.submit(command)
+          if (command.reminderId) {
+            const { sessionId, reminderId: id } = command
+            void completeReminder({ sessionId, id }, 'opened').catch(() => {})
+          }
+          break
+        case 'snooze-reminder':
+          coordinator.cancel()
+          snoozeFromNotification(command.sessionId, command.title)
           break
         case 'open-project-target':
           coordinator.submit(command)
@@ -280,9 +295,17 @@ export function useAppCommands(): void {
           coordinator.cancel()
           if (TEAM_INSTANCES) openTeamInvite(command.initialLink)
           break
+        case 'open-plugin-line':
+          coordinator.cancel()
+          void openPlacedLine(command.entry, command.item)
+          break
         case 'open-marketplace':
           coordinator.cancel()
           openMarketplace()
+          break
+        case 'open-marketplace-listing':
+          coordinator.cancel()
+          openMarketplaceLink(command.address)
           break
         case 'open-updates':
           coordinator.cancel()
@@ -290,6 +313,10 @@ export function useAppCommands(): void {
           break
         case 'open-task':
           coordinator.submit(command)
+          break
+        case 'show-screen':
+          coordinator.cancel()
+          takeScreenBack(command.handover)
           break
         // The menu and native swipe/app-command events share these commands; keep Settings openable.
         case 'go-back':
@@ -342,6 +369,9 @@ export function useAppCommands(): void {
           toast(i18n.t(key), undefined, { tone: 'warning' })
           break
         }
+        case 'area-captured':
+          void takeAreaCaptures()
+          break
         case 'report-problem':
           void openReport(
             command.span

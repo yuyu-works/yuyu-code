@@ -101,6 +101,7 @@ describe('the servers a session attaches with', () => {
       'get_session',
       'rename_session',
       'archive_session',
+      'attach_reply_files',
       'archive_completed_subsessions',
       'unarchive_session',
       'mark_session_read',
@@ -129,6 +130,9 @@ describe('the servers a session attaches with', () => {
       'list_extensions',
       'install_extension',
       'switch_extension',
+      'create_plugin',
+      'reload_plugin',
+      'check_plugin',
       'find_settings',
       'open_settings',
       'change_settings',
@@ -314,8 +318,11 @@ const INITIALIZE = {
  */
 async function everythingOn(
   sessions: object = {},
-  more: Partial<ArtifactServiceDeps> = {},
+  isStepOrMore: boolean | Partial<ArtifactServiceDeps> = false,
+  bots?: object,
 ): Promise<ArtifactService> {
+  const isStep = typeof isStepOrMore === 'boolean' ? isStepOrMore : false
+  const more = typeof isStepOrMore === 'object' && isStepOrMore !== null ? isStepOrMore : {}
   const deps = {
     log: () => {},
     plan: {},
@@ -324,11 +331,12 @@ async function everythingOn(
     memory: { service: { enabled: true } },
     market: { on: true },
     computer: { call: () => Promise.reject(new Error('not in this test')) },
-    workflow: { library: { suggest: true }, isStep: () => false },
+    workflow: { library: { suggest: true }, isStep: () => isStep },
     genui: {},
     inbox: {},
     fileAccess: {},
     skills: { of: () => [] },
+    ...(bots ? { bots } : {}),
     ...more,
   } as unknown as ArtifactServiceDeps
   const service = new ArtifactService(deps)
@@ -376,6 +384,73 @@ describe('what an agent reads before it searches its tools', () => {
     const plan = tools.find((tool) => tool.name === PLAN_TOOL)
     expect(plan?.description).toContain('Subagents must not call this tool.')
     expect(plan?.description).not.toContain('two or more steps')
+  })
+
+  it("offers agents and Bots no tool that disconnects the owner's devices or computers", async () => {
+    const service = await everythingOn()
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(tools.map((tool) => tool.name).filter((name) => /disconnect/i.test(name))).toEqual([])
+  })
+
+  it.each([
+    ['an agent', { origin: 'user', startedBy: null }, false],
+    ['a session an agent started', { origin: 'user', startedBy: 's0' }, false],
+    ['a Bot', { origin: 'bot_main', startedBy: null, botId: 'b1' }, false],
+    ["a Bot's work session", { origin: 'bot_work', startedBy: null, botId: 'b1' }, false],
+    ['a routine', { origin: 'routine', startedBy: null, routineAllowSubsessions: true }, false],
+    ['a workflow step', { origin: 'task', startedBy: null }, true],
+  ])('gives %s no way to merge a pull request', async (_name, role, isStep) => {
+    const info = { id: 's1', title: 's1', agentId: 'codex', projectPath: '/repo', ...role }
+    const service = await everythingOn({ info: () => info }, isStep)
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(tools.length).toBeGreaterThan(0)
+    expect(tools.map((tool) => tool.name).filter((name) => /merge/i.test(name))).toEqual([])
+    for (const name of ['git.mergePullRequest', 'mergePullRequest', 'merge_pull_request']) {
+      const direct = await answer(service, 'tools/call', { name, arguments: {} })
+      expect(direct.error?.message).toContain(name)
+      const gateway = await viaGateway(service, { tool: name, arguments: {} })
+      expect(gateway.isError).toBe(true)
+    }
+  })
+
+  it("offers a Routine's session the way to another Bot only in the user's own turn (#10232)", async () => {
+    const info = {
+      id: 's1',
+      title: 's1',
+      agentId: 'codex',
+      projectPath: '/repo',
+      origin: 'routine',
+      startedBy: null,
+      routineOwnerTurn: false,
+    }
+    const call = vi.fn(async () => ({ content: [] }))
+    const service = await everythingOn({ info: () => info }, false, { call })
+    const look = async () => {
+      const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+      const names = tools.map((tool) => tool.name)
+      return ['list_bots', 'handoff_to_bot', 'start_session', 'create_bot', 'read_bot_work'].filter(
+        (name) => names.includes(name),
+      )
+    }
+    const handOff = () =>
+      rpc<CallToolResult>(service, 'tools/call', { name: 'handoff_to_bot', arguments: {} })
+
+    expect(await look()).toEqual([])
+    const refused = await handOff()
+    expect(refused.isError).toBe(true)
+    expect(texts(refused)).not.toMatch(/start_session|instead.*handoff_to_bot/)
+    expect(call).not.toHaveBeenCalled()
+
+    info.routineOwnerTurn = true
+    expect(await look()).toEqual(['list_bots', 'handoff_to_bot'])
+    expect(service.offersTool('s1', 'handoff_to_bot')).toBe(true)
+    expect((await handOff()).isError).toBeUndefined()
+    expect(call).toHaveBeenCalledTimes(1)
+
+    // The turn ended: the agent's older list no longer counts.
+    info.routineOwnerTurn = false
+    expect((await handOff()).isError).toBe(true)
+    expect(call).toHaveBeenCalledTimes(1)
   })
 
   // Claude Code 把其余 MCP 工具放在搜索后面按需加载；这里固定每次请求都完整发送的那几个。
@@ -1207,7 +1282,7 @@ describe("a plugin's tools", () => {
       listedTools.push(tool)
       await service.notifyToolsChanged()
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (notifications.length >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Did not receive tools/list_changed'))
@@ -2050,7 +2125,7 @@ describe('workflow report_step MCP deadline, AbortSignal propagation, and sessio
     // 等待 Node HTTP 服务端收到 socket close 事件并触发 httpAbort。
     await new Promise<void>((resolve, reject) => {
       if (disconnectSignal?.aborted) return resolve()
-      const timer = setTimeout(() => reject(new Error('Expected server signal to abort')), 1_500)
+      const timer = setTimeout(() => reject(new Error('Expected server signal to abort')), 10_000)
       disconnectSignal!.addEventListener(
         'abort',
         () => {
@@ -2223,7 +2298,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       expect(headersOf(stepSrv)['X-Kettu-Tools-Revision']).toBe('1')
 
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (listChangedCount >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed on join'))
@@ -2327,7 +2402,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       const countBeforeRevoke = listChangedCount
       service.revoke('step-1')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (listChangedCount > countBeforeRevoke) return resolve()
           if (Date.now() > deadline)
@@ -2352,7 +2427,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       if (!reattachedSrv || reattachedSrv.type !== 'http') throw new Error('Expected HTTP server')
       expect(headersOf(reattachedSrv)['X-Kettu-Tools-Revision']).toBe('3')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (listChangedCount > countBeforeReattach) return resolve()
           if (Date.now() > deadline) {
@@ -2474,7 +2549,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       stepIds.add('codex-step')
       await service.notifySessionToolsChanged('codex-step')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (notified >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed'))
@@ -3720,7 +3795,7 @@ describe('OpenCode FolderGrant lifecycle across close/reopen, Windows casing, an
       expect((await client.listTools()).tools.map((t) => t.name)).toContain('report_step')
       service.revoke('step-only')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (notified >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed'))

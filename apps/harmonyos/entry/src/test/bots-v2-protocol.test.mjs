@@ -796,7 +796,7 @@ test('BotProtocol & LiveSessions support webhook auth modes, MCP tool grants, re
 });
 
 test('a message longer than the host takes as text goes whole as content', () => {
-  const host = readFileSync(new URL('../../../../../src/agent-host/validate.ts', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../../../../../src/agent-host/validate/fields.ts', import.meta.url), 'utf8');
   const limit = Number(/const TEXT_CHARS = ([\d_]+)/.exec(host)[1].replaceAll('_', ''));
   const wire = new LiveSessions();
   const file = { id: 'att-1', name: 'quote.pdf', type: 'application/pdf' };

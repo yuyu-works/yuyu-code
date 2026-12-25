@@ -159,10 +159,15 @@ async function cleanUp({ project, record }: Work) {
   return worktrees.remove(project, record, { branch: 'delete', onlySettled: true, expected })
 }
 
-/** Removes it with only the nested-work check enabled. */
+/** Removes it with the parent state confirmed and the nested-work check enabled. */
 async function cleanUpHidden({ project, record, manager }: Work) {
   const expected = await manager.inspect(project, record)
-  return manager.remove(project, record, { branch: 'delete', expected, checkHiddenWork: true })
+  return manager.remove(project, record, {
+    branch: 'delete',
+    expected,
+    confirmed: true,
+    checkHiddenWork: true,
+  })
 }
 
 function createLateFileWorktrees(): { manager: WorktreeGit; arm: (folder: string) => void } {
@@ -666,6 +671,7 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
       worktrees.remove(work.project, work.record, {
         branch: 'keep',
         expected,
+        confirmed: true,
         checkHiddenWork: true,
       }),
     ).rejects.toMatchObject({ code: 'conflict', found: { path: folder, reason: 'uncommitted' } })
@@ -799,7 +805,10 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
     await commit(folder, 'new.txt')
     const { project, record } = work
     const expected = await worktrees.inspect(project, record)
-    await worktrees.remove(project, record, { branch: 'delete', expected })
+    await expect(
+      worktrees.remove(project, record, { branch: 'delete', expected }),
+    ).rejects.toThrow()
+    await worktrees.remove(project, record, { branch: 'delete', expected, confirmed: true })
     expect(await isThere(record.path)).toBe(false)
   })
 })

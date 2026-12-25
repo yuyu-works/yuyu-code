@@ -1140,7 +1140,7 @@ describe('RoutineTools Model API kettu-provider:* model validation (#8363)', () 
     expect(listedRoutines.find((r) => r.id === piId)).toMatchObject({
       agent: 'pi',
       model: 'Magpie · DeepSeek V4.1 Flash',
-      effort: 'Thinking: high',
+      effort: 'High',
     })
   })
 

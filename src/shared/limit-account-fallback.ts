@@ -3,7 +3,12 @@
 
 import type { AgentState, AgentStatus, PlanLimit } from './agent-host'
 import { carriedLevel } from './effort'
-import { isLimitExhausted, limitsForModel, modelOptionForValue, windowParts } from './plan-limits'
+import {
+  isLimitExhausted,
+  limitsHoldingModel,
+  modelOptionForValue,
+  windowParts,
+} from './plan-limits'
 import { harnessOf, isConfigValue, type AgentId, type ConfigOption } from './thread'
 
 const OPAQUE_MODEL_ALIASES = new Set(['default', 'auto'])
@@ -278,7 +283,7 @@ function modelQuotaAvailability(
   targetModelOption: ConfigOption,
   now: number,
 ): ModelQuotaEvaluation {
-  const relevant = limitsForModel(limits, targetModelOption).filter(
+  const relevant = limitsHoldingModel(limits, targetModelOption).filter(
     (limit) => limit.resetsAt === null || (Number.isFinite(limit.resetsAt) && limit.resetsAt > now),
   )
   if (relevant.some((limit) => isLimitExhausted(limit, now))) {
@@ -374,8 +379,15 @@ function buildSwitchOptions(
 export function selectLimitBackupAccount(
   input: SelectLimitBackupAccountInput,
 ): SelectedLimitBackupAccount | null {
+  return limitBackupAccounts(input)[0] ?? null
+}
+
+/** Every account that `selectLimitBackupAccount` would accept, the best first. */
+export function limitBackupAccounts(
+  input: SelectLimitBackupAccountInput,
+): SelectedLimitBackupAccount[] {
   const source = resolveSourceModelIdentity(input.sourceConfig, input.summaryModel)
-  if (!source) return null
+  if (!source) return []
 
   const sourceHarness = harnessOf(input.currentAgentId)
   const eligible: {
@@ -419,8 +431,6 @@ export function selectLimitBackupAccount(
     })
   }
 
-  if (eligible.length === 0) return null
-
   eligible.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier
     if (a.tier === 0 && a.weeklyResetsAt !== b.weeklyResetsAt) {
@@ -434,5 +444,5 @@ export function selectLimitBackupAccount(
     return a.order - b.order
   })
 
-  return eligible[0]!.selected
+  return eligible.map((one) => one.selected)
 }

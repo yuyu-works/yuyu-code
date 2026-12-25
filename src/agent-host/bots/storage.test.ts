@@ -1,179 +1,633 @@
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import path from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
-import type { DamagedKind } from '../damaged-records'
-import { corruptName, type DamagedFile } from '../storage'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { botChats, type BotChat, type BotRequest } from '@shared/bots'
+import type { BotToolItem } from '@shared/bot-tools'
+import { blockFileWrites, clearBlockedFileWrites } from '../../main/testing/block-write'
 import { tempFolder } from '../testing/temp'
+import { UnreadableEntries } from '../unreadable'
+import { localBotRecords } from './bot-records'
+import type { BotRecordStore } from './records/calls'
+import { BOT_RECORDS_FILE, BotRecordsError } from './records/db'
 import { BotStorage } from './storage'
 
-const AT = Date.UTC(2026, 9, 20, 12, 0, 0)
+const BOT = 'bot-aabbcc112233'
+const stores: BotStorage[] = []
 
-let dir: string
-let state: string
-let told: ({ kind: DamagedKind } & DamagedFile)[]
-/** Whether what did not read could be written down. */
-let written: boolean
-
-beforeEach(async () => {
-  dir = await tempFolder('kettu-bot-storage-')
-  state = path.join(dir, 'state')
-  told = []
-  written = true
-  await mkdir(state, { recursive: true })
+afterEach(async () => {
+  clearBlockedFileWrites()
+  vi.restoreAllMocks()
+  for (const store of stores.splice(0)) await store.close()
 })
 
-const open = (): BotStorage =>
-  new BotStorage(dir, () => {}, {
-    now: () => AT,
-    onDamaged: async (kind, damaged) => {
-      told.push({ kind, ...damaged })
-      return written
+/** A store whose database takes no calls while `down` is set. */
+function flakyRecords(dir: string): BotRecordStore & { down: boolean } {
+  const real = localBotRecords(dir, () => {})
+  return {
+    down: false,
+    async call(name, params) {
+      if (this.down) throw new Error('disk full')
+      return real.call(name, params)
     },
+    close: () => real.close!(),
+  }
+}
+
+function openStorage(dir: string, records?: BotRecordStore): BotStorage {
+  const store = new BotStorage(dir, () => {}, records ? { records } : undefined)
+  stores.push(store)
+  return store
+}
+
+const chat = (n: number, over: Partial<BotChat> = {}): BotChat => ({
+  id: `chat-${n}`,
+  kind: 'user',
+  sessionId: `s-${n}`,
+  title: `Chat ${n}`,
+  archived: false,
+  createdAt: n,
+  updatedAt: n,
+  ...over,
+})
+
+const botFile = (dir: string) => path.join(dir, 'bots', BOT, 'bot.json')
+const requestsFile = (dir: string) => path.join(dir, 'state', 'bots-requests.json')
+
+/** A Bot as a version from before the database saved it, with all its chats in its file. */
+function writeOlderBot(dir: string, chats: readonly BotChat[]): void {
+  mkdirSync(path.dirname(botFile(dir)), { recursive: true })
+  writeFileSync(
+    botFile(dir),
+    JSON.stringify({
+      id: BOT,
+      name: 'Dev',
+      handle: 'dev',
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      mainSessionId: null,
+      paused: false,
+      limits: {},
+      limitsVersion: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      chats,
+    }),
+  )
+}
+
+const request = (n: number, over: Partial<BotRequest> = {}): BotRequest =>
+  ({
+    id: `req-${n}`,
+    botId: BOT,
+    title: `Work ${n}`,
+    prompt: 'Do it',
+    source: { kind: 'main' },
+    agentId: 'claude-code',
+    model: null,
+    targetHostId: null,
+    targetHostName: 'This computer',
+    targetPlatform: 'darwin',
+    projectPath: '/work/app',
+    projectName: 'app',
+    sessionId: `w-${n}`,
+    status: 'delivered',
+    createdAt: n,
+    updatedAt: n,
+    startedAt: n,
+    endedAt: n,
+    archivedAt: null,
+    ...over,
+  }) as BotRequest
+
+function writeOlderRequests(dir: string, requests: readonly unknown[]): void {
+  mkdirSync(path.dirname(requestsFile(dir)), { recursive: true })
+  writeFileSync(requestsFile(dir), JSON.stringify({ version: 1, requests }))
+}
+
+const fileChats = (dir: string): string[] =>
+  (JSON.parse(readFileSync(botFile(dir), 'utf8')) as { chats: BotChat[] }).chats.map(({ id }) => id)
+
+describe('chats of a Bot saved before the database', () => {
+  const many = Array.from({ length: 600 }, (_, n) => chat(n + 1))
+
+  it('move over whole, and the file keeps only the latest from the next save on', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, many)
+    const [stored] = await openStorage(dir).loadAllBots()
+    expect(new Set(stored!.bot.chats!.map(({ id }) => id)).size).toBe(600)
+    expect(fileChats(dir)).toHaveLength(600)
+
+    await stores[0]!.saveBotConfig(stored!.bot)
+    expect(fileChats(dir).length).toBeLessThan(20)
+    const [again] = await openStorage(dir).loadAllBots()
+    expect(again!.bot.chats).toEqual(stored!.bot.chats)
   })
 
-const request = (id: string): Record<string, unknown> => ({
-  id,
-  botId: 'bot-builder1',
-  title: 'Fix the build',
-  prompt: 'Fix the build.',
-  projectPath: '/repo',
-  projectName: 'repo',
-  agentId: 'claude-code',
-  status: 'completed',
-  sessionId: `session-${id}`,
+  it('stay in the file while the database fails, and move once it works', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, many)
+    const records = flakyRecords(dir)
+    records.down = true
+    const store = openStorage(dir, records)
+    const [stored] = await store.loadAllBots()
+    expect(stored!.bot.chats).toHaveLength(600)
+    await store.saveBotConfig(stored!.bot)
+    expect(fileChats(dir)).toHaveLength(600)
+
+    records.down = false
+    await store.saveBotConfig(stored!.bot)
+    expect(fileChats(dir).length).toBeLessThan(20)
+    const [again] = await openStorage(dir).loadAllBots()
+    expect(again!.bot.chats).toHaveLength(600)
+  })
+
+  it('leave out only the ones that do not read', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, [chat(1), { id: 7 } as unknown as BotChat, chat(2)])
+    const [stored] = await openStorage(dir).loadAllBots()
+    expect(
+      botChats(stored!.bot)
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('go on from what an older version did after a downgrade', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, many)
+    const store = openStorage(dir)
+    const [stored] = await store.loadAllBots()
+    await store.saveBotConfig(stored!.bot)
+    await store.leaveForOlder([stored!.bot], [], new Set())
+    const left = fileChats(dir)
+    expect(left).toHaveLength(500)
+    expect(left).toContain('chat-600')
+    expect(left).not.toContain('chat-50')
+
+    // The older version renames one chat and adds another; it knows nothing of the database.
+    const kept = many.slice(-500).map((item) => ({ ...item }))
+    kept[0] = { ...kept[0]!, title: 'Renamed', updatedAt: 9_000 }
+    writeOlderBot(dir, [...kept, chat(601, { updatedAt: 9_001 })])
+    const [back] = await openStorage(dir).loadAllBots()
+    expect(back!.bot.chats).toHaveLength(601)
+    expect(back!.bot.chats!.find(({ id }) => id === kept[0]!.id)?.title).toBe('Renamed')
+  })
 })
 
-const handoff = (id: string): Record<string, unknown> => ({
-  id,
-  botId: 'bot-builder1',
-  sourceSessionId: 'session-main',
-  entryId: `entry-${id}`,
-  phase: 'waiting_requests',
-  prompt: 'Look at the build.',
+describe('requests saved before the database', () => {
+  it('move over and their file goes', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), request(2, { status: 'running', endedAt: null })])
+    const loaded = await openStorage(dir).loadRequests()
+    expect(loaded.map(({ id }) => id).sort()).toEqual(['req-1', 'req-2'])
+    expect(existsSync(requestsFile(dir))).toBe(false)
+    const again = await openStorage(dir).loadRequests()
+    expect(again.map(({ id }) => id).sort()).toEqual(['req-1', 'req-2'])
+  })
+
+  it('keep their file aside when part of it does not read', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), { id: 'broken' }])
+    const loaded = await openStorage(dir).loadRequests()
+    expect(loaded.map(({ id }) => id)).toEqual(['req-1'])
+    expect(existsSync(requestsFile(dir))).toBe(false)
+    const aside = readdirSync(path.join(dir, 'state')).find((name) => name.includes('.corrupt-'))
+    expect(readFileSync(path.join(dir, 'state', aside!), 'utf8')).toContain('broken')
+  })
+
+  it('leave the file as it was when the move fails, and try again on the next start', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), request(2)])
+    const before = readFileSync(requestsFile(dir), 'utf8')
+    const records = flakyRecords(dir)
+    records.down = true
+    const loaded = await openStorage(dir, records).loadRequests()
+    expect(loaded).toHaveLength(2)
+    expect(readFileSync(requestsFile(dir), 'utf8')).toBe(before)
+
+    const again = await openStorage(dir).loadRequests()
+    expect(again).toHaveLength(2)
+    expect(existsSync(requestsFile(dir))).toBe(false)
+  })
+
+  it('repeat a move that stopped before the file went without losing a later change', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), request(2)])
+    const store = openStorage(dir)
+    await store.loadRequests()
+    await store.saveRequests([request(1, { title: 'Later', updatedAt: 50 })])
+    await store.close()
+
+    writeOlderRequests(dir, [request(1), request(2)])
+    const loaded = await openStorage(dir).loadRequests()
+    expect(loaded.find(({ id }) => id === 'req-1')?.title).toBe('Later')
+  })
+
+  it('leave the newest and the open ones for an older version, whose texts come back whole', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const prompt = 'long '.repeat(4_000)
+    const all = Array.from({ length: 700 }, (_, n) => request(n + 1, { prompt }))
+    all[0] = request(1, { prompt, status: 'running', endedAt: null })
+    const store = openStorage(dir)
+    await store.saveRequests(all)
+    await store.leaveForOlder([], [all[0]!], new Set())
+    const left = JSON.parse(readFileSync(requestsFile(dir), 'utf8')) as { requests: BotRequest[] }
+    expect(left.requests).toHaveLength(500)
+    expect(left.requests.some(({ id }) => id === 'req-1')).toBe(true)
+    await store.close()
+
+    const again = openStorage(dir)
+    await again.loadRequests()
+    const page = await again.requests.requestPage(BOT, null, 100)
+    expect(page!.requests.every((item) => item.prompt === prompt)).toBe(true)
+    expect((await again.records.allRequests(BOT))!).toHaveLength(700)
+  })
 })
 
-const ended = (id: string): Record<string, unknown> => ({
-  id,
-  toBotId: 'bot-builder1',
-  fromSessionId: 'session-main',
-  title: 'Look at the build',
-  status: 'completed',
-  createdAt: 1,
-  endedAt: 2,
+describe("a Bot's own skills and servers", () => {
+  const pdf: BotToolItem = { kind: 'skill', id: 'a/b:pdf', name: 'pdf', source: 'catalog' }
+  const patch = (dir: string, over: object): void => {
+    const saved = JSON.parse(readFileSync(botFile(dir), 'utf8')) as object
+    writeFileSync(botFile(dir), JSON.stringify({ ...saved, ...over }))
+  }
+  const read = async (dir: string) => (await openStorage(dir).loadAllBots())[0]!.bot
+
+  it('are none for a Bot saved before them, whose older lists stay unread', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, [])
+    patch(dir, { skills: ['pdf'], mcp: { mode: 'only', servers: ['exa'] } })
+    const bot = await read(dir)
+    expect(bot.id).toBe(BOT)
+    expect([bot.ownTools, bot.installedTools]).toEqual([undefined, undefined])
+  })
+
+  it('are kept, without the entries that do not read or what an entry may not hold', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderBot(dir, [])
+    const later = { kind: 'later', id: 'x', name: 'x', source: 'catalog' }
+    patch(dir, { ownTools: [{ ...pdf, token: 'secret' }, later], installedTools: false })
+    const bot = await read(dir)
+    expect([bot.ownTools, bot.installedTools]).toEqual([[pdf], false])
+  })
 })
 
-describe('the dispatch ledger', () => {
-  it('reads the requests beside a damaged one and keeps the ledger as it was', async () => {
-    const storage = open()
-    const damaged = { ...request('r2'), prompt: null }
-    const text = JSON.stringify({ version: 1, requests: [request('r1'), damaged, request('r3')] })
-    await writeFile(storage.requestsFile, text)
-    const requests = await storage.loadRequests()
-    expect(requests.map((r) => r.id)).toEqual(['r1', 'r3'])
-    const backup = corruptName(storage.requestsFile, AT)
-    expect(told).toEqual([{ kind: 'bot-requests', backup, records: [damaged] }])
+describe('Bot files that do not read whole', () => {
+  const handoffsFile = (dir: string) => path.join(dir, 'state', 'bots-handoffs.json')
+  const copiesOf = (dir: string, file: string): string[] =>
+    readdirSync(path.join(dir, 'state'))
+      .filter((name) => name.startsWith(`${path.basename(file)}.corrupt-`))
+      .map((name) => readFileSync(path.join(dir, 'state', name), 'utf8'))
+  const handoff = (n: number, over: object = {}) => ({
+    id: `handoff-${n}`,
+    botId: BOT,
+    sourceSessionId: 's-1',
+    entryId: `e-${n}`,
+    prompt: 'Look',
+    phase: 'awaiting_main',
+    requestIds: [],
+    createdAt: n,
+    updatedAt: n,
+    ...over,
+  })
+  const writeHandoffs = (dir: string, text: string): void => {
+    mkdirSync(path.join(dir, 'state'), { recursive: true })
+    writeFileSync(handoffsFile(dir), text)
+  }
 
-    await storage.saveRequests(requests.slice(0, 1))
-    expect(await readFile(backup, 'utf8')).toBe(text)
-    expect((await open().loadRequests()).map((r) => r.id)).toEqual(['r1'])
-    expect(told).toHaveLength(1)
+  it('keep a copy of the hand-offs, the others, and the one that did not read', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const later = handoff(2, { phase: 'later_phase' })
+    const text = JSON.stringify({ version: 1, handoffs: [handoff(1), later, handoff(3)] })
+    writeHandoffs(dir, text)
+    const store = openStorage(dir)
+    const { handoffs } = await store.loadHandoffLedger()
+    expect(handoffs.map(({ id }) => id)).toEqual(['handoff-1', 'handoff-3'])
+    await store.saveHandoffs(handoffs)
+    expect(copiesOf(dir, handoffsFile(dir))).toEqual([text])
+    expect(store.unreadable[1].notices()).toMatchObject([{ kind: 'botHandoffs', entries: 1 }])
+
+    // As a version that knows the phase finds it.
+    const kept = path.join(dir, 'state', 'bots-handoffs-unreadable.json')
+    writeFileSync(kept, readFileSync(kept, 'utf8').replace('later_phase', 'waiting_requests'))
+    const back = await openStorage(dir).loadHandoffs()
+    expect(back.map(({ id }) => id).sort()).toEqual(['handoff-1', 'handoff-2', 'handoff-3'])
+    expect(readFileSync(handoffsFile(dir), 'utf8')).toContain('handoff-2')
+  })
+
+  it('keep one copy of hand-offs that are not JSON', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeHandoffs(dir, '{"version":1,"hand')
+    for (let run = 0; run < 2; run++) {
+      expect(await openStorage(dir).loadHandoffs()).toEqual([])
+    }
+    await openStorage(dir).saveHandoffs([])
+    expect(copiesOf(dir, handoffsFile(dir))).toEqual(['{"version":1,"hand'])
+  })
+
+  it('keep a copy of hand-offs whose child outcomes are no object, with the other lists', async () => {
+    for (const damaged of [null, [], 'text', 7]) {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const view = {
+        id: 'ended-1',
+        fromBotId: null,
+        toBotId: BOT,
+        fromSessionId: 's-1',
+        title: 'Look',
+        status: 'completed',
+        createdAt: 1,
+        endedAt: 2,
+      }
+      const text = JSON.stringify({
+        version: 1,
+        handoffs: [handoff(1)],
+        history: [view],
+        requestChildHandoffs: damaged,
+      })
+      writeHandoffs(dir, text)
+      const store = openStorage(dir)
+      const ledger = await store.loadHandoffLedger()
+      expect(ledger.handoffs.map(({ id }) => id)).toEqual(['handoff-1'])
+      expect(ledger.requestChildHandoffs).toEqual({})
+      await store.saveHandoffs(ledger.handoffs, ledger.history, ledger.requestChildHandoffs)
+      expect(copiesOf(dir, handoffsFile(dir))).toEqual([text])
+      expect(store.unreadable[1].notices()).toMatchObject([{ kind: 'botHandoffs', entries: null }])
+      // The other lists read as they do from a file without the damage.
+      writeHandoffs(dir, JSON.stringify({ version: 1, handoffs: [handoff(1)], history: [view] }))
+      const whole = await openStorage(dir).loadHandoffLedger()
+      expect(ledger.history).toEqual(whole.history)
+      expect(whole.history).toHaveLength(1)
+    }
+  })
+
+  it('keep a copy of the requests before a database that takes none has them rewritten', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1), { id: 'broken' }])
+    const before = readFileSync(requestsFile(dir), 'utf8')
+    const records = flakyRecords(dir)
+    records.down = true
+    const store = openStorage(dir, records)
+    const loaded = await store.loadRequests()
+    await store.saveRequests([...loaded, request(2)])
+    expect(readFileSync(requestsFile(dir), 'utf8')).not.toContain('broken')
+    expect(copiesOf(dir, requestsFile(dir))).toEqual([before])
+    expect(store.unreadable[0].notices()).toMatchObject([{ kind: 'botRequests', entries: 1 }])
+    expect(store.workUnread).toBe(true)
   })
 
   it.each(['', '{ not json', '{"version":1}', 'null'])(
-    'keeps a ledger that gives nothing at all: %j',
+    'keeps a requests ledger that gives nothing at all: %j',
     async (text) => {
-      const storage = open()
-      await writeFile(storage.requestsFile, text)
-      expect(await storage.loadRequests()).toEqual([])
-      const backup = corruptName(storage.requestsFile, AT)
-      expect(told).toEqual([{ kind: 'bot-requests', backup, records: null }])
-      await storage.saveRequests([])
-      expect(await readFile(backup, 'utf8')).toBe(text)
-      expect(await open().loadRequests()).toEqual([])
-      expect(told).toHaveLength(1)
+      const dir = await tempFolder('kettu-bot-storage-')
+      mkdirSync(path.dirname(requestsFile(dir)), { recursive: true })
+      writeFileSync(requestsFile(dir), text)
+      const store = openStorage(dir)
+      expect(await store.loadRequests()).toEqual([])
+      expect(copiesOf(dir, requestsFile(dir))).toEqual([text])
+      expect(store.unreadable[0].notices()).toMatchObject([{ kind: 'botRequests', entries: null }])
+      expect(store.workUnread).toBe(true)
     },
   )
 
-  it('is not written over while it cannot be kept', async () => {
-    const storage = open()
-    await writeFile(storage.requestsFile, '{ not json')
-    const backup = corruptName(storage.requestsFile, AT)
-    await mkdir(backup)
-    expect(await storage.loadRequests()).toEqual([])
-    await expect(storage.saveRequests([])).rejects.toThrow()
-    expect(await readFile(storage.requestsFile, 'utf8')).toBe('{ not json')
-    await rm(backup, { recursive: true })
-    await storage.saveRequests([])
-    expect(await readFile(backup, 'utf8')).toBe('{ not json')
-  })
-
-  it('is not written over until it is written down what did not read', async () => {
-    const storage = open()
-    const damaged = { ...request('r2'), prompt: null }
-    const text = JSON.stringify({ version: 1, requests: [request('r1'), damaged] })
-    await writeFile(storage.requestsFile, text)
-    written = false
-    const requests = await storage.loadRequests()
-    await expect(storage.saveRequests(requests)).rejects.toThrow()
-    expect(await readFile(storage.requestsFile, 'utf8')).toBe(text)
-    written = true
-    await storage.saveRequests(requests)
-    expect(await readFile(corruptName(storage.requestsFile, AT), 'utf8')).toBe(text)
-    expect((await open().loadRequests()).map((r) => r.id)).toEqual(['r1'])
-  })
-
-  it('leaves a ledger that reads alone', async () => {
-    const storage = open()
-    expect(await storage.loadRequests()).toEqual([])
-    const text = JSON.stringify({ version: 1, requests: [request('r1')] })
-    await writeFile(storage.requestsFile, text)
-    expect(await storage.loadRequests()).toHaveLength(1)
-    expect(await readFile(storage.requestsFile, 'utf8')).toBe(text)
-    expect(await readdir(state)).toEqual([path.basename(storage.requestsFile)])
-    expect(told).toEqual([])
-  })
-})
-
-describe('the hand-off ledger', () => {
-  it('reads the hand-offs beside damaged ones and keeps the ledger as it was', async () => {
-    const storage = open()
-    const outcome = { id: 'c1', botId: 'bot-builder1', title: 'Child', status: 'completed' }
+  it('reads hand-offs beside mixed damaged lists and keeps the ledger as it was', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const outcome = { id: 'c1', botId: BOT, title: 'Child', status: 'completed' }
+    const ended = {
+      id: 'h3',
+      fromBotId: null,
+      toBotId: BOT,
+      fromSessionId: 's-1',
+      title: 'Look at the build',
+      status: 'completed',
+      createdAt: 1,
+      endedAt: 2,
+    }
     const text = JSON.stringify({
       version: 1,
-      handoffs: [handoff('h1'), { id: 'h2' }],
-      history: [7, ended('h3')],
+      handoffs: [handoff(1), { id: 'h2' }],
+      history: [7, ended],
       requestChildHandoffs: { r1: [{ id: 'c2' }, outcome], r2: 'lost' },
     })
-    await writeFile(storage.handoffsFile, text)
-    const ledger = await storage.loadHandoffLedger()
-    expect(ledger.handoffs.map((h) => h.id)).toEqual(['h1'])
+    writeHandoffs(dir, text)
+    const store = openStorage(dir)
+    const ledger = await store.loadHandoffLedger()
+    expect(ledger.handoffs.map((h) => h.id)).toEqual(['handoff-1'])
     expect(ledger.history.map((h) => h.id)).toEqual(['h3'])
     expect(ledger.requestChildHandoffs).toEqual({ r1: [{ ...outcome, summary: null }] })
-    const backup = corruptName(storage.handoffsFile, AT)
-    const records = [{ id: 'h2' }, 7, { id: 'c2' }, 'lost']
-    expect(told).toEqual([{ kind: 'bot-handoffs', backup, records }])
-
-    await storage.saveHandoffs([])
-    expect(await readFile(backup, 'utf8')).toBe(text)
-    expect((await open().loadHandoffLedger()).handoffs).toEqual([])
-    expect(told).toHaveLength(1)
-  })
-
-  it('keeps a ledger that gives nothing at all', async () => {
-    const storage = open()
-    await writeFile(storage.handoffsFile, '{ not json')
-    expect(await storage.loadHandoffs()).toEqual([])
-    const backup = corruptName(storage.handoffsFile, AT)
-    expect(told).toEqual([{ kind: 'bot-handoffs', backup, records: null }])
-    await storage.saveHandoffs([])
-    expect(await readFile(backup, 'utf8')).toBe('{ not json')
+    expect(copiesOf(dir, handoffsFile(dir))).toEqual([text])
+    expect(store.workUnread).toBe(true)
   })
 
   it('takes a ledger from before hand-offs were kept once they ended', async () => {
-    const storage = open()
-    await writeFile(storage.handoffsFile, JSON.stringify({ version: 1, handoffs: [handoff('h1')] }))
-    expect(await storage.loadHandoffs()).toHaveLength(1)
-    expect(await readdir(state)).toEqual([path.basename(storage.handoffsFile)])
-    expect(told).toEqual([])
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeHandoffs(dir, JSON.stringify({ version: 1, handoffs: [handoff(1)] }))
+    const store = openStorage(dir)
+    const ledger = await store.loadHandoffLedger()
+    expect(ledger.handoffs).toHaveLength(1)
+    expect(ledger.history).toEqual([])
+    expect(ledger.requestChildHandoffs).toEqual({})
+    expect(copiesOf(dir, handoffsFile(dir))).toEqual([])
+    expect(store.unreadable[1].notices()).toEqual([])
+    expect(store.handoffsUnread).toBe(false)
+  })
+
+  it('leaves a hand-off ledger that reads alone without creating corrupt copies', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeHandoffs(dir, JSON.stringify({ version: 1, handoffs: [handoff(1)] }))
+    const store = openStorage(dir)
+    expect(await store.loadHandoffs()).toHaveLength(1)
+    expect(copiesOf(dir, handoffsFile(dir))).toEqual([])
+    expect(store.unreadable[1].notices()).toEqual([])
+  })
+
+  it('clears workUnread when loading a healthy requests ledger', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeOlderRequests(dir, [request(1)])
+    const store = openStorage(dir)
+    expect(await store.loadRequests()).toHaveLength(1)
+    expect(copiesOf(dir, requestsFile(dir))).toEqual([])
+    expect(store.workUnread).toBe(false)
+  })
+
+  it('requests ledger: is not written over until it is written down what did not read', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const text = JSON.stringify({ version: 1, requests: [request(1), { id: 'broken' }] })
+    mkdirSync(path.dirname(requestsFile(dir)), { recursive: true })
+    writeFileSync(requestsFile(dir), text)
+    const stateFile = path.join(dir, 'state', 'bots-requests-unreadable.json')
+    const unblock = blockFileWrites(stateFile)
+    const store = openStorage(dir)
+    const loaded = await store.loadRequests()
+    expect(loaded.map((r) => r.id)).toEqual(['req-1'])
+    expect(store.workUnread).toBe(true)
+    expect(readFileSync(requestsFile(dir), 'utf8')).toBe(text)
+    await store.saveRequests(loaded)
+    expect(readFileSync(requestsFile(dir), 'utf8')).toBe(text)
+
+    unblock()
+    const recovered = openStorage(dir)
+    expect((await recovered.loadRequests()).map((r) => r.id)).toEqual(['req-1'])
+    expect(existsSync(requestsFile(dir))).toBe(false)
+    expect(copiesOf(dir, requestsFile(dir))).toContain(text)
+
+    // Whole-file damage also leaves the original untouched while unreadable state cannot write.
+    const lostDir = await tempFolder('kettu-bot-storage-')
+    mkdirSync(path.dirname(requestsFile(lostDir)), { recursive: true })
+    writeFileSync(requestsFile(lostDir), '{ not json')
+    const unblockLost = blockFileWrites(
+      path.join(lostDir, 'state', 'bots-requests-unreadable.json'),
+    )
+    const lost = openStorage(lostDir)
+    expect(await lost.loadRequests()).toEqual([])
+    expect(lost.workUnread).toBe(true)
+    expect(readFileSync(requestsFile(lostDir), 'utf8')).toBe('{ not json')
+    unblockLost()
+
+    // Corrupt unreadable state file itself leaves the requests file untouched when it cannot write.
+    const brokenDir = await tempFolder('kettu-bot-storage-')
+    const brokenStateFile = path.join(brokenDir, 'state', 'bots-requests-unreadable.json')
+    mkdirSync(path.dirname(requestsFile(brokenDir)), { recursive: true })
+    writeFileSync(requestsFile(brokenDir), text)
+    writeFileSync(brokenStateFile, 'broken')
+    const unblockBroken = blockFileWrites(brokenStateFile)
+    const brokenState = openStorage(brokenDir)
+    await brokenState.loadRequests()
+    expect(brokenState.workUnread).toBe(true)
+    expect(readFileSync(requestsFile(brokenDir), 'utf8')).toBe(text)
+    unblockBroken()
+  })
+
+  it('requests ledger: is not written over while it cannot be kept', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    mkdirSync(path.dirname(requestsFile(dir)), { recursive: true })
+    writeFileSync(requestsFile(dir), '{ not json')
+    const copySpy = vi
+      .spyOn(
+        UnreadableEntries.prototype as unknown as { copyOf(target: string): Promise<string> },
+        'copyOf',
+      )
+      .mockRejectedValueOnce(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }))
+    const store = openStorage(dir)
+    expect(await store.loadRequests()).toEqual([])
+    expect(store.workUnread).toBe(true)
+    expect(readFileSync(requestsFile(dir), 'utf8')).toBe('{ not json')
+    await store.saveRequests([])
+    expect(readFileSync(requestsFile(dir), 'utf8')).toBe('{ not json')
+    copySpy.mockRestore()
+
+    const again = openStorage(dir)
+    expect(await again.loadRequests()).toEqual([])
+    expect(copiesOf(dir, requestsFile(dir))).toEqual(['{ not json'])
+  })
+
+  it('hand-offs ledger: is not written over until it is written down what did not read', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const text = JSON.stringify({ version: 1, handoffs: [handoff(1), { id: 'broken' }] })
+    writeHandoffs(dir, text)
+    const stateFile = path.join(dir, 'state', 'bots-handoffs-unreadable.json')
+    const unblock = blockFileWrites(stateFile)
+    const store = openStorage(dir)
+    const { handoffs } = await store.loadHandoffLedger()
+    expect(handoffs.map((h) => h.id)).toEqual(['handoff-1'])
+    expect(store.workUnread).toBe(true)
+    expect(store.handoffsUnread).toBe(true)
+    expect(readFileSync(handoffsFile(dir), 'utf8')).toBe(text)
+    await store.saveHandoffs(handoffs)
+    expect(readFileSync(handoffsFile(dir), 'utf8')).toBe(text)
+
+    // Corrupt unreadable state file itself leaves bots-handoffs.json untouched when it cannot write.
+    writeFileSync(stateFile, 'broken')
+    const brokenState = openStorage(dir)
+    await brokenState.loadHandoffLedger()
+    expect(brokenState.workUnread).toBe(true)
+    expect(brokenState.handoffsUnread).toBe(true)
+    expect(readFileSync(handoffsFile(dir), 'utf8')).toBe(text)
+
+    unblock()
+    rmSync(stateFile, { force: true })
+    const recovered = openStorage(dir)
+    await recovered.loadHandoffLedger()
+    expect(readFileSync(handoffsFile(dir), 'utf8')).not.toContain('broken')
+    expect(copiesOf(dir, handoffsFile(dir))).toContain(text)
+  })
+
+  it('hand-offs ledger: is not written over while it cannot be kept', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    writeHandoffs(dir, '{ not json')
+    const copySpy = vi
+      .spyOn(
+        UnreadableEntries.prototype as unknown as { copyOf(target: string): Promise<string> },
+        'copyOf',
+      )
+      .mockRejectedValueOnce(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }))
+    const store = openStorage(dir)
+    expect(await store.loadHandoffs()).toEqual([])
+    expect(store.workUnread).toBe(true)
+    expect(store.handoffsUnread).toBe(true)
+    expect(readFileSync(handoffsFile(dir), 'utf8')).toBe('{ not json')
+    await store.saveHandoffs([])
+    expect(readFileSync(handoffsFile(dir), 'utf8')).toBe('{ not json')
+    copySpy.mockRestore()
+
+    const again = openStorage(dir)
+    expect(await again.loadHandoffs()).toEqual([])
+    expect(copiesOf(dir, handoffsFile(dir))).toEqual(['{ not json'])
+  })
+
+  it('marks workUnread and mayHold when bots.db is damaged, and clears once the copy is removed', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const dbFile = path.join(dir, 'state', BOT_RECORDS_FILE)
+    mkdirSync(path.dirname(dbFile), { recursive: true })
+    writeFileSync(dbFile, 'not a sqlite database'.repeat(20))
+
+    const store = openStorage(dir)
+    expect(await store.loadRequests()).toEqual([])
+    const dbCopies = readdirSync(path.dirname(dbFile)).filter((name) =>
+      name.startsWith(`${BOT_RECORDS_FILE}.corrupt-`),
+    )
+    expect(dbCopies).toHaveLength(1)
+    expect(store.workUnread).toBe(true)
+    expect(store.requests.readWhole).toBe(false)
+    expect(store.requests.mayHold('any-request-id')).toBe(true)
+    expect(store.unreadable[0].notices()).toMatchObject([{ kind: 'botRecords', entries: null }])
+    await store.close()
+
+    // Deleting the corrupt copy lifts the hold on the next start.
+    for (const name of dbCopies) rmSync(path.join(path.dirname(dbFile), name))
+    const after = openStorage(dir)
+    expect(await after.loadRequests()).toEqual([])
+    expect(after.workUnread).toBe(false)
+    expect(after.requests.readWhole).toBe(true)
+    expect(after.requests.mayHold('any-request-id')).toBe(false)
+  })
+
+  it('notes a bots.db that corrupts while running without waiting for restart', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const stateDir = path.join(dir, 'state')
+    const real = localBotRecords(dir, () => {})
+    let corruptNext = false
+    const store = openStorage(dir, {
+      async call(name, params) {
+        if (corruptNext) {
+          corruptNext = false
+          writeFileSync(path.join(stateDir, `${BOT_RECORDS_FILE}.corrupt-live`), 'broken')
+          throw new BotRecordsError('damaged', 'corrupt')
+        }
+        return real.call(name, params)
+      },
+      close: () => real.close!(),
+    })
+    await store.loadRequests()
+    expect(store.workUnread).toBe(false)
+    expect(store.requests.mayHold('any-request-id')).toBe(false)
+
+    corruptNext = true
+    expect(await store.saveRequests([request(1)])).toBe(false)
+    expect(store.workUnread).toBe(true)
+    expect(store.requests.readWhole).toBe(false)
+    expect(store.requests.mayHold('any-request-id')).toBe(true)
+    expect(store.unreadable[0].notices()).toMatchObject([{ kind: 'botRecords', entries: null }])
   })
 })

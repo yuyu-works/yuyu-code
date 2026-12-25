@@ -2,7 +2,49 @@
   "name": "yuyu-plugin-api",
   "version": "1.0.0",
   "private": true,
-  "description": "Types for the scripts of Yuyu Code plugins, API version 1",
-  "types": "index.d.ts",
-  "license": "MIT"
+  "description": "Types and zero-dependency sandbox testing harness for Yuyu Code plugins (API v1)",
+  "license": "MIT",
+  "type": "module",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    },
+    "./testing": {
+      "types": "./testing.d.ts",
+      "import": "./testing.mjs"
+    },
+    "./capabilities.json": "./capabilities.json",
+    "./kettu-tools.json": "./kettu-tools.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.d.ts",
+    "v2.d.ts",
+    "contract.json",
+    "plugin.schema.json",
+    "capabilities.json",
+    "kettu-tools.json",
+    "files.d.ts",
+    "checks.mjs",
+    "testing.mjs",
+    "testing-background.mjs",
+    "testing-computer.mjs",
+    "testing-sessions.mjs",
+    "testing-tools.mjs",
+    "testing.d.ts",
+    "testing-fixtures.d.ts",
+    "create.mjs",
+    "template",
+    "kit.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test testing.test.mjs"
+  }
 }

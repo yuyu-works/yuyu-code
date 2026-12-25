@@ -6,6 +6,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readdir, readFile, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
   SYNC_DELETION_BACKUP_TTL_MS,
   SYNC_MAX_ALL_BACKUPS,
@@ -17,6 +18,7 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
+import { differingHostKeys } from './ssh-bookmarks'
 import { writeForSync } from './synced-files'
 
 const BACKUP_FILE_MODE = 0o600
@@ -42,23 +44,134 @@ export function computeSyncChecksum(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex')
 }
 
-/** Fields that earlier versions drop from an item before they send it back. */
-const LATER_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  model_provider: ['endpointsModified', 'routeId', 'modelsPicked'],
-  provider_key: ['addresses'],
-  routine: ['keepAllRunSessions'],
+type SyncedItem = Record<string, unknown>
+
+/** Marks single models of a provider, so beside the item it is the list of their IDs. */
+const PRICE_CLEARED = 'priceCleared'
+
+/**
+ * Fields that earlier versions drop from an item before they send it back, by the version that
+ * added them, the latest first. Whatever an item gains after a release is listed here.
+ */
+const LATER_FIELDS: Readonly<Record<string, readonly (readonly string[])[]>> = {
+  model_provider: [
+    ['modelEdits'],
+    [PRICE_CLEARED],
+    ['modelsPicked'],
+    ['endpointsModified', 'routeId'],
+  ],
+  provider_key: [['addresses']],
+  routine: [['hold'], ['keepAllRunSessions']],
+  bot_persona: [['ownTools', 'installedTools']],
 }
 
-function splitLaterFields(value: unknown): { rest: unknown; later: Record<string, unknown> } {
-  if (typeof value !== 'object' || value === null) return { rest: value, later: {} }
-  const names = LATER_FIELDS[(value as { kind?: string }).kind ?? '']
-  if (!names?.some((name) => name in value)) return { rest: value, later: {} }
-  const isLater = ([name]: [string, unknown]): boolean => names.includes(name)
-  const fields = Object.entries(value)
-  return {
-    rest: Object.fromEntries(fields.filter((field) => !isLater(field))),
-    later: Object.fromEntries(fields.filter(isLater)),
+export const LATER_FIELD_NAMES: readonly string[] = Object.values(LATER_FIELDS).flat(2)
+
+/** Those that the versions knew which kept no note of it. */
+const NAMES_WITHOUT_NOTE: readonly string[] = [
+  'endpointsModified',
+  'routeId',
+  'modelsPicked',
+  'addresses',
+  'keepAllRunSessions',
+]
+
+/** What the fields above say until somebody uses them. */
+const UNUSED: Readonly<Record<string, unknown>> = {
+  modelEdits: [],
+  hold: null,
+  keepAllRunSessions: false,
+  ownTools: [],
+  installedTools: true,
+}
+
+/**
+ * The kinds whose fields above the user sets like any other field. Those of a provider only tell
+ * where the rest of it comes from.
+ */
+const CHOSEN_KINDS: ReadonlySet<unknown> = new Set(['routine', 'bot_persona'])
+
+function kindOf(value: unknown): string {
+  return (value as { kind?: string } | null | undefined)?.kind ?? ''
+}
+
+function laterFieldsOf(value: unknown): readonly (readonly string[])[] {
+  return typeof value === 'object' ? (LATER_FIELDS[kindOf(value)] ?? []) : []
+}
+
+/** Whether a model of a provider has the mark, whatever it says. */
+function hasPriceMark(model: unknown): model is SyncedItem {
+  return typeof model === 'object' && model !== null && PRICE_CLEARED in model
+}
+
+function takeOut(item: SyncedItem, name: string): SyncedItem {
+  return Object.fromEntries(Object.entries(item).filter(([key]) => key !== name))
+}
+
+/** An item without one of the fields above, and what the field said. */
+function takeField(item: SyncedItem, name: string): { rest: SyncedItem; taken?: unknown } {
+  if (name !== PRICE_CLEARED) {
+    return name in item ? { rest: takeOut(item, name), taken: item[name] } : { rest: item }
   }
+  const models: unknown[] = Array.isArray(item.models) ? item.models : []
+  const marked = models.filter(hasPriceMark)
+  if (marked.length === 0) return { rest: item }
+  const rest = models.map((model) => (hasPriceMark(model) ? takeOut(model, PRICE_CLEARED) : model))
+  const ids = marked.filter((model) => model[PRICE_CLEARED] === true).map(({ id }) => id)
+  return { rest: { ...item, models: rest }, taken: ids }
+}
+
+function putField(item: SyncedItem, name: string, taken: unknown): SyncedItem {
+  if (name !== PRICE_CLEARED) return { ...item, [name]: taken }
+  if (!Array.isArray(taken) || !Array.isArray(item.models)) return item
+  const models: unknown[] = item.models
+  return {
+    ...item,
+    models: models.map((model) =>
+      typeof model === 'object' && model !== null && taken.includes((model as SyncedItem).id)
+        ? { ...model, [PRICE_CLEARED]: true }
+        : model,
+    ),
+  }
+}
+
+function splitLaterFields(value: unknown): { rest: unknown; later: SyncedItem } {
+  let rest = value as SyncedItem
+  const later: SyncedItem = {}
+  for (const name of laterFieldsOf(value).flat()) {
+    const split = takeField(rest, name)
+    if (split.rest === rest) continue
+    rest = split.rest
+    later[name] = split.taken
+  }
+  return { rest, later }
+}
+
+function without(item: SyncedItem, names: readonly string[]): SyncedItem {
+  return names.reduce((rest, name) => takeField(rest, name).rest, item)
+}
+
+function isUnused(item: SyncedItem, names: readonly string[]): boolean {
+  return names.every((name) => {
+    const { rest, taken } = takeField(item, name)
+    return rest === item || (name in UNUSED && isDeepStrictEqual(taken, UNUSED[name]))
+  })
+}
+
+/**
+ * The item as each earlier version that knows less of it keeps it, the earliest version last. What
+ * the user chose in the fields above is a change, so there is none without it.
+ */
+export function earlierForms(value: unknown): unknown[] {
+  const forms: unknown[] = []
+  let form = value as SyncedItem
+  for (const names of laterFieldsOf(value)) {
+    if (CHOSEN_KINDS.has(kindOf(value)) && !isUnused(form, names)) break
+    const before = without(form, names)
+    if (before !== form) forms.push(before)
+    form = before
+  }
+  return forms
 }
 
 /** The item as an earlier version keeps it, so what it only left out is no change of the user's. */
@@ -66,10 +179,64 @@ export function withoutLaterFields(value: unknown): unknown {
   return splitLaterFields(value).rest
 }
 
+/**
+ * An item here without the fields above that nobody used and that `known`, its last synced copy,
+ * lacks. An update fills them in, and sent along they would clear what was set on a computer that
+ * knew them earlier.
+ */
+export function withoutUnusedFields(value: unknown, known: unknown): unknown {
+  if (typeof known !== 'object' || known === null) return value
+  return laterFieldsOf(value).reduce((item, names) => {
+    const isKnown = without(known as SyncedItem, names) !== known
+    return isKnown || !isUnused(item, names) ? item : without(item, names)
+  }, value as SyncedItem)
+}
+
+/** The item with what its user chose, whichever version wrote it down. */
+export function chosenFieldsOf(value: unknown): unknown {
+  return CHOSEN_KINDS.has(kindOf(value))
+    ? withoutUnusedFields(value, {})
+    : withoutLaterFields(value)
+}
+
 /** Whether two versions of an item say different things in the fields above. */
 export function hasOtherLaterFields(a: unknown, b: unknown): boolean {
   const [mine, theirs] = [a, b].map((value) => computeSyncChecksum(splitLaterFields(value).later))
   return mine !== theirs
+}
+
+/** Whether the user has to choose between the fields above of two versions that both have them. */
+export function hasRivalFields(a: unknown, b: unknown): boolean {
+  if (!CHOSEN_KINDS.has(kindOf(a)) || kindOf(a) !== kindOf(b)) return false
+  const [mine, theirs] = [a, b].map((value) => splitLaterFields(value).later)
+  return Object.keys(mine!).some(
+    (name) => name in theirs! && !isDeepStrictEqual(mine![name], theirs![name]),
+  )
+}
+
+/** Whether an item here has fields above that `known` lacks, as a copy of an earlier version does. */
+export function hasMoreLaterFields(value: unknown, known: unknown): boolean {
+  const { later } = splitLaterFields(known)
+  return Object.keys(splitLaterFields(value).later).some((name) => !(name in later))
+}
+
+/**
+ * Whether the fields above are news for the cloud, which has the item as `known`. What this
+ * computer sent before it knew them goes out once more, and so does what the user chose in them
+ * once an earlier version has left it out.
+ */
+export function hasLaterNews(value: unknown, known: unknown, isOwn: boolean): boolean {
+  return (isOwn || CHOSEN_KINDS.has(kindOf(value))) && hasOtherLaterFields(value, known)
+}
+
+/**
+ * Whether the cloud may have more of an item than the version that took it, which knew only the
+ * fields above in `known`.
+ */
+export function mayLackLaterFields(value: unknown, known = NAMES_WITHOUT_NOTE): boolean {
+  return laterFieldsOf(value)
+    .flat()
+    .some((name) => !known.includes(name))
 }
 
 /** yuyu: An item on its way, with the fields above beside it. */
@@ -84,14 +251,27 @@ export interface SentItem {
  */
 export function sentItem(value: unknown): SentItem {
   const { rest, later } = splitLaterFields(value)
-  return rest === value ? { value } : { value: rest, laterFields: later }
+  const sent = withKeyTime(rest)
+  return rest === value ? { value: sent } : { value: sent, laterFields: later }
+}
+
+/**
+ * yuyu: An SSH bookmark with a time in its host key. An earlier version keeps the key as it comes
+ * and hands it to phones, and the iPhone app shows no servers at all when one key has no time.
+ */
+function withKeyTime(value: unknown): unknown {
+  if (kindOf(value) !== 'ssh_bookmark') return value
+  const { hostKey } = value as { hostKey?: object }
+  return hostKey ? { ...(value as object), hostKey: { ...hostKey, verifiedAt: 0 } } : value
 }
 
 /** yuyu: The item that came in, whole again. */
 export function receivedItem({ value, laterFields }: SentItem): unknown {
-  if (!laterFields || typeof value !== 'object' || value === null) return value
-  const { kind } = value as { kind?: string }
-  return { ...value, ...splitLaterFields({ ...laterFields, kind }).later }
+  if (!laterFields || typeof laterFields !== 'object') return value
+  return laterFieldsOf(value)
+    .flat()
+    .filter((name) => Object.hasOwn(laterFields, name))
+    .reduce((item, name) => putField(item, name, laterFields[name]), value as SyncedItem)
 }
 
 /** 单个标量偏好字段的 LWW 版本记录。 */
@@ -247,9 +427,7 @@ export function createTombstoneRecord<T = unknown>(params: {
  */
 function isUnchangedSince({ value, checksum }: CollectionItemRecord, base: string | null): boolean {
   if (base === null) return false
-  if (checksum === base) return true
-  const before = withoutLaterFields(value)
-  return before !== value && computeSyncChecksum(before) === base
+  return checksum === base || earlierForms(value).some((form) => computeSyncChecksum(form) === base)
 }
 
 /** 判断墓碑在 `now` 时刻是否仍处于有效期内。 */
@@ -271,7 +449,7 @@ export interface MergeCollectionItemResult<T = unknown> {
  * Merges one item:
  * 1. Equal content merges without a conflict;
  * 2. A side unchanged since both last agreed takes the other one;
- * 3. A deletion, however old, beats an unchanged copy, so nothing deleted comes back;
+ * 3. A deletion, however old, beats the very content it deleted, so nothing deleted comes back;
  * 4. Changes on both sides, or a change against a deletion, keep the copy here and leave the
  *    choice to the user as a `SyncConflictCopy`.
  */
@@ -329,12 +507,10 @@ export function mergeCollectionItem<T = unknown>(
   if (l.deleted !== r.deleted) {
     const tomb = l.deleted ? l : r
     const live = l.deleted ? r : l
-    // A deletion counts however old it is: only content changed since both sides agreed outlives
-    // it, and then the user decides.
-    const liveUnchangedSinceBase =
-      isUnchangedSince(live, tomb.baseChecksum) || isUnchangedSince(live, live.baseChecksum)
-
-    if (liveUnchangedSinceBase) {
+    // A deletion counts however old it is, but only for the very content it deleted. Anything else
+    // was never part of it, whatever the clocks say, and then the user decides; so it is when the
+    // deletion does not tell what it deleted.
+    if (isUnchangedSince(live, tomb.baseChecksum)) {
       return {
         winner: tomb === r ? 'remote' : 'local',
         record: {
@@ -388,7 +564,10 @@ export function mergeCollectionItem<T = unknown>(
   const localModified = !isUnchangedSince(l, l.baseChecksum)
   const remoteModified = !isUnchangedSince(r, l.baseChecksum)
 
-  if (!localModified && remoteModified) {
+  // Only the user can tell which of two host keys is the right one.
+  const hostKeysDiffer = remoteModified && differingHostKeys(l.value, r.value) !== null
+
+  if (!localModified && remoteModified && !hostKeysDiffer) {
     return {
       winner: 'remote',
       record: {
@@ -413,6 +592,7 @@ export function mergeCollectionItem<T = unknown>(
   if (
     l.value !== null &&
     r.value !== null &&
+    !hasRivalFields(l.value, r.value) &&
     computeSyncChecksum(withoutLaterFields(l.value)) ===
       computeSyncChecksum(withoutLaterFields(r.value))
   ) {
@@ -517,7 +697,8 @@ function snapshotOf(value: unknown): SyncBackupSnapshot | null {
 
 /**
  * 本地落盘前增量快照与一键回滚存储：
- * 每次把远端同步变更写入本机前先原子保存一份快照，按时间保留最近 `maxBackups` 份（默认 10 份）。
+ * 每次把远端同步变更写入本机前先原子保存一份快照，按时间保留最近 `maxBackups` 份（默认 10 份）；
+ * 自动同步产生的快照单独计数，不会顶掉手动同步前的快照。
  */
 export class SyncBackupStore<TState = Record<string, unknown>> {
   private readonly indexPath: string
@@ -579,6 +760,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     optionalDomains?: SyncOptionalDomains
     itemCount: number
     state: TState
+    automatic?: boolean
     now?: number
     hasDeletions?: boolean
   }): Promise<SyncBackupSnapshot> {
@@ -595,6 +777,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
         ...(params.optionalDomains ? { optionalDomains: { ...params.optionalDomains } } : {}),
         itemCount: params.itemCount,
         sizeBytes: 0,
+        ...(params.automatic ? { automatic: true as const } : {}),
         ...(params.hasDeletions ? { hasDeletions: true } : {}),
       },
       state: structuredClone(params.state),
@@ -611,17 +794,25 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     )
 
     const updated = [snapshot, ...existing.filter((item) => item.id !== id)]
-    const kept = updated
-      .filter(
-        (item, index) =>
-          index < Math.max(1, this.maxBackups) ||
-          (item.hasDeletions && createdAt - item.createdAt < SYNC_DELETION_BACKUP_TTL_MS),
-      )
-      .slice(0, SYNC_MAX_ALL_BACKUPS)
-    const evicted = updated.filter((item) => !kept.includes(item))
+    const limit = Math.min(Math.max(1, this.maxBackups), SYNC_MAX_ALL_BACKUPS)
+    const latest = [true, false].flatMap((automatic) =>
+      updated.filter((item) => Boolean(item.automatic) === automatic).slice(0, limit),
+    )
+    // The latest of each kind come first: those of deletions share what is left of the limit.
+    const ofDeletions = updated.filter(
+      (item) =>
+        !latest.includes(item) &&
+        item.hasDeletions &&
+        createdAt - item.createdAt < SYNC_DELETION_BACKUP_TTL_MS,
+    )
+    const kept = new Set([
+      ...latest,
+      ...ofDeletions.slice(0, Math.max(0, SYNC_MAX_ALL_BACKUPS - latest.length)),
+    ])
+    const evicted = updated.filter((item) => !kept.has(item))
 
     try {
-      await this.writeIndex(kept)
+      await this.writeIndex(updated.filter((item) => kept.has(item)))
     } catch (error) {
       await rm(this.snapshotPath(id), { force: true }).catch(() => undefined)
       throw error
@@ -658,12 +849,4 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     await restore(structuredClone(stored.state), stored.snapshot)
     return stored.snapshot
   }
-}
-
-/** Whether a conflicted item can be saved a second time under another name. */
-export function canCopyConflictValue(domain: ConfigSyncDomain, value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false
-  const item = value as { kind?: unknown; body?: unknown; content?: unknown }
-  if (domain === 'memory') return item.kind === 'memory' && typeof item.body === 'string'
-  return (domain === 'commands-roles' || domain === 'workflows') && typeof item.content === 'string'
 }

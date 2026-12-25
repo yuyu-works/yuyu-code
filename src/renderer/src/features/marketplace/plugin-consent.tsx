@@ -1,13 +1,19 @@
 import type { ReactNode } from 'react'
 import {
   Alert02Icon,
+  ClipboardIcon,
+  Clock01Icon,
   Download01Icon,
   FlashIcon,
   Folder01Icon,
   GlobeIcon,
   Image01Icon,
   InformationCircleIcon,
+  KeyboardIcon,
+  LinkSquare02Icon,
   Message01Icon,
+  Notification01Icon,
+  PuzzleIcon,
   Shield01Icon,
   SidebarLeftIcon,
   ViewIcon,
@@ -29,6 +35,7 @@ export function Line({
   title,
   note,
   risk,
+  alarming = risk === 'high',
   tag,
   end,
 }: {
@@ -36,6 +43,8 @@ export function Line({
   title: ReactNode
   note?: ReactNode
   risk?: 'high' | 'caution'
+  /** Draws the sentence itself as a warning. */
+  alarming?: boolean
   tag?: ReactNode
   end?: ReactNode
 }) {
@@ -49,7 +58,11 @@ export function Line({
           <span>{title}</span>
           {tag}
         </div>
-        {note && <div className="mx-sheet-li__s">{note}</div>}
+        {note && (
+          <div className="mx-sheet-li__s" data-alarming={alarming || undefined}>
+            {note}
+          </div>
+        )}
       </div>
       {end && <span className="k-plug-line__end">{end}</span>}
     </div>
@@ -81,6 +94,15 @@ export function Group({
   )
 }
 
+const PERMISSION_ICON: Partial<Record<string, IconSvgElement>> = {
+  background: Clock01Icon,
+  'system.notify': Notification01Icon,
+  'system.open': LinkSquare02Icon,
+  'system.clipboard': ClipboardIcon,
+  'system.shortcuts': KeyboardIcon,
+  'plugins.call': PuzzleIcon,
+}
+
 /** A permission as the consent sheet lists it; caution and high risk carry inline risk labels. */
 export function PermissionLine({ row }: { row: PermissionRow }) {
   const { t } = useTranslation('marketplace')
@@ -88,15 +110,17 @@ export function PermissionLine({ row }: { row: PermissionRow }) {
   const caution = row.risk === 'caution'
   const icon = row.domain
     ? GlobeIcon
-    : row.permission.includes('session') || row.permission.includes('read')
-      ? ViewIcon
-      : high
-        ? Shield01Icon
-        : InformationCircleIcon
+    : (PERMISSION_ICON[row.permission] ??
+      (row.permission.includes('session') || row.permission.includes('read')
+        ? ViewIcon
+        : high
+          ? Shield01Icon
+          : InformationCircleIcon))
   return (
     <Line
       icon={icon}
       risk={high ? 'high' : caution ? 'caution' : undefined}
+      alarming={high}
       title={
         row.domain
           ? t('installSheet.plugin.connectDomainTitle', { domain: row.domain })
@@ -115,9 +139,13 @@ export function PermissionLine({ row }: { row: PermissionRow }) {
           </span>
         ) : undefined
       }
-      note={t(row.descriptionKey as 'plugin.permission.tools.description', {
-        domain: row.domain ?? undefined,
-      })}
+      note={
+        row.domain
+          ? t('installSheet.plugin.connectDomainDetail')
+          : t(row.descriptionKey as 'plugin.permission.tools.description', {
+              domain: row.domain ?? undefined,
+            })
+      }
     />
   )
 }
@@ -169,6 +197,7 @@ export function PermissionList({ names }: { names: string[] }) {
               note={ui ? t(`plugin-pages:permissions.${ui.key}.description`) : undefined}
               icon={ui ? ui.icon : Shield01Icon}
               risk={risk === 'normal' ? undefined : risk}
+              alarming={risk === 'high'}
               tag={
                 risk &&
                 risk !== 'normal' && (
@@ -282,6 +311,7 @@ export function PluginAccess({
               icon={Shield01Icon}
               title={languageText(secret.title, currentLocale()) || secret.key}
               risk={secret.access === 'read' ? 'high' : undefined}
+              alarming={secret.access === 'read'}
               note={
                 secret.access === 'read' ? (
                   <>

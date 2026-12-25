@@ -25,6 +25,7 @@ import {
   migrateCodeSize,
   normalizeAppIcon,
   normalizeTextSize,
+  normalizeUiSize,
   normalizeTrayIconColor,
   normalizeTrayIconStyle,
   normalizeToolbarSettings,
@@ -37,6 +38,8 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
+import { readPluginNoticeChoices } from '@shared/plugin-notice-choices'
+import { readPluginSlotChoices } from '@shared/plugin-slot-key'
 import { readTrayWidgets } from '@shared/tray-widgets'
 import { sanitizeShortcutOverrides, sanitizeToggleWindowShortcut } from '@shared/shortcuts'
 import type { LinkState } from '@shared/remote/link'
@@ -56,10 +59,12 @@ export interface SettingsLink {
 type Section = Exclude<
   keyof SettingsFile,
   | 'version'
+  | 'unread'
   | 'agentRegistrationVersion'
   | 'remoteDirectVersion'
   | 'startedSessionsLimitsVersion'
   | 'usageLogsVersion'
+  | 'projectMoves'
 >
 
 /** The keys this browser keeps, by section: every key the host does not take. */
@@ -67,10 +72,12 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
   (Object.keys(DEFAULT_SETTINGS) as (keyof SettingsFile)[]).flatMap((section) => {
     if (
       section === 'version' ||
+      section === 'unread' ||
       section === 'agentRegistrationVersion' ||
       section === 'remoteDirectVersion' ||
       section === 'startedSessionsLimitsVersion' ||
       section === 'usageLogsVersion' ||
+      section === 'projectMoves' ||
       section === 'hostWorkspaces'
     ) {
       return []
@@ -294,6 +301,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     effortStyle: isEffortStyle(next.appearance.effortStyle)
       ? next.appearance.effortStyle
       : DEFAULT_SETTINGS.appearance.effortStyle,
+    uiSize: normalizeUiSize(next.appearance.uiSize) ?? DEFAULT_SETTINGS.appearance.uiSize,
     textSize:
       normalizeTextSize(
         rawAppearance && 'textSize' in rawAppearance
@@ -319,6 +327,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
+    pluginSlots: readPluginSlotChoices(next.appearance.pluginSlots),
     ...toolbar,
     trayWidgets: readTrayWidgets(next.appearance.trayWidgets),
     agentIcons: readAgentIcons(next.appearance.agentIcons),
@@ -348,6 +357,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     soundTiming: isNotificationSoundTiming(next.notifications.soundTiming)
       ? next.notifications.soundTiming
       : DEFAULT_SETTINGS.notifications.soundTiming,
+    pluginKinds: readPluginNoticeChoices(next.notifications.pluginKinds),
     sounds: normalizeNotificationSounds(
       givenSounds
         ? { ...settings.notifications.sounds, ...givenSounds }
@@ -367,6 +377,9 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
   next.shortcuts = {
     overrides: sanitizeShortcutOverrides(givenOverrides),
     toggleWindow: sanitizeToggleWindowShortcut(givenToggleWindow),
+    // A browser captures no screen, so these stay as they are.
+    captureArea: settings.shortcuts.captureArea,
+    captureAreaGlobal: settings.shortcuts.captureAreaGlobal,
   }
   next.hostWorkspaces = sanitizeHostWorkspaces(
     patch.hostWorkspaces !== undefined ? patch.hostWorkspaces : settings.hostWorkspaces,

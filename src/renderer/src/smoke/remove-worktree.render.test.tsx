@@ -152,4 +152,20 @@ describe.each([
     expect(root.textContent).toContain(text.after)
     expect(page.queryByRole('button', { name: text.remove })).not.toBeNull()
   })
+
+  it('keeps branch unpushed count separate when the host also reports unsaved detached commits', async () => {
+    const { root, page } = await ask(
+      inspected({
+        unpushed: 1,
+        unsavedHead: true,
+        unsaved: { branch: null, count: 2, commits: [{ oid: HEAD, subject: 'wip' }] },
+        loose: { count: 2, head: HEAD },
+      }),
+    )
+    expect(root.textContent).toContain(text.loose)
+    expect(root.textContent).toContain(text.unpushed)
+    expect(root.textContent).not.toContain('wip')
+    expect(page.queryByRole('button', { name: text.remove })).toBeNull()
+    expect(page.queryByRole('button', { name: text.branch })).not.toBeNull()
+  })
 })

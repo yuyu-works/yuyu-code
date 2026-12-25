@@ -9,7 +9,7 @@ import {
 import type { ProcessedImage } from '@shared/plugin-media'
 import type { PluginPlatform } from '@shared/plugin-platform'
 import type { ProfileRow } from '@shared/plugin-profiles'
-import type { TestFixtures, TestJob } from '../../../packages/plugin-api/testing'
+import type { TestFixtures, TestJob } from '../../../packages/plugin-api/testing-fixtures'
 import { PluginJobs, type JobExecuteReply } from '../../agent-host/plugin-runtime/jobs'
 import type { PluginMedia } from '../../agent-host/plugin-runtime/media'
 import type { PluginProfileDeps } from '../../agent-host/plugin-runtime/profiles-api'

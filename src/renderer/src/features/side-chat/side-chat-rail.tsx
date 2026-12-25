@@ -57,17 +57,26 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
 import { Markdown } from '@renderer/features/session/markdown'
 import { pastedImages, utf8ByteLength } from '@renderer/features/session/composer/attachments'
 import { QueueButton, SendButton } from '@renderer/features/session/composer/send-button'
 import { useStableCallback } from '@renderer/features/session/composer/use-stable-callback'
+import { MessagePicture } from '@renderer/features/session/media/message-picture'
+import {
+  draggedPicture,
+  pictureError,
+  pictureFile,
+  type MessagePictureRef,
+} from '@renderer/features/session/media/picture-source'
 import { useStoredImage } from '@renderer/features/session/media/stored-image'
 import { isQueueSendNowShortcut } from '@renderer/features/session/queue-send'
 import {
   attachReturnAnchor,
-  itemAtTop,
+  attachScaleHold,
   leaveThread,
+  placeAtTop,
   readingPosition,
   sideChatPlace,
 } from '@renderer/features/session/reading-position'
@@ -75,6 +84,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneBody, PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { formatShortcut, isMac, isMod } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import {
@@ -93,6 +103,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import {
   askSide,
   attachSideImages,
+  attachSidePicture,
   captureSideDraft,
   clearSubmittedSideDraft,
   editQueuedSide,
@@ -103,6 +114,7 @@ import {
   setSideDraft,
   steerSide,
   storedImageInputs,
+  takeSideChatFocus,
   unqueueSide,
   useSideChatStore,
   type SideDraftImage,
@@ -114,6 +126,7 @@ import { SideChatControls } from './side-chat-controls'
 import { sideModelLabel, sideOverridesDifferFromSession } from './side-chat-options'
 import './side-chat.css'
 import { rowGlide } from '@renderer/lib/row-glide'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 
 const QUEUE_GLIDE = rowGlide('.kc-qi', ':has(:focus-visible)')
 
@@ -123,7 +136,8 @@ const NO_DRAFT_IMAGES: readonly SideDraftImage[] = []
 const NO_CONFIG: readonly ConfigOption[] = []
 // An answer this close to the bottom keeps the column following it as it grows.
 const FOLLOW_PX = 80
-const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files')
+const carriesImages = (event: DragEvent) =>
+  event.dataTransfer.types.includes('Files') || draggedPicture(event.dataTransfer) !== null
 
 interface Props {
   sessionId: string
@@ -188,6 +202,7 @@ const SideDraftTextarea = memo(function SideDraftTextarea({
       value={text}
       placeholder={placeholder}
       aria-label={ariaLabel}
+      data-side-chat-input={sessionId}
       onChange={onChange}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
@@ -362,8 +377,8 @@ const SideChat = memo(function SideChat({
   const atImageLimit = draftImages.length >= SIDE_IMAGE_LIMIT
 
   useEffect(() => {
-    if (focusAsked > 0) input.current?.focus()
-  }, [focusAsked])
+    if (focusAsked > 0 && takeSideChatFocus(sessionId)) input.current?.focus()
+  }, [focusAsked, sessionId])
 
   // Follows the newest answer while the reader is at the bottom, and always to a new question.
   const count = entries.length
@@ -388,17 +403,29 @@ const SideChat = memo(function SideChat({
         content: column,
         itemKey: place.item,
         offset: place.offset,
+        block: place.block,
         onPositioned: () => {},
         onFallbackEnd: () => {},
         onDone: () => {},
       })
     }
+    const hold = attachScaleHold({
+      viewport: box,
+      content: column,
+      toEnd: () => {
+        box.scrollTop = box.scrollHeight
+      },
+    })
+    const onScroll = (): void => void hold.scrolled()
+    box.addEventListener('scroll', onScroll, { passive: true })
     return () => {
+      box.removeEventListener('scroll', onScroll)
+      hold.dispose()
       stopReturn.current?.()
       stopReturn.current = null
       // A deleted session leaves the list before its pane closes, and keeps no place.
       if (!useSessionsStore.getState().byId[sessionId]) return
-      const top = itemAtTop(box, column, { edgeThreshold: FOLLOW_PX, detached: true })
+      const top = placeAtTop(box, column, { edgeThreshold: FOLLOW_PX, detached: true })
       leaveThread(key, top && { ...top, entry: top.item, from: null, older: null })
     }
   }, [sessionId, listed])
@@ -454,6 +481,10 @@ const SideChat = memo(function SideChat({
       runningNow ? mode : undefined,
       images,
       askOverrides,
+      () => {
+        if (submittedDraft) clearSubmittedSideDraft(targetSessionId, submittedDraft)
+        setError(null)
+      },
     )
       .then((result) => {
         if (submittedDraft) {
@@ -464,7 +495,7 @@ const SideChat = memo(function SideChat({
           toast(t('sideChat.steerFallbackQueued'), undefined, { tone: 'info' })
         }
       })
-      .catch((reason: unknown) => setError(errorMessage(reason)))
+      .catch((reason: unknown) => setError(sendErrorMessage(reason)))
       .finally(() => setSending(false))
   }
 
@@ -493,6 +524,21 @@ const SideChat = memo(function SideChat({
     }
   }
 
+  const addPicture = useStableCallback((picture: MessagePictureRef) => {
+    if (takesImages === false) {
+      setError(t('sideChat.images.unsupported', { agent: targetAgentName }))
+      return
+    }
+    setError(null)
+    attachSidePicture(sessionId, picture, () => pictureFile(picture)).then(
+      (added) => {
+        if (!added) setError(t('sideChat.images.limit', { max: SIDE_IMAGE_LIMIT }))
+      },
+      (reason: unknown) => setError(pictureError(reason)),
+    )
+    input.current?.focus()
+  })
+
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const data = event.clipboardData
     if (!data) return
@@ -512,7 +558,7 @@ const SideChat = memo(function SideChat({
   }
 
   const onDragEnter = (event: DragEvent<HTMLDivElement>) => {
-    if (!carriesFiles(event)) return
+    if (!carriesImages(event)) return
     event.preventDefault()
     event.stopPropagation()
     dragDepth.current += 1
@@ -520,25 +566,30 @@ const SideChat = memo(function SideChat({
   }
 
   const onDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (!carriesFiles(event)) return
+    if (!carriesImages(event)) return
     event.preventDefault()
     event.stopPropagation()
     event.dataTransfer.dropEffect = takesImages === false ? 'none' : 'copy'
   }
 
   const onDragLeave = (event: DragEvent<HTMLDivElement>) => {
-    if (!carriesFiles(event)) return
+    if (!carriesImages(event)) return
     event.stopPropagation()
     dragDepth.current = Math.max(0, dragDepth.current - 1)
     if (dragDepth.current === 0) setDragOver(false)
   }
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
-    if (!carriesFiles(event)) return
+    if (!carriesImages(event)) return
     event.preventDefault()
     event.stopPropagation()
     dragDepth.current = 0
     setDragOver(false)
+    const picture = draggedPicture(event.dataTransfer)
+    if (picture) {
+      addPicture(picture)
+      return
+    }
     const files = [...event.dataTransfer.files]
     if (files.length > 0) {
       addFiles(files)
@@ -597,7 +648,7 @@ const SideChat = memo(function SideChat({
         'queue',
         storedImageInputs(item.images),
         itemOverrides,
-      ).catch((reason: unknown) => offerUndo(item, errorMessage(reason)))
+      ).catch((reason: unknown) => offerUndo(item, sendErrorMessage(reason)))
     } else {
       const block = queuedSideBlock(sessionId, item)
       if (block !== null) {
@@ -772,6 +823,7 @@ const SideChat = memo(function SideChat({
                 ownAgent={agentId}
                 sessionConfig={sessionConfig}
                 onRetry={handleRetryEntry}
+                onAddPicture={addPicture}
                 canRetry={!keptPage && !answering && !sending}
               />
             ))}
@@ -1100,6 +1152,7 @@ const SideEntry = memo(function SideEntry({
   ownAgent,
   sessionConfig,
   onRetry,
+  onAddPicture,
   canRetry,
 }: {
   sessionId: string
@@ -1110,9 +1163,11 @@ const SideEntry = memo(function SideEntry({
   ownAgent: AgentId
   sessionConfig: readonly ConfigOption[]
   onRetry: (entryId: string) => void
+  onAddPicture: (picture: MessagePictureRef) => void
   canRetry: boolean
 }) {
   const { t } = useTranslation('session')
+  const levelName = useLevelName()
   const allOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const { providers: hostProviders } = useHostModelProviders(hostId)
   const [copied, setCopied] = useState(false)
@@ -1132,7 +1187,7 @@ const SideEntry = memo(function SideEntry({
           hostProviders,
         )
       : null,
-    entry.effort ?? null,
+    entry.effort ? levelName(entry.effort) : null,
     entry.fast === true
       ? t('sideChat.controls.fast')
       : entry.fast === false
@@ -1165,7 +1220,7 @@ const SideEntry = memo(function SideEntry({
   }
 
   const copy = () => {
-    void navigator.clipboard.writeText(entry.answer).then(() => {
+    void copyOrTell(entry.answer, () => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })
@@ -1188,6 +1243,7 @@ const SideEntry = memo(function SideEntry({
             projectPath={projectPath}
             entryId={entry.id}
             images={entry.images}
+            onAdd={onAddPicture}
           />
         )}
         {entry.question !== '' && <p className="kc-q__text">{entry.question}</p>}
@@ -1249,6 +1305,7 @@ const SideEntry = memo(function SideEntry({
                     projectPath={projectPath}
                     entryId={steer.id}
                     images={steer.images}
+                    onAdd={onAddPicture}
                   />
                 )}
                 {steer.question !== '' && <p className="kc-q__text">{steer.question}</p>}
@@ -1570,42 +1627,55 @@ function SideSentImages({
   projectPath,
   entryId,
   images,
+  onAdd,
 }: {
   sessionId: string
   projectPath: string | null
   entryId: string
   images: readonly SideChatImage[]
+  onAdd: (picture: MessagePictureRef) => void
 }) {
   return (
     <div className="kc-q__images">
       {images.map((img) => (
-        <button
+        <MessagePicture
           key={img.id}
-          type="button"
-          className="kc-q__img"
-          title={`${img.name} · ${bytes(img.size)}`}
-          aria-label={img.name}
-          onClick={(event) =>
-            openViewer({
-              sessionId,
-              projectPath,
-              draft: null,
-              item: {
-                key: `side:${entryId}:${img.id}`,
-                source: { kind: 'stored', hash: img.blob },
-                name: img.name,
-                alt: '',
-              },
-              from: event.currentTarget,
-            })
-          }
+          picture={{
+            source: { kind: 'stored', hash: img.blob },
+            sessionId,
+            projectPath,
+            name: img.name,
+            thumb: img.thumb,
+          }}
+          onAdd={onAdd}
         >
-          {img.thumb ? (
-            <img src={img.thumb} alt={img.name} draggable={false} className="kc-img__pic" />
-          ) : (
-            <SideStoredThumb sessionId={sessionId} blob={img.blob} alt={img.name} />
-          )}
-        </button>
+          <button
+            type="button"
+            className="kc-q__img"
+            title={`${img.name} · ${bytes(img.size)}`}
+            aria-label={img.name}
+            onClick={(event) =>
+              openViewer({
+                sessionId,
+                projectPath,
+                draft: null,
+                item: {
+                  key: `side:${entryId}:${img.id}`,
+                  source: { kind: 'stored', hash: img.blob },
+                  name: img.name,
+                  alt: '',
+                },
+                from: event.currentTarget,
+              })
+            }
+          >
+            {img.thumb ? (
+              <img src={img.thumb} alt={img.name} draggable={false} className="kc-img__pic" />
+            ) : (
+              <SideStoredThumb sessionId={sessionId} blob={img.blob} alt={img.name} />
+            )}
+          </button>
+        </MessagePicture>
       ))}
     </div>
   )

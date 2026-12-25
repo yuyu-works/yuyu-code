@@ -1,12 +1,21 @@
 // What a plugin's script may call on the agent host, and the one check every call goes through.
 
-import { domainCovers, hasPermission, networkDomain } from '@shared/plugins'
+import type { GitStatus } from '@shared/git'
+import {
+  domainCovers,
+  hasPermission,
+  networkDomain,
+  type InstalledYuyuPlugin,
+} from '@shared/plugins'
+import type { PluginActivityFact } from './activity'
+import { isPublicHost } from './public-address'
 
 /**
  * The permission a call needs: null for none, `network` for any `network:<domain>` permission
- * (the call checks the domain itself), or exactly the one named.
+ * (the call checks the domain itself), exactly the one named, or any one of a list, where the call
+ * itself holds each to what it allows.
  */
-export type CallPermission = string | null
+export type CallPermission = string | readonly string[] | null
 
 /**
  * Host-owned call chain context established per user page action or trusted tool invocation and
@@ -36,6 +45,8 @@ export interface PluginCallContext {
   invocation?: PluginInvocationContext
   /** Whether the installed plugin declares `syncBackend`. */
   syncBackend?: boolean
+  /** Keeps what the call reached, for the plugin's page. */
+  record?: (fact: PluginActivityFact) => void
 }
 
 /**
@@ -80,8 +91,14 @@ export function missingPermission(
   granted: readonly string[],
 ): string | null {
   if (permission === null) return null
+  if (typeof permission !== 'string') {
+    return permission.some((item) => hasPermission(granted, item))
+      ? null
+      : permission.join('" or "')
+  }
   if (permission === 'network') {
     return hasPermission(granted, 'network.custom') ||
+      hasPermission(granted, 'network:*') ||
       granted.some((item) => networkDomain(item) !== null)
       ? null
       : 'network:<domain>'
@@ -98,6 +115,10 @@ export function optionalPermission(
   args: unknown[],
 ): string | undefined {
   if (!permission || !optional.length) return
+  if (typeof permission !== 'string') {
+    if (permission.some((item) => hasPermission(granted, item))) return
+    return permission.find((item) => optional.includes(item))
+  }
   if (permission !== 'network') {
     return !hasPermission(granted, permission) && optional.includes(permission)
       ? permission
@@ -106,13 +127,17 @@ export function optionalPermission(
   // A grant for one domain must not suppress the prompt for a different domain.
   const input = args[0]
   const address =
-    name === 'network.ws.open' && input && typeof input === 'object' && 'url' in input
+    (name === 'network.ws.open' || name === 'network.upload') &&
+    input &&
+    typeof input === 'object' &&
+    'url' in input
       ? input.url
       : input
   if (typeof address !== 'string' || name === 'network.ws.send' || name === 'network.ws.close')
     return
   const url = URL.parse(address)
   if (!url || url.username || url.password) return
+  if (hasPermission(granted, 'network:*') && isPublicHost(url.hostname)) return
   if (grantedDomains(granted).some((domain) => domainCovers(domain, url.hostname))) return
   const exact = `network:${url.hostname}`
   if (optional.includes(exact)) return exact
@@ -133,4 +158,36 @@ export function grantedDomains(granted: readonly string[]): string[] {
     const domain = networkDomain(item)
     return domain === null ? [] : [domain]
   })
+}
+
+/** What a part of Kettu adds to a plugin's page, beside what the plugin's record says. */
+export type PluginPageParts = Pick<InstalledYuyuPlugin, 'listeners' | 'background' | 'shortcuts'>
+
+/**
+ * The calls of one part of Kettu, with what it must clean up. A part lives in a module of its own
+ * under `domains/`, and `host/plugin-domains.ts` lists them all.
+ */
+export interface PluginDomain {
+  calls: Readonly<Record<string, PluginApiCall>>
+  /**
+   * The host has loaded what it keeps, before any script runs or session starts. `ready` is when
+   * the rest of its start-up is done too, from which on plugins may work by themselves.
+   */
+  start?(ready: Promise<void>): Promise<void>
+  /**
+   * Which plugins are installed or on, or the version of one, may have changed, and the scripts
+   * that may run are listed again. Never before `start` is done.
+   */
+  listed?(): Promise<void>
+  /** The user changed a setting or secret of a plugin, or opened its listeners to the network. */
+  changed?(pluginId: string, what: 'settings' | 'lan'): Promise<void>
+  page?(pluginId: string): PluginPageParts
+  /** The plugin's script is loaded; also called again while it stays so. */
+  loaded?(pluginId: string): void
+  /** The plugin's script is no longer loaded: what it opened, started or listens on ends here. */
+  stopped?(pluginId: string): void
+  /** The host is going away; it waits a short while for what a promise stands for. */
+  dispose?(): void | Promise<void>
+  /** The Git service saw a repository it watches change. */
+  gitChanged?(status: GitStatus): void | Promise<void>
 }

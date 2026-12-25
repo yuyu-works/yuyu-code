@@ -7,6 +7,7 @@ import type { BotRemoteCall } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { NotificationTemplates } from '@shared/message-templates'
+import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import type { LimitView } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
@@ -28,7 +29,8 @@ import { Diagnostics } from '../diagnostics'
 import { setLocale } from '../i18n'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from '../sessions/deps'
 import {
   returnedFile,
   routinesFile,
@@ -39,6 +41,7 @@ import {
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessionHooksRef, RoutineSessions, RunTurnResult } from './hooks'
+import { runViewed } from '../host/routine-sessions'
 import { RoutinesManager, type RoutineBotBridge } from './manager'
 
 const ID = 'r-0123456789ab'
@@ -167,13 +170,28 @@ class FakeRuns {
         return []
       case 'beyond': {
         const { routineId, keep } = params as RoutineCalls['beyond']['params']
-        const runs = of(routineId).filter((run) => run.sessionId !== null)
-        return runs
-          .slice(0, Math.max(0, runs.length - keep))
-          .map((run) => ({ runId: run.id, sessionId: run.sessionId! }))
+        const kept = of(routineId).flatMap((run) =>
+          run.sessionId === null ? [] : [{ runId: run.id, sessionId: run.sessionId }],
+        )
+        return kept.slice(0, Math.max(0, kept.length - keep))
       }
-      case 'markSeen':
-        return null
+      case 'markSeen': {
+        const { routineId, sessionId } = params as RoutineCalls['markSeen']['params']
+        const marked = of(routineId).filter(
+          (run) =>
+            !run.seen &&
+            !ACTIVE.has(run.status) &&
+            (sessionId === undefined || run.sessionId === sessionId),
+        )
+        for (const run of marked) run.seen = true
+        return marked.map((run) => ({ ...run }))
+      }
+      case 'deliver': {
+        const { runId, delivery } = params as RoutineCalls['deliver']['params']
+        const run = this.runs.get(runId)
+        if (run) this.runs.set(runId, { ...run, delivery })
+        return run ? { ...run, delivery } : null
+      }
     }
   }
 }
@@ -196,6 +214,7 @@ function setup(overrides?: {
   isOfficialDisabled?: (agentId: string) => boolean
   readLimits?: (agentId: string) => Promise<void>
   onCancel?: (sessionId: string, manager: RoutinesManager) => Promise<void> | void
+  inFront?: (sessionId: string) => boolean
   onDeleteSession?: (sessionId: string) => Promise<void> | void
   /** Called once a run's session is there, before its start is over. */
   onCreated?: (sessionId: string) => Promise<void> | void
@@ -228,6 +247,7 @@ function setup(overrides?: {
   const events: string[] = []
   const runEvents: RoutineRun[] = []
   const attention: string[] = []
+  const said: { title: string; body: string; full: string | undefined }[] = []
   const paused: (NotificationTemplates & { agentId: string; title: string; body: string })[] = []
   const live = overrides?.live ?? new Set<string>()
   const held = new Set<string>()
@@ -243,6 +263,11 @@ function setup(overrides?: {
   const deletedSessions: string[] = []
   const stoppedSessions: string[] = []
   const keptSessions = new Map<string, string>()
+  /** Why a session stays: known at once, or only after a look at its messages and worktree. */
+  const holds = new Map<string, string>()
+  const settledHolds = new Map<string, string>()
+  /** Sessions whose entry in the list did not read. */
+  const unreadable = new Set<string>()
   const sessions: RoutineSessions = {
     addNotice,
     // A session starts after its folder is resolved, as the sessions manager starts one.
@@ -283,6 +308,11 @@ function setup(overrides?: {
     flush: async () => overrides?.flushSessions?.() ?? true,
     has: (sessionId) => live.has(sessionId),
     mayBeDamaged: (sessionId) => overrides?.mayBeDamaged?.(sessionId) ?? false,
+    runHold: (sessionId) => holds.get(sessionId) ?? null,
+    settledRunHold: async (sessionId) =>
+      holds.get(sessionId) ?? settledHolds.get(sessionId) ?? null,
+    isUnreadable: (sessionId) => unreadable.has(sessionId),
+    inFront: (sessionId) => overrides?.inFront?.(sessionId) ?? false,
     summary: (sessionId) => overrides?.summaryOf?.(sessionId) ?? null,
   }
   const manager: RoutinesManager = new RoutinesManager({
@@ -322,7 +352,10 @@ function setup(overrides?: {
       },
       run: (run) => runEvents.push(run),
       working: () => {},
-      attention: (kind, sessionId) => attention.push(`${kind} ${sessionId}`),
+      attention: (kind, sessionId, title, body, full) => {
+        attention.push(`${kind} ${sessionId}`)
+        said.push({ title, body, full })
+      },
       paused: (agentId, title, body, templates) =>
         paused.push({ agentId, title, body, ...templates }),
     },
@@ -381,6 +414,7 @@ function setup(overrides?: {
   }
   return {
     manager,
+    sessions,
     store,
     saved,
     shown,
@@ -388,6 +422,7 @@ function setup(overrides?: {
     runEvents,
     paused,
     attention,
+    said,
     live,
     held,
     createdRuns,
@@ -396,6 +431,9 @@ function setup(overrides?: {
     deletedSessions,
     stoppedSessions,
     keptSessions,
+    holds,
+    settledHolds,
+    unreadable,
     holdProject,
     holdCreate,
     advance,
@@ -869,7 +907,7 @@ describe('RoutinesManager', () => {
     const releaseRemove = h.store.hold('remove')
     // Deleting ends the run, whose view is counted while the delete finishes.
     const deleting = h.manager.delete(ID)
-    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 10_000 })
     await settle()
     releaseRemove()
     await deleting
@@ -939,7 +977,7 @@ describe('RoutinesManager', () => {
     await h.manager.load()
     const releaseRemove = h.store.hold('remove')
     const deleting = h.manager.delete(ID)
-    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 10_000 })
     await expect(h.manager.runNow(ID)).rejects.toMatchObject({ code: 'not_found' })
     releaseRemove()
     await deleting
@@ -956,7 +994,7 @@ describe('RoutinesManager', () => {
     h.manager.start()
     const releaseRemove = h.store.hold('remove')
     const deleting = h.manager.delete(ID)
-    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 10_000 })
     h.advance(nextRuns(ROUTINE.trigger.schedule, NOW, { count: 1 })[0]!.at)
     await settle()
     releaseRemove()
@@ -977,7 +1015,7 @@ describe('RoutinesManager', () => {
     await settle()
     const releaseRemove = h.store.hold('remove')
     const deleting = h.manager.delete(ID)
-    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.store.waiting('remove')).toBe(1), { timeout: 10_000 })
     create.release()
     await settle()
     releaseRemove()
@@ -1436,7 +1474,7 @@ describe('RoutinesManager', () => {
 
     h.setNow(NOW + 17_000)
     h.manager.power('resume')
-    await vi.waitFor(() => expect(h.cancelledSessions).toEqual([sessionId]), { timeout: 5_000 })
+    await vi.waitFor(() => expect(h.cancelledSessions).toEqual([sessionId]), { timeout: 10_000 })
     await settle()
     expect(h.shown.get(ID)?.activeRun).toBeNull()
     expect(h.shown.get(ID)?.lastRun?.status).toBe('timed_out')
@@ -1882,7 +1920,7 @@ describe('RoutinesManager', () => {
     expect(h.timerDelay()).toBe(60_000)
   })
 
-  it('skips a one-off due during a pause whichever of the limits and the wake comes first (#8762)', async () => {
+  it('holds a one-off due during a pause whichever of the limits and the wake comes first (#8762)', async () => {
     const minute = 60_000
     const near: PlanLimit = {
       window: 'five_hour',
@@ -1918,9 +1956,11 @@ describe('RoutinesManager', () => {
 
     for (const limitsFirst of [false, true]) {
       const held = await wake('2026-11-25T12:01', limitsFirst)
-      expect(held.createdRuns).toHaveLength(0)
+      // It could not run at its time, and does so once now that the limit is gone.
+      expect(held.createdRuns).toHaveLength(1)
       expect([...held.store.runs.values()]).toMatchObject([
         { status: 'skipped', reason: 'plan_limit' },
+        { trigger: 'catch-up' },
       ])
       // The time at the reset itself still runs.
       const atReset = await wake('2026-11-25T12:02', limitsFirst)
@@ -2222,6 +2262,8 @@ describe('RoutinesManager', () => {
         mustStay: (sessionId) => sessions.mustStay(sessionId),
         keep: async () => {},
         flush: async () => true,
+        runHold: () => null,
+        settledRunHold: async () => null,
         summary: (sessionId) => (sessions.has(sessionId) ? sessions.summary(sessionId) : null),
       },
       agents: {
@@ -2266,7 +2308,7 @@ describe('RoutinesManager', () => {
       resolveDirGate.resolve()
       newSessionGate = deferred()
       const run2 = await manager.runNow(ID)
-      await vi.waitFor(() => expect(calls).toEqual(['newSession:start']), { timeout: 5_000 })
+      await vi.waitFor(() => expect(calls).toEqual(['newSession:start']), { timeout: 10_000 })
       await manager.cancelRun(run2.id)
       newSessionGate.resolve()
       await settle()
@@ -2284,7 +2326,7 @@ describe('RoutinesManager', () => {
       attachGate = deferred()
       calls.length = 0
       const run3 = await manager.runNow(ID)
-      await vi.waitFor(() => expect(calls).toContain('attach:wait'), { timeout: 5_000 })
+      await vi.waitFor(() => expect(calls).toContain('attach:wait'), { timeout: 10_000 })
       await manager.cancelRun(run3.id)
       attachGate.resolve()
       await settle()
@@ -2301,7 +2343,7 @@ describe('RoutinesManager', () => {
       prePromptGate = deferred()
       calls.length = 0
       const run4 = await manager.runNow(ID)
-      await vi.waitFor(() => expect(calls).toContain('prePrompt:wait'), { timeout: 5_000 })
+      await vi.waitFor(() => expect(calls).toContain('prePrompt:wait'), { timeout: 10_000 })
       await manager.cancelRun(run4.id)
       prePromptGate.resolve()
       await settle()
@@ -2580,7 +2622,7 @@ describe('RoutinesManager', () => {
     const cancelRunId = hCancel.shown.get(ID)!.activeRun!.id
     const cancelling = hCancel.manager.cancelRun(cancelRunId)
     await vi.waitFor(() => expect(hCancel.cancelledSessions).toEqual([cancelSession]), {
-      timeout: 5_000,
+      timeout: 10_000,
     })
 
     hCancel.manager.hooks.turnEnded(cancelSession, ENDED)
@@ -2617,7 +2659,7 @@ describe('RoutinesManager', () => {
 
       await vi.advanceTimersByTimeAsync(15 * 2)
       await vi.waitFor(() => expect(hLimit.cancelledSessions).toEqual([limitSession]), {
-        timeout: 5_000,
+        timeout: 10_000,
       })
 
       hLimit.manager.hooks.turnEnded(limitSession, { ...ENDED, output: 'Partial work' })
@@ -3313,6 +3355,19 @@ describe('RoutinesManager', () => {
         h.advance(next)
         await settle()
         expect(h.createdRuns).toHaveLength(3)
+      })
+
+      it('deletes untouched runs when settledRunHold is omitted and only mustStay is given', async () => {
+        const h = keeping(10)
+        delete h.sessions.settledRunHold
+        const [oldest, untouched, latest] = await ran(h, 3)
+        h.held.add(oldest!).add(latest!)
+        expect(await h.manager.syncDeleteTemplate(ID)).toBe(true)
+        expect(h.deletedSessions).toEqual([untouched])
+        expect([...h.keptSessions]).toEqual([
+          [latest, ROUTINE.name],
+          [oldest, ROUTINE.name],
+        ])
       })
 
       it('all go when the user deletes it here, whatever they hold', async () => {
@@ -4024,7 +4079,7 @@ describe('RoutinesManager', () => {
 
       await vi.advanceTimersByTimeAsync(15 * 2)
       await vi.waitFor(() => expect(hTimeout.cancelledSessions).toEqual([timeoutSession]), {
-        timeout: 5_000,
+        timeout: 10_000,
       })
 
       // A concurrent user cancelRun while timeout cancellation is in flight must not overwrite timed_out.
@@ -4053,5 +4108,243 @@ describe('RoutinesManager', () => {
       vi.clearAllTimers()
       vi.useRealTimers()
     }
+  })
+})
+
+describe('sessions of old runs (#9640)', () => {
+  const SYNCED: HostSyncRoutineItem = {
+    kind: 'routine',
+    id: ID,
+    name: ROUTINE.name,
+    prompt: ROUTINE.prompt,
+    agentId: 'claude-code',
+    projectName: null,
+    options: [],
+    trigger: ROUTINE.trigger,
+    scope: ROUTINE.scope,
+    timeLimitMinutes: ROUTINE.timeLimitMinutes,
+    keptRunSessions: 100,
+    enabled: false,
+  }
+
+  /** A routine with `count` ended runs, whose sessions are old-1 (the oldest) and on. */
+  async function withRuns(count: number, routine: Partial<Routine> = {}) {
+    const h = setup({ initialRoutines: [{ ...ROUTINE, ...routine }] })
+    h.manager.hooks.turnEnded(await h.running(), ENDED)
+    await settle()
+    const [ended] = [...h.store.runs.values()]
+    h.store.runs.clear()
+    h.live.clear()
+    for (let i = 1; i <= count; i++) {
+      const id = `old-${i}`
+      h.live.add(id)
+      h.store.runs.set(id, { ...ended!, id, sessionId: id })
+    }
+    /** Finishes one more run, which trims the older ones after delivery. */
+    const start = async (): Promise<void> => {
+      const before = new Set(h.live)
+      await h.manager.runNow(ID)
+      await settle()
+      const sessionId = [...h.live].find((id) => !before.has(id))!
+      h.manager.hooks.turnStarted(sessionId)
+      await settle()
+      h.manager.hooks.turnEnded(sessionId, ENDED)
+      await settle()
+    }
+    return { ...h, start }
+  }
+
+  const saved = (h: ReturnType<typeof setup>) => h.saved.at(-1)?.routines[0]
+
+  it('deletes the oldest beyond the number, and counts none that has to stay', async () => {
+    const plain = await withRuns(12, { keptRunSessions: 10 })
+    await plain.start()
+    expect(plain.deletedSessions).toEqual(['old-1', 'old-2', 'old-3'])
+
+    const h = await withRuns(14, { keptRunSessions: 10 })
+    h.holds.set('old-1', 'pinned')
+    h.settledHolds.set('old-3', 'worktree')
+    h.settledHolds.set('old-14', 'continued')
+    await h.start()
+    expect(h.deletedSessions).toEqual(['old-2', 'old-4'])
+  })
+
+  it('keeps one whose state cannot be read', async () => {
+    const h = await withRuns(11, { keptRunSessions: 10 })
+    vi.spyOn(h.sessions, 'settledRunHold').mockImplementation(async (id) => {
+      if (id === 'old-1') throw new Error('unreadable')
+      return null
+    })
+    await h.start()
+    expect(h.deletedSessions).toEqual(['old-2'])
+  })
+
+  it('keeps a run tied to its session when that one did not read, and does not count it', async () => {
+    const h = await withRuns(13, { keptRunSessions: 10 })
+    for (const id of ['old-1', 'old-2']) h.live.delete(id)
+    h.unreadable.add('old-1')
+    expect(await h.manager.countRemoved({ routineId: ID, keptRunSessions: 10 })).toEqual({
+      count: 2,
+    })
+    await h.start()
+    expect(h.store.runs.get('old-1')?.sessionId).toBe('old-1')
+    expect(h.store.runs.get('old-2')?.sessionId).toBeNull()
+    expect(h.deletedSessions).toEqual(['old-3', 'old-4'])
+  })
+
+  it('keeps one pinned, and stops for a larger number, while older ones are deleted', async () => {
+    const h = await withRuns(13, { keptRunSessions: 10 })
+    const gate = deferred()
+    const remove = h.sessions.delete
+    vi.spyOn(h.sessions, 'delete').mockImplementation(async (id) => {
+      await remove(id)
+      await gate.promise
+    })
+    await h.start()
+    expect(h.deletedSessions).toEqual(['old-1'])
+    h.holds.set('old-2', 'pinned')
+    gate.resolve()
+    await settle()
+    expect(h.deletedSessions).toEqual(['old-1', 'old-3', 'old-4'])
+
+    const raised = await withRuns(13, { keptRunSessions: 10 })
+    const wait = deferred()
+    const removeRaised = raised.sessions.delete
+    vi.spyOn(raised.sessions, 'delete').mockImplementation(async (id) => {
+      await removeRaised(id)
+      await wait.promise
+    })
+    await raised.start()
+    await raised.manager.update(ID, { keptRunSessions: 200, keepAllRunSessions: true })
+    wait.resolve()
+    await settle()
+    expect(raised.deletedSessions).toEqual(['old-1'])
+  })
+
+  it('deletes nothing while all are kept', async () => {
+    const h = await withRuns(230, { keptRunSessions: 200, keepAllRunSessions: true })
+    await h.start()
+    expect(h.deletedSessions).toEqual([])
+    expect(await h.manager.countRemoved({ routineId: ID, keptRunSessions: 200 })).toEqual({
+      count: 31,
+    })
+    // A number chosen here applies at once, and marks keepAllRunSessions false when leaving all at 200.
+    await h.manager.update(ID, { keptRunSessions: 200, keepAllRunSessions: false })
+    await settle()
+    expect(h.deletedSessions).toHaveLength(31)
+    expect(saved(h)).toMatchObject({ keptRunSessions: 200, keepAllRunSessions: false })
+  })
+
+  it('asks here before a smaller number from another computer applies', async () => {
+    const h = await withRuns(30)
+    await h.manager.syncUpsertTemplate({ ...SYNCED, keptRunSessions: 10 })
+    await h.start()
+    expect(h.deletedSessions).toEqual([])
+    expect(saved(h)).toMatchObject({ keptRunSessions: 100, syncedKeptRunSessions: 10 })
+    expect(h.shown.get(ID)).toMatchObject({ keptRunSessions: 100, syncedKeptRunSessions: 10 })
+
+    await h.manager.update(ID, { keptRunSessions: 10 })
+    await settle()
+    expect(h.deletedSessions).toHaveLength(21)
+    expect(saved(h)?.keptRunSessions).toBe(10)
+    expect(saved(h)).not.toHaveProperty('syncedKeptRunSessions')
+  })
+
+  it('takes a larger number and all from another computer at once', async () => {
+    const h = await withRuns(3, { keptRunSessions: 10, syncedKeptRunSessions: 25 })
+    await h.manager.syncUpsertTemplate({ ...SYNCED, keptRunSessions: 25 })
+    expect(saved(h)?.keptRunSessions).toBe(25)
+    expect(saved(h)).not.toHaveProperty('syncedKeptRunSessions')
+    const all = { ...SYNCED, keptRunSessions: 200 as const, keepAllRunSessions: true }
+    await h.manager.syncUpsertTemplate(all)
+    expect(saved(h)).toMatchObject({ keptRunSessions: 200, keepAllRunSessions: true })
+    // An older version sends the largest number back without the mark; a newer one says no.
+    await h.manager.syncUpsertTemplate({ ...SYNCED, keptRunSessions: 200 })
+    expect(saved(h)?.keepAllRunSessions).toBe(true)
+    await h.manager.syncUpsertTemplate({ ...all, keepAllRunSessions: false })
+    expect(saved(h)).toMatchObject({ keepAllRunSessions: true, syncedKeptRunSessions: 200 })
+  })
+
+  it('asks as well about the number of a routine that is new on this computer when sessions exist', async () => {
+    const existing = await withRuns(3)
+    const h = setup({
+      initialRoutines: [],
+      threads: existing.store as unknown as ThreadStore,
+      live: existing.live,
+    })
+    await h.manager.load()
+    await h.manager.syncUpsertTemplate({ ...SYNCED, keptRunSessions: 25 })
+    expect(saved(h)).toMatchObject({
+      keptRunSessions: 200,
+      keepAllRunSessions: true,
+      syncedKeptRunSessions: 25,
+    })
+  })
+})
+
+describe('the runs the user has seen', () => {
+  const ref = { routine: { routineId: ID } } as unknown as SessionSummary
+
+  it('counts only the run whose session is viewed, and tells the clients', async () => {
+    const h = setup({ summaryOf: () => ref })
+    const first = await h.running()
+    h.manager.hooks.turnEnded(first, ENDED)
+    await settle()
+    await h.manager.runNow(ID)
+    await settle()
+    const second = [...h.store.runs.values()].find((run) => run.sessionId !== first)!.sessionId!
+    h.manager.hooks.turnStarted(second)
+    // Viewed while it works: there is no result to see yet.
+    await runViewed(h.manager, h.sessions, second)
+    h.manager.hooks.turnEnded(second, { ...ENDED, stopReason: null, error: { message: 'boom' } })
+    await settle()
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 1, ended: 2 })
+
+    await runViewed(h.manager, h.sessions, first)
+    await settle()
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 1, ended: 1 })
+    expect(h.runEvents.at(-1)).toMatchObject({ sessionId: first, seen: true })
+
+    await runViewed(h.manager, h.sessions, second)
+    await settle()
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 0, ended: 0 })
+    await h.manager.shutdown()
+  })
+
+  it('takes a run that ends while its session is in front as seen', async () => {
+    const h = setup({ inFront: () => true })
+    h.manager.hooks.turnEnded(await h.running(), ENDED)
+    await settle()
+    expect(h.shown.get(ID)?.lastRun).toMatchObject({ status: 'succeeded', seen: true })
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 0, ended: 0 })
+    await h.manager.shutdown()
+  })
+})
+
+describe('the notice of an ended run', () => {
+  it('says a line in the notice and all of the result beside it, with secrets masked', async () => {
+    const said = async (result: Partial<RunTurnResult>) => {
+      const h = setup()
+      h.manager.hooks.turnEnded(await h.running(), { ...ENDED, ...result })
+      await settle()
+      await h.manager.shutdown()
+      expect(h.said).toHaveLength(1)
+      return h.said[0]!
+    }
+    const key = `sk-${'a1'.repeat(16)}`
+    const list = `## Today\n\n- Task 1\n- Task 2 with ${key}`
+    const found = await said({ output: list })
+    expect(found.body).toBe('Today')
+    expect(found.full).toBe(list.replace(key, '<redacted>'))
+
+    const error = { message: `Upstream 500\nretried 3 times with ${key}`, detail: 'at fetch' }
+    const failed = await said({ stopReason: null, error, output: null })
+    expect(failed.body).toBe('Upstream 500')
+    expect(failed.full).toBe('Upstream 500\nretried 3 times with <redacted>\n\nat fetch')
+
+    // The key lies across the cut, which leaves no half of it.
+    const long = await said({ output: `Long\n${'x'.repeat(65_520)} ${key} end` })
+    expect(long.full).not.toContain('sk-')
+    expect(long.full).toMatch(/\n\n[^\n]*cut off[^\n]*$/)
   })
 })

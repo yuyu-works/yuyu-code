@@ -36,8 +36,13 @@ vi.mock('@univerjs/presets', () => {
       MEDIUM: 12,
       THICK: 13,
     },
+    CanceledError: class CanceledError extends Error {},
     CellValueType: { STRING: 1, NUMBER: 2, BOOLEAN: 3 },
     CommandType: { COMMAND: 0, OPERATION: 1, MUTATION: 2 },
+    DOCS_NORMAL_EDITOR_UNIT_ID_KEY: '__INTERNAL_EDITOR__DOCS_NORMAL',
+    ICommandService: 'ICommandService',
+    IUniverInstanceService: 'IUniverInstanceService',
+    UniverInstanceType: { UNIVER_DOC: 1 },
     HorizontalAlign: { LEFT: 1, CENTER: 2, RIGHT: 3 },
     LocaleType,
     VerticalAlign: { TOP: 1, MIDDLE: 2, BOTTOM: 3 },
@@ -52,6 +57,23 @@ vi.mock('@univerjs/presets', () => {
 })
 
 vi.mock('@univerjs/preset-sheets-core', () => ({
+  BEFORE_CELL_EDIT: 'BEFORE_CELL_EDIT',
+  BrowserClipboardService: class BrowserClipboardService {
+    async write() {}
+  },
+  CopyCommand: { id: 'sheet.command.copy' },
+  CutCommand: { id: 'sheet.command.cut' },
+  DeviceInputEventType: { Keyboard: 1 },
+  IClipboardInterfaceService: 'IClipboardInterfaceService',
+  IEditorBridgeService: 'IEditorBridgeService',
+  ISheetClipboardService: 'ISheetClipboardService',
+  KeyCode: { ESC: 27, F2: 113 },
+  PREDEFINED_HOOK_NAME_PASTE: {
+    SPECIAL_PASTE_FORMAT: 'special-paste-format',
+    SPECIAL_PASTE_COL_WIDTH: 'special-paste-col-width',
+  },
+  SetCellEditVisibleOperation: { id: 'sheet.operation.set-cell-edit-visible' },
+  SheetInterceptorService: 'SheetInterceptorService',
   UniverSheetsCorePreset: () => ({ name: 'core' }),
 }))
 vi.mock('@univerjs/preset-sheets-sort', () => ({
@@ -190,11 +212,13 @@ describe('artifact viewer iframe locale sync and Univer localization', () => {
   it('loads Univer locale packs for the active language, switches live, and localizes default sheet names', async () => {
     vi.stubGlobal('document', { body: {}, documentElement: { lang: 'en' } })
     vi.stubGlobal('getComputedStyle', () => ({ fontFamily: 'Inter' }))
+    vi.stubGlobal('cancelAnimationFrame', () => {})
 
     const sheetNames = ['Sales']
     const makeSheet = (name: string) => ({
       getSheetName: () => name,
       getSheetId: () => `id-${name}`,
+      isSheetHidden: () => false,
     })
     const activeWorkbook = {
       getId: () => 'wb-1',
@@ -216,8 +240,18 @@ describe('artifact viewer iframe locale sync and Univer localization', () => {
       }),
     }
 
+    const services: Record<string, unknown> = {
+      IClipboardInterfaceService: { write: async () => {} },
+      ICommandService: { beforeCommandExecuted: () => ({ dispose: () => {} }) },
+      IEditorBridgeService: { getEditLocation: () => null, isVisible: () => ({ visible: false }) },
+      ISheetClipboardService: { addClipboardHook: () => ({ dispose: () => {} }) },
+      SheetInterceptorService: { writeCellInterceptor: { intercept: () => () => {} } },
+    }
     createUniverMock.mockImplementation(() => ({
-      univer: { dispose: vi.fn() },
+      univer: {
+        dispose: vi.fn(),
+        __getInjector: () => ({ get: (token: string) => services[token] }),
+      },
       univerAPI: {
         Event: { CommandExecuted: 'cmd' },
         addEvent: () => ({ dispose: () => {} }),
@@ -244,7 +278,16 @@ describe('artifact viewer iframe locale sync and Univer localization', () => {
       addEventListener: () => {},
       removeEventListener: () => {},
     } as unknown as HTMLElement
-    const events = { moved: () => {}, edited: () => {}, released: () => {}, hovered: () => {} }
+    const events = {
+      moved: () => {},
+      edited: () => {},
+      typing: () => {},
+      released: () => {},
+      hovered: () => {},
+      opening: () => {},
+      overlong: () => {},
+      copied: () => false,
+    }
 
     const grid = await Grid.create(container, false, 'en', events)
     expect(createdLocaleConfigs[0]).toMatchObject({
@@ -287,7 +330,7 @@ describe('artifact viewer iframe locale sync and Univer localization', () => {
         sheets: {},
         resources: [],
       },
-      undefined,
+      {},
       'Inter',
       new Map(),
       (n) => defaultSheetName(n, 'en'),
@@ -303,7 +346,7 @@ describe('artifact viewer iframe locale sync and Univer localization', () => {
         sheets: {},
         resources: [],
       },
-      undefined,
+      {},
       'Inter',
       new Map(),
       (n) => defaultSheetName(n, 'zh-CN'),

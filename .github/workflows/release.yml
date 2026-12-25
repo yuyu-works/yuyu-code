@@ -119,6 +119,8 @@ jobs:
       # lists its license in the notices.
       - name: Fetch Cua Driver
         run: node tools/install/cua-driver.mjs
+      - name: Fetch Remote Desktop's program
+        run: node tools/install/remote-desktop.mjs
       - run: pnpm build:only
         env:
           NODE_OPTIONS: --max-old-space-size=8192

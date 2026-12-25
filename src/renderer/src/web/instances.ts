@@ -2,6 +2,7 @@
 // Mirrors the desktop InstanceManager contract while using browser-scoped isolated storage,
 // same-origin discovery, strict policy enforcement, and egress guards.
 
+import { errorMessage } from '@renderer/lib/host'
 import type { WebTeamServerContext } from './teams'
 import {
   checkInstanceEgress,
@@ -457,7 +458,7 @@ export class WebInstanceManager {
         redirect: 'error',
       })
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
+      const detail = errorMessage(error)
       return {
         ok: false,
         normalizedOrigin,

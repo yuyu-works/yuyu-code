@@ -1,36 +1,33 @@
-/* The state Kettu judges a plugin in: a dot and its words, wherever a plugin is listed */
+/* The state of a plugin: tinted pill text, wherever a plugin is listed */
 .k-plug-state {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  font-size: var(--text-small);
+  padding: 1px calc(7px * var(--spacing-scale));
+  border-radius: var(--radius-pill);
+  background: var(--chip);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
 }
-.k-plug-state::before {
-  content: '';
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--faint);
-}
-.k-plug-state[data-state='ready']::before {
-  background: var(--tone-green);
+.k-plug-state[data-state='ready'] {
+  background: var(--success-tint);
+  color: var(--success);
 }
 .k-plug-state[data-state='needsSetup'] {
-  color: var(--tone-amber);
+  background: var(--settings-warn-bg);
+  color: var(--settings-warn-ink);
 }
-.k-plug-state[data-state='needsSetup']::before {
-  background: var(--tone-amber-dot);
-}
-.k-plug-state[data-state='error'] {
+.k-plug-state[data-state='error'],
+.k-plug-state[data-state='recalled'] {
+  background: var(--danger-tint);
   color: var(--danger);
-}
-.k-plug-state[data-state='error']::before {
-  background: var(--danger);
 }
 .k-mkt-head__act .k-plug-state {
   margin-right: 4px;
+}
+.mx-sheet-li__t .k-plug-state {
+  margin-left: 4px;
 }

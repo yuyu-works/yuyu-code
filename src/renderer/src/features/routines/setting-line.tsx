@@ -62,6 +62,7 @@ export interface ChoiceOption<T extends string> {
   hint?: string
   note?: string
   danger?: boolean
+  disabled?: boolean
 }
 
 /** One of a few. */
@@ -73,6 +74,7 @@ export function Choice<T extends string>({
   warning,
   also,
   foot,
+  footNote,
   onChange,
 }: {
   title: string
@@ -85,13 +87,16 @@ export function Choice<T extends string>({
   /** What else changes with another option, such as a setting of its own line. */
   also?: string | null
   /** What to know about all of them, under the options. */
-  foot?: string | null
+  foot?: ReactNode
+  /** Plain text for screen readers when `foot` carries a control such as a button. */
+  footNote?: string | null
   onChange: (value: T) => void
 }) {
   const headId = useId()
   const noteId = useId()
   const picked = options.find((option) => option.value === value)
   const wide = options.some((option) => option.note !== undefined)
+  const spokenFoot = footNote ?? (typeof foot === 'string' ? foot : null)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -108,7 +113,7 @@ export function Choice<T extends string>({
         </Face>
       </DropdownMenuTrigger>
       {head && <Note id={headId}>{head}</Note>}
-      <Note id={noteId}>{paragraph([warning ?? null, also ?? null, foot ?? null])}</Note>
+      <Note id={noteId}>{paragraph([warning ?? null, also ?? null, spokenFoot])}</Note>
       <DropdownMenuContent align="end" className={wide ? 'w-80' : 'min-w-44'}>
         <DropdownMenuRadioGroup
           value={value}
@@ -121,6 +126,7 @@ export function Choice<T extends string>({
             <DropdownMenuRadioItem
               key={option.value}
               value={option.value}
+              disabled={option.disabled}
               check={false}
               closeOnClick
               className="justify-between gap-3 py-1.5"

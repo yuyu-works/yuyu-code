@@ -43,6 +43,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -393,6 +394,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   agentName: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const entry = useEntry(sessionId, entryId, 'file_access')
   const animation = useEntryAnimation(sessionId, entryId)
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
@@ -534,7 +536,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   }
 
   const pickSingleFile = async () => {
-    if (busy || !here) return
+    if (pageIsKept(sessionId) || busy || !here) return
     setBusy(true)
     setError(null)
     try {
@@ -553,7 +555,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   }
 
   const decline = async () => {
-    if (busy) return
+    if (pageIsKept(sessionId) || busy) return
     setBusy(true)
     setError(null)
     try {
@@ -572,7 +574,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   }
 
   const reopenKettu = async () => {
-    if (busy || !here) return
+    if (pageIsKept(sessionId) || busy || !here) return
     setBusy(true)
     setError(null)
     try {
@@ -585,7 +587,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   }
 
   const dismissFallback = async () => {
-    if (busy) return
+    if (pageIsKept(sessionId) || busy) return
     setBusy(true)
     try {
       await host('fileAccess.dismissFallback', { sessionId, entryId: entry.id })
@@ -625,8 +627,9 @@ export const FileAccessEntry = memo(function FileAccessEntry({
               <button
                 type="button"
                 className="fa-btn"
-                disabled={busy}
+                disabled={busy || kept}
                 onClick={() => {
+                  if (pageIsKept(sessionId)) return
                   setFallbackExpanded(true)
                   setPhase('step1')
                 }}
@@ -637,7 +640,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
                 <button
                   type="button"
                   className="fa-btn"
-                  disabled={busy}
+                  disabled={busy || kept}
                   onClick={() => void pickSingleFile()}
                 >
                   {t('fileAccess.option.singleTitle')}
@@ -649,7 +652,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
             type="button"
             className="fa-hint__x"
             aria-label={t('fileAccess.fallback.dismiss')}
-            disabled={busy}
+            disabled={busy || kept}
             onClick={() => void dismissFallback()}
           >
             <Icon icon={Cancel01Icon} size={14} />
@@ -671,6 +674,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   const isQuiet = entry.source === 'fallback'
 
   const onContinue = () => {
+    if (pageIsKept(sessionId)) return
     if (phase === 'choice') {
       if (!here) return
       if (effectivePicked === 'single' && allowSingleFile) {
@@ -831,9 +835,10 @@ export const FileAccessEntry = memo(function FileAccessEntry({
             approveLabel={approveLabel}
             denyLabel={denyLabel}
             allowAlways={false}
+            actionsDisabled={kept}
             shortcuts
             status="pending"
-            approveDisabled={!here || busy}
+            approveDisabled={!here || busy || kept}
             onApprove={() => onContinue()}
             onDeny={() => void decline()}
             preview={preview}

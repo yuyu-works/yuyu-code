@@ -1,11 +1,12 @@
 // Kettu's own record: a turn's rows, one per model, from what its agent reported.
 
+import { randomUUID } from 'node:crypto'
 import type { ModelPrice } from '@shared/providers'
 import { harnessOf } from '@shared/agents'
 import type { AgentId, HarnessId, TokenTotals, TurnModelUsage, TurnUsage } from '@shared/thread'
 import { turnModelTotalTokens } from '@shared/turn-usage'
 import { DOLLARS } from '@shared/usage'
-import type { ModelTokens } from '../connection'
+import type { CollectedTurn, ModelTokens } from '../connection'
 import {
   canonicalModel,
   currencyCode,
@@ -84,8 +85,11 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
     Object.assign(row, providerBill(row, price))
     if (turn.startedAt !== undefined) row.billing = { from: turn.startedAt, price }
   }
-  // The page counts turns by one row each; the models of a turn share its time and key prefix.
-  if (recorded[0]) recorded[0].turn = 1
+  // The page counts turns by one row each, and the turns of a model by its own row in each.
+  recorded.forEach((row, i) => {
+    row.turn = i === 0 ? 1 : 0
+    row.modelTurn = 1
+  })
   return recorded
 }
 
@@ -114,6 +118,30 @@ export function storedCosts(sessionId: string, turnEntryId: string, turn: TurnUs
       },
     ]
   })
+}
+
+/**
+ * The rows of a small request Kettu made for itself, such as a title, which is no turn of a
+ * session, or made for a plugin, whose `pluginProject` it then counts under.
+ */
+export function recordHidden(
+  agentId: AgentId,
+  turn: CollectedTurn,
+  sessionId: string,
+  at: number,
+  project: string | null = null,
+): UsageRow[] {
+  return recordRows({
+    sessionId: 'kettu',
+    acpSessionId: sessionId,
+    agentId,
+    project,
+    turnEntryId: `task-${randomUUID()}`,
+    at,
+    tokens: turn.tokens,
+    models: turn.models ?? [],
+    model: turn.model,
+  }).map((row) => ({ ...row, turn: 0, modelTurn: 0 }))
 }
 
 /**

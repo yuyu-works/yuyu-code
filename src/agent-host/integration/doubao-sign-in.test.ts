@@ -6,7 +6,7 @@ import { agent, methods, RequestError, type SessionUpdate } from '@agentclientpr
 import { afterEach, expect, it, vi } from 'vitest'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
-import type { AgentLauncher } from '../agents'
+import type { AgentLauncher } from '../agent-manager/deps'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 
 vi.setConfig({ testTimeout: 60_000 })

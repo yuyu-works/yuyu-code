@@ -876,6 +876,8 @@
       "policyCapabilityBody": "Update Yuyu Code, then try again.",
       "managedUnreadableTitle": "Can’t read your company’s settings for this computer",
       "managedUnreadableBody": "To stay safe, only {{server}} is available and the internet is off. Ask IT to check this computer.",
+      "registryUnreadableTitle": "Can’t read your saved company servers right now",
+      "registryUnreadableBody": "To keep company traffic off the internet, online services are paused until the server list can be read again. Click Retry to try reading it.",
       "serverErrorTitle": "Something went wrong on {{server}}",
       "serverErrorBody": "It’s not on your side. Try again in a bit, and tell IT if it keeps happening.",
       "differentServerTitle": "{{host}} is now a different server",

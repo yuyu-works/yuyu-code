@@ -5,7 +5,9 @@ import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../testing/block-write'
 import type { ConfigSyncDomain } from '@shared/config-sync'
+import { startingAgent } from '@shared/agent-availability'
 import type { MarketServer } from '@shared/marketplace'
 import { corruptName } from '../../agent-host/storage'
 import { quarantineFile } from '../json-file'
@@ -29,6 +31,8 @@ import { device, manager, removeDevices, type TestDevice } from './test-devices'
 import { host } from './test-hosts'
 
 const copies: string[] = []
+afterEach(clearBlockedFileWrites)
+
 afterEach(async () => {
   await removeDevices()
   for (const dir of copies.splice(0)) await rm(dir, { recursive: true, force: true })
@@ -165,11 +169,10 @@ describe('a computer that cannot write its settings', () => {
     await syncB.sync()
     a.settings.update({ marketplace: { mcp: [SERVER] } })
     await syncA.sync()
-    const blocked = join(b.dir, 'settings.json.tmp')
-    await mkdir(blocked)
+    const unblock = blockFileWrites(join(b.dir, 'settings.json'))
     expect((await syncB.sync()).status).toBe('error')
     expect((await syncB.getStatus()).errorCode).toBe('write_failed')
-    await rm(blocked, { recursive: true })
+    unblock()
 
     const after = await killed(b)
     expect(servers(after)).toEqual([])
@@ -204,13 +207,12 @@ describe('a computer that cannot write its SSH files', () => {
     await syncA.sync()
 
     const syncB = syncOf(b, gateway, 'dev-b')
-    const blocked = join(b.dir, `${name}.tmp`)
-    await mkdir(blocked)
+    const unblock = blockFileWrites(join(b.dir, name))
     for (let round = 0; round < 2; round += 1) {
       expect((await syncB.sync()).status).toBe('error')
       expect((await syncB.getStatus()).errorCode).toBe('write_failed')
     }
-    await rm(blocked, { recursive: true })
+    unblock()
     expect((await syncB.sync()).status).toBe('ok')
 
     const after = await started(b)
@@ -415,7 +417,7 @@ describe('settings changed here since the last sync', () => {
     const { gateway, a, b } = await twoComputers()
     const sync = (of: TestDevice, id: string) =>
       manager(of, gateway, id, { enabledDomains: DOMAINS_HERE })
-    const agent = (of: TestDevice) => of.settings.get().general.defaultAgent
+    const agent = (of: TestDevice) => startingAgent(of.settings.get().general)
     a.settings.update({ general: { defaultAgent: 'codex' } })
     await sync(a, 'dev-a').sync()
     await sync(b, 'dev-b').sync()
@@ -558,14 +560,13 @@ describe('the files sync reads', () => {
     await writeFile(join(dir, 'settings.json'), '{}')
     await rememberFiles(dir)
     await rm(join(dir, 'settings.json'))
-    const blocked = join(dir, 'sync', 'files.json.tmp')
-    await mkdir(blocked)
+    const unblock = blockFileWrites(join(dir, 'sync', 'files.json'))
     await noteLostFiles(dir)
     await writeFile(join(dir, 'settings.json'), '{}')
     await expect(rememberFiles(dir)).rejects.toThrow()
     const losses = await lossTimes(dir)
     expect(losses).toHaveLength(1)
-    await rm(blocked, { recursive: true })
+    unblock()
     await rememberFiles(dir)
     expect(JSON.parse(await readFile(join(dir, 'sync', 'files.json'), 'utf8'))).toMatchObject({
       version: 1,

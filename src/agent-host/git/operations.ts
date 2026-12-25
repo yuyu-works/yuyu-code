@@ -2,8 +2,9 @@
 // switching branches, and committing or discarding changed files.
 // Nothing here forces a push or merges; a branch that has diverged is refused before this runs.
 
-import { lstat, readdir, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { copyFile, lstat, mkdtemp, readdir, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import {
   GITHUB_PULL_REQUEST_URL,
   isRepositoryName,
@@ -48,11 +49,13 @@ async function run(
   args: string[],
   timeoutMs: number,
   idleTimeout = false,
+  env?: NodeJS.ProcessEnv,
 ): Promise<string> {
   const result = await exec(file, args, {
     cwd,
     timeoutMs,
     ...(idleTimeout ? { idleTimeoutMs: timeoutMs, queueTimeoutMs: timeoutMs * 10 } : {}),
+    ...(env ? { env } : {}),
   })
   const cleaned = idleTimeout ? { ...result, stderr: stripGitProgress(result.stderr) } : result
   const log = logOf(cleaned)
@@ -719,18 +722,107 @@ export async function commitFiles(
       : ''
   let committed: string
   try {
-    committed = await run(
-      exec,
-      root,
-      'git',
-      literal('commit', '-m', message, '--', ...paths),
-      COMMIT_TIMEOUT_MS,
-    )
+    const recased = await findRecasedPaths(root, files, paths)
+    committed =
+      recased.from.length > 0 && !(await isPicking(exec, root))
+        ? await commitRecased(exec, root, message, paths, recased)
+        : await run(
+            exec,
+            root,
+            'git',
+            literal('commit', '-m', message, '--', ...paths),
+            COMMIT_TIMEOUT_MS,
+          )
   } catch (error) {
     if (untracked.length > 0) await untrackAgain(exec, root, untracked, error as Error)
     throw error
   }
   return [added, committed].filter(Boolean).join('\n')
+}
+
+interface RecasedPaths {
+  /** The old spellings, which on disk are the files of `to`. */
+  from: string[]
+  to: string[]
+}
+
+/** The paths to commit that are gone only in name: the disk finds a selected file under them. */
+async function findRecasedPaths(
+  root: string,
+  files: readonly ChangedFile[],
+  paths: readonly string[],
+): Promise<RecasedPaths> {
+  const selected = buildSelectedPaths(files)
+  const from: string[] = []
+  const to = new Set<string>()
+  for (const path of paths) {
+    if (selected.exact.has(path)) continue
+    for (const alias of selected.folded.get(foldGitPath(path)) ?? []) {
+      if (!(await isSameDirectoryEntry(root, path, alias))) continue
+      from.push(path)
+      to.add(alias)
+      break
+    }
+  }
+  return { from, to: [...to] }
+}
+
+/** Whether a merge or cherry-pick is under way, in which git refuses to commit only some files. */
+async function isPicking(exec: Exec, root: string): Promise<boolean> {
+  for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD']) {
+    const args = ['rev-parse', '--quiet', '--verify', ref]
+    const result = await exec('git', args, { cwd: root, timeoutMs: COMMIT_TIMEOUT_MS })
+    if (result.failure === null && result.code === 0) return true
+  }
+  return false
+}
+
+/**
+ * Commits `paths` when some only changed their case. `git commit -- <paths>` looks each path up on
+ * disk, where the old name still finds the file, and so refuses the new name or keeps both. This
+ * commits from a copy of the index that holds HEAD and `paths` alone, so the user's own index stays
+ * as it was until the commit is made.
+ */
+async function commitRecased(
+  exec: Exec,
+  root: string,
+  message: string,
+  paths: readonly string[],
+  { from, to }: RecasedPaths,
+): Promise<string> {
+  const git = (args: string[], env?: NodeJS.ProcessEnv): Promise<string> =>
+    run(exec, root, 'git', args, COMMIT_TIMEOUT_MS, false, env)
+  const read = async (args: string[]): Promise<string> =>
+    expectOk(`git ${args[0]}`, await exec('git', args, { cwd: root, timeoutMs: COMMIT_TIMEOUT_MS }))
+      .stdout
+
+  const index = (await read(['rev-parse', '--git-path', 'index'])).replace(/\r?\n$/, '')
+  // The entries under the new names carry the file's mode, which a disk without modes cannot tell.
+  const entries = await read(literal('ls-files', '--stage', '-z', '--', ...to))
+  const known = entries.split('\0').flatMap((entry) => {
+    const [, mode, oid, stage, path] = /^(\d+) ([0-9a-f]+) (\d)\t([^]*)$/.exec(entry) ?? []
+    return mode && oid && path && stage === '0' && to.includes(path)
+      ? ['--cacheinfo', mode, oid, path]
+      : []
+  })
+  const gone = new Set(from)
+  const present = paths.filter((path) => !gone.has(path))
+  const folder = await mkdtemp(join(tmpdir(), 'kettu-commit-'))
+  let committed: string
+  try {
+    const env = { GIT_INDEX_FILE: join(folder, 'index') }
+    // A copy keeps what git knows of unchanged files, which it would otherwise read again.
+    await copyFile(resolve(root, index), env.GIT_INDEX_FILE)
+    await git(['read-tree', '--reset', '-i', 'HEAD'], env)
+    await git(['update-index', '--force-remove', '--', ...from], env)
+    const update = ['update-index', '--add', '--remove', '--replace']
+    await git([...update, ...known, '--', ...present], env)
+    committed = await git(['commit', '-m', message], env)
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+  await git(literal('reset', '--quiet', 'HEAD', '--', ...paths))
+  return committed
 }
 
 // A failed commit, such as one a hook refused, leaves the files it added untracked again.
@@ -925,7 +1017,7 @@ export function publishRepository(
 }
 
 export interface PullRequestDraft {
-  /** The repository the pull request goes to, as owner/repo. */
+  /** The repository the pull request goes to, as `--repo` takes it. */
   repo: string
   /** The branch with the commits, as owner:branch when it lives in another repository. */
   head: string
@@ -933,6 +1025,12 @@ export interface PullRequestDraft {
   title: string
   body: string
   draft: boolean
+}
+
+/** The last pull request URL that has a line of its own in gh's output. */
+export function pullRequestUrlIn(log: string): string | null {
+  const lines = log.split('\n').map((line) => line.trim())
+  return lines.findLast((line) => GITHUB_PULL_REQUEST_URL.test(line)) ?? null
 }
 
 /** Opens a pull request with gh and returns its URL. */
@@ -958,11 +1056,7 @@ export async function createPullRequest(
     ],
     CREATE_PR_TIMEOUT_MS,
   )
-  const url = log
-    .split('\n')
-    .map((line) => line.trim())
-    .reverse()
-    .find((line) => GITHUB_PULL_REQUEST_URL.test(line))
+  const url = pullRequestUrlIn(log)
   if (!url) throw new Error(`${t('git.noPullRequestUrl')}\n${log}`.trim())
   return { url, log }
 }

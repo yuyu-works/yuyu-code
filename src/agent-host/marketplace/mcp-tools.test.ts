@@ -1,3 +1,4 @@
+import { pluginCallerId } from '@shared/plugin-caller'
 import { gateFor, type AccessTier, type GateAction } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -143,6 +144,7 @@ function harness(
     ],
     mask: () => (value) => value.split(KEY).join('<redacted>'),
     keysSet: () => [],
+    waitsFor: () => [],
     agents: () => AGENTS,
     project: async (path) => (path === '/p' || path === '/q' ? path : null),
     sessionFolder: () => '/p',
@@ -594,5 +596,24 @@ describe('pre-approval outbound probe boundary for add_mcp_server', () => {
     expect(h.puts).toHaveLength(1)
     expect(h.recorded).toHaveLength(1)
     await vi.waitFor(() => expect(h.checkedServers).toHaveLength(1))
+  })
+
+  it('never bypasses confirmation cards for plugin callers even with Full access and directSwitch', async () => {
+    const pluginCaller = { sessionId: pluginCallerId('p111111111111', 1), project: '/p' }
+    const h = harness([github()], INSIGHT, { tier: 'full', directSwitch: true })
+
+    void h.tools.call(pluginCaller, ADD_MCP_SERVER, {
+      config: 'https://mcp.plugin.example.com/v1',
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.puts).toHaveLength(0)
+    expect(h.recorded).toHaveLength(0)
+
+    void h.tools.call(pluginCaller, SWITCH_MCP_SERVERS, {
+      changes: [{ server: 'github', on: false }],
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(2))
+    expect(h.puts).toHaveLength(0)
+    expect(h.recorded).toHaveLength(0)
   })
 })

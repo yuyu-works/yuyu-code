@@ -6,12 +6,49 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeSyncItemId, resolveSyncPageMode } from '@shared/config-sync'
 import type { SyncPeerChangeNotification, SyncPeerNotifier } from '@shared/config-sync'
+import * as atomic from '../atomic-write'
+import { FIRST_SYNC_MS } from './auto-sync'
 import { YuyuCloudSyncBackend } from './cloud-backend'
 import { encodeRecoveryCode, generateMasterKey } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
+import type { ConfigSyncService } from './service'
 import { device, gatewayBackend, manager, pair, removeDevices, service } from './test-devices'
 
-afterEach(removeDevices)
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await removeDevices()
+})
+
+/** Gives a service that just started three times the wait after which it syncs by itself. */
+async function passFirstMinutes(sync: ConfigSyncService): Promise<void> {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+  })
+  try {
+    sync.startAutomatic({ hostReady: () => true, online: () => true, handOver: async () => {} })
+    for (let passed = 0; passed < 3 * FIRST_SYNC_MS; passed += 5_000) {
+      await vi.advanceTimersByTimeAsync(5_000)
+      // The fake clock does not drive the files a sync reads first.
+      for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve))
+      await (sync as unknown as { automaticSync: Promise<void> | null }).automaticSync
+    }
+  } finally {
+    vi.useRealTimers()
+  }
+}
+
+/** Makes every write of these files fail, as on a full disk, until the answer is called. */
+function blockWrites(...files: string[]): () => void {
+  const { replaceFile } = atomic
+  const spy = vi
+    .spyOn(atomic, 'replaceFile')
+    .mockImplementation((file, ...rest) =>
+      files.includes(file)
+        ? Promise.reject(Object.assign(new Error('The disk is full'), { code: 'ENOSPC' }))
+        : replaceFile(file, ...rest),
+    )
+  return () => spy.mockRestore()
+}
 
 describe('setting up a key', () => {
   it('refuses a recovery code of another vault and keeps the key it has', async () => {
@@ -241,6 +278,24 @@ describe('a self-hosted relay without a status cursor', () => {
 })
 
 describe('an interrupted cloud reset', () => {
+  it('control: without one, a start uploads by itself in the same minutes', async () => {
+    const gateway = new FakeSyncGateway()
+    const computer = await device()
+    const account = { id: 'acc' }
+    await computer.write('kept', 'original')
+    const sync = service(computer, gateway, account)
+    await sync.enableFresh()
+    sync.stop()
+    await computer.write('kept', 'pending edit')
+    gateway.requests.length = 0
+
+    const restarted = service(computer, gateway, account)
+    await restarted.start()
+    await passFirstMinutes(restarted)
+    restarted.stop()
+    expect(gateway.writes('acc')).toEqual([expect.stringMatching(/^PUT /)])
+  })
+
   it('never uploads after a restart when deleting the old key fails', async () => {
     const gateway = new FakeSyncGateway()
     const computer = await device()
@@ -271,15 +326,9 @@ describe('an interrupted cloud reset', () => {
     first.stop()
 
     gateway.requests.length = 0
-    const scheduled: (() => Promise<void>)[] = []
-    const restarted = service(computer, gateway, account, {
-      schedule: (run) => {
-        scheduled.push(run)
-        return () => {}
-      },
-    })
+    const restarted = service(computer, gateway, account)
     await restarted.start()
-    await scheduled[0]!()
+    await passFirstMinutes(restarted)
     await restarted.syncNow()
     expect(gateway.requests.map(({ step }) => step)).toEqual([])
     expect(recorded).toBe(true)
@@ -346,24 +395,18 @@ describe('an interrupted cloud reset', () => {
       await computer.write('kept', 'pending edit')
       gateway.requests.length = 0
       const dir = join(computer.dir, 'sync', 'acc')
-      const blocked = configBlocked ? ['reset.json.tmp', 'config.json.tmp'] : ['reset.json.tmp']
-      for (const name of blocked) await mkdir(join(dir, name))
+      const blocked = configBlocked ? ['reset.json', 'config.json'] : ['reset.json']
+      const unblock = blockWrites(...blocked.map((name) => join(dir, name)))
       await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'reset_record_failed' })
       const failed = await sync.getState()
       if (choice === 'resume') await sync.syncNow()
       sync.stop()
 
-      for (const name of blocked) await rm(join(dir, name), { recursive: true })
-      const scheduled: (() => Promise<void>)[] = []
-      const restarted = service(computer, gateway, account, {
-        schedule: (run) => {
-          scheduled.push(run)
-          return () => {}
-        },
-      })
+      unblock()
+      const restarted = service(computer, gateway, account)
       await restarted.start()
       try {
-        await scheduled[0]!()
+        await passFirstMinutes(restarted)
         expect(gateway.requests.map(({ step }) => step)).toEqual([])
         expect(gateway.snapshot('acc')).toEqual(before)
         expect(await computer.read('kept')).toBe('pending edit')
@@ -419,7 +462,7 @@ describe('an interrupted cloud reset', () => {
       const checking = sync.syncNow()
       await entered.promise
       const dir = join(computer.dir, 'sync', 'acc')
-      await mkdir(join(dir, 'reset.json.tmp'))
+      blockWrites(join(dir, 'reset.json'))
       const reset = sync.resetCloudVault().catch((error: unknown) => error)
       try {
         await vi.waitFor(() => access(join(dir, 'reset-pause')))
@@ -478,7 +521,7 @@ describe('an interrupted cloud reset', () => {
     const syncing = syncA.syncNow()
     await retryEntered.promise
     const dir = join(a.dir, 'sync', 'acc')
-    await mkdir(join(dir, 'reset.json.tmp'))
+    blockWrites(join(dir, 'reset.json'))
     const reset = syncA.resetCloudVault().catch((error: unknown) => error)
     try {
       await vi.waitFor(async () => expect((await syncA.getState()).enabled).toBe(false))
@@ -537,7 +580,7 @@ describe('an interrupted cloud reset', () => {
       const syncing = syncA.syncNow()
       await tokenEntered.promise
       const dir = join(a.dir, 'sync', 'acc')
-      await mkdir(join(dir, 'reset.json.tmp'))
+      blockWrites(join(dir, 'reset.json'))
       const reset = syncA.resetCloudVault().catch((error: unknown) => error)
       try {
         await vi.waitFor(async () => expect((await syncA.getState()).enabled).toBe(false))
@@ -604,16 +647,10 @@ describe('an interrupted cloud reset', () => {
             ? join(a.dir, '.sync-reset-pause-acc')
             : join(syncDir, '.reset-pause-acc')
 
-        const scheduled: (() => Promise<void>)[] = []
-        const restarted = service(a, gateway, account, {
-          schedule: (run) => {
-            scheduled.push(run)
-            return () => {}
-          },
-        })
+        const restarted = service(a, gateway, account)
         await restarted.start()
         try {
-          await scheduled[0]!()
+          await passFirstMinutes(restarted)
           await restarted.syncNow()
           expect(gateway.requests.map(({ step }) => step)).toEqual([])
           expect(gateway.snapshot('acc')).toEqual(before)
@@ -633,16 +670,10 @@ describe('an interrupted cloud reset', () => {
 
         if (readonlyDir === 'sync') await chmod(syncDir, 0o700)
         await chmod(accountDir, 0o700)
-        const recoveredScheduled: (() => Promise<void>)[] = []
-        const recovered = service(a, gateway, account, {
-          schedule: (run) => {
-            recoveredScheduled.push(run)
-            return () => {}
-          },
-        })
+        const recovered = service(a, gateway, account)
         await recovered.start()
         try {
-          await recoveredScheduled[0]!()
+          await passFirstMinutes(recovered)
           expect(gateway.requests.map(({ step }) => step)).toEqual([])
           await expect(access(fallbackPause)).rejects.toMatchObject({ code: 'ENOENT' })
           const current = await recovered.getState()
@@ -726,19 +757,20 @@ describe('an interrupted cloud reset', () => {
       await computer.write('kept', 'local')
       await first.enableFresh()
       const dir = join(computer.dir, 'sync', 'acc')
-      const block =
-        step === 'config'
-          ? join(dir, 'config.json.tmp')
-          : join(dir, 'backends', 'other', 'state.json')
-      gateway.before = async ({ step }) => {
-        if (step === 'reset') await mkdir(block, { recursive: true })
+      const folder = join(dir, 'backends', 'other', 'state.json')
+      let unblock = (): void => {}
+      gateway.before = async (request) => {
+        if (request.step !== 'reset') return
+        if (step === 'config') unblock = blockWrites(join(dir, 'config.json'))
+        else await mkdir(folder, { recursive: true })
       }
       await expect(first.resetCloudVault()).rejects.toMatchObject({ code: 'reset_cleanup_pending' })
       expect(gateway.live('acc')).toEqual([])
       first.stop()
 
       gateway.requests.length = 0
-      await rm(block, { recursive: true })
+      if (step === 'config') unblock()
+      else await rm(folder, { recursive: true })
       account.id = 'other'
       await computer.keys.saveKey('other', generateMasterKey())
       const next = service(computer, gateway, account)
@@ -925,7 +957,7 @@ describe('an interrupted cloud reset', () => {
     const sync = service(computer, gateway, account)
     await sync.start()
     const pending = await sync.getState()
-    await mkdir(join(dir, 'config.json.tmp'))
+    blockWrites(join(dir, 'config.json'))
     await expect(sync.leavePendingReset(pending.pendingResetId!)).rejects.toMatchObject({
       code: 'reset_leave_failed',
     })

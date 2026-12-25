@@ -48,6 +48,7 @@ const WHERE = `extensions["${YUYU_PLUGIN_NAMESPACE}"]`
 const CAPABILITY = /^yuyu\.[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*@[1-9][0-9]*$/
 const ID = /^[a-z][a-z0-9-]*$/
 const SECRET_FIELDS = new Set(['key', 'type', 'title', 'required', 'sync', 'access'])
+const PLATFORM_TOOL_LIMITS = { tools: 16, arguments: 16 } as const
 
 export const YUYU_FIELDS = new Set([
   'app',
@@ -388,7 +389,7 @@ function tool(value: unknown, at: string): PlatformTool {
   )
     throw badField(`${at}.intent`)
   if (page !== undefined && typeof page !== 'string') throw badField(`${at}.page`)
-  if (!isRecord(raw.input) || Object.keys(raw.input).length > PLUGIN_TOOL_LIMITS.arguments)
+  if (!isRecord(raw.input) || Object.keys(raw.input).length > PLATFORM_TOOL_LIMITS.arguments)
     throw badField(`${at}.input`)
   const input: PlatformTool['input'] = {}
   for (const [key, argument] of Object.entries(raw.input)) {
@@ -480,7 +481,7 @@ export function parsePlatform(raw: Record<string, unknown>): PluginPlatform {
     if (item.secretKey && !available.delete(item.secretKey))
       throw badField(`${WHERE}.profiles.secretKey`)
   }
-  const tools = list(raw.tools, PLUGIN_TOOL_LIMITS.tools, `${WHERE}.tools`, tool)
+  const tools = list(raw.tools, PLATFORM_TOOL_LIMITS.tools, `${WHERE}.tools`, tool)
   unique(
     tools.map((item) => item.name),
     `${WHERE}.tools`,
@@ -521,7 +522,7 @@ export function checkPlatformEntry(entry: PluginPlatform, kettu: YuyuEntry | nul
     throw badField(`${WHERE}.settings`)
   if (entry.tools.length && !permissions.includes('tools')) throw badField('sh.kettu.permissions')
   const tools = [...(kettu?.tools ?? []), ...entry.tools]
-  if (tools.length > PLUGIN_TOOL_LIMITS.tools) throw badField(`${WHERE}.tools`)
+  if (tools.length > PLATFORM_TOOL_LIMITS.tools) throw badField(`${WHERE}.tools`)
   unique(
     tools.map((item) => item.name),
     `${WHERE}.tools`,

@@ -13,8 +13,10 @@ import {
   encodeSyncItemId,
   isValidSyncItemId,
   SYNC_HASHED_ITEM_ID_PREFIX,
+  SYNC_MAX_ALL_BACKUPS,
   type ConfigSyncDomain,
   type SyncDeleteResult,
+  type SyncOptionalDomains,
   type SyncPeerChangeNotification,
   type SyncPeerNotifier,
   type SyncPutResult,
@@ -24,17 +26,21 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import type {
+  HostSyncDeletedMemory,
   HostSyncMemoryEntry,
   HostSyncReadRanges,
   HostSyncProjectMetaItem,
   SyncUnavailableScope,
+  HostSyncModelProviderItem,
 } from '@shared/config-sync-bridge'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
-import type { ModelProvider } from '@shared/providers'
+import { receiveKeptRuns } from '@shared/kept-runs'
+import type { ModelProvider, ProviderModel } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
 import type { CustomModelTier } from '@shared/workflow'
+import { syncedModels } from '../../agent-host/providers/model-edits'
 import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
 import { YuyuCloudSyncBackend, SyncBackendError } from './cloud-backend'
@@ -48,7 +54,13 @@ import {
   type SyncApplyResult,
   type SyncRestoreContext,
 } from './manager'
-import { SyncBackupStore } from './merge'
+import {
+  computeSyncChecksum,
+  createActiveRecord,
+  createTombstoneRecord,
+  mergeCollectionItem,
+  SyncBackupStore,
+} from './merge'
 import { placeNameOf } from './read-ranges'
 import {
   applyPortableSettings,
@@ -316,6 +328,8 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
   failProviderMove = false
   failDeletes = false
   memories = new Map<string, HostSyncMemoryEntry>()
+  /** What the host says was deleted, or undefined for one that does not tell. */
+  deletedMemories: HostSyncDeletedMemory[] | undefined = undefined
   secretsVault: LocalSecretsVaultInput | undefined = undefined
   hostsNetwork: LocalHostsNetworkInput | undefined = undefined
   tasksBoard = new Map<string, HostSyncProjectMetaItem>()
@@ -369,6 +383,7 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       ...(this.memories.size > 0
         ? { memories: [...this.memories.values()].map((m) => structuredClone(m)) }
         : {}),
+      ...(this.deletedMemories ? { deletedMemories: structuredClone(this.deletedMemories) } : {}),
       ...(this.secretsVault ? { secretsVault: structuredClone(this.secretsVault) } : {}),
       ...(this.hostsNetwork ? { hostsNetwork: structuredClone(this.hostsNetwork) } : {}),
       ...(this.tasksBoard.size > 0
@@ -496,10 +511,20 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       } else if (u.domain === 'optional') {
         const val = u.value as { kind: string }
         if (val.kind === 'routine') {
-          this.routines.set(u.itemId, val as unknown as Routine)
+          const next = val as unknown as Routine
+          const { keptRunSessions, keepAllRunSessions, syncedKeptRunSessions } =
+            this.routines.get(u.itemId) ?? next
+          const kept = { keptRunSessions, keepAllRunSessions, syncedKeptRunSessions }
+          this.routines.set(u.itemId, receiveKeptRuns({ ...next, ...kept }, next))
         } else if (val.kind === 'model_provider') {
           const provider = val as unknown as ModelProvider & { providerKind: ModelProvider['kind'] }
-          this.modelProviders.set(provider.id, { ...provider, kind: provider.providerKind })
+          const item = val as unknown as HostSyncModelProviderItem
+          const before = this.modelProviders.get(provider.id)?.models ?? []
+          this.modelProviders.set(provider.id, {
+            ...provider,
+            kind: provider.providerKind,
+            models: syncedModels(provider.models, { ...item, replaces: u.replaces }, before),
+          })
         } else if (val.kind === 'bot_persona') {
           const persona = val as PortableBotPersonaItem
           const existing = this.botPersonas.get(u.itemId)
@@ -564,7 +589,7 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
             tier: val.tier,
             note: val.note,
             ...(val.jumpServerId ? { jumpServerId: val.jumpServerId } : {}),
-            ...(val.hostKey ? { hostKey: structuredClone(val.hostKey) } : {}),
+            ...(val.hostKey ? { hostKey: { ...val.hostKey, verifiedAt: 2000 } } : {}),
             updatedAt: 2000,
           }
           const idx = list.findIndex((s) => s.id === next.id)
@@ -730,7 +755,7 @@ describe('YuyuCloudSyncBackend REST contract', () => {
     }
 
     const backend = new YuyuCloudSyncBackend({
-      accountUrl: 'https://www.kettu.sh/',
+      accountUrl: 'https://code.example.test/',
       getAccessToken: async () => 'tok_live',
       deviceId: 'dev_test',
       fetch: mockFetch,
@@ -2492,7 +2517,13 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(baselineCursor).toBeGreaterThan(0)
     listCallsB = 0
 
-    // Device A publishes new item X.
+    // Device A publishes new item X, and a change, for which Device B takes a snapshot.
+    adapterA.commandsRoles.set('command:seed', {
+      id: 'seed',
+      kind: 'command',
+      name: 'seed',
+      content: 'Changed seeded command',
+    })
     adapterA.commandsRoles.set('command:pulled-x', {
       id: 'pulled-x',
       kind: 'command',
@@ -2591,7 +2622,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
       releaseApply()
       const [resA, resPeer1, resPeer2, resPeer3] = await Promise.all([runA, peer1, peer2, peer3])
       expect(resA.status).toBe('ok')
-      expect(resA.pulled).toBe(1)
+      expect(resA.pulled).toBe(2)
       expect(resA.deleted).toBe(0)
       expect(resPeer1?.status).toBe('ok')
       expect(resPeer1).toEqual(resPeer2)
@@ -2724,7 +2755,13 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect((await managerB.sync()).status).toBe('ok')
     const baselineCursor = (await managerB.getStatus()).cursor
 
-    // Device A adds item X.
+    // Device A adds item X, and changes one, for which Device B takes a snapshot.
+    adapterA.commandsRoles.set('command:base', {
+      id: 'base',
+      kind: 'command',
+      name: 'base',
+      content: 'Changed base command',
+    })
     adapterA.commandsRoles.set('command:item-x', {
       id: 'item-x',
       kind: 'command',
@@ -2765,7 +2802,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
       throwOnApply = false
       const recoverRes = await managerB.sync()
       expect(recoverRes.status).toBe('ok')
-      expect(recoverRes.pulled).toBe(1)
+      expect(recoverRes.pulled).toBe(2)
       expect(recoverRes.deleted).toBe(0)
       expect(deleteCallsB).toEqual([])
       expect(adapterB.commandsRoles.has('command:item-x')).toBe(true)
@@ -4284,7 +4321,7 @@ describe('ConfigSyncManager syncs cleared start modes (#9189)', () => {
   it('clears the mode when the change is first met by an upload', async () => {
     const { a, b, vault } = await syncedPair()
     // A's clear lands after B listed the changes, so B's upload runs into it.
-    b.set({ codex: 'full-access' })
+    b.set({ grok: 'plan' })
     const list = vault.list.bind(vault)
     vi.spyOn(vault, 'list').mockImplementationOnce(async (params) => {
       const before = await list(params)
@@ -4295,10 +4332,67 @@ describe('ConfigSyncManager syncs cleared start modes (#9189)', () => {
       return before
     })
     await b.sync()
-    expect(b.modes()).toEqual({ codex: 'auto' })
+    expect(b.modes()).toEqual({ codex: 'auto', grok: 'plan' })
     await b.sync()
     await a.sync()
-    expect(a.modes()).toEqual({ codex: 'auto' })
+    expect(a.modes()).toEqual({ codex: 'auto', grok: 'plan' })
+  })
+})
+
+describe('ConfigSyncManager syncs a part that an update adds to a setting', () => {
+  /** The version before refuses the part, so that computer only keeps what the cloud has of it. */
+  class AdapterBefore extends DesktopLocalSyncAdapter {
+    override settingHere(key: string, value: unknown): unknown {
+      return key === 'idleSessions.compact' ? undefined : super.settingHere(key, value)
+    }
+  }
+
+  it('takes what the cloud sent before the update, and sends nothing back', async () => {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_712_000_000_000
+    const makeDevice = async (deviceId: string) => {
+      const dir = await makeTempDir(`kettu-sync-part-${deviceId}-`)
+      const keyStore = new InMemorySyncKeyStore()
+      /** Starts the app over the same folder. */
+      return async (Adapter = DesktopLocalSyncAdapter) => {
+        const settings = await SettingsStore.load(dir)
+        const manager = new ConfigSyncManager({
+          accountId: 'acc-part',
+          deviceId,
+          dataDir: join(dir, 'sync'),
+          keyStore,
+          backend: vault,
+          adapter: new Adapter({ userDataPath: dir, settings }),
+          enabledDomains: ['settings'],
+          now: () => (clock += 100),
+        })
+        const sync = async () => {
+          const result = await manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          return result
+        }
+        return { manager, settings, sync, idle: () => settings.get().idleSessions }
+      }
+    }
+    const a = await (await makeDevice('dev_a'))()
+    await a.manager.initializeNewKey()
+    a.settings.update({ idleSessions: { compact: true } })
+    await a.sync()
+
+    const startB = await makeDevice('dev_b')
+    const before = await startB(AdapterBefore)
+    await before.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+    before.settings.update({ idleSessions: { inView: 60 } })
+    await before.sync()
+    expect(before.idle()).toMatchObject({ inView: 60, compact: false })
+    await before.settings.flush()
+
+    const updated = await startB()
+    expect((await updated.sync()).pushed).toBe(0)
+    expect(updated.idle()).toMatchObject({ inView: 60, compact: true })
+    for (const each of [a, updated, a]) expect((await each.sync()).pushed).toBe(0)
+    expect(a.idle()).toMatchObject({ inView: 60, compact: true })
   })
 })
 
@@ -4725,27 +4819,34 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     const device = async (
       deviceId: string,
       enabledDomains: ConfigSyncDomain[] = ['commands-roles', 'optional', 'secrets'],
+      optionalDomains: Partial<SyncOptionalDomains> = { modelProviders: true },
     ) => {
       const adapter = new InMemoryHostAdapter()
       const keyStore = new InMemorySyncKeyStore()
-      const manager = new ConfigSyncManager({
-        accountId: 'acc-9136',
-        deviceId,
-        dataDir: await makeTempDir(`kettu-sync-9136-${deviceId}-`),
-        keyStore,
-        backend: vault,
-        adapter,
-        enabledDomains,
-        optionalDomains: { modelProviders: true },
-        requireExecutableGate: false,
-        now: () => (clock += 100),
-      })
+      const dataDir = await makeTempDir(`kettu-sync-9136-${deviceId}-`)
+      const open = () =>
+        new ConfigSyncManager({
+          accountId: 'acc-9136',
+          deviceId,
+          dataDir,
+          keyStore,
+          backend: vault,
+          adapter,
+          enabledDomains,
+          optionalDomains,
+          requireExecutableGate: false,
+          now: () => (clock += 100),
+        })
+      const manager = open()
       if (recoveryCode === null) recoveryCode = (await manager.initializeNewKey()).recoveryCode
       else await manager.importRecoveryCode(recoveryCode)
       return {
         adapter,
         keyStore,
         manager,
+        /** The app started again over the same folder. */
+        open,
+        statePath: join(dataDir, 'state.json'),
         write: (content: string) =>
           adapter.commandsRoles.set(COMMAND, {
             id: 'deploy',
@@ -4768,7 +4869,52 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
         },
       }
     }
-    return { vault, device }
+    const wait = (ms: number): void => {
+      clock += ms
+    }
+    return { vault, device, wait }
+  }
+
+  /** Another computer's earlier version sends an item back without the fields it does not know. */
+  async function sendBackWithout(
+    from: { keyStore: InMemorySyncKeyStore },
+    vault: RacingVault,
+    domain: ConfigSyncDomain,
+    logicalId: string,
+    unknown: readonly string[],
+    change?: (value: Record<string, unknown>) => void,
+  ): Promise<void> {
+    const { masterKey } = (await from.keyStore.loadKey('acc-9136'))!
+    const stored = vault.stored(domain, logicalId)!
+    const { schemaVersion, itemId } = stored
+    const at = { masterKey, accountId: 'acc-9136', domain, schemaVersion, itemId }
+    const payload = decryptSyncJson<{
+      value: Record<string, unknown>
+      laterFields: Record<string, unknown>
+      lamport: number
+    }>({ ...at, ciphertext: stored.ciphertext! })
+    for (const field of unknown) {
+      expect(payload.value).not.toHaveProperty(field)
+      expect(payload.laterFields).toHaveProperty(field)
+      delete payload.laterFields[field]
+    }
+    change?.(payload.value)
+    const { vaultGeneration } = vault
+    const { ciphertext } = encryptSyncJson({
+      ...at,
+      vaultGeneration,
+      payload: { ...payload, lamport: payload.lamport + 1, deviceId: 'dev_old' },
+    })
+    const put = await vault.put({
+      domain,
+      itemId,
+      schemaVersion,
+      vaultGeneration,
+      ciphertext,
+      deviceId: 'dev_old',
+      ifMatch: stored.etag,
+    })
+    expect(put.ok).toBe(true)
   }
 
   function makeProvider(url: string): ModelProvider {
@@ -5115,7 +5261,11 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     // An earlier version sends the provider back without the fields it does not know.
     await resend('optional', PROVIDER, (payload) => {
       expect(payload.value).not.toHaveProperty('endpointsModified')
-      expect(payload.laterFields).toEqual({ endpointsModified: true, routeId: 'cn' })
+      expect(payload.laterFields).toEqual({
+        modelEdits: [],
+        endpointsModified: true,
+        routeId: 'cn',
+      })
       delete payload.laterFields
     })
     await settle()
@@ -5156,6 +5306,97 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     expect(b.adapter.modelProviders.size).toBe(count)
     expect(result.conflicts.map((c) => c.itemId)).toEqual(count === 1 ? [PROVIDER] : [])
     expect(Object.values(b.keys())).toContain(ownKey)
+  })
+
+  it('settles with earlier versions about edited models, and keeps every edit (#10158)', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    const edited: ProviderModel = {
+      id: 'sample',
+      name: 'Mine',
+      contextWindow: 128_000,
+      price: null,
+      priceCleared: true,
+      enabled: true,
+      source: 'synced',
+      userModified: true,
+      edits: { name: true, price: true },
+      reported: { name: 'Sample' },
+    }
+    const url = 'https://proxy.example.com/v1'
+    a.adapter.modelProviders.set('openai', {
+      ...makeProvider(url),
+      endpointsModified: true,
+      routeId: 'cn',
+      models: [edited],
+    })
+    await a.sync()
+    await b.sync()
+    const kept = { name: 'Mine', price: null, priceCleared: true, edits: edited.edits }
+    const model = (on: typeof a) => on.adapter.modelProviders.get('openai')?.models[0]
+    expect(model(b)).toMatchObject(kept)
+
+    // What 0.1.99, 0.1.97 and 0.1.94 send back.
+    const dropped = [['modelEdits'], ['priceCleared'], ['endpointsModified', 'routeId']]
+    for (const fields of dropped) {
+      await sendBackWithout(a, vault, 'optional', PROVIDER, fields)
+      for (const each of [a, b, a, b]) {
+        expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+        expect(model(each)).toMatchObject(kept)
+      }
+    }
+
+    // One whose own listing put the provider's name over the edit gets the edit again, once.
+    await sendBackWithout(a, vault, 'optional', PROVIDER, [], (value) => {
+      ;(value.models as ProviderModel[])[0]!.name = 'Sample'
+    })
+    for (const each of [a, b, a, b]) expect((await each.sync()).conflicts).toEqual([])
+    for (const each of [a, b]) {
+      expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      expect(model(each)).toMatchObject(kept)
+    }
+  })
+
+  it('settles when an earlier version sends a routine that keeps all back (#9640)', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a', ['optional'], { routines: true })
+    const b = await device('dev_b', ['optional'], { routines: true })
+    const id = 'routine:r-0123456789ab'
+    a.adapter.routines.set(id, {
+      id: 'r-0123456789ab',
+      name: 'Check',
+      prompt: 'Check the dependencies',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 200,
+      keepAllRunSessions: true,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+      checkedThrough: 1,
+    })
+    await a.sync()
+    await b.sync()
+    expect(b.adapter.routines.get(id)).toMatchObject({
+      keptRunSessions: 200,
+      keepAllRunSessions: true,
+    })
+    await sendBackWithout(a, vault, 'optional', id, ['keepAllRunSessions', 'hold'])
+    // The cloud gets what the earlier version left out again, once.
+    for (const [each, pushed] of [
+      [a, 1],
+      [b, 0],
+      [a, 0],
+      [b, 0],
+    ] as const) {
+      expect(await each.sync()).toMatchObject({ conflicts: [], pushed })
+      expect(each.adapter.routines.get(id)?.keepAllRunSessions).toBe(true)
+    }
   })
 
   it('asks about a provider that shares an id when it cannot be moved', async () => {
@@ -5269,5 +5510,701 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     expect(result.pushed).toBe(1)
     expect(b.read()).toBe('again')
     expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
+  })
+
+  it('syncs nothing while it cannot read what synced before', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    b.write('v1')
+    await b.sync()
+    await a.sync()
+    a.write('v2')
+    await a.sync()
+    const state = await readFile(b.statePath, 'utf8')
+    await rm(b.statePath)
+    await mkdir(b.statePath)
+
+    b.adapter.commandsRoles.clear()
+    const { revision } = vault.stored('commands-roles', COMMAND)!
+    const manager = b.open()
+    await expect(manager.sync()).rejects.toThrow('Could not read')
+    expect(await manager.getStatus()).toMatchObject({ state: 'error', error: expect.any(String) })
+    expect(await manager.getObjectStats()).toEqual({ objectCount: 0, syncedDomainCount: 0 })
+    expect(await manager.listConflicts()).toEqual([])
+    expect(b.read()).toBeUndefined()
+    expect(vault.stored('commands-roles', COMMAND)).toMatchObject({ revision, deleted: false })
+
+    // Read again, it still knows that the item was deleted here.
+    await rm(b.statePath, { recursive: true })
+    await writeFile(b.statePath, state)
+    expect((await manager.sync()).conflicts).toMatchObject([
+      { localValue: null, remoteValue: { content: 'v2' } },
+    ])
+  })
+
+  it.each([
+    ['unauthorized', 401, true],
+    ['vault_erased', 409, true],
+    ['sync_disabled', 503, true],
+    ['unavailable', 503, undefined],
+    ['network', undefined, undefined],
+  ] as const)('tells whether only the user can end %s', async (code, status, needsUser) => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    await a.sync()
+    vault.status = async () => {
+      throw new SyncBackendError(code, 'refused', { status })
+    }
+    const result = await a.manager.sync({ automatic: true })
+    expect(result.status).toBe('error')
+    expect(result.needsUser).toBe(needsUser)
+  })
+
+  it('does not send back what this computer made of an item, but does send an edit', async () => {
+    const { device } = setup()
+    const a = await device('dev_a', ['mcp'])
+    const b = await device('dev_b', ['mcp'])
+    const id = 'server:docs'
+    a.adapter.mcpServers.set(id, {
+      id: 'docs',
+      name: 'docs',
+      title: 'Docs  ',
+      source: 'manual',
+      version: null,
+      on: true,
+      agents: 'all',
+      spec: { type: 'stdio', command: 'docs-mcp', args: [], env: [] },
+    })
+    const apply = b.adapter.applyRemoteChanges.bind(b.adapter)
+    b.adapter.applyRemoteChanges = async (batch) => {
+      const result = await apply(batch)
+      for (const server of b.adapter.mcpServers.values()) server.title = server.title.trim()
+      return result
+    }
+    const title = (on: typeof a) => on.adapter.mcpServers.get(id)?.title
+    await a.sync()
+    for (const each of [b, a, b, a]) {
+      expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+    }
+    expect([title(a), title(b)]).toEqual(['Docs  ', 'Docs'])
+
+    b.adapter.mcpServers.get(id)!.title = 'Edited'
+    expect((await b.sync()).pushed).toBe(1)
+    await a.sync()
+    expect(title(a)).toBe('Edited')
+  })
+
+  it('lets a deletion take only what it deleted, however the clocks stand', () => {
+    const at = { domain: 'commands-roles' as const, itemId: COMMAND, deviceId: 'dev_a' }
+    const content = (text: string) => ({ kind: 'command', content: text })
+    const sum = (text: string) => computeSyncChecksum(content(text))
+    const deletion = (baseChecksum: string | null) =>
+      createTombstoneRecord({ ...at, lamport: 9, deletedAt: 9000, baseChecksum })
+    // As it was last agreed on, which alone does not say that the deletion was meant for it.
+    const live = (text: string) =>
+      createActiveRecord({
+        ...at,
+        value: content(text),
+        lamport: 1,
+        updatedAt: 1000,
+        baseChecksum: sum(text),
+      })
+    for (const base of [sum('v1'), null]) {
+      const gone = deletion(base)
+      expect(mergeCollectionItem(live('v2'), gone).winner).toBe('conflict')
+      expect(mergeCollectionItem(gone, live('v2')).winner).toBe('conflict')
+    }
+    expect(mergeCollectionItem(live('v1'), deletion(sum('v1'))).record.deleted).toBe(true)
+    expect(mergeCollectionItem(deletion(sum('v1')), live('v1')).record.deleted).toBe(true)
+  })
+
+  it('keeps the snapshots of automatic syncs from pushing out the others', async () => {
+    const dir = await makeTempDir('kettu-sync-snapshots-')
+    const store = new SyncBackupStore<{ step: string }>(dir, 2)
+    let now = 1_709_000_000_000
+    const take = async (step: string, flags: { automatic?: boolean; hasDeletions?: boolean }) => {
+      const { id } = await store.createBackup({
+        reason: 'pre-sync-apply',
+        domains: ['settings'],
+        itemCount: 1,
+        state: { step },
+        now: (now += 1000),
+        ...flags,
+      })
+      return id
+    }
+    const byHand = [await take('by hand 1', {}), await take('by hand 2', {})]
+    const deletion = await take('deletion', { automatic: true, hasDeletions: true })
+    const automatic: string[] = []
+    for (let i = 0; i < 4; i++) automatic.unshift(await take(`automatic ${i}`, { automatic: true }))
+    const kept = [...automatic.slice(0, 2), deletion, ...byHand.toReversed()]
+    expect((await store.listBackups()).map(({ id }) => id)).toEqual(kept)
+    expect(await readdir(dir)).toHaveLength(kept.length + 1)
+
+    // However many deletions there were, the latest ones by hand stay.
+    for (let i = 0; i < SYNC_MAX_ALL_BACKUPS + 5; i++) {
+      await take(`deletion ${i}`, { automatic: true, hasDeletions: true })
+    }
+    const all = (await store.listBackups()).map(({ id }) => id)
+    expect(all).toHaveLength(SYNC_MAX_ALL_BACKUPS)
+    expect(all).toEqual(expect.arrayContaining(byHand))
+  })
+
+  it('keeps what is changed here while the snapshot is written', async () => {
+    for (const change of ['edit', 'deletion']) {
+      const { device } = setup()
+      const a = await device('dev_a', ['settings', 'commands-roles'])
+      const b = await device('dev_b', ['settings', 'commands-roles'])
+      const choose = (on: typeof a, theme: string) =>
+        (on.adapter.settings = { appearance: { theme } })
+      choose(a, 'light')
+      a.write('v1')
+      await a.sync()
+      await b.sync()
+      expect(b.read()).toBe('v1')
+      choose(a, 'dark')
+      if (change === 'edit') a.write('v2')
+      else a.adapter.commandsRoles.clear()
+      await a.sync()
+
+      const { createBackup } = SyncBackupStore.prototype
+      const spy = vi.spyOn(SyncBackupStore.prototype, 'createBackup')
+      spy.mockImplementationOnce(async function (this: SyncBackupStore, params) {
+        const snapshot = await createBackup.call(this, params)
+        b.write('typed meanwhile')
+        choose(b, 'system')
+        return snapshot
+      })
+      const result = await b.sync()
+      expect(result.backupCreated).not.toBeNull()
+      expect(b.read()).toBe('typed meanwhile')
+      expect(result.conflicts.map(({ itemId }) => itemId)).toEqual([COMMAND])
+      expect(b.adapter.settings).toEqual({ appearance: { theme: 'system' } })
+      await a.sync()
+      expect(a.adapter.settings).toEqual({ appearance: { theme: 'system' } })
+    }
+  })
+
+  it('replaces and deletes nothing here while no snapshot can be taken', async () => {
+    const { device } = setup()
+    const a = await device('dev_a', ['settings', 'commands-roles'])
+    const b = await device('dev_b', ['settings', 'commands-roles'])
+    a.adapter.settings = { appearance: { theme: 'light' } }
+    a.write('v1')
+    await a.sync()
+    await b.sync()
+    a.adapter.settings = { appearance: { theme: 'dark' } }
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+
+    const createBackup = vi.spyOn(SyncBackupStore.prototype, 'createBackup')
+    createBackup.mockRejectedValue(new Error('ENOSPC'))
+    const applied = b.adapter.appliedBatches.length
+    for (let i = 0; i < 2; i++) {
+      expect(await b.manager.sync()).toMatchObject({ status: 'error', error: 'ENOSPC' })
+    }
+    expect(b.adapter.appliedBatches).toHaveLength(applied)
+    expect(b.read()).toBe('v1')
+    expect(b.adapter.settings).toEqual({ appearance: { theme: 'light' } })
+
+    createBackup.mockRestore()
+    expect((await b.sync()).backupCreated).not.toBeNull()
+    expect(b.read()).toBeUndefined()
+    expect(b.adapter.settings).toEqual({ appearance: { theme: 'dark' } })
+  })
+
+  it.each([
+    ['one', false],
+    ['other', true],
+  ])(
+    'has the setting that lost in a snapshot when the %s computer syncs first',
+    async (_, swap) => {
+      const { device } = setup()
+      const a = await device('dev_a', ['settings'])
+      const b = await device('dev_b', ['settings'])
+      const themeOf = (on: typeof a) => (on.adapter.settings.appearance as { theme: string }).theme
+      const choose = (on: typeof a, theme: string) =>
+        (on.adapter.settings = { appearance: { theme } })
+      choose(a, 'system')
+      for (const each of [a, b]) await each.sync()
+      choose(a, 'dark')
+      choose(b, 'light')
+      for (const each of swap ? [b, a, b, a] : [a, b, a, b]) await each.sync()
+      // The later one wins on both, and the user is not asked.
+      expect(themeOf(a)).toBe(themeOf(b))
+      const [lost, theme] = themeOf(a) === 'dark' ? ([b, 'light'] as const) : ([a, 'dark'] as const)
+      const [latest] = await lost.manager.listBackups()
+      await lost.manager.rollback(latest!.id)
+      expect(themeOf(lost)).toBe(theme)
+    },
+  )
+
+  it('takes one snapshot a day while a deletion cannot be made here, however often it tries', async () => {
+    const { device, wait } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.write('v1')
+    await a.sync()
+    await b.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+    b.adapter.failDeletes = true
+    const ids = async () => (await b.manager.listBackups()).map(({ id }) => id)
+    const first = await b.manager.sync({ automatic: true })
+    expect(first.backupCreated).not.toBeNull()
+    const kept = await ids()
+    for (let i = 0; i < 3; i++) await b.manager.sync({ automatic: true })
+    expect(b.deletes().length).toBeGreaterThan(3)
+    expect(await ids()).toEqual(kept)
+
+    // One of a deletion lasts 30 days, which an old one of the same state would not.
+    wait(24 * 60 * 60 * 1000)
+    await b.manager.sync({ automatic: true })
+    expect(await ids()).toHaveLength(kept.length + 1)
+
+    // What changed here meanwhile is worth another one.
+    b.adapter.commandsRoles.set('command:other', {
+      id: 'other',
+      kind: 'command',
+      name: 'other',
+      content: 'new',
+    })
+    b.adapter.failDeletes = false
+    await b.manager.sync({ automatic: true })
+    expect(b.read()).toBeUndefined()
+    expect(await ids()).toHaveLength(kept.length + 2)
+  })
+
+  it('tells the copy of a conflict which names are taken', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    b.write('v1')
+    await b.sync()
+    await a.sync()
+    a.write('theirs')
+    await a.sync()
+    b.write('mine')
+    const [conflict] = (await b.sync()).conflicts
+    let names: ReadonlySet<string> | undefined
+    const writeConflictBothCopy: LocalSyncAdapter['writeConflictBothCopy'] = async ({ taken }) => {
+      names = taken
+    }
+    Object.assign(b.adapter, { writeConflictBothCopy })
+    await b.manager.resolveConflict(conflict!.id, 'both')
+    expect([...names!]).toEqual([COMMAND])
+  })
+
+  it('keeps the synced default agent for when an account of this computer is removed', async () => {
+    const { device } = setup()
+    const a = await device('dev_a', ['settings', 'client-prefs'])
+    const b = await device('dev_b', ['settings', 'client-prefs'])
+    const choose = (on: typeof a, defaultAgent: string | null, addedAgents: unknown[] = []) => {
+      const appearance = { theme: 'dark' }
+      on.adapter.settings = { general: { defaultAgent }, appearance, addedAgents }
+    }
+    const chosen = (on: typeof a) =>
+      (on.adapter.settings.general as { defaultAgent: string | null }).defaultAgent
+    choose(a, 'codex')
+    choose(b, null)
+    await a.sync()
+    await b.sync()
+    expect(chosen(b)).toBe('codex')
+    const settle = async () => {
+      for (const each of [b, a, b]) {
+        expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      }
+    }
+
+    const account = { id: 'claude-code~work', name: 'Work', configDir: '/tmp/work', created: true }
+    choose(b, account.id, [account])
+    await settle()
+    expect([chosen(a), chosen(b)]).toEqual(['codex', account.id])
+
+    // Removing it resets what named it.
+    choose(b, null)
+    await settle()
+    expect([chosen(a), chosen(b)]).toEqual(['codex', 'codex'])
+  })
+
+  describe('a field of a routine that an earlier version does not know', () => {
+    const ROUTINE = 'routine:r-0123456789ab'
+    const routine = (fields: Partial<Routine> = {}): Routine => ({
+      id: 'r-0123456789ab',
+      name: 'Check',
+      prompt: 'Check the dependencies',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 200,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+      checkedThrough: 1,
+      ...fields,
+    })
+
+    async function synced(fields?: Partial<Routine>) {
+      const { vault, device } = setup()
+      const a = await device('dev_a', ['optional'], { routines: true })
+      const b = await device('dev_b', ['optional'], { routines: true })
+      a.adapter.routines.set(ROUTINE, routine(fields))
+      await a.sync()
+      await b.sync()
+      return { vault, a, b }
+    }
+
+    it('is not sent back when nobody used it', async () => {
+      const { vault, a, b } = await synced()
+      await sendBackWithout(a, vault, 'optional', ROUTINE, ['hold'], (value) => {
+        value.name = 'Renamed'
+      })
+      for (const each of [a, b, a, b]) {
+        expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+        expect(each.adapter.routines.get(ROUTINE)?.name).toBe('Renamed')
+      }
+    })
+
+    interface SavedState {
+      cursor: number
+      laterFields?: string[]
+      laterFieldsCursor?: number
+      items: Record<
+        string,
+        { record: { value: { hold?: unknown }; checksum: string; baseChecksum: string } }
+      >
+    }
+
+    it.each<[string, (state: SavedState) => void]>([
+      ['the update that knows it', (state) => delete state.laterFields],
+      // That version keeps the notes it does not know, and moves the cursor.
+      ['a return to the earlier version', (state) => (state.laterFieldsCursor = state.cursor - 1)],
+    ])('is read once more after %s', async (_, leave) => {
+      const hold: Routine['hold'] = { outside: true, level: 'read' }
+      const { vault, b } = await synced({ hold })
+      // As the version before the update left it.
+      const state = JSON.parse(await readFile(b.statePath, 'utf8')) as SavedState
+      const { record } = state.items[`optional\0${ROUTINE}`]!
+      expect(record.value.hold).toEqual(hold)
+      delete record.value.hold
+      record.checksum = record.baseChecksum = computeSyncChecksum(record.value)
+      leave(state)
+      await writeFile(b.statePath, JSON.stringify(state))
+      b.adapter.routines.set(ROUTINE, routine())
+
+      const { revision } = vault.stored('optional', ROUTINE)!
+      const updated = b.open()
+      expect(await updated.sync()).toMatchObject({ status: 'ok', conflicts: [], pushed: 0 })
+      expect(b.adapter.routines.get(ROUTINE)?.hold).toEqual(hold)
+      expect(vault.stored('optional', ROUTINE)?.revision).toBe(revision)
+      const { pulled } = await updated.sync()
+      expect(pulled).toBe(0)
+    })
+
+    it('asks the user when both computers set it differently', async () => {
+      const { a, b } = await synced()
+      a.adapter.routines.get(ROUTINE)!.hold = { outside: true, level: 'read' }
+      await a.sync()
+      b.adapter.routines.get(ROUTINE)!.hold = { outside: true, level: 'full' }
+      expect((await b.sync()).conflicts).toMatchObject([
+        { localValue: { hold: { level: 'full' } }, remoteValue: { hold: { level: 'read' } } },
+      ])
+      expect(b.adapter.routines.get(ROUTINE)?.hold?.level).toBe('full')
+    })
+  })
+
+  describe('an item that two computers keep changing back', () => {
+    async function restless() {
+      const { vault, device } = setup()
+      const a = await device('dev_a')
+      const b = await device('dev_b')
+      const automatic = () => b.manager.sync({ automatic: true })
+      a.write('theirs 0')
+      await a.sync()
+      await automatic()
+      for (let i = 1; i <= 5; i++) {
+        b.write(`mine ${i}`)
+        expect(await automatic()).toMatchObject({ status: 'ok', pushed: 1, conflicts: [] })
+        await a.sync()
+        a.write(`theirs ${i}`)
+        await a.sync()
+        expect(await automatic()).toMatchObject({ status: 'ok', pushed: 0, conflicts: [] })
+        expect(b.read()).toBe(`theirs ${i}`)
+      }
+      b.write('mine 6')
+      expect(await automatic()).toMatchObject({ status: 'ok', pushed: 0, conflicts: [] })
+      return { vault, a, b, automatic }
+    }
+
+    it('waits here until the user syncs by hand, while the others go on', async () => {
+      const { a, b, automatic } = await restless()
+      expect(b.read()).toBe('mine 6')
+      expect((await b.manager.getStatus()).pausedItems).toMatchObject([
+        { domain: 'commands-roles', itemId: COMMAND },
+      ])
+      expect(await b.manager.pendingLocalChanges()).toBeNull()
+      b.adapter.commandsRoles.set('command:other', {
+        id: 'other',
+        kind: 'command',
+        name: 'other',
+        content: 'new',
+      })
+      expect(await automatic()).toMatchObject({ pushed: 1, conflicts: [] })
+
+      expect((await b.sync()).pushed).toBe(1)
+      expect((await b.manager.getStatus()).pausedItems).toEqual([])
+      await a.sync()
+      expect(a.read()).toBe('mine 6')
+    })
+
+    it('still asks when the other computer changes it meanwhile', async () => {
+      const { a, b, automatic } = await restless()
+      a.write('theirs 6')
+      await a.sync()
+      const { conflicts } = await automatic()
+      expect(conflicts).toMatchObject([
+        { localValue: { content: 'mine 6' }, remoteValue: { content: 'theirs 6' } },
+      ])
+      expect(b.read()).toBe('mine 6')
+    })
+  })
+
+  describe('what waits here to be uploaded', () => {
+    it('has a name that changes with it, and asks the cloud nothing', async () => {
+      const { vault, device } = setup()
+      const a = await device('dev_a')
+      a.write('v1')
+      expect(await a.manager.pendingLocalChanges()).toBe('everything')
+      await a.sync()
+      const asked = vi.fn()
+      vault.status = asked
+      vault.list = asked
+      vault.get = asked
+      expect(await a.manager.pendingLocalChanges()).toBeNull()
+      a.write('v2')
+      const second = await a.manager.pendingLocalChanges()
+      expect(second).toEqual(expect.any(String))
+      expect(await a.manager.pendingLocalChanges()).toBe(second)
+      a.write('v3')
+      expect(await a.manager.pendingLocalChanges()).not.toBe(second)
+      a.write('v1')
+      expect(await a.manager.pendingLocalChanges()).toBeNull()
+      a.adapter.commandsRoles.clear()
+      expect(await a.manager.pendingLocalChanges()).toEqual(expect.any(String))
+      expect(asked).not.toHaveBeenCalled()
+    })
+
+    it('leaves out what waits for the user', async () => {
+      const { device } = setup()
+      const a = await device('dev_a')
+      const b = await device('dev_b')
+      a.write('v1')
+      await a.sync()
+      await b.sync()
+      a.write('theirs')
+      await a.sync()
+      b.write('mine')
+      const [conflict] = (await b.sync()).conflicts
+      expect(await b.manager.pendingLocalChanges()).toBeNull()
+      await b.manager.resolveConflict(conflict!.id, 'local')
+      expect(await b.manager.pendingLocalChanges()).toEqual(expect.any(String))
+      await b.sync()
+      expect(await b.manager.pendingLocalChanges()).toBeNull()
+    })
+  })
+
+  describe('a memory whose file is gone', () => {
+    const note = (id: string, body: string, updatedAt = 1000): HostSyncMemoryEntry => ({
+      kind: 'memory',
+      layer: 'global',
+      id,
+      title: id,
+      description: '',
+      body,
+      source: { agentId: null, sessionId: null },
+      updatedAt,
+    })
+    const setupPair = async () => {
+      const { vault, device } = setup()
+      const a = await device('dev_a', ['memory'])
+      const b = await device('dev_b', ['memory'])
+      for (const id of ['gone', 'other']) a.adapter.memories.set(`global:${id}`, note(id, 'v1'))
+      for (const each of [a, b, a]) await each.sync()
+      expect(b.adapter.memories.size).toBe(2)
+      a.adapter.memories.delete('global:gone')
+      return { vault, a, b }
+    }
+
+    it('stays on the other computer unless it was deleted', async () => {
+      const { vault, a, b } = await setupPair()
+      a.adapter.deletedMemories = []
+      expect(await a.manager.pendingLocalChanges()).toBeNull()
+      for (const each of [a, b, a]) await each.sync()
+      expect(vault.stored('memory', 'global:gone')?.deleted).toBe(false)
+      expect(b.adapter.memories.has('global:gone')).toBe(true)
+
+      // It is still followed, so what is changed there arrives.
+      b.adapter.memories.set('global:gone', note('gone', 'v2', 2000))
+      for (const each of [b, a]) expect((await each.sync()).conflicts).toEqual([])
+      expect(a.adapter.memories.get('global:gone')?.body).toBe('v2')
+    })
+
+    it('goes there too once it was deleted', async () => {
+      const { vault, a, b } = await setupPair()
+      a.adapter.deletedMemories = [{ layer: 'global', id: 'gone', content: '' }]
+      expect(await a.manager.pendingLocalChanges()).toEqual(expect.any(String))
+      for (const each of [a, b, a]) expect((await each.sync()).conflicts).toEqual([])
+      expect(vault.stored('memory', 'global:gone')?.deleted).toBe(true)
+      expect([...b.adapter.memories.keys()]).toEqual(['global:other'])
+    })
+  })
+
+  describe('the host key of an SSH bookmark', () => {
+    const BOOKMARK = 'ssh-bookmark:edge'
+    const DOMAINS = ['optional', 'hosts-network'] as const
+
+    /** Two computers with the bookmark, which is in two domains as in the app. */
+    async function bookmarks() {
+      const { vault, device } = setup()
+      const computer = async (id: string) => {
+        const made = await device(id, [...DOMAINS], { sshBookmarks: true })
+        const { adapter } = made
+        const read = adapter.readLocalInput.bind(adapter)
+        adapter.readLocalInput = async () => {
+          const input = await read()
+          const sshBookmarks = structuredClone(input.hostsNetwork?.sshBookmarks ?? [])
+          return { ...input, optional: { ...input.optional, sshBookmarks } }
+        }
+        const bookmark = () => adapter.hostsNetwork!.sshBookmarks![0]!
+        return {
+          ...made,
+          bookmark,
+          fingerprint: () => bookmark().hostKey?.fingerprint,
+          trust: (fingerprint: string, verifiedAt = 1) => {
+            bookmark().hostKey = { algorithm: 'ssh-ed25519', fingerprint, verifiedAt }
+          },
+        }
+      }
+      const a = await computer('dev_a')
+      const b = await computer('dev_b')
+      const server: ManagedSshServer = {
+        id: 'edge',
+        alias: 'edge',
+        host: '192.0.2.10',
+        port: 22,
+        username: 'ops',
+        groups: [],
+        tier: 'standard',
+        note: '',
+        updatedAt: 1,
+      }
+      a.adapter.hostsNetwork = { sshBookmarks: [server] }
+      a.trust('SHA256:one')
+      await a.sync()
+      await b.sync()
+      expect(b.fingerprint()).toBe('SHA256:one')
+      const settle = async () => {
+        for (const each of [a, b, a, b]) {
+          expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+        }
+      }
+      return { vault, a, b, settle }
+    }
+
+    it('is taken from the other computer only when the user says so', async () => {
+      const { a, b, settle } = await bookmarks()
+      a.trust('SHA256:two')
+      await a.sync()
+      await b.sync()
+      expect(b.fingerprint()).toBe('SHA256:one')
+      const conflicts = await b.manager.listConflicts()
+      expect(conflicts).toMatchObject([
+        {
+          localValue: { hostKey: { fingerprint: 'SHA256:one' } },
+          remoteValue: { hostKey: { fingerprint: 'SHA256:two' } },
+        },
+      ])
+      expect((await b.manager.getStatus()).unresolvedConflicts).toBe(1)
+
+      await b.manager.resolveConflict(conflicts[0]!.id, 'remote')
+      expect(b.fingerprint()).toBe('SHA256:two')
+      expect(b.adapter.appliedBatches.at(-1)!.upserts).toMatchObject([{ replaces: true }])
+      expect(await b.manager.listConflicts()).toEqual([])
+      await b.sync()
+      await settle()
+    })
+
+    it('asks the other computer in turn when the one here is kept', async () => {
+      const { vault, a, b } = await bookmarks()
+      a.trust('SHA256:two')
+      await a.sync()
+      await b.sync()
+      const [conflict] = await b.manager.listConflicts()
+      await b.manager.resolveConflict(conflict!.id, 'local')
+      expect((await b.sync()).pushed).toBe(DOMAINS.length)
+      await a.sync()
+      expect(a.fingerprint()).toBe('SHA256:two')
+      expect(b.fingerprint()).toBe('SHA256:one')
+      expect(await a.manager.listConflicts()).toHaveLength(1)
+      const uploads = DOMAINS.map((domain) => vault.stored(domain, BOOKMARK)?.revision)
+      for (const each of [a, b, a, b]) await each.sync()
+      expect(DOMAINS.map((domain) => vault.stored(domain, BOOKMARK)?.revision)).toEqual(uploads)
+    })
+
+    it('asks no more once both trust the same one', async () => {
+      const { a, b, settle } = await bookmarks()
+      a.trust('SHA256:two')
+      await a.sync()
+      await b.sync()
+      expect(await b.manager.listConflicts()).toHaveLength(1)
+      b.trust('SHA256:two', 9)
+      await b.sync()
+      expect(await b.manager.listConflicts()).toEqual([])
+      expect(b.bookmark().hostKey?.verifiedAt).toBe(9)
+      await settle()
+    })
+
+    it('has a time on its way, without which an earlier version breaks its phones', async () => {
+      const { vault, a, b, settle } = await bookmarks()
+      for (const domain of DOMAINS) {
+        // An earlier version keeps the key like this, and sends it back as part of an edit.
+        await sendBackWithout(a, vault, domain, BOOKMARK, [], (value) => {
+          expect(value.hostKey).toEqual({
+            algorithm: 'ssh-ed25519',
+            fingerprint: 'SHA256:one',
+            verifiedAt: 0,
+          })
+          value.note = 'edited there'
+        })
+      }
+      await a.sync()
+      await b.sync()
+      await settle()
+      for (const { adapter, bookmark, fingerprint } of [a, b]) {
+        expect(fingerprint()).toBe('SHA256:one')
+        expect(bookmark().note).toBe('edited there')
+        // It stands for no check that was made, so neither computer is given it.
+        expect(JSON.stringify(adapter.appliedBatches)).not.toContain('verifiedAt')
+      }
+    })
+
+    it('is the same when an earlier version says when and where it was checked', async () => {
+      const { vault, a, b, settle } = await bookmarks()
+      for (const domain of DOMAINS) {
+        await sendBackWithout(a, vault, domain, BOOKMARK, [], (value) => {
+          Object.assign(value.hostKey as object, { verifiedAt: 5, trustSource: 'vault' })
+        })
+      }
+      await settle()
+      for (const { adapter, fingerprint } of [a, b]) {
+        expect(fingerprint()).toBe('SHA256:one')
+        // That is so on the other computer, not here.
+        expect(JSON.stringify(adapter.appliedBatches)).not.toContain('trustSource')
+      }
+    })
   })
 })

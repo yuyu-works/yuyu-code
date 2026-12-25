@@ -15,7 +15,8 @@ import { Diagnostics } from '../diagnostics'
 import type { HostedContext } from '../driver'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { FakeClaudeCode, REJECTED_CALL } from '../testing/fake-claude-code'
 import { FakeChild, FakeClaudeSdk } from '../testing/fake-claude-sdk'
@@ -52,7 +53,7 @@ async function setup(graceMs = 5_000) {
       shell: false,
       display: { command, args: [], env: {} },
     },
-    env: { PATH: '/usr/bin', HOME: dir },
+    env: { PATH: '/usr/bin', HOME: dir, ...(process.getuid?.() === 0 ? { IS_SANDBOX: '1' } : {}) },
     cliVersion: '2.1.354',
     claudeSettingsDir: path.join(dir, 'claude-settings'),
     spawn: () => new FakeChild() as never,

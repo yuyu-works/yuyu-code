@@ -42,8 +42,8 @@ class SessionContractTest {
 
     /** Sent by the host and missing from the app's types. Take one out once a type has it. */
     private val summaryGaps =
-        setOf("routine", "effort", "activity", "phase", "modelWait", "stillRunning")
-    private val snapshotGaps = setOf("hostNow")
+        setOf("routine", "effort", "activity", "phase", "modelWait", "userTurnAt", "stillRunning")
+    private val snapshotGaps = setOf("hostNow", "epoch")
     private val viewGaps = setOf("acpSessionId", "role", "modelWait")
     private val lastTurnGaps = setOf("workedMs")
 

@@ -1131,6 +1131,10 @@ private fun familyPoolFamilies(branches: List<List<String>>): Set<PlanModelFamil
 private fun matchesScopeBranches(own: Set<String>, branches: List<List<String>>): Boolean =
     branches.any { branch -> branch.isNotEmpty() && branch.all { it in own } }
 
+private val BALANCE_LABELS_EN: Map<String, String> = mapOf(
+    "Paid overage on" to "Paid overage on · charges so far",
+)
+
 private val BALANCE_LABELS_ZH: Map<String, String> = mapOf(
     "Balance" to "余额",
     "Prepaid balance" to "预付余额",
@@ -1141,6 +1145,8 @@ private val BALANCE_LABELS_ZH: Map<String, String> = mapOf(
     "Workspace AI Credits" to "Workspace AI 积分",
     "Recharge balance" to "充值余额",
     "Bonus balance" to "赠送余额",
+    "Bonus credits" to "赠送积分",
+    "Paid overage on" to "已开启超额付费 · 目前费用",
 )
 
 private fun Locale.isChineseLocale(): Boolean =
@@ -1151,7 +1157,7 @@ private fun Locale.isChineseLocale(): Boolean =
  * unknown product names stay as sent.
  */
 fun localizedBalanceLabel(label: String, locale: Locale = Locale.getDefault()): String =
-    if (locale.isChineseLocale()) BALANCE_LABELS_ZH[label] ?: label else label
+    if (locale.isChineseLocale()) BALANCE_LABELS_ZH[label] ?: label else BALANCE_LABELS_EN[label] ?: label
 
 /** This balance's display name in [locale]. */
 fun ProviderBalance.localizedLabel(locale: Locale = Locale.getDefault()): String =

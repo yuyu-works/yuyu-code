@@ -277,6 +277,7 @@ export function requiredParts(arch) {
       'Contents/Resources/helpers/kettu-ios-device',
       'Contents/Resources/helpers/kettu-ios-usb-capture',
       'Contents/Resources/cua-driver/cua-driver',
+      'Contents/Resources/remote-desktop/yuyu-remote-desktop',
       'Contents/Resources/computer-window/computer-window',
       `${modules}/node-pty/build/Release/pty.node`,
       `${modules}/node-pty/build/Release/spawn-helper`,

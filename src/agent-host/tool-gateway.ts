@@ -73,8 +73,7 @@ export const STEP_CORE_TOOLS: ReadonlySet<string> = new Set([
 
 export const GATEWAY: Tool = {
   name: GATEWAY_TOOL,
-  description:
-    'Runs a Kettu tool not in your function list; leave out arguments to read its arguments.',
+  description: 'Runs a Kettu tool not listed here; omit arguments to read its arguments.',
   inputSchema: {
     type: 'object',
     properties: { tool: { type: 'string' }, arguments: { type: 'object' } },

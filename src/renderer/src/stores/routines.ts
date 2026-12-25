@@ -6,6 +6,7 @@
 import { create } from 'zustand'
 import type { RoutineList } from '@shared/agent-host'
 import type { OverviewLoadResult } from '@shared/home-inbox'
+import type { RoutineChat } from '@shared/routine-delivery'
 import {
   isActiveRun,
   isOutdatedRoutine,
@@ -21,17 +22,10 @@ import {
   type RoutineDraftSaver,
   type RoutineEditingDraft,
 } from '@shared/routine-editing-draft'
-import {
-  getScopedNewRoutineDraft,
-  newRoutineHostScope,
-  pruneHostNewRoutineDrafts,
-  putScopedNewRoutineDraft,
-  removeScopedNewRoutineDraft,
-  type NewRoutineFormDraft,
-} from '@shared/routine-new-draft'
+import { newRoutineHostScope, type NewRoutineFormDraft } from '@shared/routine-new-draft'
 import { withScheduleTimeZone } from '@shared/schedule'
 import { errorMessage, host, hostAt, routineHost } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { dropFormDrafts, dropHostFormDrafts, keepFormDraft, readFormDraft } from './form-drafts'
 import { otherHosts, useHostsStore } from './hosts'
 
 export interface RunsState {
@@ -82,8 +76,6 @@ interface RoutinesStore {
   others: Record<string, OtherRoutines>
   runs: Record<string, RunsState>
   ending: RunEnding | null
-  /** Unsubmitted routine drafts by host and entry. */
-  newDrafts: Record<string, NewRoutineFormDraft>
   /** 已有例程详情页未失焦保存的临时编辑草稿。 */
   editingDrafts: Record<string, RoutineEditingDraft>
   /** Reads the routines of the host named, null being this computer. */
@@ -98,6 +90,8 @@ interface RoutinesStore {
   /** Creates the routine on the host named, null being this computer. */
   create(draft: RoutineDraft, hostId?: string | null): Promise<RoutineView>
   update(routineId: string, changes: RoutineChanges): Promise<RoutineView>
+  /** Sets the chat the results go to, null for none. */
+  setDelivery(routineId: string, to: RoutineChat | null): Promise<RoutineView>
   remove(routineId: string): Promise<void>
   markSeen(routineId: string): Promise<void>
   markAllSeen(routineIds: readonly string[]): Promise<void>
@@ -152,7 +146,6 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
   others: {},
   runs: {},
   ending: null,
-  newDrafts: {},
   editingDrafts: {},
 
   async load(hostId = null) {
@@ -381,6 +374,13 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
     }
   },
 
+  async setDelivery(routineId, to) {
+    const chat = to && { botId: to.botId, channelKey: to.channelKey, chatId: to.chatId }
+    const routine = await host('routines.setDelivery', { routineId, to: chat })
+    get().receive(routine, routineHost(routineId))
+    return routine
+  },
+
   async remove(routineId) {
     await host('routines.delete', { routineId })
     get().removed(routineId, routineHost(routineId))
@@ -466,11 +466,10 @@ export function routinesHostOpened(hostId: string): void {
  */
 export function routinesHostClosed(hostId: string): void {
   if (otherHosts(useHostsStore.getState()).some((h) => h.id === hostId)) return
+  dropHostFormDrafts(hostId)
   useRoutinesStore.setState((state) => {
     const own = state.others[hostId]
-    const newDrafts = pruneHostNewRoutineDrafts(state.newDrafts, hostId, hostOfPath)
-    if (!own && newDrafts === state.newDrafts) return state
-    if (!own) return { newDrafts }
+    if (!own) return state
     const gone = new Set(own.ids)
     const byId = { ...state.byId }
     const runs = { ...state.runs }
@@ -490,7 +489,6 @@ export function routinesHostClosed(hostId: string): void {
     return {
       byId,
       runs,
-      newDrafts,
       editingDrafts,
       others,
       order: state.order.filter((id) => !gone.has(id)),
@@ -503,26 +501,18 @@ export function getNewRoutineDraft(
   key: string,
   fixedHost: string | null | undefined,
 ): NewRoutineFormDraft | null {
-  return getScopedNewRoutineDraft(
-    useRoutinesStore.getState().newDrafts,
-    key,
-    newRoutineHostScope(fixedHost),
-  )
+  const draft = readFormDraft<NewRoutineFormDraft>(key)
+  return draft?.hostScope === newRoutineHostScope(fixedHost) ? draft : null
 }
 
 /** Save a draft under its host and entry. */
 export function setNewRoutineDraft(newDraft: NewRoutineFormDraft): void {
-  useRoutinesStore.setState((state) => ({
-    newDrafts: putScopedNewRoutineDraft(state.newDrafts, newDraft),
-  }))
+  keepFormDraft(newDraft.key, newDraft.hostId, newDraft)
 }
 
 /** Clear a draft or all drafts when no key is given. */
 export function clearNewRoutineDraft(key?: string): void {
-  useRoutinesStore.setState((state) => {
-    const newDrafts = removeScopedNewRoutineDraft(state.newDrafts, key)
-    return newDrafts === state.newDrafts ? state : { newDrafts }
-  })
+  dropFormDrafts(key)
 }
 
 const draftSavers = new Map<string, RoutineDraftSaver>()

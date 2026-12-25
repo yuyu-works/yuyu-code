@@ -2,6 +2,7 @@
 import { cp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../testing/block-write'
 import * as processLog from '@shared/log/process-log'
 import type { HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
 import { BUILTIN_THEME_ID, THEME_FORMAT } from '@shared/themes'
@@ -27,6 +28,7 @@ import {
 import { device, manager, pair, removeDevices, service, type TestDevice } from './test-devices'
 import { host } from './test-hosts'
 
+afterEach(clearBlockedFileWrites)
 afterEach(removeDevices)
 
 async function backup(dir: string, name: string) {
@@ -658,11 +660,11 @@ it('retries a Bot stamp without reloading Bots while their sync is off', async (
       },
     },
   })
-  const blocked = join(a.dir, 'bots', `${FOLDER_STAMP}.tmp`)
-  await mkdir(blocked, { recursive: true })
+  await mkdir(join(a.dir, 'bots'), { recursive: true })
+  const unblock = blockFileWrites(join(a.dir, 'bots', FOLDER_STAMP))
   const disabled = manager({ ...a, adapter }, gateway, 'dev-a')
   await disabled.sync()
-  await rm(blocked, { recursive: true })
+  unblock()
   await disabled.sync()
   expect(restores).toBe(0)
   const enabled = manager({ ...a, adapter }, gateway, 'dev-a', {
@@ -681,9 +683,12 @@ async function pullWithoutStamp() {
   await mkdir(dir)
   const live = manager(await withThemes(a), gateway, 'dev-a', options)
   await live.sync()
-  const restore = await backup(a.dir, 'themes')
-  const blocked = join(dir, `${FOLDER_STAMP}.tmp`)
-  await mkdir(blocked)
+  const restoreDir = await backup(a.dir, 'themes')
+  const unblock = blockFileWrites(join(dir, FOLDER_STAMP))
+  const restore = async (): Promise<void> => {
+    unblock()
+    await restoreDir()
+  }
   const peerDir = join(b.dir, 'themes')
   await mkdir(peerDir)
   await writeFile(
@@ -705,7 +710,7 @@ async function pullWithoutStamp() {
   const file = join(dir, 'paper.json')
   const pulled = await readFile(file, 'utf8')
   const reopen = async () => manager(await withThemes(await restart(a)), gateway, 'dev-a', options)
-  return { b, blocked, file, gateway, live, peer, pulled, reopen, restore }
+  return { b, file, gateway, live, peer, pulled, reopen, restore, unblock }
 }
 
 it('does not delete a pulled theme when its stamp failed and the old backup returns', async () => {
@@ -737,11 +742,11 @@ it('reloads a restored live folder before retrying its failed stamp', async () =
 })
 
 it('keeps an edit made while the pulled theme was waiting for its stamp', async () => {
-  const { blocked, file, pulled, reopen } = await pullWithoutStamp()
+  const { file, pulled, reopen, unblock } = await pullWithoutStamp()
   const edited = pulled.replace('#aaaaaa', '#abc123')
   expect(edited).not.toBe(pulled)
   await writeFile(file, edited)
-  await rm(blocked, { recursive: true })
+  unblock()
   const restarted = await reopen()
   expect(await restarted.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
   expect(await restarted.listConflicts()).toMatchObject([{ domain: 'themes', itemId: 'paper' }])
@@ -749,8 +754,8 @@ it('keeps an edit made while the pulled theme was waiting for its stamp', async 
 })
 
 it('confirms a pulled theme on retry and accepts a later deletion', async () => {
-  const { blocked, file, gateway, live, reopen } = await pullWithoutStamp()
-  await rm(blocked, { recursive: true })
+  const { file, gateway, live, reopen, unblock } = await pullWithoutStamp()
+  unblock()
   expect(await live.sync()).toMatchObject({ status: 'ok', pushed: 0, conflicts: [] })
   const { cursor, issues } = await live.getStatus()
   expect(cursor).toBeGreaterThanOrEqual(gateway.item('acc', 'paper').revision)
@@ -763,8 +768,8 @@ it('isolates a failed stamp write and retries the folder without losing edits', 
   const gateway = new FakeSyncGateway()
   const { a, b, syncB } = await pair(gateway)
   const dir = join(a.dir, 'themes')
-  const blocked = join(dir, `${FOLDER_STAMP}.tmp`)
-  await mkdir(blocked, { recursive: true })
+  const unblock = blockFileWrites(join(dir, FOLDER_STAMP))
+  await mkdir(dir, { recursive: true })
   await writeFile(
     join(dir, 'paper.json'),
     JSON.stringify({
@@ -784,7 +789,7 @@ it('isolates a failed stamp write and retries the folder without losing edits', 
   expect((await live.getStatus()).issues).toMatchObject([
     { domain: 'themes', reason: 'write_failed' },
   ])
-  await rm(blocked, { recursive: true })
+  unblock()
   expect(await live.sync()).toMatchObject({ status: 'ok', pushed: 1 })
   expect((await live.getStatus()).issues).toEqual([])
 })
@@ -906,7 +911,7 @@ it('keeps good choices on disk even when rewriting settings fails after validati
   await writeFile(ledger, JSON.stringify(data))
   await restore()
   const after = await restart(b)
-  await mkdir(join(b.dir, 'settings.json.tmp'))
+  blockFileWrites(join(b.dir, 'settings.json'))
   await after.settings.recoverSyncedSettings()
   expect(await after.settings.flushWritten()).toBe(false)
   const saved = await savedChoices(b.dir)
@@ -972,13 +977,12 @@ it('skips hashing unchanged packages and notices a same-length CSS edit', async 
 
 it('reports a ledger failure separately and retries without rewriting settings', async () => {
   const { b } = await computers()
-  const blocked = join(b.dir, 'sync', 'files.json.tmp')
-  await mkdir(blocked)
+  const unblock = blockFileWrites(join(b.dir, 'sync', 'files.json'))
   b.settings.update(choices)
   const written = await b.settings.flushWritten()
   const read = b.adapter.readLocalInput().catch((error: Error) => error.message)
   const failure = await read
-  await rm(blocked, { recursive: true })
+  unblock()
   await b.adapter.readLocalInput()
   expect(written).toBe(true)
   expect(failure).toContain('sync/files.json')
@@ -1065,11 +1069,10 @@ it('keeps the last saved copy intact while a failed ledger write waits for retry
   const { b } = await computers()
   b.settings.update(choices)
   await b.settings.flush()
-  const blocked = join(b.dir, 'sync', 'files.json.tmp')
-  await mkdir(blocked)
+  const unblock = blockFileWrites(join(b.dir, 'sync', 'files.json'))
   await noteSetAside(b.dir, 'settings.json')
   const after = await restart(b)
-  await rm(blocked, { recursive: true })
+  unblock()
   after.settings.update({ remote: { allowLanForwards: false } })
   const before = await savedChoices(b.dir)
   await after.settings.flush()

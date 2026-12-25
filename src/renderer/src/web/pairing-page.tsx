@@ -5,7 +5,6 @@ import {
   ArrowUp01Icon,
   CancelCircleIcon,
   ComputerIcon,
-  RefreshIcon,
   Shield01Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -14,6 +13,7 @@ import type { PairingPayload } from '@shared/remote/pairing'
 import { DEFAULT_SHORT_PAIRING_BASE } from '@shared/remote/short-pairing'
 import type { PairProgress } from '@shared/remote/pair'
 import { BrandIcon } from '@renderer/components/brand'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { SystemLogo } from '@renderer/components/system-logo'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
@@ -22,7 +22,6 @@ import { Input } from '@renderer/components/ui/input'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { cn } from '@renderer/lib/utils'
 import {
   canRetryDiscoveryFailure,
   platformDisplayName,
@@ -361,7 +360,7 @@ export function PairingView({
 
   return (
     <main className="flex min-h-dvh items-center justify-center bg-app px-5 py-10 text-primary">
-      <div className="flex w-full max-w-sm flex-col gap-6">
+      <div className="flex w-full max-w-[calc(24rem*var(--ui-scale))] flex-col gap-6">
         <div className="flex flex-col items-start gap-4">
           <BrandIcon size={48} />
           <h1 className="text-xl font-semibold">
@@ -628,13 +627,7 @@ function AccountHostsSection({
             disabled={refreshing}
             onClick={onRefresh}
           >
-            <HugeiconsIcon
-              icon={RefreshIcon}
-              size={14}
-              strokeWidth={1.9}
-              aria-hidden
-              className={cn(refreshing && 'animate-spin')}
-            />
+            <RefreshMark phase={refreshing ? 'turning' : 'idle'} className="size-3.5" />
           </Button>
         </div>
       </div>

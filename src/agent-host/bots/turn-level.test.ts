@@ -5,6 +5,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type {
@@ -203,6 +204,24 @@ function fakeSessions() {
     botRefOf: (id) => records.get(id)?.bot ?? null,
     turnOrigin,
     turnCeiling,
+    turnLevel: (id) => {
+      const record = records.get(id)
+      return record?.origin === 'bot_main' && record.bot?.sourceKind === 'channel' ? 'full' : null
+    },
+    workState: (id) => {
+      const record = records.get(id)
+      if (!record) return null
+      return {
+        status: 'running',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+        agentId: 'claude-code',
+        outsideOnly: true,
+        outsideTurns: true,
+      }
+    },
     // Work goes by nobody else's text in a turn that nobody else was behind.
     workOrigin: (id) => (turnCeiling(id) === null ? 'unattended' : turnOrigin(id)),
     workLevel: async (id) => levels.get(id) ?? 'full',
@@ -364,6 +383,21 @@ describe('the level of what a turn sends out', () => {
       from: { sessionId: 'x', title: 'X', outside: true, ...(ceiling ? { ceiling } : {}) },
     })
 
+  let channelSeq = 0
+  /** Work that a bound channel of the user's opened, which reports back to the main chat. */
+  const fromChannel = async (maxLevel: BotGrantLevel, work: Partial<DispatchParams> = {}) => {
+    const channelKey = `${GROUP}-${++channelSeq}`
+    await manager.bindChannel(bot.id, channelKey, { enabled: true, maxLevel })
+    return manager.dispatch({
+      botId: bot.id,
+      ...HERE,
+      title: 'Channel',
+      prompt: 'Look',
+      source: { kind: 'channel', channelKey, channelTitle: 'Team' },
+      ...work,
+    })
+  }
+
   /** Work that a call to a webhook of the user's opened, which may have `maxLevel`. */
   const fromHook = async (maxLevel: BotGrantLevel, work: Partial<DispatchParams> = {}) => {
     const { webhookId } = await manager.createWebhook(bot.id, {
@@ -455,7 +489,22 @@ describe('the level of what a turn sends out', () => {
     await manager.dispose()
     const file = path.join(dir, 'state', 'bots-requests.json')
     const ledger = JSON.parse(await readFile(file, 'utf8')) as { requests: BotRequest[] }
-    await writeFile(file, JSON.stringify({ ...ledger, requests: edit(ledger.requests) }))
+    const next = edit(ledger.requests)
+    await writeFile(file, JSON.stringify({ ...ledger, requests: next }))
+    const db = new DatabaseSync(path.join(dir, 'state', 'bots.db'))
+    try {
+      const byId = new Map(next.map((request) => [request.id, request]))
+      const rows = db.prepare('SELECT id FROM requests').all() as { id: string }[]
+      const update = db.prepare('UPDATE requests SET json = ? WHERE id = ?')
+      const remove = db.prepare('DELETE FROM requests WHERE id = ?')
+      for (const { id } of rows) {
+        const updated = byId.get(id)
+        if (updated) update.run(JSON.stringify(updated), id)
+        else remove.run(id)
+      }
+    } finally {
+      db.close()
+    }
     await start()
   }
 
@@ -561,7 +610,7 @@ describe('the level of what a turn sends out', () => {
       ['write', 'write'],
       ['read', 'read'],
     ] as const) {
-      const report = await finish(await fromHook(maxLevel))
+      const report = await finish(await fromChannel(maxLevel))
       expect(report).toEqual({ to: main, outside: true, ceiling: maxLevel })
       expect(turnOf(main)).toEqual({ turnOrigin: 'outside', turnCeiling: level })
       expect((await send(main)).level).toBe(level)
@@ -575,7 +624,7 @@ describe('the level of what a turn sends out', () => {
     reportDebounceMs = 500
     await manager.dispose()
     await start()
-    const work = [await fromHook('commands'), await fromHook('write'), await send(main)]
+    const work = [await fromChannel('commands'), await fromChannel('write'), await send(main)]
     await Promise.all(work.map(finish))
     expect(sessions.reports).toHaveLength(1)
     expect(turnOf(main)).toEqual({ turnOrigin: 'outside', turnCeiling: 'write' })

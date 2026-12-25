@@ -19,15 +19,17 @@ import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
 import { HOSTED_WEB_APP } from '@shared/yuyu/features'
+import { ShortCodeRequest, type ShortCodeState } from '@shared/remote/short-pairing'
 import { pairDeviceOtherComputerKey } from '@shared/yuyu/pair-link'
 import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { countdown } from '@renderer/lib/format'
 import { errorMessage, isWindowRevokedError, reloadAppWindow } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
-import { isWeb } from '@renderer/lib/platform'
+import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -42,7 +44,6 @@ import { browserLinks } from './pair-links'
 import { LinkFingerprint } from './pair-steps'
 import { relayHostName } from './relay-text'
 import { QrCode } from './qr-code'
-import { copyText } from './remote-web-admin'
 import { DeviceIcon, DeviceTile } from './remote-parts'
 import { deviceLine } from './remote-text'
 import {
@@ -263,14 +264,13 @@ export function CodeBody({
   link: string | null
   revoked?: boolean
 }) {
-  const { api, useSettingsStore, useRemoteStore } = useHostScope()
+  const { useSettingsStore, useRemoteStore } = useHostScope()
   const { t } = useTranslation('settings')
   const pairing = shown.kind === 'pairing' ? shown.pairing : null
   const end = pairing?.state === 'void' ? pairing.reason : null
   const waiting = pairing?.state === 'waiting' ? pairing : null
   const [target, setTarget] = useState<'app' | 'browser'>('app')
   const [chosen, setChosen] = useState<string | null>(null)
-  const [minted, setMinted] = useState<{ link: string; code: string } | null>(null)
   const own = useSettingsStore((s) => s.settings.remote.direct.addresses)
   const directWeb = useSettingsStore((s) => s.settings.remote.direct.web)
   const ownRelay = useRemoteStore((s) => s.status?.relay?.own ?? null)
@@ -282,30 +282,12 @@ export function CodeBody({
         ? [ownRelay]
         : []
   const cloudOff = useCloudOffHere()
-  const waitingLink = target === 'app' && !cloudOff && waiting ? waiting.link : null
-  const waitingExpires = waiting?.expiresAt ?? null
-
-  useEffect(() => {
-    if (!waitingLink || waitingExpires === null) return
-    let live = true
-    let createdCode: string | null = null
-    void api.remote.createShortCode(waitingLink, waitingExpires).then((result) => {
-      if (!result) return
-      if (!live) {
-        void api.remote.revokeShortCode(result.code)
-        return
-      }
-      createdCode = result.code
-      setMinted({ link: waitingLink, code: result.code })
-    })
-    return () => {
-      live = false
-      if (createdCode) void api.remote.revokeShortCode(createdCode)
-    }
-  }, [api, waitingLink, waitingExpires])
-
-  const shortCode =
-    target === 'app' && !cloudOff && appLink && minted?.link === appLink ? minted.code : null
+  // Only the hosted web client has the account service that keeps the codes.
+  const canShorten = target === 'app' && !cloudOff && (!isWeb || isHosted)
+  const [shortCode, askShortCode] = useShortCode(
+    canShorten && waiting ? waiting.link : null,
+    waiting?.expiresAt ?? null,
+  )
   const showBrowserPairing = isWeb || HOSTED_WEB_APP
   const browsers = showBrowserPairing
     ? browserLinks(appLink, own, !cloudOff, activeOwnRelays, directWeb)
@@ -396,8 +378,26 @@ export function CodeBody({
             )}
           </p>
         )}
+        {link && !end && shown.kind !== 'failed' && (
+          <p className="kettu-sd__hint">
+            {t(canShorten ? 'remote.pair.linkPrivacyCode' : 'remote.pair.linkPrivacy')}
+          </p>
+        )}
       </div>
-      {shortCode && <ShortCodeBox code={shortCode} disabled={!waiting} />}
+      {canShorten && shortCode.state === 'ready' && (!shortCode.revoked || end) ? (
+        <ShortCodeBox code={shortCode.code} disabled={!waiting} />
+      ) : canShorten && waiting ? (
+        <>
+          <SetButton size="md" loading={shortCode.state === 'asking'} onClick={askShortCode}>
+            {t('remote.pair.shortCodeMake')}
+          </SetButton>
+          {shortCode.state === 'failed' && (
+            <p role="alert" className="kettu-sd__error">
+              {t('remote.pair.shortCodeFailed')}
+            </p>
+          )}
+        </>
+      ) : null}
       {!browserUnavailable && <LinkBox link={link} disabled={!waiting} />}
       {waiting && target === 'app' && <LinkFingerprint link={appLink} />}
       {waiting && (
@@ -411,6 +411,27 @@ export function CodeBody({
       )}
     </div>
   )
+}
+
+/** The link's 8-character code, made only on `ask`, and revoked once the link stops waiting. */
+function useShortCode(link: string | null, expiresAt: number | null): [ShortCodeState, () => void] {
+  const { api } = useHostScope()
+  const [state, setState] = useState<ShortCodeState>({ state: 'idle' })
+  const request = useRef<ShortCodeRequest | null>(null)
+  useEffect(() => {
+    if (!link || expiresAt === null) return
+    const made = new ShortCodeRequest({
+      create: () => api.remote.createShortCode(link, expiresAt),
+      revoke: (code) => void api.remote.revokeShortCode(code),
+      changed: setState,
+    })
+    request.current = made
+    return () => {
+      request.current = null
+      made.drop()
+    }
+  }, [api, link, expiresAt])
+  return [state, () => void request.current?.ask()]
 }
 
 // A closed code is never shown: its dialog is gone.
@@ -460,9 +481,7 @@ function ShortCodeBox({ code, disabled }: { code: string; disabled: boolean }) {
         disabled={disabled}
         icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
         onClick={() => {
-          void copyText(code).then((ok) => {
-            if (ok) setCopied(true)
-          })
+          void copyOrTell(code, () => setCopied(true))
         }}
       >
         {copied ? t('remote.pair.copied') : t('remote.pair.copyCode')}
@@ -495,9 +514,7 @@ function LinkBox({ link, disabled }: { link: string | null; disabled: boolean })
         icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
         onClick={() => {
           if (!link) return
-          void copyText(link).then((ok) => {
-            if (ok) setCopied(true)
-          })
+          void copyOrTell(link, () => setCopied(true))
         }}
       >
         {copied ? t('remote.pair.copied') : t('remote.pair.copy')}

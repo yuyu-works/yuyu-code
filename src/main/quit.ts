@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, type WebContents } from 'electron'
+import { closeBehavior } from '@shared/close-behavior'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { QuitRequest, RunningWork, UnsavedFile } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
@@ -18,6 +19,7 @@ import { sendEvent } from './events'
 import { appName, t } from './i18n'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
+import { onPageGone } from './page-cleanup'
 import type { BusyQueryResult } from './utility-host-core'
 import { appWindows, currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose } from './window'
 
@@ -159,7 +161,7 @@ export class QuitFlow {
 
   /** Whether the app stays without windows, as the setting or the user's answer to a quit says. */
   get staysInBackground(): boolean {
-    return this.background || this.deps.settings().general.background
+    return closeBehavior(this.deps.settings(), this.background) !== 'quit'
   }
 
   /** What a restart would stop now, which the update dialog shows before it asks. */
@@ -325,9 +327,9 @@ export class QuitFlow {
   }
 
   /**
-   * On Windows and Linux, closing the last window quits, so it goes through the flow first, unless
-   * Kettu runs in the background. Where the app stays, the page's unsaved edits would go, so that
-   * asks first. On macOS the last window hides instead, unless it has unsaved edits.
+   * On Windows and Linux, closing the last window quits, hides or minimizes, as the setting says.
+   * Quitting goes through the flow first. Hiding closes the page, so its unsaved edits ask first;
+   * minimizing keeps it. On macOS the last window hides instead, unless it has unsaved edits.
    */
   watchWindow(window: BrowserWindow): void {
     // Coming back to a window ends a choice to keep running: closing it goes as the setting says.
@@ -366,11 +368,18 @@ export class QuitFlow {
         confirmUnsaved(event)
         return
       }
-      if (this.staysInBackground) {
+      const behavior = closeBehavior(this.deps.settings(), this.background)
+      if (behavior === 'hide') {
         confirmUnsaved(event)
         return
       }
       event.preventDefault()
+      // A window that stays would hold up the system's shutdown.
+      if (behavior === 'minimize' && !this.systemShuttingDown) {
+        // While a question is open or the app is quitting, the window stays as it is.
+        if (this.phase === 'idle') window.minimize()
+        return
+      }
       this.request('quit')
     })
   }
@@ -378,7 +387,7 @@ export class QuitFlow {
   /** A page's files with unsaved edits; they count until it changes them or goes away. */
   setUnsaved(webContents: WebContents, files: UnsavedFile[]): void {
     if (!this.unsaved.has(webContents.id)) {
-      webContents.once('destroyed', () => this.unsaved.delete(webContents.id))
+      onPageGone(webContents, () => this.unsaved.delete(webContents.id))
     }
     this.unsaved.set(webContents.id, files)
   }
@@ -386,7 +395,7 @@ export class QuitFlow {
   /** A page's dirty shared unsaved-guard editor names; they count until cleared or the page goes away. */
   setUnsavedGuards(webContents: WebContents, names: string[]): void {
     if (!this.unsavedGuards.has(webContents.id)) {
-      webContents.once('destroyed', () => this.unsavedGuards.delete(webContents.id))
+      onPageGone(webContents, () => this.unsavedGuards.delete(webContents.id))
     }
     this.unsavedGuards.set(webContents.id, names)
   }
@@ -746,8 +755,15 @@ export class QuitFlow {
     }
   }
 
-  /** Closes every app window and leaves the hosts running, with the tray icon to come back from. */
+  /**
+   * Closes every app window and leaves the hosts running, with the tray icon to come back from.
+   * Without the icon the windows go to the taskbar, and closing one again asks again.
+   */
   private keepRunning(): void {
+    if (process.platform !== 'darwin' && closeBehavior(this.deps.settings(), true) === 'minimize') {
+      for (const window of appWindows()) window.minimize()
+      return
+    }
     this.background = true
     for (const window of appWindows()) {
       window.close()
@@ -780,6 +796,7 @@ export class QuitFlow {
         }
         void this.askNatively(pending)
       }
+      let leavePage = (): void => {}
       const onNavigation = (
         details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
       ): void => {
@@ -793,8 +810,8 @@ export class QuitFlow {
         resolve: (resolution) => {
           if (this.pending !== pending) return
           this.pending = null
+          leavePage()
           if (webContents && !webContents.isDestroyed()) {
-            webContents.off('destroyed', fallBack)
             webContents.off('did-start-navigation', onNavigation)
           }
           resolve(resolution)
@@ -805,7 +822,7 @@ export class QuitFlow {
         if (!remoteInitiated) void this.askNatively(pending)
         return
       }
-      webContents.once('destroyed', fallBack)
+      leavePage = onPageGone(webContents, fallBack)
       webContents.on('did-start-navigation', onNavigation)
       if (!remoteInitiated) {
         if (window.isMinimized()) window.restore()

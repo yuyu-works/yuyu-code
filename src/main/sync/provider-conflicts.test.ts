@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncConflictItem, ConfigSyncDomain } from '@shared/config-sync'
 import { needsHeldKey, type ProviderModel } from '@shared/providers'
-import { mergeUpstreamModels } from '../../agent-host/providers/library'
+import { mergeUpstreamModels } from '../../agent-host/providers/upstream-models'
 import * as probe from '../../agent-host/providers/probe'
 import { FakeSyncGateway, type GatewayRequest } from './fake-gateway'
 import * as pairs from './provider-pairs'
@@ -34,7 +34,7 @@ async function changeModel(of: TestHost, change: Partial<ProviderModel>): Promis
 /** Adds models as a listing does, which turns them on. */
 async function find(of: TestHost, ...ids: string[]): Promise<void> {
   const found = ids.map((id) => ({ id, contextWindow: null }))
-  const options = { isLocal: true, presetId: null, complete: false }
+  const options = { isLocal: true, presetId: null, complete: false, now: Date.now() }
   const { models } = mergeUpstreamModels(of.providers().get(ID)!.models, found, options)
   await of.providers().update(ID, { models })
 }

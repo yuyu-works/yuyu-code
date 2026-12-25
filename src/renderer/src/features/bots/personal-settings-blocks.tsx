@@ -33,7 +33,7 @@ import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useResolveHostLabel } from '@renderer/stores/hosts'
 import { openBot, openBotManage } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
-import { PlainRow, Section } from './channel-entries'
+import { PlainRow, Section } from './entry-rows'
 import {
   effectiveAutoRouteEnabled,
   partitionAutoRoutePeers,

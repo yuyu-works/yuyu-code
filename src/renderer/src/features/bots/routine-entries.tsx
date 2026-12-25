@@ -60,9 +60,11 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { openActiveRun } from '@renderer/features/routines/actions'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
 import { FailedRunDetails } from '@renderer/features/routines/failed-run'
+import { useHoldText } from '@renderer/features/routines/hold-text'
 import { Notice, SettingsStyles as RoutineSettingsStyles } from '@renderer/features/routines/kit'
 import {
   cloneSchedule,
@@ -87,7 +89,7 @@ import {
 } from '@renderer/features/routines/model'
 import { RunMark } from '@renderer/features/routines/run-mark'
 import { ScheduleField } from '@renderer/features/routines/schedule-field'
-import { useOptionNames } from '@renderer/features/session/composer/option-names'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
   DangerButton,
@@ -118,7 +120,7 @@ import {
 } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
-import { Fact, PlainRow, Section } from './channel-entries'
+import { Fact, PlainRow, Section } from './entry-rows'
 
 function RoutineScopeRow({
   botName,
@@ -202,7 +204,7 @@ function isFollowingBotAgent(bot: BotView, routine: RoutineView): boolean {
 
 /** Human-readable Bot agent + model + effort summary for inheritance display. */
 function useBotAgentSummary(bot: BotView, home: string | null): string {
-  const names = useOptionNames()
+  const levelName = useLevelName()
   const options = useAgentOptionsStore((s) => optionsOn(s, home)[bot.agentId])
   const modelName = useMemo(() => {
     if (!bot.model) return null
@@ -214,9 +216,8 @@ function useBotAgentSummary(bot: BotView, home: string | null): string {
     const levelOpt =
       (bot.model ? options?.levels[bot.model] : undefined) ??
       options?.config.find((o) => o.category === 'thought_level')
-    const name = levelOpt?.choices?.find((c) => c.value === bot.effort)?.name ?? bot.effort
-    return names.level({ value: bot.effort, name })
-  }, [options, bot.model, bot.effort, names])
+    return levelName(bot.effort, levelOpt?.choices?.find((c) => c.value === bot.effort)?.name)
+  }, [options, bot.model, bot.effort, levelName])
   return [agentName(bot.agentId, home), modelName, effortName].filter(Boolean).join(' · ')
 }
 
@@ -255,6 +256,8 @@ function RoutineStatePill({ routine }: { routine: RoutineView }) {
       return <Pill tone="neutral">{t('manage.routineStateQueued')}</Pill>
     case 'paused':
       return <Pill tone="warning">{t('manage.routineStatePaused')}</Pill>
+    case 'owed':
+      return <Pill tone="warning">{t('manage.routineStateWaiting')}</Pill>
     case 'done':
       return <Fact>{t('manage.routineStateDone')}</Fact>
     case 'off':
@@ -553,9 +556,9 @@ export function NewBotRoutinePage({
                 </div>
                 <div className="kbh-field">
                   <label htmlFor={ids.prompt}>{t('manage.routinePrompt')}</label>
-                  <textarea
+                  <SheetTextarea
                     id={ids.prompt}
-                    className="ui-sg-input k-input k-input--full kbh-textarea"
+                    className="k-input k-input--full kbh-textarea"
                     value={prompt}
                     placeholder={t('manage.routinePromptPlaceholder', { name: bot.name })}
                     autoFocus
@@ -780,6 +783,7 @@ function BotRoutineBody({
   const error = activeRoutineEditingError(draftState) ?? pageError
   const routineAgentSummary = useRoutineAgentSummary(routine, home)
   const followingBot = isFollowingBotAgent(bot, routine)
+  const holdText = useHoldText(routine)
   const workspaces = useMemo(
     () => botRoutineWorkspaces(bot, projects, home, routine.projectPath),
     [bot, projects, home, routine.projectPath],
@@ -1072,6 +1076,7 @@ function BotRoutineBody({
               <BotGuardrailsFacts bot={bot} />
             </PlainRow>
           )}
+          {holdText && <PlainRow name={tr('routine.permissions')} line={holdText} />}
           <PlainRow
             name={t('manage.routineWorkspace')}
             line={t('manage.routineWorkspaceHint', { name: bot.name })}

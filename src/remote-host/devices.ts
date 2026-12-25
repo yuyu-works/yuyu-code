@@ -235,10 +235,11 @@ export class DeviceStore {
 
   /**
    * Pairs a device, replacing the entry of the same key and taking the key off the removed list;
-   * null when the device is not valid.
+   * null when the device is not valid. `store` is asked right before the device is kept, in the
+   * same step, and with a false nothing changes.
    */
-  add(device: NewDevice, owner?: symbol): Promise<PairedDevice | null> {
-    return this.prepare(device, owner, false)
+  add(device: NewDevice, owner?: symbol, store?: () => boolean): Promise<PairedDevice | null> {
+    return this.prepare(device, owner, false, store)
   }
 
   stageReturn(device: NewDevice): Promise<PairedDevice | null> {
@@ -249,6 +250,7 @@ export class DeviceStore {
     device: NewDevice,
     owner: symbol | undefined,
     provisional: boolean,
+    store?: () => boolean,
   ): Promise<PairedDevice | null> {
     const key = publicKeyBytes(device.publicKey)
     if (!key || !isDeviceName(device.name)) return null
@@ -273,6 +275,8 @@ export class DeviceStore {
     const twoWayHostId =
       device.twoWayHostId === undefined ? current?.twoWayHostId : device.twoWayHostId
     if (twoWayHostId !== undefined && !validLink(device.kind, twoWayHostId)) return null
+    // Last, once nothing else can refuse the device: a true ends the request as added.
+    if (store && !store()) return null
     const added: PairedDevice = {
       id,
       publicKey: device.publicKey,

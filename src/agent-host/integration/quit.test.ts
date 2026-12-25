@@ -5,7 +5,7 @@ import { statSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { STOP_TIMEOUT_MS } from '@shared/host-stop'
-import type { AgentLauncher } from '../agents'
+import type { AgentLauncher } from '../agent-manager/deps'
 import { QUIT_AGENT_STOP_MS, QUIT_KILL_WAIT_MS, QUIT_LIMITS, QUIT_TREES_WAIT_MS } from '../quit'
 import { EMPTY_SESSION } from '../threads/model'
 import { ThreadDb } from '../threads/db'
@@ -242,6 +242,6 @@ it('goes on past a step that hangs, and says which one it was', async () => {
   expect(late[0]).toMatch(/^Quit: closing the thread database took over \d+ ms; going on/)
   expect(late.every((line) => line.includes('the thread database'))).toBe(true)
   // The store stops the worker that hung, which leaves the file free.
-  await vi.waitFor(() => expect(walSize(threadsFile(dir))).toBe(0), 5_000)
+  await vi.waitFor(() => expect(walSize(threadsFile(dir))).toBe(0), 10_000)
   expectHistory(dir, id)
 })

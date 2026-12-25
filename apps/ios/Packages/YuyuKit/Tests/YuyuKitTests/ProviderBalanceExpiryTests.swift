@@ -61,20 +61,22 @@ import Testing
   @Test func translatesDesktopBalanceLabelsAndPreservesUnknownNames() {
     let enUS = Locale(identifier: "en_US")
     let zhHans = Locale(identifier: "zh-Hans")
-    let expected: [(String, String)] = [
-      ("Balance", "余额"),
-      ("Prepaid balance", "预付余额"),
-      ("Extra usage", "额外用量"),
-      ("Add-on credits", "加购积分"),
-      ("Org resource pack", "组织资源包"),
-      ("Dedicated credits", "专属积分"),
-      ("Workspace AI Credits", "Workspace AI 积分"),
-      ("Recharge balance", "充值余额"),
-      ("Bonus balance", "赠送余额"),
+    let expected: [(String, String, String)] = [
+      ("Balance", "Balance", "余额"),
+      ("Prepaid balance", "Prepaid balance", "预付余额"),
+      ("Extra usage", "Extra usage", "额外用量"),
+      ("Add-on credits", "Add-on credits", "加购积分"),
+      ("Org resource pack", "Org resource pack", "组织资源包"),
+      ("Dedicated credits", "Dedicated credits", "专属积分"),
+      ("Workspace AI Credits", "Workspace AI Credits", "Workspace AI 积分"),
+      ("Recharge balance", "Recharge balance", "充值余额"),
+      ("Bonus balance", "Bonus balance", "赠送余额"),
+      ("Bonus credits", "Bonus credits", "赠送积分"),
+      ("Paid overage on", "Paid overage on · charges so far", "已开启超额付费 · 目前费用"),
     ]
-    for (en, zh) in expected {
-      #expect(ProviderBalance.localizedLabel(en, locale: zhHans) == zh)
-      #expect(ProviderBalance.localizedLabel(en, locale: enUS) == en)
+    for (raw, en, zh) in expected {
+      #expect(ProviderBalance.localizedLabel(raw, locale: zhHans) == zh)
+      #expect(ProviderBalance.localizedLabel(raw, locale: enUS) == en)
     }
     #expect(ProviderBalance.localizedLabel("G1 credits", locale: zhHans) == "G1 credits")
     #expect(ProviderBalance.localizedLabel("G1 credits", locale: enUS) == "G1 credits")

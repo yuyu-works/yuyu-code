@@ -7,6 +7,9 @@ import { useTranslation } from 'react-i18next'
 import { languageTag, pickLocalized } from '@shared/listing-locale'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { Markdown } from '@renderer/features/session/markdown'
+import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { languageName, type ReadmeVersion } from './item-page-facts'
@@ -86,7 +89,7 @@ export function WhatHappensSection({
 const ORIGINAL = ':original'
 
 /**
- * The listing's description: in the interface language when it has one, with a small language
+ * The listing's description, as Markdown: in the interface language when it has one, with a small language
  * button by the heading. With only the original in another language it says so and offers to
  * translate it with the local model, for this page only.
  */
@@ -94,7 +97,6 @@ export function ListingReadme({
   heading,
   original,
   versions = [],
-  render,
   foot,
 }: {
   heading?: string
@@ -102,7 +104,6 @@ export function ListingReadme({
   original: { lang: string | null; text: string }
   /** The same text in other languages. */
   versions?: readonly ReadmeVersion[]
-  render: (text: string) => ReactNode
   foot?: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
@@ -132,6 +133,8 @@ export function ListingReadme({
     state: 'idle' | 'busy' | 'done' | 'failed'
     text?: string
     error?: string
+    /** No agent or model can translate, so Settings has the way out. */
+    noModel?: boolean
     showOriginal?: boolean
   }>({ state: 'idle' })
 
@@ -153,12 +156,15 @@ export function ListingReadme({
     scope
       .request('market.translateListing', { text: original.text, language: ui })
       .then((result) => setTranslation({ state: 'done', text: result.translation }))
-      .catch((error: unknown) =>
+      .catch((error: unknown) => {
+        // The host logs why its translation failed; this covers a request that never got there.
+        console.warn(`Could not translate a listing: ${errorCode(error) ?? 'unknown_error'}`)
         setTranslation({
           state: 'failed',
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      )
+          error: errorMessage(error),
+          noModel: errorCode(error) === 'unavailable',
+        })
+      })
   }
 
   const languageMenu =
@@ -261,7 +267,16 @@ export function ListingReadme({
         )}
         {translation.state === 'failed' && (
           <span className="mx-readme__error" role="alert">
-            {t('itemPage.v5.readme.translateFailed', { reason: translation.error })}
+            {t('itemPage.v5.readme.translateFailed', { reason: translation.error })}{' '}
+            {translation.noModel && (
+              <button
+                type="button"
+                className="mx-inline-link"
+                onClick={() => openHostSettingsRow(scope.hostId, 'agents', null, 'light-model')}
+              >
+                {t('itemPage.v5.readme.chooseModel')}
+              </button>
+            )}
           </span>
         )}
       </div>
@@ -278,7 +293,7 @@ export function ListingReadme({
       </div>
       {status}
       <div className="mx-readme" lang={showingTranslation ? ui : shown.lang || undefined}>
-        {render(text)}
+        <Markdown markdown={text} className="markdown-compact" hardBreaks={false} />
         {foot && <div className="mx-readme__foot">{foot}</div>}
       </div>
     </section>

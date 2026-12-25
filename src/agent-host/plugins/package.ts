@@ -17,6 +17,8 @@ import {
   type PluginSkill,
   type PluginTexts,
 } from '@shared/plugins'
+import { PLUGIN_FRAME_FOLDER, PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
+import type { PluginViewDecl } from '@shared/plugin-views'
 import {
   LISTING_FILE,
   LISTING_FILE_BYTES,
@@ -26,8 +28,10 @@ import {
 import { MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
+import { isIgnoredSkillEntry } from '../marketplace/ignored-entries'
 import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from '../marketplace/skill-catalog'
 import { parseWorkflow, problemText } from '../workflow/format'
+import { allowancesIn } from './allowances'
 import { ICON_FILES, iconDataUrl, iconType } from './icon'
 import {
   mergePluginLocales,
@@ -37,6 +41,7 @@ import {
   type PluginManifest,
 } from './manifest'
 import { parseServers, type PortableServer } from './mcp'
+import { withIcons } from './slots'
 
 /** A file of a package, by its path inside it with `/` between its parts. */
 export interface PackageFile {
@@ -296,9 +301,12 @@ export function readPackage(
   if (kettu?.script && !files.some((file) => file.path === kettu.script)) {
     throw refusal(t('plugins.noScript', { path: kettu.script }))
   }
+  checkPages(files, kettu?.views ?? [])
   const skills = readSkills(files, warnings)
   const mcp = files.find((file) => file.path === 'mcp.json')
-  const servers = mcp ? parseServers(text(mcp, MANIFEST_BYTES), manifest.spec, files, warnings) : []
+  const servers = mcp
+    ? parseServers(text(mcp, MANIFEST_BYTES), manifest.spec, files, kettu?.settings ?? [], warnings)
+    : []
   const folder = (kind: PluginFolder): PluginItem[] => readItems(kind, files, warnings)
   const hooks = files.some((file) => file.path === 'hooks.json' || file.path.startsWith('hooks/'))
   if (hooks) warnings.push(t('plugins.warn.hooks'))
@@ -308,12 +316,17 @@ export function readPackage(
       .map((file) => file.path.split('/')[1]!)
       .filter((name) => !(PLUGIN_FOLDERS as readonly string[]).includes(name)),
   )
-  // The script and what it loads may live anywhere in the namespace's folder; native.json is a Tier 3 descriptor.
+  // The script, what it loads, its pages and its icons may live anywhere in the namespace's folder; native.json is a Tier 3 descriptor.
   const scriptTop = kettu?.script?.startsWith(`${PLUGIN_NAMESPACE}/`)
     ? kettu.script.split('/')[1]
     : undefined
+  const iconTops = new Set(
+    (kettu?.slots ?? []).map((entry) => entry.iconFile?.split('/')).map((parts) => parts?.[1]),
+  )
+  const pageTop = kettu?.views.some((view) => view.entry) ? PLUGIN_FRAME_FOLDER.split('/')[1] : ''
   for (const name of unknown) {
-    if (name === scriptTop || name === 'native.json') continue
+    if (name === pageTop) continue
+    if (name === scriptTop || name === 'native.json' || iconTops.has(name)) continue
     warnings.push(
       t('plugins.warn.item', {
         path: `${PLUGIN_NAMESPACE}/${name}`,
@@ -373,7 +386,10 @@ export function readPackage(
     (kettu?.native !== null && kettu?.native !== false && kettu?.native !== undefined)
   const category = listing?.category ?? kettu?.category ?? manifest.category
   const tags = listing?.tags ?? kettu?.tags ?? []
-  if (manifest.platform && native) throw refusal('Platform 2 packages cannot include native code')
+  if (manifest.platform && (native || kettu?.programs)) {
+    throw refusal('Platform 2 packages cannot include native code')
+  }
+  const commands = folder('commands')
   const contents: PluginContents = {
     ...(manifest.platform ? { platform: manifest.platform } : {}),
     name: manifest.name,
@@ -390,22 +406,29 @@ export function readPackage(
     ...(tags.length > 0 ? { tags } : {}),
     ...(Object.keys(mergedLocales).length > 0 ? { locales: mergedLocales } : {}),
     ...(native ? { native: true } : {}),
+    ...(kettu?.programs ? { programs: kettu.programs } : {}),
     kettu: kettu?.kettu ?? null,
     icon: readIcon(files),
     skills,
     servers: servers.map(({ name, type, runs }) => ({ name, type, runs })),
-    commands: folder('commands'),
+    commands,
     roles: folder('roles'),
     workflows: folder('workflows'),
     themes: folder('themes'),
     templates: folder('templates'),
+    allows: allowancesIn({ skills, commands }, files),
     script: kettu?.script && kettu.api !== null ? { entry: kettu.script, api: kettu.api } : null,
     permissions: kettu?.permissions ?? [],
     events: kettu?.events ?? [],
     settings: kettu?.settings ?? [],
+    ...(kettu?.sections && kettu.sections.length > 0 ? { settingSections: kettu.sections } : {}),
     tools: kettu?.tools ?? [],
+    ...(kettu?.background ? { background: kettu.background } : {}),
+    ...(kettu?.provides && kettu.provides.length > 0 ? { provides: kettu.provides } : {}),
+    ...(kettu?.requires && kettu.requires.length > 0 ? { requires: kettu.requires } : {}),
     views: kettu?.views ?? [],
     actions: kettu?.actions ?? [],
+    slots: withIcons(kettu?.slots ?? [], files, warnings),
     mentions: kettu?.mentions ?? [],
     links: kettu?.links ?? [],
     channels: kettu?.channels ?? [],
@@ -419,21 +442,44 @@ export function readPackage(
   return { manifest, contents, servers, files: [...files] }
 }
 
+/** Refuses a package whose own pages are missing or too large to draw. */
+function checkPages(files: readonly PackageFile[], views: readonly PluginViewDecl[]): void {
+  const pages = views.filter((view) => view.entry !== undefined)
+  if (pages.length === 0) return
+  for (const { id, entry } of pages) {
+    if (!files.some((file) => `./${file.path}` === entry)) {
+      throw refusal(t('plugins.viewNoFile', { view: id, path: entry }))
+    }
+  }
+  const bytes = files
+    .filter((file) => file.path.startsWith(PLUGIN_FRAME_FOLDER))
+    .reduce((sum, file) => sum + file.data.length, 0)
+  if (bytes <= PLUGIN_FRAME_LIMITS.files) return
+  const mb = PLUGIN_FRAME_LIMITS.files / 1024 / 1024
+  throw refusal(t('plugins.viewFiles', { folder: PLUGIN_FRAME_FOLDER, mb }))
+}
+
 /**
  * A folder's files for a package. A link anywhere in it refuses the folder, so nothing is read
- * from outside it; `.git` is passed over.
+ * from outside it; `.git` is passed over. Of a folder its author works in, the dependencies and
+ * other entries a publish leaves out are passed over too.
  */
 export async function readPackageFolder(
   root: string,
   limits: PackageLimits = PACKAGE_LIMITS,
+  authored = false,
+  /** Files and folders that are no part of the package. */
+  skip: readonly string[] = [],
 ): Promise<PackageFile[]> {
   const files: PackageFile[] = []
   let bytes = 0
   const walk = async (dir: string, prefix: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (prefix === '' && entry.name === '.git') continue
+      if (authored && isIgnoredSkillEntry(entry)) continue
       const full = path.join(dir, entry.name)
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (skip.includes(relative)) continue
       if (entry.isSymbolicLink()) throw refusal(t('plugins.link', { path: relative }))
       if (entry.isDirectory()) {
         await walk(full, relative)

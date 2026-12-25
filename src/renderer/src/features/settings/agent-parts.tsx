@@ -19,15 +19,16 @@ import type {
   LimitsErrorAction,
   PlanLimit,
 } from '@shared/agent-host'
+import { updateOffer } from '@shared/agent-update-offer'
 import { signsInWithKeyOnly } from '@shared/agents'
-import { fleetHarnessRowId } from '@shared/fleet-harness-updates'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { CodexSignIn } from '@renderer/features/agents/codex-sign-in'
-import { FIX_URLS, type ProblemFix } from '@renderer/features/agents/harness-problem'
+import { FIX_URLS, foundBinary, type ProblemFix } from '@renderer/features/agents/harness-problem'
 import { hasCodexSignIn, usesModelProviders } from '@renderer/features/agents/readiness'
 import { codeSpans } from '@renderer/features/session/entries/helpers'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
@@ -49,7 +50,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { openSignInPage, usePlanReadings, type StartedSignIn } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openHarnessSettings } from '@renderer/stores/view'
-import { openFleetUpdatesSettings } from './host-sections'
+import { HarnessUpdateButton } from './harness-update'
 import { limitsReadable, percent, useAction } from './agent-helpers'
 import {
   CommandLine,
@@ -136,7 +137,8 @@ export function DismissButton({ onClick }: { onClick: () => void }) {
 /**
  * The button that fixes why a harness cannot run, as Settings draws it: a tool's guide opens in
  * the browser, a program is chosen in the system's dialog, an install opens the install window, and
- * an update shows its command first on this computer, or opens the harness's page on another.
+ * an update starts in place, showing its command first, or opens the harness's page when Kettu
+ * knows none for the program.
  */
 export function ProblemFixButton({
   status,
@@ -180,17 +182,43 @@ export function ProblemFixButton({
         </SetButton>
       )
     case 'update':
-      return (
-        <SetButton
-          variant={variant}
-          onClick={() =>
-            openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, status.id) })
-          }
-        >
+      return updateOffer(status) ? (
+        <HarnessUpdateButton status={status} variant={variant}>
+          {t('problem.fix.update')}
+        </HarnessUpdateButton>
+      ) : (
+        <SetButton variant={variant} onClick={() => openHarnessSettings(status.harnessId)}>
           {t('problem.fix.update')}
         </SetButton>
       )
   }
+}
+
+/**
+ * The program of the same name found on PATH for a picked one that is gone, and the button that
+ * runs it from now on. Nothing when none was found.
+ */
+export function FoundProgram({ status }: { status: AgentStatus }) {
+  const { api } = useHostScope()
+  const { t } = useTranslation('agents')
+  const [act, busy, error] = useAction()
+  const found = foundBinary(status)
+  if (!found) return null
+  return (
+    <span className="k-end k-wrap">
+      <span className="k-break" data-selectable="">
+        {t('problem.foundOnPath', { path: found })}
+      </span>
+      <SetButton
+        variant="primary"
+        loading={busy}
+        onClick={() => act(() => api.dialogs.useFoundBinary(status.harnessId, found))}
+      >
+        {t('problem.fix.useFound')}
+      </SetButton>
+      <ControlError error={error} />
+    </span>
+  )
 }
 
 /**
@@ -510,7 +538,7 @@ export function LogCopyButton({ task }: { task: AgentTask }) {
       icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
       onClick={() => {
         const text = [`$ ${task.command}`, ...task.progress, task.error ?? ''].join('\n')
-        void navigator.clipboard.writeText(text).then(() => {
+        void copyOrTell(text, () => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         })
@@ -613,13 +641,14 @@ function LimitsVerifyNotice({
 /** Plan usage, one row per window, read afresh while the page shows. */
 export function UsageGroup({
   status,
-  reading,
+  reading: asked,
   running,
 }: {
   status: AgentStatus
   reading: boolean
   running: boolean
 }) {
+  const reading = asked || status.limitsPending === true
   const { request } = useHostScope()
   const { t } = useTranslation(['settings', 'composer', 'usage'])
   const view = useLimitView()
@@ -830,7 +859,7 @@ export function UsageGroup({
     !(reading && status.capabilities.reports) &&
     !(status.signIn === 'required' && status.capabilities.reports) &&
     limitsReadable(status) &&
-    (!running || Boolean(readError))
+    (!running || Boolean(readError) || status.limitsAwaitRun === true)
   const showReadError = Boolean(readError) && (hasUsage || showCheckRow)
 
   return (
@@ -866,6 +895,9 @@ export function UsageGroup({
             {readError}
           </p>
         ))}
+      {status.limitsAwaitRun && !readError && !reading && (hasUsage || showCheckRow) && (
+        <p className="ui-sg-hint">{t('usage:limits.awaitsRun', { name: status.name })}</p>
+      )}
     </section>
   )
 }

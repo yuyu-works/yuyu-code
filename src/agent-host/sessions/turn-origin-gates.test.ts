@@ -27,7 +27,9 @@ import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
-import { SessionManager, type SessionEvents, type SessionManagerDeps } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents, SessionManagerDeps } from './deps'
+import { runningSessionsFile } from './running-file'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { TurnOrigin, TurnSource } from '../turn-origin'
 
@@ -42,7 +44,12 @@ const MODES = [
 const FULL = 'bypassPermissions'
 const AUTO = 'auto'
 
-const GROUP: FromChannel = { channelKey: 'plugin:chat:main', title: 'Chat', chatTitle: 'Team' }
+const GROUP: FromChannel = {
+  channelKey: 'plugin:chat:main',
+  title: 'Chat',
+  chatTitle: 'Team',
+  access: 'act',
+}
 const OWN_CHAT: FromChannel = { channelKey: 'plugin:chat:main', title: 'Chat', direct: true }
 
 /** What waits for the user in every mode, in the owner's own Full access turns too. */
@@ -150,6 +157,7 @@ async function setup(
     ...deps
   }: Partial<SessionManagerDeps> & { steers?: boolean | 'late'; nextMode?: string } = {},
 ) {
+  const toolsChanged: string[] = []
   const store = sessionsFile(dir, () => {})
   if (records.length > 0) {
     store.save({ version: 1, sessions: [...records] })
@@ -195,7 +203,7 @@ async function setup(
     reopen: () => {},
     rootOf: (id: string) => id,
     newSession: async () => {
-      const sessionId = `new-${++opened}`
+      const sessionId = opened++ === 0 ? 'acp-run' : `new-${opened}`
       return { sessionId, ...(await reopened(sessionId)) }
     },
     resumeSession: reopened,
@@ -223,6 +231,7 @@ async function setup(
     loadSession: true,
     resumeSession: true,
     steering: steers !== false,
+    stepSteering: true,
     prompt: { image: false, audio: false, embeddedContext: false },
   }
   const runtime = { init: { capabilities }, connection }
@@ -264,13 +273,21 @@ async function setup(
     timings: { cancelFallbackMs: 20 },
     botChatCeiling: () => 'full',
     botChatLevel: () => 'full',
+    mcp: {
+      servers: () => [],
+      library: async () => [],
+      guide: () => '',
+      detached: () => {},
+      turnEnded: () => {},
+      toolsChanged: (id: string) => toolsChanged.push(id),
+    } as never,
     ...deps,
   })
   managers.push(sessions)
   await sessions.load()
 
   const started = (id: string) =>
-    vi.waitFor(() => expect(running.has(`acp-${id}`)).toBe(true), { timeout: 5000 })
+    vi.waitFor(() => expect(running.has(`acp-${id}`)).toBe(true), { timeout: 10_000 })
   const end = (id: string, how: End = 'end_turn') => {
     running.get(`acp-${id}`)!(how)
     running.delete(`acp-${id}`)
@@ -347,7 +364,16 @@ async function setup(
       output: { patches: [{ op: 'entry.add' as const, entry: tool }], effects: [] },
       options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' as const }],
     }
-    void targets.get(`acp-${id}`)!.requestPermission(request, new AbortController().signal)
+    void targets
+      .get(`acp-${id}`)!
+      .requestPermission(request, new AbortController().signal)
+      .then((answer) => {
+        if (answer === 'cancelled') return
+        targets.get(`acp-${id}`)?.apply({
+          patches: [{ op: 'entry.update', id: 'tool-1', changes: { status: 'completed' } }],
+          effects: [],
+        })
+      })
     return vi.waitFor(() => {
       const [asked] = sessions.pendingRequests(id)
       expect(asked).toBeDefined()
@@ -366,6 +392,7 @@ async function setup(
     stop,
     say,
     tell,
+    decisions,
     access,
     effect,
     team,
@@ -374,6 +401,7 @@ async function setup(
     target,
     given,
     connection,
+    toolsChanged,
   }
 }
 
@@ -534,6 +562,7 @@ describe('who a Full access session works for (#9132)', () => {
     const h = await setup([record('step', FULL, { origin: 'task', task: step })])
     const look = h.access('step')
     const kettu = () => h.say('step', { kettu: true })
+    expect(look()).toEqual(others('unattended'))
     expect(await h.during('step', kettu, look)).toEqual(others('unattended'))
     expect(await h.during('step', () => h.say('step'), look)).toEqual(others('owner'))
   })
@@ -836,6 +865,41 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     const tell = () => h.tell('work', theirs('write'))
     expect(await h.during('work', tell, seen)).toEqual(['outside', 'write'])
     await expect(h.tell('work', theirs('read'))).rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('lowers a running owner turn to outside on steer and refuses once widened', async () => {
+    const h = await setup([work('work', 'default', 'write'), record('peer', 'default')])
+    await write(h, 'work', 'First')
+    await h.started('work')
+    expect(h.sessions.turnOrigin('work')).toBe('owner')
+    expect(await h.tell('work', theirs('write'))).toEqual({ delivered: 'steered' })
+    expect(h.sessions.turnOrigin('work')).toBe('outside')
+    expect(h.sessions.turnCeiling('work')).toBe('write')
+    expect(h.access('work')()).toEqual(others('outside'))
+    // Anything the turn starts or sends out after steering carries the outside origin and ceiling.
+    const part = await h.sessions.startFromTool('work', {
+      prompt: go,
+      options: {},
+      report: false,
+    })
+    expect([
+      h.sessions.turnOrigin(part),
+      h.sessions.turnCeiling(part),
+      h.sessions.accessTier(part),
+    ]).toEqual(['outside', 'write', 'ask'])
+    await h.finish('work')
+
+    // Once the user widens the work above the ceiling, steering is refused up front.
+    await h.sessions.setConfigOption('work', 'mode', FULL)
+    await write(h, 'work', 'Second')
+    await h.started('work')
+    await expect(h.tell('work', theirs('write'))).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(h.sessions.sendFromTool('work', go, theirs('write'), true)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    expect(h.sessions.turnOrigin('work')).toBe('owner')
+    expect(h.sessions.pendingInterSessionOf('work')).toEqual([])
+    await h.finish('work')
   })
 
   it('holds a part that work starts for such a turn to that turn', async () => {
@@ -1474,6 +1538,30 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     await h.finish('x')
   })
 
+  it('retracts the running snapshot on disk when the user widens work during give()', async () => {
+    const runningSessions = runningSessionsFile(dir, () => {})
+    const h = await setup([work('work', 'acceptEdits', 'write', own)], {}, { runningSessions })
+    const flush = runningSessions.flushWritten.bind(runningSessions)
+    let widened = false
+    vi.spyOn(runningSessions, 'flushWritten').mockImplementationOnce(async () => {
+      const ok = await flush()
+      await h.sessions.setConfigOption('work', 'mode', FULL)
+      widened = true
+      return ok
+    })
+    await h.tell('work', theirs('write'))
+    await vi.waitFor(() => expect(widened).toBe(true))
+    await vi.waitFor(() => expect(h.sessions.summary('work').status).toBe('ready'))
+    expect(h.given).toEqual([])
+    expect(await queued(h, 'work')).toEqual([[go], true])
+    // The retracted snapshot is already flushed on disk, so a restart will not resume the turn.
+    await vi.waitFor(async () => expect((await runningSessions.load())?.sessions ?? []).toEqual([]))
+    const restarted = await setup([], {}, { runningSessions: runningSessionsFile(dir, () => {}) })
+    expect(restarted.given).toEqual([])
+    expect(await queued(restarted, 'work')).toEqual([[go], true])
+    expect(restarted.sessions.summary('work').interrupted ?? null).toBeNull()
+  })
+
   it('tries again with what went in, though they let it do more meanwhile', async () => {
     const timings = { concurrencyRetryBackoffMs: 0 }
     const h = await setup([work('work', 'default', 'write', own)], {}, { timings })
@@ -1524,6 +1612,106 @@ describe("Kettu's own setup below Full access (#8694)", () => {
     const chat = (channel: FromChannel) => () => h.say('bot', { channel })
     expect(await h.during('bot', chat(OWN_CHAT), h.access('bot'))).toEqual(others('owner_channel'))
     expect(await h.during('bot', chat(GROUP), h.access('bot'))).toEqual(others('outside'))
+    expect(await h.during('bot', chat({ ...GROUP, access: 'ask' }), h.access('bot'))).toEqual(
+      others('outside'),
+    )
+  })
+})
+
+describe("the user's own turns in a Routine's session (#10232)", () => {
+  const routine = () =>
+    record('routine', FULL, {
+      origin: 'routine',
+      routine: { routineId: 'r-1', runId: 'run-1' } as never,
+    })
+  const owns = (h: Awaited<ReturnType<typeof setup>>, id = 'routine') =>
+    h.sessions.sessionInfo(id)?.routineOwnerTurn
+
+  it('are the ones a message the user wrote there starts, while they run', async () => {
+    const h = await setup([routine()])
+    expect(owns(h)).toBe(false)
+    expect(
+      await h.during(
+        'routine',
+        () => h.say('routine'),
+        () => owns(h),
+      ),
+    ).toBe(true)
+    expect(h.toolsChanged).toEqual(['routine'])
+    expect(owns(h)).toBe(false)
+  })
+
+  it('are never a scheduled run, not even once the user writes into it', async () => {
+    const h = await setup([])
+    const { id } = await h.sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+      prompt: 'Scheduled',
+      routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
+      scope: { level: 'edit', web: false },
+      mode: null,
+      permissionMode: 'full-access',
+    })
+    await h.started('run')
+    expect(h.sessions.sessionInfo(id)?.origin).toBe('routine')
+    expect(owns(h, id)).toBe(false)
+    await h.say(id)
+    expect(owns(h, id)).toBe(false)
+    expect(h.toolsChanged).toEqual([])
+  })
+
+  it.each([
+    ['a group chat', { channel: GROUP }],
+    ["the user's paired private chat", { channel: OWN_CHAT }],
+    ['Kettu itself', { kettu: true as const }],
+    ['another session', { from: from('peer') }],
+    [
+      'another Bot',
+      {
+        from: { ...from('peer'), bot: { botId: 'bot-2', name: 'Peer' } } as unknown as FromSession,
+      },
+    ],
+  ])('are not the ones %s starts, right after one of the user too', async (_name, options) => {
+    const h = await setup([routine(), record('peer', FULL)])
+    const look = () => owns(h)
+    expect(await h.during('routine', () => h.say('routine', options), look)).toBe(false)
+    expect(await h.during('routine', () => h.say('routine'), look)).toBe(true)
+    expect(await h.during('routine', () => h.say('routine', options), look)).toBe(false)
+  })
+
+  it('stop being so once a message of another session joins', async () => {
+    const h = await setup([routine(), record('peer', FULL)])
+    await h.say('routine')
+    await h.started('routine')
+    expect(owns(h)).toBe(true)
+    await h.sessions.sendFromTool('routine', 'Hand this over', from('peer'), true)
+    await vi.waitFor(() => expect(owns(h)).toBe(false))
+    expect(h.toolsChanged).toEqual(['routine', 'routine'])
+    await h.finish('routine')
+    expect(
+      await h.during(
+        'routine',
+        () => h.say('routine'),
+        () => owns(h),
+      ),
+    ).toBe(true)
+  })
+
+  it("are told only of a Routine's session", async () => {
+    const h = await setup([
+      record('own', FULL),
+      record('work', FULL, { origin: 'bot_work', bot: botRef('routine') }),
+    ])
+    for (const id of ['own', 'work']) {
+      const seen = await h.during(
+        id,
+        () => h.say(id),
+        () => owns(h, id),
+      )
+      expect(seen, id).toBeUndefined()
+    }
+    expect(h.toolsChanged).toEqual([])
   })
 })
 

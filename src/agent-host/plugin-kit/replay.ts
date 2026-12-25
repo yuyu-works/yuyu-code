@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { TestScenario } from '../../../packages/plugin-api/testing'
+import type { TestScenario } from '../../../packages/plugin-api/testing-fixtures'
 import { isPluginViewIcon } from '@shared/plugin-views'
 import { InvalidReply, PluginTestHost, type TestFixtures } from '../../plugin-host/testing/host'
 import { checkToolArguments } from '../plugin-runtime/tools'

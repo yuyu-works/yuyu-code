@@ -37,7 +37,11 @@ export async function loadGitHubStar(): Promise<void> {
 }
 
 export function receiveGitHubStar(state: GitHubStarState): void {
-  useGitHubStarStore.setState({ state })
+  useGitHubStarStore.setState((s) => ({
+    state,
+    // Closed in another window while a star is under way: nothing is left to thank.
+    thanking: state.starred || state.card || state.line ? s.thanking : null,
+  }))
 }
 
 export function useStarPhase(): StarPhase {
@@ -91,9 +95,10 @@ export async function starYuyu(): Promise<boolean> {
   return true
 }
 
-/** The card or New session's line was closed: both leave. */
+/** The card or New session's line was closed: both leave, also while a star is under way. */
 export function dismissGitHubStar(): void {
   useGitHubStarStore.setState((s) => ({
+    thanking: null,
     state: s.state ? { ...s.state, card: false, line: false } : s.state,
   }))
   void host('star.dismiss', undefined).catch((error: unknown) => {
