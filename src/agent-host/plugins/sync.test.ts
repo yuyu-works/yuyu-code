@@ -1,12 +1,21 @@
 // Plugins that come from another computer of the user's: their packages are downloaded anew here,
 // so what they may do is held against what the user agreed to there.
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { HostSyncPluginItem } from '@shared/config-sync-bridge'
-import { DOES_MORE, pluginPackage, pluginRepos, pluginsOf, REVIEW_KIT } from './sync-fixture'
+import {
+  DOES_MORE,
+  localServer,
+  ownProgram,
+  pluginPackage,
+  pluginRepos,
+  pluginsOf,
+  REVIEW_KIT,
+  type PluginComputer,
+} from './sync-fixture'
 
 let root: string
 
@@ -18,12 +27,26 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+/** Starts the plugins of a folder again as an earlier version kept them, with the package gone. */
+async function restartedWithoutPackage(dir: string, { plugins }: PluginComputer) {
+  const [{ id }] = (await plugins.list()) as [{ id: string }]
+  await plugins.flush()
+  const file = path.join(dir, 'state', 'kettu-plugins.json')
+  const saved = JSON.parse(await readFile(file, 'utf8'))
+  await rm(path.join(plugins.folderOf(id), saved.plugins[id].dir), { recursive: true })
+  delete saved.plugins[id].accessDigests
+  await writeFile(file, JSON.stringify(saved))
+  return pluginsOf(dir, pluginRepos())
+}
+
 /** What the first computer says of the plugin it has, and the plugins of a second one. */
-async function between(more: Record<string, string>) {
+async function between(more: Record<string, string>, isPackageLost = false) {
   const repos = pluginRepos()
   repos.files[REVIEW_KIT] = pluginPackage('review-kit', more)
-  const first = pluginsOf(path.join(root, 'first'), repos)
+  const dir = path.join(root, 'first')
+  let first = pluginsOf(dir, repos)
   await first.install(REVIEW_KIT)
+  if (isPackageLost) first = await restartedWithoutPackage(dir, first)
   const [plugin] = await first.plugins.listForSync()
   const item: HostSyncPluginItem = {
     id: `github:${REVIEW_KIT}`,
@@ -38,6 +61,7 @@ async function between(more: Record<string, string>) {
     hasScript: false,
     permissions: [],
     needsCredentials: true,
+    ...(plugin!.hasNativeBinary ? { hasNativeBinary: true } : {}),
     ...(plugin!.agreedAccess ? { agreedAccess: plugin!.agreedAccess } : {}),
   }
   return { repos, item, second: pluginsOf(path.join(root, 'second'), repos).plugins }
@@ -56,6 +80,22 @@ describe('what a synced plugin lets agents do', () => {
     const result = await second.syncUpsert(item)
     expect(result).toMatchObject({ status: 'skipped', byHand: true })
     expect(result.warning).toContain('Marketplace')
+    expect(await second.list()).toEqual([])
+  })
+
+  it('leaves one that brings a program now to the user', async () => {
+    const { repos, item, second } = await between({})
+    repos.files[REVIEW_KIT] = pluginPackage('review-kit', ownProgram('1'))
+    expect(await second.syncUpsert(item)).toMatchObject({ status: 'skipped', byHand: true })
+    expect(await second.list()).toEqual([])
+  })
+
+  it.each([
+    ['command', localServer('1')],
+    ['program', ownProgram('1')],
+  ])('leaves one whose %s the other computer cannot tell to the user', async (_, files) => {
+    const { item, second } = await between(files, true)
+    expect(await second.syncUpsert(item)).toMatchObject({ status: 'skipped', byHand: true })
     expect(await second.list()).toEqual([])
   })
 

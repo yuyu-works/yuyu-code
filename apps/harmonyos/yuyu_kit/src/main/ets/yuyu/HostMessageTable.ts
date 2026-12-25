@@ -603,7 +603,7 @@ export const HOST_MESSAGES: Map<string, HostMessageWords> = new Map<string, Host
   ["sync.issues.reasons.blob_missing", { en: "the copy in the cloud is lost; a computer that has it adds it back on its next sync", zh: "云端这一份丢了，有这项内容的电脑同步一次就会补上" }],
   ["sync.issues.reasons.folder_failed", { en: "the folder cannot be read; check its permissions", zh: "文件夹读不了，请检查它的权限" }],
   ["sync.issues.reasons.folder_restored", { en: "An older backup was restored. Sync will resume automatically when recovery finishes.", zh: "放回了旧备份，处理完会自动恢复同步。" }],
-  ["sync.issues.reasons.install_by_hand", { en: "its current version does more without asking, or connects to more servers, than on your other computer; install it yourself from the Marketplace", zh: "现在的版本比另一台电脑上的多了不用确认的操作或远程服务器，请到市场页自己安装" }],
+  ["sync.issues.reasons.install_by_hand", { en: "compared with your other computer, its current version may change what it does without asking, the servers it connects to, or the commands and programs it runs on this computer; install it yourself from the Marketplace", zh: "现在的版本和另一台电脑上的比，不用确认的操作、要连的服务器，或要在本机运行的命令、程序可能变了，请到市场页自己安装" }],
   ["sync.issues.reasons.invalid", { en: "its content cannot be synced", zh: "内容不符合同步的要求" }],
   ["sync.issues.reasons.item_limit", { en: "the cloud holds as many items as it can", zh: "云端的条目数到上限了" }],
   ["sync.issues.reasons.legacy_provider_headers", { en: "Changes to this provider, including renames, are on hold to avoid overwriting custom request headers. On the computer that uploaded them, sync with the latest version of Yuyu Code, remove those headers, then sync again.", zh: "为避免覆盖这个服务商的自定义请求头，改名等更改暂未同步。请在上传这些请求头的电脑上用新版 Yuyu Code 同步一次，移除这些请求头后再同步。" }],

@@ -52,7 +52,7 @@ async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolea
 export interface PluginSyncResult {
   status: 'installed' | 'updated' | 'skipped'
   warning?: string
-  /** It does more than the user agreed to elsewhere, so only the user can install it here. */
+  /** It is not what the user agreed to elsewhere, so only the user can install it here. */
   byHand?: true
 }
 
@@ -104,8 +104,8 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
       const hasStdio = record.contents.servers.some((server) => server.type === 'stdio')
       const hasNativeBinary =
         hasNative || hasStdio || (await packageDirHasNativeBinary(this.host.packageDir(record)))
-      const isRemote = record.contents.servers.some((server) => server.type !== 'stdio')
-      const digests = isRemote ? await this.host.accessDigests(record) : null
+      const hasMore = hasNativeBinary || record.contents.servers.length > 0
+      const digests = hasMore ? await this.host.accessDigests(record) : null
       const agreedAccess = agreedAccessOf(record.contents, digests)
       out.push({
         ...base,
@@ -179,7 +179,7 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
     ) {
       const message = `Refused to install synced plugin ${item.id}: package capabilities exceed approved manifest`
       this.deps.log('warn', message)
-      return { status: 'skipped', warning: message }
+      return { status: 'skipped', warning: message, byHand: true }
     }
     // An earlier version sends no digests, so whatever there is of this is new.
     const agreed = new Set(item.agreedAccess)

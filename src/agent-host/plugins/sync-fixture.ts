@@ -25,6 +25,22 @@ export const DOES_MORE: Files = {
   }),
 }
 
+/** Files with a server that a command starts on the computer itself. */
+export function localServer(version: string): Files {
+  const review = { type: 'stdio', command: 'npx', args: ['-y', `review-mcp@${version}`] }
+  return {
+    'mcp.json': JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+      mcpServers: { review },
+    }),
+  }
+}
+
+/** Files with a program of the plugin's own. */
+export function ownProgram(version: string): Files {
+  return { 'bin/review.node': `review ${version}` }
+}
+
 /** The files of a package with one skill, a setting and a secret, and what else is given. */
 export function pluginPackage(name: string, more: Files = {}, extensions: object = {}): Files {
   const settings = [

@@ -24,7 +24,8 @@ const issueMessage: Record<SyncIssueReason, string> = {
   store_full: 'cloud storage is full',
   undecryptable: 'could not decrypt the notice',
   blob_missing: 'notice missing from the cloud',
-  install_by_hand: 'does more now than on the other computer, so install it yourself',
+  install_by_hand:
+    'may do more now than on the other computer, or run other commands or programs here, so install it yourself',
 }
 
 /** Formats a byte count into a short human-readable string for CLI output. */

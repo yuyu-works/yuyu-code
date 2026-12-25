@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { HostSyncSnapshot } from '@shared/config-sync-bridge'
 import {
   DOES_MORE,
+  localServer,
+  ownProgram,
   pluginPackage,
   pluginRepos,
   REVIEW_KIT,
@@ -65,6 +67,20 @@ describe('a synced plugin that does more now', () => {
     expect(uploads()).toBe(before)
   })
 
+  it.each([
+    ['command', localServer],
+    ['program', ownProgram],
+  ])('waits for the user when the %s it runs here is another', async (_, files) => {
+    const { b, repos, settle } = await setup(pluginPackage('review-kit', files('1')))
+    repos.files[REVIEW_KIT] = pluginPackage('review-kit', files('2'))
+    await settle()
+    expect(await b.names()).toEqual([])
+    expect((await b.sync.getStatus()).issues).toEqual([BY_HAND])
+    const { downloads } = repos
+    await settle()
+    expect(repos.downloads).toBe(downloads)
+  })
+
   it('asks which settings to keep when the user also set it up here', async () => {
     const { b, repos, settle } = await setup()
     repos.files[REVIEW_KIT] = MORE
@@ -76,8 +92,12 @@ describe('a synced plugin that does more now', () => {
     expect((await b.host().plugins.list())[0]).toMatchObject({ enabled: false })
   })
 
-  it('installs one that does the same on both', async () => {
-    const { b, settle } = await setup(MORE)
+  it.each([
+    ['does the same', DOES_MORE],
+    ['runs the same command', localServer('1')],
+    ['runs the same program', ownProgram('1')],
+  ])('installs one that %s on both', async (_, files) => {
+    const { b, settle } = await setup(pluginPackage('review-kit', files))
     await settle()
     expect(await b.names()).toEqual(['review-kit'])
     expect((await b.sync.getStatus()).issues).toEqual([])

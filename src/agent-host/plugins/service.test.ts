@@ -3353,6 +3353,7 @@ describe("a plugin's tools, settings and storage", () => {
         const installed = await hB.plugins.syncUpsert({
           ...baseItem,
           hasNativeBinary: exported[0]!.hasNativeBinary,
+          agreedAccess: exported[0]!.agreedAccess,
         })
         expect(installed, label).toEqual({ status: 'installed' })
         const syncedB = await hB.plugins.listForSync()
