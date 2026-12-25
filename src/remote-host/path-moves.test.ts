@@ -357,6 +357,7 @@ async function setup({
   legs,
   keepalive,
   networkInterfaces,
+  welcomeTimeoutMs,
 }: {
   regions?: boolean
   sendsLate?: number
@@ -367,6 +368,7 @@ async function setup({
   legs?: Record<string, number>
   keepalive?: KeepaliveTimings
   networkInterfaces?: HostClientOptions['networkInterfaces']
+  welcomeTimeoutMs?: number
 } = {}) {
   if (!vi.isFakeTimers()) stopClock()
   const relays = new FakeRelays()
@@ -527,7 +529,7 @@ async function setup({
     ...(networkInterfaces ? { networkInterfaces } : { networkCheckMs: null }),
     compareAfterMs: 50,
     compareAgainMs: SECOND_LOOK,
-    welcomeTimeoutMs: 1000,
+    ...(welcomeTimeoutMs ? { welcomeTimeoutMs } : {}),
   })
   cleanups.push(() => client.stop())
   await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
@@ -720,7 +722,7 @@ describe('a device moving its session between paths', () => {
     'takes the session back on the relay when the host stops before its welcome on the direct path',
     { timeout: 60_000 },
     async () => {
-      const t = await setup()
+      const t = await setup({ welcomeTimeoutMs: 1000 })
       t.client.start()
       await expect.poll(t.via, { timeout: 15_000 }).toBe('relay')
 
