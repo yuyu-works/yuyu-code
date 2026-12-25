@@ -378,6 +378,7 @@ final class FakePeers: PeerSystem {
   private struct State {
     var fate = Fate.opens
     var made: [FakePeer] = []
+    var room: Int?
   }
 
   private let desktop: FakeDesktop
@@ -385,8 +386,8 @@ final class FakePeers: PeerSystem {
 
   init(_ desktop: FakeDesktop) { self.desktop = desktop }
 
-  /// How many punches there were, but for those that failed at once.
-  var count: Int { state.withLock { $0.made.count } }
+  /// How many punches there were that came to an offer.
+  var count: Int { state.withLock { $0.made }.count { $0.hasOffered } }
   /// How many of them are open, or may still be.
   var open: Int { state.withLock { $0.made }.count { !$0.connectionState.isTerminalFailure } }
   func punches(_ fate: Fate) { state.withLock { $0.fate = fate } }
@@ -397,13 +398,21 @@ final class FakePeers: PeerSystem {
   func closeAll() {
     for peer in state.withLock({ $0.made }) { peer.fail() }
   }
+  /// Takes this many messages more on each, and then none, without a word that the line went.
+  func take(only messages: Int) {
+    let made = state.withLock { state in
+      state.room = messages
+      return state.made
+    }
+    for peer in made { peer.take(only: messages) }
+  }
 
   func stunServers() async -> [String] { [] }
 
   func createPeerConnection(iceServers: [String]) throws -> any PeerConnection {
     try state.withLock { state in
       if state.fate == .fails { throw TransportError.closed }
-      let peer = FakePeer(desktop, hangs: state.fate == .hangs)
+      let peer = FakePeer(desktop, hangs: state.fate == .hangs, room: state.room)
       state.made.append(peer)
       return peer
     }
@@ -413,6 +422,8 @@ final class FakePeers: PeerSystem {
 private final class FakePeer: PeerConnection {
   private struct State {
     var phase = PeerConnectionState.new
+    var hasOffered = false
+    var room: Int?
     var channels: [FakePeerChannel] = []
     var onOffer: (@Sendable (PeerSessionDescription) -> Void)?
     var onChange: (@Sendable (PeerConnectionState) -> Void)?
@@ -424,10 +435,15 @@ private final class FakePeer: PeerConnection {
 
   private let desktop: FakeDesktop
   private let hangs: Bool
-  private let state = Mutex(State())
+  private let state: Mutex<State>
 
-  init(_ desktop: FakeDesktop, hangs: Bool) { (self.desktop, self.hangs) = (desktop, hangs) }
+  init(_ desktop: FakeDesktop, hangs: Bool, room: Int?) {
+    (self.desktop, self.hangs) = (desktop, hangs)
+    state = Mutex(State(room: room))
+  }
 
+  /// Whether the phone listens by now, and hears that a channel opens.
+  var hasOffered: Bool { state.withLock { $0.hasOffered } }
   var connectionState: PeerConnectionState { state.withLock { $0.phase } }
   var iceConnectionState: PeerIceState { connectionState == .connected ? .connected : .new }
   var localDescription: PeerSessionDescription? { nil }
@@ -444,16 +460,26 @@ private final class FakePeer: PeerConnection {
 
   func createDataChannel(label: String, ordered: Bool) throws -> any PeerDataChannel {
     let channel = FakePeerChannel(label: label, desktop: desktop)
-    let isConnected = state.withLock { state in
+    let (isConnected, room) = state.withLock { state in
       state.channels.append(channel)
-      return state.phase == .connected
+      return (state.phase == .connected, state.room)
     }
+    if let room { channel.take(only: room) }
     if isConnected { channel.open() }
     return channel
   }
 
+  func take(only messages: Int) {
+    let channels = state.withLock { state in
+      state.room = messages
+      return state.channels
+    }
+    for channel in channels { channel.take(only: messages) }
+  }
+
   func setLocalDescription(type: PeerSessionDescription.Kind) throws {
     state.withLock { $0.onOffer }?(Self.offer)
+    state.withLock { $0.hasOffered = true }
     if !hangs { connect() }
   }
 
@@ -488,6 +514,8 @@ private final class FakePeerChannel: PeerDataChannel {
   private struct State {
     /// The computer's end, once it is open.
     var computer: (any Transport)?
+    /// How many messages it still takes, if not all of them.
+    var room: Int?
     var isClosed = false
     var onOpen: (@Sendable () -> Void)?
     var onMessage: (@Sendable (Data) -> Void)?
@@ -503,7 +531,7 @@ private final class FakePeerChannel: PeerDataChannel {
     self.desktop = desktop
   }
 
-  var isOpen: Bool { state.withLock { $0.computer != nil && !$0.isClosed } }
+  var isOpen: Bool { state.withLock { $0.computer != nil && !$0.isClosed && $0.room != 0 } }
   var isClosed: Bool { state.withLock { $0.isClosed } }
   var bufferedAmount: Int { 0 }
   func setBufferedAmountLowThreshold(_ bytes: Int) {}
@@ -529,7 +557,15 @@ private final class FakePeerChannel: PeerDataChannel {
     onOpen?()
   }
 
-  func send(_ data: Data) throws { try state.withLock { $0.computer }?.send(data) }
+  func take(only messages: Int) { state.withLock { $0.room = messages } }
+
+  func send(_ data: Data) throws {
+    let computer = state.withLock { state in
+      state.room? -= 1
+      return state.computer
+    }
+    try computer?.send(data)
+  }
 
   func close() {
     let (computer, onClose) = state.withLock { state in

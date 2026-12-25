@@ -18,12 +18,15 @@ public final class NoiseStreamMuxTransport: StreamMuxTransport {
   private let transport: any Transport
   private let sendState: Mutex<SendState>
   private let scope = Mutex<RDStreamScope?>(nil)
+  private let onBroken: (@Sendable () -> Void)?
 
   func restrict(to scope: RDStreamScope) { self.scope.withLock { $0 = scope } }
 
-  public init(transport: any Transport, channel: NoiseChannel) {
+  /// `onBroken` hears that a frame did not get out, before whoever sent it does.
+  public init(transport: any Transport, channel: NoiseChannel, onBroken: (@Sendable () -> Void)? = nil) {
     self.transport = transport
     self.sendState = Mutex(SendState(channel: channel))
+    self.onBroken = onBroken
   }
 
   public func sendJson(_ message: DataLaneControlMessage) throws {
@@ -61,13 +64,21 @@ public final class NoiseStreamMuxTransport: StreamMuxTransport {
   }
 
   private func send(_ message: NoiseChannel.Message) throws {
-    try sendState.withLock { state in
+    let failure = try sendState.withLock { state -> (any Error)? in
       guard !state.closed else { throw TransportError.closed }
       let frames = try state.channel.seal(message)
-      for frame in frames {
-        try transport.send(frame)
+      do {
+        for frame in frames { try transport.send(frame) }
+        return nil
+      } catch {
+        // The other side can read no frame that follows one it did not get.
+        state.closed = true
+        return error
       }
     }
+    guard let failure else { return }
+    onBroken?()
+    throw failure
   }
 }
 
@@ -160,12 +171,13 @@ public final class ClientDataLane: Sendable {
     self.answerTimeout = answerTimeout
     self.onEnded = onEnded
 
-    let muxTransport = NoiseStreamMuxTransport(transport: transport, channel: channel)
-    self.muxTransport = muxTransport
-
     // The lane owns its mux. A strong callback reference would retain every closed viewer.
     struct WeakLane { weak var lane: ClientDataLane? }
     let selfBox = Mutex(WeakLane())
+    // It ends before a stream closes over the message, or that would look like the host's doing.
+    let muxTransport = NoiseStreamMuxTransport(
+      transport: transport, channel: channel, onBroken: { selfBox.withLock { $0.lane }?.end() })
+    self.muxTransport = muxTransport
     self.mux = StreamMux(
       role: .initiator,
       transport: muxTransport,

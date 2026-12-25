@@ -1281,6 +1281,18 @@ extension RDRegionTests {
     await bench.control.stop()
   }
 
+  /// That a line went may show first in what does not get out, which is not the computer's doing.
+  @Test func bringsBackAPictureWhoseLineTakesNothingMore() async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let viewer = try await bench.watched()
+    bench.peers.take(only: 0)
+    viewer.session.send(.input(.text("1")))
+    try await waitFor { viewer.ending != nil }
+    #expect(viewer.ending == .lost)
+    try await waitFor { !bench.desktop.isWatched }
+    await bench.control.stop()
+  }
+
   /// The app hears of it as soon as the computer is asked, which may take its time to answer.
   @Test func tellsThatTheComputerIsAskedAboutAPicture() async throws {
     var timing = fastTiming
@@ -1870,6 +1882,17 @@ extension RDRegionTests {
     try await waitFor { bench.desktop.heard(from: shown).count == 2 }
     #expect(bench.desktop.heard(from: shown).map { $0["type"] } == ["session.setQuality", "input"])
     #expect(!bench.desktop.heard.contains { $0["event"] == RemoteDesktopInputEvent.text("early").json })
+    await bench.control.stop()
+  }
+
+  /// The same as the line takes nothing after the handshake, or after the first stream.
+  @Test(arguments: [2, 3]) func goesOnWithTheNodeWhenThePunchTakesNothingMore(after messages: Int) async throws {
+    let bench = try await NodeBench(p2p: .open)
+    bench.peers.take(only: messages)
+    let viewer = try await bench.watched()
+    #expect(viewer.session.routeKind == .rdRelay)
+    #expect(viewer.session.viewerIds.count == 2)
+    #expect(bench.desktop.openings.count == messages - 1)
     await bench.control.stop()
   }
 
