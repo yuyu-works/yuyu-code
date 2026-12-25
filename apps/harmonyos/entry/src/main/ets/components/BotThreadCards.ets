@@ -751,7 +751,9 @@ export struct BotChangeCard {
       grants: b.grants !== undefined ? b.grants.slice() : [],
       roleMarkdown: b.roleMarkdown ?? '',
       limits: b.limits,
-      sourceSessionId: this.fullSessionId,
+      sourceSessionId: this.fullSessionId.indexOf('/') > 0 || this.hostId.length === 0
+        ? this.fullSessionId
+        : `${this.hostId}/${this.fullSessionId}`,
       sourceEntryId: this.entry.id,
     };
   }

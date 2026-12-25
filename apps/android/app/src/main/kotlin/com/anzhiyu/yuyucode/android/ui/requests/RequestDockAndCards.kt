@@ -5113,6 +5113,7 @@ private fun BotChangeRequestBody(
                                     grants = grants,
                                     changeRequestId = entry.id,
                                     changeSessionId = sessionId,
+                                    changeHostId = host?.id,
                                 ),
                             )
                         },

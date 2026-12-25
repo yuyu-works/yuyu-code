@@ -475,6 +475,7 @@ struct BotChangeCard: View {
                   grants: entry.bot.grants ?? [],
                   roleMarkdown: entry.bot.roleMarkdown ?? "",
                   limits: entry.bot.limits,
+                  sourceHostId: model.host.id,
                   sourceSessionId: model.id,
                   sourceEntryId: entry.id
                 )
@@ -1143,7 +1144,8 @@ struct BotChangeLine: View {
   }
 
   private var words: Text {
-    let name = Text(verbatim: VisibleText.singleLine(entry.bot.name)).fontWeight(.medium).foregroundStyle(Palette.threadText)
+    let name = Text(verbatim: VisibleText.singleLine(entry.bot.name)).fontWeight(.medium).foregroundStyle(
+      Palette.threadText)
     switch entry.outcome {
     case .done?:
       switch entry.action {

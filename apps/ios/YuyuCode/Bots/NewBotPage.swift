@@ -525,6 +525,13 @@ struct NewBotPage: View {
       limits: prefill?.limits ?? example?.limits ?? .standard, roleMarkdown: role)
     Task {
       defer { creating = false }
+      let originHostId = NewBotFormPolicy.originAnswerHostId(
+        sourceHostId: prefill?.sourceHostId,
+        initialHostId: self.hostId,
+        sourceSessionId: prefill?.sourceSessionId,
+        sourceEntryId: prefill?.sourceEntryId
+      )
+      let originHost = originHostId.flatMap { app.host($0) }
       let fromProposal = prefill?.sourceSessionId != nil && prefill?.sourceEntryId != nil
       let hasUnverifiedFullGrant = grants.contains { $0.isFullAccess && !verifiedFullGrantIds.contains($0.id) }
       if fromProposal || hasUnverifiedFullGrant {
@@ -532,7 +539,7 @@ struct NewBotPage: View {
           return
         }
         if let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
-          let thread = host.loadedThread(session)
+          let thread = originHost?.loadedThread(session)
         {
           let stillOpen = thread.entries.contains {
             if case .botChange(let change) = $0 { return change.id == entry && change.outcome == nil }
@@ -543,8 +550,10 @@ struct NewBotPage: View {
       }
       do {
         let created = try await host.createBot(draft)
-        if let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId {
-          try? await host.client.answerBotChange(
+        if let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
+          let originHost
+        {
+          try? await originHost.client.answerBotChange(
             session, entryId: entry, decision: .confirm, createdBotId: created.id, shown: [])
         }
         app.goBack()

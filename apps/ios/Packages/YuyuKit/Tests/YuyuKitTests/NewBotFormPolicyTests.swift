@@ -142,4 +142,39 @@ struct NewBotFormPolicyTests {
     #expect(source.contains("BotPlaces.dialogTarget("))
     #expect(!source.contains("grants = []"))
   }
+
+  @Test func cardPrefillConfirmationRoutesBackToOriginComputerAfterSwitchingHome() throws {
+    #expect(
+      NewBotFormPolicy.originAnswerHostId(
+        sourceHostId: "host-a",
+        initialHostId: "host-b",
+        sourceSessionId: "sess-1",
+        sourceEntryId: "entry-1"
+      ) == "host-a"
+    )
+    #expect(
+      NewBotFormPolicy.originAnswerHostId(
+        sourceHostId: nil,
+        initialHostId: "host-a",
+        sourceSessionId: "sess-1",
+        sourceEntryId: "entry-1"
+      ) == "host-a"
+    )
+    #expect(
+      NewBotFormPolicy.originAnswerHostId(
+        sourceHostId: "host-a",
+        initialHostId: "host-a",
+        sourceSessionId: nil,
+        sourceEntryId: nil
+      ) == nil
+    )
+
+    let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
+    #expect(newBot.contains("NewBotFormPolicy.originAnswerHostId("))
+    #expect(!newBot.contains("host.client.answerBotChange("))
+    #expect(!newBot.contains("host.loadedThread(session)"))
+
+    let cards = try read("YuyuCode/Bots/BotThreadCards.swift")
+    #expect(cards.contains("sourceHostId: model.host.id"))
+  }
 }

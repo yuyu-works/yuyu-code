@@ -315,4 +315,49 @@ class NewBotScreenRecompositionTest {
             assertNotNull(accessSel!!.pendingFullGrant)
             assertEquals("整台电脑 · 办公室 Mac", formatBotGrantDialogTarget(accessSel!!.pendingFullGrant!!, latestLookup))
         }
+
+    @Test
+    fun `creating a Bot from a card prefill after switching home computer sends confirmation back to the origin computer`() =
+        runCompositionTest { setContent, recompose ->
+            val hosts = listOf(
+                NewBotHostChoice("host-a", "办公室 Mac", online = true),
+                NewBotHostChoice("host-b", "家里 Linux", online = true),
+            )
+            val prefill = NewBotPrefill(
+                name = "发布助手",
+                handle = "release",
+                changeRequestId = "entry-card-1",
+                changeSessionId = "sess-card-a",
+            )
+            var homeSel: NewBotHomeSelection? = null
+            setContent {
+                homeSel = rememberNewBotHomeSelection(
+                    initialHostId = "host-a",
+                    hosts = hosts,
+                )
+            }
+            assertEquals("host-a", homeSel!!.selectedHostId)
+
+            // User switches home computer from A (card origin) to B before tapping Create.
+            homeSel!!.selectHost("host-b", "家里 Linux")
+            recompose()
+            assertEquals("host-b", homeSel!!.selectedHostId)
+
+            val answerHostId = resolveBotChangeAnswerHostId(
+                prefill = prefill,
+                initialHostId = "host-a",
+            )
+            assertEquals("host-a", answerHostId, "bot_change confirmation must go back to origin host A, not new host B")
+
+            // Explicit changeHostId wins even if initialHostId differed or fell back.
+            val explicitPrefill = prefill.copy(changeHostId = "host-origin")
+            assertEquals("host-origin", resolveBotChangeAnswerHostId(explicitPrefill, initialHostId = "host-b"))
+            // Non-card NewBot prefill returns null.
+            assertNull(resolveBotChangeAnswerHostId(NewBotPrefill(name = "Blank"), initialHostId = "host-a"))
+
+            // Also verify NewBotScreen wires answerBotChange through origin host resolution, not h.client directly.
+            val newBotSrc = java.io.File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/NewBotScreen.kt").readText()
+            assertTrue("resolveBotChangeAnswerHostId(" in newBotSrc, "NewBotScreen must resolve origin host for answerBotChange")
+            assertFalse("h.client.answerBotChange(" in newBotSrc, "NewBotScreen must not send answerBotChange to newly selected h.client")
+        }
 }

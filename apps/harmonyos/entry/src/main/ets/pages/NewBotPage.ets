@@ -17,6 +17,7 @@ import {
   partitionGrantsForHomeSwitch,
   reconcileNewBotAgent,
   reconcileNewBotHome,
+  resolveBotChangeAnswerSessionId,
   sanitizeBotHandleInput,
   shouldSetCreatedBotAsPersonal,
   standardBotLimits,
@@ -103,6 +104,7 @@ export struct NewBotPage {
   @State createError: string = '';
   @State homeSwitchedNotice: string = '';
   private lastKnownHostName: string = '';
+  private originHostId: string = '';
   private verifiedFullGrantIds: Set<string> = new Set<string>();
   private verifiedFullChatLevel: boolean = false;
   private pendingFullGrants: BotGrant[] = [];
@@ -110,6 +112,7 @@ export struct NewBotPage {
   private fullConfirmDialogOpen: boolean = false;
 
   aboutToAppear(): void {
+    this.originHostId = this.initialHostId;
     if (this.prefill !== null) {
       this.step = 'form';
       this.name = this.prefill.name;
@@ -401,15 +404,21 @@ export struct NewBotPage {
         }
       }
       if (this.prefill !== null && this.prefill.sourceSessionId !== undefined && this.prefill.sourceEntryId !== undefined) {
-        try {
-          await this.store.answerBotChange(
-            this.prefill.sourceSessionId,
-            this.prefill.sourceEntryId,
-            'confirm',
-            undefined,
-            created.id,
-          );
-        } catch { /* host may have already settled */ }
+        const answerSessionId = resolveBotChangeAnswerSessionId(
+          this.prefill.sourceSessionId,
+          this.originHostId,
+        );
+        if (answerSessionId !== null) {
+          try {
+            await this.store.answerBotChange(
+              answerSessionId,
+              this.prefill.sourceEntryId,
+              'confirm',
+              undefined,
+              created.id,
+            );
+          } catch { /* host may have already settled */ }
+        }
       }
       this.onCreated(this.hostId, created.id);
     } catch (error) {

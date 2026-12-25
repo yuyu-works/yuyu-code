@@ -199,3 +199,22 @@ export function partitionGrantsForHomeSwitch(
 
   return { keptGrants, reconfirmLocalFullGrants };
 }
+
+/**
+ * Resolves the host-qualified session ID for answering an originating `bot_change` card.
+ * Always targets the origin computer (`originHostId` or the host prefix already embedded in
+ * `sourceSessionId`), never the newly selected home computer.
+ */
+export function resolveBotChangeAnswerSessionId(
+  sourceSessionId: string | undefined,
+  originHostId: string,
+): string | null {
+  if (sourceSessionId === undefined) return null;
+  const trimmed = sourceSessionId.trim();
+  if (trimmed.length === 0) return null;
+  const slash = trimmed.indexOf('/');
+  if (slash > 0) return trimmed;
+  const cleanHost = originHostId.trim();
+  if (cleanHost.length === 0) return null;
+  return `${cleanHost}/${trimmed}`;
+}

@@ -212,4 +212,20 @@ public enum NewBotFormPolicy {
       verifiedFullGrantIds: []
     )
   }
+
+  /// Returns the computer ID that owns the originating `bot_change` card, never the switched home
+  /// computer. Returns nil when the form did not start from a `bot_change` card.
+  public static func originAnswerHostId(
+    sourceHostId: String?,
+    initialHostId: String?,
+    sourceSessionId: String?,
+    sourceEntryId: String?
+  ) -> String? {
+    guard let session = sourceSessionId, !session.isEmpty,
+      let entry = sourceEntryId, !entry.isEmpty
+    else { return nil }
+    if let sourceHostId, !sourceHostId.isEmpty { return sourceHostId }
+    if let initialHostId, !initialHostId.isEmpty { return initialHostId }
+    return nil
+  }
 }

@@ -759,10 +759,12 @@ fun NewBotScreen(
                             )
                             h.createBot(draft)
                                 .onSuccess { created ->
-                                    if (!prefill?.changeSessionId.isNullOrBlank() && !prefill?.changeRequestId.isNullOrBlank()) {
+                                    val originHostId = resolveBotChangeAnswerHostId(prefill, initialHostId)
+                                    val originHost = originHostId?.let { app.hostById(it) }
+                                    if (originHost != null && !prefill?.changeSessionId.isNullOrBlank() && !prefill?.changeRequestId.isNullOrBlank()) {
                                         runCatching {
-                                            h.client.answerBotChange(
-                                                sessionId = prefill!!.changeSessionId!!,
+                                            originHost.client.answerBotChange(
+                                                sessionId = prefill.changeSessionId!!,
                                                 entryId = prefill.changeRequestId!!,
                                                 decision = BotChangeEntry.Decision.CONFIRM,
                                                 createdBotId = created.id,

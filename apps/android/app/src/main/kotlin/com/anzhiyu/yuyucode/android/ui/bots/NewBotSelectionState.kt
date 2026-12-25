@@ -304,3 +304,17 @@ internal fun rememberNewBotFullAccessState(
         },
     )
 }
+
+/**
+ * Resolves the computer that owns the originating `bot_change` card.
+ * Always prefers `prefill.changeHostId` (or `initialHostId` for older callers), never the newly
+ * switched home computer.
+ */
+internal fun resolveBotChangeAnswerHostId(
+    prefill: NewBotPrefill?,
+    initialHostId: String?,
+): String? {
+    if (prefill?.changeSessionId.isNullOrBlank() || prefill?.changeRequestId.isNullOrBlank()) return null
+    return prefill.changeHostId?.takeIf { it.isNotBlank() }
+        ?: initialHostId?.takeIf { it.isNotBlank() }
+}

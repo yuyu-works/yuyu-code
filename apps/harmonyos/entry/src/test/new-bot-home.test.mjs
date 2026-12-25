@@ -316,3 +316,70 @@ test('HarmonyOS NewBotPage re-confirms local full-access grants naming new compu
   );
   assert.ok(authCalls.length >= 1, 'confirming local full access must verify through securityLock');
 });
+
+test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer after switching home computer', async () => {
+  const createdCalls = [];
+  const answeredCalls = [];
+  const { NewBotPage } = loadNewBotPage();
+  const store = makeStore(
+    [
+      { id: 'host-a', name: 'Office Mac', online: true },
+      { id: 'host-b', name: 'Linux Box', online: true },
+    ],
+    {
+      'host-a': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-b': [{ id: 'claude-code', name: 'Claude Code' }],
+    },
+  );
+  store.createBot = async (hostId, draft) => {
+    createdCalls.push({ hostId, draft });
+    return { id: 'bot-created-on-b', name: draft.name };
+  };
+  store.answerBotChange = async (fullSessionId, entryId, decision, keepSessions, createdBotId) => {
+    answeredCalls.push({ fullSessionId, entryId, decision, keepSessions, createdBotId });
+  };
+
+  // Case A: bare session id from host-a card; user switches home to host-b before creating.
+  const page = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: {
+      name: 'Release Helper',
+      handle: 'release',
+      description: '',
+      avatar: kit.defaultBotAvatar(),
+      agentId: 'claude-code',
+      grants: [],
+      roleMarkdown: '',
+      limits: kit.standardBotLimits(),
+      sourceSessionId: 'sess-card-a',
+      sourceEntryId: 'entry-card-a',
+    },
+    setAsPersonal: false,
+    palette,
+    strings: { language: 'zh-CN' },
+    isDark: false,
+    topInset: 0,
+    bottomInset: 0,
+    onBack: () => {},
+    onCreated: () => {},
+    getUIContext: () => ({ showAlertDialog() {} }),
+  });
+
+  controls(page).find((c) => c.label.includes('Linux Box')).press();
+  assert.equal(page.hostId, 'host-b');
+
+  await page.submitCreate();
+
+  assert.equal(createdCalls.length, 1);
+  assert.equal(createdCalls[0].hostId, 'host-b', 'Bot must be created on newly chosen computer B');
+  assert.equal(answeredCalls.length, 1);
+  assert.equal(
+    answeredCalls[0].fullSessionId,
+    'host-a/sess-card-a',
+    'bot_change confirmation must route back to origin computer A, never B',
+  );
+  assert.equal(answeredCalls[0].entryId, 'entry-card-a');
+  assert.equal(answeredCalls[0].decision, 'confirm');
+  assert.equal(answeredCalls[0].createdBotId, 'bot-created-on-b');
+});
