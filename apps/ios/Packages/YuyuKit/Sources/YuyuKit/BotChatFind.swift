@@ -116,3 +116,29 @@ public struct SessionFindEngine: Equatable, Sendable {
     }
   }
 }
+
+/// Tracks the currently displayed Bot chat `(hostId, sessionId)` so switching chats, Bots,
+/// computers, or leaving the screen closes Find on the previously active session.
+public struct BotChatFindLifecycle: Equatable, Sendable {
+  public private(set) var activeTarget: RunningNowSessionKey?
+
+  public init(activeTarget: RunningNowSessionKey? = nil) {
+    self.activeTarget = activeTarget
+  }
+
+  /// Updates the active target and returns the previous target to clear if it changed.
+  public mutating func update(hostId: String, sessionId: String?) -> RunningNowSessionKey? {
+    let next = sessionId.flatMap { $0.isEmpty ? nil : RunningNowSessionKey(hostId: hostId, sessionId: $0) }
+    let previous = activeTarget
+    activeTarget = next
+    return previous != next ? previous : nil
+  }
+
+  /// Clears the active target when leaving the screen and returns the target to close Find on.
+  public mutating func leave() -> RunningNowSessionKey? {
+    let previous = activeTarget
+    activeTarget = nil
+    return previous
+  }
+}
+

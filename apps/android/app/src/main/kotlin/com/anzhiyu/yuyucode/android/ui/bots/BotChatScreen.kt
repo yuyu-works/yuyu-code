@@ -122,6 +122,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.BotComposerController
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
@@ -445,6 +446,9 @@ fun BotChatScreen(
         DisposableEffect(host.id, mainSessionId) {
             onDispose(sessionModel.retainScreen())
         }
+    }
+    DisposableEffect(sessionModel) {
+        onDispose(retainBotChatFindCleanup(sessionModel))
     }
     val sessionState = sessionModel?.state?.collectAsState()?.value
 
@@ -3294,7 +3298,6 @@ fun BotChatScreen(
             canDeleteCurrent = canDeleteCurrentChat,
             isEmptyCurrent = mainSessionId == null,
             onSelectChat = { nextId ->
-                sessionModel?.toggleFind(false)
                 selectedChatId = nextId
             },
             onNewChat = {
@@ -3304,7 +3307,6 @@ fun BotChatScreen(
                     host.newBotChat(bot.id)
                         .onSuccess { res ->
                             creatingChat = false
-                            sessionModel?.toggleFind(false)
                             selectedChatId = res.chatId
                         }
                         .onFailure { err ->
@@ -5052,4 +5054,9 @@ private fun BotMissingView(onBack: () -> Unit) {
 internal fun resolveBotChatFindSessionId(bot: BotView, currentChat: BotChat?): String? {
     val raw = currentChat?.sessionId ?: if (bot.chats.isNullOrEmpty()) bot.mainSessionId else null
     return raw?.takeIf { it.isNotBlank() }
+}
+
+/** Closes in-session Find on the outgoing Bot chat's [SessionModel] on switch or screen exit. */
+internal fun retainBotChatFindCleanup(sessionModel: SessionModel?): () -> Unit = {
+    sessionModel?.toggleFind(false)
 }

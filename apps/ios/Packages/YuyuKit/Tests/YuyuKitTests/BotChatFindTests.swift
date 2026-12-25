@@ -149,4 +149,41 @@ struct BotChatFindTests {
     #expect(engine.currentTarget == SessionFindTarget(entryId: "a2", pos: nil))
     #expect(engine.step(1) == SessionFindTarget(entryId: "u1", pos: nil))
   }
+
+  @Test func lifecycleClearsPreviousSessionOnChatBotHostSwitchAndLeave() {
+    var lifecycle = BotChatFindLifecycle()
+
+    // Initial bind has no prior session to clear.
+    #expect(lifecycle.update(hostId: "h1", sessionId: "sess-main") == nil)
+    #expect(lifecycle.activeTarget == RunningNowSessionKey(hostId: "h1", sessionId: "sess-main"))
+
+    // Same target re-appearing does not spuriously close Find.
+    #expect(lifecycle.update(hostId: "h1", sessionId: "sess-main") == nil)
+
+    // Switching chat within the same Bot returns the previous chat's session.
+    #expect(
+      lifecycle.update(hostId: "h1", sessionId: "sess-side")
+        == RunningNowSessionKey(hostId: "h1", sessionId: "sess-main")
+    )
+
+    // Switching to another Bot on another computer still remembers and returns the old (host, session).
+    #expect(
+      lifecycle.update(hostId: "h2", sessionId: "sess-other-bot")
+        == RunningNowSessionKey(hostId: "h1", sessionId: "sess-side")
+    )
+
+    // Switching to a blank chat clears the previous session and holds nil.
+    #expect(
+      lifecycle.update(hostId: "h2", sessionId: nil)
+        == RunningNowSessionKey(hostId: "h2", sessionId: "sess-other-bot")
+    )
+    #expect(lifecycle.activeTarget == nil)
+
+    // Re-entering a session and leaving the screen closes Find on that session, and re-appearing re-arms it.
+    #expect(lifecycle.update(hostId: "h2", sessionId: "sess-other-bot") == nil)
+    #expect(lifecycle.leave() == RunningNowSessionKey(hostId: "h2", sessionId: "sess-other-bot"))
+    #expect(lifecycle.leave() == nil)
+    #expect(lifecycle.update(hostId: "h2", sessionId: "sess-other-bot") == nil)
+    #expect(lifecycle.leave() == RunningNowSessionKey(hostId: "h2", sessionId: "sess-other-bot"))
+  }
 }

@@ -73,6 +73,7 @@ struct BotChatView: View {
   @State private var showBotColumn = false
   @State private var showQuickDispatch = false
   @State private var didApplyQuote = false
+  @State private var findLifecycle = BotChatFindLifecycle()
   @State private var didApplyReveal = false
   @State private var renameTarget: BotChat?
   @State private var renameDraft = ""
@@ -154,6 +155,11 @@ struct BotChatView: View {
 
   private var resolvedSessionId: String? {
     chatResolution?.sessionId
+  }
+
+  private var activeFindTarget: RunningNowSessionKey? {
+    guard let sid = resolvedSessionId, !sid.isEmpty else { return nil }
+    return RunningNowSessionKey(hostId: host.id, sessionId: sid)
   }
 
   /// 是否是全 Bot 唯一一条尚未发送任何消息的空白默认槽位。
@@ -421,6 +427,7 @@ struct BotChatView: View {
       await asks.refresh(askSources)
     }
     .onAppear {
+      closeFind(on: findLifecycle.update(hostId: host.id, sessionId: resolvedSessionId))
       ensureFirstAttachments()
       let sharedFiles = app.takePendingSharedBotFiles(hostId: host.id, botId: botId)
       if !sharedFiles.isEmpty {
@@ -445,6 +452,12 @@ struct BotChatView: View {
       } else {
         ensureFirstAttachments()
       }
+    }
+    .onChange(of: activeFindTarget, initial: true) { _, next in
+      closeFind(on: findLifecycle.update(hostId: next?.hostId ?? host.id, sessionId: next?.sessionId))
+    }
+    .onDisappear {
+      closeFind(on: findLifecycle.leave())
     }
     .onChange(of: resolvedSessionId, initial: true) { _, sid in
       if let sid, !sid.isEmpty {
@@ -513,10 +526,13 @@ struct BotChatView: View {
     return BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: resolvedChatId)
   }
 
+  private func closeFind(on target: RunningNowSessionKey?) {
+    guard let target else { return }
+    let targetHost = target.hostId == host.id ? host : app.host(target.hostId)
+    targetHost?.session(target.sessionId).finding = false
+  }
+
   private func switchToChat(_ nextChatId: String) {
-    if let previousSessionId = resolvedSessionId {
-      host.session(previousSessionId).finding = false
-    }
     currentChatId = nextChatId
     let nextSeenPopulated = bot?.chat(id: nextChatId)?.sessionId?.isEmpty == false ? nextChatId : nil
     seenPopulatedChatId = nextSeenPopulated

@@ -208,4 +208,38 @@ class BotChatFindTest {
         )
         assertEquals(2, refreshedIndex)
     }
+
+    @Test
+    fun `unified sessionModel find cleanup closes Find on old chat when switching chats or leaving screen`() = runTest {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Mac", publicKey = ByteArray(32) { 5 }),
+            channel = FixtureChannel(),
+            deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val mainModel = host.sessionModel("sess-main")
+        val sideModel = host.sessionModel("sess-side")
+
+        mainModel.toggleFind(true)
+        mainModel.updateFindQuery("deploy")
+        assertTrue(mainModel.state.value.findOpen)
+        assertEquals("deploy", mainModel.state.value.findQuery)
+
+        // Switching to another chat (via BotColumnSheet, switcher, or external nav) disposes mainModel's cleanup.
+        val disposeMain = retainBotChatFindCleanup(mainModel)
+        disposeMain()
+        assertFalse(mainModel.state.value.findOpen)
+        assertEquals("", mainModel.state.value.findQuery)
+
+        // Opening Find on the next chat and then leaving the screen disposes sideModel's cleanup too.
+        sideModel.toggleFind(true)
+        sideModel.updateFindQuery("release")
+        val disposeSide = retainBotChatFindCleanup(sideModel)
+        disposeSide()
+        assertFalse(sideModel.state.value.findOpen)
+        assertEquals("", sideModel.state.value.findQuery)
+
+        // Blank chat (null SessionModel) cleanup is a safe no-op.
+        retainBotChatFindCleanup(null)()
+    }
 }
