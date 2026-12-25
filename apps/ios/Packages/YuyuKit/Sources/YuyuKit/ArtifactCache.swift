@@ -421,11 +421,14 @@ public final class ArtifactCache: Sendable {
     diskQueue.sync { Self.removeDiskFolder(target) }
   }
 
-  /// Stops every queued or future disk write, drops memory caches, and deletes the on-disk folder.
-  public func discard() {
+  /// Stops every queued or future disk write, drops memory caches, and, when `deleteDisk` is true,
+  /// deletes the on-disk folder.
+  public func discard(deleteDisk: Bool = true) {
     let target = invalidateAllState(discard: true)
     guard let target else { return }
-    diskQueue.sync { Self.removeDiskFolder(target) }
+    diskQueue.sync {
+      if deleteDisk { Self.removeDiskFolder(target) }
+    }
   }
 
   /// Drains pending background disk writes, for deterministic testing.

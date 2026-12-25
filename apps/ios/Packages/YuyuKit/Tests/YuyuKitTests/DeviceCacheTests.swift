@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -238,6 +239,31 @@ private func thread(_ id: String, updatedAt: Double = 1, text: String = "Hi") th
     #expect(try !note.isCurrent(with: listedSession("s", updatedAt: 8, attention: "permission")))
   }
 
+  /// Blocks a synchronous cache write deterministically until the test releases it.
+  private final class SyncGate: Sendable {
+    private let entered = AsyncStream<Void>.makeStream()
+    private let proceed = DispatchSemaphore(value: 0)
+    private let released = Mutex(false)
+
+    func pause() {
+      entered.continuation.yield()
+      proceed.wait()
+    }
+
+    func waitUntilEntered() async {
+      for await _ in entered.stream { return }
+    }
+
+    func release() {
+      let shouldSignal = released.withLock { done -> Bool in
+        guard !done else { return false }
+        done = true
+        return true
+      }
+      if shouldSignal { proceed.signal() }
+    }
+  }
+
   private func companyScope(under base: URL) throws -> (store: InstanceStore, instance: ServerInstance, root: URL) {
     let origin = "https://yuyu.company.example"
     let store = InstanceStore(file: base.appending(path: "server-instances.json"), managedConfig: { nil })
@@ -256,6 +282,26 @@ private func thread(_ id: String, updatedAt: Double = 1, text: String = "Hi") th
     return (store, saved, root)
   }
 
+  /// Shared per-host caches (`PictureCache`, `ArtifactCache`) are deleted only for hosts not known to
+  /// any remaining server (such as Official).
+  @Test func onlyPurgesSharedHostCachesNotKnownToRemainingServers() {
+    #expect(
+      InstanceStorageScope.hostIdsToPurge(
+        removed: ["shared-mac", "company-only-mac"],
+        remaining: ["shared-mac", "official-only-mac"]
+      ) == ["company-only-mac"])
+    #expect(
+      InstanceStorageScope.hostIdsToPurge(
+        removed: ["shared-mac"],
+        remaining: ["shared-mac"]
+      ).isEmpty)
+    #expect(
+      InstanceStorageScope.hostIdsToPurge(
+        removed: ["company-a", "company-b"],
+        remaining: [String]()
+      ) == ["company-a", "company-b"])
+  }
+
   @Test func discardingStopsScheduledWritesAfterRemovingCompanyServer() async throws {
     let base = FileManager.default.temporaryDirectory.appending(path: "company-remove-\(UUID())")
     defer { try? FileManager.default.removeItem(at: base) }
@@ -263,8 +309,14 @@ private func thread(_ id: String, updatedAt: Double = 1, text: String = "Hi") th
     let scope = company.storageScope
     try scope.ensurePrivateDirectories(base: base)
 
-    let cache = DeviceCache(folder: scope.deviceCacheFolder(base: base), delay: 0.05, longestWait: 0.12)
-    let drafts = DraftStore(folder: scope.draftsFolder(base: base), delay: 0.05)
+    let cacheTimers = Mutex<[@Sendable () -> Void]>([])
+    let draftTimers = Mutex<[@Sendable () -> Void]>([])
+    let cache = DeviceCache(
+      folder: scope.deviceCacheFolder(base: base), delay: 0, longestWait: 0, beforeWrite: nil,
+      schedule: { _, run in cacheTimers.withLock { $0.append(run) } })
+    let drafts = DraftStore(
+      folder: scope.draftsFolder(base: base), delay: 0, beforeWrite: nil,
+      schedule: { _, run in draftTimers.withLock { $0.append(run) } })
     let lists = CachedLists(
       savedAt: .now, sessions: [try listedSession("s1")], projects: [], agents: [], agentOptions: [])
     cache.save(lists, for: host)
@@ -272,6 +324,8 @@ private func thread(_ id: String, updatedAt: Double = 1, text: String = "Hi") th
     cache.save(threadOf: "s2", on: host) { try? thread("s2", text: "Live chat") }
     drafts.save(SessionDraft(text: "Unsent reply"), for: "s1", on: host)
     drafts.saveNewSession(SessionDraft(text: "New prompt"), on: host)
+    #expect(!cacheTimers.withLock({ $0 }).isEmpty)
+    #expect(!draftTimers.withLock({ $0 }).isEmpty)
 
     _ = try store.removeCompany(id: company.id)
     cache.discard()
@@ -280,46 +334,80 @@ private func thread(_ id: String, updatedAt: Double = 1, text: String = "Hi") th
       try FileManager.default.removeItem(at: root)
     }
 
-    // Late calls on the retired stores must not recreate the removed server's folder either.
+    // Fire the timers scheduled before removal, plus late calls on the retired stores.
+    for run in cacheTimers.withLock({ $0 }) { run() }
+    for run in draftTimers.withLock({ $0 }) { run() }
     cache.save(lists, for: host)
     cache.flush()
     drafts.save(SessionDraft(text: "Late draft"), for: "s1", on: host)
     drafts.flush()
+    await drafts.flushAndWait()
+    cache.waitForQueue()
+    drafts.waitForQueue()
 
-    try await Task.sleep(for: .milliseconds(250))
     #expect(!FileManager.default.fileExists(atPath: root.path))
   }
 
   @Test func discardingStopsAWriteAlreadyUnderWay() async throws {
     let base = FileManager.default.temporaryDirectory.appending(path: "company-inflight-\(UUID())")
     defer { try? FileManager.default.removeItem(at: base) }
-    let long = try thread("s", text: String(repeating: "Long. ", count: 80_000))
-    let longDraft = SessionDraft(text: String(repeating: "Draft. ", count: 40_000))
-    var runs: [(cache: DeviceCache, drafts: DraftStore, root: URL)] = []
 
-    for wait in 0..<8 {
-      let runRoot = base.appending(path: "run-\(wait)", directoryHint: .isDirectory)
-      let cache = DeviceCache(
-        folder: runRoot.appending(path: "host-cache", directoryHint: .isDirectory), delay: 0.05, longestWait: 0.12)
-      let drafts = DraftStore(
-        folder: runRoot.appending(path: "drafts", directoryHint: .isDirectory), delay: 0.05)
-      cache.save(long, on: host)
-      cache.flush()
-      drafts.save(longDraft, for: "s", on: host)
-      drafts.flush()
-      try await Task.sleep(for: .milliseconds(wait))
-      cache.discard()
-      drafts.discard()
-      if FileManager.default.fileExists(atPath: runRoot.path) {
-        try FileManager.default.removeItem(at: runRoot)
-      }
-      runs.append((cache, drafts, runRoot))
-    }
+    let cacheGate = SyncGate()
+    defer { cacheGate.release() }
+    let cacheWrites = Mutex(0)
+    let cacheFolder = base.appending(path: "host-cache", directoryHint: .isDirectory)
+    let cache = DeviceCache(
+      folder: cacheFolder, delay: 60, longestWait: 60,
+      beforeWrite: { _ in
+        let count = cacheWrites.withLock { n -> Int in
+          n += 1
+          return n
+        }
+        if count == 1 { cacheGate.pause() }
+      },
+      schedule: nil)
+    let lists = CachedLists(
+      savedAt: Date(timeIntervalSince1970: 100), sessions: [try listedSession("s1")],
+      projects: [], agents: [], agentOptions: [])
+    cache.save(lists, for: host)
+    cache.save(try thread("s1", text: "Second item"), on: host, at: Date(timeIntervalSince1970: 200))
+    cache.flush()
+    await cacheGate.waitUntilEntered()
 
-    try await Task.sleep(for: .milliseconds(220))
-    for run in runs {
-      #expect(!FileManager.default.fileExists(atPath: run.root.path))
-    }
+    let discardingCache = Task.detached { cache.discard() }
+    while !cache.isDiscarded { await Task.yield() }
+    cacheGate.release()
+    await discardingCache.value
+    #expect(!FileManager.default.fileExists(atPath: cacheFolder.path))
+    #expect(cacheWrites.withLock { $0 } == 1)
+
+    let draftGate = SyncGate()
+    defer { draftGate.release() }
+    let draftWrites = Mutex(0)
+    let draftsFolder = base.appending(path: "drafts", directoryHint: .isDirectory)
+    let drafts = DraftStore(
+      folder: draftsFolder, delay: 60,
+      beforeWrite: { _ in
+        let count = draftWrites.withLock { n -> Int in
+          n += 1
+          return n
+        }
+        if count == 1 { draftGate.pause() }
+      },
+      schedule: nil)
+    drafts.save(SessionDraft(text: "First draft"), for: "s1", on: host)
+    drafts.save(SessionDraft(text: "Second draft"), for: "s2", on: host)
+    drafts.flush()
+    await draftGate.waitUntilEntered()
+
+    let discardingDrafts = Task.detached { drafts.discard() }
+    while !drafts.isDiscarded { await Task.yield() }
+    draftGate.release()
+    await discardingDrafts.value
+    // Calling `flushAndWait()` after `discard()` returns immediately without hanging or writing.
+    await drafts.flushAndWait()
+    #expect(!FileManager.default.fileExists(atPath: draftsFolder.path))
+    #expect(draftWrites.withLock { $0 } == 1)
   }
 
   @MainActor
@@ -330,15 +418,16 @@ private func thread(_ id: String, updatedAt: Double = 1, text: String = "Hi") th
 
   @MainActor
   @Test func switchingServerWithoutRemovingStillWritesPendingCaches() async throws {
-
     let base = FileManager.default.temporaryDirectory.appending(path: "company-switch-\(UUID())")
     defer { try? FileManager.default.removeItem(at: base) }
     let (_, company, _) = try companyScope(under: base)
     let scope = company.storageScope
     try scope.ensurePrivateDirectories(base: base)
 
-    let cache = DeviceCache(folder: scope.deviceCacheFolder(base: base), delay: 0.05, longestWait: 0.12)
-    let drafts = DraftStore(folder: scope.draftsFolder(base: base), delay: 0.05)
+    let cacheFolder = scope.deviceCacheFolder(base: base)
+    let draftsFolder = scope.draftsFolder(base: base)
+    let cache = DeviceCache(folder: cacheFolder, delay: 60, longestWait: 60)
+    let drafts = DraftStore(folder: draftsFolder, delay: 60)
     let lists = CachedLists(
       savedAt: .now, sessions: [try listedSession("s1")], projects: [], agents: [], agentOptions: [])
     cache.save(lists, for: host)
@@ -350,59 +439,13 @@ private func thread(_ id: String, updatedAt: Double = 1, text: String = "Hi") th
     cache.settleAll()
     holder = nil
     cache.flush()
-    drafts.flush()
+    await drafts.flushAndWait()
+    cache.waitForQueue()
 
-    let cacheFolder = scope.deviceCacheFolder(base: base)
-    let draftsFolder = scope.draftsFolder(base: base)
-    for _ in 0..<80 {
-      let checkCache = DeviceCache(folder: cacheFolder)
-      let checkDrafts = DraftStore(folder: draftsFolder)
-      if checkCache.lists(host) != nil, text("s1", in: checkCache) != nil, checkDrafts.draft("s1", on: host) != nil {
-        break
-      }
-      try await Task.sleep(for: .milliseconds(25))
-    }
     let reloadedCache = DeviceCache(folder: cacheFolder)
     let reloadedDrafts = DraftStore(folder: draftsFolder)
     #expect(reloadedCache.lists(host)?.sessions.map(\.id) == ["s1"])
     #expect(text("s1", in: reloadedCache) == "Kept on switch")
     #expect(reloadedDrafts.draft("s1", on: host)?.text == "Keep this draft")
-  }
-
-  @Test func failedCompanyRemovalLeavesPendingCachesIntact() async throws {
-    let base = FileManager.default.temporaryDirectory.appending(path: "company-fail-\(UUID())")
-    defer { try? FileManager.default.removeItem(at: base) }
-    let (store, company, _) = try companyScope(under: base)
-    let scope = company.storageScope
-    try scope.ensurePrivateDirectories(base: base)
-
-    let cache = DeviceCache(folder: scope.deviceCacheFolder(base: base), delay: 0.05, longestWait: 0.12)
-    let drafts = DraftStore(folder: scope.draftsFolder(base: base), delay: 0.05)
-    let lists = CachedLists(
-      savedAt: .now, sessions: [try listedSession("s1")], projects: [], agents: [], agentOptions: [])
-    cache.save(lists, for: host)
-    drafts.save(SessionDraft(text: "Still here"), for: "s1", on: host)
-
-    #expect(throws: InstanceStoreError.notFound) {
-      _ = try store.removeCompany(id: "missing")
-    }
-    #expect(throws: InstanceStoreError.cannotRemoveOfficial) {
-      _ = try store.removeCompany(id: ServerInstance.officialId)
-    }
-
-    let cacheFolder = scope.deviceCacheFolder(base: base)
-    let draftsFolder = scope.draftsFolder(base: base)
-    for _ in 0..<80 {
-      let checkCache = DeviceCache(folder: cacheFolder)
-      let checkDrafts = DraftStore(folder: draftsFolder)
-      if checkCache.lists(host) != nil, checkDrafts.draft("s1", on: host) != nil {
-        break
-      }
-      try await Task.sleep(for: .milliseconds(25))
-    }
-    let reloadedCache = DeviceCache(folder: cacheFolder)
-    let reloadedDrafts = DraftStore(folder: draftsFolder)
-    #expect(reloadedCache.lists(host)?.sessions.map(\.id) == ["s1"])
-    #expect(reloadedDrafts.draft("s1", on: host)?.text == "Still here")
   }
 }

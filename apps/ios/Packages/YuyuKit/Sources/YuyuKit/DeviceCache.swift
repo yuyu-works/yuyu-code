@@ -211,6 +211,8 @@ public final class DeviceCache: Sendable {
   private let limits: Limits
   private let delay: TimeInterval
   private let longestWait: TimeInterval
+  private let beforeWrite: (@Sendable (URL) -> Void)?
+  private let schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?
   private let queue = DispatchQueue(label: "sh.kettu.device-cache", qos: .utility)
   private let state = Mutex(State())
   /// The threads whose entries' sizes are kept.
@@ -233,6 +235,21 @@ public final class DeviceCache: Sendable {
     self.limits = limits
     self.delay = delay
     self.longestWait = max(delay, longestWait)
+    self.beforeWrite = nil
+    self.schedule = nil
+  }
+
+  init(
+    folder: URL, limits: Limits = Limits(), delay: TimeInterval = 2, longestWait: TimeInterval = 10,
+    beforeWrite: (@Sendable (URL) -> Void)?,
+    schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?
+  ) {
+    self.folder = folder
+    self.limits = limits
+    self.delay = delay
+    self.longestWait = max(delay, longestWait)
+    self.beforeWrite = beforeWrite
+    self.schedule = schedule
   }
 
   /// The bytes written since it was made, for the benches.
@@ -240,6 +257,9 @@ public final class DeviceCache: Sendable {
 
   /// How many times everything was removed since it was made.
   public var clearings: Int { state.withLock { $0.cleared } }
+
+  /// Whether `discard()` has permanently retired this cache, for tests.
+  var isDiscarded: Bool { state.withLock { $0.discarded } }
 
   // MARK: Reading
 
@@ -381,7 +401,15 @@ public final class DeviceCache: Sendable {
       state.scheduled = true
       return true
     }
-    if schedule { queue.asyncAfter(deadline: .now() + delay) { self.writeWhenDue() } }
+    if schedule { scheduleWrite(at: .now() + delay) { self.writeWhenDue() } }
+  }
+
+  private func scheduleWrite(at deadline: DispatchTime, _ work: @escaping @Sendable () -> Void) {
+    if let schedule {
+      schedule(deadline) { self.queue.async(execute: work) }
+    } else {
+      queue.asyncAfter(deadline: deadline, execute: work)
+    }
   }
 
   /// Writes what is waiting now, as before the app is suspended, and tries again what could not be
@@ -413,7 +441,7 @@ public final class DeviceCache: Sendable {
     }
     switch next {
     case .idle: return
-    case .wait(let due): queue.asyncAfter(deadline: due) { self.writeWhenDue() }
+    case .wait(let due): scheduleWrite(at: due) { self.writeWhenDue() }
     case .write: writeLatest(then: true)
     }
   }
@@ -567,6 +595,11 @@ public final class DeviceCache: Sendable {
     queue.sync { write(then: false) }
   }
 
+  /// Waits until work already on the cache queue has finished, for tests.
+  func waitForQueue() {
+    queue.sync {}
+  }
+
   /// Reads the threads waiting to be read, then writes what is waiting, for tests.
   @MainActor func flushLatestNow() {
     readLatest()
@@ -690,6 +723,7 @@ public final class DeviceCache: Sendable {
   }
 
   private func write(_ data: Data, to file: URL) throws {
+    beforeWrite?(file)
     let fileManager = FileManager.default
     try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
     var root = folder

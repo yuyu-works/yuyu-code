@@ -202,15 +202,17 @@ public final class PictureCache: Sendable {
     Self.queue.sync { Self.delete(diskFolder) }
   }
 
-  /// Stops every queued or future write and deletes every picture of this host.
-  public func discard() {
+  /// Stops every queued or future write and, when `deleteDisk` is true, deletes every picture of this host.
+  public func discard(deleteDisk: Bool = true) {
     clearings.withLock {
       $0.discarded = true
       $0.count &+= 1
     }
     deletions.withLock { $0.sessions.removeAll() }
     guard let diskFolder else { return }
-    Self.queue.sync { Self.delete(diskFolder) }
+    Self.queue.sync {
+      if deleteDisk { Self.delete(diskFolder) }
+    }
   }
 
   /// Waits for the work already asked for, for deterministic testing.

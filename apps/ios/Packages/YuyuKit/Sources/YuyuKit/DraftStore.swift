@@ -145,6 +145,8 @@ public final class DraftStore: Sendable {
 
   public let folder: URL
   private let delay: TimeInterval
+  private let beforeWrite: (@Sendable (URL) -> Void)?
+  private let schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?
   private let queue = DispatchQueue(label: "sh.kettu.draft-store", qos: .utility)
   private let state = Mutex(State())
 
@@ -157,7 +159,23 @@ public final class DraftStore: Sendable {
   public init(folder: URL = DraftStore.defaultFolder, delay: TimeInterval = 1) {
     self.folder = folder
     self.delay = delay
+    self.beforeWrite = nil
+    self.schedule = nil
   }
+
+  init(
+    folder: URL, delay: TimeInterval = 1,
+    beforeWrite: (@Sendable (URL) -> Void)?,
+    schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?
+  ) {
+    self.folder = folder
+    self.delay = delay
+    self.beforeWrite = beforeWrite
+    self.schedule = schedule
+  }
+
+  /// Whether `discard()` has permanently retired this store, for tests.
+  var isDiscarded: Bool { state.withLock { $0.discarded } }
 
   /// The session's draft as last saved, nil when it has none.
   public func draft(_ sessionId: String, on hostId: String) -> SessionDraft? {
@@ -227,7 +245,15 @@ public final class DraftStore: Sendable {
     switch action {
     case .none: break
     case .immediate: queue.async { self.write() }
-    case .delayed: queue.asyncAfter(deadline: .now() + delay) { self.write() }
+    case .delayed: scheduleWrite(at: .now() + delay) { self.write() }
+    }
+  }
+
+  private func scheduleWrite(at deadline: DispatchTime, _ work: @escaping @Sendable () -> Void) {
+    if let schedule {
+      schedule(deadline) { self.queue.async(execute: work) }
+    } else {
+      queue.asyncAfter(deadline: deadline, execute: work)
     }
   }
 
@@ -317,6 +343,11 @@ public final class DraftStore: Sendable {
     queue.sync { write() }
   }
 
+  /// Waits until work already on the draft queue has finished, for tests.
+  func waitForQueue() {
+    queue.sync {}
+  }
+
   private func write() {
     let (work, cleared) = state.withLock { state -> ([URL: Pending], Int) in
       state.scheduled = false
@@ -354,6 +385,7 @@ public final class DraftStore: Sendable {
       if fileManager.fileExists(atPath: file.path) { try fileManager.removeItem(at: file) }
       return
     }
+    beforeWrite?(file)
     let data =
       try file == newSessionFile
       ? JSONEncoder().encode(NewSessionFile(hostId: item.hostId, content: draft))

@@ -534,9 +534,16 @@ final class AppModel {
     let wasActive = activeInstance.id == id
     let removed = try instanceStore.removeCompany(id: id)
     let scope = removed.storageScope
-    let discardedHostIds: Set<String> = wasActive ? Set(allHosts.map(\.id)) : []
+    let activeHostIds: Set<String> = wasActive ? Set(allHosts.map(\.id)) : []
+    let removedHostIds = Set(KnownHostStore(file: scope.knownHostsFile()).hosts.map(\.id)).union(activeHostIds)
+    let remainingHostIds = instanceStore.instances.flatMap {
+      KnownHostStore(file: $0.storageScope.knownHostsFile()).hosts.map(\.id)
+    }
+    let purgeableHostIds = InstanceStorageScope.hostIdsToPurge(
+      removed: removedHostIds, remaining: remainingHostIds)
     if wasActive {
-      activateInstance(instanceStore.activeInstance, discardingCurrent: true)
+      activateInstance(
+        instanceStore.activeInstance, discardingCurrent: true, purgeableHostIds: purgeableHostIds)
     } else {
       instances = instanceStore.instances
       // Usually there is none, since leaving a server signs out there.
@@ -551,9 +558,9 @@ final class AppModel {
     defaults.removeObject(forKey: scope.hostFilterDefaultsKey)
     defaults.removeObject(forKey: scope.hostOrderDefaultsKey)
     if let root = scope.instanceRootFolder() {
-      for host in KnownHostStore(file: scope.knownHostsFile()).hosts where !discardedHostIds.contains(host.id) {
-        PictureCache(diskFolder: PictureCache.diskFolder(for: host.id)).clearAll()
-        ArtifactCache(diskFolder: ArtifactCache.diskFolder(for: host.id)).clearAll()
+      for hostId in purgeableHostIds where !activeHostIds.contains(hostId) {
+        PictureCache(diskFolder: PictureCache.diskFolder(for: hostId)).clearAll()
+        ArtifactCache(diskFolder: ArtifactCache.diskFolder(for: hostId)).clearAll()
       }
       try? FileManager.default.removeItem(at: root)
     }
@@ -570,7 +577,8 @@ final class AppModel {
   /// returning later never displays a stale signed-in state; leaving Official preserves the personal account.
   /// - Parameter keepsPages: for the server in use going on with something new, so the page that changed it stays.
   private func activateInstance(
-    _ next: ServerInstance, keepsPages: Bool = false, discardingCurrent: Bool = false
+    _ next: ServerInstance, keepsPages: Bool = false, discardingCurrent: Bool = false,
+    purgeableHostIds: Set<String> = []
   ) {
     let previousInstance = activeInstance
     let previousAccount = account
@@ -592,7 +600,7 @@ final class AppModel {
     remoteDesktop = nil
     newSession = nil
     if discardingCurrent {
-      previousHosts.forEach { $0.discardCaches() }
+      previousHosts.forEach { $0.discardCaches(deleteSharedDiskCaches: purgeableHostIds.contains($0.id)) }
       previousCache.discard()
       previousDrafts.discard()
     } else {
