@@ -71,6 +71,7 @@ import {
   type CancellationErrorConstructor,
 } from './update-http'
 import { DESKTOP_RESUME_DIR_NAME } from './update-range-resume'
+import { downloadAlongSources } from './update-retry'
 import {
   BUILT_IN_SOURCES,
   GITHUB_SOURCE,
@@ -375,7 +376,7 @@ export class DownloadProgressTracker {
 }
 
 type DownloadAttemptResult =
-  { ok: true } | { ok: false; error: unknown; stalled: boolean; left: boolean; downloaded: boolean }
+  { ok: true } | { ok: false; error: unknown; stalled: boolean; downloaded: boolean }
 
 type BaseUpdateStatus = Pick<
   UpdateStatus,
@@ -489,7 +490,7 @@ export class Updater {
   private lastFiles: readonly UpdateFileInfo[] = []
   /** The sources of the last check that found an update; a download moves along them. */
   private run: SourceRun | null = null
-  /** Stops the download attempt on a source other than GitHub, while one runs. */
+  /** Leaves every source but GitHub, while a download runs or waits to go on. */
   private leaveSource: (() => void) | null = null
   /** The provider's way to download one file, once electron-updater has loaded. */
   private downloadFile: DownloadFile | null = null
@@ -3247,7 +3248,7 @@ export class Updater {
           this.cancellation = token
         }
         this.applyInstallOnQuit(updater, this.deps.settings())
-        if (this.mode === 'link') await this.downloadDiskImage(token)
+        if (this.mode === 'link') await this.downloadDiskImage(updater, token)
         else await this.downloadFromSources(updater, token)
         completedSuccessfully = true
       } catch (error) {
@@ -3287,35 +3288,30 @@ export class Updater {
    * Link mode's Update: downloads the release's disk image from the sources, checks it against the
    * checksum of the signed update file and opens it, so the user drags the app into Applications.
    */
-  private async downloadDiskImage(cancellation: CancellationToken | null): Promise<void> {
+  private async downloadDiskImage(
+    updater: AppUpdater,
+    cancellation: CancellationToken | null,
+  ): Promise<void> {
     const { run, downloadFile, lastAvailable: version } = this
     if (!run || !downloadFile || !version) throw new Error(t('updates.checkFirst'))
     const image = diskImageFor(this.lastFiles, process.arch)
     if (!image) throw new Error(t('updater.noDiskImage'))
-    const abort = new AbortController()
-    const cancel = (): void => abort.abort()
-    cancellation?.once('cancel', cancel)
-    let file: string
-    try {
-      file = await downloadDiskImage({
-        run: run.again(),
+    const file = await this.withSignals(cancellation, async (signals) => {
+      const path = await downloadDiskImage({
+        ...signals,
+        run,
         version,
         image,
         folder: join(app.getPath('userData'), 'updates'),
         download: downloadFile,
-        signal: abort.signal,
-        githubOnly: () => this.sourceChoice() === 'github',
-        setLeave: (leave) => {
-          this.leaveSource = leave
-        },
+        ask: (url, signal) => this.askForFile(updater, url, signal),
         progress: (percent) => this.dispatch({ type: 'progress', percent }),
         log,
       })
-    } finally {
-      cancellation?.off('cancel', cancel)
-    }
-    // Cancel pressed while the file was being checked.
-    if (abort.signal.aborted) throw new Error('Download cancelled')
+      // Cancel pressed while the file was being checked.
+      if (signals.signal.aborted) throw new Error('Download cancelled')
+      return path
+    })
     const failure = await shell.openPath(file)
     if (failure) {
       log.warn(`Could not open ${file}: ${failure}`)
@@ -3334,6 +3330,43 @@ export class Updater {
     return DEFAULT_DOWNLOAD_STALL_MS
   }
 
+  /** Runs a download with the signals it follows: the user's cancel, and GitHub only being chosen. */
+  private async withSignals<T>(
+    cancellation: CancellationToken | null,
+    download: (signals: { signal: AbortSignal; githubOnly: AbortSignal }) => Promise<T>,
+  ): Promise<T> {
+    const cancelled = new AbortController()
+    const githubOnly = new AbortController()
+    const cancel = (): void => cancelled.abort()
+    const leave = (): void => githubOnly.abort()
+    // The token tells of a cancel only once, which may have been while electron-updater loaded.
+    if (cancellation?.cancelled) cancel()
+    else cancellation?.once('cancel', cancel)
+    if (this.sourceChoice() === 'github') leave()
+    this.leaveSource = leave
+    try {
+      return await download({ signal: cancelled.signal, githubOnly: githubOnly.signal })
+    } finally {
+      cancellation?.off('cancel', cancel)
+      if (this.leaveSource === leave) this.leaveSource = null
+    }
+  }
+
+  /** Asks for the first bytes of a release's file, over the connection its download takes. */
+  private async askForFile(updater: AppUpdater, url: string, signal: AbortSignal): Promise<void> {
+    const response = await updater.netSession.fetch(url, {
+      headers: {
+        'User-Agent': updaterUserAgent(app.getVersion(), process.platform, process.arch),
+        Accept: '*/*',
+        Range: 'bytes=0-1',
+      },
+      signal,
+    })
+    void response.body?.cancel().catch(() => {})
+    // A network's sign-in page answers every address with a page of its own.
+    if (response.status !== 206) throw new Error(`status ${response.status}`)
+  }
+
   /**
    * Runs one electron-updater download attempt under a monotonic-progress stall watchdog and a
    * bounded cancellation-settle guard so a silent network switch cannot leave the updater stuck.
@@ -3343,7 +3376,8 @@ export class Updater {
     cancellation: CancellationToken | null,
     stallMs: number,
     options?: {
-      onRegisterLeave?: (leave: () => void) => void
+      signal: AbortSignal
+      onProgress(progress: ProgressInfo): void
     },
   ): Promise<DownloadAttemptResult> {
     const attemptId = ++this.nextAttemptId
@@ -3352,7 +3386,6 @@ export class Updater {
     const Token = this.Token
     const attempt = Token ? new Token(cancellation ?? undefined) : null
     let stalled = false
-    let left = false
     let downloaded = false
     let finalizing = false
     let settled = false
@@ -3440,6 +3473,7 @@ export class Updater {
         this.activeAttemptCancelled
       )
         return
+      options?.onProgress(progress)
       const { advanced, completed } = tracker.record(progress)
       if (completed) {
         if (!finalizing) {
@@ -3473,12 +3507,10 @@ export class Updater {
       }
     }
 
-    if (options?.onRegisterLeave) {
-      options.onRegisterLeave(() => {
-        left = true
-        cancelAttempt(() => new Error('Download switched source'))
-      })
-    }
+    options?.signal.addEventListener('abort', () => {
+      if (settled || downloaded) return
+      cancelAttempt(() => new Error('Download switched source'))
+    })
 
     updater.on('download-progress', onProgress)
     updater.on('update-downloaded', onDownloaded)
@@ -3522,11 +3554,10 @@ export class Updater {
       })
       return { ok: true }
     } catch (error) {
-      return { ok: false, error, stalled, left, downloaded }
+      return { ok: false, error, stalled, downloaded }
     } finally {
       settled = true
       forceReject = null
-      this.leaveSource = null
       if (this.activeAttemptId === attemptId) {
         this.activeAttemptId = null
       }
@@ -3546,15 +3577,15 @@ export class Updater {
   }
 
   /**
-   * Downloads the update the check found from the source that served the check, and then from
-   * each source after it: one that fails, or makes no progress for the list's stall time, hands
-   * the same version on to the next.
+   * Downloads the update the check found, from the source that served the check on, moving between
+   * the sources as `downloadAlongSources` does.
    */
   private async downloadFromSources(
     updater: AppUpdater,
     cancellation: CancellationToken | null,
   ): Promise<void> {
-    if (!this.run) {
+    const { run, lastAvailable: version, lastFiles: files } = this
+    if (!run) {
       const stallMs = this.defaultStallMs()
       const result = await this.runDownloadAttempt(updater, cancellation, stallMs)
       if (result.ok) return
@@ -3571,49 +3602,29 @@ export class Updater {
       }
       throw result.error
     }
-    let run = this.run.again()
-    for (;;) {
-      // GitHub only, chosen since the check, sends nothing more to any other source.
-      if (this.sourceChoice() === 'github' && !run.githubOnly) {
-        run = SourceRun.githubOnly(run.stallMs)
-      }
-      // The provider resolves the files on this run's source.
-      this.run = run
-      const { current: source, stallMs } = run
-      log.info(`Downloading the update from ${source.id} (${source.url})`)
-      const result = await this.runDownloadAttempt(updater, cancellation, stallMs, {
-        onRegisterLeave:
-          source === GITHUB_SOURCE
-            ? undefined
-            : (leave) => {
-                this.leaveSource = leave
-              },
-      })
-      if (result.ok) return
-      // Squirrel.Mac's and the Windows publisher's checks fail the same on the same bytes.
-      if (
-        cancellation?.cancelled ||
-        result.downloaded ||
-        errorCode(result.error) === INVALID_PUBLISHER
-      ) {
-        throw result.error
-      }
-      if (result.left) {
-        log.info(`Moving the download from ${source.id} to GitHub, now the only source`)
-        continue
-      }
-      const reason = result.stalled
-        ? `no progress for ${stallMs / 1000} s`
-        : errorMessage(result.error)
-      const next = run.next()
-      if (!next) {
-        log.warn(`Could not download from ${source.id}: ${reason}; no source is left`)
-        throw result.stalled
-          ? new Error(t('updater.stalled', { seconds: stallMs / 1000 }))
-          : result.error
-      }
-      log.warn(`Could not download from ${source.id}: ${reason}; moving on to ${next.id}`)
-    }
+    await this.withSignals(cancellation, (signals) =>
+      downloadAlongSources<void>({
+        ...signals,
+        run,
+        attempt: async (current, options) => {
+          const { current: source, stallMs } = current
+          // The provider resolves the files on this run's source.
+          this.run = current
+          log.info(`Downloading the update from ${source.id} (${source.url})`)
+          const result = await this.runDownloadAttempt(updater, cancellation, stallMs, options)
+          if (result.ok) return { ok: true, value: undefined }
+          // Squirrel.Mac's and the Windows publisher's checks fail the same on the same bytes.
+          const final = result.downloaded || errorCode(result.error) === INVALID_PUBLISHER
+          return { ...result, final }
+        },
+        ask: async (source, signal) => {
+          const file = files.find(({ url }) => url.includes(this.arch)) ?? files[0]
+          if (!file || !version) throw new Error('the check named no file')
+          await this.askForFile(updater, releaseFileUrl(source, version, file.url), signal)
+        },
+        log,
+      }),
+    )
   }
 
   /** Whether a version found is newer than the update waiting for a restart, if one is. */
