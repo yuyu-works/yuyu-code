@@ -213,7 +213,14 @@ test('Overview lists and counts what waits now, under the filter that is on', as
   const tabs = 'Needs review 4 Panorama Resolved';
   const filters = 'All 4 Permissions 3 Plans & decisions 1';
   assert.deepEqual(listed(page), [`${tabs} ${filters} Blocking 4`, `${SHIP},${QUESTION},${PUSH},${CLEAN}`]);
-  assert.equal(bar.subtitle, '4 to review · 4 running');
+  // Waiting sessions need the user rather than actively running (#1250), so none of the four counts as running.
+  assert.equal(bar.subtitle, '4 to review');
+  store.sessions = [...store.sessions, {
+    id: 'mac/Build', title: 'Build', hostId: 'mac', hostName: 'Mac', agentId: 'codex', agentName: 'Codex',
+    projectPath: '/repo', projectName: 'repo', phase: 'running', status: 'running', pendingRequestCount: 0, updatedAt: 5,
+  }];
+  textOn(page);
+  assert.equal(bar.subtitle, '4 to review · 1 running');
   await press(page, 'Permissions 3');
   assert.deepEqual(listed(page), [`${tabs} ${filters} Blocking 3`, `${SHIP},${PUSH},${CLEAN}`]);
   await press(page, 'Plans & decisions 1');
