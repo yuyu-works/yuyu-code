@@ -409,7 +409,8 @@ struct BotChannelPage: View {
 
   private func agent(_ bot: BotView) -> String {
     guard let id = binding.start?.agentId else { return String(localized: "Same as \(bot.name)") }
-    return [host.agentName(id), binding.start?.model].compactMap { $0 }.joined(separator: " · ")
+    let model = host.formatModelChoiceLabel(agentId: id, model: binding.start?.model)
+    return [host.agentName(id), model].compactMap { $0 }.joined(separator: " · ")
   }
 
   private func agents(_ bot: BotView) -> [PopItem] {

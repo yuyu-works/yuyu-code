@@ -55,10 +55,16 @@ import {
   CodexDeviceSignInTransport,
   CodexSignInTransportError,
   defaultProviderViewFor,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
+  formatProviderChoicesInText,
+  selectableEffortOption,
+  selectableModelChoices,
   HostModelProvider,
   isOfficialDisabledFor,
   offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
+  ConfigChoice,
   SessionProviderView,
   appendLiveLoad,
   BotAvatarCrop,
@@ -8626,6 +8632,71 @@ export class AppStore implements BotGrantLabelStore {
 
   providersForHost(hostId: string): HostModelProvider[] {
     return this.hostProvidersByHost[hostId] ?? [];
+  }
+
+  formatModelChoiceLabel(
+    hostId: string,
+    agentId: string,
+    rawValue: string | null | undefined,
+    includeProvider: boolean = true,
+  ): string | null {
+    return formatModelChoiceLabel(
+      agentId,
+      rawValue,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+      includeProvider,
+    );
+  }
+
+  formatEffortChoiceLabel(
+    hostId: string,
+    agentId: string,
+    modelRawValue: string | null | undefined,
+    effortRawValue: string | null | undefined,
+  ): string | null {
+    return formatEffortChoiceLabel(
+      agentId,
+      modelRawValue,
+      effortRawValue,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+    );
+  }
+
+  formatProviderChoicesInText(
+    hostId: string,
+    text: string,
+    includeProvider: boolean = true,
+  ): string {
+    return formatProviderChoicesInText(text, this.providersForHost(hostId), includeProvider);
+  }
+
+  selectableModelChoices(
+    hostId: string,
+    agentId: string,
+    currentModel?: string | null,
+  ): ConfigChoice[] {
+    return selectableModelChoices(
+      agentId,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+      this.agentProviderConfig(hostId, agentId),
+      currentModel,
+    );
+  }
+
+  selectableEffortOption(
+    hostId: string,
+    agentId: string,
+    model?: string | null,
+  ): SessionConfig | undefined {
+    return selectableEffortOption(
+      agentId,
+      model,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+    );
   }
 
   providerForHost(hostId: string, providerId: string): HostModelProvider | undefined {

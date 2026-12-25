@@ -1073,6 +1073,8 @@ describe('RoutineTools Model API kettu-provider:* model validation (#8363)', () 
     readOptions?: (agentId: string) => Promise<void>
     optionsStale?: (agentId: string) => Promise<boolean>
     initial?: RoutineView[]
+    bots?: RoutineBotInfo[]
+    providers?: ModelProvider[]
   }) {
     const rawMap: Partial<Record<string, AgentOptions | null>> = {
       opencode: nativeOpenCode,
@@ -1137,6 +1139,8 @@ describe('RoutineTools Model API kettu-provider:* model validation (#8363)', () 
       readOptions,
       sessionAgent: () => 'claude-code',
       sessionProject: () => '/repo/app',
+      ...(params?.bots ? { listBots: async () => params.bots! } : {}),
+      ...(params?.providers ? { providers: () => params.providers! } : {}),
       project: async (p) => p,
       directApply: () => true,
       recordApplied: (_sid, ask) => {
@@ -1445,5 +1449,66 @@ describe('RoutineTools Model API kettu-provider:* model validation (#8363)', () 
     })
     expect(createdFallback.isError).toBeUndefined()
     expect(fallbackHarness.readOptions).toHaveBeenCalledWith('opencode')
+  })
+
+  it('never leaks kettu-provider: codes in Routine cards after a provider is deleted or detached', async () => {
+    const deletedChoice = encodeProviderModelChoice('deleted-gw', 'deepseek-chat')
+    const detachedChoice = encodeProviderModelChoice(unboundProvider.id, 'other/model-1')
+    const existing = makeRoutine({
+      id: 'r-111111111111',
+      name: 'Deleted Provider Routine',
+      agentId: 'claude-code',
+      options: [
+        { id: 'model', value: deletedChoice },
+        { id: 'thought_level', value: 'high' },
+      ],
+    })
+    const inheritedRoutine = makeRoutine({
+      id: 'r-222222222222',
+      name: 'Bot Inherited Routine',
+      botId: 'bot-1',
+      inheritBotAgent: true,
+      agentId: 'pi',
+      options: [],
+    })
+    const detachedRoutine = makeRoutine({
+      id: 'r-333333333333',
+      name: 'Detached Provider Routine',
+      agentId: 'claude-code',
+      options: [{ id: 'model', value: detachedChoice }],
+    })
+    const bot: RoutineBotInfo = {
+      id: 'bot-1',
+      handle: 'ops',
+      name: 'Ops',
+      agentId: 'pi',
+      model: deletedChoice,
+      effort: 'high',
+    }
+    const { tools, asks } = buildProviderTools({
+      initial: [existing, inheritedRoutine, detachedRoutine],
+      bots: [bot],
+      rawOptions: { pi: null },
+      providerConfigs: { pi: { bindings: [], officialDisabled: true } },
+      providers: [gatewayProvider, unboundProvider],
+    })
+    const caller = { sessionId: 'sess-1', project: '/repo/app' }
+
+    const delDeleted = await tools.call(caller, DELETE_ROUTINE, { routine: existing.id })
+    expect(delDeleted.isError).toBeUndefined()
+    expect(asks[0]?.routine.model).toBe('deepseek-chat')
+    expect(asks[0]?.routine.model).not.toContain('kettu-provider:')
+    expect(asks[0]?.routine.effort).toBe('High')
+
+    const delInherited = await tools.call(caller, DELETE_ROUTINE, { routine: inheritedRoutine.id })
+    expect(delInherited.isError).toBeUndefined()
+    expect(asks[1]?.routine.model).toBe('deepseek-chat')
+    expect(asks[1]?.routine.model).not.toContain('kettu-provider:')
+    expect(asks[1]?.routine.effort).toBe('High')
+
+    const delDetached = await tools.call(caller, DELETE_ROUTINE, { routine: detachedRoutine.id })
+    expect(delDetached.isError).toBeUndefined()
+    expect(asks[2]?.routine.model).toBe('Other Gateway · Other Model 1')
+    expect(asks[2]?.routine.model).not.toContain('kettu-provider:')
   })
 })

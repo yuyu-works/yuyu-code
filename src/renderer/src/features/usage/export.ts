@@ -99,7 +99,7 @@ export function usageExportFileName(range: DayRange): string {
   const days = wholeDays(range)
   const start = isoLocalDay(days.from)
   const end = isoLocalDay(addDays(days.to, -1))
-  return start === end ? `kettu-usage-${start}` : `kettu-usage-${start}-to-${end}`
+  return start === end ? `yuyu-usage-${start}` : `yuyu-usage-${start}-to-${end}`
 }
 
 /** Escapes a text cell per RFC 4180 and neutralizes spreadsheet formula prefixes. */

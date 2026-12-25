@@ -2004,6 +2004,7 @@ export class AgentHost {
       holdOf: (sessionId) => this.sessions.routineHold(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
+      providers: () => this.providers.list(),
       hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
       optionsStale: (agentId) =>
         this.agentProviders?.isOfficialDisabled(agentId)

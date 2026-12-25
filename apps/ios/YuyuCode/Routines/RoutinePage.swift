@@ -499,11 +499,7 @@ private struct RoutineWherePage: View {
             options: routine.options,
             setProject: { save(.projectPath($0)) },
             setAgent: { save(.agent($0, options: RoutineDefaults.options(host, agentId: $0))) },
-            setOption: { id, value in
-              var next = routine.options.filter { $0.id != id }
-              next.append(RoutineOption(id: id, value: .string(value)))
-              save(.options(next))
-            }
+            setOptions: { save(.options($0)) }
           )
           .disabled(!host.state.isConnected)
         } footer: {

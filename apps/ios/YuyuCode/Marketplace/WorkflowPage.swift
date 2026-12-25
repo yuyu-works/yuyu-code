@@ -320,10 +320,7 @@ struct WorkflowPage: View {
       parts.append(ask.isEmpty ? String(localized: "You") : ask)
     } else if let pin = entry.pins[step.id] {
       parts.append(host.agentName(pin.agentId))
-      if let model = pin.model {
-        let option = host.agentOptions.first { $0.agentId == pin.agentId }?.modelOption
-        parts.append(option?.choices?.first { $0.value == model }?.name ?? model)
-      }
+      if let model = host.pickNames(pin).model { parts.append(model) }
     } else if !step.reviewOf.isEmpty {
       let others = step.reviewOf.map { workflow.shownName($0) }.formatted(.list(type: .or))
       parts.append(String(localized: "Another agent than \(others)"))

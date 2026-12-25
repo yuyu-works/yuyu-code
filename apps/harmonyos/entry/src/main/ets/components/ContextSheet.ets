@@ -318,7 +318,10 @@ export struct ContextSheet {
     const config = this.store.activeThread.config ?? [];
     const modelOption = config.find((opt: SessionConfig): boolean => opt.category === 'model' && !isBooleanOption(opt));
     const modelChoice = modelOption?.choices.find((c: ConfigChoice): boolean => c.value === modelOption.value);
-    const modelName = modelChoice?.name ?? (typeof modelOption?.value === 'string' && modelOption.value.length > 0 ? modelOption.value : summary.model);
+    const rawModel = typeof modelOption?.value === 'string' && modelOption.value.length > 0 ? modelOption.value : summary.model;
+    const modelName = modelChoice?.name
+      ?? this.store.formatModelChoiceLabel(summary.hostId, summary.agentId, rawModel)
+      ?? rawModel;
     const effortOption = config.find((opt: SessionConfig): boolean => opt.category === 'thought_level' && !isBooleanOption(opt));
     const effortName = effortOption ? (shownEffortName(effortOption) ?? '') : '';
     const modelAndEffort = [modelName, effortName].filter((part: string): boolean => part.length > 0).join(' ');

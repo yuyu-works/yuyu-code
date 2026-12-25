@@ -476,13 +476,8 @@ export struct BotWorkbenchSheet {
 
   private resolvedModelDisplay(): string {
     const lb = this.liveBot();
-    if (lb.model !== undefined && lb.model.length > 0) {
-      const options = (this.store.agentOptionsByHost[this.hostId] ?? [])
-        .find((o: AgentStartOptions): boolean => o.agentId === lb.agentId);
-      const choice = options?.config.find((c): boolean => c.category === 'model')
-        ?.choices.find((c: ConfigChoice): boolean => c.value === lb.model);
-      return choice !== undefined ? choice.name : lb.model;
-    }
+    const formatted = this.store.formatModelChoiceLabel(this.hostId, lb.agentId, lb.model);
+    if (formatted !== null) return formatted;
     return this.store.agentNameForHost(this.hostId, lb.agentId);
   }
 

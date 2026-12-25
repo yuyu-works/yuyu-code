@@ -715,7 +715,10 @@ struct AgentPanel: View {
     let agent = role.suggests.agent.map { id in
       host.agents.contains { $0.id == id } ? host.agentName(id) : host.harnessName(id)
     }
-    let line = [agent, role.suggests.model, role.suggests.effort?.capitalized].compactMap(\.self).joined(
+    let model =
+      role.suggests.agent.flatMap { host.formatModelChoiceLabel(agentId: $0, model: role.suggests.model) }
+      ?? host.formatModelChoiceLabel(agentId: agentId, model: role.suggests.model)
+    let line = [agent, model, role.suggests.effort?.capitalized].compactMap(\.self).joined(
       separator: " · ")
     return line.isEmpty ? nil : line
   }

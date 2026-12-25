@@ -307,6 +307,29 @@ data class HostUpdateBadge(
     enum class Tone { Blue, Fox }
 }
 
+private const val PROVIDER_CHOICE_PREFIX = "kettu-provider:"
+
+private fun isChoiceTokenDelimiter(ch: Char): Boolean {
+    val code = ch.code
+    if (code <= 0x20 || code > 0x7F) return true
+    return ch == '"' ||
+        ch == '\'' ||
+        ch == '`' ||
+        ch == '(' ||
+        ch == ')' ||
+        ch == '[' ||
+        ch == ']' ||
+        ch == '{' ||
+        ch == '}' ||
+        ch == '<' ||
+        ch == '>' ||
+        ch == ',' ||
+        ch == ';'
+}
+
+private fun isTrailingSentencePunctuation(ch: Char): Boolean =
+    ch == '.' || ch == ':' || ch == '!' || ch == '?'
+
 /** 单台已配对电脑的响应式 UI 状态快照。 */
 @Immutable
 data class HostUiState(
@@ -589,14 +612,16 @@ data class HostUiState(
      * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API
      * models (encoded with `kettu-provider:...`) followed by official models unless `officialDisabled` is set.
      */
-    fun selectableModelChoices(agentId: String): List<ConfigOption.Choice> = buildList {
-        for (bound in boundProviders(agentId)) {
-            val enabled = bound.provider.models.filter { it.enabled }
-            val candidates = (if (enabled.isNotEmpty()) enabled else bound.provider.models).toMutableList()
-            if (candidates.isEmpty() && bound.mainModel.isNotBlank()) {
+    fun selectableModelChoices(agentId: String, currentModel: String? = null): List<ConfigOption.Choice> {
+        val list = buildList {
+            for (bound in boundProviders(agentId)) {
+            if (AgentProviderRouting.providerModelsCleared(bound.provider)) continue
+            val candidates = AgentProviderRouting.offeredProviderModels(bound.provider).toMutableList()
+            val trimmedMain = bound.mainModel.trim()
+            if (candidates.isEmpty() && trimmedMain.isNotEmpty()) {
                 candidates.add(
                     ProviderModel(
-                        id = bound.mainModel,
+                        id = trimmedMain,
                         enabled = true,
                         source = ProviderModelSource.CUSTOM,
                     ),
@@ -605,11 +630,12 @@ data class HostUiState(
             for (entry in candidates) {
                 val encoded = AgentProviderRouting.encodeProviderModelChoice(bound.provider.id, entry.id)
                 val display = AgentProviderRouting.displayModelName(entry.id, entry.name)
+                val provName = bound.provider.name.trim()
                 add(
                     ConfigOption.Choice(
                         value = encoded,
-                        name = "$display · ${bound.provider.name}",
-                        description = bound.provider.name,
+                        name = if (provName.isNotEmpty()) "$provName · $display" else display,
+                        description = provName.takeIf { it.isNotEmpty() },
                     ),
                 )
             }
@@ -623,30 +649,132 @@ data class HostUiState(
                 .orEmpty()
             addAll(official)
         }
+        }
+        val trimmedCurrent = currentModel?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedCurrent != null && list.none { it.value == trimmedCurrent }) {
+            val label = formatModelChoiceLabel(agentId, trimmedCurrent) ?: trimmedCurrent
+            return listOf(ConfigOption.Choice(value = trimmedCurrent, name = label)) + list
+        }
+        return list
     }
 
+    /** Resolves the selectable reasoning-effort option for either a provider model or an official model. */
+    fun selectableEffortOption(agentId: String, model: String?): ConfigOption? =
+        AgentProviderRouting.selectableEffortOption(
+            agentId = agentId,
+            model = model,
+            agentOptions = agentOptions,
+            providers = providers,
+        )
+
     /** Formats a stored model value (official id or `kettu-provider:...`) for display. */
-    fun formatModelChoiceLabel(agentId: String, rawValue: String?): String? {
+    fun formatModelChoiceLabel(
+        agentId: String,
+        rawValue: String?,
+        includeProvider: Boolean = true,
+    ): String? {
         val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val decoded = AgentProviderRouting.decodeProviderModelChoice(trimmed)
-        if (decoded != null) {
-            val (providerId, modelId) = decoded
-            val prov = providers.firstOrNull { it.id == providerId }
-            val display = AgentProviderRouting.displayModelName(
-                modelId,
-                prov?.models?.firstOrNull { it.id == modelId }?.name,
-            )
-            val provName = prov?.name?.takeIf { it.isNotBlank() }
-            return if (provName != null) "$display · $provName" else display
-        }
-        return agentOptions
+        val listed = agentOptions
             .firstOrNull { it.agentId == agentId }
             ?.config
             ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
             ?.choices
             ?.firstOrNull { it.value == trimmed }
             ?.name
-            ?: trimmed
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.startsWith(PROVIDER_CHOICE_PREFIX) }
+        if (listed != null) return listed
+        return AgentProviderRouting.formatModelChoiceLabel(
+            rawValue = trimmed,
+            providers = providers,
+            includeProvider = includeProvider,
+        )
+    }
+
+    /** Formats a stored reasoning-effort value for display using agent options or provider metadata. */
+    fun formatEffortChoiceLabel(
+        agentId: String,
+        modelRawValue: String?,
+        effortRawValue: String?,
+    ): String? {
+        val trimmedEffort = effortRawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val trimmedModel = modelRawValue?.trim()?.takeIf { it.isNotEmpty() }
+        val entry = agentOptions.firstOrNull { it.agentId == agentId }
+        val listed = entry?.effortOption(trimmedModel)
+            ?.choices
+            ?.firstOrNull { it.value == trimmedEffort }
+            ?.name
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (listed != null) return listed
+        val decoded = trimmedModel?.let(AgentProviderRouting::decodeProviderModelChoice)
+        if (decoded != null) {
+            val (providerId, modelId) = decoded
+            val prov = providers.firstOrNull { it.id == providerId }
+            val opt = AgentProviderRouting.resolveEffortOption(
+                agentId = agentId,
+                providerView = SessionProviderView(providerId = providerId, model = modelId),
+                providerRecord = prov,
+                knownLevels = entry?.levels,
+                fallbackOption = null,
+                pickedValue = trimmedEffort,
+            )
+            val resolved = opt?.choices
+                ?.firstOrNull { it.value == trimmedEffort }
+                ?.name
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (resolved != null) return resolved
+        }
+        return trimmedEffort
+    }
+
+    /** Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text. */
+    fun formatProviderChoicesInText(text: String): String {
+        if (!text.contains(PROVIDER_CHOICE_PREFIX)) return text
+        val out = StringBuilder(text.length)
+        var cursor = 0
+        while (cursor < text.length) {
+            val start = text.indexOf(PROVIDER_CHOICE_PREFIX, cursor)
+            if (start < 0) {
+                out.append(text, cursor, text.length)
+                break
+            }
+            out.append(text, cursor, start)
+            val afterPrefix = start + PROVIDER_CHOICE_PREFIX.length
+            val registeredEnd = AgentProviderRouting.matchRegisteredProviderModelEnd(text, afterPrefix, providers)
+            if (registeredEnd > afterPrefix) {
+                val core = text.substring(start, registeredEnd)
+                out.append(formatModelChoiceLabel("", core) ?: core)
+                cursor = registeredEnd
+                continue
+            }
+            var end = afterPrefix
+            while (
+                end < text.length &&
+                !text.startsWith(PROVIDER_CHOICE_PREFIX, end) &&
+                !isChoiceTokenDelimiter(text[end])
+            ) {
+                end++
+            }
+            var coreEnd = end
+            while (
+                coreEnd > start + PROVIDER_CHOICE_PREFIX.length &&
+                isTrailingSentencePunctuation(text[coreEnd - 1])
+            ) {
+                coreEnd--
+            }
+            val core = text.substring(start, coreEnd)
+            val trailing = text.substring(coreEnd, end)
+            if (AgentProviderRouting.decodeProviderModelChoice(core) != null) {
+                out.append(formatModelChoiceLabel("", core) ?: core)
+                out.append(trailing)
+            } else {
+                out.append(text, start, end)
+            }
+            cursor = end
+        }
+        return out.toString()
     }
 
     /** True when the host refused this device because its Kettu desktop version must be updated. */

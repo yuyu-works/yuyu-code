@@ -154,19 +154,17 @@ export struct BotEditorSheet {
   }
 
   private modelChoicesFor(agentId: string): ConfigChoice[] {
-    const options = (this.store.agentOptionsByHost[this.targetHostId()] ?? [])
-      .find((o: AgentStartOptions): boolean => o.agentId === agentId);
-    const modelOpt = options?.config.find((c): boolean => c.category === 'model');
-    return modelOpt?.choices ?? [];
+    return this.store.selectableModelChoices(
+      this.targetHostId(),
+      agentId,
+      agentId === this.agentId ? this.model : undefined,
+    );
   }
 
   private harnessModelLabel(): string {
-    const agentLabel = this.store.agentNameForHost(this.targetHostId(), this.agentId);
-    if (this.model.length > 0) {
-      const choice = this.modelChoicesFor(this.agentId).find((c: ConfigChoice): boolean => c.value === this.model);
-      return choice !== undefined ? choice.name : this.model;
-    }
-    return agentLabel;
+    const formatted = this.store.formatModelChoiceLabel(this.targetHostId(), this.agentId, this.model);
+    if (formatted !== null) return formatted;
+    return this.store.agentNameForHost(this.targetHostId(), this.agentId);
   }
 
   private projectsSummaryLabel(): string {
