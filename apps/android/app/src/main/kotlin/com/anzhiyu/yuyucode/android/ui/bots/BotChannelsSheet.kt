@@ -404,12 +404,12 @@ private fun BotPluginChannelCard(
         nowMs = System.currentTimeMillis()
     }
 
-    val (stateLabel, stateColor) = when (channel.state) {
-        BotChannelConnectionState.CONNECTED -> YuyuStrings.t("Connected") to colors.online
-        BotChannelConnectionState.CONNECTING -> YuyuStrings.t("Connecting…") to colors.warning
-        BotChannelConnectionState.RECONNECTING -> YuyuStrings.t("Reconnecting…") to colors.warning
-        BotChannelConnectionState.ERROR -> YuyuStrings.t("Error") to colors.dangerStrong
-        BotChannelConnectionState.OFF -> YuyuStrings.t("Off") to colors.ink3
+    val stateLabel = when (channel.state) {
+        BotChannelConnectionState.CONNECTED -> YuyuStrings.t("Connected")
+        BotChannelConnectionState.CONNECTING -> YuyuStrings.t("Connecting…")
+        BotChannelConnectionState.RECONNECTING -> YuyuStrings.t("Reconnecting…")
+        BotChannelConnectionState.ERROR -> YuyuStrings.t("Error")
+        BotChannelConnectionState.OFF -> YuyuStrings.t("Off")
     }
 
     YuyuCard(
@@ -447,30 +447,19 @@ private fun BotPluginChannelCard(
                             showStateDot = true,
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(stateColor),
-                        )
-                        Text(
-                            text = buildString {
-                                append(stateLabel)
-                                if (channel.pluginTitle.isNotBlank() && channel.pluginTitle != title) {
-                                    append(" · ")
-                                    append(channel.pluginTitle)
-                                }
-                            },
-                            style = YuyuType.tag,
-                            color = colors.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = buildString {
+                            append(stateLabel)
+                            if (channel.pluginTitle.isNotBlank() && channel.pluginTitle != title) {
+                                append(" · ")
+                                append(channel.pluginTitle)
+                            }
+                        },
+                        style = YuyuType.tag,
+                        color = colors.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 YuyuSwitch(
                     checked = channel.config.enabled,
@@ -541,7 +530,7 @@ private fun BotPluginChannelCard(
                         text = when {
                             isDefaultForBot -> YuyuStrings.t("This Bot receives unaddressed messages")
                             !defaultBotName.isNullOrBlank() -> YuyuStrings.tf("Currently %@", defaultBotName)
-                            else -> YuyuStrings.t("None")
+                            else -> YuyuStrings.t("None (value)")
                         },
                         style = YuyuType.tag,
                         color = colors.ink3,

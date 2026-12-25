@@ -28,13 +28,14 @@ import { brand, MAC_CONTROL, MAC_PERMISSION_TEXT, MAC_SCREEN } from './ios-strin
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
 
 const TABLE = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/YuyuStrings.kt'
+const COUNT_FORMS = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt'
 const RESOURCES = [
   ['app/src/main/res/values/strings.xml', false],
   ['app/src/main/res/values-zh-rCN/strings.xml', true],
 ]
 
 /** The files of upstream's text, under apps/android. */
-export const STRINGS = [TABLE, ...RESOURCES.map(([path]) => path)]
+export const STRINGS = [TABLE, COUNT_FORMS, ...RESOURCES.map(([path]) => path)]
 
 const ENTRY = /^\s+(this|m)\["((?:[^"\\]|\\.)*)"\] = "((?:[^"\\]|\\.)*)"$/gm
 const unescape = (text) =>
@@ -565,6 +566,13 @@ function brandTable(source) {
     ['Show keyboard', '显示键盘'],
     ['Could not prepare session', '无法准备会话'],
     ["Can't run", '无法运行'],
+    ['The turn failed', '本轮对话失败'],
+    ['Host display is asleep and could not be woken.', '电脑显示器处于休眠状态，无法唤醒。'],
+    ['No active display is available on the host computer.', '电脑上没有可用的活动显示器。'],
+    [
+      'Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.',
+      '请在 %@ 的“设置 › 远程访问”中开启远程桌面。远程设备无法代为开启。',
+    ],
     // Untranslated entries that previously mirrored English.
     ['Computer use', '电脑操控'],
     ['Harness', '引擎'],
@@ -615,8 +623,16 @@ function brandTable(source) {
     ['Share what you make with Kettu', '分享你用鱼鱼 Code 做的东西'],
     ['%@ is ready', '%@ 可以用了'],
     [
+      'All chats, memory, files, and configuration will move to %@. Make sure no active tasks are running.',
+      '所有对话、记忆、文件和配置都会移到 %@。请先确认没有正在运行的任务。',
+    ],
+    [
       'Its memory, files, and configuration will move to %@. Make sure no active tasks are running.',
       '记忆、文件和配置会移到 %@。请先确认没有正在运行的任务。',
+    ],
+    [
+      'External channels are capped at Commands and never grant Full access.',
+      '外部渠道最高仅限“命令”级别，绝不授予“完全访问”权限。',
     ],
     [
       'Its chats don’t move: they stay in Archived on %@, where you can read but not continue them.',
@@ -1175,11 +1191,26 @@ function brandResources(text, chinese) {
   return { text: branded, changed }
 }
 
+const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s*)$/gm
+
+/** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
+function brandCountForms(text) {
+  let changed = 0
+  const branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
+    const ours = brand(value)
+    if (ours === value) return whole
+    changed++
+    return `${prefix}"${ours}"${suffix}`
+  })
+  return { text: branded, changed }
+}
+
 /** Writes each file, or with `check` only counts; returns the strings that changed. */
 export function brandStrings({ check = false } = {}) {
   let changed = 0
   const files = [
     [TABLE, brandTable],
+    [COUNT_FORMS, brandCountForms],
     ...RESOURCES.map(([path, chinese]) => [path, (text) => brandResources(text, chinese)]),
   ]
   for (const [path, brandFile] of files) {

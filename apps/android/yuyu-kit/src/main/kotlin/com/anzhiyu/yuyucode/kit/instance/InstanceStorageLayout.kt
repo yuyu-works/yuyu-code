@@ -29,6 +29,7 @@ data class InstanceStorageLayout(
     val knownHostsFile: File,
     val deviceCacheDir: File,
     val draftsDir: File,
+    val newSessionDraftsDir: File,
     val avatarsDir: File,
     val faviconsDir: File,
     val artifactsCacheDir: File,
@@ -50,6 +51,7 @@ data class InstanceStorageLayout(
         ensurePrivateDir(noBackupRoot.parentFile)
         ensurePrivateDir(noBackupRoot)
         ensurePrivateDir(draftsDir)
+        ensurePrivateDir(newSessionDraftsDir)
         ensurePrivateDir(avatarsDir)
         ensurePrivateDir(faviconsDir)
         ensurePrivateDir(artifactsCacheDir)
@@ -125,6 +127,7 @@ data class InstanceStorageLayout(
                     knownHostsFile = File(appFilesDir, "known_hosts.json"),
                     deviceCacheDir = File(appCacheDir, "kettu_device_cache"),
                     draftsDir = File(appFilesDir, "drafts"),
+                    newSessionDraftsDir = File(appFilesDir, "new-session"),
                     avatarsDir = File(appFilesDir, "account_avatars"),
                     faviconsDir = File(appCacheDir, "favicons"),
                     artifactsCacheDir = File(appCacheDir, "artifacts"),
@@ -150,6 +153,7 @@ data class InstanceStorageLayout(
                 knownHostsFile = File(instFiles, "known_hosts.json"),
                 deviceCacheDir = File(instCache, "device_cache"),
                 draftsDir = File(instFiles, "drafts"),
+                newSessionDraftsDir = File(instFiles, "new-session"),
                 avatarsDir = File(instFiles, "account_avatars"),
                 faviconsDir = File(instCache, "favicons"),
                 artifactsCacheDir = File(instCache, "artifacts"),

@@ -28,7 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -90,32 +90,24 @@ import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.addSkill
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
-import com.anzhiyu.yuyucode.kit.client.builtinSkills
 import com.anzhiyu.yuyucode.kit.client.bundleCancel
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
 import com.anzhiyu.yuyucode.kit.client.checkPluginUpdates
-import com.anzhiyu.yuyucode.kit.client.checkSkillUpdates
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.communityListing
 import com.anzhiyu.yuyucode.kit.client.discardPlugin
-import com.anzhiyu.yuyucode.kit.client.discoverMcp
 import com.anzhiyu.yuyucode.kit.client.dismissMcpNotice
 import com.anzhiyu.yuyucode.kit.client.editMarketServers
+import com.anzhiyu.yuyucode.kit.client.marketPublished
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
-import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
 import com.anzhiyu.yuyucode.kit.client.marketConnect
 import com.anzhiyu.yuyucode.kit.client.marketConnections
-import com.anzhiyu.yuyucode.kit.client.marketKeys
-import com.anzhiyu.yuyucode.kit.client.marketPublished
 import com.anzhiyu.yuyucode.kit.client.marketSearch
-import com.anzhiyu.yuyucode.kit.client.marketSkills
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.mcpChecks
-import com.anzhiyu.yuyucode.kit.client.mcpInsight
 import com.anzhiyu.yuyucode.kit.client.mcpRetry
 import com.anzhiyu.yuyucode.kit.client.mcpStatus
-import com.anzhiyu.yuyucode.kit.client.mcpTerminal
 import com.anzhiyu.yuyucode.kit.client.mcpToolChanges
 import com.anzhiyu.yuyucode.kit.client.ownPlugins
 import com.anzhiyu.yuyucode.kit.client.plugins
@@ -126,7 +118,6 @@ import com.anzhiyu.yuyucode.kit.client.setWorkflowEnabled
 import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOwnPlugins
-import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CommunityDirectory
@@ -302,8 +293,7 @@ fun MarketplaceScreen(
     val community = marketState.community
     val communityItems = marketState.communityItems
     val communityYours = marketState.communityYours
-    val communityNext = marketState.communityNext
-    val loadingMoreCommunity = marketState.loadingMoreCommunity
+    val communityFooter = marketState.communityFooter
     val communityInstalledState = marketState.communityInstalledState
 
     val settings = marketState.settings
@@ -352,182 +342,13 @@ fun MarketplaceScreen(
         onNavigate(route)
     }
 
-    suspend fun reloadMcpManaged() {
-        val prev = marketStore.state.value
-        val nextStatus = runCatching { activeHost.client.mcpStatus() }.getOrNull()
-        val nextChecks = runCatching { activeHost.client.mcpChecks() }.getOrDefault(prev.mcpChecks)
-        val nextInsights = runCatching { activeHost.client.mcpInsight().associateBy { it.serverId } }
-            .getOrDefault(prev.mcpInsights)
-        val nextToolChanges = runCatching { activeHost.client.mcpToolChanges().associateBy { it.serverId } }
-            .getOrDefault(prev.mcpToolChanges)
-        val nextDiscovery = runCatching { activeHost.client.discoverMcp() }.getOrNull()
-        val nextTerminalRows = runCatching { activeHost.client.mcpTerminal() }.getOrDefault(emptyList())
-        marketStore.updateFor(routes) { cur ->
-            cur.copy(
-                mcpStatus = nextStatus,
-                mcpChecks = nextChecks,
-                mcpInsights = nextInsights,
-                mcpToolChanges = nextToolChanges,
-                mcpDiscovery = nextDiscovery,
-                mcpTerminalRows = nextTerminalRows,
-            )
-        }
-    }
+    suspend fun reloadMcpManaged() = marketStore.loadMcpManaged(activeHost, routes)
 
-    suspend fun reloadInstalledState() {
-        val prev = marketStore.state.value
-        val nextSettings = runCatching { activeHost.client.marketplace() }.getOrDefault(prev.settings)
-        val nextConnections = runCatching { activeHost.client.marketConnections() }.getOrDefault(prev.connections)
-        val nextKeyNames = runCatching { activeHost.client.marketKeys() }.getOrDefault(prev.keyNames)
-        val nextPlugins = runCatching { activeHost.client.plugins() }.getOrDefault(prev.installedPlugins)
-        val nextOwnPlugins = runCatching { activeHost.client.ownPlugins(refresh = false) }.getOrDefault(prev.ownPlugins)
-        val nextWorkflows = runCatching { activeHost.client.workflows() }.getOrDefault(prev.workflowList)
-        runCatching { themeStore.refresh(activeHost) }
-        reloadMcpManaged()
-        val nextBuiltInSkills = runCatching {
-            activeHost.client.builtinSkills().skills.map { info ->
-                BuiltInSkill(
-                    name = info.name,
-                    description = info.description,
-                    enabled = info.enabled,
-                    group = info.group,
-                    disabledByGroup = info.disabledByGroup,
-                )
-            }
-        }.getOrDefault(prev.builtInSkills)
-        val nextSkillUpdates = runCatching { activeHost.client.checkSkillUpdates().updates.values.toList() }
-            .getOrDefault(prev.skillUpdates)
-        val nextCommunityInstalled = runCatching { activeHost.client.communityInstalled(refresh = false) }
-            .getOrDefault(prev.communityInstalledState)
-        marketStore.updateFor(routes) { cur ->
-            cur.copy(
-                settings = nextSettings,
-                connections = nextConnections,
-                keyNames = nextKeyNames,
-                installedPlugins = nextPlugins,
-                ownPlugins = nextOwnPlugins,
-                workflowList = nextWorkflows,
-                builtInSkills = nextBuiltInSkills,
-                skillUpdates = nextSkillUpdates,
-                communityInstalledState = nextCommunityInstalled,
-                installedDirty = false,
-                lastLoadedConnectionEpoch = activeHost.state.value.connectionEpoch,
-            )
-        }
-    }
+    suspend fun reloadInstalledState() =
+        marketStore.loadInstalled(activeHost, routes) { themeStore.refresh(activeHost) }
 
-    suspend fun reloadCore(refreshRemote: Boolean = false) {
-        marketStore.cancelCommunityPagination()
-        marketStore.updateFor(routes) { cur ->
-            cur.copy(
-                loading = if (refreshRemote) false else !cur.hasLoadedOnce,
-                refreshing = refreshRemote,
-                error = null,
-            )
-        }
-        var loadError: String? = null
-        var succeeded = false
-        runCatching {
-            val prev = marketStore.state.value
-            val nextSettings = runCatching { activeHost.client.marketplace() }.getOrDefault(prev.settings)
-            val nextConnections = runCatching { activeHost.client.marketConnections() }.getOrDefault(prev.connections)
-            val nextKeyNames = runCatching { activeHost.client.marketKeys() }.getOrDefault(prev.keyNames)
-            val nextPlugins = runCatching { activeHost.client.plugins() }.getOrDefault(emptyList())
-            val nextOwnPlugins = runCatching { activeHost.client.ownPlugins(refresh = refreshRemote) }.getOrNull()
-            val nextWorkflows = runCatching { activeHost.client.workflows() }.getOrDefault(emptyList())
-            runCatching { themeStore.refresh(activeHost) }
-            reloadMcpManaged()
-            val nextCatalog = runCatching { activeHost.client.marketCatalog(refresh = refreshRemote) }.getOrNull()
-            val nextSkillsCatalog = runCatching { activeHost.client.marketSkills(refresh = refreshRemote) }.getOrNull()
-            val nextBuiltInSkills = runCatching {
-                activeHost.client.builtinSkills().skills.map { info ->
-                    BuiltInSkill(
-                        name = info.name,
-                        description = info.description,
-                        enabled = info.enabled,
-                        group = info.group,
-                        disabledByGroup = info.disabledByGroup,
-                    )
-                }
-            }.getOrDefault(nextSkillsCatalog?.builtIn.orEmpty())
-            val nextSkillUpdates = runCatching { activeHost.client.checkSkillUpdates().updates.values.toList() }
-                .getOrDefault(prev.skillUpdates)
-            val nextCommunityInstalled = runCatching { activeHost.client.communityInstalled(refresh = refreshRemote) }
-                .getOrNull()
-            val currentSnapshot = marketStore.state.value
-            val trimmedQuery = currentSnapshot.searchQuery.trim()
-            val activeDiscoverFilter = currentSnapshot.discoverFilter
-            val desiredQuery = marketStore.desiredCommunityQuery(trimmedQuery, activeDiscoverFilter)
-            val nextSearchResults = if (trimmedQuery.isNotEmpty()) {
-                runCatching { activeHost.client.marketSearch(trimmedQuery).items }.getOrNull()
-            } else {
-                null
-            }
-            val comm = runCatching {
-                activeHost.client.marketCommunity(
-                    query = trimmedQuery.ifBlank { null },
-                    kind = desiredQuery.kind,
-                    refresh = refreshRemote,
-                )
-            }.getOrNull()
-            val nextCommunityItems = comm?.items ?: prev.communityItems
-            val nextCommunityYours = comm?.yours ?: prev.communityYours
-            marketStore.updateFor(routes) { cur ->
-                // Another search or kind was picked meanwhile: its own fetch brings its listings.
-                val asked = cur.asksFor(trimmedQuery, activeDiscoverFilter)
-                cur.copy(
-                    settings = nextSettings,
-                    connections = nextConnections,
-                    keyNames = nextKeyNames,
-                    installedPlugins = nextPlugins,
-                    ownPlugins = nextOwnPlugins,
-                    workflowList = nextWorkflows,
-                    catalog = nextCatalog,
-                    searchResults = nextSearchResults,
-                    skillsCatalog = nextSkillsCatalog,
-                    builtInSkills = nextBuiltInSkills,
-                    skillUpdates = nextSkillUpdates,
-                    communityInstalledState = nextCommunityInstalled,
-                    community = comm?.takeIf { asked } ?: cur.community,
-                    communityItems = comm?.items?.takeIf { asked } ?: cur.communityItems,
-                    communityYours = comm?.yours?.takeIf { asked } ?: cur.communityYours,
-                    communityNext = if (comm != null && asked) comm.next else cur.communityNext,
-                    loadingMoreCommunity = false,
-                    communityQueryEpoch = cur.communityQueryEpoch + 1L,
-                    hasLoadedOnce = true,
-                    loading = false,
-                    refreshing = false,
-                    error = null,
-                    installedDirty = false,
-                    catalogDirty = false,
-                    lastLoadedConnectionEpoch = activeHost.state.value.connectionEpoch,
-                    lastFetchedCommunityQuery = if (asked) desiredQuery else cur.lastFetchedCommunityQuery,
-                    lastFetchedSearchQuery = trimmedQuery.ifEmpty { null },
-                )
-            }
-            marketStore.cancelInFlightCommunityLoadMore()
-            routes.seedFromCatalog(
-                hostId = activeHost.id,
-                catalog = nextCatalog,
-                searchResults = nextSearchResults,
-                skillsCatalog = nextSkillsCatalog,
-                communityList = nextCommunityItems,
-                communityYours = nextCommunityYours,
-            )
-            succeeded = true
-        }.onFailure {
-            loadError = it.message ?: YuyuStrings.t("Could not load Marketplace")
-        }
-        if (!succeeded) {
-            marketStore.updateFor(routes) { cur ->
-                cur.copy(
-                    loading = false,
-                    refreshing = false,
-                    error = loadError,
-                )
-            }
-        }
-    }
+    suspend fun reloadCore(refreshRemote: Boolean = false) =
+        marketStore.loadAll(activeHost, refreshRemote, routes) { themeStore.refresh(activeHost) }
 
     LaunchedEffect(routes) {
         marketStore.keepFor(routes)
@@ -558,7 +379,14 @@ fun MarketplaceScreen(
     }
 
     // Live search and kind filtering — skips refetch when returning to already-cached query state.
-    LaunchedEffect(routes, searchQuery, discoverFilter, marketState.hasLoadedOnce, loading) {
+    LaunchedEffect(
+        routes,
+        searchQuery,
+        discoverFilter,
+        marketState.hasLoadedOnce,
+        loading,
+        marketState.communityRetry,
+    ) {
         if (hostUi.linkVisual != HostLinkVisual.Online) return@LaunchedEffect
         if (!marketStore.shouldFetchDiscoverQuery(searchQuery, discoverFilter)) return@LaunchedEffect
         val q = searchQuery.trim()
@@ -583,26 +411,10 @@ fun MarketplaceScreen(
                 lastFetchedSearchQuery = q.ifEmpty { null },
             )
         }
-        val res = try {
-            activeHost.client.marketCommunity(
-                query = q.ifBlank { null },
-                // Keep all kinds fetched during search so per-kind chip counts are accurate.
-                kind = expectedQuery.kind,
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            null
+        val res = marketStore.loadCommunityFirstPage(expectedQuery, routes = routes) { query, kind ->
+            activeHost.client.marketCommunity(query = query, kind = kind)
         }
-        if (
-            res != null &&
-            marketStore.applyCommunityPrimaryPage(
-                query = expectedQuery,
-                searchQuery = q.ifEmpty { null },
-                page = res,
-                routes = routes,
-            )
-        ) {
+        if (res != null) {
             val latest = marketStore.state.value
             routes.seedFromCatalog(
                 hostId = activeHost.id,
@@ -724,7 +536,7 @@ fun MarketplaceScreen(
                     }
                 }
                 .onFailure { err ->
-                    marketStore.update { it.copy(error = err.message ?: YuyuStrings.t("Could not start sign-in")) }
+                    marketStore.showFailure(err, YuyuStrings.t("Could not start sign-in"))
                 }
         }
     }
@@ -753,7 +565,7 @@ fun MarketplaceScreen(
                             modals.skillAgentsTargetId = sk.id
                         }
                     }.onFailure { err ->
-                        marketStore.update { it.copy(error = err.message ?: YuyuStrings.t("Could not install skill")) }
+                        marketStore.showFailure(err, YuyuStrings.t("Could not install skill"))
                     }
                     marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
                 }
@@ -785,7 +597,7 @@ fun MarketplaceScreen(
                                     modals.skillAgentsTargetId = keptId
                                 }
                             }.onFailure { err ->
-                                marketStore.update { it.copy(error = err.message ?: YuyuStrings.t("Could not install skill")) }
+                                marketStore.showFailure(err, YuyuStrings.t("Could not install skill"))
                             }
                             marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
                         }
@@ -802,7 +614,7 @@ fun MarketplaceScreen(
                                     navigateFromMarketplace(AppRoute.WorkflowDetail(activeHost.id, addedWf.id))
                                 }
                             }.onFailure { err ->
-                                marketStore.update { it.copy(error = err.message ?: YuyuStrings.t("Could not install workflow")) }
+                                marketStore.showFailure(err, YuyuStrings.t("Could not install workflow"))
                             }
                             marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
                         }
@@ -814,7 +626,7 @@ fun MarketplaceScreen(
                                 val plan = activeHost.client.inspectPlugin(PluginSource.Yuyu(ci.id))
                                 modals.pluginPlan = plan
                             }.onFailure { err ->
-                                marketStore.update { it.copy(error = err.message ?: YuyuStrings.t("Could not prepare plugin")) }
+                                marketStore.showFailure(err, YuyuStrings.t("Could not prepare plugin"))
                             }
                             marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
                         }
@@ -843,7 +655,7 @@ fun MarketplaceScreen(
                                     else -> openDiscoverEntry(entry)
                                 }
                             }.onFailure { err ->
-                                marketStore.update { it.copy(error = err.message ?: YuyuStrings.t("Could not prepare server")) }
+                                marketStore.showFailure(err, YuyuStrings.t("Could not prepare server"))
                             }
                             marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
                         }
@@ -877,7 +689,7 @@ fun MarketplaceScreen(
                                     }
                                 }
                             }.onFailure { err ->
-                                marketStore.update { it.copy(error = err.message ?: YuyuStrings.t("Couldn't install theme")) }
+                                marketStore.showFailure(err, YuyuStrings.t("Couldn't install theme"))
                             }
                             marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
                         }
@@ -1142,8 +954,7 @@ fun MarketplaceScreen(
                                 community = community,
                                 communityItems = communityItems,
                                 communityYours = communityYours,
-                                communityNext = communityNext,
-                                loadingMoreCommunity = loadingMoreCommunity,
+                                communityFooter = communityFooter,
                                 communityInstalled = communityInstalledState,
                                 settings = settings,
                                 installedPlugins = installedPlugins,
@@ -1192,13 +1003,14 @@ fun MarketplaceScreen(
                                                 }
                                             }
                                         }.onFailure { err ->
-                                            marketStore.update { it.copy(error = err.message ?: YuyuStrings.t("Couldn't install theme")) }
+                                            marketStore.showFailure(err, YuyuStrings.t("Couldn't install theme"))
                                         }
                                         marketStore.update { it.copy(installingKeys = it.installingKeys - key) }
                                     }
                                 },
                                 onAddManually = { modals.addSheetMode = "mcp" },
-                                onLoadMoreCommunity = {
+                                onLoadMoreCommunity = load@{
+                                    if (marketStore.retryCommunityFirstPage()) return@load
                                     val requestHost = activeHost
                                     val requestRoutes = routes
                                     marketStore.loadMoreCommunity(
@@ -1280,6 +1092,12 @@ fun MarketplaceScreen(
                                     if (updatingAll || updateCandidates.isEmpty()) return@installedSectionItems
                                     marketStore.update { it.copy(updatingAll = true, error = null) }
                                     scope.launch {
+                                        if (updateCandidates.any { it is InstalledUpdateCandidate.PluginUpdate } &&
+                                            !activeHost.answers.verifyAllow(allows = true, grantsFullAccess = false)
+                                        ) {
+                                            marketStore.update { it.copy(updatingAll = false) }
+                                            return@launch
+                                        }
                                         var updatedCount = 0
                                         runCatching {
                                             for (cand in updateCandidates) {
@@ -1318,7 +1136,7 @@ fun MarketplaceScreen(
                                                 }
                                             }
                                         }.onFailure { err ->
-                                            marketStore.update { it.copy(error = err.message ?: YuyuStrings.t("Some updates failed")) }
+                                            marketStore.showFailure(err, YuyuStrings.t("Some updates failed"))
                                         }
                                         marketStore.update { it.copy(updatingAll = false) }
                                         if (updatedCount > 0) {
@@ -1342,7 +1160,7 @@ fun MarketplaceScreen(
                                                     },
                                                 )
                                             }
-                                        }.onFailure { err -> marketStore.update { it.copy(error = err.message) } }
+                                        }.onFailure { err -> marketStore.showFailure(err) }
                                     }
                                 },
                                 onOpenPluginHome = { plugin -> navigateFromMarketplace(AppRoute.PluginHome(activeHost.id, plugin.id)) },
@@ -1353,7 +1171,7 @@ fun MarketplaceScreen(
                                         runCatching {
                                             val updatedSettings = activeHost.client.setMarketSkills(next)
                                             marketStore.update { it.copy(settings = updatedSettings) }
-                                        }.onFailure { err -> marketStore.update { it.copy(error = err.message) } }
+                                        }.onFailure { err -> marketStore.showFailure(err) }
                                     }
                                 },
                                 onOpenSkillDetail = { sk -> navigateFromMarketplace(AppRoute.MarketSkillDetail(activeHost.id, sk.id)) },
@@ -1366,7 +1184,7 @@ fun MarketplaceScreen(
                                                 kept = settings.mcp,
                                             )
                                             marketStore.update { it.copy(settings = updatedSettings) }
-                                        }.onFailure { err -> marketStore.update { it.copy(error = err.message) } }
+                                        }.onFailure { err -> marketStore.showFailure(err) }
                                     }
                                 },
                                 onOpenServerDetail = { srv -> navigateFromMarketplace(AppRoute.McpServerDetail(activeHost.id, srv.id)) },
@@ -1381,7 +1199,7 @@ fun MarketplaceScreen(
                                                     },
                                                 )
                                             }
-                                        }.onFailure { err -> marketStore.update { it.copy(error = err.message) } }
+                                        }.onFailure { err -> marketStore.showFailure(err) }
                                     }
                                 },
                                 onOpenWorkflowDetail = { wf -> navigateFromMarketplace(AppRoute.WorkflowDetail(activeHost.id, wf.id)) },
@@ -1408,7 +1226,7 @@ fun MarketplaceScreen(
                                                     )
                                                 }
                                             }
-                                        }.onFailure { err -> marketStore.update { it.copy(error = err.message) } }
+                                        }.onFailure { err -> marketStore.showFailure(err) }
                                     }
                                 },
                                 onRemoveTheme = { theme -> modals.removingTheme = theme },
@@ -1432,7 +1250,7 @@ fun MarketplaceScreen(
                                                     )
                                                 }
                                             }
-                                        }.onFailure { err -> marketStore.update { it.copy(error = err.message) } }
+                                        }.onFailure { err -> marketStore.showFailure(err) }
                                         modals.reinstallingBrokenTheme = false
                                     }
                                 },

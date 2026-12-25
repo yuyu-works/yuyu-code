@@ -37,6 +37,15 @@ export class HostCallError extends Error {
   }
 }
 
+/** False for an event that was read but changes nothing, such as one whose content did not parse. */
+function saysSomething(update: LiveSessionUpdate): boolean {
+  return Object.values(update).some((value: unknown): boolean => value !== undefined);
+}
+
+/**
+ * One computer's calls and events. Every update `LiveSessions` reads is published: there is no list
+ * of the kinds to pass on here, so a new event cannot be read and then lost.
+ */
 export class HostSessions {
   readonly wire: LiveSessions;
   private calls = new Map<number, PendingCall>();
@@ -161,23 +170,7 @@ export class HostSessions {
       this.updates.delete(id);
       this.updates.set(id, update);
       if (this.frame === undefined) this.frame = setTimeout((): void => this.flush(), 16);
-    } else if (update.ack !== undefined || update.error !== undefined || update.sessions !== undefined ||
-      update.subSessions !== undefined || update.botSessions !== undefined || update.artifactsChanged ||
-      update.publishedMarks !== undefined || update.botChanged !== undefined || update.botRemovedId !== undefined ||
-      update.botRequest !== undefined || update.botChannels !== undefined ||
-      update.botMemoryProposals !== undefined || update.botTargetsChanged === true ||
-      update.botPersonalState !== undefined || update.botOrder !== undefined ||
-      update.sshVaultSnapshot !== undefined || update.sshLeases !== undefined || update.viewers !== undefined ||
-      update.gitStatus !== undefined || update.mutedSessions !== undefined || update.agents !== undefined ||
-      update.workflowSuggestion !== undefined || update.discoveryEvent !== undefined ||
-      update.remoteChanged !== undefined || update.settingsChanged !== undefined ||
-      update.diagnosticsStatus !== undefined || update.updateStatus !== undefined ||
-      update.hostLoad !== undefined || update.pluginsChanged === true ||
-      update.installedPlugins !== undefined || update.richAgentChanged !== undefined ||
-      update.agentSignInLink !== undefined ||
-      update.hostEnvironment !== undefined || update.memoryChanged === true ||
-      update.sharingStatus !== undefined ||
-      update.agentInboxEvent !== undefined || update.hostEvent !== undefined) {
+    } else if (saysSomething(update)) {
       this.flush();
       this.publish(update);
     }
@@ -215,7 +208,8 @@ export class HostSessions {
     this.frame = undefined;
     this.updates.clear();
     this.slowMonitor.reset();
-    for (const id of this.calls.keys()) this.fail(id, new Error('offline'));
+    // The link says `offline` for a call it never sent; for the rest nobody knows.
+    for (const id of this.calls.keys()) this.fail(id, new Error('host_restarted'));
     this.wire.reset();
   }
 

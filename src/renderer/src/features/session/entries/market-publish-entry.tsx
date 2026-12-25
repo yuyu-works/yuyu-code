@@ -14,6 +14,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ListingVisibility } from '@shared/market-publish'
+import { listedSystems } from '@shared/plugin-native'
 import type { MarketPublishAsk as Ask, MarketPublishEntry as Entry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -31,6 +32,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openMarketplace } from '@renderer/stores/view'
 import { permissionRows } from '../../marketplace/plugin-model'
 import { openPublishReview } from '../../marketplace/publish-flow'
+import { publishRunsNothing } from '../../marketplace/publish-review-model'
 import { previewItem } from '../../marketplace/published-keys'
 import { kettuPluginSubject, tileArt } from '../../marketplace/tile-art'
 import { Clamp } from '../clamp'
@@ -194,7 +196,9 @@ function Facts({
                   { defaultValue: group.label },
                 )}{' '}
                 <span className="ks-pub-mono">
-                  {group.items.join(group.label === 'steps' ? ' → ' : ', ')}
+                  {(group.label === 'native' ? listedSystems(group.items) : group.items).join(
+                    group.label === 'steps' ? ' → ' : ', ',
+                  )}
                 </span>
               </span>
             ))}
@@ -298,7 +302,7 @@ function Facts({
             {entry.manifest && <Check>{entry.manifest}</Check>}
             <Check>{t('marketPublish.noSecrets')}</Check>
             <Check>
-              {entry.runs.length === 0 && !entry.plugin?.script
+              {publishRunsNothing(entry)
                 ? t('marketPublish.runsNothing')
                 : t('marketPublish.withinLimits')}
             </Check>
@@ -310,8 +314,8 @@ function Facts({
 }
 
 /** What a version adds, runs and comes from, as the session's card shows it, for a page to reuse. */
-export function PublishDetails({ entry }: { entry: Ask }) {
-  return <Facts entry={entry} visibility={null} details />
+export function PublishDetails({ entry, details = true }: { entry: Ask; details?: boolean }) {
+  return <Facts entry={entry} visibility={null} details={details} />
 }
 
 /** A list that is cut at a height, with a button that shows the rest. */
@@ -343,17 +347,19 @@ function PluginScript({ plugin }: { plugin: NonNullable<Ask['plugin']> }) {
         {rows.map((row) => (
           <span key={row.permission} className="ks-pub-perm" data-risk={row.risk}>
             <b>
-              {market(row.nameKey as 'plugin.permission.tools.name')}
+              {row.nameKey ? market(row.nameKey as 'plugin.permission.tools.name') : row.permission}
               {row.domain && <span className="ks-pub-mono">{row.domain}</span>}
               {row.risk === 'high' && (
                 <span className="ks-pub-high">{market('plugin.risk.high')}</span>
               )}
             </b>
-            <small>
-              {market(row.descriptionKey as 'plugin.permission.tools.description', {
-                domain: row.domain ?? undefined,
-              })}
-            </small>
+            {row.descriptionKey && (
+              <small>
+                {market(row.descriptionKey as 'plugin.permission.tools.description', {
+                  domain: row.domain ?? undefined,
+                })}
+              </small>
+            )}
           </span>
         ))}
         <small className="ks-pub-faint">{t('marketPublish.script.onlyKettu')}</small>
@@ -607,6 +613,7 @@ function ManageCard({
           approveLabel={unlist ? t('marketPublish.unlist') : t('marketPublish.delete')}
           denyLabel={t('marketPublish.notNow')}
           allowAlways={false}
+          actionsDisabled={away || answering !== null}
           shortcuts
           status="pending"
           onApprove={confirm}

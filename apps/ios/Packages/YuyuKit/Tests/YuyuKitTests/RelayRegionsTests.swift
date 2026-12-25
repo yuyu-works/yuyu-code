@@ -1776,7 +1776,7 @@ private final class TokenAsk: Sendable {
     let relays = FakeRelays()
     // Give the initial main relay connection higher RTT so hk-1 is clearly faster once compared
     // under the 150ms sweet-spot compression and 25ms composite gain hysteresis.
-    relays.latency.withLock { $0 = .milliseconds(220) }
+    relays.latency.withLock { $0 = .milliseconds(400) }
     relays.online(hostRelay.id, host: setup.host)
     relays.accept("kr1.1")
     await setup.host.useRelay(hostRelay)
@@ -1813,19 +1813,15 @@ private final class TokenAsk: Sendable {
     try await waitFor { await service.ranked(setup.known.id)?.first?.id == "hk-1" }
     await service.setPreference(.own(origin: "https://unrelated-host-own.example.com"))
 
-    // Lower relay latency to 100ms so hk-1 beats main (220ms) by >25 composite score while still
-    // leaving >=25 composite gain for direct LAN (~1ms) to take over next.
-    relays.latency.withLock { $0 = .milliseconds(100) }
-    await channel.comparePaths()
-    try await recorder.until { $0.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong", own: false) }
+    // Lower relay latency to 200ms so hk-1 beats main (400ms) by >25 composite score while still
+    // leaving >=25 composite gain for direct LAN (~1ms) to take over next, each with over 100ms to
+    // spare for a machine that stalls.
+    relays.latency.withLock { $0 = .milliseconds(200) }
+    try await channel.comparePaths(until: .relay(origin: hkOrigin, region: "Hong Kong", own: false), recorder)
 
     // Move to direct LAN so hk-1 becomes standby.
     directUp.withLock { $0 = true }
-    // The comparison the preference asked for may still run, which turns another one down.
-    try await waitFor {
-      await channel.comparePaths()
-      return recorder.reaches.last == .direct(loopback)
-    }
+    try await channel.comparePaths(until: .direct(loopback), recorder)
     try await waitFor { await channel.hasStandby }
     let socketsBefore = relays.sockets.count
 
@@ -2143,7 +2139,7 @@ private final class TokenAsk: Sendable {
       message: ["type": "relay.regions", "list": list10, "regions": [["id": "sh-1", "rtt": 5]]])
 
     let relays = FakeRelays()
-    relays.latency.withLock { $0 = .milliseconds(100) }
+    relays.latency.withLock { $0 = .milliseconds(200) }
     relays.online(relayId, host: setup.host)
     relays.accept("kr1.1")
     relays.set(.down, for: main)
@@ -2183,8 +2179,7 @@ private final class TokenAsk: Sendable {
 
     // Move to direct LAN so sh-1 becomes the standby, then update to list12 and drop direct.
     directUp.withLock { $0 = true }
-    await channel.comparePaths()
-    try await recorder.until { $0.reaches.last == .direct(loopback) }
+    try await channel.comparePaths(until: .direct(loopback), recorder)
     try await waitFor { await channel.hasStandby }
 
     servedList.withLock { $0 = list12 }

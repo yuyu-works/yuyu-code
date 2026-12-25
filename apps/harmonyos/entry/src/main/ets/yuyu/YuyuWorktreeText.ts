@@ -2,7 +2,7 @@
 // Upstream sync replaces entry/src/main/ets/theme/*Strings.ets whole, so copy
 // owned by Yuyu Code lives here and selects language by the same zh prefix rule.
 
-import type { LooseWorktreeCommits } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
+import type { LooseWorktreeCommits } from '../../../../../yuyu_kit/src/main/ets/model/WorktreeRemoval';
 
 function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');

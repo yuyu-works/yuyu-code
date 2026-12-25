@@ -168,9 +168,10 @@ export function extractRecentChatItems(
   locale?: string,
 ): PreviewChatFeedItem[] {
   if (!state || state.order.length === 0) return []
+  // Newest first, so a long thread costs no more per streamed frame than a short one.
   const items: PreviewChatFeedItem[] = []
-  for (const id of state.order) {
-    const entry: ThreadEntry | undefined = state.byId[id]
+  for (let i = state.order.length - 1; i >= 0 && items.length < limit; i--) {
+    const entry: ThreadEntry | undefined = state.byId[state.order[i]!]
     if (!entry) continue
     if (entry.kind === 'user') {
       if (entry.approval) continue
@@ -213,7 +214,7 @@ export function extractRecentChatItems(
       })
     }
   }
-  return items.length > limit ? items.slice(-limit) : items
+  return items.reverse()
 }
 
 /**

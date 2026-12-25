@@ -1,11 +1,9 @@
-// Providers page building blocks: compact 4-column library table (no "Used in"),
-// one-line discovered-config notice strip, and inline empty catalog matching the Add dialog.
+// What the providers page is made of: its notices, the list, and the catalog while it is empty.
 
-import { Add01Icon, ArrowRight01Icon, File01Icon } from '@hugeicons/core-free-icons'
+import type { ReactNode } from 'react'
+import { ArrowRight01Icon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { isProviderKeyQuota } from '@shared/agent-providers'
 import {
-  needsHeldKey,
   type DiscoveredConfigProvider,
   type ModelProvider,
   type ProviderPreset,
@@ -14,84 +12,27 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { SetButton } from '../controls'
+import { SetButton, SettingSwitch } from '../controls'
+import { hasBalanceFigure } from './balance-age'
+import { BalanceFigure } from './balance-figure'
 import {
-  partnerApplyUrl,
   catalogGroupOf,
-  enabledModelsCount,
-  formatCurrencyAmount,
   formatNameList,
   openExternalUrl,
+  partnerApplyUrl,
   presetDescription,
   presetDisplayName,
 } from './helpers'
+import { ProviderCatalog } from './provider-catalog'
+import { ProviderProblemLabel } from './provider-problem'
+import {
+  providerFixLabelKey,
+  providerProblemOf,
+  type ProviderProblem,
+} from './provider-problem-kind'
+import { useUnusedProvider } from './provider-owner'
+import { ProviderRowName } from './provider-plugin'
 import { attachProviderCatalogGlide, attachProviderTableGlide } from './providers-glide'
-
-export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
-  const { t } = useTranslation('settings')
-  const st = provider.status.state
-
-  const needsKey = needsHeldKey(provider)
-  if (needsKey || provider.key.headersHeld) {
-    const label = needsKey
-      ? t('providers.list.statusKeyHeld')
-      : t('providers.list.statusHeadersHeld')
-    return (
-      <span className="kmp-st" data-tone="warn" title={label}>
-        <i />
-        <span>{label}</span>
-      </span>
-    )
-  }
-  if (provider.key.unconfirmed) {
-    return (
-      <span className="kmp-st" data-tone="warn">
-        <i />
-        {t('providers.list.statusKeyUnconfirmed')}
-      </span>
-    )
-  }
-  if (st === 'unreachable' && provider.isLocal) {
-    return (
-      <span className="kmp-st" data-tone="warn">
-        <i />
-        {t('providers.list.statusLocalDown')}
-      </span>
-    )
-  }
-  if (st === 'auth_error') {
-    return (
-      <span className="kmp-st" data-tone="bad">
-        <i />
-        {t('providers.list.statusAuthError')}
-      </span>
-    )
-  }
-  if (st === 'unreachable' || st === 'error') {
-    return (
-      <span className="kmp-st" data-tone="bad">
-        <i />
-        {st === 'unreachable'
-          ? t('providers.list.statusUnreachable')
-          : t('providers.list.statusError')}
-      </span>
-    )
-  }
-  if (st === 'unknown') {
-    return (
-      <span className="kmp-st" data-tone="idle">
-        <i />
-        {t('providers.list.statusUntested')}
-      </span>
-    )
-  }
-  return (
-    <span className="kmp-st" data-tone="ok">
-      <i />
-      {t('providers.list.statusConnected')}
-    </span>
-  )
-}
 
 export function DiscoveredStrip({
   entries,
@@ -127,21 +68,167 @@ export function DiscoveredStrip({
   )
 }
 
+/** What a provider puts into the menus: its first model and how many more, and what changed. */
+function MenuModels({ provider }: { provider: ModelProvider }) {
+  const { t } = useTranslation('settings')
+  const unused = useUnusedProvider(provider.id)
+  if (provider.disabled) {
+    return <span className="kmp-faint">{t('providers.list.switchedOff')}</span>
+  }
+  if (unused) return <span className="kmp-faint">{t('providers.list.notConnected')}</span>
+  const inMenu = provider.models.filter((model) => model.enabled)
+  if (inMenu.length === 0)
+    return <span className="kmp-faint">{t('providers.list.noneInMenu')}</span>
+  const first = inMenu.find((model) => !model.missingUpstream) ?? inMenu[0]!
+  const name = first.name || first.id
+  const gone = inMenu.filter((model) => model.missingUpstream).length
+  const added = provider.models.filter((model) => model.isNew).length
+  return (
+    <>
+      <span className="kmp-names">
+        {inMenu.length > 1
+          ? t('providers.list.modelsNamed', {
+              model: name,
+              count: inMenu.length,
+              more: inMenu.length - 1,
+            })
+          : name}
+      </span>
+      {gone > 0 ? (
+        <span className="kmp-gone">{t('providers.list.goneCount', { count: gone })}</span>
+      ) : (
+        added > 0 &&
+        added < provider.models.length && (
+          <span className="kmp-new">{t('providers.list.newCount', { count: added })}</span>
+        )
+      )}
+    </>
+  )
+}
+
+export interface ProviderListActions {
+  onOpen: (providerId: string) => void
+  onToggle: (provider: ModelProvider, on: boolean) => void
+  onRetry: (provider: ModelProvider) => void
+  onChangeKey: (provider: ModelProvider) => void
+  onTopUp: (provider: ModelProvider) => void
+}
+
+function fixOf(problem: ProviderProblem, provider: ModelProvider, actions: ProviderListActions) {
+  switch (problem.fix) {
+    case 'changeKey':
+    case 'setKey':
+      return () => actions.onChangeKey(provider)
+    case 'confirmKey':
+    case 'editEndpoints':
+      return () => actions.onOpen(provider.id)
+    case 'topUp':
+      return () => actions.onTopUp(provider)
+    case 'retry':
+      return () => actions.onRetry(provider)
+  }
+}
+
+function ProviderRow({
+  provider,
+  retrying,
+  justAdded,
+  actions,
+}: {
+  provider: ModelProvider
+  retrying: boolean
+  justAdded: boolean
+  actions: ProviderListActions
+}) {
+  const { t } = useTranslation('settings')
+  const problem = provider.disabled ? null : providerProblemOf(provider)
+  // yuyu: the reason the alert on the provider's own page opens with, the key's first
+  const heldReason =
+    problem?.kind === 'keyHeld'
+      ? t('providers.errors.keyHeldReason')
+      : problem?.kind === 'headersHeld'
+        ? t('providers.errors.headersHeldReason')
+        : null
+  return (
+    <div
+      className="kmp-tr"
+      role="row"
+      tabIndex={0}
+      data-off={provider.disabled ? '' : undefined}
+      data-added={justAdded ? '' : undefined}
+      onClick={() => actions.onOpen(provider.id)}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          actions.onOpen(provider.id)
+        }
+      }}
+    >
+      <span className="kmp-name" role="cell">
+        <ProviderMark
+          id={provider.icon || provider.presetId || provider.id}
+          name={provider.name}
+          isLocal={provider.isLocal}
+          size={20}
+          boxSize={20}
+        />
+        <ProviderRowName providerId={provider.id} name={provider.name} />
+      </span>
+      <span role="cell" className="kmp-tr__models">
+        {problem ? <ProviderProblemLabel problem={problem} /> : <MenuModels provider={provider} />}
+      </span>
+      <span role="cell" className="kmp-r">
+        {problem ? (
+          <SetButton
+            size="sm"
+            loading={problem.fix === 'retry' && retrying}
+            onClick={(event) => {
+              event.stopPropagation()
+              fixOf(problem, provider, actions)()
+            }}
+          >
+            {t(providerFixLabelKey(problem.fix))}
+          </SetButton>
+        ) : hasBalanceFigure(provider) ? (
+          <BalanceFigure provider={provider} />
+        ) : (
+          <span className="kmp-faint">
+            {provider.isLocal ? t('providers.list.localInline') : '—'}
+          </span>
+        )}
+      </span>
+      <span role="cell" className="kmp-tr__switch" onClick={(event) => event.stopPropagation()}>
+        <SettingSwitch
+          label={provider.name}
+          checked={!provider.disabled}
+          onChange={(on) => actions.onToggle(provider, on)}
+        />
+      </span>
+      <span role="cell" className="kmp-chev" aria-hidden="true">
+        <Icon icon={ArrowRight01Icon} size={14} />
+      </span>
+      {heldReason && (
+        <small role="cell" className="kmp-why">
+          {heldReason}
+        </small>
+      )}
+    </div>
+  )
+}
+
 export function ProviderListTable({
   providers,
   retryingId,
-  onOpen,
-  onRetry,
-  onChangeKey,
-}: {
+  justAddedId = null,
+  ...actions
+}: ProviderListActions & {
   providers: readonly ModelProvider[]
   retryingId: string | null
-  onOpen: (providerId: string) => void
-  onRetry: (provider: ModelProvider) => void
-  onChangeKey: (provider: ModelProvider) => void
+  /** Lights up for a moment. */
+  justAddedId?: string | null
 }) {
   const { t } = useTranslation('settings')
-
   return (
     <div
       ref={attachProviderTableGlide}
@@ -151,113 +238,22 @@ export function ProviderListTable({
     >
       <div className="kmp-tr kmp-th" role="row">
         <span role="columnheader">{t('providers.list.colProvider')}</span>
-        <span role="columnheader">{t('providers.list.colStatus')}</span>
-        <span role="columnheader" className="kmp-r">
-          {t('providers.list.colModels')}
-        </span>
+        <span role="columnheader">{t('providers.list.colInMenu')}</span>
         <span role="columnheader" className="kmp-r">
           {t('providers.list.colBalance')}
         </span>
         <span role="columnheader" />
+        <span role="columnheader" />
       </div>
-      {providers.map((provider) => {
-        const enabled = enabledModelsCount(provider.models)
-        const total = provider.models.length
-        const isDown = provider.status.state === 'unreachable'
-        const isAuthBad = provider.status.state === 'auth_error'
-        const isErr = provider.status.state === 'error'
-        const balance =
-          !provider.isLocal && provider.balance && !provider.balance.error
-            ? provider.balance.unlimited
-              ? t('providers.detail.balance.unlimited')
-              : provider.balance.total !== null
-                ? formatCurrencyAmount(provider.balance.total, provider.balance.currency)
-                : null
-            : null
-        const balanceTitle =
-          !provider.isLocal && provider.balance && !provider.balance.error
-            ? provider.balance.unlimited
-              ? t('providers.detail.balance.keyUnlimitedTooltip')
-              : isProviderKeyQuota(provider.balance, provider.balanceSpec)
-                ? t('providers.detail.balance.keyQuotaGroup')
-                : undefined
-            : undefined
-        // yuyu: the reason the alert on the provider's own page opens with, the key's first
-        const heldReason = needsHeldKey(provider)
-          ? t('providers.errors.keyHeldReason')
-          : provider.key.headersHeld
-            ? t('providers.errors.headersHeldReason')
-            : null
-
-        return (
-          <div
-            key={provider.id}
-            className="kmp-tr"
-            role="row"
-            tabIndex={0}
-            onClick={() => onOpen(provider.id)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                onOpen(provider.id)
-              }
-            }}
-          >
-            <span className="kmp-name" role="cell">
-              <ProviderMark
-                id={provider.icon || provider.presetId || provider.id}
-                name={provider.name}
-                isLocal={provider.isLocal}
-                size={20}
-                boxSize={20}
-              />
-              <b>{provider.name}</b>
-              {provider.isLocal && <em>{t('providers.list.localInline')}</em>}
-            </span>
-            <span role="cell">
-              <ProviderStatusDot provider={provider} />
-            </span>
-            <span role="cell" className="kmp-r kmp-num kmp-muted">
-              {total > 0 ? `${enabled} / ${total}` : '—'}
-            </span>
-            <span
-              role="cell"
-              className="kmp-r"
-              onClick={(e) => {
-                if (isDown || isAuthBad || isErr) e.stopPropagation()
-              }}
-            >
-              {isAuthBad ? (
-                <SetButton size="sm" onClick={() => onChangeKey(provider)}>
-                  {t('providers.list.actionChangeKey')}
-                </SetButton>
-              ) : isDown || isErr ? (
-                <SetButton
-                  size="sm"
-                  loading={retryingId === provider.id}
-                  onClick={() => onRetry(provider)}
-                >
-                  {t('providers.list.actionRetry')}
-                </SetButton>
-              ) : balance ? (
-                <span className="kmp-num" title={balanceTitle}>
-                  {balance}
-                </span>
-              ) : (
-                <span className="kmp-faint">—</span>
-              )}
-            </span>
-            <span role="cell" className="kmp-chev" aria-hidden="true">
-              <Icon icon={ArrowRight01Icon} size={14} />
-            </span>
-            {heldReason && (
-              <small role="cell" className="kmp-why">
-                {heldReason}
-              </small>
-            )}
-          </div>
-        )
-      })}
+      {providers.map((provider) => (
+        <ProviderRow
+          key={provider.id}
+          provider={provider}
+          retrying={retryingId === provider.id}
+          justAdded={justAddedId === provider.id}
+          actions={actions}
+        />
+      ))}
     </div>
   )
 }
@@ -317,62 +313,47 @@ export function PartnersGroup({
   )
 }
 
+function CatalogLink({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+  return (
+    <button type="button" className="kmp-link" onClick={onClick}>
+      {children}
+    </button>
+  )
+}
+
 export function EmptyProvidersCatalog({
   presets,
   onPickPreset,
   onOpenAll,
   onPickCustom,
+  onImportLink,
 }: {
   presets: readonly ProviderPreset[]
   onPickPreset: (preset: ProviderPreset) => void
   onOpenAll: () => void
   onPickCustom: () => void
+  onImportLink: () => void
 }) {
   const { t } = useTranslation('settings')
-  const common = presets.filter((p) => catalogGroupOf(p) === 'common')
-
   return (
     <div ref={attachProviderCatalogGlide} className="kmp-empty-page kmp-glide">
       <PartnersGroup presets={presets} onPickPreset={onPickPreset} />
-
-      {common.length > 0 && (
-        <section className="kmp-cat-grp">
-          <h3>
-            <span>{t('providers.catalog.groupCommon')}</span>
-            <small>{t('providers.catalog.emptyCommonHint')}</small>
-          </h3>
-          <div className="kmp-cat-grid">
-            {common.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className="kmp-cat-tile"
-                onClick={() => onPickPreset(preset)}
-              >
-                <ProviderMark
-                  id={preset.icon || preset.id}
-                  name={preset.name}
-                  size={18}
-                  boxSize={18}
-                />
-                <span className="kmp-cat-tile__n">{presetDisplayName(preset)}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
+      <ProviderCatalog
+        short
+        presets={presets.filter((preset) => catalogGroupOf(preset) !== 'partner')}
+        onPick={onPickPreset}
+      />
       <p className="kmp-cat-end">
-        <button type="button" className="kmp-link" onClick={onOpenAll}>
-          <Icon icon={ArrowRight01Icon} size={13} />
+        {t('providers.catalog.footerLead')}
+        <CatalogLink onClick={onOpenAll}>
           {t('providers.catalog.viewAll', { count: presets.length })}
-        </button>
-        <span className="kmp-sep">·</span>
-        <button type="button" className="kmp-link" onClick={onPickCustom}>
-          <Icon icon={Add01Icon} size={13} />
-          {t('providers.catalog.customAddress')}
-        </button>
-        <span className="kmp-empty-faint">{t('providers.catalog.customAddressHint')}</span>
+        </CatalogLink>
+        <span aria-hidden="true">·</span>
+        <CatalogLink onClick={onPickCustom}>
+          {t('providers.catalog.enterCustomAddress')}
+        </CatalogLink>
+        <span aria-hidden="true">·</span>
+        <CatalogLink onClick={onImportLink}>{t('providers.catalog.importFromLink')}</CatalogLink>
       </p>
     </div>
   )

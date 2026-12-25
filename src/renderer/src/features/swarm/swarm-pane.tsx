@@ -11,6 +11,7 @@ import {
   resolveSwarmFocus,
   type SwarmLaneTask,
 } from '@shared/swarm'
+import { plainLine } from '@shared/plain-line'
 import {
   AgentLanes,
   type AgentLanesLabels,
@@ -29,6 +30,7 @@ import { cn } from '@renderer/lib/utils'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, panelSession } from '@renderer/stores/view'
+import { BoardText } from './board-text'
 import { SwarmMemberAvatar, SwarmYouAvatar } from './swarm-avatar'
 import { swarmMemberColorVar } from './swarm-model'
 import {
@@ -44,6 +46,7 @@ import {
 import { useSwarmContext } from './use-swarm'
 import { answerSwarmApproval, useSwarmApprovals } from './use-swarm-approvals'
 import './swarm.css'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 const DONE_FREEZE_GRACE_MS = 2 * 60_000
 const LIVE_TICK_MS = 1_000
@@ -67,6 +70,10 @@ function SwarmAsk({ title, command, ask }: { title?: string; command?: string; a
     </div>
   )
 }
+
+const boardText = (message: StreamMessage, open: boolean) => (
+  <BoardText text={message.text} open={open} />
+)
 
 /**
  * Unified Swarm side pane: member lanes timeline on top, with a collapsible shared collaboration
@@ -130,10 +137,10 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
     if (!hasOpenBlock) return
     const tick = () => setClock(Date.now())
     const first = window.setTimeout(tick, 0)
-    const timer = window.setInterval(tick, LIVE_TICK_MS)
+    const timer = setBeatInterval(tick, LIVE_TICK_MS)
     return () => {
       window.clearTimeout(first)
-      window.clearInterval(timer)
+      clearBeat(timer)
     }
   }, [hasOpenBlock])
 
@@ -284,6 +291,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
         ...(msg.audience ? { audience: msg.audience } : {}),
         kind: msg.kind,
         text: msg.text,
+        plain: plainLine(msg.text),
         ...(msg.at ? { at: msg.at } : {}),
         ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
         details: { facts },
@@ -520,6 +528,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
                 agents={streamAgents}
                 youAvatar={<SwarmYouAvatar />}
                 messages={streamMessages}
+                renderText={boardText}
                 task={swarmTitle}
                 title={t('swarm.board.title')}
                 live={live}

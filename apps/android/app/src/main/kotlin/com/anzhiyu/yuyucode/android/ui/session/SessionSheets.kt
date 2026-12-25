@@ -90,6 +90,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
+import com.anzhiyu.yuyucode.android.ui.common.turnsText
 import com.anzhiyu.yuyucode.kit.client.branches
 import com.anzhiyu.yuyucode.kit.client.delegate
 import com.anzhiyu.yuyucode.kit.client.delegateAgents
@@ -494,7 +495,7 @@ private fun BranchNodeRow(
             }
             val meta = buildList {
                 if (node.turnCount > 0) {
-                    add(YuyuStrings.tf("%lld turns", node.turnCount))
+                    add(turnsText(node.turnCount))
                 }
                 node.timestamp?.takeIf { it > 0.0 }?.let { add(formatOutlineClock(it)) }
             }.joinToString(" · ")
@@ -1098,12 +1099,21 @@ internal fun SessionDelegateSheet(
         scope.launch {
             try {
                 val created = if (sameHostDirect) {
-                    originHost.client.delegate(
-                        sessionId = sessionId,
-                        agentId = selectedAgentId,
-                        content = content,
-                        title = sessionTitleStr,
-                    )
+                    // The same work handed over again after a lost answer gets the session the first try made.
+                    originHost.sendOnce.send(
+                        place = "delegate",
+                        to = sessionId,
+                        sent = listOf(selectedAgentId, sessionTitleStr, promptText),
+                        untilAnswered = true,
+                    ) { requestId ->
+                        originHost.client.delegate(
+                            sessionId = sessionId,
+                            agentId = selectedAgentId,
+                            content = content,
+                            title = sessionTitleStr,
+                            requestId = requestId,
+                        )
+                    }
                 } else {
                     val worktreeSpec = if (separateWorktree && !selectedProjectPath.isNullOrBlank()) {
                         NewWorktree(base = "HEAD")
@@ -1150,7 +1160,8 @@ internal fun SessionDelegateSheet(
                 onDismiss()
                 onOpened(SessionRef(destHost.id, created.id))
             } catch (e: Throwable) {
-                errorText = e.message ?: YuyuStrings.t("Couldn't continue on target computer")
+                errorText = (if (sameHostDirect) originHost.sendFailureWords(e) else e.message)
+                    ?: YuyuStrings.t("Couldn't continue on target computer")
             } finally {
                 submitting = false
             }

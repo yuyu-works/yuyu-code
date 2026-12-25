@@ -25,6 +25,7 @@
         <include domain="sharedpref" path="kettu_opened_plugin_panels.xml" />
         <include domain="sharedpref" path="kettu_search_history.xml" />
         <include domain="sharedpref" path="kettu_security_ui_prefs.xml" />
+        <include domain="sharedpref" path="kettu_splash_prefs.xml" />
         <include domain="sharedpref" path="kettu_themes_store_v1.xml" />
         <include domain="sharedpref" path="remote-desktop.xml" />
         <exclude domain="root" path="no_backup" />

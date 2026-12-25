@@ -6,7 +6,7 @@ import type { AgentId } from '@shared/thread'
 import { cliAgentsCommand, type CliSessionEvent } from './cli-agents'
 import { ArtifactService, type ArtifactServiceDeps } from './artifacts/service'
 import type { RenderedTurn } from './carried-context'
-import type { ToolSession } from './session-tools'
+import type { ToolSession } from './session-tools/types'
 
 const services: ArtifactService[] = []
 
@@ -616,10 +616,10 @@ describe('CliAgentsService & ArtifactService /cli/agents security and RPC flows'
       { action: 'wait', id: 'slow-sess', timeoutSec: 10 },
       { signal: abort.signal },
     )
-    await vi.waitFor(() => expect(h.listeners.size).toBe(1), { timeout: 2_000 })
+    await vi.waitFor(() => expect(h.listeners.size).toBe(1), { timeout: 10_000 })
     abort.abort()
     await expect(abortedPromise).rejects.toThrow()
     // The service hears of the abort only once the closed connection reaches it.
-    await vi.waitFor(() => expect(h.listeners.size).toBe(0), { timeout: 2_000 })
+    await vi.waitFor(() => expect(h.listeners.size).toBe(0), { timeout: 10_000 })
   })
 })

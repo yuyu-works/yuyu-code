@@ -294,7 +294,7 @@ struct OnboardingChoose: View {
       if let addCompanyServer {
         // Under the cards, where it shows however far they scroll.
         Button(action: addCompanyServer) {
-          Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
+          Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu").shown)
             .font(Typography.scaled(14, .medium, relativeTo: .footnote))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -625,16 +625,22 @@ private struct OnboardingComputerRow: View {
 
   var body: some View {
     let dimmed = computer.signal == .offline
-    OnboardingListRow(
-      title: Text(verbatim: computer.name), note: note, noteLines: computer.state == .remoteOff ? 4 : 1, dimmed: dimmed
-    ) {
-      MarkTile { HostIcon(computer.info, size: 20) }.opacity(dimmed ? 0.6 : 1)
-    } trail: {
+    HStack(spacing: 12) {
+      MarkTile { HostIcon(computer.info, size: 20) }.opacity(dimmed ? 0.6 : 1).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(verbatim: computer.name)
+          .font(Typography.scaled(16, relativeTo: .body))
+          .foregroundStyle(dimmed ? Palette.ink3 : Palette.ink)
+          .lineLimit(1)
+        statusLine
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityElement(children: .combine)
       switch computer.state {
       case .added:
         HStack(spacing: 4) {
-          Image(icon: .check).font(.system(size: 16))
-          Text("Paired").font(.system(size: 14.5, weight: .medium))
+          Image(icon: .check).font(Typography.icon(16))
+          Text("Paired").font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
         }
         .foregroundStyle(Palette.success)
       case .connect where !pairing:
@@ -645,19 +651,30 @@ private struct OnboardingComputerRow: View {
         Button("Pair") {}.buttonStyle(.secondary(.small)).disabled(true)
       }
     }
+    .padding(.horizontal, 4)
+    .padding(.vertical, 9)
+    .frame(minHeight: 56)
+    .contentShape(Rectangle())
   }
 
-  private var note: Text {
-    let online = computer.signal == .online
-    let dot = Text(Image(systemName: online ? "circle.fill" : "circle"))
-      .font(.system(size: 7))
-      .foregroundStyle(online ? Palette.online : Palette.faint)
-      .baselineOffset(1)
+  @ViewBuilder private var statusLine: some View {
     let kind = computer.client?.kind == .daemon ? Text("Kettu daemon") : Text("Kettu app")
     switch computer.state {
-    case .connect, .added: return Text("\(dot) \(Text("Online")) · \(kind)")
-    case .remoteOff: return Text("\(dot) \(AccountComputer.remoteOffNote)")
-    case .offline: return Text("\(dot) \(computer.status(waiting: false))")
+    case .connect, .added:
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 6) {
+          Pill("Online", tone: .ok)
+          kind.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3).lineLimit(1)
+        }
+        VStack(alignment: .leading, spacing: 3) {
+          Pill("Online", tone: .ok)
+          kind.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3).lineLimit(2)
+        }
+      }
+    case .remoteOff:
+      Pill(AccountComputer.remoteOffNote, tone: .warn, lineLimit: 4, fixed: false)
+    case .offline:
+      Pill(computer.status(waiting: false), tone: .neutral, lineLimit: 2, fixed: false)
     }
   }
 }
@@ -976,7 +993,8 @@ struct OnboardingNotifications: View {
           .disabled(hosts.allSatisfy { notifications.states[$0.id] == nil })
           .onboardingSeparator(index > 0)
         }
-        OnboardingListRow(title: Text("Live Activity"), note: Text("Requests that wait, on the Lock Screen")) {
+        OnboardingListRow(title: Text("Live Activity"), note: Text("What runs and what needs you, on the Lock Screen"))
+        {
           Tile(icon: .phone)
         } trail: {
           Toggle(isOn: $notifications.liveActivity) { Text("Live Activity") }

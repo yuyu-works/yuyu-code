@@ -23,7 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -2820,10 +2821,8 @@ internal fun MarketMcpInstallFlowSheet(
                                 text = if (remainingMin > 0) {
                                     if (YuyuStrings.isChinese()) {
                                         "验证码将在 $remainingMin 分钟后过期"
-                                    } else if (remainingMin == 1) {
-                                        "Code expires in 1 minute"
                                     } else {
-                                        "Code expires in $remainingMin minutes"
+                                        CountForms.english("Code expires in %lld {minute|minutes}", remainingMin)
                                     }
                                 } else {
                                     YuyuStrings.t("Code expired")

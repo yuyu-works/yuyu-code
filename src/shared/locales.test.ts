@@ -50,11 +50,6 @@ interface NamespacePair {
 // Audited cases where en and zh-CN intentionally format different subsets of the variables supplied
 // by the caller (for example, "+{{rest}} more" in English vs total count in Chinese).
 const PLACEHOLDER_MISMATCH_ALLOWLIST: Readonly<Record<string, PlaceholderException>> = {
-  'bots:channel.groupLine': {
-    en: ['when'],
-    zhCN: ['name', 'when'],
-    reason: 'Caller passes { name, when }; zh-CN names the bot in the summary line.',
-  },
   'bots:state.offlineBody': {
     en: ['name'],
     zhCN: ['host', 'name'],
@@ -637,8 +632,14 @@ describe('locale catalogs (en vs zh-CN)', () => {
       'marketplace:nativePlugins.remoteDesktop.autoLockDesc',
       'control:label.remoteDesktop.controlling',
       'control:label.remoteDesktop.tuckedControlling',
+      'remoteDesktop:hub.local.allow',
+      'settings:remote.remoteDesktop.name',
     ])
     const NON_APP_SETTINGS_PREFIXES = new Set([
+      // macOS System Settings › Privacy & Security paths, not Yuyu Code settings.
+      'host:plugins.program.macRefused',
+      'marketplace:plugin.program.mac.both',
+      'marketplace:plugin.program.mac.refuses',
       // Device iOS/Android OS Settings paths, not Yuyu Code settings.
       'devices:problem.developer-mode-off',
       'devices:problem.runner-untrusted',

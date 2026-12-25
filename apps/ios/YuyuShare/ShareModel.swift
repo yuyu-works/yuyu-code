@@ -38,18 +38,24 @@ final class ShareModel {
   private(set) var tooLarge: [String] = []
   private(set) var thumbnail: UIImage?
   var note = ""
-  /// The Bot it goes to, the assistant unless another is picked; nil when it goes to a session.
-  var selectedBot: ShareChoices.Bot?
-  /// Whether the sessions under "More destinations" are unfolded.
-  var showMoreDestinations = false
-  /// A recent session it goes to; nil for a new session or Bot target.
-  var session: ShareChoices.Session?
-  /// Where a new session would start.
-  var hostId: String? {
-    didSet { if hostId != oldValue { pickDefaults() } }
+  /// Where it goes.
+  enum Target: Hashable {
+    case bot(ShareChoices.Bot)
+    case project(hostId: String, path: String)
+    case session(ShareChoices.Session)
   }
-  var projectPath: String?
-  var agentId: String?
+
+  /// A project a new session can start in, with the computer it is on.
+  struct Place: Identifiable {
+    let host: ShareChoices.Host
+    let project: Project
+    var id: String { "\(host.id)\n\(project.path)" }
+    var target: Target { .project(hostId: host.id, path: project.path) }
+  }
+
+  var target: Target?
+  /// The agent picked for a new session, by its computer; else the computer's first.
+  var agents: [String: String] = [:]
   private(set) var saving = false
   private(set) var savingAction: PendingShare.Action?
   var failure: String?
@@ -61,56 +67,35 @@ final class ShareModel {
     self.choices = choices.online
     offline = choices.offlineHosts
     bots = self.choices.orderedBots
-    // Without an assistant a new session stays the first choice, as it is without Bots.
-    selectedBot = bots.first(where: \.isPersonal)
-    // A new session on the computer of the latest session, else the first with a project.
-    let latest = self.choices.sessions.first.flatMap { self.choices.host($0.hostId) }
-    hostId =
-      (latest?.projects.isEmpty == false ? latest : nil)?.id
-      ?? self.choices.hosts.first { !$0.projects.isEmpty }?.id
-    pickDefaults()
-    if selectedBot == nil && hostId == nil {
-      session = self.choices.sessions.first
-      if session == nil { selectedBot = bots.first }
-    }
+    places = self.choices.hosts
+      .flatMap { host in host.projects.map { Place(host: host, project: $0) } }
+      .sorted { $0.project.lastOpenedAt > $1.project.lastOpenedAt }
+    faces = AppGroup.container.flatMap { AppGroupFile.faces(in: $0).read() } ?? BotFaces()
+    target =
+      bots.first(where: \.isPersonal).map(Target.bot) ?? bots.first.map(Target.bot) ?? places.first?.target
+      ?? self.choices.sessions.first.map(Target.session)
   }
 
+  /// Every project on the computers, the latest opened first.
+  let places: [Place]
+  let faces: BotFaces
+  var selectedBot: ShareChoices.Bot? {
+    if case .bot(let bot) = target { bot } else { nil }
+  }
   var hasBots: Bool { !bots.isEmpty }
   var hasAssistant: Bool { bots.contains(where: \.isPersonal) }
   var selectedBotOffline: Bool { selectedBot?.offline == true }
-  var host: ShareChoices.Host? { hostId.flatMap(choices.host) }
-  /// A new session can start: some computer has a project.
-  var canStartSession: Bool { choices.hosts.contains { !$0.projects.isEmpty } }
 
-  func selectBot(_ bot: ShareChoices.Bot) {
-    selectedBot = bot
-    session = nil
-  }
-
-  func selectNewSession() {
-    selectedBot = nil
-    session = nil
-  }
-
-  func selectSession(_ chosen: ShareChoices.Session) {
-    selectedBot = nil
-    session = chosen
-  }
-
-  /// The project and agent a computer starts with: its latest project and the first agent.
-  private func pickDefaults() {
-    guard let host else { return }
-    if !host.projects.contains(where: { $0.path == projectPath }) { projectPath = host.projects.first?.path }
-    if !(host.agents ?? []).contains(where: { $0.id == agentId }) { agentId = host.agents?.first?.id }
-  }
+  func agentId(on host: ShareChoices.Host) -> String? { agents[host.id] ?? host.agents?.first?.id }
 
   var destination: PendingShare.Destination? {
-    if let selectedBot {
-      return .bot(hostId: selectedBot.hostId, botId: selectedBot.id, botName: selectedBot.name)
+    switch target {
+    case .bot(let bot): .bot(hostId: bot.hostId, botId: bot.id, botName: bot.name)
+    case .session(let session): .session(hostId: session.hostId, sessionId: session.id)
+    case .project(let hostId, let path):
+      .newSession(hostId: hostId, projectPath: path, agentId: choices.host(hostId).flatMap(agentId(on:)))
+    case nil: nil
     }
-    if let session { return .session(hostId: session.hostId, sessionId: session.id) }
-    guard let hostId, let projectPath else { return nil }
-    return .newSession(hostId: hostId, projectPath: projectPath, agentId: agentId)
   }
 
   var canSave: Bool { !loading && !saving && !items.isEmpty && destination != nil }

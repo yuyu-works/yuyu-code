@@ -41,8 +41,9 @@ final class NotificationsModel {
     }
   }
 
-  /// D4: whether Live Activity follows all states (running, finished, limits) or only states that
-  /// need user attention (waiting requests and errors). Synced to hosts' `liveActivityProgress`.
+  /// Whether running work, finished turns and reached limits show by themselves, as they do unless
+  /// the user turns it off: without it only requests and errors do, from the app and from the hosts,
+  /// which get it as `liveActivityProgress`. Agents that ask for nothing would then never show.
   var liveActivityProgress: Bool {
     get {
       access(keyPath: \.liveActivityProgress)
@@ -54,6 +55,27 @@ final class NotificationsModel {
       }
       syncLiveActivitiesNow(force: true)
       syncAll()
+    }
+  }
+
+  /// How smoothly what works moves in the closed Dynamic Island. The widgets draw it, so it is kept
+  /// where they read it.
+  var islandMotion: IslandMotion {
+    get {
+      access(keyPath: \.islandMotion)
+      return AppGroup.container.flatMap { AppGroupFile.islandMotion(in: $0).read() } ?? .standard
+    }
+    set {
+      guard let container = AppGroup.container else { return }
+      do {
+        try withMutation(keyPath: \.islandMotion) { try AppGroupFile.islandMotion(in: container).write(newValue) }
+      } catch {
+        Logger.notifications.error("Could not keep the island's motion: \(error.localizedDescription)")
+        return
+      }
+      Following.shared.redraw()
+      activities.redraw()
+      syncLiveActivitiesNow(force: true)
     }
   }
 
@@ -137,6 +159,7 @@ final class NotificationsModel {
   @ObservationIgnored private var deviceToken: String?
   @ObservationIgnored let activities = LiveActivities()
   @ObservationIgnored private var lastAsks: PendingAsks?
+  @ObservationIgnored private var backgroundWaits = BackgroundWaits()
   @ObservationIgnored private var lastControlNeedsCount: Int?
   /// The target last sent to each host since launch, so a connection sends it only when it changed.
   @ObservationIgnored private var sent: [String: NotificationsUpdate.Target] = [:]
@@ -238,13 +261,16 @@ final class NotificationsModel {
     Task { await refreshAuthorization() }
     Task { await followHosts() }
     Task { await keepTidy() }
-    // A change of Face ID before allowing changes what notifications and Live Activities offer.
+    // A change of App Lock or Face ID before allowing changes what notifications and Live Activities offer.
     Task {
       var allowing = UserDefaults.standard.bool(forKey: AppLock.allowKey)
+      var locking = UserDefaults.standard.bool(forKey: AppLock.unlockKey)
       for await _ in NotificationCenter.default.notifications(named: UserDefaults.didChangeNotification) {
-        let now = UserDefaults.standard.bool(forKey: AppLock.allowKey)
-        guard now != allowing else { continue }
-        allowing = now
+        let nowAllowing = UserDefaults.standard.bool(forKey: AppLock.allowKey)
+        let nowLocking = UserDefaults.standard.bool(forKey: AppLock.unlockKey)
+        guard nowAllowing != allowing || nowLocking != locking else { continue }
+        allowing = nowAllowing
+        locking = nowLocking
         UNUserNotificationCenter.current().setNotificationCategories(Self.categories())
         syncLiveActivitiesNow(force: true)
       }
@@ -387,7 +413,9 @@ final class NotificationsModel {
         states[id] = nil
       }
       keepPushHosts()
-      await app.nextChange { _ = app.hosts }
+      await app.nextChange {
+        for host in app.hosts { _ = host.clock.measured }
+      }
     }
   }
 
@@ -496,9 +524,12 @@ final class NotificationsModel {
       ? known.filter { !$0.wasRemoved }
       : known.filter { ids.contains($0.id) }
     let liveKeys = Dictionary(uniqueKeysWithValues: states.map { ($0.key, $0.value.hostKey) })
-    let hosts = PushHosts(known: filtered, liveKeys: liveKeys)
+    let clockOffsets = Dictionary(uniqueKeysWithValues: visibleHosts.map { ($0.id, $0.clock.measured) })
+      .compactMapValues(\.self)
+    let read = PushHosts(known: filtered, liveKeys: liveKeys, clockOffsets: clockOffsets)
     let work: @Sendable () -> Void = {
       let existing = file.read()
+      let hosts = read.keepingClockOffsets(of: existing)
       if preserveNonEmpty, hosts.hosts.isEmpty, let existing, !existing.hosts.isEmpty {
         return
       }
@@ -602,9 +633,11 @@ final class NotificationsModel {
     let activeHosts = app.hosts.filter { !$0.wasRemoved }
     let activeIds = Set(activeHosts.map(\.id))
     let liveIds = Set(activeHosts.filter(\.isLive).map(\.id))
-    let requireFaceID = UserDefaults.standard.bool(forKey: AppLock.allowKey)
+    let appLockEnabled = UserDefaults.standard.bool(forKey: AppLock.unlockKey)
+    let requireFaceID = UserDefaults.standard.bool(forKey: AppLock.allowKey) || appLockEnabled
     let knownById = Dictionary(app.knownHosts.hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     let dismissed = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
+    for host in activeHosts where host.isLive { backgroundWaits.note(host.summaries.values, host: host.id) }
     let draft: LocalActivityDraft? =
       liveActivity
       ? LiveActivityPicker.pickGlobal(
@@ -615,8 +648,11 @@ final class NotificationsModel {
         focusedSession: app.focusedSession,
         showDetails: showDetails,
         includeProgress: liveActivityProgress,
+        carded: Following.shared.carded,
         requireFaceIDToAllow: requireFaceID,
-        dismissed: dismissed)
+        blockQuestionOptions: appLockEnabled,
+        dismissed: dismissed,
+        waits: backgroundWaits)
       : nil
     activities.syncGlobal(
       draft: draft, liveHostIds: liveIds, activeHostIds: activeIds, enabled: liveActivity, force: force)
@@ -696,9 +732,10 @@ final class NotificationsModel {
 
   /// 注册全套锁屏通知长按动作分类：
   /// - 权限审批：允许一次（需解锁）/ 打开 / 拒绝（开启审批锁时隐藏允许一次）
-  /// - 单选提问（2–3 项）：选第 1/2/3 项（需解锁）/ 打字回答（免解锁）/ 打开
-  /// - 自由输入单题提问：打字回答（免解锁）/ 打开
+  /// - 单选提问（2–3 项）：选第 1/2/3 项（需解锁）/ 打字回答（需解锁）/ 打开
+  /// - 自由输入单题提问：打字回答（需解锁）/ 打开
   /// - 会话事件（完成/报错/Routine）：打开 / 静音此会话（后台静默执行）
+  /// - Bot 的消息：回复（免解锁）/ 打开 / 静音一小时
   /// - 套餐限额：打开用量页
   static func categories() -> Set<UNNotificationCategory> {
     let allow = UNNotificationAction(
@@ -731,16 +768,39 @@ final class NotificationsModel {
     let choice3 = UNNotificationAction(
       identifier: "\(PushNotice.questionOptionPrefix)2", title: String(localized: "Choose 3"),
       options: [.authenticationRequired], icon: UNNotificationActionIcon(templateImageName: "check"))
-    // Inline text reply does not grant new permissions, so it does not require unlock (same as Deny).
+    // Require device unlock before sending inline text back into a running session.
     let replyText = UNTextInputNotificationAction(
       identifier: PushNotice.questionReplyAction,
       title: String(localized: "Reply with text…"),
-      options: [],
+      options: [.authenticationRequired],
       icon: UNNotificationActionIcon(templateImageName: "reply"),
       textInputButtonTitle: String(localized: "Send"),
       textInputPlaceholder: String(localized: "Type an answer…"))
 
-    let allows = UserDefaults.standard.bool(forKey: AppLock.allowKey) ? [open] : [allow, open]
+    // Require device unlock before sending a message that can trigger a Bot's granted actions.
+    let replyToBot = UNTextInputNotificationAction(
+      identifier: PushNotice.botReplyAction, title: String(localized: "Reply"), options: [.authenticationRequired],
+      icon: UNNotificationActionIcon(templateImageName: "reply"), textInputButtonTitle: String(localized: "Send"),
+      textInputPlaceholder: String(localized: "Message"))
+    let quiet = UNNotificationAction(
+      identifier: PushNotice.quietAction, title: String(localized: "Mute for 1 hour"), options: [],
+      icon: UNNotificationActionIcon(templateImageName: "bell-off"))
+
+    let appLockEnabled = UserDefaults.standard.bool(forKey: AppLock.unlockKey)
+    let requireBeforeAllowing = UserDefaults.standard.bool(forKey: AppLock.allowKey)
+    let blocksAllow = AppLockState.blocksExternalPermissionAnswer(
+      allow: true, appLockEnabled: appLockEnabled, requireBeforeAllowing: requireBeforeAllowing)
+    let blocksQuestionOptions = AppLockState.blocksExternalQuestionOption(appLockEnabled: appLockEnabled)
+    let blocksQuestionTextReply = AppLockState.blocksExternalQuestionTextReply(
+      appLockEnabled: appLockEnabled, requireBeforeAllowing: requireBeforeAllowing)
+    let allows = blocksAllow ? [open] : [allow, open]
+    let question2Actions: [UNNotificationAction] =
+      (blocksQuestionOptions ? [] : [choice1, choice2])
+      + (blocksQuestionTextReply ? [] : [replyText]) + [open]
+    let question3Actions: [UNNotificationAction] =
+      (blocksQuestionOptions ? [] : [choice1, choice2, choice3])
+      + (blocksQuestionTextReply ? [] : [replyText]) + [open]
+    let questionReplyActions: [UNNotificationAction] = (blocksQuestionTextReply ? [] : [replyText]) + [open]
     return [
       UNNotificationCategory(
         identifier: PushNotice.permissionCategory, actions: allows + [deny], intentIdentifiers: [], options: []),
@@ -749,18 +809,20 @@ final class NotificationsModel {
       UNNotificationCategory(
         identifier: PushNotice.denyOnlyCategory, actions: [open, deny], intentIdentifiers: [], options: []),
       UNNotificationCategory(
-        identifier: PushNotice.question2Category, actions: [choice1, choice2, replyText, open], intentIdentifiers: [],
+        identifier: PushNotice.question2Category, actions: question2Actions, intentIdentifiers: [],
         options: []),
       UNNotificationCategory(
-        identifier: PushNotice.question3Category, actions: [choice1, choice2, choice3, replyText, open],
+        identifier: PushNotice.question3Category, actions: question3Actions,
         intentIdentifiers: [], options: []),
       UNNotificationCategory(
-        identifier: PushNotice.questionReplyCategory, actions: [replyText, open], intentIdentifiers: [], options: []),
+        identifier: PushNotice.questionReplyCategory, actions: questionReplyActions, intentIdentifiers: [], options: []),
       UNNotificationCategory(
         identifier: PushNotice.sessionCategory, actions: [open, mute], intentIdentifiers: [], options: []),
       UNNotificationCategory(
         identifier: PushNotice.deliverableCategory, actions: [viewArtifact, open, mute], intentIdentifiers: [],
         options: []),
+      UNNotificationCategory(
+        identifier: PushNotice.botCategory, actions: [replyToBot, open, quiet], intentIdentifiers: [], options: []),
       UNNotificationCategory(
         identifier: PushNotice.planLimitCategory, actions: [openUsage], intentIdentifiers: [], options: []),
     ]

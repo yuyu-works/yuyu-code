@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,13 +51,15 @@ internal fun AskedAccessRows(tool: ToolEntry) {
     }
     var showsAll by remember(tool.id) { mutableStateOf(false) }
     val folds = rows.size > 6
+    RegisterRequestFold(folded = folds && !showsAll) { showsAll = true }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // Codex's request for access alone has this for its title already.
         val title = HostMessage("codex.approval.permissionsTitle").text
         if (title != null && tool.toolKind == ToolEntry.Kind.EXECUTE && tool.asksForAccess) {
             Text(text = title, style = YuyuType.tag, color = colors.ink3)
         }
-        SelectionContainer {
+        val visibleRows = rows.take(if (folds && !showsAll) 5 else rows.size)
+        SelectableAsSent(*visibleRows.toTypedArray()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -66,10 +67,10 @@ internal fun AskedAccessRows(tool: ToolEntry) {
                     .background(colors.subtle)
                     .padding(horizontal = 12.dp, vertical = 2.dp),
             ) {
-                rows.take(if (folds && !showsAll) 5 else rows.size).forEachIndexed { index, row ->
+                visibleRows.forEachIndexed { index, row ->
                     if (index > 0) HorizontalDivider(color = colors.line, thickness = 0.5.dp)
                     Text(
-                        text = row,
+                        text = visibleAskedAccessRow(row),
                         style = YuyuType.facts,
                         color = colors.ink,
                         modifier = Modifier
@@ -92,3 +93,5 @@ internal fun AskedAccessRows(tool: ToolEntry) {
         }
     }
 }
+
+internal fun visibleAskedAccessRow(row: String): String = visibleRequestText(row)

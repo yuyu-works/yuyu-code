@@ -66,8 +66,13 @@ interface SessionStrings {
   history: string;
   loading: string;
   actionFailed: string;
+  emptyReplyTitle: string;
+  emptyReplyHostTooOld: string;
   draftFailed: string;
   deliveryUnknown: string;
+  sendUnsure: string;
+  maybeArrived: string;
+  notSureArrived: string;
   compacted: string;
   unsupported: string;
   subagent: string;
@@ -157,31 +162,6 @@ interface SessionStrings {
   runningCount: string;
   needsYouCount: string;
   doneCount: string;
-  // Remove worktree sheet
-  removeWorktreeTitle: string;
-  removeWorktreeNote: string;
-  removeWorktreeAndBranch: string;
-  removeWorktreeKeepBranch: string;
-  removeWorktreeOnly: string;
-  keepButton: string;
-  checkingWorktree: string;
-  checkAgain: string;
-  worktreeConflict: string;
-  worktreeReadError: string;
-  worktreeOtherOne: string;
-  worktreeOtherMany: string;
-  worktreeStopOne: string;
-  worktreeStopMany: string;
-  worktreeUncommittedOne: string;
-  worktreeUncommittedMany: string;
-  worktreeAndMore: string;
-  worktreeUnpushedOne: string;
-  worktreeUnpushedMany: string;
-  worktreeAlreadyMerged: string;
-  worktreeNotMerged: string;
-  worktreeRemovedBoth: string;
-  worktreeRemovedKept: string;
-  worktreeRemovedOnly: string;
   // Side chat sheet
   sideChatSub: string;
   sideChatOtherSub: string;
@@ -427,8 +407,13 @@ const EN: SessionStrings = {
   showMore: 'Show more', showLess: 'Show less', remove: 'Remove', edit: 'Edit',
   paused: 'Paused', resume: 'Resume', more: 'More', session: 'Session details', reload: 'Reload',
   bottom: 'Go to latest message', history: 'Load older messages', loading: 'Loading…',
+  emptyReplyTitle: 'The agent returned nothing.',
+  emptyReplyHostTooOld: 'Yuyu Code on that computer is too old to send it again. Update it there.',
   actionFailed: 'The computer couldn’t complete this action.', draftFailed: 'Couldn’t save the draft on this device.',
   deliveryUnknown: 'A previous send could not be confirmed. Check the conversation before sending the restored draft.',
+  sendUnsure: '{host} didn’t answer, so this message may have arrived. It stays here for now.',
+  maybeArrived: '{host} didn’t answer, so the message may have arrived.',
+  notSureArrived: 'Not sure it arrived',
   compacted: 'Context compacted', unsupported: 'Available in Yuyu Code on your computer', subagent: 'Sub-agent',
   subagentOf: 'Sub-agent of {parent}', subSessionOf: 'Sub-session of {parent}', itsSession: 'its session',
   subagentRunning: 'Running', subagentDone: 'Done', subagentNeedsApproval: 'Needs approval',
@@ -469,28 +454,6 @@ const EN: SessionStrings = {
   worktreeFilesChanged: 'Worktree · {count} files changed',
   earlierMatch: 'Earlier match', laterMatch: 'Later match', closeLabel: 'Close',
   runningCount: '{count} running', needsYouCount: '{count} needs you', doneCount: '{count} done',
-  removeWorktreeTitle: 'Remove the worktree?',
-  removeWorktreeNote: 'The conversation stays. While the branch is kept, the next message makes the worktree again.',
-  removeWorktreeAndBranch: 'Remove worktree and branch',
-  removeWorktreeKeepBranch: 'Remove worktree, keep branch',
-  removeWorktreeOnly: 'Remove worktree',
-  keepButton: 'Keep', checkingWorktree: 'Checking the worktree…', checkAgain: 'Check again',
-  worktreeConflict: 'The worktree changed since you looked. Check again.',
-  worktreeReadError: 'Couldn’t check the worktree: {error}',
-  worktreeOtherOne: 'Another session still works in it.',
-  worktreeOtherMany: '{count} other sessions still work in it.',
-  worktreeStopOne: 'Stop it and remove the worktree anyway',
-  worktreeStopMany: 'Stop them and remove the worktree anyway',
-  worktreeUncommittedOne: '1 uncommitted file will be lost.',
-  worktreeUncommittedMany: '{count} uncommitted files will be lost.',
-  worktreeAndMore: 'and {count} more',
-  worktreeUnpushedOne: '1 commit isn’t pushed. It stays on the branch, which is kept.',
-  worktreeUnpushedMany: '{count} commits aren’t pushed. They stay on the branch, which is kept.',
-  worktreeAlreadyMerged: 'Its changes are already in {base}.',
-  worktreeNotMerged: 'Its changes aren’t in {base} yet, so the branch is kept.',
-  worktreeRemovedBoth: 'Removed the worktree and the branch {branch}',
-  worktreeRemovedKept: 'Removed the worktree. Kept the branch {branch}, since Git couldn’t confirm it was merged.',
-  worktreeRemovedOnly: 'Removed the worktree of {title}',
   sideChatSub: 'Not in the conversation · no tools',
   sideChatOtherSub: 'Answered by another agent · temporary session',
   sideChatClear: 'Clear', sideChatUndo: 'Undo',
@@ -719,8 +682,13 @@ const ZH: SessionStrings = {
   showMore: '显示更多', showLess: '收起', remove: '移除', edit: '编辑',
   paused: '已暂停', resume: '继续', more: '更多', session: '会话信息', reload: '重新加载',
   bottom: '回到底部', history: '加载更早的消息', loading: '正在加载…',
+  emptyReplyTitle: '智能体没有返回内容。',
+  emptyReplyHostTooOld: '那台电脑上的鱼鱼 Code 版本太旧，无法重新发送，请先在那边更新。',
   actionFailed: '电脑未能完成此操作。', draftFailed: '无法在此设备上保存草稿。',
   deliveryUnknown: '上次发送的结果尚未确认，请核对会话后再发送已恢复的草稿。',
+  sendUnsure: '{host} 没有回应，这条消息可能已经送到，先留在这里。',
+  maybeArrived: '{host} 没有回应，消息可能已经送到。',
+  notSureArrived: '还不知道有没有送到',
   compacted: '上下文已压缩', unsupported: '可在电脑版鱼鱼 Code 上查看', subagent: '子智能体',
   subagentOf: '{parent} 的子智能体', subSessionOf: '{parent} 的子会话', itsSession: '主对话',
   subagentRunning: '运行中', subagentDone: '已完成', subagentNeedsApproval: '等待批准',
@@ -761,28 +729,6 @@ const ZH: SessionStrings = {
   worktreeFilesChanged: '工作树 · {count} 个文件有改动',
   earlierMatch: '上一个结果', laterMatch: '下一个结果', closeLabel: '关闭',
   runningCount: '{count} 个运行中', needsYouCount: '{count} 个等你处理', doneCount: '{count} 个已完成',
-  removeWorktreeTitle: '删除这个工作树？',
-  removeWorktreeNote: '对话会保留。只要分支还在，下一条消息会重新建出工作树。',
-  removeWorktreeAndBranch: '删除工作树和分支',
-  removeWorktreeKeepBranch: '删除工作树，保留分支',
-  removeWorktreeOnly: '删除工作树',
-  keepButton: '保留', checkingWorktree: '正在检查工作树…', checkAgain: '重新检查',
-  worktreeConflict: '工作树自刚才查看后已变化，请重新检查。',
-  worktreeReadError: '无法检查工作树：{error}',
-  worktreeOtherOne: '还有另一个会话正在其中工作。',
-  worktreeOtherMany: '还有 {count} 个其他会话正在其中工作。',
-  worktreeStopOne: '停止它并继续删除工作树',
-  worktreeStopMany: '停止它们并继续删除工作树',
-  worktreeUncommittedOne: '1 个未提交的文件将会丢失。',
-  worktreeUncommittedMany: '{count} 个未提交的文件将会丢失。',
-  worktreeAndMore: '以及另外 {count} 个',
-  worktreeUnpushedOne: '有 1 个提交尚未推送，它会留在被保留的分支上。',
-  worktreeUnpushedMany: '有 {count} 个提交尚未推送，它们会留在被保留的分支上。',
-  worktreeAlreadyMerged: '它的改动已经在 {base} 中了。',
-  worktreeNotMerged: '它的改动尚未合入 {base}，因此会保留分支。',
-  worktreeRemovedBoth: '已删除工作树及分支 {branch}',
-  worktreeRemovedKept: '已删除工作树。由于 Git 无法确认已合并，保留了分支 {branch}。',
-  worktreeRemovedOnly: '已删除 {title} 的工作树',
   sideChatSub: '不进入对话 · 不用工具',
   sideChatOtherSub: '由其他智能体回答 · 临时会话',
   sideChatClear: '清除', sideChatUndo: '撤销',

@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react'
 import { create } from 'zustand'
 import { browserProfileHostName } from '@shared/browser'
+import { useShallow } from 'zustand/react/shallow'
 import {
   findHostWorkspace,
   resolveShownHostIds,
@@ -28,8 +29,9 @@ import { MANUAL_UNREAD_FEATURE } from '@shared/remote/protocol'
 import type { HostRelay } from '@shared/remote/relay'
 import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
+import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { isWeb } from '@renderer/lib/platform'
+import { isWeb, multiHost } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { syncHostPlatforms } from './host-platforms'
 import { useSettingsStore } from './settings'
@@ -55,6 +57,8 @@ export interface OtherHost {
   ssh?: SshRoute
   /** Local WSL 2 distribution on Windows. */
   wsl?: WslRoute
+  /** The device id it connects to other computers as, when it said. */
+  deviceId?: string
   /** Relay endpoints, cloud pool groups, and routing policy advertised by the host. */
   relay?: HostRelay
   /** Per-host relay route preference override. */
@@ -152,7 +156,7 @@ export async function updateSshHost(id: string, version: string): Promise<void> 
   try {
     result = await window.kettu.hosts.updateSsh(id)
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
+    const detail = errorMessage(error)
     result = { ok: false, reason: 'ssh_failed', detail }
   }
   setSshUpdate(id, result.ok ? null : { state: 'failed', version, result })
@@ -174,7 +178,7 @@ export async function updateWslHost(id: string, version: string): Promise<void> 
   try {
     result = await window.kettu.hosts.updateWsl(id)
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
+    const detail = errorMessage(error)
     result = { ok: false, reason: 'wsl_failed', detail }
   }
   setWslUpdate(id, result.ok ? null : { state: 'failed', version, result })
@@ -203,7 +207,8 @@ function toOtherHost(host: HostStatus): OtherHost {
     mergeStructural(prev.ssh, host.ssh) === prev.ssh &&
     mergeStructural(prev.wsl, host.wsl) === prev.wsl &&
     mergeStructural(prev.relay, host.relay) === prev.relay &&
-    prev.relayRoute === host.relayRoute
+    prev.relayRoute === host.relayRoute &&
+    prev.deviceId === host.deviceId
   ) {
     otherHostByStatus.set(host, prev)
     return prev
@@ -220,6 +225,7 @@ function toOtherHost(host: HostStatus): OtherHost {
     ...(host.wsl ? { wsl: host.wsl } : {}),
     ...(host.relay ? { relay: host.relay } : {}),
     ...(host.relayRoute !== undefined ? { relayRoute: host.relayRoute } : {}),
+    ...(host.deviceId ? { deviceId: host.deviceId } : {}),
   }
   otherHostByStatus.set(host, next)
   lastOtherHostById.set(host.id, next)
@@ -238,6 +244,8 @@ export function localHostLabel(
   fallback: string,
   bySystemName = false,
 ): string {
+  // In a browser the page's own host is another computer, which goes by its name.
+  if (isWeb && self?.name) return self.name
   const trimmed = customName?.trim()
   if (trimmed) return trimmed
   const selfName = self?.name?.trim()
@@ -258,6 +266,26 @@ export function nextLocalHostName(
 ): { changed: boolean; value: string | null } {
   const { changed, value } = resolveLocalHostNameCommit(currentCustomName, systemName, draft)
   return { changed, value }
+}
+
+/**
+ * The page's own host in a browser, as the other hosts are shown; null in the desktop app, whose
+ * own is this computer.
+ */
+export function useHomeHost(): OtherHost | null {
+  const host = useWebHostStore((s) => (isWeb ? s.host : null))
+  return useMemo(
+    () =>
+      host && {
+        id: host.id,
+        name: host.name,
+        platform: host.platform ?? 'linux',
+        ...(host.version ? { version: host.version } : {}),
+        connection: host.connection,
+        lastOnlineAt: host.lastOnlineAt,
+      },
+    [host],
+  )
 }
 
 /** Reactive label for this computer across sidebar headers and host selectors. */
@@ -596,23 +624,45 @@ export function useHostSupportsExistingWorktree(hostId: string | null): boolean 
   return remoteSupports
 }
 
-/** Whether `hostId` keeps the unread mark of a session in view; this computer's always does. */
-export function hostKeepsUnreadMarks(hostId: string | null): boolean {
-  if (hostId === null && !isWeb) return true
-  const connection =
-    hostId === null
-      ? useWebHostStore.getState().host?.connection
-      : useHostsStore.getState().status?.hosts?.find((host) => host.id === hostId)?.connection
-  return (
-    connection?.state === 'online' && connection.features?.includes(MANUAL_UNREAD_FEATURE) === true
-  )
+/** A session or task whose unread mark is to change. */
+export interface UnreadMarkTarget {
+  hostId: string | null
+  /** It is in view, where a host from before `MANUAL_UNREAD_FEATURE` drops the mark at once. */
+  shown: boolean
 }
 
-/** Reactive `hostKeepsUnreadMarks`. */
-export function useHostKeepsUnreadMarks(hostId: string | null): boolean {
-  const web = useWebHostStore(() => hostKeepsUnreadMarks(hostId))
-  const paired = useHostsStore(() => hostKeepsUnreadMarks(hostId))
-  return hostId === null ? web : paired
+/** Why a host cannot change an unread mark now: it is not connected, or its Kettu is too old. */
+export interface UnreadMarkBlock {
+  hostId: string | null
+  reason: 'offline' | 'outdated'
+}
+
+function unreadMarkBlock(
+  targets: readonly UnreadMarkTarget[],
+  unread: boolean,
+): UnreadMarkBlock | null {
+  for (const { hostId, shown } of targets) {
+    if (hostId === null && !isWeb) continue
+    const connection =
+      hostId === null
+        ? useWebHostStore.getState().host?.connection
+        : useHostsStore.getState().status?.hosts?.find((host) => host.id === hostId)?.connection
+    if (connection?.state !== 'online') return { hostId, reason: 'offline' }
+    if (unread && shown && !connection.features?.includes(MANUAL_UNREAD_FEATURE)) {
+      return { hostId, reason: 'outdated' }
+    }
+  }
+  return null
+}
+
+/** The first thing that keeps `targets` from being marked `unread`, or read; null when all can. */
+export function useUnreadMarkBlock(
+  targets: readonly UnreadMarkTarget[],
+  unread: boolean,
+): UnreadMarkBlock | null {
+  const find = () => unreadMarkBlock(targets, unread)
+  useWebHostStore(useShallow(find))
+  return useHostsStore(useShallow(find))
 }
 
 const welcomes = (connection: HostConnection | undefined, feature: string): boolean =>
@@ -702,14 +752,14 @@ export function initHosts(): void {
     const serialized = JSON.stringify(kept)
     if (serialized === lastKeptJson) return
     lastKeptJson = serialized
-    writeJson(KEPT_KEY, kept)
+    // A browser keeps its hosts with their keys, which the lock screen encrypts.
+    if (!isWeb) writeJson(KEPT_KEY, kept)
   })
 }
 
 /** Reads the status, as Settings does when it opens, which also reads the computer's model. */
 export async function loadHosts(): Promise<void> {
-  // The web client reaches only the host that served it.
-  if (isWeb) return
+  if (!multiHost) return
   try {
     noteStatus(await window.kettu.hosts.status())
   } catch (error) {
@@ -723,6 +773,7 @@ let rediscover = false
 
 /** Lists the account's hosts again. */
 export function loadDiscovered(): Promise<void> {
+  // A browser lists them on its pairing page.
   if (isWeb) return Promise.resolve()
   if (discovering) {
     rediscover = true

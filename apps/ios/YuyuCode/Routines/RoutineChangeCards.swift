@@ -10,6 +10,7 @@ struct RoutineChangeCard: View {
   @Environment(\.answersInDock) private var answersInDock
   @Environment(AppModel.self) private var app
   @State private var busy: String?
+  @State private var foldGate = RequestFoldGate()
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -56,6 +57,7 @@ struct RoutineChangeCard: View {
           .padding(.bottom, 12)
         CardRule()
         AnswerButtons(answers: answers, busy: busy) { item in
+          if item.id == "confirm", foldGate.revealIfFolded() { return }
           busy = item.id
           Task {
             await model.answerRoutineChange(entry.id, decision: item.id == "confirm" ? .confirm : .decline)
@@ -66,6 +68,8 @@ struct RoutineChangeCard: View {
         .padding(10)
       }
     }
+    .environment(\.requestFoldGate, foldGate)
+    .onChange(of: entry.id) { _, currentId in foldGate.reset(keeping: currentId) }
     .requestCard()
     .waitingCard(true)
     .accessibilityElement(children: .contain)
@@ -111,13 +115,27 @@ struct RoutineChangeCard: View {
 struct RoutineChangeDock: View {
   let entry: RoutineChangeEntry
   let host: HostModel
+  @Environment(\.requestFoldGate) private var foldGate
   @State private var promptExpanded = false
+  @State private var promptShownSample = FoldHeightSample()
+  @State private var promptWholeSample = FoldHeightSample()
+
+  private var promptShownHeight: Double { promptShownSample.height(for: entry.id) }
+  private var promptWholeHeight: Double { promptWholeSample.height(for: entry.id) }
+
+  private var promptWhole: Bool {
+    guard showPrompt else { return true }
+    return AskedSubject.isTextWhole(
+      shownHeight: promptShownHeight, wholeHeight: promptWholeHeight,
+      isLong: promptIsLong, isExpanded: promptExpanded)
+  }
 
   private enum Field: Hashable {
     case name
     case enabled
     case schedule
     case project
+    case readRoots
     case agent
     case scope
     case permissionMode
@@ -136,6 +154,19 @@ struct RoutineChangeDock: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
       DockFacts {
+        if entry.isOutsideHold {
+          DockFact(label: Text("Source"), width: 86, compact: true) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+              Image(icon: .alert)
+                .font(Typography.icon(13))
+                .foregroundStyle(Palette.warning)
+              Text("From an outside message", tableName: "Yuyu")
+                .fontWeight(.medium)
+                .foregroundStyle(Palette.warning)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+        }
         ForEach(rows) { row in
           DockFact(label: label(for: row.field), width: 86, compact: true) {
             rowValue(row)
@@ -149,7 +180,7 @@ struct RoutineChangeDock: View {
       }
       if let note = footerNote {
         note
-          .font(Typography.scaled(13, relativeTo: .footnote))
+          .yuyuFont(.scaled(13, relativeTo: .footnote))
           .foregroundStyle(Palette.ink2)
           .lineSpacing(2)
           .fixedSize(horizontal: false, vertical: true)
@@ -160,9 +191,10 @@ struct RoutineChangeDock: View {
 
   @ViewBuilder private func rowValue(_ row: Row) -> some View {
     if let from = row.from {
-      let oldText = Text(verbatim: from).strikethrough(color: Palette.ink3).foregroundStyle(Palette.ink3)
+      let oldText = Text(verbatim: VisibleText.marked(from))
+        .strikethrough(color: Palette.ink3).foregroundStyle(Palette.ink3)
       let arrow = Text(verbatim: " → ").foregroundStyle(Palette.ink3)
-      let newText = Text(verbatim: row.to)
+      let newText = Text(verbatim: VisibleText.marked(row.to))
         .fontWeight(.medium)
         .foregroundStyle(row.danger ? Palette.dangerStrong : Palette.ink)
       Text("\(oldText)\(arrow)\(newText)")
@@ -170,10 +202,10 @@ struct RoutineChangeDock: View {
     } else if row.field == .agent {
       HStack(spacing: 5) {
         AgentMark(entry.routine.agentId, size: 14)
-        Text(verbatim: row.to).fixedSize(horizontal: false, vertical: true)
+        Text(verbatim: VisibleText.marked(row.to)).fixedSize(horizontal: false, vertical: true)
       }
     } else {
-      Text(verbatim: row.to)
+      Text(verbatim: VisibleText.marked(row.to))
         .fontWeight(row.field == .name ? .medium : .regular)
         .foregroundStyle(row.danger ? Palette.dangerStrong : Palette.ink)
         .fixedSize(horizontal: false, vertical: true)
@@ -181,42 +213,74 @@ struct RoutineChangeDock: View {
   }
 
   @ViewBuilder private var promptValue: some View {
-    VStack(alignment: .leading, spacing: 4) {
+    let entryId = entry.id
+    let promptTexts = VStack(alignment: .leading, spacing: 4) {
       if promptChanged, let prior = entry.before?.prompt, !prior.isEmpty {
-        Text(verbatim: prior)
+        Text(verbatim: VisibleText.marked(prior))
           .strikethrough(color: Palette.ink3)
           .foregroundStyle(Palette.ink3)
-          .lineLimit(promptExpanded ? nil : 3)
           .fixedSize(horizontal: false, vertical: true)
       }
       if !entry.routine.prompt.isEmpty {
-        Text(verbatim: entry.routine.prompt)
-          .lineLimit(promptExpanded ? nil : 3)
+        Text(verbatim: VisibleText.marked(entry.routine.prompt))
           .fixedSize(horizontal: false, vertical: true)
       }
-      if promptIsLong {
+    }
+    VStack(alignment: .leading, spacing: 4) {
+      promptTexts
+        .lineLimit(promptExpanded ? nil : 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: FoldHeightSample.self, of: { FoldHeightSample(key: entryId, height: Double($0.size.height)) }) {
+          if !promptExpanded || promptShownSample.key != $0.key { promptShownSample = $0 }
+        }
+        .background(alignment: .top) {
+          if !promptIsLong {
+            promptTexts
+              .lineLimit(nil)
+              .fixedSize(horizontal: false, vertical: true)
+              .onGeometryChange(for: FoldHeightSample.self, of: { FoldHeightSample(key: entryId, height: Double($0.size.height)) }) {
+                promptWholeSample = $0
+              }
+              .hidden()
+              .accessibilityHidden(true)
+          }
+        }
+      if !promptWhole || promptExpanded || promptIsLong {
         Button {
-          promptExpanded.toggle()
+          withAnimation(.easeOut(duration: 0.2)) { promptExpanded.toggle() }
         } label: {
           Text(promptExpanded ? "Show less" : "Show all")
-            .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+            .yuyuFont(.scaled(12.5, .medium, relativeTo: .caption))
             .foregroundStyle(Palette.control)
         }
         .buttonStyle(.plain)
       }
     }
+    .onChange(of: entry.id) { old, new in
+      foldGate?.remove("routine-prompt:\(old)")
+      promptExpanded = false
+      foldGate?.report("routine-prompt:\(new)", whole: false) {
+        withAnimation(.easeOut(duration: 0.2)) { promptExpanded = true }
+      }
+    }
+    .onChange(of: promptWhole, initial: true) { _, next in
+      foldGate?.report("routine-prompt:\(entry.id)", whole: next) {
+        withAnimation(.easeOut(duration: 0.2)) { promptExpanded = true }
+      }
+    }
+    .onDisappear { foldGate?.remove("routine-prompt:\(entry.id)") }
   }
 
   private var fields: [Field] {
     switch entry.action {
     case .create:
-      [.name, .schedule, .project, .agent, .scope, .permissionMode, .allowSubsessions, .timeLimit]
+      [.name, .schedule, .project, .readRoots, .agent, .scope, .permissionMode, .allowSubsessions, .timeLimit]
     case .update:
-      [.name, .enabled, .schedule, .project, .agent, .scope, .permissionMode, .allowSubsessions, .timeLimit]
+      [.name, .enabled, .schedule, .project, .readRoots, .agent, .scope, .permissionMode, .allowSubsessions, .timeLimit]
     case .delete:
       [.name, .schedule, .project, .agent]
     case .run:
-      [.name, .scope, .permissionMode, .allowSubsessions]
+      [.name, .readRoots, .scope, .permissionMode, .allowSubsessions]
     }
   }
 
@@ -224,6 +288,7 @@ struct RoutineChangeDock: View {
     var out: [Row] = []
     for field in fields {
       if entry.before == nil {
+        if field == .readRoots && entry.routine.normalizedReadRoots.isEmpty { continue }
         if field == .permissionMode && entry.routine.permissionMode == nil { continue }
         if field == .allowSubsessions && entry.routine.allowSubsessions != true { continue }
       }
@@ -275,6 +340,7 @@ struct RoutineChangeDock: View {
     case .enabled: Text("State")
     case .schedule: Text("Schedule")
     case .project: Text("Project")
+    case .readRoots: Text("Read-only folders", tableName: "Yuyu")
     case .agent: Text("Agent")
     case .scope: Text("Permissions")
     case .permissionMode: Text("Session permission mode")
@@ -293,6 +359,9 @@ struct RoutineChangeDock: View {
       return RoutineFormat.words(routine.schedule)
     case .project:
       return routine.projectPath.map(host.projectName) ?? String(localized: "No project")
+    case .readRoots:
+      let roots = routine.normalizedReadRoots
+      return roots.isEmpty ? String(localized: "None") : roots.joined(separator: "\n")
     case .agent:
       return [host.agentName(routine.agentId), routine.model, routine.effort]
         .compactMap(\.self)
@@ -398,22 +467,5 @@ struct RoutineChangeLine: View {
     case .failed(let message)? where !message.isEmpty: [message]
     default: []
     }
-  }
-}
-
-/// Opens a single routine's page pushed directly from a session thread card or settled line.
-struct RoutineRouteView: View {
-  let host: HostModel
-  let routineId: String
-  @Environment(\.dismiss) private var dismiss
-  @State private var store = RoutinesStore()
-
-  var body: some View {
-    RoutinePage(store: store, host: host, routineId: routineId) { dismiss() }
-      .task(id: host.id) {
-        let updates = host.updates()
-        if host.state.isConnected { await store.load(host) }
-        await store.follow(host, updates: updates)
-      }
   }
 }

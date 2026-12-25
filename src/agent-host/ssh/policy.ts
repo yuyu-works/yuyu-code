@@ -4,7 +4,6 @@
 
 import { randomUUID } from 'node:crypto'
 import {
-  detectHighRiskSshCommand,
   SSH_CANARY_THRESHOLD,
   type HighRiskMatch,
   type ManagedSshServer,
@@ -13,6 +12,7 @@ import {
   type SshLeaseDurationMinutes,
   type SshServerTier,
 } from '@shared/ssh-vault'
+import { detectHighRiskSshCommand } from './command-risk'
 
 /** Simplified permission bucket mapped from the active session's harness mode. */
 export type SshSessionMode = 'full_access' | 'auto' | 'ask' | 'plan' | 'unknown'
@@ -34,9 +34,11 @@ export function evaluateSshExecPolicy(options: {
   unattended: boolean
   servers: readonly ManagedSshServer[]
   command: string
+  /** The folder it runs in; the user's home without one. */
+  cwd?: string
 }): SshExecPolicyDecision {
   const hasProduction = options.servers.some((s) => s.tier === 'production')
-  const highRiskMatches = detectHighRiskSshCommand(options.command)
+  const highRiskMatches = detectHighRiskSshCommand(options.command, options.cwd)
   const defaultCanary = options.servers.length > SSH_CANARY_THRESHOLD
 
   if (options.unattended) {

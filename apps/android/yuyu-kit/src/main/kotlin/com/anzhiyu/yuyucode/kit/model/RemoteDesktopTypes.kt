@@ -255,6 +255,13 @@ data class RemoteDesktopHostStatus(
     val viewerCount: Int,
     val agentOperator: RemoteDesktopAgentOperator?,
 ) {
+    /**
+     * True when this host allows remote control. That is turned on at the host itself, so until then
+     * the app shows nothing of it.
+     */
+    val isOffered: Boolean
+        get() = supported && installed && enabled
+
     /** True when this host can immediately accept a remote desktop viewer session. */
     val isReady: Boolean
         get() = supported && installed && enabled && permissionsReady

@@ -1122,26 +1122,31 @@ public struct BotLimits: Codable, Hashable, Sendable {
   public var timeLimitMinutes: Int?
   /// 无人值守来回唤醒次数上限；`nil` 表示无限制。
   public var maxUnattendedRounds: Int?
+  /// 工作会话无活动超时上限（分钟）；`nil` 表示不限制。
+  public var inactivityLimitMinutes: Int?
 
-  /// 默认限额配置：四项全部为 `nil`（无限制）。
+  /// 默认限额配置：全部为 `nil`（无限制）。
   public static let standard = BotLimits()
 
-  /// 四项限额是否全部处于无限制状态。
+  /// 全部限额是否处于无限制状态。
   public var isUnlimited: Bool {
     maxConcurrent == nil && maxDaily == nil && timeLimitMinutes == nil && maxUnattendedRounds == nil
+      && inactivityLimitMinutes == nil
   }
 
   enum CodingKeys: String, CodingKey {
-    case maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds
+    case maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds, inactivityLimitMinutes
   }
 
   public init(
-    maxConcurrent: Int? = nil, maxDaily: Int? = nil, timeLimitMinutes: Int? = nil, maxUnattendedRounds: Int? = nil
+    maxConcurrent: Int? = nil, maxDaily: Int? = nil, timeLimitMinutes: Int? = nil, maxUnattendedRounds: Int? = nil,
+    inactivityLimitMinutes: Int? = nil
   ) {
     self.maxConcurrent = maxConcurrent
     self.maxDaily = maxDaily
     self.timeLimitMinutes = timeLimitMinutes
     self.maxUnattendedRounds = maxUnattendedRounds
+    self.inactivityLimitMinutes = inactivityLimitMinutes
   }
 
   public init(from decoder: any Decoder) throws {
@@ -1151,6 +1156,7 @@ public struct BotLimits: Codable, Hashable, Sendable {
     maxDaily = try c.decodeIfPresent(Int.self, forKey: .maxDaily)
     timeLimitMinutes = try c.decodeIfPresent(Int.self, forKey: .timeLimitMinutes)
     maxUnattendedRounds = try c.decodeIfPresent(Int.self, forKey: .maxUnattendedRounds)
+    inactivityLimitMinutes = try c.decodeIfPresent(Int.self, forKey: .inactivityLimitMinutes)
   }
 
   public func encode(to encoder: any Encoder) throws {
@@ -1175,6 +1181,9 @@ public struct BotLimits: Codable, Hashable, Sendable {
       try c.encode(maxUnattendedRounds, forKey: .maxUnattendedRounds)
     } else {
       try c.encodeNil(forKey: .maxUnattendedRounds)
+    }
+    if let inactivityLimitMinutes {
+      try c.encode(inactivityLimitMinutes, forKey: .inactivityLimitMinutes)
     }
   }
 }
@@ -1224,7 +1233,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var collab: BotCollab?
   /// Routing metadata for Personal Agent auto-dispatch (nil on older hosts).
   public var routing: BotRoutingProfile?
-  /// Whether project work sessions appear under their projects; defaults to true when nil.
+  /// Whether project work sessions appear under their projects; off when nil.
   public var showWorkInProjects: Bool?
   /// ROLE.md 最近一次修改时间。
   public var roleChangedAt: Double?
@@ -1341,7 +1350,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? "claude-code"
     model = try c.decodeIfPresent(String.self, forKey: .model)
     effort = try c.decodeIfPresent(String.self, forKey: .effort)
-    grants = try? c.decodeIfPresent([BotGrant].self, forKey: .grants)
+    grants = BotGrant.decodeLenientArray(from: c, forKey: .grants)
     authorizedHosts = try c.decodeIfPresent([BotAuthorizedHost].self, forKey: .authorizedHosts)
     unassignedTargetPolicy = try c.decodeIfPresent(BotUnassignedTargetPolicy.self, forKey: .unassignedTargetPolicy)
     targetMode = try c.decodeIfPresent(BotTargetMode.self, forKey: .targetMode)
@@ -1402,8 +1411,9 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   /// Whether private mode is enabled.
   public var isPrivate: Bool { collab?.isPrivate == true }
 
-  /// Whether this Bot's project work sessions appear under their projects (defaults to true when nil).
-  public var showsWorkInProjects: Bool { showWorkInProjects != false }
+  /// Whether this Bot's project work sessions appear under their projects unless a session says
+  /// otherwise (defaults to false when nil, as on the computer).
+  public var showsWorkInProjects: Bool { showWorkInProjects == true }
 
   /// 生效中的统一授权列表（旧主机未下发 `grants` 时由 `authorizedHosts` 和 `scope` 推导）。
   public var effectiveGrants: [BotGrant] {
@@ -1742,7 +1752,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     effort = try c.decodeIfPresent(String.self, forKey: .effort)
     clearModel = (try? c.decodeNil(forKey: .model)) == true && model == nil
     clearEffort = (try? c.decodeNil(forKey: .effort)) == true && effort == nil
-    grants = try? c.decodeIfPresent([BotGrant].self, forKey: .grants)
+    grants = BotGrant.decodeLenientArray(from: c, forKey: .grants)
     authorizedHosts = try c.decodeIfPresent([BotAuthorizedHost].self, forKey: .authorizedHosts)
     unassignedTargetPolicy = try c.decodeIfPresent(BotUnassignedTargetPolicy.self, forKey: .unassignedTargetPolicy)
     targetMode = try c.decodeIfPresent(BotTargetMode.self, forKey: .targetMode)
@@ -2527,6 +2537,14 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+/// Where a Bot's work session shows: with its Bot alone, or under its project too.
+public enum BotWorkVisibility: String, Codable, Hashable, Sendable {
+  case botPrivate = "bot_private"
+  case project
+
+  public init(from decoder: any Decoder) throws { try self.init(lenient: decoder, or: .botPrivate) }
+}
+
 /// Bot ownership metadata carried on `SessionSummary` and `SessionView`.
 public struct BotSessionRef: Codable, Hashable, Sendable {
   public enum Role: String, Codable, Hashable, Sendable {
@@ -2546,10 +2564,12 @@ public struct BotSessionRef: Codable, Hashable, Sendable {
   public var botName: String?
   public var botHandle: String?
   public var sourceKind: BotRequestSourceKind?
+  /// Where a work session shows; nil follows the Bot's own setting.
+  public var visibility: BotWorkVisibility?
 
   public init(
     botId: String, role: Role, requestId: String? = nil, homeHostId: String? = nil, botName: String? = nil,
-    botHandle: String? = nil, sourceKind: BotRequestSourceKind? = nil
+    botHandle: String? = nil, sourceKind: BotRequestSourceKind? = nil, visibility: BotWorkVisibility? = nil
   ) {
     self.botId = botId
     self.role = role
@@ -2558,6 +2578,7 @@ public struct BotSessionRef: Codable, Hashable, Sendable {
     self.botName = botName
     self.botHandle = botHandle
     self.sourceKind = sourceKind
+    self.visibility = visibility
   }
 }
 
@@ -2812,6 +2833,59 @@ public struct BotChangeEntry: Decodable, Hashable, Sendable {
     case decline
   }
 
+  /// A skill or MCP server listed on a Bot's own tools (`bot-tools.ts`).
+  public struct ToolItem: Codable, Hashable, Sendable, Identifiable {
+    public enum Kind: String, Codable, Hashable, Sendable {
+      case skill
+      case mcp
+
+      public init(from decoder: any Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let raw = try c.decode(String.self)
+        guard let parsed = Kind(rawValue: raw) else {
+          throw DecodingError.dataCorruptedError(
+            in: c, debugDescription: "Unknown BotChangeEntry.ToolItem.Kind: \(raw)")
+        }
+        self = parsed
+      }
+    }
+
+    public var kind: Kind
+    public var id: String
+    public var name: String
+    public var title: String?
+    public var source: String
+    public var via: String?
+
+    public var key: String { "\(kind.rawValue):\(id)" }
+
+    public var displayTitle: String {
+      if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return title }
+      return name
+    }
+
+    public init(
+      kind: Kind, id: String, name: String, title: String? = nil, source: String = "", via: String? = nil
+    ) {
+      self.kind = kind
+      self.id = id
+      self.name = name
+      self.title = title
+      self.source = source
+      self.via = via
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .mcp
+      id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+      name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+      title = try c.decodeIfPresent(String.self, forKey: .title)
+      source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+      via = try c.decodeIfPresent(String.self, forKey: .via)
+    }
+  }
+
   public struct CardFields: Codable, Hashable, Sendable {
     public var name: String
     public var handle: String
@@ -2825,16 +2899,55 @@ public struct BotChangeEntry: Decodable, Hashable, Sendable {
     public var targets: [BotTargetRef]
     public var scope: PermissionScope
     public var limits: BotLimits
+    public var ownTools: [ToolItem]?
+    public var installedTools: Bool?
+    public var showWorkInProjects: Bool?
     public var roleMarkdown: String?
     public var keepSessions: Bool?
+    /// Legacy fields we don't render diffs for individually (kept to detect unshown differences).
+    public var unassignedTargetPolicy: String?
+    public var targetMode: String?
+    /// True when the host sent a non-null `grants` payload that failed to decode (e.g. an unknown grant kind).
+    public var hasUnreadableGrants: Bool
+    /// True when the host sent a non-null `ownTools` payload that failed to decode (e.g. malformed or unknown kind).
+    public var hasUnreadableOwnTools: Bool
+    /// Any additional keys sent by a newer host that this version does not know how to render.
+    public var unknownFields: [String: JSONValue]
+
+    private enum CodingKeys: String, CodingKey {
+      case name, handle, description, avatar, agentId, model, effort, grants, authorizedHosts
+      case targets, scope, limits, ownTools, installedTools, showWorkInProjects, roleMarkdown, keepSessions
+      case unassignedTargetPolicy, targetMode
+    }
+
+    private struct DynamicKey: CodingKey {
+      var stringValue: String
+      var intValue: Int? { nil }
+      init?(stringValue: String) { self.stringValue = stringValue }
+      init?(intValue: Int) { nil }
+    }
+
+    private static let knownKeys: Set<String> = [
+      "name", "handle", "description", "avatar", "agentId", "model", "effort", "grants",
+      "authorizedHosts", "targets", "scope", "limits", "ownTools", "installedTools",
+      "showWorkInProjects", "roleMarkdown", "keepSessions", "unassignedTargetPolicy", "targetMode",
+    ]
+
+    private static let knownLimitKeys: Set<String> = [
+      "maxConcurrent", "maxDaily", "timeLimitMinutes", "maxUnattendedRounds", "inactivityLimitMinutes",
+    ]
 
     public init(
       name: String, handle: String, description: String = "",
       avatar: BotAvatar = .preset(preset: .fox, palette: .fox), agentId: String = "claude-code",
       model: String? = nil, effort: String? = nil, grants: [BotGrant]? = nil,
       authorizedHosts: [BotAuthorizedHost]? = nil, targets: [BotTargetRef] = [],
-      scope: PermissionScope = .standard, limits: BotLimits = .standard, roleMarkdown: String? = nil,
-      keepSessions: Bool? = nil
+      scope: PermissionScope = .standard, limits: BotLimits = .standard,
+      ownTools: [ToolItem]? = nil, installedTools: Bool? = nil, showWorkInProjects: Bool? = nil,
+      roleMarkdown: String? = nil, keepSessions: Bool? = nil,
+      unassignedTargetPolicy: String? = nil, targetMode: String? = nil,
+      unknownFields: [String: JSONValue] = [:], hasUnreadableGrants: Bool = false,
+      hasUnreadableOwnTools: Bool = false
     ) {
       self.name = name
       self.handle = handle
@@ -2848,8 +2961,16 @@ public struct BotChangeEntry: Decodable, Hashable, Sendable {
       self.targets = targets
       self.scope = scope
       self.limits = limits
+      self.ownTools = ownTools
+      self.installedTools = installedTools
+      self.showWorkInProjects = showWorkInProjects
       self.roleMarkdown = roleMarkdown
       self.keepSessions = keepSessions
+      self.unassignedTargetPolicy = unassignedTargetPolicy
+      self.targetMode = targetMode
+      self.hasUnreadableGrants = hasUnreadableGrants
+      self.hasUnreadableOwnTools = hasUnreadableOwnTools
+      self.unknownFields = unknownFields
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2861,13 +2982,82 @@ public struct BotChangeEntry: Decodable, Hashable, Sendable {
       agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? "claude-code"
       model = try c.decodeIfPresent(String.self, forKey: .model)
       effort = try c.decodeIfPresent(String.self, forKey: .effort)
-      grants = try? c.decodeIfPresent([BotGrant].self, forKey: .grants)
+      if c.contains(.grants), (try? c.decodeNil(forKey: .grants)) != true {
+        if let rawGrants = try? c.decode(JSONValue.self, forKey: .grants),
+          !BotGrant.hasUnreadableGrants(in: rawGrants),
+          let decoded = try? c.decode([BotGrant].self, forKey: .grants)
+        {
+          grants = decoded
+          hasUnreadableGrants = false
+        } else {
+          grants = nil
+          hasUnreadableGrants = true
+        }
+      } else {
+        grants = nil
+        hasUnreadableGrants = false
+      }
       authorizedHosts = try? c.decodeIfPresent([BotAuthorizedHost].self, forKey: .authorizedHosts)
       targets = try c.decodeIfPresent([BotTargetRef].self, forKey: .targets) ?? []
       scope = try c.decodeIfPresent(PermissionScope.self, forKey: .scope) ?? .standard
       limits = try c.decodeIfPresent(BotLimits.self, forKey: .limits) ?? .standard
+      if c.contains(.ownTools), (try? c.decodeNil(forKey: .ownTools)) != true {
+        do {
+          ownTools = try c.decode([ToolItem].self, forKey: .ownTools)
+          hasUnreadableOwnTools = false
+        } catch {
+          ownTools = nil
+          hasUnreadableOwnTools = true
+        }
+      } else {
+        ownTools = nil
+        hasUnreadableOwnTools = false
+      }
+      installedTools = try c.decodeIfPresent(Bool.self, forKey: .installedTools)
+      showWorkInProjects = try c.decodeIfPresent(Bool.self, forKey: .showWorkInProjects)
       roleMarkdown = try c.decodeIfPresent(String.self, forKey: .roleMarkdown)
       keepSessions = try c.decodeIfPresent(Bool.self, forKey: .keepSessions)
+      unassignedTargetPolicy = try c.decodeIfPresent(String.self, forKey: .unassignedTargetPolicy)
+      targetMode = try c.decodeIfPresent(String.self, forKey: .targetMode)
+      var extras: [String: JSONValue] = [:]
+      if let dyn = try? decoder.container(keyedBy: DynamicKey.self) {
+        for key in dyn.allKeys where !Self.knownKeys.contains(key.stringValue) {
+          if let value = try? dyn.decode(JSONValue.self, forKey: key), value != .null {
+            extras[key.stringValue] = value
+          }
+        }
+      }
+      if let rawLimits = try? c.decodeIfPresent(JSONValue.self, forKey: .limits),
+        case .object(let limitDict) = rawLimits
+      {
+        for (k, v) in limitDict where !Self.knownLimitKeys.contains(k) && v != .null {
+          extras["limits.\(k)"] = v
+        }
+      }
+      unknownFields = extras
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(name, forKey: .name)
+      try c.encode(handle, forKey: .handle)
+      try c.encode(description, forKey: .description)
+      try c.encode(avatar, forKey: .avatar)
+      try c.encode(agentId, forKey: .agentId)
+      try c.encodeIfPresent(model, forKey: .model)
+      try c.encodeIfPresent(effort, forKey: .effort)
+      try c.encodeIfPresent(grants, forKey: .grants)
+      try c.encodeIfPresent(authorizedHosts, forKey: .authorizedHosts)
+      try c.encode(targets, forKey: .targets)
+      try c.encode(scope, forKey: .scope)
+      try c.encode(limits, forKey: .limits)
+      try c.encodeIfPresent(ownTools, forKey: .ownTools)
+      try c.encodeIfPresent(installedTools, forKey: .installedTools)
+      try c.encodeIfPresent(showWorkInProjects, forKey: .showWorkInProjects)
+      try c.encodeIfPresent(roleMarkdown, forKey: .roleMarkdown)
+      try c.encodeIfPresent(keepSessions, forKey: .keepSessions)
+      try c.encodeIfPresent(unassignedTargetPolicy, forKey: .unassignedTargetPolicy)
+      try c.encodeIfPresent(targetMode, forKey: .targetMode)
     }
   }
 
@@ -2890,6 +3080,12 @@ public struct BotChangeEntry: Decodable, Hashable, Sendable {
   public var outcome: Outcome?
   public var device: FromDevice?
   public var after: String?
+
+  /// Whether confirming this change grants Full access to any project, folder, computer, or SSH exec server.
+  public var grantsFullAccess: Bool {
+    guard action != .delete else { return false }
+    return (bot.grants ?? []).contains(where: \.isFullAccess)
+  }
 
   enum CodingKeys: String, CodingKey {
     case id, action, botId, bot, before, sessions, proposer, expiresAt, outcome, device, after

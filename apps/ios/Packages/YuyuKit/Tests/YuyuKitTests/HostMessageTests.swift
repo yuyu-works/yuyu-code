@@ -128,6 +128,49 @@ import Testing
     }
   }
 
+  @Test func quickPermissionOptionsFollowStyleWithoutMislabelingDenyOrAlwaysAllow() async throws {
+    let waiting: JSONObject = [
+      "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1", "title": "Fix login",
+      "body": "Wants to run pnpm test",
+      "quickOptions": [
+        "target": "permission", "total": 3,
+        "items": [
+          ["id": "allow_once", "label": "Allow once", "style": "allow"],
+          ["id": "reject", "label": "Deny", "style": "deny"],
+          ["id": "allow_always", "label": "Always allow", "style": "recommended"],
+        ],
+      ],
+    ]
+    let normalStyle: JSONObject = [
+      "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-2", "title": "Fix login",
+      "body": "Wants to run pnpm test",
+      "quickOptions": [
+        "target": "permission", "total": 3,
+        "items": [
+          ["id": "allow_always", "label": "Always allow in this project", "style": "normal"],
+          ["id": "reject", "label": "Deny", "style": "normal"],
+          ["id": "custom_rule", "label": "Allow rule", "style": "normal"],
+        ],
+      ],
+    ]
+    try await inChinese {
+      let labels = try #require(LiveActivityShown(try push(waiting)).facts.quickOptions?.items.map(\.label))
+      #expect(labels == ["允许一次", "拒绝", "Always allow"])
+      #expect(labels.filter { $0 == "允许一次" }.count == 1)
+
+      let normalLabels = try #require(LiveActivityShown(try push(normalStyle)).facts.quickOptions?.items.map(\.label))
+      #expect(normalLabels == ["Always allow in this project", "拒绝", "Allow rule"])
+    }
+    try await inEnglish {
+      let labels = try #require(LiveActivityShown(try push(waiting)).facts.quickOptions?.items.map(\.label))
+      #expect(labels == ["Allow once", "Deny", "Always allow"])
+      #expect(labels.filter { $0 == "Allow once" }.count == 1)
+
+      let normalLabels = try #require(LiveActivityShown(try push(normalStyle)).facts.quickOptions?.items.map(\.label))
+      #expect(normalLabels == ["Always allow in this project", "Deny", "Allow rule"])
+    }
+  }
+
   @Test func wordsAPauseByItsWindowAndTime() async throws {
     // Noon on 5 March 2099 in UTC.
     let far: JSONValue = 4_076_395_200_000

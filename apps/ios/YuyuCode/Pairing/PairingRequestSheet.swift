@@ -220,7 +220,7 @@ struct PairingRequestSheet: View {
         } label: {
           HStack(spacing: 6) {
             if submitting && !submittingAdd {
-              DotMatrix(phase: .chase, size: 14, tint: Palette.danger)
+              DotMatrix(phase: .chase, size: 14, tint: Palette.denyInk)
             } else {
               Image(icon: .close).font(Typography.icon(16))
             }
@@ -228,7 +228,7 @@ struct PairingRequestSheet: View {
               .minimumScaleFactor(0.85)
           }
         }
-        .buttonStyle(.danger(.large, fill: true))
+        .buttonStyle(YuyuButtonStyle(kind: .deny, size: .large, fill: true))
         .frame(minWidth: 108)
         .disabled(submitting)
 
@@ -237,7 +237,7 @@ struct PairingRequestSheet: View {
         } label: {
           HStack(spacing: 6) {
             if submitting && submittingAdd {
-              DotMatrix(phase: .chase, size: 14, tint: Palette.primaryInk)
+              DotMatrix(phase: .chase, size: 14, tint: Palette.allowInk)
             } else {
               Image(icon: biometricIcon).font(Typography.icon(17))
             }
@@ -245,7 +245,7 @@ struct PairingRequestSheet: View {
               .minimumScaleFactor(0.85)
           }
         }
-        .buttonStyle(.primary(.large, fill: true))
+        .buttonStyle(YuyuButtonStyle(kind: .allow, size: .large, fill: true))
         .disabled(!canAllow)
       }
 

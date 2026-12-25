@@ -2,6 +2,7 @@ import type { ActiveControl, SurfaceControl } from './control'
 import type { HostStatus } from './remote/hosts'
 import { siteUrl } from './yuyu/brand'
 import { PRODUCT_NAME } from './yuyu/brand-text'
+import { cutText } from './whole-text'
 
 /** The partition every page in the side panel's browser uses, shared by all sessions. */
 export const BROWSER_PARTITION = 'persist:kettu-browser'
@@ -506,7 +507,7 @@ export function sessionBrowserTabsOf(
     url: normalizeSessionTabUrl(tab.url),
     title:
       typeof tab.title === 'string' && tab.title.length > 0
-        ? tab.title.slice(0, SESSION_BROWSER_TAB_LIMITS.title)
+        ? cutText(tab.title, SESSION_BROWSER_TAB_LIMITS.title)
         : null,
     active: tab.id === state.selected,
     by: tab.by === 'agent' ? 'agent' : 'user',

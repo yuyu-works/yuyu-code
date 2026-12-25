@@ -19,7 +19,9 @@ import { emptyPluginsFile } from '../plugins/store'
 import type { PluginApiCall } from './call'
 import { PluginHostClient } from './client'
 import { createPluginApi, type PluginApiDeps } from './functions'
+import { PageImages } from './page-images'
 import { PluginRefs } from './refs'
+import { ViewRefreshes } from './view-refreshes'
 import { PluginViews } from './views'
 
 const COMPAT = path.resolve('packages/plugin-api/compat')
@@ -127,6 +129,7 @@ async function install(folder: string, info: 'current' | 'legacy' | 'missing' = 
         { id: 's1', ...session },
         { id: 's2', ...session },
       ],
+      infos: { of: async (list: unknown[]) => list },
     },
     own: {
       setting: (pluginId: string, key: string) => plugins.settingValue(pluginId, key),
@@ -200,7 +203,7 @@ async function install(folder: string, info: 'current' | 'legacy' | 'missing' = 
   for (const { permissions, optionalPermissions, ...script } of scripts) {
     client.register(script, permissions, optionalPermissions)
   }
-  const asks = { client, locale: () => 'en', log: () => {} }
+  const asks = { client, locale: () => 'en' as const, log: () => {} }
   return {
     plugins,
     plan,
@@ -213,6 +216,19 @@ async function install(folder: string, info: 'current' | 'legacy' | 'missing' = 
       ...asks,
       views: (pluginId) => plugins.views(pluginId),
       actions: (pluginId) => plugins.actions(pluginId),
+      context: async () => null,
+      subjects: { of: async () => null },
+      images: new PageImages({
+        packageDir: () => null,
+        fetch: async () => null,
+        permissions: () => [],
+        customOrigins: () => [],
+      }),
+      page: async () => {
+        throw new Error('No custom page in compat test')
+      },
+      refreshes: new ViewRefreshes({ open: () => false, send: () => {} }),
+      note: () => {},
     }),
     refs: new PluginRefs({
       ...asks,

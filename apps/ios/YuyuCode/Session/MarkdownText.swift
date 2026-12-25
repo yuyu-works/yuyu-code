@@ -43,6 +43,8 @@ struct MarkdownText: View {
   var formulasBefore = 0
   /// Media files the parts above named, as `mediaFiles` gives them, which are not drawn again.
   var mediaBefore: Set<String> = []
+  /// The sessions a sent message references, whose places `markdown` holds.
+  var sent: SentSessions?
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.openPullRequest) private var openPullRequest
@@ -51,17 +53,22 @@ struct MarkdownText: View {
   @Environment(\.artifactLinkHost) private var artifactLinkHost
   @Environment(\.githubReferences) private var references
   @Environment(\.threadMarks) private var marks
+  @Environment(\.threadRefs) private var threadRefs
 
   var body: some View {
     let context = ReferenceContext(
       table: references, repository: projectPath.flatMap { references?.repositories[$0] }, session: pr,
       enabled: references != nil)
+    // Outside a thread nothing takes the sessions' places, so their titles do.
+    let markdown = threadRefs == nil ? sent?.mentions.restored(markdown) ?? markdown : markdown
     let linked = Self.linked(blocks ?? MarkdownBlock.text(markdown, keep: !streaming, streaming: streaming), context)
     // Without a computer to open an artifact on, its address stays the text it is.
     let titles = blocks != nil || ArtifactLink.isMentioned(in: markdown) ? artifactLinkHost?.artifactTitles : nil
     let titled = titles.flatMap { Self.titled(linked, $0) }
-    let parsed = titled ?? linked
-    let media = mediaUnder == nil ? [:] : Self.mediaByBlock(parsed, after: mediaBefore)
+    let written = titled ?? linked
+    // Before the references, whose titles are not the reply's words and name no media.
+    let media = mediaUnder == nil ? [:] : Self.mediaByBlock(written, after: mediaBefore)
+    let parsed = threadRefs.map { refs in written.map { Self.referring($0, refs, sent) } } ?? written
     let formulas = Self.formulaNumbers(parsed, after: formulasBefore)
     let inlineMath = Self.inlineFormulas(parsed)
     let dark = colorScheme == .dark
@@ -624,6 +631,26 @@ struct MarkdownText: View {
     }
   }
 
+  /// The block with the sessions and Bot requests it names put in as references.
+  private static func referring(
+    _ block: MarkdownBlock, _ refs: ThreadRefDirectory, _ sent: SentSessions?
+  ) -> MarkdownBlock {
+    var block = block
+    switch block.kind {
+    case .code:
+      if let sent { block.text = AttributedString(sent.mentions.restored(String(block.text.characters))) }
+    case .rule: break
+    case .table(var table):
+      table.header = table.header.map { refs.linking($0, sent: sent) }
+      table.rows = table.rows.map { $0.map { refs.linking($0, sent: sent) } }
+      let listDepth = block.listDepth
+      block = MarkdownBlock(id: block.id, kind: .table(table), text: block.text)
+      block.listDepth = listDepth
+    default: block.text = refs.linking(block.text, sent: sent)
+    }
+    return block
+  }
+
   /// The blocks with the references written in their prose made links.
   private static func linked(_ blocks: [MarkdownBlock], _ context: ReferenceContext) -> [MarkdownBlock] {
     guard context.enabled else { return blocks }
@@ -666,7 +693,8 @@ struct MarkdownText: View {
   /// A pull request, plugin link, or local file-path link opens in its viewer/sheet; web links ask
   /// before leaving the app.
   private var linkAction: OpenURLAction {
-    OpenURLAction { [openPullRequest, openPluginLink, openFileLink, artifactLinkHost] url in
+    OpenURLAction { [openPullRequest, openPluginLink, openFileLink, artifactLinkHost, threadRefs] url in
+      if threadRefs?.open(url) == true { return .handled }
       if let link = ArtifactLink(url), let host = artifactLinkHost, let app = host.app {
         app.openArtifact(link, on: host)
         return .handled
@@ -696,8 +724,25 @@ struct MarkdownText: View {
     let text = marks.apply(to: text)
     var parts: [Text] = []
     var first = leading && chips
+    var chip: (id: Int, parts: [Text])?
     for run in text.runs {
       var piece = AttributedString(text[run.range])
+      let ref = run[ThreadRefAttribute.self]
+      if let done = chip, done.id != ref?.chip {
+        parts.append(SentChips.session(done.parts))
+        chip = nil
+      }
+      if let ref {
+        first = false
+        let drawn = ref.text(
+          piece, points: UIFont.preferredFont(forTextStyle: .callout).pointSize, dark: colorScheme == .dark)
+        if chips, let id = ref.chip {
+          chip = (id, (chip?.parts ?? []) + [drawn])
+        } else {
+          parts.append(drawn)
+        }
+        continue
+      }
       if first, run.link == nil, run.inlinePresentationIntent?.contains(.code) != true,
         let (command, rest) = SentChips.command(piece)
       {
@@ -792,6 +837,7 @@ struct MarkdownText: View {
         parts.append(Text(piece))
       }
     }
+    if let chip { parts.append(SentChips.session(chip.parts)) }
     // Balanced binary reduction keeps `Text.Storage` depth O(log N) instead of O(N), preventing
     // main-thread `SIGSEGV` stack overflows on messages with thousands of inline runs or chips.
     return BalancedReduce.reduce(parts) { Text("\($0)\($1)") } ?? Text(verbatim: "")
@@ -1410,13 +1456,13 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
   }
 
   private static func parsePrepared(_ markdown: String) -> [MarkdownBlock] {
-    let prepared = MediaReferences.prepareMarkdown(markdown)
+    let prepared = EmptyRefLinks.marked(MediaReferences.prepareMarkdown(markdown))
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
     guard let parsed = try? AttributedString(markdown: prepared, options: options) else {
       return [MarkdownBlock(id: 0, kind: .paragraph, text: AttributedString(markdown))]
     }
-    return blocks(in: parsed)
+    return blocks(in: EmptyRefLinks.named(parsed))
   }
 
   /// The blocks of Markdown Foundation parsed already, by each run's presentation intent; a
@@ -1612,6 +1658,34 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     var text = text
     while text.characters.last == "\n" { text.characters.removeLast() }
     return text
+  }
+}
+
+/// A link to a session with no words, `[](kettu://…)`, which Foundation's parser drops with its
+/// address: marked before the parse, and its id put in after it, so the reference can take its place.
+nonisolated private enum EmptyRefLinks {
+  private static let mark = "\u{F8F2}"
+
+  static func marked(_ markdown: String) -> String {
+    guard markdown.contains("[](kettu://"), !markdown.contains(mark) else { return markdown }
+    return markdown.replacingOccurrences(of: "[](kettu://", with: "[\(mark)](kettu://")
+  }
+
+  static func named(_ parsed: AttributedString) -> AttributedString {
+    guard parsed.characters.contains(Character(mark)) else { return parsed }
+    var out = AttributedString()
+    for run in parsed.runs {
+      let text = String(parsed[run.range].characters)
+      guard text.contains(mark) else {
+        out += parsed[run.range]
+        continue
+      }
+      // In code the mark goes, which leaves the text as it was written.
+      let target = run.link.flatMap { ThreadRefs.parse(link: $0.absoluteString) }
+      let shown = text.replacingOccurrences(of: mark, with: target?.id ?? "")
+      out += AttributedString(shown, attributes: run.attributes)
+    }
+    return out
   }
 }
 

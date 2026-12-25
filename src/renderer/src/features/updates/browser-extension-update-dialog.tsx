@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { RingSpinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { isMac, isWindows } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -57,7 +58,7 @@ function renderInlineCodeText(text: string): ReactNode {
       return (
         <code
           key={index}
-          className="rounded-xs bg-(--bg-subtle) px-1 py-px font-mono text-[11.5px] text-(--text-primary)"
+          className="rounded-xs bg-(--bg-subtle) px-1 py-px font-mono text-[calc(11.5px*var(--ui-scale))] text-(--text-primary)"
         >
           {part.slice(1, -1)}
         </code>
@@ -198,8 +199,7 @@ export function BrowserExtensionUpdateDialog() {
   const reduceMotion = reduceMotionSetting === 'always' || prefersReducedMotion()
 
   const handleCopyManageUrl = (): void => {
-    void navigator.clipboard?.writeText(manageUrl)
-    setCopiedUrl(true)
+    void copyOrTell(manageUrl, () => setCopiedUrl(true))
   }
 
   const handleDownload = (): void => {
@@ -243,7 +243,7 @@ export function BrowserExtensionUpdateDialog() {
               <span className="grid size-10 place-items-center rounded-full bg-(--success-tint) text-(--success)">
                 <Glyph icon={Tick02Icon} size={20} />
               </span>
-              <p className="text-[14px] font-semibold text-(--shell-ink)">
+              <p className="text-[calc(14px*var(--ui-scale))] font-semibold text-(--shell-ink)">
                 {t('browserExtension.dialog.completedHeadline', { version: displayVersion })}
               </p>
               <p className="max-w-95 text-small leading-relaxed text-(--shell-muted)">
@@ -404,7 +404,7 @@ export function BrowserExtensionUpdateDialog() {
                         {item.tag && (
                           <span
                             className={cn(
-                              'mt-0.5 shrink-0 rounded-xs px-1.5 py-0.5 text-[10.5px] leading-none font-medium',
+                              'mt-0.5 shrink-0 rounded-xs px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] leading-none font-medium',
                               NOTE_TAG_TONE[item.tag],
                             )}
                           >

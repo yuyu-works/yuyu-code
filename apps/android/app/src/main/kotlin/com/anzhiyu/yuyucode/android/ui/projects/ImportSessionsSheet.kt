@@ -241,7 +241,7 @@ fun ImportSessionsSheet(
                                         }
                                         val statusLabel = when {
                                             st == null || (st.loading && st.sessions.isEmpty()) -> YuyuStrings.t("Reading…")
-                                            openSessions.isEmpty() -> YuyuStrings.t("None")
+                                            openSessions.isEmpty() -> YuyuStrings.t("None (value)")
                                             pickedCount > 0 -> YuyuStrings.tf("%d / %d selected", pickedCount, openSessions.size)
                                             else -> YuyuStrings.tf("%d to import", openSessions.size)
                                         }

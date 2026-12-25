@@ -58,6 +58,7 @@ export async function host(
   enabledDomains: ConfigSyncDomain[] = ['memory', 'optional', 'tasks-board'],
   threads: RoutinesDeps['threads'] = null,
   sessions: Partial<RoutinesDeps['sessions']> = {},
+  realBots?: AgentHostSyncBridgeDeps['bots'],
 ): Promise<TestHost> {
   const computer = await device()
   const root = computer.dir
@@ -116,7 +117,7 @@ export async function host(
   const bridge = new AgentHostSyncBridge({
     plugins: { listForSync: async () => [] },
     marketSkills: { exportCustomSkillsForSync: async () => [] },
-    bots: {
+    bots: realBots ?? {
       exportPersonasForSync: async () => bots,
       restoreSyncedBots: async () => {},
       hasSyncableBot: async (id: string) => bots.some(({ bot }) => bot.id === id),

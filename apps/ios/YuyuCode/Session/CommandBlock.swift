@@ -10,34 +10,11 @@ extension EnvironmentValues {
 enum ShellBlock {
   private static let posix: Set = ["sh", "bash", "zsh", "shell", "console", "shell-session", "shellsession"]
   private static let windows: Set = ["powershell", "pwsh", "ps1", "cmd", "bat"]
-  private static let transcripts: Set = ["console", "shell-session", "shellsession"]
 
   /// A fence of this language holds commands that run on the host's system.
   static func isCommand(_ language: String, onWindows: Bool) -> Bool {
     let language = language.lowercased()
     return posix.contains(language) || (onWindows && windows.contains(language))
-  }
-
-  /// A transcript's `$ ` lines, else the whole block.
-  static func command(_ code: String, language: String) -> String {
-    let text = code.hasSuffix("\n") ? String(code.dropLast()) : code
-    guard transcripts.contains(language.lowercased()) else { return text }
-    return text.split(separator: "\n", omittingEmptySubsequences: false)
-      .filter { $0.hasPrefix("$ ") }.map { String($0.dropFirst(2)) }.joined(separator: "\n")
-  }
-
-  /// Runs as shown or not at all: not empty, not too long, and no character one cannot see.
-  static func runnable(_ command: String) -> Bool {
-    guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, command.utf16.count <= 16 * 1024 else {
-      return false
-    }
-    return command.unicodeScalars.allSatisfy { scalar in
-      let value = scalar.value
-      if value == 0x09 || value == 0x0A { return true }
-      if value < 0x20 || (0x7F...0x9F).contains(value) { return false }
-      return ![0x00AD, 0x061C, 0x180E, 0xFEFF].contains(value) && !(0x200B...0x200F).contains(value)
-        && !(0x2028...0x202E).contains(value) && !(0x2060...0x206F).contains(value)
-    }
   }
 
   private static let notice = try? NSRegularExpression(
@@ -123,8 +100,9 @@ final class ReplyRuns {
   /// Types the block into a new terminal without Enter, and opens it for the user to check.
   func put(_ command: String) async {
     guard let terminals, let folder = model.folder else { return }
-    await terminals.create(in: folder, cols: 80, rows: 24, command: TerminalCommand(text: command, run: false))
-    if let id = terminals.selected(in: folder)?.id { openTerminal(id) }
+    let made = await terminals.create(
+      in: folder, sessionId: model.id, cols: 80, rows: 24, command: TerminalCommand(text: command, run: false))
+    if let made { openTerminal(made.id) }
   }
 
   /// A run ends when its command leaves the terminal's foreground, it exits or it closes; watched
@@ -199,10 +177,10 @@ struct CodeFrame: View {
   }
 }
 
-/// A shell block as a command bar: each line after a faint `$`, wrapped so all of it shows, with
-/// Copy and Run, whose menu has Run only and Put in terminal. Once run, the run's state follows
-/// under it: running, waiting for a password with Type password and Stop, or ended with Open
-/// terminal and Run again.
+/// A shell block as a command bar: each line after a faint `$`, or a transcript as it is written,
+/// wrapped so all of it shows, with Copy and Run, whose menu has Run only and Put in terminal. Once
+/// run, the run's state follows under it: running, waiting for a password with Type password and
+/// Stop, or ended with Open terminal and Run again.
 private struct CommandBlockView: View {
   let code: String
   let language: String
@@ -210,21 +188,21 @@ private struct CommandBlockView: View {
   let runs: ReplyRuns
   @State private var copied = false
 
-  private var command: String { ShellBlock.command(code, language: language) }
-
   var body: some View {
-    let command = command
+    let block = BlockCommand(code, language: language)
+    let command = block.run ?? ""
+    let lines = BlockCommand.lines(code, language: language)
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
     let run = runs.runs[command]
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .top, spacing: 10) {
         VStack(alignment: .leading, spacing: 3) {
-          ForEach(Array(command.split(separator: "\n", omittingEmptySubsequences: false).enumerated()), id: \.offset) {
-            _, line in
+          ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
             // A wrapped line goes on under the command, not under its `$`.
             HStack(alignment: .firstTextBaseline, spacing: 9) {
-              Text(verbatim: "$").foregroundStyle(.quaternary)
-              Text(verbatim: String(line)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+              if line.isPrompted { Text(verbatim: "$").foregroundStyle(.quaternary) }
+              Text(verbatim: line.text)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
           }
         }
@@ -233,7 +211,7 @@ private struct CommandBlockView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 7)
         Button {
-          UIPasteboard.general.string = command
+          UIPasteboard.general.string = block.copy
           copied = true
         } label: {
           Image(icon: copied ? .check : .copy).font(Typography.icon(13))
@@ -244,7 +222,7 @@ private struct CommandBlockView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(copied ? "Copied" : "Copy the command")
         .sensoryFeedback(.selection, trigger: copied)
-        if run == nil, runs.canRun, !incomplete, ShellBlock.runnable(command) { runButton(command) }
+        if run == nil, runs.canRun, !incomplete, block.run != nil { runButton(command) }
       }
       .padding(.leading, 13)
       .padding(.trailing, 8)

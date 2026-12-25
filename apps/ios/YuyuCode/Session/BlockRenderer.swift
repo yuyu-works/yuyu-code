@@ -196,6 +196,9 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
           resumeWaiters(for: next, with: existing)
           continue
         }
+        // A fling or a jump asks for all it passes. What is off screen again is asked for anew when it
+        // comes back, and does not hold up what the user sees now.
+        guard cache.isActive(next) || waiters[next] != nil else { continue }
         inFlightKey = next
         let outcome = await drawWithRetry(next)
         inFlightKey = nil

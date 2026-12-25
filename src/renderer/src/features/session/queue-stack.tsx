@@ -19,7 +19,7 @@ import {
   ArrowUpRight01Icon,
   Cancel01Icon,
   DragDropVerticalIcon,
-  PencilEdit02Icon,
+  Undo03Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { splitSessionMentionsPrompt } from '@shared/bot-session-mentions'
@@ -44,11 +44,13 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { fullTime, sentTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
+import { uiScale, useUiScale } from '@renderer/lib/ui-scale'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -76,6 +78,7 @@ import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } f
 import { settleQueuedRequest } from './queue-request'
 import { tightenQueueScroll } from './queue-stack-state'
 import { queuedAttachments, removeQueuedWithUndo } from './queue-undo'
+import { ThemedQueueCard } from './themed-queue-card'
 
 function promptText(item: QueuedPrompt): string {
   const raw = item.content
@@ -128,9 +131,9 @@ function decisionEventText(event: FromYuyuEvent | undefined, t: Translate): stri
   return null
 }
 
-const TAB = 58 // Card height as the tab, TUCK of it tucked behind the composer tray
-const ROW = 46 // Card height as an open row
-const STEP = 34 // Visible height of an open row above the one in front of it
+const BASE_TAB = 32 // Card height as the tab, over the TUCK of it behind the composer tray
+const BASE_STEP = 34 // Visible height of an open row above the one in front of it
+const ROW_LAP = 12 // How much of an open row lies behind the one in front of it
 const PEEK = 6 // Visible edge of a folded card above the one in front of it
 const INSET = 12 // Horizontal narrowing per layer back on each side
 const TUCK = 26 // Overlap tucked behind the tray top edge (.kettu-queue bottom margin)
@@ -165,7 +168,7 @@ function queueStackOpenRise(count: number): number {
   if (count <= 1) return 0
   const shown = Math.min(count, SHOWN)
   const foldedAbove = Math.min(Math.max(0, count - SHOWN), 3)
-  return (shown - 1) * STEP + foldedAbove * PEEK
+  return (shown - 1) * BASE_STEP * uiScale() + foldedAbove * PEEK
 }
 
 /**
@@ -194,6 +197,7 @@ export function QueueStack({
 }) {
   const { t } = useTranslation('session')
   const { t: own } = useTranslation('yuyu')
+  const cardTheme = useThemeComponent('composer.queue')
   const hostId = hostOfSession(session)
   const supportsReorder = useHostSupportsQueueReorder(hostId)
   const steering = useAgentsStore(
@@ -232,6 +236,9 @@ export function QueueStack({
     !runState.awaiting
   const n = queue.length
   const canReorder = supportsReorder && n > 1
+  const scale = useUiScale()
+  const step = BASE_STEP * scale
+  const tab = BASE_TAB * scale + TUCK
   const root = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -377,7 +384,7 @@ export function QueueStack({
   }, [max])
 
   // Where the held card is in view, by the pointer; past either end the list steps along.
-  const held = drag ? drag.from + (drag.startY - drag.y) / STEP : null
+  const held = drag ? drag.from + (drag.startY - drag.y) / step : null
   const past = held === null ? 0 : held > SHOWN - 0.6 ? 1 : held < -0.4 ? -1 : 0
   useEffect(() => {
     if (past === 0 || max === 0) return
@@ -503,7 +510,7 @@ export function QueueStack({
       // Scrolled past: slides down behind the composer tray.
       const d = -pos
       return {
-        y: d * STEP,
+        y: d * step,
         depth: 0,
         shape: 0,
         content: clamp(1 - d * 1.4, 0, 1),
@@ -516,12 +523,12 @@ export function QueueStack({
     if (pos <= last) {
       const lo = Math.floor(pos)
       const content = lerp(FADE[lo]!, FADE[Math.min(lo + 1, last)]!, pos - lo)
-      return { y: -pos * STEP, depth: pos, shape: Math.min(pos, 1), content, front, alpha: 1, z }
+      return { y: -pos * step, depth: pos, shape: Math.min(pos, 1), content, front, alpha: 1, z }
     }
     // Above the view: folds into up to three 6 px edges.
     const d = pos - last
     return {
-      y: -last * STEP - Math.min(d, 3) * PEEK,
+      y: -last * step - Math.min(d, 3) * PEEK,
       depth: last + Math.min(d, 3),
       shape: 1,
       content: FADE[last]! * clamp(1 - d, 0, 1),
@@ -633,7 +640,21 @@ export function QueueStack({
           const answeredAt =
             item.from?.event?.kind === 'inbox_answer' ? item.from.event.answeredAt : undefined
           const attachments = queuedAttachments(item).length
-          return (
+          const canSend = running && canInterruptOrSteer && canSendQueuedPromptNow(item)
+          const canEdit = !report && !item.kettu && !item.approval
+          const sendTip = t(steering ? 'queue.steer' : 'queue.stopAndSend')
+          const sendKeys =
+            canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
+          const from = [
+            item.device && t('queue.from', { device: item.device.name }),
+            item.from &&
+              !report &&
+              !decisionEvent &&
+              (item.from.bot?.name || item.from.title) &&
+              t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title }),
+            item.kettu && !report && !decisionEvent && t('queue.fromKettu'),
+          ].filter((one): one is string => !!one)
+          const card = (
             <div
               key={item.id}
               className="kettu-queue__card"
@@ -658,8 +679,8 @@ export function QueueStack({
                   transform: `translateY(${p.y}px)`,
                   left: p.depth * INSET,
                   right: p.depth * INSET,
-                  height: lerp(TAB, ROW, p.shape),
-                  paddingBottom: lerp(TUCK, ROW - STEP, p.shape),
+                  height: lerp(tab, step + ROW_LAP, p.shape),
+                  paddingBottom: lerp(TUCK, ROW_LAP, p.shape),
                   borderRadius: `${14 - 2 * p.shape}px ${14 - 2 * p.shape}px ${12 * p.shape}px ${12 * p.shape}px`,
                   opacity: p.alpha,
                   zIndex: p.z,
@@ -705,26 +726,15 @@ export function QueueStack({
                   )}
                 </span>
               )}
-              {item.device && (
-                <span className="kettu-queue__from">
-                  {t('queue.from', { device: item.device.name })}
+              {from.map((one) => (
+                <span key={one} className="kettu-queue__from">
+                  {one}
                 </span>
-              )}
-              {item.from &&
-                !report &&
-                !decisionEvent &&
-                (item.from.bot?.name || item.from.title) && (
-                  <span className="kettu-queue__from">
-                    {t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title })}
-                  </span>
-                )}
+              ))}
               {answeredAt !== undefined && (
                 <span className="kettu-queue__from tabular-nums" title={fullTime(answeredAt)}>
                   {sentTime(answeredAt)}
                 </span>
-              )}
-              {item.kettu && !report && !decisionEvent && (
-                <span className="kettu-queue__from">{t('queue.fromKettu')}</span>
               )}
               {i === 0 && queuePaused && (
                 <span className="kettu-queue__paused">
@@ -739,21 +749,19 @@ export function QueueStack({
                 <Glyph icon={ArrowUp01Icon} size={12} />
               </span>
               <span className="kettu-queue__actions">
-                {running && canInterruptOrSteer && canSendQueuedPromptNow(item) && (
+                {canSend && (
                   <QueueAction
                     label={t('queue.sendNow')}
-                    tip={t(steering ? 'queue.steer' : 'queue.stopAndSend')}
-                    shortcut={
-                      canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
-                    }
+                    tip={sendTip}
+                    shortcut={sendKeys}
                     onClick={() => sendNow(item)}
                   >
                     <ReturnGlyph />
                   </QueueAction>
                 )}
-                {!report && !item.kettu && !item.approval && (
+                {canEdit && (
                   <QueueAction label={t('queue.edit')} onClick={() => edit(item)}>
-                    <Glyph icon={PencilEdit02Icon} size={14} />
+                    <Glyph icon={Undo03Icon} size={14} />
                   </QueueAction>
                 )}
                 {canReorder && (
@@ -773,6 +781,57 @@ export function QueueStack({
                 </QueueAction>
               </span>
             </div>
+          )
+          if (!cardTheme) return card
+          const paused = i === 0 && queuePaused
+          return (
+            <ThemedQueueCard
+              key={item.id}
+              of={cardTheme}
+              card={card}
+              data={{
+                number: i + 1,
+                count: n,
+                text: text || (attachments === 0 && !report ? t('queue.attachment') : ''),
+                ...(from.length > 0 ? { from: from.join(' · ') } : {}),
+                paused,
+                front: p.front > 0.5,
+                shown: p.content,
+                open,
+                canSend,
+                canEdit,
+                words: {
+                  attachments:
+                    attachments > 0 ? t('queue.attachments', { count: attachments }) : '',
+                  count: t('queue.count', { count: n }),
+                  paused: t('queue.paused'),
+                  resume: t('queue.resume'),
+                },
+              }}
+              report={report && <QueueReportRow from={report} ended={report.ended} />}
+              send={
+                canSend
+                  ? {
+                      label: t('queue.sendNow'),
+                      tip: [sendTip, sendKeys && formatShortcut(sendKeys)]
+                        .filter(Boolean)
+                        .join(' '),
+                      onPress: () => sendNow(item),
+                    }
+                  : null
+              }
+              edit={
+                canEdit
+                  ? { label: t('queue.edit'), tip: t('queue.edit'), onPress: () => edit(item) }
+                  : null
+              }
+              remove={{
+                label: t('queue.remove'),
+                tip: t('queue.remove'),
+                onPress: () => remove(item),
+              }}
+              resume={paused ? { label: t('queue.resume'), onPress: resume } : null}
+            />
           )
         })}
       </div>

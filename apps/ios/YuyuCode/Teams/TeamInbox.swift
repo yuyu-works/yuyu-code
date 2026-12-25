@@ -11,44 +11,55 @@ struct TeamInboxGroup: View {
     let waiting = isDone ? [] : app.teams.waiting
     let handled = isDone ? app.teams.handled : []
     if !waiting.isEmpty || !handled.isEmpty {
-      HStack(spacing: 7) {
-        if !isDone { Circle().fill(Palette.attDot).frame(width: 7, height: 7) }
-        Text("Teams", tableName: "Yuyu")
-          .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink2)
-        Text(waiting.count + handled.count, format: .number)
-          .font(Typography.scaled(13.5, relativeTo: .footnote))
-          .foregroundStyle(Palette.faint)
-          .monospacedDigit()
-      }
-      .padding(.horizontal, 20)
-      .padding(.top, 18)
-      .padding(.bottom, 4)
-      .accessibilityElement(children: .combine)
-      .accessibilityAddTraits(.isHeader)
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 7) {
+          Text("Teams", tableName: "Yuyu")
+            .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+            .foregroundStyle(isDone ? Palette.ink3 : Palette.att)
+          Text(waiting.count + handled.count, format: .number)
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
+            .foregroundStyle(Palette.faint)
+            .monospacedDigit()
+        }
+        .padding(.horizontal, 14)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
 
-      ForEach(waiting) { request in
-        let (team, device) = (request.team, request.device)
-        let way = device.isMine ? yuyuText("Scan") : yuyuText("Check 3 groups of digits")
-        if request.id != waiting.first?.id { InboxRowDivider(leading: 64) }
-        TeamInboxRow(title: team.task(for: device), note: "\(team.title) · \(way)", at: device.askedAt, isDone: false) {
-          TeamDeviceMark(team: team, device: device, size: 30)
-        } open: {
-          app.approve(device, in: team.id)
+        VStack(spacing: 0) {
+          ForEach(waiting) { request in
+            let (team, device) = (request.team, request.device)
+            let way = device.isMine ? yuyuText("Scan") : yuyuText("Check 3 groups of digits")
+            if request.id != waiting.first?.id {
+              Rectangle().fill(Palette.line).frame(height: 0.5).padding(.leading, 64)
+            }
+            TeamInboxRow(
+              title: team.task(for: device), note: "\(team.title) · \(way)", at: device.askedAt, isDone: false
+            ) {
+              TeamDeviceMark(team: team, device: device, size: 30)
+            } open: {
+              app.approve(device, in: team.id)
+            }
+          }
+          ForEach(handled) { request in
+            let (team, device) = (request.team, request.device)
+            if request.id != handled.first?.id {
+              Rectangle().fill(Palette.line).frame(height: 0.5).padding(.leading, 64)
+            }
+            TeamInboxRow(
+              title: team.outcome(of: device),
+              note: device.by == nil ? team.title : "\(team.title) · \(team.title(of: device))", at: device.at,
+              isDone: true
+            ) {
+              TeamDeviceMark(team: team, account: device.account, isMine: device.isMine, kind: device.kind, size: 30)
+            } open: {
+              app.open(.team(TeamRoute(team: team.id, page: .members)))
+            }
+          }
         }
+        .background(Palette.card)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
       }
-      ForEach(handled) { request in
-        let (team, device) = (request.team, request.device)
-        if request.id != handled.first?.id { InboxRowDivider(leading: 64) }
-        TeamInboxRow(
-          title: team.outcome(of: device),
-          note: device.by == nil ? team.title : "\(team.title) · \(team.title(of: device))", at: device.at, isDone: true
-        ) {
-          TeamDeviceMark(team: team, account: device.account, isMine: device.isMine, kind: device.kind, size: 30)
-        } open: {
-          app.open(.team(TeamRoute(team: team.id, page: .members)))
-        }
-      }
+      .padding(.top, 8)
     }
   }
 }

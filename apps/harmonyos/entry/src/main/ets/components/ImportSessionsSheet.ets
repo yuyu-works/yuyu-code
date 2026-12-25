@@ -14,6 +14,7 @@ import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 function formatCacheRemaining(expiresAtMs: number | undefined, lang: AppLanguage): string {
   if (expiresAtMs === undefined || expiresAtMs <= Date.now()) return '';
@@ -178,13 +179,9 @@ export struct ImportSessionsSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => {
+      Scrim({ tint: '#55000000', onBack: (): void => {
           if (!this.importing) this.onDismiss();
-        });
+        } });
 
       Column({ space: 0 }) {
         Column()

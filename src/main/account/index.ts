@@ -40,7 +40,7 @@ import {
   REFRESH_RETRY_WINDOW_MS,
   REFRESH_TIMEOUT_MS,
   retryRefresh,
-  signedOutReason,
+  revokedReason,
   signInFailure,
   submitFailure,
   type AccountApi,
@@ -63,6 +63,8 @@ import {
   type SealRotation,
   type StoredAccount,
 } from './store'
+import { readJsonFile, UnreadFileError } from '../json-file'
+import { noteUnread } from '../unread-files'
 
 /** How long the browser has to come back before the loopback port closes. */
 export const SIGN_IN_TIMEOUT_MS = 10 * 60_000
@@ -299,13 +301,23 @@ export class Account {
 
   /** Reads the stored sign-in, without the network or decrypting its token. */
   static async load(options: AccountOptions): Promise<Account> {
+    let unread = false
     const stored = await readAccount(options.file, (message) => options.log.warn(message)).catch(
       (error: unknown) => {
         options.log.error(`Could not read ${options.file}`, error)
+        unread = error instanceof UnreadFileError
         return null
       },
     )
-    return new Account(options, stored)
+    const account = new Account(options, stored)
+    if (unread) {
+      noteUnread(options.file, async () => {
+        if ((await readJsonFile(options.file)).kind === 'failed') return false
+        await account.reload()
+        return true
+      })
+    }
+    return account
   }
 
   status(): AccountStatus {
@@ -913,8 +925,9 @@ export class Account {
         const generation = this.generation
         const stored = await readAccount(this.options.file, (message) =>
           this.options.log.warn(message),
-        ).catch(() => null)
-        if (generation !== this.generation) return
+        ).catch((error: unknown) => (error instanceof UnreadFileError ? 'unread' : null))
+        // A file that could not be read does not say the sign-in is gone.
+        if (stored === 'unread' || generation !== this.generation) return
         const same =
           stored?.profile.id === this.stored?.profile.id &&
           stored?.profile.avatarUrl === this.stored?.profile.avatarUrl &&
@@ -1840,17 +1853,10 @@ export class Account {
       return
     }
     if (isRevokedRefreshError(error)) {
-      if (error.code === 'account_disabled') {
-        this.options.log.warn(
-          `The account service ended the sign-in (code=${error.code}, status=${error.status}, reason=${error.reason ?? 'none'}): ${error.message}`,
-        )
-        await this.forget('disabled')
-        return
-      }
       this.options.log.warn(
         `The account service ended the sign-in (code=${error.code}, status=${error.status}, reason=${error.reason ?? 'none'}): ${error.message}`,
       )
-      await this.forget(signedOutReason(error.reason))
+      await this.forget(revokedReason(error))
       return
     }
     if (isTransientRefreshError(error) && this.stored) {

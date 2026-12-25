@@ -147,12 +147,10 @@ struct HostLoadPage: View {
 
   @ViewBuilder private var live: some View {
     if host.load.shownLive != nil {
-      HStack(spacing: 6) {
-        Circle().fill(Palette.online).frame(width: 6, height: 6)
-          .background(Circle().fill(Palette.online.opacity(0.18)).padding(-3))
-        Text("Live").fontWeight(.regular)
-      }
-      .fixedSize()
+      Text("Live")
+        .fontWeight(.regular)
+        .foregroundStyle(Palette.success)
+        .fixedSize()
     }
   }
 

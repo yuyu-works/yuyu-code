@@ -10,6 +10,7 @@ import {
   startValues,
 } from '../main/ets/index.ts';
 import { AttachmentDraft } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
+import * as drafts from '../../../entry/src/main/ets/state/ComposerDrafts.ts';
 import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../../../entry/src/main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../../../entry/src/main/ets/state/SessionSendCoordinator.ts';
@@ -75,6 +76,50 @@ test('resolveDraftSessionConfig backfills missing model choices when preparedCon
   assert.equal(modelOpt.value, 'gpt-5.4');
   assert.equal(modelOpt.choices.length, 3);
   assert.equal(modeOpt?.value, 'default');
+});
+
+test('the effort the computer answers with stands over the one its model was last seen at', () => {
+  const known = {
+    config: [
+      select('model', 'model', 'opus', ['opus', 'sonnet', 'haiku']),
+      select('effort', 'thought_level', 'high', ['low', 'high', 'max']),
+    ],
+    levels: {
+      opus: select('effort', 'thought_level', 'max', ['low', 'high', 'max']),
+      sonnet: select('effort', 'thought_level', 'medium', ['low', 'medium']),
+    },
+  };
+  // Both once the session is prepared and before, from the agent's options.
+  for (const prepared of [known.config, []]) {
+    const show = (picks, noLevels = ['haiku']) =>
+      resolveDraftSessionConfig(prepared, known.config, new Map(picks), known.levels, noLevels);
+    const effort = (options) => options.find((o) => o.id === 'effort');
+
+    assert.equal(effort(show([]))?.value, 'high');
+    assert.equal(startValues(show([]), new Map()).effort, 'high');
+    assert.equal(effort(show([['model', 'opus']]))?.value, 'high');
+    assert.equal(effort(show([], ['opus']))?.value, 'high');
+    assert.equal(effort(show([['effort', 'low']]))?.value, 'low');
+
+    // Another model shows what it was last seen with until the computer answers for it.
+    const sonnet = effort(show([['model', 'sonnet']]));
+    assert.equal(sonnet?.value, 'medium');
+    assert.deepEqual(sonnet?.choices.map((c) => c.value), ['low', 'medium']);
+    assert.equal(effort(show([['model', 'haiku']])), undefined);
+  }
+});
+
+test('a prepared session without its models yet shows the effort of the model picked', () => {
+  const mode = select('mode', 'mode', 'default', ['default', 'full-auto']);
+  const effort = (picks, prepared) => resolve(new Map(picks), prepared).filter((o) => o.category === 'thought_level')
+    .map((o) => [o.value, o.choices.length]);
+  const own = select('reasoning_effort', 'thought_level', 'low', ['low', 'medium', 'high']);
+
+  assert.deepEqual(effort([], [mode]), [['high', 3]]);
+  assert.deepEqual(effort([], [mode, own]), [['low', 3]]);
+  assert.deepEqual(resolve(new Map([['model', 'gpt-5.4']]), [mode, own])
+    .find((o) => o.category === 'thought_level')?.choices.map((c) => c.value), ['medium', 'high', 'xhigh']);
+  assert.deepEqual(effort([['model', 'gpt-4.1']], [mode, own]), []);
 });
 
 test('sanitizeDraftPicks and resolveDraftSessionConfig drop incompatible effort and stale cross-harness picks', () => {
@@ -184,8 +229,8 @@ test('AppStore tracks prepared session config updates and cleans up on discard/r
 
   const deps = {
     ...kit, ...requestStore, AttachmentDraft, withSessionChanges, HostCallError, HostSessions,
+    ...drafts, PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     normalizeLoadedDraft, SessionSendCoordinator,
-    readDraft: () => ({ text: '', held: [] }), writeDraft: async () => {},
     accountSession: { state: { status: 'signedOut' } }, relayRegions: { setHostRoutePreference() {} },
     deviceInfo: { marketName: 'MatePad Pro', osFullName: 'HarmonyOS' },
     i18n: { System: { getSystemLanguage: () => 'zh-Hans-CN' } },

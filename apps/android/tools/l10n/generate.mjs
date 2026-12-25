@@ -187,10 +187,13 @@ object YuyuStrings {
         return if (isChinese()) HAN_GAP_REGEX.replace(normalized, "") else normalized
     }
 
-    /** Translates and formats a template compatible with Apple/iOS placeholders (%@, %lld, inflection). */
+    /**
+     * Translates and formats a template compatible with Apple/iOS placeholders (%@, %lld, inflection).
+     * English for a count of one comes from [CountForms].
+     */
     fun tf(en: String, vararg args: Any?): String {
         return formatAppleTemplate(
-            template = t(en),
+            template = (if (isChinese()) null else CountForms.template(en, args)) ?: t(en),
             locale = if (isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US,
             args = args,
         )

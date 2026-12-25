@@ -14,6 +14,7 @@ import {
   stepTime,
   stripLegacyBotContext,
   swarmReceiptOf,
+  threadEntryAwaitsApproval,
   unknownEntryKindOf,
 } from '@yuyu/kit';
 import type {
@@ -50,6 +51,8 @@ import type {
   WorkflowSuggestionReply,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -153,6 +156,7 @@ export struct ThreadEntryView {
   onEnsureBlob: (hash: string) => void = () => {};
   onOpenLocalLink?: (rawTarget: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
+  threadRefs?: ThreadRefDirectory;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenSession?: (fullSessionId: string) => void;
   onOpenPullRequestUrl?: (url: string) => void;
@@ -386,6 +390,7 @@ export struct ThreadEntryView {
           onOpenSession: this.onOpenSession,
           onOpenLocalLink: this.onOpenLocalLink,
           onOpenArtifactLink: this.onOpenArtifactLink,
+          threadRefs: this.threadRefs,
         });
       } else if (this.row.entries[0].kind === 'user') {
         Column({ space: 4 }) { this.UserBubble(); }
@@ -400,6 +405,7 @@ export struct ThreadEntryView {
           streaming: this.row.entries[0].streaming === true,
           onOpenLocalLink: this.onOpenLocalLink,
           onOpenArtifactLink: this.onOpenArtifactLink,
+          threadRefs: this.threadRefs,
         });
         if (this.row.id === this.row.entries[0].id) this.Images();
       } else if (this.row.entries[0].kind === 'git' && this.row.entries[0].gitEntry !== undefined) {
@@ -603,13 +609,23 @@ export struct StoreThreadEntryView {
     return mode;
   }
 
+  private entryPalette(): ThemePalette {
+    const entry = this.row.entries[0];
+    const suggestion = entry.kind === 'tool' && entry.workflowSuggestionId !== undefined
+      ? this.workflowSuggestionFor(entry.workflowSuggestionId)
+      : undefined;
+    return threadEntryAwaitsApproval(entry, suggestion)
+      ? resolveProtectedPalette(this.isDark)
+      : this.palette;
+  }
+
   build() {
     Column({ space: 5 }) {
       if (this.row.entries[0].kind === 'permission' && this.row.entries[0].permission !== undefined) {
         if (isPlanApproval(this.row.entries[0].permission)) {
           PlanApprovalCard({
             request: this.row.entries[0].permission,
-            palette: this.palette,
+            palette: this.entryPalette(),
             strings: this.strings,
             online: this.online,
             answersInDock: this.answersInDock,
@@ -624,7 +640,7 @@ export struct StoreThreadEntryView {
             agentId: this.agentId,
             agentName: this.agentName,
             folder: this.folder,
-            palette: this.palette,
+            palette: this.entryPalette(),
             strings: this.strings,
             online: this.online,
             isDark: this.isDark,
@@ -639,7 +655,7 @@ export struct StoreThreadEntryView {
         ElicitationCard({
           request: this.row.entries[0].permission,
           hostName: this.hostName,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           online: this.online,
           isDark: this.isDark,
@@ -655,7 +671,7 @@ export struct StoreThreadEntryView {
           question: this.row.entries[0].question,
           agentId: this.agentId,
           agentName: this.agentName,
-          palette: this.palette,
+          palette: this.entryPalette(),
           strings: this.strings,
           online: this.online,
           isDark: this.isDark,
@@ -670,7 +686,7 @@ export struct StoreThreadEntryView {
           running: this.running,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -686,7 +702,7 @@ export struct StoreThreadEntryView {
           running: this.running,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -703,7 +719,7 @@ export struct StoreThreadEntryView {
           hostName: this.hostName,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -720,7 +736,7 @@ export struct StoreThreadEntryView {
           hostName: this.hostName,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -733,19 +749,19 @@ export struct StoreThreadEntryView {
           agentName: this.agentName,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
           onAnswer: (entryId: string, decision: ProjectMcpChoice): Promise<void> =>
-            this.store.answerProjectMcp(this.sessionId, entryId, decision),
+            this.store.answerProjectMcp(this.sessionId, entryId, decision, decision !== 'skip' ? ['folderTrust'] : undefined),
         });
       } else if (this.row.entries[0].kind === 'project_hooks' && this.row.entries[0].projectHooks !== undefined) {
         ProjectHooksCard({
           entry: this.row.entries[0].projectHooks,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -758,12 +774,12 @@ export struct StoreThreadEntryView {
           online: this.online,
           answersInDock: this.answersInDock,
           dismissed: this.store.isExtensionChangeDismissed(this.sessionId, this.row.entries[0].extensionChange.id),
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
           onAnswer: (entryId: string, decision: ExtensionChangeDecision): Promise<ExtensionChangeRpcOutcome> =>
-            this.store.answerExtensionChange(this.sessionId, entryId, decision),
+            this.store.answerExtensionChange(this.sessionId, entryId, decision, decision === 'confirm' ? ['allowedTools'] : undefined),
         });
       } else if (this.row.entries[0].kind === 'mcp_change' && this.row.entries[0].mcpChange !== undefined) {
         McpChangeCard({
@@ -771,7 +787,7 @@ export struct StoreThreadEntryView {
           hostName: this.hostName,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -791,7 +807,7 @@ export struct StoreThreadEntryView {
           hostName: this.hostName,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -805,7 +821,7 @@ export struct StoreThreadEntryView {
           entry: this.row.entries[0].memoryWrite,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -819,7 +835,7 @@ export struct StoreThreadEntryView {
           online: this.online,
           cloudEnabled: this.store.isHostCloudEnabled(this.hostId),
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -833,7 +849,7 @@ export struct StoreThreadEntryView {
           entry: this.row.entries[0].marketPublish,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -850,7 +866,7 @@ export struct StoreThreadEntryView {
         GenUiCard({
           entry: this.row.entries[0].genUi,
           online: this.online,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -870,7 +886,7 @@ export struct StoreThreadEntryView {
           agentName: this.agentName,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -882,7 +898,7 @@ export struct StoreThreadEntryView {
           store: this.store,
           hostId: this.hostId,
           entry: this.row.entries[0].botDispatch,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
@@ -896,7 +912,7 @@ export struct StoreThreadEntryView {
           job: this.resultJob(this.row.entries[0].fromHandoff),
           parentSessionId: this.sessionId,
           highlighted: this.isHighlighted(),
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
@@ -916,7 +932,7 @@ export struct StoreThreadEntryView {
           sessionId: this.sessionId,
           entry: this.row.entries[0],
           highlighted: this.isHighlighted(),
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
@@ -936,7 +952,7 @@ export struct StoreThreadEntryView {
           store: this.store,
           hostId: this.hostId,
           entry: this.row.entries[0].botHandoff,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
@@ -949,7 +965,7 @@ export struct StoreThreadEntryView {
           entry: this.row.entries[0].botChange,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           isDark: this.isDark,
           onEditFirstBot: (hId: string, prefill: NewBotPrefill): void => this.onOpenNewBot(hId, prefill),
@@ -959,7 +975,7 @@ export struct StoreThreadEntryView {
           store: this.store,
           hostId: this.hostId,
           entry: this.row.entries[0].botReceipt,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
@@ -973,7 +989,7 @@ export struct StoreThreadEntryView {
           entry: this.row.entries[0].botDelivery,
           online: this.online,
           highlighted: this.isHighlighted(),
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
@@ -985,7 +1001,7 @@ export struct StoreThreadEntryView {
           store: this.store,
           hostId: this.hostId,
           entry: this.row.entries[0].botNotice,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
@@ -997,8 +1013,9 @@ export struct StoreThreadEntryView {
           entry: this.row.entries[0].botTargetAccess,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
+          isDark: this.isDark,
         });
       } else if (this.row.entries[0].kind === 'bot_ssh_access' && this.row.entries[0].botSshAccess !== undefined) {
         BotSshAccessCard({
@@ -1007,8 +1024,9 @@ export struct StoreThreadEntryView {
           entry: this.row.entries[0].botSshAccess,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
+          isDark: this.isDark,
         });
       } else if (this.row.entries[0].kind === 'ssh_access' && this.row.entries[0].sshAccess !== undefined) {
         SshAccessCard({
@@ -1020,9 +1038,10 @@ export struct StoreThreadEntryView {
           entry: this.row.entries[0].sshAccess,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
+          isDark: this.isDark,
         });
       } else if (this.row.entries[0].kind === 'ssh_exec' && this.row.entries[0].sshExec !== undefined) {
         SshExecCard({
@@ -1033,14 +1052,15 @@ export struct StoreThreadEntryView {
           entry: this.row.entries[0].sshExec,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
+          isDark: this.isDark,
         });
       } else if (this.row.entries[0].kind === 'ssh_alert' && this.row.entries[0].sshAlert !== undefined) {
         SshAlertCard({
           entry: this.row.entries[0].sshAlert,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
         });
@@ -1050,8 +1070,9 @@ export struct StoreThreadEntryView {
           hostId: this.hostId,
           entry: this.row.entries[0].botChannelReply,
           online: this.online,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
+          isDark: this.isDark,
         });
       } else if (this.row.entries[0].kind === 'bot_work_request' && this.row.entries[0].botWorkRequest !== undefined) {
         BotWorkRequestCard({
@@ -1059,7 +1080,8 @@ export struct StoreThreadEntryView {
           hostId: this.hostId,
           sessionId: this.sessionId,
           entry: this.row.entries[0].botWorkRequest,
-          palette: this.palette,
+          inThread: true,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
@@ -1070,7 +1092,7 @@ export struct StoreThreadEntryView {
           sessionId: this.sessionId,
           hostId: this.hostId,
           entry: this.row.entries[0].routineChange,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           answersInDock: this.answersInDock,
           onOpenRoutine: this.onOpenRoutine,
@@ -1079,7 +1101,7 @@ export struct StoreThreadEntryView {
         TaskDeliveryBlock({
           entry: this.row.entries[0].taskDelivery,
           hostId: this.hostId,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           onOpenTask: this.onOpenTask,
           onOpenDocument: this.onOpenTaskDocument,
@@ -1092,7 +1114,7 @@ export struct StoreThreadEntryView {
           store: this.store,
           hostId: this.hostId,
           entry: this.row.entries[0].artifactEntry,
-          palette: this.palette,
+          palette: this.entryPalette(),
           language: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -1108,7 +1130,7 @@ export struct StoreThreadEntryView {
           sessionId: this.sessionId,
           projectPath: this.folder,
           refs: this.row.entries[0].carriedRefs,
-          palette: this.palette,
+          palette: this.entryPalette(),
           language: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           onOpenMedia: (item: MediaItem): void => {
@@ -1120,7 +1142,7 @@ export struct StoreThreadEntryView {
           store: this.store,
           hostId: this.hostId,
           entry: this.row.entries[0],
-          palette: this.palette,
+          palette: this.entryPalette(),
           strings: this.strings,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -1134,7 +1156,7 @@ export struct StoreThreadEntryView {
             ? this.settledReportForDelegation(this.row.entries[0].remoteDelegation.delegationId)
             : undefined,
           hostId: this.hostId,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -1150,7 +1172,7 @@ export struct StoreThreadEntryView {
           hasMatchingToolRow: this.hasMatchingFileAccessToolRow(),
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -1170,7 +1192,7 @@ export struct StoreThreadEntryView {
           entry: decisionEntryOf(this.row.entries[0])!,
           online: this.online,
           answersInDock: this.answersInDock,
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
@@ -1187,7 +1209,7 @@ export struct StoreThreadEntryView {
         UnknownEntryCard({
           hostName: this.hostName,
           rawKind: unknownEntryKindOf(this.row.entries[0]) ?? '',
-          palette: this.palette,
+          palette: this.entryPalette(),
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
         });

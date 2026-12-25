@@ -72,16 +72,32 @@ struct ProjectMcpCard: View {
   let model: SessionModel
   @Environment(\.answersInDock) private var answersInDock
 
+  private var trustFolder: String? {
+    let path = model.folder ?? model.session?.projectPath ?? model.summary?.projectPath
+    let projectName =
+      (model.summary?.projectPath ?? model.session?.projectPath).map(model.host.projectName)
+    return ProjectMcpEntry.trustFolderDisplay(folderPath: path, projectName: projectName)
+  }
+
   var body: some View {
     if answersInDock {
       HStack(alignment: .top, spacing: 9) {
-        Image(icon: entry.whole ? .folder : .mcp).font(Typography.icon(19)).foregroundStyle(Palette.ink2)
+        Image(icon: entry.isFolderTrust ? .shield : (entry.whole ? .folder : .mcp))
+          .font(Typography.icon(19)).foregroundStyle(Palette.ink2)
           .padding(.top, 2).accessibilityHidden(true)
-        heading
-          .threadFont(16, relativeTo: .callout)
-          .foregroundStyle(Palette.ink2)
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 4) {
+          heading
+            .threadFont(16, relativeTo: .callout)
+            .foregroundStyle(Palette.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          if entry.isFolderTrust, let folderText = trustFolder {
+            Text(verbatim: folderText)
+              .font(Typography.mono(13, relativeTo: .footnote, protected: true))
+              .foregroundStyle(Palette.ink3)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
       }
       .padding(.horizontal, 14)
       .padding(.top, 13)
@@ -89,23 +105,37 @@ struct ProjectMcpCard: View {
       .requestCard()
       .accessibilityElement(children: .combine)
     } else {
+      let folderLines = entry.isFolderTrust ? [trustFolder].compactMap(\.self) : []
+      let folderIcons = folderLines.map { _ in ImageResource.folder }
       FolderRequestCard(
         agentId: model.agentId ?? "",
         heading: heading,
-        icon: .mcp,
-        lines: entry.servers.map { $0.target.isEmpty ? $0.name : "\($0.name) · \($0.target)" }
+        icon: entry.isFolderTrust ? .shield : .mcp,
+        lines: folderLines
+          + entry.servers.map { $0.target.isEmpty ? $0.name : "\($0.name) · \($0.target)" }
           + (entry.items ?? []).map(\.target),
-        lineIcons: entry.servers.map { _ in ImageResource.mcp } + (entry.items ?? []).map(\.kind.icon),
-        reason: entry.whole
+        lineIcons: folderIcons
+          + entry.servers.map { _ in ImageResource.mcp } + (entry.items ?? []).map(\.kind.icon),
+        reason: entry.isFolderTrust
           ? Text(
-            "From the project’s \((entry.files ?? []).joined(separator: ", ")). Once used, they run on this computer as you; until then this session works without them."
+            "Once trusted, \(agentName) may run commands without asking for each one and will load hooks and settings from this folder.",
+            tableName: "Yuyu"
           )
-          : Text("Declared in the project's .mcp.json. Once used, they run on \(model.host.displayName) as you."),
-        answers: folderAnswers(
-          skip: String(localized: "Don’t use"), all: String(localized: "Use all"), use: String(localized: "Use")),
+          : entry.whole
+            ? Text(
+              "From the project’s \((entry.files ?? []).joined(separator: ", ")). Once used, they run on this computer as you; until then this session works without them."
+            )
+            : Text("Declared in the project's .mcp.json. Once used, they run on \(model.host.displayName) as you."),
+        answers: entry.isFolderTrust
+          ? [
+            .init(id: "skip", title: String(localized: "Skip", table: "Yuyu"), look: .deny),
+            .init(id: "use", title: String(localized: "Trust", table: "Yuyu"), look: .allow),
+          ]
+          : folderAnswers(
+            skip: String(localized: "Don’t use"), all: String(localized: "Use all"), use: String(localized: "Use")),
         connected: model.host.state.isConnected,
-        label: Text("MCP servers request"),
-        calm: true
+        label: entry.isFolderTrust ? Text("Folder trust request", tableName: "Yuyu") : Text("MCP servers request"),
+        calm: !entry.isFolderTrust
       ) { item in
         guard let choice = ProjectMcpEntry.Choice(rawValue: item.id) else { return }
         model.answerProjectMcp(entry.id, choice)
@@ -113,8 +143,12 @@ struct ProjectMcpCard: View {
     }
   }
 
-  /// "Codex wants to use this project's own settings", or to start MCP servers on an older host.
+  /// "Let <agent> trust this folder?", or "Codex wants to use this project's own settings".
   private var heading: Text {
+    if entry.isFolderTrust {
+      return Text("Let \(agentName) trust this folder?", tableName: "Yuyu")
+        .fontWeight(.semibold).foregroundStyle(Palette.ink)
+    }
     let agent = Text(verbatim: agentName).fontWeight(.semibold).foregroundStyle(Palette.ink)
     let what =
       entry.whole ? Text("use this project’s own settings") : Text("start MCP servers")
@@ -187,9 +221,29 @@ struct ProjectMcpLine: View {
   let model: SessionModel
 
   var body: some View {
+    let answerTitle: String =
+      if entry.isFolderTrust {
+        switch entry.decision {
+        case .use?, .all?: String(localized: "Trusted folder", table: "Yuyu")
+        case .skip?: String(localized: "Skipped folder trust", table: "Yuyu")
+        case .timeout?: String(localized: "Not answered")
+        case nil: ""
+        }
+      } else {
+        entry.decision?.title ?? ""
+      }
+    let folderFallback = ProjectMcpEntry.trustFolderDisplay(
+      folderPath: model.folder ?? model.session?.projectPath ?? model.summary?.projectPath,
+      projectName: (model.summary?.projectPath ?? model.session?.projectPath).map(model.host.projectName))
+    let subjectText: String =
+      if entry.isFolderTrust {
+        names.isEmpty ? (folderFallback ?? "") : names
+      } else {
+        entry.whole ? names : String(localized: "MCP servers \(names)")
+      }
     AnsweredRequestLine(
-      allowed ? .ok : .no, entry.decision?.title ?? "",
-      subject: entry.whole ? names : String(localized: "MCP servers \(names)"),
+      allowed ? .ok : .no, answerTitle,
+      subject: subjectText,
       device: model.otherDevice(entry.device))
   }
 

@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../testing/block-write'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
 import { HostStore } from '../../remote-host/hosts'
@@ -15,14 +16,17 @@ import type { ConfigSyncManager } from './manager'
 import { host } from './test-hosts'
 import { device, manager, pair, removeDevices, type TestDevice } from './test-devices'
 
+afterEach(clearBlockedFileWrites)
 afterEach(removeDevices)
 
 const log = createLogger('unwritten-files-test')
 
 /** Makes the next writes of a file fail, until the returned function is called. */
 async function block(path: string): Promise<() => Promise<void>> {
-  await mkdir(`${path}.tmp`, { recursive: true })
-  return () => rm(`${path}.tmp`, { recursive: true })
+  const unblock = blockFileWrites(path)
+  return async () => {
+    unblock()
+  }
 }
 
 describe("sync's own files", () => {

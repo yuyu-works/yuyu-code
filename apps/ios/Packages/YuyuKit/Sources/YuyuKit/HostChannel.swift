@@ -95,6 +95,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   public var marketCode: String?
   /// What a check found, with the file it is in, where the host passes the Marketplace's on.
   public var problems: [MarketPublishEntry.Problem]
+  /// Where the answer could not be read, when the host did answer.
+  public var reply: ReplyFailure?
 
   public init(
     code: String,
@@ -106,7 +108,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     p2pReason: P2pFailureReason? = nil,
     retryAfterMs: Int? = nil,
     marketCode: String? = nil,
-    problems: [MarketPublishEntry.Problem] = []
+    problems: [MarketPublishEntry.Problem] = [],
+    reply: ReplyFailure? = nil
   ) {
     self.code = code
     self.message = message
@@ -121,7 +124,11 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     self.retryAfterMs = retryAfterMs
     self.marketCode = marketCode
     self.problems = problems
+    self.reply = reply
   }
+
+  /// The connection went before the answer came. The channel says so as a change of state too.
+  public var isConnectionLost: Bool { reply == nil && (code == "offline" || code == "host_restarted") }
 
   /// In the shown language where the reason, or the Marketplace's code, names a text this app has,
   /// else in the host's words.

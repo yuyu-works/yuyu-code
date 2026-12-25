@@ -521,10 +521,10 @@ import Testing
     #expect(activeWork.isBotWork)
     #expect(activeWork.bot?.botHandle == "dev")
     #expect(activeWork.bot?.sourceKind == .channel)
-    // Active bot_work under a registered project is listed by default unless the owning Bot opts out.
+    // A work session that does not say where it shows follows its Bot, which keeps it by default.
     #expect(!activeWork.isHiddenFromNormalProjectList)
-    #expect(activeWork.isProjectListed())
-    #expect(!activeWork.isProjectListed(hiddenBotIds: ["bot-1"]))
+    #expect(!activeWork.isProjectListed())
+    #expect(activeWork.isProjectListed(shownBotIds: ["bot-1"]))
     #expect(!activeWork.isVisibleInArchive)
 
     var runningTurnOne = activeWork
@@ -532,12 +532,27 @@ import Testing
     runningTurnOne.attention = .none
     runningTurnOne.permissionCount = 0
     runningTurnOne.lastTurn = nil
-    #expect(runningTurnOne.isProjectListed())
-    #expect(!runningTurnOne.isProjectListed(hiddenBotIds: ["bot-1"]))
+    #expect(!runningTurnOne.isProjectListed())
+    #expect(runningTurnOne.isProjectListed(shownBotIds: ["bot-1"]))
 
-    var scratchWork = runningTurnOne
+    // What the session says wins over its Bot's setting.
+    var shownWork = activeWork
+    shownWork.bot?.visibility = .project
+    #expect(shownWork.isProjectListed())
+    var privateWork = activeWork
+    privateWork.bot?.visibility = .botPrivate
+    #expect(!privateWork.isProjectListed(shownBotIds: ["bot-1"]))
+    let coded = try JSONDecoder().decode(SessionSummary.self, from: JSONEncoder().encode(shownWork))
+    #expect(coded.bot?.visibility == .project)
+    // One this version does not know keeps the session out of projects and still decodes.
+    let unknown = botWorkJSON.replacingOccurrences(
+      of: "\"role\": \"work\",", with: "\"role\": \"work\", \"visibility\": \"team\",")
+    let unknownWork = try JSONDecoder().decode(SessionSummary.self, from: Data(unknown.utf8))
+    #expect(unknownWork.bot?.visibility == .botPrivate)
+
+    var scratchWork = shownWork
     scratchWork.scratch = true
-    #expect(!scratchWork.isProjectListed())
+    #expect(!scratchWork.isProjectListed(shownBotIds: ["bot-1"]))
 
     var archivedWork = activeWork
     archivedWork.archivedAt = 300
@@ -588,7 +603,7 @@ import Testing
       """#
     let defaultBot = try JSONDecoder().decode(BotView.self, from: Data(defaultJSON.utf8))
     #expect(defaultBot.showWorkInProjects == nil)
-    #expect(defaultBot.showsWorkInProjects == true)
+    #expect(defaultBot.showsWorkInProjects == false)
 
     let hiddenJSON = #"""
       {

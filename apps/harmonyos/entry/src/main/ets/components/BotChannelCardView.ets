@@ -12,7 +12,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botChannelStateText, botPlural, botReplyModeText, botStrings } from '../theme/BotStrings';
 import { scaledFont } from '../theme/Typography';
-import { botChannelDotColor, BotMiniTag, BotPluginIconTile } from './BotBadges';
+import { BotMiniTag, BotPluginIconTile } from './BotBadges';
 import { YuyuIcon } from './YuyuIcon';
 
 @Component
@@ -164,11 +164,6 @@ export struct BotChannelCompactRow {
 
           Row({ space: 5 }) {
             if (!this.setupOnly) {
-              Column()
-                .width(6.5)
-                .height(6.5)
-                .borderRadius(3.5)
-                .backgroundColor(botChannelDotColor(this.liveChannel(), this.palette));
               Text(this.statusText(this.liveChannel()))
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontColor(this.statusColor(this.liveChannel()))

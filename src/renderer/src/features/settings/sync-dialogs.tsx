@@ -33,6 +33,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { copyText } from '@renderer/lib/copy-text'
 import { useNow } from '@renderer/lib/use-now'
 import {
   buildGateSubmitInput,
@@ -52,6 +53,7 @@ import {
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
 import { openSettings } from '@renderer/stores/view'
 import { ControlError, Pill, SetButton } from './controls'
+import { syncConflictBadge, syncConflictTitle, syncSnapshotKind } from './sync-labels'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -281,7 +283,7 @@ function SyncKeyDialogBody({
   receiving: boolean
   onClose: () => void
 }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'common'])
   const { t: own } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
@@ -326,14 +328,13 @@ function SyncKeyDialogBody({
 
   const copyRecovery = async () => {
     if (!latestRecovery?.recoveryCode) return
-    try {
-      await navigator.clipboard.writeText(latestRecovery.recoveryCode)
-      setActionError(null)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error))
+    if (!(await copyText(latestRecovery.recoveryCode))) {
+      setActionError(t('common:copyFailed'))
+      return
     }
+    setActionError(null)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1800)
   }
 
   const handleRestoreSubmit = async () => {
@@ -656,14 +657,8 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                       <div className="ks-gate-card__head">
                         <span className="ks-gate-card__title">
                           <Icon icon={File02Icon} size={14} />
-                          <span>{conflict.title}</span>
-                          <Pill className="ks-badge-warn">
-                            {own('sync.conflictBadge', {
-                              domain: own(
-                                `sync.domains.${conflict.itemId.startsWith('role:') ? 'role' : conflict.domain}`,
-                              ),
-                            })}
-                          </Pill>
+                          <span>{syncConflictTitle(t, conflict)}</span>
+                          <Pill className="ks-badge-warn">{syncConflictBadge(t, conflict)}</Pill>
                         </span>
                         {ageText && (
                           <span className="ks-gate-card__src">
@@ -759,7 +754,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           t('sync.age.yesterday'),
                         )}
                         {' · '}
-                        {snap.reason}
+                        {syncSnapshotKind(t, snap)}
                       </b>
                       <small>
                         {t('sync.dialogs.conflict.snapshotMeta', {
@@ -806,7 +801,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
             <AlertDialogTitle>{t('sync.dialogs.conflict.confirmRestoreTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
               {t('sync.dialogs.conflict.confirmRestoreDesc', {
-                reason: confirmSnapshot?.reason ?? '',
+                kind: confirmSnapshot ? syncSnapshotKind(t, confirmSnapshot) : '',
               })}
             </AlertDialogDescription>
           </AlertDialogHeader>

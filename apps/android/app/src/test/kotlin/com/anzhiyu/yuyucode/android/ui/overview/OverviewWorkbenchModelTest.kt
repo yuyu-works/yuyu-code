@@ -127,6 +127,7 @@ class OverviewWorkbenchModelTest {
             id = "tool-$entryId",
             title = "Read file",
             toolKind = ToolEntry.Kind.READ,
+            locations = listOf(ToolEntry.Location("src/App.kt")),
             status = ToolEntry.Status.PENDING,
         )
         val perm = PendingPermission(
@@ -811,13 +812,16 @@ class OverviewWorkbenchModelTest {
 
         val script = (1..99).joinToString("\n") { "printf 'line $it\\n'" } + "\nprintf 'the last line\\n'"
         val long = asking("\n$script\n")
-        assertTrue(row(long).batchEligible)
-        assertEquals("printf 'line 1\\n' …", row(long).title)
-        assertEquals(script, row(long).wholeTitle)
+        assertFalse(row(long).batchEligible)
+        assertTrue(row(long).title.startsWith("printf 'line 1\\n' ↵"))
+        assertTrue(row(long).title.endsWith("…"))
+        assertEquals(row(long).title, row(long).wholeTitle)
         assertEquals(script, permissionDetail(long))
 
         val short = asking("npm test\n")
+        assertTrue(row(short).batchEligible)
         assertEquals("npm test", row(short).title)
+        assertEquals("npm test", row(short).wholeTitle)
         assertEquals("npm test", permissionDetail(short))
     }
 

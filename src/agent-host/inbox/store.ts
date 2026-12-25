@@ -26,11 +26,18 @@ import {
   type AgentInboxRenderKind,
   type AgentInboxStatus,
 } from '@shared/agent-inbox'
-import { ALREADY_ANSWERED, type HostEvent, type LastTurn } from '@shared/agent-host'
+import {
+  ALREADY_ANSWERED,
+  type HostEvent,
+  type HostParams,
+  type LastTurn,
+} from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
 import { HostError, invalidParams, notFound } from '../errors'
 import { JsonFile, type LogFn, type Migration } from '../storage'
+import { fitItems, type AgentInboxPage } from './pages'
+import { findRepeatedItem } from './repeats'
 
 export const AGENT_INBOX_FILE_VERSION = 1
 export const AGENT_INBOX_MIGRATIONS: Readonly<Record<number, Migration>> = {}
@@ -53,6 +60,7 @@ export interface CreateAgentInboxItemInput {
   agentName?: string
   harness?: string
   botId?: string
+  routineId?: string
   kind: AgentInboxKind
   renderKind?: AgentInboxRenderKind
   title: string
@@ -236,21 +244,34 @@ export class AgentInboxStore {
     return item ? cloneItem(item) : null
   }
 
-  /**
-   * The list in one answer, for a client that reads no pages: the newest open items only, since all
-   * of them may be more than its line carries in time.
-   */
-  list(filter: { status?: AgentInboxListStatus; limit?: number } = {}): AgentInboxItem[] {
+  /** Answers `agentInbox.list`: a page when `cursor` is given, otherwise the newest items that fit. */
+  read(params: HostParams<'agentInbox.list'>): AgentInboxPage {
+    if (params.cursor !== undefined) {
+      const paged = this.page({
+        status: params.status,
+        limit: params.limit,
+        cursor: params.cursor,
+      })
+      return {
+        items: paged.items,
+        ...(paged.nextCursor ? { nextCursor: paged.nextCursor } : {}),
+      }
+    }
     const limit = Math.min(
-      Math.max(1, filter.limit ?? AGENT_INBOX_LIMITS.maxListLimit),
+      Math.max(1, params.limit ?? AGENT_INBOX_LIMITS.maxListLimit),
       AGENT_INBOX_LIMITS.maxListLimit,
     )
-    const items = this.sorted(filter.status)
+    const items = this.sorted(params.status)
     const open = items.filter((item) => item.status === 'open')
     const done = items.filter((item) => item.status === 'done')
-    return [...open.slice(0, AGENT_INBOX_LIMITS.unpagedOpenItems), ...done]
+    const unpaged = [...open.slice(0, AGENT_INBOX_LIMITS.unpagedOpenItems), ...done]
       .slice(0, limit)
       .map(cloneItem)
+    return { items: fitItems(unpaged, AGENT_INBOX_LIMITS.maxListBytes) }
+  }
+
+  list(filter: { status?: AgentInboxListStatus; limit?: number } = {}): AgentInboxItem[] {
+    return this.sorted(filter.status).slice(0, filter.limit).map(cloneItem)
   }
 
   /**
@@ -319,10 +340,14 @@ export class AgentInboxStore {
     return hashes
   }
 
+  /** Posts an item, or updates the open one that already says the same. */
   add(input: CreateAgentInboxItemInput): AgentInboxItem {
     const at = this.now()
-    const id = `ibx-${this.random()}`
     const renderKind = input.renderKind ?? defaultAgentInboxRenderKind(input.kind, input.options)
+    const repeated = findRepeatedItem(this.items.values(), { ...input, renderKind })
+    const id = repeated?.id ?? `ibx-${this.random()}`
+    // One put off until later stays put off, and says nothing new.
+    const laterAt = (repeated?.laterAt ?? 0) > at ? repeated?.laterAt : undefined
     const item: AgentInboxItem = {
       id,
       sessionId: input.sessionId,
@@ -332,6 +357,7 @@ export class AgentInboxStore {
       ...(input.agentName !== undefined ? { agentName: input.agentName } : {}),
       ...(input.harness !== undefined ? { harness: input.harness } : {}),
       ...(input.botId !== undefined ? { botId: input.botId } : {}),
+      ...(input.routineId !== undefined ? { routineId: input.routineId } : {}),
       kind: input.kind,
       renderKind,
       title: input.title,
@@ -339,7 +365,8 @@ export class AgentInboxStore {
       taskTitle: input.taskTitle,
       createdAt: at,
       updatedAt: at,
-      unread: input.unread ?? true,
+      unread: laterAt === undefined && (input.unread ?? true),
+      ...(laterAt !== undefined ? { laterAt } : {}),
       status: 'open',
       ...(input.options && input.options.length > 0
         ? { options: structuredClone(input.options) }
@@ -769,6 +796,8 @@ export interface ReconcileOpenInboxContext {
   hasSession(sessionId: string): boolean
   /** Whether a session that is not listed may be one whose record did not read. */
   mayBeDamaged?(sessionId: string): boolean
+  /** Not in the session list, but perhaps one of its entries that did not read: its items stay. */
+  isUnreadable?(sessionId: string): boolean
   sessionSummary(sessionId: string): {
     archivedAt: number | null
     task?: { taskId: string } | null
@@ -804,7 +833,9 @@ export function reconcileOpenAgentInbox(
 
   for (const item of openItems) {
     if (!context.hasSession(item.sessionId)) {
-      if (!context.mayBeDamaged?.(item.sessionId)) missingSessionIds.add(item.sessionId)
+      if (!context.mayBeDamaged?.(item.sessionId) && !context.isUnreadable?.(item.sessionId)) {
+        missingSessionIds.add(item.sessionId)
+      }
       continue
     }
     const summary = context.sessionSummary(item.sessionId)

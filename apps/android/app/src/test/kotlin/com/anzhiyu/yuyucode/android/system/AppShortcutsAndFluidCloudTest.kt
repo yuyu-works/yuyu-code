@@ -142,6 +142,7 @@ class AppShortcutsAndFluidCloudTest {
                 requestId = "req-1",
                 optionId = "allow_once",
             ),
+            leadApprovalSummary = "pnpm test",
             leadApprovalIsDestructive = false,
             redacted = false,
             requireBiometricForAllow = false,

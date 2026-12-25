@@ -29,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,6 +46,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.requests.NeedItemMark
@@ -196,7 +196,6 @@ internal fun OverviewReviewQueuePane(
                             ReviewTierHeader(
                                 title = YuyuTeamStrings.t("Teams"),
                                 count = filteredTeamItems.size,
-                                dotColor = colors.attDot,
                             )
                         }
                         items(filteredTeamItems, key = { "team:${it.team.id}:${it.device.request}" }) { item ->
@@ -217,7 +216,6 @@ internal fun OverviewReviewQueuePane(
                             ReviewTierHeader(
                                 title = YuyuStrings.t("Blocking"),
                                 count = filteredGroups.blocking.size,
-                                dotColor = colors.attDot,
                                 topPadding = if (hasTeamItems) 8.dp else 0.dp,
                             )
                         }
@@ -256,7 +254,6 @@ internal fun OverviewReviewQueuePane(
                             ReviewTierHeader(
                                 title = YuyuStrings.t("Delivery & review"),
                                 count = filteredGroups.delivery.size,
-                                dotColor = colors.info,
                                 topPadding = if (hasTeamItems || filteredGroups.blocking.isNotEmpty()) 8.dp else 0.dp,
                             )
                         }
@@ -288,7 +285,6 @@ internal fun OverviewReviewQueuePane(
                             ReviewTierHeader(
                                 title = YuyuStrings.t("Failure decisions"),
                                 count = filteredGroups.failure.size,
-                                dotColor = colors.danger,
                                 topPadding = if (hasTeamItems || filteredGroups.blocking.isNotEmpty() || filteredGroups.delivery.isNotEmpty()) 8.dp else 0.dp,
                             )
                         }
@@ -407,7 +403,6 @@ private fun ReviewFilterPillRow(
 private fun ReviewTierHeader(
     title: String,
     count: Int,
-    dotColor: Color,
     topPadding: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     val colors = Palette.colors
@@ -418,12 +413,6 @@ private fun ReviewTierHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(dotColor),
-        )
         Text(
             text = title,
             style = YuyuType.tag.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
@@ -563,7 +552,8 @@ private fun ReviewCard(
                         YuyuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                     },
                     color = colors.ink,
-                    maxLines = if (whole) Int.MAX_VALUE else 2,
+                    // A row that can be picked for allowing several at once shows all of its request.
+                    maxLines = if (row.batchEligible) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -798,14 +788,6 @@ private fun ReviewRunningFloatingCapsule(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (runningJobsCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(colors.ok),
-                )
-            }
             Text(
                 text = when {
                     runningJobsCount == 1 -> YuyuStrings.tf("%lld job running", 1L)
@@ -835,12 +817,10 @@ private fun OverviewBatchActionDock(
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-        Row(
+        AnswerRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             YuyuButton(
                 text = YuyuStrings.t("Deny all"),

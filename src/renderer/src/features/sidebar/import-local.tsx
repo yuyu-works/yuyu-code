@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LocalImportResult } from '@shared/agent-host'
+import { randomId } from '@shared/random-id'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -11,7 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
-import { Progress } from '@renderer/components/ui/progress'
+import { Bar } from '@renderer/components/ui/bar'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 
@@ -20,7 +21,7 @@ const PAGE_SIZE = 20
 
 export function ImportLocalDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation(['sidebar', 'common'])
-  const [id] = useState(() => crypto.randomUUID())
+  const [id] = useState(() => randomId())
   const [phase, setPhase] = useState<'scan' | 'preview' | 'import' | 'done'>('scan')
   const [result, setResult] = useState<LocalImportResult | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -115,7 +116,14 @@ export function ImportLocalDialog({ onClose }: { onClose: () => void }) {
               <Spinner className="size-3.5" />
               {status}
             </span>
-            {phase === 'import' && <Progress value={done} max={total} aria-label={status} />}
+            {phase === 'import' && (
+              <Bar
+                value={total > 0 ? (done / total) * 100 : 0}
+                now={done}
+                max={total}
+                label={status}
+              />
+            )}
           </div>
         ) : (
           result && (

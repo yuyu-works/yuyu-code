@@ -20,8 +20,10 @@ import {
   type TransitionEvent,
 } from "react";
 import { resolveToolCallCardHeadState } from "@shared/tool-call-card";
+import { copyOrTell } from "@renderer/lib/clipboard";
 import { anchorBeforeCollapse, useCollapsibleSticky } from "@renderer/lib/collapsible-sticky";
 import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
+import { clearBeat, setBeatTimeout } from "@renderer/lib/beat";
 
 /*
  * Tool Call Card (Clean) – one tool call of an AI agent, in a single self-contained file.
@@ -144,6 +146,12 @@ export type ToolCallGroupProps = {
   label?: string;
   /** Label while any call is running */
   runningLabel?: string;
+  /** Kept whole after the running label, however long that is, e.g. "3 done" */
+  runningNote?: string;
+  /** What a screen reader hears while running, when the running label changes with every call */
+  runningAnnouncement?: string;
+  /** More calls may follow, so the line reads as running between two of them too */
+  ongoing?: boolean;
   /** Total duration in ms – otherwise the sum of the cards' durations, or the time measured while running */
   duration?: number;
   defaultOpen?: boolean;
@@ -171,6 +179,13 @@ const ToolCallGroupOpenContext = createContext(true);
 
 /** True while the enclosing `ToolCallCard` (and any parent `ToolCallGroup`) is expanded. */
 export const ToolCallCardOpenContext = createContext(true);
+
+/** The card's styles, for its sections shown outside a card. React hoists them into <head> once. */
+export const ToolCallStyles = () => (
+  <style href="ui-tool-call-clean" precedence="default">
+    {css}
+  </style>
+);
 
 const BODY_CLOSE_SETTLE_MS = 380;
 
@@ -482,6 +497,9 @@ export function ToolCallGroup({
   children,
   label,
   runningLabel: runningLabelProp,
+  runningNote,
+  runningAnnouncement,
+  ongoing = false,
   duration,
   defaultOpen = false,
   open: openProp,
@@ -519,7 +537,8 @@ export function ToolCallGroup({
   const calls = Children.toArray(children)
     .filter(isValidElement)
     .map((c) => (c as ReactElement<Partial<ToolCallCardProps>>).props);
-  const running = calls.some((c) => c.status === "running");
+  const calling = calls.some((c) => c.status === "running");
+  const running = calling || ongoing;
   const failed = calls.filter((c) => c.status === "error").length;
 
   // Time spent with tools running, added up across stretches (e.g. a pause before a retry)
@@ -574,7 +593,7 @@ export function ToolCallGroup({
         {css}
       </style>
       <span className="ui-tcc-sr" role="status" aria-live="polite">
-        {running ? runningLabel : `${label ?? count}${failed ? `, ${L.failedCount(failed)}` : ""}`}
+        {running ? (runningAnnouncement ?? runningLabel) : `${label ?? count}${failed ? `, ${L.failedCount(failed)}` : ""}`}
       </span>
 
       <div ref={headerRef} className="ui-tcc-group__top" data-stuck={stuck || undefined}>
@@ -599,10 +618,12 @@ export function ToolCallGroup({
             {title}
             {running && <Glint>{title}</Glint>}
           </span>
-          {!running && failed > 0 && <span className="ui-tcc-group__failed">· {L.failedCount(failed)}</span>}
+          {running && runningNote && <span className="ui-tcc-group__note">· {runningNote}</span>}
+          {(!running || ongoing) && failed > 0 && <span className="ui-tcc-group__failed">· {L.failedCount(failed)}</span>}
           {time && (
             <ToolGroupTime
-              running={running}
+              running={calling}
+              ongoing={ongoing}
               since={since}
               duration={duration}
               sum={sum}
@@ -780,7 +801,7 @@ function CopyButton({ text, label, copiedLabel }: { text: string; label: string;
       data-copied={copied || undefined}
       aria-label={copied ? copiedLabel : label}
       title={copied ? copiedLabel : label}
-      onClick={() => copyText(text).then((ok) => ok && setCopied(true))}
+      onClick={() => void copyOrTell(text, () => setCopied(true))}
     >
       <svg className="ui-tcc__copy-icon" viewBox="0 0 16 16" aria-hidden="true">
         <rect x="5.5" y="5.5" width="8.5" height="8.5" rx="2" />
@@ -880,7 +901,7 @@ const ToolCardTime = memo(function ToolCardTime({
     let timer: number | null = null;
     const stop = () => {
       if (timer !== null) {
-        window.clearTimeout(timer);
+        clearBeat(timer);
         timer = null;
       }
     };
@@ -892,7 +913,7 @@ const ToolCardTime = memo(function ToolCardTime({
     };
     const schedule = (elapsed: number) => {
       if (isPageHidden()) return;
-      timer = window.setTimeout(() => {
+      timer = setBeatTimeout(() => {
         timer = null;
         schedule(update());
       }, nextStopwatchDelay(elapsed));
@@ -934,12 +955,14 @@ const ToolCardTime = memo(function ToolCardTime({
  */
 const ToolGroupTime = memo(function ToolGroupTime({
   running,
+  ongoing,
   since,
   duration,
   sum,
   stateRef,
 }: {
   running: boolean;
+  ongoing: boolean;
   since: number | undefined;
   duration: number | undefined;
   sum: number | null;
@@ -969,7 +992,7 @@ const ToolGroupTime = memo(function ToolGroupTime({
     let timer: number | null = null;
     const stop = () => {
       if (timer !== null) {
-        window.clearTimeout(timer);
+        clearBeat(timer);
         timer = null;
       }
     };
@@ -981,7 +1004,7 @@ const ToolGroupTime = memo(function ToolGroupTime({
     };
     const schedule = (elapsed: number) => {
       if (isPageHidden()) return;
-      timer = window.setTimeout(() => {
+      timer = setBeatTimeout(() => {
         timer = null;
         schedule(update());
       }, nextStopwatchDelay(elapsed));
@@ -1002,9 +1025,11 @@ const ToolGroupTime = memo(function ToolGroupTime({
     };
   }, [running, since, stateRef]);
 
-  const shown = running ? ms : (duration ?? sum ?? ms);
+  // Between two calls the reading stands still
+  const live = running || ongoing;
+  const shown = live ? ms : (duration ?? sum ?? ms);
   if (shown == null) return null;
-  return <span className="ui-tcc-group__time">· {formatMs(shown, running)}</span>;
+  return <span className="ui-tcc-group__time">· {formatMs(shown, live)}</span>;
 });
 
 /** 0.4s, 12.3s, 2m 05s, 3h 12m, 2d 4h – the live timer always shows tenths below a minute */
@@ -1069,23 +1094,6 @@ function highlight(text: string): ReactNode[] {
   return out;
 }
 
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // Older browsers and non-secure contexts
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.cssText = "position:fixed;opacity:0";
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
-  }
-}
-
 const css = /* css */ `
 /* Colors and motion as variables – override them on .ui-tcc / .ui-tcc-group */
 .ui-tcc,
@@ -1120,9 +1128,9 @@ const css = /* css */ `
   container-type: inline-size;
   min-width: 0;
   color: var(--ui-tcc-ink);
-  font-family: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 13px;
-  line-height: 20px;
+  font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: 400;
   -webkit-font-smoothing: antialiased;
 }
@@ -1159,7 +1167,7 @@ const css = /* css */ `
   flex: none;
   align-items: center;
   gap: 10px;
-  min-height: 44px;
+  min-height: calc(44px * var(--ui-scale));
   padding: 0 14px 0 6px;
   cursor: pointer;
 }
@@ -1176,7 +1184,7 @@ const css = /* css */ `
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 44px;
+  min-height: calc(44px * var(--ui-scale));
   padding: 0 14px;
   border-radius: 10px;
   cursor: pointer;
@@ -1236,7 +1244,7 @@ const css = /* css */ `
   overflow: hidden;
   color: var(--ui-tcc-strong);
   font-family: var(--ui-tcc-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 500;
   letter-spacing: 0;
   text-overflow: ellipsis;
@@ -1257,8 +1265,8 @@ const css = /* css */ `
   gap: 6px;
   flex: none;
   color: var(--ui-tcc-muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   animation: ui-tcc-in 360ms var(--ui-tcc-ease) both;
@@ -1268,7 +1276,7 @@ const css = /* css */ `
 .ui-tcc__spinner circle { stroke: var(--ui-tcc-line); stroke-width: 1.6; }
 .ui-tcc__spinner path { stroke: var(--ui-tcc-accent); stroke-width: 1.6; }
 /* 旋转图标限帧至 20fps 并隔离绘制边界，避免高刷屏空转推高 WindowServer 合成负载 */
-.ui-tcc__spinner { contain: layout paint style; animation: ui-tcc-spin 800ms steps(16, end) infinite; }
+.ui-tcc__spinner { contain: layout paint style; animation: ui-tcc-spin 800ms linear infinite; }
 /* Done: a solid blue dot whose white check draws itself */
 .ui-tcc__ok { animation: ui-tcc-pop 460ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
 .ui-tcc__ok circle { fill: var(--ui-tcc-accent); }
@@ -1316,12 +1324,12 @@ const css = /* css */ `
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 32px;
+  min-height: calc(32px * var(--ui-scale));
   padding: 0 14px;
   border-radius: 0 0 10px 10px;
   color: var(--ui-tcc-muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
   transition: background-color 160ms ease, color 160ms ease;
@@ -1342,13 +1350,13 @@ const css = /* css */ `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 28px;
+  min-height: calc(28px * var(--ui-scale));
   margin-left: -6px;
   padding: 2px 10px 2px 6px;
   border-radius: 8px;
   color: var(--ui-tcc-muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
   transition: background-color 160ms ease, color 160ms ease;
@@ -1366,19 +1374,19 @@ const css = /* css */ `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 28px;
+  min-height: calc(28px * var(--ui-scale));
 }
 .ui-tcc__section-actions { display: flex; gap: 4px; margin-left: auto; }
 /* Tiny uppercase labels: "ARGUMENTS", "RESULT" */
 .ui-tcc__label {
   color: var(--ui-tcc-muted);
-  font-size: 10px;
-  line-height: 16px;
+  font-size: calc(10px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   letter-spacing: 0.5px;
   text-transform: uppercase;
 }
-.ui-tcc__pending { margin: 0; color: var(--ui-tcc-muted); font-size: 12px; line-height: 16px; }
+.ui-tcc__pending { margin: 0; color: var(--ui-tcc-muted); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); }
 
 /* Copy: a small white icon button with the card's hairline */
 .ui-tcc__copy {
@@ -1386,8 +1394,8 @@ const css = /* css */ `
   position: relative;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   border-radius: 6px;
   background: var(--ui-tcc-card);
   box-shadow: var(--ui-tcc-shadow);
@@ -1423,8 +1431,8 @@ const css = /* css */ `
   box-shadow: inset 0 0 0 0.5px var(--ui-tcc-line);
   color: var(--ui-tcc-muted);
   font-family: var(--ui-tcc-mono);
-  font-size: 12px;
-  line-height: 20px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 2;
@@ -1458,8 +1466,8 @@ const css = /* css */ `
   margin-left: -4px;
   border-radius: 6px;
   color: var(--ui-tcc-text);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
   transition: color 160ms ease;
@@ -1470,7 +1478,7 @@ const css = /* css */ `
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 44px;
+  min-height: calc(44px * var(--ui-scale));
   padding: 8px 8px 8px 12px;
   border-radius: 8px;
   background: var(--ui-tcc-red-bg);
@@ -1487,8 +1495,8 @@ const css = /* css */ `
   overscroll-behavior: contain;
   white-space: pre-line;
   color: var(--ui-tcc-red);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   overflow-wrap: anywhere;
 }
 .ui-tcc__retry {
@@ -1498,14 +1506,14 @@ const css = /* css */ `
   align-items: center;
   gap: 6px;
   flex: none;
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 10px 0 6px;
   border-radius: 6px;
   background: var(--ui-tcc-card);
   box-shadow: var(--ui-tcc-shadow);
   color: var(--ui-tcc-strong);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
   transition: background-color 160ms ease;
@@ -1523,7 +1531,7 @@ const css = /* css */ `
   gap: 8px;
   justify-self: start;
   max-width: 100%;
-  min-height: 32px;
+  min-height: calc(32px * var(--ui-scale));
   margin-left: -6px;
   padding: 4px 10px 4px 6px;
   border-radius: 8px;
@@ -1560,6 +1568,7 @@ const css = /* css */ `
 }
 .ui-tcc-group__label.ui-tcc__shine { color: var(--ui-tcc-muted); }
 .ui-tcc-group__failed { flex: none; color: var(--ui-tcc-red); }
+.ui-tcc-group__note { flex: none; color: var(--ui-tcc-muted); font-variant-numeric: tabular-nums; }
 .ui-tcc-group__time { flex: none; color: var(--ui-tcc-faint); font-variant-numeric: tabular-nums; }
 .ui-tcc-group__list { display: grid; gap: 8px; padding: 6px 0 2px; }
 
@@ -1581,7 +1590,7 @@ const css = /* css */ `
   pointer-events: none;
   user-select: none;
   mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100% no-repeat;
-  animation: ui-tcc-glint 1.8s steps(36, end) infinite;
+  animation: ui-tcc-glint 1.8s linear infinite;
 }
 .ui-tcc__glint > span {
   display: block;
@@ -1589,7 +1598,7 @@ const css = /* css */ `
   color: var(--ui-tcc-shine);
   text-overflow: ellipsis;
   white-space: nowrap;
-  animation: ui-tcc-glint-back 1.8s steps(36, end) infinite;
+  animation: ui-tcc-glint-back 1.8s linear infinite;
 }
 
 /* 折叠工具组及非活跃（inert）区域内的运行态扫光与旋转动画立即暂停，防止离屏隐藏态空转 */
@@ -1620,7 +1629,7 @@ const css = /* css */ `
 /* Touch screens: bigger tap targets */
 @media (pointer: coarse) {
   .ui-tcc__head,
-  .ui-tcc__head-end { min-height: 52px; }
+  .ui-tcc__head-end { min-height: calc(52px * var(--ui-scale)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-tcc *,

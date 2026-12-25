@@ -1,11 +1,11 @@
 // One viewer the host has for a Remote Desktop window here: its control and picture streams on one
 // connection. A window that moves to a better connection has a second one for a moment.
 
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortError } from '@shared/port-rpc'
 import {
   encodeRemoteDesktopControlMessage,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
   RemoteDesktopVideoStreamDecoder,
@@ -59,7 +59,7 @@ export class HostViewer {
     const stream = await this.lane.openStream(
       {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       },
       { viewerId: this.id, ...params },
@@ -86,7 +86,7 @@ export class HostViewer {
     const stream = await this.lane.openStream(
       {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       },
       { viewerId: this.id },
