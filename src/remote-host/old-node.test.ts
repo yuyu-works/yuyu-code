@@ -16,10 +16,9 @@
 // - Direct TCP connect always rejects so every control and data-lane connection uses the relay.
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { constants as fsConstants } from 'node:fs'
-import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto'
+import { constants as fsConstants, rmSync, type Stats } from 'node:fs'
 import { access, chmod, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
-import { rmSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
@@ -180,7 +179,7 @@ async function fetchRelayJson(
 }
 
 async function verifyRelayBinary(binPath: string): Promise<void> {
-  let info
+  let info: Stats
   try {
     info = await stat(binPath)
   } catch (error) {
@@ -235,7 +234,7 @@ describe.skipIf(!RELAY_BIN)('old 0.2.2 relay node compatibility', () => {
   let pinA = ''
   let pinB = ''
 
-  let regionPrivateKey: ReturnType<typeof generateKeyPairSync>['privateKey']
+  let regionPrivateKey!: KeyObject
   let regionKeysMap: Record<string, string> = {}
   let currentSignedRegions: SignedRegionList | null = null
   let regionSerial = 1
