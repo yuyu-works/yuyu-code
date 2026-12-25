@@ -43,6 +43,7 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
   }
 
   const urlInput = useRef<HTMLInputElement>(null)
+  const urlErrorId = useId()
   const noteId = useId()
   const bypassNoteId = useId()
   const shownMode = displayedBrowserProxyMode(browserProxy, draft)
@@ -72,14 +73,14 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
 
   const openGlobalProxy = () => openSettingsRow('advanced', null, 'proxy')
 
-  const customNoteKey =
+  const urlErrorKey =
     notice.kind === 'custom-socks-credentials'
       ? 'browser.proxy.socksCredentials'
       : notice.kind === 'custom-invalid'
         ? 'browser.proxy.invalid'
-        : notice.kind === 'custom-draft'
-          ? 'browser.proxy.draftNote'
-          : 'browser.proxy.customActiveNote'
+        : null
+  const customNoteKey =
+    browserProxy.mode !== 'custom' ? 'browser.proxy.draftNote' : 'browser.proxy.customActiveNote'
 
   return (
     <>
@@ -134,7 +135,7 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
               placeholder="http://127.0.0.1:8899"
               spellCheck={false}
               aria-invalid={invalid || undefined}
-              aria-describedby={noteId}
+              aria-describedby={urlErrorKey ? urlErrorId : noteId}
               onChange={(e) =>
                 setDraft((current) => updateBrowserProxyUrl(current, e.target.value))
               }
@@ -143,6 +144,15 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
               className="k-input--wide"
             />
           </label>
+          {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
+          <p
+            id={urlErrorId}
+            role="status"
+            className="k-subnote"
+            data-invalid={invalid || undefined}
+          >
+            {urlErrorKey && t(urlErrorKey)}
+          </p>
           <label className="k-subrow">
             <span className="ui-sg-label">
               <b>{t('browser.proxy.noProxyFor')}</b>
@@ -162,7 +172,7 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
             />
           </label>
           <BypassNote id={bypassNoteId} list={draft.noProxy} />
-          <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
+          <p id={noteId} role="status" className="k-subnote">
             {t(customNoteKey)}
           </p>
         </div>
