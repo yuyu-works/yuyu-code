@@ -77,6 +77,11 @@ class YuyuLinkTest {
             YuyuLink.InvalidReason.INVALID_ARTIFACT_PLACE,
             (YuyuLink.parse("yuyu://artifact/$id/unknown/foo") as YuyuLink.Invalid).reason,
         )
+        assertTrue(YuyuLink.isYuyuUri("yuyu://request/req-fb4e94798588"))
+        assertEquals(
+            (YuyuLink.parse("kettu://request/req-fb4e94798588") as YuyuLink.Invalid).reason,
+            (YuyuLink.parse("yuyu://request/req-fb4e94798588") as YuyuLink.Invalid).reason,
+        )
     }
 
     @Test

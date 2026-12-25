@@ -17,6 +17,7 @@ import { addLogSecret } from '@shared/log/process-log'
 import type { McpOAuth } from '@shared/marketplace'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { hostFetch } from '../network'
 import { renderOAuthLanding, type OAuthLandingKind } from './oauth-landing'
 import { LocalizedError } from '../localized-error'
 import {
@@ -73,7 +74,7 @@ function loadAuth() {
 }
 
 /** A fetch whose requests give up after a while, for the sign-in's own requests. */
-export function timedFetch(fetcher: Fetch = fetch, ms = REQUEST_MS): Fetch {
+export function timedFetch(fetcher: Fetch = hostFetch, ms = REQUEST_MS): Fetch {
   return ((input: Parameters<Fetch>[0], init?: RequestInit) =>
     fetcher(input, {
       ...init,

@@ -555,6 +555,7 @@ export struct ContextSheet {
         .width('100%')
         .padding({ left: 20, right: 20, top: 6, bottom: 28 });
       }
+      .align(Alignment.Top)
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Off);
@@ -1578,6 +1579,7 @@ export struct ContextSheet {
           .alignItems(HorizontalAlign.Start)
           .padding({ bottom: 20 });
         }
+        .align(Alignment.Top)
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off);

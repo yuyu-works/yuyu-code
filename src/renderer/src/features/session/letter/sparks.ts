@@ -120,6 +120,7 @@ export function createSparks(behind: HTMLCanvasElement, front: HTMLCanvasElement
     if (drifting) rise(seconds)
     for (const layer of layers) layer.sparks = paint(layer, seconds)
     const more = drifting || layers.some(({ sparks }) => sparks.length > 0)
+    // eslint-disable-next-line yuyu/one-beat -- animates sparks only while drifting or live particles remain, then stops
     frame = more ? requestAnimationFrame(tick) : 0
   }
 

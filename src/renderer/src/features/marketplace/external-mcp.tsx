@@ -13,6 +13,7 @@ import {
 } from '@shared/external-mcp'
 import { CLI_NAME } from '@shared/yuyu/brand'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 
@@ -83,13 +84,10 @@ export function ExternalMcpSection({
   const portInput = portDraft ?? savedPortText
 
   const copyText = (key: string, value: string): void => {
-    void navigator.clipboard?.writeText(value).then(
-      () => {
-        setCopied(key)
-        window.setTimeout(() => setCopied((prev) => (prev === key ? null : prev)), 1800)
-      },
-      () => undefined,
-    )
+    void copyOrTell(value, () => {
+      setCopied(key)
+      window.setTimeout(() => setCopied((prev) => (prev === key ? null : prev)), 1800)
+    })
   }
 
   const applyPatch = async (patch: Partial<ExternalMcpSettings>): Promise<void> => {

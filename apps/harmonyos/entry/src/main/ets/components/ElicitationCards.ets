@@ -7,6 +7,9 @@ import {
   canSubmitElicitationForm,
   createElicitationDraft,
   permissionAllows,
+  permissionOpenKey,
+  SIGHT_STEPS,
+  TargetSight,
   validateElicitationField,
 } from '@yuyu/kit';
 import type {
@@ -57,7 +60,7 @@ function cloneLists(source: Record<string, string[]>, key: string, value: string
 
 @Component
 export struct ElicitationCard {
-  @Prop request: PermissionRequest;
+  @Prop @Watch('syncSight') request: PermissionRequest;
   @Prop hostName: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -68,6 +71,7 @@ export struct ElicitationCard {
   @State draft: ElicitationDraftState = { texts: {}, booleans: {}, lists: {}, touched: {} };
   @State expandedSettled: boolean = false;
   @State private pendingRev: number = 0;
+  private sight: TargetSight = new TargetSight();
   private pending: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingRev++;
   });
@@ -83,6 +87,12 @@ export struct ElicitationCard {
 
   aboutToDisappear(): void {
     this.pending.dispose();
+    this.sight.forget();
+  }
+
+  syncSight(): void {
+    if (this.request.resolvedOptionId !== undefined) this.sight.forget();
+    else this.sight.sync(permissionOpenKey(this.request), true);
   }
 
   private isBusy(): boolean {
@@ -385,7 +395,13 @@ export struct ElicitationCard {
       .width('100%')
       .backgroundColor(this.palette.card)
       .borderRadius(16)
-      .border({ width: 1, color: this.palette.attRing });
+      .border({ width: 1, color: this.palette.attRing })
+      .onAreaChange((_old: Area, next: Area): void => {
+        this.sight.setCardHeight(Number(next.height));
+      })
+      .onVisibleAreaChange(SIGHT_STEPS, (_visible: boolean, part: number): void => {
+        this.sight.report(permissionOpenKey(this.request), part, true);
+      });
     } else {
       // Form elicitation card (editable inline, submitted via card or dock)
       Column({ space: 0 }) {
@@ -580,7 +596,13 @@ export struct ElicitationCard {
       .width('100%')
       .backgroundColor(this.palette.card)
       .borderRadius(16)
-      .border({ width: 1, color: this.palette.attRing });
+      .border({ width: 1, color: this.palette.attRing })
+      .onAreaChange((_old: Area, next: Area): void => {
+        this.sight.setCardHeight(Number(next.height));
+      })
+      .onVisibleAreaChange(SIGHT_STEPS, (_visible: boolean, part: number): void => {
+        this.sight.report(permissionOpenKey(this.request), part, true);
+      });
     }
   }
 }

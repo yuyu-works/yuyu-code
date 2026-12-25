@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardShare
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCursorState
@@ -44,13 +45,18 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputCoalescer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenEventBuffer
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopReceiveAckScheduler
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSessionStats
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import com.anzhiyu.yuyucode.kit.model.UNKNOWN_REMOTE_DESKTOP_NOTICE_MS
+import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEffect
+import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEndsWithPicture
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
@@ -79,7 +85,7 @@ internal data class RemoteDesktopSessionUiState(
     val activeController: RemoteDesktopControllerInfo? = null,
     val agentOperator: RemoteDesktopAgentOperator? = null,
     val noticeCode: String? = null,
-    val noticeRawMessage: String? = null,
+    val noticeMessage: String? = null,
     val cursorShape: String = "arrow",
     val cursorVisible: Boolean = true,
     val cursorIncluded: Boolean = true,
@@ -98,6 +104,7 @@ internal data class RemoteDesktopSessionUiState(
     val takingOver: Boolean = false,
     /** What the computer said it takes for this connection, beyond what every version does. */
     val capabilities: List<String> = emptyList(),
+    val sharesClipboard: Boolean = false,
 ) {
     sealed interface Phase {
         data object Connecting : Phase
@@ -135,9 +142,26 @@ internal data class RemoteDesktopSessionUiState(
         }
     }
 
-    val noticeMessage: String?
-        get() = noticeCode?.let { localizedNoticeMessage(it, noticeRawMessage.orEmpty()) }
-            ?: noticeRawMessage?.takeIf { it.isNotBlank() }
+    /** With a picture on screen, which ends a notice whose own end may never come. */
+    fun withPicture(jpeg: Bitmap? = null): RemoteDesktopSessionUiState {
+        val ends = remoteDesktopNoticeEndsWithPicture(noticeCode)
+        if (hasRenderedVideo && fallbackBitmap === jpeg && !ends) return this
+        return copy(
+            hasRenderedVideo = true,
+            fallbackBitmap = jpeg,
+            noticeCode = noticeCode.takeUnless { ends },
+            noticeMessage = noticeMessage.takeUnless { ends },
+        )
+    }
+
+    /** With what the computer says now, or without what it says is over. */
+    fun withNotice(code: String, effect: RemoteDesktopNoticeEffect, hostName: String): RemoteDesktopSessionUiState =
+        when (effect) {
+            RemoteDesktopNoticeEffect.SHOW, RemoteDesktopNoticeEffect.SHOW_BRIEFLY ->
+                copy(noticeCode = code, noticeMessage = localizedNoticeMessage(code, hostName))
+            RemoteDesktopNoticeEffect.CLEAR -> copy(noticeCode = null, noticeMessage = null)
+            RemoteDesktopNoticeEffect.KEEP -> this
+        }
 
     val displayRttMs: Double?
         get() = e2eRttMs ?: sessionStats?.rttMs?.takeIf { it.isFinite() && it > 0.0 }
@@ -228,6 +252,7 @@ internal class RemoteDesktopSessionController(
     private val onRemoteCursorUpdate: (RemoteDesktopCursorState) -> Unit,
     private val onToast: (String) -> Unit,
     private val confirmRdRelay: suspend (String) -> Boolean = { false },
+    phoneClipboard: RemoteDesktopPhoneClipboard? = null,
     private val remoteTransport: RemoteDesktopRemoteTransport? = host.remote?.let(::RealRemoteDesktopRemoteTransport),
     mainExecutor: ((() -> Unit) -> Unit)? = null,
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
@@ -264,12 +289,29 @@ internal class RemoteDesktopSessionController(
     private var ackDrainJob: Job? = null
     private var inputFlushJob: Job? = null
     private var p2pReconnectJob: Job? = null
+    private var briefNoticeJob: Job? = null
     private var p2pReconnectAttempt: Int = 0
     private var nextPingId: Int = 1
 
     private val ackScheduler = RemoteDesktopReceiveAckScheduler()
     private val legacyAckCoalescer = RemoteDesktopAckCoalescer()
     private val inputCoalescer = RemoteDesktopInputCoalescer()
+    private val clipboard = phoneClipboard?.let { phone ->
+        RemoteDesktopClipboardShare(
+            phone = phone,
+            send = { binarySession?.send(RemoteDesktopViewerToHostControl.Clipboard(it)) },
+            input = ::sendInput,
+            say = { notice ->
+                onToast(
+                    when (notice) {
+                        RemoteDesktopClipboardShare.Notice.TOO_LONG -> longClipboardText()
+                        RemoteDesktopClipboardShare.Notice.NOT_TAKEN ->
+                            YuyuStrings.t("The text you copied there is too long for this phone’s clipboard.")
+                    },
+                )
+            },
+        )
+    }
 
     private var lastKeyframeReqAtMs: Long = 0L
     private var lastVideoSeq: UInt? = null
@@ -290,25 +332,14 @@ internal class RemoteDesktopSessionController(
         val onHardwareFrameRendered: () -> Unit = {
             postToMain {
                 if (stopped) return@postToMain
-                _uiState.update { cur ->
-                    if (cur.hasRenderedVideo && cur.fallbackBitmap == null) {
-                        cur
-                    } else {
-                        cur.copy(hasRenderedVideo = true, fallbackBitmap = null)
-                    }
-                }
+                _uiState.update { it.withPicture() }
             }
         }
         val onJpegFrameDecoded: (Bitmap, Int, Int) -> Unit = { bitmap, w, h ->
             postToMain {
                 if (stopped) return@postToMain
                 _uiState.update {
-                    it.copy(
-                        videoWidth = w,
-                        videoHeight = h,
-                        fallbackBitmap = bitmap,
-                        hasRenderedVideo = true,
-                    )
+                    it.withPicture(bitmap).copy(videoWidth = w, videoHeight = h)
                 }
             }
         }
@@ -498,6 +529,17 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    /** The user pasted. Gives false when the computer is to paste what its own clipboard holds. */
+    fun pasteFromPhone(): Boolean {
+        val state = _uiState.value
+        if (stopped || !state.sharesClipboard) return false
+        if (state.phase !is RemoteDesktopSessionUiState.Phase.Live || state.mode != RemoteDesktopMode.CONTROL) return false
+        return clipboard?.paste() == true
+    }
+
+    private fun longClipboardText(): String =
+        YuyuStrings.t("The text you copied is too long to carry over. The limit is a million characters.")
+
     fun setQuality(quality: RemoteDesktopQuality) {
         if (stopped) return
         _uiState.update { it.copy(quality = quality) }
@@ -620,8 +662,24 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    private fun takeNotice(code: String, message: String) {
+        val effect = remoteDesktopNoticeEffect(shown = _uiState.value.noticeCode, code = code, message = message)
+        if (effect == RemoteDesktopNoticeEffect.KEEP) return
+        briefNoticeJob?.cancel()
+        _uiState.update { it.withNotice(code, effect, host.state.value.name) }
+        if (effect == RemoteDesktopNoticeEffect.SHOW_BRIEFLY) {
+            briefNoticeJob = scope.launch {
+                delay(UNKNOWN_REMOTE_DESKTOP_NOTICE_MS)
+                dismissNotice()
+            }
+        } else if (effect == RemoteDesktopNoticeEffect.CLEAR && awaitingFirstFrame(generation) && !isFirstFrameWatchdogActive) {
+            startFirstFrameWatchdog(generation)
+        }
+    }
+
     fun dismissNotice() {
-        _uiState.update { it.copy(noticeCode = null, noticeRawMessage = null) }
+        briefNoticeJob?.cancel()
+        _uiState.update { it.copy(noticeCode = null, noticeMessage = null) }
     }
 
     /** Stops the session permanently, closes remote viewer/Data Lane, and releases the MediaCodec decoder. */
@@ -663,7 +721,7 @@ internal class RemoteDesktopSessionController(
                 hasRenderedVideo = false,
                 fallbackBitmap = null,
                 noticeCode = null,
-                noticeRawMessage = null,
+                noticeMessage = null,
                 routeKind = null,
                 rdNodeName = null,
                 isBinaryDataLane = false,
@@ -676,6 +734,7 @@ internal class RemoteDesktopSessionController(
                 sessionStats = null,
                 takingOver = false,
                 capabilities = emptyList(),
+                sharesClipboard = false,
                 cursorIncluded = true,
             )
         }
@@ -695,6 +754,7 @@ internal class RemoteDesktopSessionController(
             displayIndex = current.activeDisplayIndex.takeIf { current.displays.isNotEmpty() },
             mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
             localCursor = current.localCursorPreferred,
+            clipboard = clipboard != null,
             bypassP2pBackoff = bypassBackoff,
             languageTag = RelayDisplay.activeRegionLanguageTag(),
             confirmRdRelay = { name ->
@@ -707,6 +767,7 @@ internal class RemoteDesktopSessionController(
         val session = remote.openBinarySession(openParams)
         binarySession = session
         usingLegacyRpc = false
+        clipboard?.reset()
 
         // The lane reports this viewer's own mode. Only a status says that another controller left.
         statusJob = scope.launch {
@@ -913,6 +974,7 @@ internal class RemoteDesktopSessionController(
                         activeController = message.activeController,
                         agentOperator = message.agentOperator,
                         capabilities = message.capabilities,
+                        sharesClipboard = message.clipboard,
                     )
                 }
             }
@@ -947,12 +1009,7 @@ internal class RemoteDesktopSessionController(
             }
 
             is RemoteDesktopHostToViewerControl.Notice -> {
-                _uiState.update { cur ->
-                    cur.copy(
-                        noticeCode = message.code,
-                        noticeRawMessage = message.message,
-                    )
-                }
+                takeNotice(message.code, message.message)
             }
 
             is RemoteDesktopHostToViewerControl.SessionStats -> {
@@ -977,6 +1034,10 @@ internal class RemoteDesktopSessionController(
                     cur.copy(e2eRttMs = smoothed)
                 }
             }
+
+            is RemoteDesktopHostToViewerControl.Clipboard -> clipboard?.receive(message.part)
+
+            is RemoteDesktopHostToViewerControl.ClipboardLong -> onToast(longClipboardText())
 
             is RemoteDesktopHostToViewerControl.Unknown -> Unit
         }
@@ -1147,12 +1208,7 @@ internal class RemoteDesktopSessionController(
 
                     is RemoteDesktopEvent.Notice -> {
                         if (ev.viewerId != currentId) return
-                        _uiState.update {
-                            it.copy(
-                                noticeCode = ev.code,
-                                noticeRawMessage = ev.message,
-                            )
-                        }
+                        takeNotice(ev.code, ev.message)
                     }
 
                     is RemoteDesktopEvent.Stats -> {
@@ -1334,7 +1390,8 @@ internal class RemoteDesktopSessionController(
             generation == gen &&
             !pausedByLifecycle &&
             _uiState.value.phase is RemoteDesktopSessionUiState.Phase.Live &&
-            !_uiState.value.hasRenderedVideo
+            !_uiState.value.hasRenderedVideo &&
+            _uiState.value.noticeCode !in FIRST_FRAME_WAIT_NOTICES
 
     private fun requestFreshKeyframe(force: Boolean = false) {
         if (stopped || pausedByLifecycle) return
@@ -1595,6 +1652,13 @@ internal class RemoteDesktopSessionController(
         private const val INPUT_COALESCE_INTERVAL_MS: Long = 16L
         private const val PING_INTERVAL_MS: Long = 2_000L
         private const val FIRST_FRAME_TIMEOUT_MS: Long = 15_000L
+        private val FIRST_FRAME_WAIT_NOTICES: Set<String> = setOf(
+            "display_waiting",
+            "screen_locked",
+            "screen_saver_view_only",
+            "screen_saver_protected",
+            "screen_saver_active",
+        )
 
         /**
          * The modifier keys on screen are the computer's own, so the host must not swap Ctrl and

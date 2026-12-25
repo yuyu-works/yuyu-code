@@ -9,13 +9,10 @@ import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
-import { SessionManager, type SessionEvents, type SessionManagerDeps } from '../sessions'
-import {
-  returnedFile,
-  runningSessionsFile,
-  sessionsFile,
-  type RunningSessionsFile,
-} from '../storage'
+import { SessionManager } from '../sessions'
+import type { SessionEvents, SessionManagerDeps } from './deps'
+import { returnedFile, sessionsFile } from '../storage'
+import { runningSessionsFile, type RunningSessionsFile } from './running-file'
 
 type Result = { stopReason: StopReason; tokens: null }
 

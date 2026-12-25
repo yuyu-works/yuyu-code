@@ -4,6 +4,8 @@ import UserNotifications
 import WidgetKit
 import os
 
+private nonisolated struct InlineApprovalRejected: Error, Sendable {}
+
 extension NotificationsModel {
   /// How long an answer from a notification or Live Activity may take, within iOS's background budget.
   private static let answerLimit: Duration = .seconds(20)
@@ -17,10 +19,17 @@ extension NotificationsModel {
     guard let sessionId = notice.sessionId, let requestId = notice.requestId,
       let optionId = allow ? notice.allow : notice.deny
     else { return }
-    // A stale notification may still offer Allow; when Face ID lock is enabled only the app can allow.
-    if allow && UserDefaults.standard.bool(forKey: AppLock.allowKey) {
+    // A stale notification or widget may still offer Allow; when App Lock or approval lock is
+    // enabled only the app can allow. Deny is never blocked.
+    if AppLockState.blocksExternalPermissionAnswer(
+      allow: allow,
+      appLockEnabled: UserDefaults.standard.bool(forKey: AppLock.unlockKey),
+      requireBeforeAllowing: UserDefaults.standard.bool(forKey: AppLock.allowKey)
+    ) {
       return await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     }
+    let revalidateWidget = allow && notice.tag.hasPrefix("widget:")
+    let sessionFolder = host(signedAs: notice.host)?.summary(sessionId)?.projectPath
     let background = UIApplication.shared.beginBackgroundTask(withName: "Answer a request")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -35,6 +44,41 @@ extension NotificationsModel {
       try await BackgroundResponder.withHostClient(
         signingHostId: notice.host, app: app, timeout: Self.answerLimit
       ) { client, _ in
+        if allow {
+          let liveEntries: [ThreadEntry]
+          do {
+            let open = try await client.requests(sessionId)
+            liveEntries = open.entries.map { ThreadEntry(json: $0) }
+          } catch let error as HostRequestError where error.unknownMethod {
+            let snapshot = try await client.snapshot(sessionId)
+            liveEntries = try ThreadState(snapshot: snapshot).entries
+          }
+          if revalidateWidget {
+            switch SessionsSnapshot.Row.revalidateWidgetAllow(
+              entries: liveEntries,
+              requestId: requestId,
+              optionId: optionId,
+              folder: sessionFolder,
+              blockInlineAllow: false
+            ) {
+            case .allowed:
+              break
+            case .notFound:
+              throw HostRequestError(code: "not_found", message: "")
+            case .rejected:
+              throw InlineApprovalRejected()
+            }
+          } else {
+            switch PushNotice.checkNotificationAllow(entries: liveEntries, requestId: requestId) {
+            case .allow:
+              break
+            case .notFound:
+              throw HostRequestError(code: "not_found", message: "")
+            case .rejectUnshownBotWorkEdit:
+              throw InlineApprovalRejected()
+            }
+          }
+        }
         try await client.respondToPermission(sessionId, requestId: requestId, optionId: optionId)
       }
       await showFeedbackIfActive(
@@ -44,6 +88,9 @@ extension NotificationsModel {
         pill: String(localized: "Sent"))
       await finishAnswered(
         notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
+    } catch is InlineApprovalRejected {
+      syncLiveActivitiesNow(force: true)
+      await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     } catch let error as HostRequestError where error.code == "not_found" {
       // Answered elsewhere, or ended, meanwhile: nothing waits for this answer any more.
       await finishAnswered(
@@ -60,8 +107,17 @@ extension NotificationsModel {
   /// permission optionId) without opening the app or waiting for a SwiftUI scene.
   func answerOption(_ notice: PushNotice, optionId: String, isQuestion: Bool, allows: Bool) async {
     guard let sessionId = notice.sessionId, let requestId = notice.requestId else { return }
-    // When Face ID approval lock is enabled, block allowing permissions outside the app while still permitting Deny.
-    if !isQuestion && allows && UserDefaults.standard.bool(forKey: AppLock.allowKey) {
+    // When App Lock or approval lock is enabled, block allowing permissions outside the app while
+    // still permitting Deny; also block question choice taps when App Lock is enabled.
+    let appLockEnabled = UserDefaults.standard.bool(forKey: AppLock.unlockKey)
+    let blocked =
+      isQuestion
+      ? AppLockState.blocksExternalQuestionOption(appLockEnabled: appLockEnabled)
+      : AppLockState.blocksExternalPermissionAnswer(
+        allow: allows,
+        appLockEnabled: appLockEnabled,
+        requireBeforeAllowing: UserDefaults.standard.bool(forKey: AppLock.allowKey))
+    if blocked {
       return await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     }
     let choiceIndex: Int? = isQuestion ? Int(optionId) : nil
@@ -111,6 +167,12 @@ extension NotificationsModel {
     guard let sessionId = notice.sessionId, let requestId = notice.requestId,
       let answer = PushNotice.questionTextAnswer(from: text)
     else { return }
+    if AppLockState.blocksExternalQuestionTextReply(
+      appLockEnabled: UserDefaults.standard.bool(forKey: AppLock.unlockKey),
+      requireBeforeAllowing: UserDefaults.standard.bool(forKey: AppLock.allowKey)
+    ) {
+      return await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
+    }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a question")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -137,6 +199,52 @@ extension NotificationsModel {
       syncLiveActivitiesNow(force: true)
       await couldNotAnswer(
         notice, because: String(localized: "\(notice.hostName) didn't get your answer. Open the request to answer it."))
+    }
+  }
+
+  /// Sends what was typed under a Bot's notification to that chat, behind a turn still running.
+  func reply(_ notice: PushNotice, text: String) async {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let sessionId = notice.sessionId, !text.isEmpty else { return }
+    if UserDefaults.standard.bool(forKey: AppLock.unlockKey) || UserDefaults.standard.bool(forKey: AppLock.allowKey) {
+      return await couldNotAnswer(
+        notice, title: String(localized: "Your reply wasn't sent"),
+        because: String(localized: "Open Kettu to allow this request."))
+    }
+    let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a Bot")
+    defer { UIApplication.shared.endBackgroundTask(background) }
+    do {
+      try await BackgroundResponder.sendMessage(
+        signingHostId: notice.host, app: app, timeout: Self.answerLimit, to: sessionId
+      ) { client, requestId in
+        _ = try await client.queue(sessionId, content: [.text(text)], requestId: requestId)
+      }
+      await removeDelivered(tag: notice.tag)
+    } catch {
+      Logger.notifications.error("Could not send a reply to a Bot: \(error.localizedDescription)")
+      if PendingSend.mayHaveArrived(error) {
+        return await couldNotAnswer(
+          notice, title: String(localized: "Your reply may have arrived"),
+          because: String(
+            localized: "\(notice.hostName) didn't answer. Look in the chat before you send it again. You wrote: \(text)"
+          ))
+      }
+      await couldNotAnswer(
+        notice, title: String(localized: "Your reply wasn't sent"),
+        because: String(localized: "\(notice.hostName) didn't get it. You wrote: \(text)"))
+    }
+  }
+
+  /// Lets a Bot's notifications arrive silently for an hour. The phone does this by itself.
+  func quietBot(_ notice: PushNotice) {
+    guard let key = notice.botKey, let container = AppGroup.container else { return }
+    let file = AppGroupFile.quietBots(in: container)
+    var quiet = file.read() ?? QuietBots()
+    quiet.quiet(key)
+    do {
+      try file.write(quiet)
+    } catch {
+      Logger.notifications.error("Could not mute a Bot: \(error.localizedDescription)")
     }
   }
 
@@ -201,8 +309,7 @@ extension NotificationsModel {
   ) async {
     await removeDelivered(tag: notice.tag)
     await removeDelivered(host: notice.host, sessionId: sessionId, kind: .permission)
-    WidgetCenter.shared.reloadTimelines(ofKind: "sessions")
-    WidgetCenter.shared.reloadTimelines(ofKind: "overview")
+    for kind in AppModel.sessionWidgets { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
     ControlCenter.shared.reloadControls(ofKind: "sh.kettu.ios.control.requests")
 
     let elapsed = ContinuousClock.now - feedbackShownAt
@@ -219,9 +326,11 @@ extension NotificationsModel {
     }
   }
 
-  private func couldNotAnswer(_ notice: PushNotice, because text: String) async {
+  private func couldNotAnswer(
+    _ notice: PushNotice, title: String = String(localized: "Your answer wasn't sent"), because text: String
+  ) async {
     let content = UNMutableNotificationContent()
-    content.title = String(localized: "Your answer wasn't sent")
+    content.title = title
     content.body = text
     content.sound = .default
     content.threadIdentifier = "\(notice.host):\(notice.sessionId ?? "")"

@@ -19,12 +19,15 @@ import {
   MODEL_MENTION_LIMIT,
   modelMentionToken,
   resolveTargetAgentModes as resolveSharedTargetAgentModes,
+  splitModelMentionsPrompt,
   type MatchedModelMentionCandidate,
   type ModelMentionCandidate,
   type ModelMentionRef,
+  type ParsedModelMentionsPrompt,
   type TargetAgentModes,
 } from '@shared/model-mentions'
 import { offeredProviderModels, type ModelProvider } from '@shared/providers'
+import { randomId } from '@shared/random-id'
 import type { ConfigOption } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import { nameWords } from '@renderer/lib/host-words'
@@ -88,16 +91,18 @@ export function restoreDraftModelMentions(draft: string, items: readonly ModelMe
 
 function nextModelTokenId(used: ReadonlySet<string>): string {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const random =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
-        : Math.random().toString(36).slice(2, 10)
+    const random = randomId().replace(/-/g, '').slice(0, 8)
     const id = `m${random}`
     if (!used.has(id)) return id
   }
   let n = 1
   while (used.has(`m${n}`)) n++
   return `m${n}`
+}
+
+/** Splits a sent message for editing, with ids no chip already in the draft has. */
+export function splitEditableModelMentions(text: string): ParsedModelMentionsPrompt | null {
+  return splitModelMentionsPrompt(text, `${nextModelTokenId(new Set())}_`)
 }
 
 export type AddModelMentionInput = Omit<ModelMentionRef, 'kind' | 'id'>

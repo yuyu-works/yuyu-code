@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -1014,14 +1015,10 @@ class DataLaneAndRemoteDesktopBinaryTest {
                 }
             }
 
-            withTimeout(2_000L) {
-                while (!harness.lane.isClosed || harness.hostMux.activeCount != 0) {
-                    delay(5L)
-                }
+            assertSettles("Owned lane or host stream leaked on iteration $iteration") {
+                harness.lane.isClosed && harness.hostMux.activeCount == 0
             }
             assertTrue(session.isClosed)
-            assertTrue(harness.lane.isClosed, "Owned lane leaked on iteration $iteration")
-            assertEquals(0, harness.hostMux.activeCount)
 
             harness.close()
             hostScope.cancel()
@@ -1092,15 +1089,11 @@ class DataLaneAndRemoteDesktopBinaryTest {
                 }
             }
 
-            withTimeout(2_000L) {
-                while (sharedHarness.lane.activeStreams != 0 || sharedHarness.hostMux.activeCount != 0) {
-                    delay(5L)
-                }
+            assertSettles("Stream leaked on iteration $iteration") {
+                sharedHarness.lane.activeStreams == 0 && sharedHarness.hostMux.activeCount == 0
             }
             assertTrue(session.isClosed)
             assertFalse(sharedHarness.lane.isClosed, "Shared lane must remain open when ownsLane=false")
-            assertEquals(0, sharedHarness.lane.activeStreams, "Client stream leaked on iteration $iteration")
-            assertEquals(0, sharedHarness.hostMux.activeCount, "Host stream leaked on iteration $iteration")
         }
 
         sharedHarness.close()
@@ -1109,6 +1102,22 @@ class DataLaneAndRemoteDesktopBinaryTest {
 }
 
 // ==================== Test Helpers ====================
+
+/**
+ * Waits until [settled] holds and keeps holding. A host that accepts a stream just after the viewer
+ * gave it up counts it until the viewer's cancel arrives, so a count can be 0, then 1, then 0 for good.
+ */
+private suspend fun assertSettles(message: String, settled: () -> Boolean) {
+    var held = 0
+    val done = withTimeoutOrNull(5_000L) {
+        while (held < 5) {
+            held = if (settled()) held + 1 else 0
+            delay(5L)
+        }
+        true
+    }
+    assertTrue(done == true, message)
+}
 
 private class InMemoryDataLaneHarness(
     val lane: ClientDataLane,

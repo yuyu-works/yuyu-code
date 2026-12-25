@@ -10,6 +10,7 @@ import {
   type ArtifactTypeName,
   EXPORT_FORMATS,
 } from '@shared/artifact-types'
+import { diagramType } from './diagram'
 import { documentType } from './document'
 import { imageInfo } from '@shared/image-info'
 import { sheetType } from './sheet'
@@ -58,9 +59,12 @@ export interface TypePackage {
 }
 
 // yuyu: what agents read about each type says Yuyu Code
-export const BUILT_IN_TYPES: readonly TypePackage[] = [documentType, slidesType, sheetType].map(
-  brandTypeText,
-)
+export const BUILT_IN_TYPES: readonly TypePackage[] = [
+  documentType,
+  slidesType,
+  sheetType,
+  diagramType,
+].map(brandTypeText)
 
 /** The content of a typed artifact does not fit its format; `problems` says where and why. */
 export class ContentError extends Error {

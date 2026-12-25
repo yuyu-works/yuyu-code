@@ -11,6 +11,8 @@ import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
 import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
+import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentStorage
+import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetchResult
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
@@ -40,6 +42,7 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.client.PictureStore
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
 import com.anzhiyu.yuyucode.kit.model.DraftStore
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.SiteIconStore
 import com.anzhiyu.yuyucode.kit.remote.DeviceKeyStore
 import com.anzhiyu.yuyucode.kit.remote.KnownHostStore
@@ -78,7 +81,7 @@ data class PendingCertificateChange(
  * Owns its own hardware-backed Keystore vault, account state, paired hosts, offline cache,
  * drafts, shares waiting for Bots, avatars, favicons, relay regions, and egress-guarded HTTP fetchers.
  */
-class InstanceScope(
+class InstanceScope internal constructor(
     val instance: ServerInstance,
     val layout: InstanceStorageLayout,
     val policyProvider: () -> EffectiveInstancePolicy,
@@ -91,6 +94,7 @@ class InstanceScope(
     val deviceCache: DeviceCache,
     val pictures: PictureStore,
     val drafts: DraftStore,
+    internal val newSessionDrafts: NewSessionDrafts,
     val pendingBotShares: PendingBotShareStore,
     val siteIcons: SiteIconStore,
     val accountAvatars: AccountAvatarStore,
@@ -148,6 +152,7 @@ private class ServerStores(
     val deviceCache: DeviceCache,
     val pictures: PictureStore,
     val drafts: DraftStore,
+    val newSessionDrafts: NewSessionDrafts,
     val pendingBotShares: PendingBotShareStore,
     /** The sign-in to a company server, whose refresh token must never be used by two at once. */
     val companySession: CompanySession?,
@@ -157,6 +162,7 @@ private class ServerStores(
         deviceCache.stopWriting()
         pictures.stopWriting()
         drafts.stopWriting()
+        newSessionDrafts.store.stopWriting()
         pendingBotShares.close()
         companySession?.close()
     }
@@ -323,6 +329,13 @@ class InstanceManager(
                     sharingLimit = { InstanceStorageLayout.allPicturesDirs(context.cacheDir) },
                 ),
                 drafts = DraftStore(layout.draftsDir),
+                newSessionDrafts = NewSessionDraftStore(layout.newSessionDraftsDir).let { store ->
+                    NewSessionDrafts(
+                        store = store,
+                        storage = AndroidNewSessionAttachmentStorage(context, store.filesFolder),
+                        scope = scope,
+                    )
+                },
                 pendingBotShares = PendingBotShareStore(
                     storage = FilePendingBotShareStorage(File(layout.filesRoot, PENDING_BOT_SHARES_FILENAME)),
                     uncertainDeliveryMessage =
@@ -497,6 +510,7 @@ class InstanceManager(
             deviceCache = stores.deviceCache,
             pictures = stores.pictures,
             drafts = stores.drafts,
+            newSessionDrafts = stores.newSessionDrafts,
             pendingBotShares = stores.pendingBotShares,
             siteIcons = siteIcons,
             accountAvatars = accountAvatars,

@@ -124,7 +124,9 @@ import com.anzhiyu.yuyucode.android.app.YouSubPage
 import com.anzhiyu.yuyucode.android.system.BiometricHelper
 import com.anzhiyu.yuyucode.android.system.YuyuAppIcon
 import com.anzhiyu.yuyucode.android.system.OemLiveUpdates
+import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AppearanceMode
 import com.anzhiyu.yuyucode.android.theme.YuyuBrandIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuProtectedSurface
@@ -1126,7 +1128,7 @@ fun YouScreen(
         var anyRead = false
         for ((host, st) in hostPairs) {
             if (st.linkVisual != HostLinkVisual.Online) continue
-            runCatching { host.client.routines() }.onSuccess { list ->
+            runCatchingActive { host.client.routines() }.onSuccess { list ->
                 anyRead = true
                 total += list.routines.count { it.state is Routine.State.On }
             }
@@ -1376,7 +1378,6 @@ fun YouScreen(
                                             background = if (isFox) colors.attTint else colors.primaryBg,
                                         )
                                     }
-                                    ConnectionStatusDot(state = visualLink, size = 7.dp)
                                     Text(
                                         text = formatHostReachShort(hostUi, relaySnapshot, app.regions.main),
                                         style = YuyuType.facts,
@@ -4096,6 +4097,7 @@ private fun NotificationsSettingsSubScreen(
     val supportsPromoted = remember { app.notifications.supportsPromotedLiveUpdates() }
     val oemEnv = remember { app.notifications.oemLiveEnvironment() }
     val requireBiometricForAllow by app.lock.confirmApprovals.collectAsState()
+    val appLockEnabled by app.lock.lockApp.collectAsState()
     var masterEnabled by remember { mutableStateOf(app.notifications.enabled) }
     var liveUpdates by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
     var keepAliveInBackground by remember { mutableStateOf(app.notifications.keepAliveInBackgroundEnabled) }
@@ -4265,24 +4267,15 @@ private fun NotificationsSettingsSubScreen(
                         title = if (YuyuStrings.isChinese()) "系统通知横幅与铃声" else "Channels, banners and sounds",
                         icon = YuyuIcon.Settings,
                         trailing = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                ConnectionStatusDot(
-                                    state = if (systemGranted) HostLinkVisual.Online else HostLinkVisual.Failed,
-                                    size = 7.dp,
-                                )
-                                Text(
-                                    text = if (systemGranted) {
-                                        if (YuyuStrings.isChinese()) "已允许" else "Allowed"
-                                    } else {
-                                        YuyuStrings.t("Off")
-                                    },
-                                    style = YuyuType.facts,
-                                    color = if (systemGranted) colors.ink2 else colors.danger,
-                                )
-                            }
+                            Text(
+                                text = if (systemGranted) {
+                                    if (YuyuStrings.isChinese()) "已允许" else "Allowed"
+                                } else {
+                                    YuyuStrings.t("Off")
+                                },
+                                style = YuyuType.facts,
+                                color = if (systemGranted) colors.ink2 else colors.danger,
+                            )
                         },
                         showExternal = true,
                         onClick = { openAppNotificationSettings(activity) },
@@ -4405,24 +4398,15 @@ private fun NotificationsSettingsSubScreen(
                                 },
                                 icon = YuyuIcon.Settings,
                                 trailing = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        ConnectionStatusDot(
-                                            state = if (promotedGranted) HostLinkVisual.Online else HostLinkVisual.Failed,
-                                            size = 7.dp,
-                                        )
-                                        Text(
-                                            text = if (promotedGranted) {
-                                                YuyuStrings.t("Allowed")
-                                            } else {
-                                                YuyuStrings.t("Off")
-                                            },
-                                            style = YuyuType.facts,
-                                            color = if (promotedGranted) colors.ink2 else colors.danger,
-                                        )
-                                    }
+                                    Text(
+                                        text = if (promotedGranted) {
+                                            YuyuStrings.t("Allowed")
+                                        } else {
+                                            YuyuStrings.t("Off")
+                                        },
+                                        style = YuyuType.facts,
+                                        color = if (promotedGranted) colors.ink2 else colors.danger,
+                                    )
                                 },
                                 showExternal = true,
                                 onClick = { OemLiveUpdates.openFluidCloudSettings(activity, oemEnv) },
@@ -4485,7 +4469,10 @@ private fun NotificationsSettingsSubScreen(
                         oemEnv = oemEnv,
                         appIcon = ui.appIcon,
                         hideLockScreenContent = hideLockScreenContent,
-                        requireBiometricForAllow = requireBiometricForAllow,
+                        requireBiometricForAllow = NotificationReplySupport.blocksExternalAllow(
+                            appLockEnabled = appLockEnabled,
+                            requireBiometricForAllow = requireBiometricForAllow,
+                        ),
                     )
                 } else {
                     YuyuCard(
@@ -5402,7 +5389,13 @@ private fun SecuritySettingsSubScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { app.lock.setLockDelaySeconds(sec) }
+                                    .clickable(enabled = !chosen) {
+                                        verifyAndRun(
+                                            if (YuyuStrings.isChinese()) "确认安全设置变更" else "Confirm security change",
+                                        ) {
+                                            app.lock.setLockDelaySeconds(sec)
+                                        }
+                                    }
                                     .padding(horizontal = 16.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

@@ -966,14 +966,100 @@ public struct PluginPermission: Hashable, Sendable, Identifiable {
 
   public var id: String { raw }
 
+  /// Matches desktop `NETWORK_DOMAIN` (`src/shared/plugin-permissions.ts`): a host name, or `*.` + host name.
+  private static func isValidNetworkDomain(_ candidate: String) -> Bool {
+    candidate.range(
+      of: #"^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"#,
+      options: .regularExpression
+    ) != nil
+  }
+
+  /// Complete risk table copied from desktop `PERMISSION_TABLE` (`src/shared/plugin-permissions.ts`)
+  /// and `PLATFORM_PERMISSION_RISK` (`src/shared/plugin-platform.ts`). Any permission outside this
+  /// table (other than a valid `network:<domain>`) defaults to `.high`.
+  private static let knownRisks: [String: PluginRisk] = [
+    // Sessions
+    "sessions.summary": .normal,
+    "sessions.content": .high,
+    "sessions.start": .high,
+    "sessions.control": .high,
+    // Around a message and an approval
+    "prompt.attach": .caution,
+    "prompt.rewrite": .high,
+    "requests.check": .caution,
+    "requests.answer": .high,
+    "requests.decide": .high,
+    // The computer
+    "files.read": .high,
+    "files.write": .high,
+    "files.anywhere": .high,
+    "process.run": .high,
+    "native": .high,
+    "terminal": .high,
+    "git.read": .caution,
+    "git.write": .high,
+    "system.notify": .normal,
+    "system.open": .normal,
+    "system.clipboard": .caution,
+    "system.shortcuts": .caution,
+    "background": .caution,
+    // The network (`network:<domain>` is handled separately as `.normal`)
+    "network:*": .high,
+    "network.custom": .high,
+    "network.listen": .high,
+    // Models and agents
+    "models.ask": .caution,
+    "providers.read": .normal,
+    "providers.register": .high,
+    "agents.register": .high,
+    "tools": .normal,
+    "extensions.register": .high,
+    "plugins.call": .caution,
+    // What Yuyu Code holds
+    "workspace.read": .normal,
+    "projects.paths": .caution,
+    "projects.add": .caution,
+    "artifacts": .caution,
+    "memory": .high,
+    "automation": .high,
+    "bots.bridge": .high,
+    "bots.manage": .high,
+    "settings.write": .high,
+    "usage.read": .normal,
+    // What an agent drives
+    "browser.control": .high,
+    "devices.control": .high,
+    "computer.control": .high,
+    "ssh": .high,
+    // Other computers
+    "remote.hosts": .normal,
+    "remote.stream": .high,
+    "remote.forward": .high,
+    "kettu.connector": .high,
+    "desktop.control": .high,
+    // Platform v2 permissions (`PLATFORM_PERMISSION_RISK`)
+    "yuyu.pages": .normal,
+    "yuyu.files.pick": .caution,
+    "yuyu.library": .caution,
+    "yuyu.profiles.use": .high,
+    "yuyu.jobs.submit": .high,
+    "yuyu.media.export": .caution,
+    "yuyu.sessions.attach": .high,
+  ]
+
   public init(_ raw: String) {
     self.raw = raw
     if raw.hasPrefix("network:") {
-      var domain = String(raw.dropFirst("network:".count))
-      subdomains = domain.hasPrefix("*.")
-      if subdomains { domain.removeFirst(2) }
-      self.domain = domain
-      kind = .network
+      let rest = String(raw.dropFirst("network:".count))
+      if Self.isValidNetworkDomain(rest) {
+        subdomains = rest.hasPrefix("*.")
+        domain = subdomains ? String(rest.dropFirst(2)) : rest
+        kind = .network
+      } else {
+        kind = .other
+        domain = nil
+        subdomains = false
+      }
     } else {
       kind = Kind(rawValue: raw) ?? .other
       domain = nil
@@ -982,11 +1068,8 @@ public struct PluginPermission: Hashable, Sendable, Identifiable {
   }
 
   public var risk: PluginRisk {
-    switch kind {
-    case .promptAttach, .requestsCheck: .caution
-    case .sessionsContent, .requestsAnswer, .sessionsStart, .botsBridge, .networkCustom, .kettuConnector: .high
-    default: .normal
-    }
+    if kind == .network { return .normal }
+    return Self.knownRisks[raw] ?? .high
   }
 
   /// The permissions as the consent lists them, the ones that ask for most last.

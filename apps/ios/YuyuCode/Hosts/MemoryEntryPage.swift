@@ -21,6 +21,7 @@ struct MemoryEntryPage: View {
   @State private var openSession: SessionRef?
   @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.openURL) private var openURL
 
   init(
     host: HostModel,
@@ -165,34 +166,10 @@ struct MemoryEntryPage: View {
         ToolbarItem(placement: .topBarTrailing) {
           Button("Edit") { editing = true }.disabled(!connected)
         }
+        YuyuToolbarSpacer()
       }
       ToolbarItem(placement: .topBarTrailing) {
-        Menu {
-          Section {
-            Button("Copy Markdown", image: .copy) { copyMarkdown(entry) }
-            if let externalURL {
-              Link(destination: externalURL) {
-                Label("Open externally", image: .external)
-              }
-            }
-          }
-          // Moving is the user's own consent, which a global write needs.
-          if let project = scope.project, movable {
-            Section {
-              Button("Move to global", image: .globe) { move(entry, from: project) }
-                .disabled(!connected)
-            }
-          }
-          if deletable {
-            Section {
-              Button("Delete\u{2026}", image: .trash, role: .destructive) { removing = true }
-                .destructiveMenuIcon()
-                .disabled(!connected)
-            }
-          }
-        } label: {
-          Label("More", image: .more)
-        }
+        SetMore { menu(entry, movable: movable, deletable: deletable) }
       }
     }
     .alert("Delete \u{201C}\(entry.title)\u{201D}?", isPresented: $removing) {
@@ -205,6 +182,27 @@ struct MemoryEntryPage: View {
         Text("It is removed from Kettu\u{2019}s memory, and agents are not handed it again.")
       }
     }
+  }
+
+  private func menu(_ entry: MemoryEntry, movable: Bool, deletable: Bool) -> [PopItem] {
+    var items: [PopItem] = [
+      .row(String(localized: "Copy Markdown"), icon: .copy) { copyMarkdown(entry) }
+    ]
+    if let url = entry.validExternalURL {
+      items.append(.row(String(localized: "Open externally"), icon: .external) { openURL(url) })
+    }
+    // Moving is the user's own consent, which a memory for every session needs.
+    if let project = scope.project, movable {
+      items.append(
+        .row(String(localized: "Move to global"), icon: .globe, disabled: !connected) { move(entry, from: project) })
+    }
+    if deletable {
+      items += [
+        .line,
+        .row(String(localized: "Delete…"), icon: .trash, danger: true, disabled: !connected) { removing = true },
+      ]
+    }
+    return items
   }
 
   /// Which layer the entry is in: its project's name, Bot's name, or Global.
@@ -331,7 +329,8 @@ struct MemoryEntryPage: View {
       DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.desk.ignoresSafeArea())
-    } else if let error = fetchError ?? memory.layerError(scope) ?? (memory.entries(scope) == nil ? memory.error : nil) {
+    } else if let error = fetchError ?? memory.layerError(scope) ?? (memory.entries(scope) == nil ? memory.error : nil)
+    {
       ContentUnavailableView {
         Label("Something went wrong", image: .alert)
       } description: {
@@ -402,7 +401,6 @@ private struct MemoryEditor: View {
   @State private var content: String
   @State private var busy = false
   @State private var failure: String?
-  @FocusState private var titleFocused: Bool
 
   init(
     host: HostModel, scope: MemoryScope, id: String?, entry: MemoryEntry?,
@@ -427,40 +425,37 @@ private struct MemoryEditor: View {
 
   var body: some View {
     Form {
-      Section("Title") {
-        TextField("A short name, such as \u{201C}Prefers pnpm\u{201D}", text: $title)
-          .focused($titleFocused)
-      }
-      Section("Summary") {
-        TextField("One line, which agents see in the memory list", text: $summary, axis: .vertical)
-          .lineLimit(1...3)
+      Section {
+        SetField(Text("Title"), prompt: Text("Prefers pnpm"), text: $title)
+        SetField(Text("In one line"), prompt: Text("What agents see in the list"), text: $summary)
       }
       Section {
-        TextField("Write in Markdown. One thing per entry, with why.", text: $content, axis: .vertical)
-          .font(Typography.mono(14, relativeTo: .body))
-          .lineLimit(6...)
+        TextField(
+          "Content", text: $content, prompt: Text("One thing, and why").foregroundStyle(Palette.faint), axis: .vertical
+        )
+        .font(Typography.body)
+        .foregroundStyle(Palette.ink)
+        .lineLimit(8...)
+        .lineSpacing(2)
       } header: {
-        HStack {
-          Text("Content")
-          Spacer()
-          Text(verbatim: "Markdown").textCase(nil).font(.caption)
-        }
+        SetHead(title: Text("Content")) { Text(verbatim: "Markdown").fontWeight(.regular) }
       } footer: {
-        Text("One thing per entry, with why. Memory never keeps keys or passwords.")
+        FormFootnoteMark { Text("One thing per entry, with why. Memory never keeps keys or passwords.") }
       }
     }
+    .deskForm()
     .navigationTitle(id == nil ? Text("Add memory") : Text("Edit memory"))
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden()
     .toolbar {
       ToolbarItem(placement: .cancellationAction) {
-        Button("Cancel", image: .close, action: cancel)
+        Button("Cancel", action: cancel)
       }
       ToolbarItem(placement: .confirmationAction) {
         if busy {
           DotMatrix(phase: .chase, size: 14, tint: Palette.ink2)
         } else {
-          Button("Save", image: .check, action: save)
+          Button("Save", action: save)
             .disabled(!ready)
         }
       }
@@ -477,7 +472,6 @@ private struct MemoryEditor: View {
     .onChange(of: content) { _, new in
       if new.count > MemoryDraft.bodyChars { content = String(new.prefix(MemoryDraft.bodyChars)) }
     }
-    .onAppear { if id == nil { titleFocused = true } }
     .failureAlert($failure, title: "Couldn't save it")
   }
 

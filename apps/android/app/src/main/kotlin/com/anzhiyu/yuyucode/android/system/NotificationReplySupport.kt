@@ -165,11 +165,32 @@ object NotificationReplySupport {
      *   reply, or <= 3 without reply), exposes the actual option names as action buttons plus `Reply`.
      * - Otherwise exposes inline `Reply` + `Open` so users can type directly or open full choices.
      */
+    /**
+     * Whether notifications, Live Updates, and widgets must withhold quick "Allow once" actions
+     * and offer Open instead (true whenever either App Lock or approval verification is enabled).
+     */
+    fun blocksExternalAllow(
+        appLockEnabled: Boolean,
+        requireBiometricForAllow: Boolean,
+    ): Boolean = appLockEnabled || requireBiometricForAllow
+
+    /**
+     * Whether notifications must withhold quick question option buttons and inline RemoteInput
+     * reply and offer Open instead (true when App Lock is enabled).
+     */
+    fun blocksExternalQuestionReply(
+        appLockEnabled: Boolean,
+    ): Boolean = appLockEnabled
+
     fun resolveQuestionActions(
         spec: QuestionNotificationSpec,
         showsDetails: Boolean,
         isDestructive: Boolean = false,
+        appLockEnabled: Boolean = false,
     ): QuestionNotificationActionsSpec {
+        if (blocksExternalQuestionReply(appLockEnabled)) {
+            return QuestionNotificationActionsSpec(showOpenAction = true)
+        }
         if (!showsDetails || isDestructive) return QuestionNotificationActionsSpec()
         if (spec.requestId.isBlank() || spec.questionCount != 1 || spec.multiSelect || spec.secret) {
             return QuestionNotificationActionsSpec()
@@ -195,6 +216,7 @@ object NotificationReplySupport {
     /**
      * Resolves permission approval notification buttons in Android system order:
      * **Deny** first, then **Allow once** (or **Open** for destructive / biometric-gated approvals).
+     * With [opensWithoutAllow] any other approval without Allow once has **Open** too.
      */
     fun resolvePermissionActions(
         allowOnce: HostAttention.AllowOnce?,
@@ -202,8 +224,14 @@ object NotificationReplySupport {
         showsDetails: Boolean,
         isDestructive: Boolean,
         requireBiometricForAllow: Boolean,
+        opensWithoutAllow: Boolean = false,
+        appLockEnabled: Boolean = false,
     ): PermissionNotificationActionsSpec {
         val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId?.takeIf { it.isNotBlank() }
+        val blockAllow = blocksExternalAllow(
+            appLockEnabled = appLockEnabled,
+            requireBiometricForAllow = requireBiometricForAllow,
+        )
         val actions = ArrayList<PermissionActionKind>(2)
 
         if (isDestructive) {
@@ -220,11 +248,13 @@ object NotificationReplySupport {
             actions += PermissionActionKind.DENY
         }
         if (allowOnce != null && showsDetails) {
-            if (requireBiometricForAllow) {
+            if (blockAllow) {
                 actions += PermissionActionKind.OPEN
             } else {
                 actions += PermissionActionKind.ALLOW_ONCE
             }
+        } else if (opensWithoutAllow || (blockAllow && allowOnce != null)) {
+            actions += PermissionActionKind.OPEN
         }
         return PermissionNotificationActionsSpec(
             orderedActions = actions,
@@ -265,6 +295,7 @@ data class CachedPendingApproval(
     val summary: String = "",
     val isDestructive: Boolean = false,
     val requireBiometricForAllow: Boolean = false,
+    val appLockEnabled: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis(),
 )
 

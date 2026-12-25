@@ -1,18 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   canRemoveWorktreeNow,
   hasLooseWorktreeCommits,
   looseWorktreeEntries,
   onBranchUnpushedCommits,
+  worktreeCommitFate,
   worktreeRemoveChoice,
 } from '@yuyu/kit';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { buildGitSwitchBranchParams } from '../main/ets/state/GitFilesProtocol.ts';
 import {
+  cancelActionText,
+  createBranchActionText,
   looseWorktreeCommitText,
   newBranchEllipsisText,
   newBranchFromCommitText,
+  newBranchNamePlaceholderText,
+  newBranchTitleText,
 } from '../main/ets/yuyu/YuyuWorktreeText.ts';
 
 const respond = (wire, req, result) => wire.receive({ type: 'response', id: req.id, result });
@@ -59,6 +66,14 @@ test('LiveSessions decodes single-repo loose commits and renders desktop English
     newBranchFromCommitText('zh-CN', '1234567'),
     '从 1234567 开始并切换过去；未提交的更改会一起带上。',
   );
+  assert.equal(newBranchTitleText('en'), 'New branch');
+  assert.equal(newBranchTitleText('zh-CN'), '新建分支');
+  assert.equal(newBranchNamePlaceholderText('en'), 'Name');
+  assert.equal(newBranchNamePlaceholderText('zh-CN'), '名称');
+  assert.equal(createBranchActionText('en'), 'Create branch');
+  assert.equal(createBranchActionText('zh-CN'), '新建分支');
+  assert.equal(cancelActionText('en'), 'Cancel');
+  assert.equal(cancelActionText('zh-CN'), '取消');
 });
 
 test('LiveSessions decodes multi-repo loose commits and names each repository in English and Chinese', () => {
@@ -182,4 +197,56 @@ test('older host without loose decodes cleanly and creating a branch then reinsp
   assert.equal(hasLooseWorktreeCommits(after), false);
   assert.equal(onBranchUnpushedCommits(after), 1);
   assert.equal(canRemoveWorktreeNow(after, false, false, false), true);
+});
+
+test('LiveSessions.inspectTaskWorktree decodes loose commits with new-host unsaved split', () => {
+  const wire = new LiveSessions('host-a', 'Mac');
+  const req = wire.inspectTaskWorktree('t1', 'lane-1');
+  const inspected = respond(wire, req, {
+    exists: true,
+    branchExists: true,
+    head: 'a1',
+    checkout: 'd2',
+    uncommitted: 0,
+    unpushed: 1,
+    merged: false,
+    commits: [{ oid: 'a1', subject: 'On branch' }],
+    unsavedHead: true,
+    unsaved: {
+      branch: null,
+      count: 2,
+      commits: [
+        { oid: 'd2', subject: 'Detached 2' },
+        { oid: 'd1', subject: 'Detached 1' },
+      ],
+    },
+    loose: { count: 2, head: 'd2' },
+  }).worktreeInspection;
+
+  assert.ok(inspected);
+  assert.deepEqual(inspected.loose, { count: 2, head: 'd2' });
+  assert.equal(hasLooseWorktreeCommits(inspected), true);
+  const blockedFate = worktreeCommitFate(inspected, false, true);
+  assert.equal(blockedFate.lost, 0);
+  assert.equal(blockedFate.onBranch, 1);
+  const discardFate = worktreeCommitFate(inspected, true, false);
+  assert.equal(discardFate.lost, 3);
+});
+
+test('WorktreeRemovalSheet integrates loose blocking and branch creation while legacy RemoveWorktreeSheet is gone', () => {
+  const oldSheet = fileURLToPath(new URL('../main/ets/components/RemoveWorktreeSheet.ets', import.meta.url));
+  assert.equal(existsSync(oldSheet), false);
+
+  const sheetPath = fileURLToPath(new URL('../main/ets/components/WorktreeRemovalSheet.ets', import.meta.url));
+  const sheet = readFileSync(sheetPath, 'utf8');
+  assert.match(sheet, /worktreeCommitFate\(this\.inspected,\s*this\.dropsBranch\(\),\s*this\.blocksLoose\(\)\)/);
+  assert.match(sheet, /looseWorktreeCommitText\(this\.lang,\s*entry\)/);
+  assert.match(sheet, /newBranchEllipsisText\(this\.lang\)/);
+  assert.match(sheet, /gitSwitchBranch\(hostId,\s*target\.path,\s*trimmed,\s*true\)/);
+  assert.match(sheet, /await\s+question\.removal\.read\(\)/);
+  assert.match(sheet, /!this\.blocksLoose\(\)/);
+
+  const questionsPath = fileURLToPath(new URL('../main/ets/state/WorktreeQuestions.ets', import.meta.url));
+  const questions = readFileSync(questionsPath, 'utf8');
+  assert.match(questions, /new WorktreeRemoval\([\s\S]*?inspected,\s*true\)/);
 });

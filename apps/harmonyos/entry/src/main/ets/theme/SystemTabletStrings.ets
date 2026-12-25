@@ -155,7 +155,6 @@ export interface SystemTabletStrings {
   notifNeedYouCount: string;
   notifHiddenBody: string;
   notifHiddenSummary: string;
-  notifWantsToRun: string;
   notifAsksPrefix: string;
   notifReplyPlaceholder: string;
   notifPairingBody: string;
@@ -381,7 +380,6 @@ const EN_SYSTEM_TABLET: SystemTabletStrings = {
   notifNeedYouCount: '{n} need you',
   notifHiddenBody: 'Waiting for your answer',
   notifHiddenSummary: '{n} need you · Tap to answer in Yuyu Code',
-  notifWantsToRun: 'Wants to run {cmd}',
   notifAsksPrefix: 'Asks: {q}',
   notifReplyPlaceholder: 'Type an answer…',
   notifPairingBody: '{device} wants to connect · Code {code}',
@@ -603,7 +601,6 @@ const ZH_SYSTEM_TABLET: SystemTabletStrings = {
   notifNeedYouCount: '{n} 项等你处理',
   notifHiddenBody: '正在等待你的回复',
   notifHiddenSummary: '{n} 项等你处理 · 点击进入鱼鱼 Code 回复',
-  notifWantsToRun: '请求执行 {cmd}',
   notifAsksPrefix: '提问：{q}',
   notifReplyPlaceholder: '输入回复内容…',
   notifPairingBody: '{device} 请求连接 · 验证码 {code}',

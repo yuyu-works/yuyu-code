@@ -2,11 +2,19 @@
 // to be answered in-place without leaving the current screen.
 
 import {
+  AnswerNotShown,
+  DrawnItem,
   extractLastAgentMessage,
   inboxFilterMatches,
   inboxNeedCategoryOf,
+  pagerIndex,
+  requestAnswerId,
+  requestTakes,
+  SecondTap,
+  sendAnswer,
 } from '@yuyu/kit';
 import type {
+  AnswerCheck,
   DecisionEntry,
   ElicitationFormValue,
   GenUiStateMap,
@@ -17,7 +25,9 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { NeedItem, PendingSessionAskState } from '../state/RequestStore';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
+import { overviewStrings } from '../theme/OverviewStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import { requestStrings } from '../theme/RequestStrings';
 import { routineCopy } from '../theme/RoutineStrings';
@@ -33,9 +43,11 @@ import { YuyuIcon } from './YuyuIcon';
 import { QuestionCard } from './QuestionCard';
 import { NeedSourceMark } from './RequestBar';
 import { needItemSummary } from './RequestCopy';
+import { ReviewItemTitle } from './ReviewItemTitle';
 import { RequestDock } from './RequestDock';
 import { TurnDots } from './TurnDots';
 import { GenUiCard } from './WorkflowGenUiCards';
+import { Scrim } from './Scrim';
 
 function formatShortRelativeClock(ts: number, lang: AppLanguage): string {
   if (ts <= 0) return '';
@@ -51,23 +63,33 @@ function formatShortRelativeClock(ts: number, lang: AppLanguage): string {
 
 @Component
 export struct RequestSheet {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('onItemsChanged') store: AppStore;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @Prop initialItemId: string = '';
   @Prop scopeHostId: string | null = null;
   @Prop inboxFilter: InboxNeedFilter = 'all';
   @State activeIndex: number = 0;
-  /** The item on screen, if any. It stays until the reader moves on, so no other takes its place under a finger. */
-  @State shown: NeedItem[] = [];
+  /** `NeedItem.id` of the item shown: it stays while others come and go around it. */
+  @State shownId: string = '';
+  /** The item on the screen, as its title tells; see `ReviewItemTitle`. */
+  private drawn: DrawnItem = new DrawnItem();
+  @State redraws: number = 0;
   @State justSaidExpanded: boolean = false;
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State compareHostId: string = '';
   @State compareSessionId: string = '';
+  private compareItem: NeedItem | undefined = undefined;
+  private compareCheck: AnswerCheck | undefined = undefined;
+  private secondTap: SecondTap = new SecondTap();
   onDismiss: () => void = () => {};
   onOpenItem: (item: NeedItem) => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
@@ -82,7 +104,21 @@ export struct RequestSheet {
         this.activeIndex = found;
       }
     }
-    this.show(this.activeIndex);
+    this.shownId = this.current()?.id ?? '';
+    this.secondTap.choose(this.shownAnswerId());
+    this.ensureJustSaidLoaded();
+  }
+
+  /** Stays on the item shown, or takes the one in its place once it is gone. */
+  onItemsChanged(): void {
+    const index = this.safeIndex();
+    const id = this.items()[index]?.id ?? '';
+    if (this.activeIndex !== index) this.activeIndex = index;
+    if (this.shownId === id) return;
+    this.shownId = id;
+    this.secondTap.show(this.shownAnswerId(), Date.now());
+    this.justSaidExpanded = false;
+    this.ensureJustSaidLoaded();
   }
 
   private items(): NeedItem[] {
@@ -97,27 +133,30 @@ export struct RequestSheet {
   private safeIndex(): number {
     const list = this.items();
     if (list.length === 0) return 0;
-    const id = this.shown.length > 0 ? this.shown[0].id : '';
-    // A session is listed by its requests once they are read.
-    const found = list.findIndex((it: NeedItem): boolean => it.id === id || it.id.startsWith(`${id}::`));
-    return found >= 0 ? found : Math.max(0, Math.min(this.activeIndex, list.length - 1));
+    if (this.shownId.length > 0) {
+      // A session is listed by its requests once they are read.
+      const expanded = list.findIndex((it: NeedItem): boolean =>
+        it.id === this.shownId || it.id.startsWith(`${this.shownId}::`));
+      if (expanded >= 0) return expanded;
+    }
+    return pagerIndex(list.map((it: NeedItem): string => it.id), this.shownId, this.activeIndex);
   }
 
   private current(): NeedItem | undefined {
-    return this.items().length > 0 ? this.shown[0] : undefined;
-  }
-
-  private show(index: number): void {
-    this.activeIndex = index;
-    this.shown = this.items().slice(index, index + 1);
-    this.justSaidExpanded = false;
-    this.ensureJustSaidLoaded();
+    const list = this.items();
+    if (list.length === 0) return undefined;
+    return list[this.safeIndex()];
   }
 
   private step(delta: number): void {
     const len = this.items().length;
     if (len <= 1) return;
-    this.show((this.safeIndex() + delta + len) % len);
+    const next = (this.safeIndex() + delta + len) % len;
+    this.activeIndex = next;
+    this.shownId = this.items()[next].id;
+    this.secondTap.choose(this.shownAnswerId());
+    this.justSaidExpanded = false;
+    this.ensureJustSaidLoaded();
   }
 
   private askStateFor(item: NeedItem): PendingSessionAskState | undefined {
@@ -139,6 +178,61 @@ export struct RequestSheet {
     return undefined;
   }
 
+  /** Names the item together with what it asks; the title drawn for it carries this. */
+  private answerIdOf(item: NeedItem): string {
+    return `${item.id}\u0001${requestAnswerId(this.activeRequestOf(item))}`;
+  }
+
+  private shownAnswerId(): string {
+    const item = this.current();
+    return item === undefined ? '' : this.answerIdOf(item);
+  }
+
+  /**
+   * A builder keeps the item it was called with, so this is the `ForEach` key of all that is drawn
+   * from it: another item is drawn anew as a whole, name, request and buttons.
+   */
+  private revisionOf(item: NeedItem): string {
+    const state = this.askStateFor(item);
+    return [
+      `${this.redraws}`, this.answerIdOf(item), item.title, item.projectName, item.hostName, `${item.hostOnline}`,
+      `${state?.loading === true}`, `${state?.failure !== undefined}`,
+      needItemSummary(item, state, this.taskViewFor(item), this.lang),
+      // Its changes, plan and answers may change while the line that names it stays.
+      JSON.stringify(this.activeRequestOf(item)?.entry?.permission) ?? '',
+    ].join('\u0001');
+  }
+
+  /** Goes along with an answer of `item` to where it is sent, and stops it there when another item is shown. */
+  private checkFor(item: NeedItem): AnswerCheck {
+    const id = this.answerIdOf(item);
+    const req = this.activeRequestOf(item);
+    return (sentTo: string): void => {
+      const shown = this.current();
+      if (shown !== undefined && this.answerIdOf(shown) === id && this.drawn.id === id &&
+        req !== undefined && requestTakes(req, sentTo)) {
+        // Without a word: the first tap was sent.
+        if (this.secondTap.drops(id, Date.now())) throw new AnswerNotShown('');
+        return;
+      }
+      this.redraws += 1;
+      const text = overviewStrings(this.lang).detailItemChanged;
+      this.store.showToast(text, '', undefined, 'alert');
+      throw new AnswerNotShown(text);
+    };
+  }
+
+  /** Sends an answer given on a card that does not take the check itself, then moves on. */
+  private async answerOnCard(item: NeedItem, send: (check: AnswerCheck) => Promise<void>): Promise<void> {
+    try {
+      await send(this.checkFor(item));
+    } catch (err) {
+      if (err instanceof AnswerNotShown) return;
+      throw err as Error;
+    }
+    this.handleAnswered(item);
+  }
+
   private lastAgentMessageFor(item: NeedItem): string {
     if (item.sessionId === undefined) return '';
     const thread = this.store.threads[item.sessionId];
@@ -156,7 +250,7 @@ export struct RequestSheet {
   }
 
   private justSaidFadeStart(): string {
-    return '#00' + this.palette.subtle.substring(1);
+    return '#00' + this.approvalPalette().subtle.substring(1);
   }
 
   private handleAnswered(item: NeedItem): void {
@@ -165,11 +259,13 @@ export struct RequestSheet {
     if (item.sessionId !== undefined) {
       this.store.markRequestAnsweredOptimistically(item.sessionId, req?.id);
     }
-    const remaining = this.items().length;
-    if (remaining === 0) {
+    this.justSaidExpanded = false;
+    if (this.items().length === 0) {
       this.onDismiss();
     } else {
-      this.show(Math.min(index, remaining - 1));
+      this.activeIndex = index;
+      this.onItemsChanged();
+      this.ensureJustSaidLoaded();
     }
   }
 
@@ -203,13 +299,13 @@ export struct RequestSheet {
       Text(requestStrings(this.lang).itJustSaid)
         .fontSize(scaledFont(11.5, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink3);
+        .fontColor(this.approvalPalette().ink3);
 
       Stack({ alignContent: Alignment.Bottom }) {
         Text(message)
           .fontSize(scaledFont(13, this.textSizeIndex))
           .lineHeight(scaledFont(18.5, this.textSizeIndex))
-          .fontColor(this.palette.ink2)
+          .fontColor(this.approvalPalette().ink2)
           .maxLines(this.justSaidExpanded ? 500 : 3)
           .textOverflow({ overflow: TextOverflow.Clip })
           .width('100%');
@@ -223,7 +319,7 @@ export struct RequestSheet {
               angle: 180,
               colors: [
                 [this.justSaidFadeStart(), 0],
-                [this.palette.subtle, 1],
+                [this.approvalPalette().subtle, 1],
               ],
             });
         }
@@ -234,8 +330,8 @@ export struct RequestSheet {
     .alignItems(HorizontalAlign.Start)
     .padding({ left: 12, right: 12, top: 9, bottom: 9 })
     .borderRadius(12)
-    .backgroundColor(this.palette.subtle)
-    .border({ width: 0.5, color: this.palette.lineSubtle })
+    .backgroundColor(this.approvalPalette().subtle)
+    .border({ width: 0.5, color: this.approvalPalette().lineSubtle })
     .margin({ bottom: 10 })
     .onClick((): void => {
       this.justSaidExpanded = !this.justSaidExpanded;
@@ -255,14 +351,22 @@ export struct RequestSheet {
           folder: item.folder,
           requests: [req],
           online: item.hostOnline,
-          palette: this.palette,
+          palette: this.approvalPalette(),
           lang: this.lang,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
           hideReplyInstead: true,
           inSheet: true,
+          isBotWork: item.kind === 'bot_work',
+          onOpenRequest: (): void => {
+            this.onDismiss();
+            this.onOpenSession(item.sessionId!);
+          },
+          check: this.checkFor(item),
           onAnswered: (): void => this.handleAnswered(item),
           onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
+            this.compareItem = item;
+            this.compareCheck = this.checkFor(item);
             this.compareDecision = decEntry;
             this.compareInitialOptionId = selectedOptionId;
             this.compareHostId = item.hostId;
@@ -280,32 +384,29 @@ export struct RequestSheet {
           question: req.entry.question,
           agentId: item.session?.agentId ?? '',
           agentName: item.session?.agentName ?? '',
-          palette: this.palette,
+          palette: this.approvalPalette(),
           strings: stringsFor(this.lang),
           textSizeIndex: this.textSizeIndex,
           online: item.hostOnline,
           isDark: this.isDark,
-          onSubmit: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
-            await this.store.submitQuestion(item.sessionId!, requestId, answers);
-            this.handleAnswered(item);
-          },
+          onSubmit: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
+            this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
+              this.store.submitQuestion(item.sessionId!, requestId, answers, check)),
         });
       } else if (req.kind === 'mcp_ask' && req.entry?.permission !== undefined && item.sessionId !== undefined) {
         ElicitationCard({
           request: req.entry.permission,
-          palette: this.palette,
+          palette: this.approvalPalette(),
           lang: this.lang,
           textSizeIndex: this.textSizeIndex,
           online: item.hostOnline,
           isDark: this.isDark,
-          onSubmitForm: async (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> => {
-            await this.store.submitElicitationForm(item.sessionId!, requestId, values);
-            this.handleAnswered(item);
-          },
-          onRespondOption: async (requestId: string, optionId: string): Promise<void> => {
-            await this.store.resolvePermission(item.sessionId!, requestId, optionId);
-            this.handleAnswered(item);
-          },
+          onSubmitForm: (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> =>
+            this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
+              this.store.submitElicitationForm(item.sessionId!, requestId, values, check)),
+          onRespondOption: (requestId: string, optionId: string): Promise<void> =>
+            this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
+              this.store.resolvePermission(item.sessionId!, requestId, optionId, undefined, check)),
         });
       } else if (req.kind === 'bot_channel_reply' && req.entry?.botChannelReply !== undefined) {
         BotChannelReplyCard({
@@ -313,8 +414,10 @@ export struct RequestSheet {
           hostId: item.hostId,
           entry: req.entry.botChannelReply,
           online: item.hostOnline,
-          palette: this.palette,
+          palette: this.approvalPalette(),
           lang: this.lang,
+          isDark: this.isDark,
+          check: this.checkFor(item),
           onAnswered: (): void => this.handleAnswered(item),
         });
       } else if (req.kind === 'bot_work_request' && req.entry?.botWorkRequest !== undefined &&
@@ -324,13 +427,14 @@ export struct RequestSheet {
           hostId: item.hostId,
           sessionId: item.sessionId,
           entry: req.entry.botWorkRequest,
-          palette: this.palette,
+          palette: this.approvalPalette(),
           lang: this.lang,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => {
             this.onDismiss();
             this.onOpenSession(fid);
           },
+          check: this.checkFor(item),
           onAnswered: (): void => this.handleAnswered(item),
         });
       } else if (req.kind === 'bot_delivery' && req.entry?.botDelivery !== undefined) {
@@ -339,39 +443,38 @@ export struct RequestSheet {
           hostId: item.hostId,
           entry: req.entry.botDelivery,
           online: item.hostOnline,
-          palette: this.palette,
+          palette: this.approvalPalette(),
           lang: this.lang,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => {
             this.onDismiss();
             this.onOpenSession(fid);
           },
+          check: this.checkFor(item),
           onAnswered: (): void => this.handleAnswered(item),
         });
       } else if (req.kind === 'genui' && req.entry?.genUi !== undefined && item.sessionId !== undefined) {
         GenUiCard({
           entry: req.entry.genUi,
           online: item.hostOnline,
-          palette: this.palette,
+          palette: this.approvalPalette(),
           lang: this.lang,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
           onSaveState: (entryId: string, state: GenUiStateMap): Promise<void> =>
             this.store.genUiSaveState(item.sessionId!, entryId, state),
-          onSubmitAction: async (
+          onSubmitAction: (
             entryId: string,
             action: string,
             state: GenUiStateMap,
             label?: string,
             summary?: string,
-          ): Promise<void> => {
-            await this.store.genUiSubmit(item.sessionId!, entryId, action, state, label, summary);
-            this.handleAnswered(item);
-          },
-          onDismiss: async (entryId: string): Promise<void> => {
-            await this.store.genUiDismiss(item.sessionId!, entryId);
-            this.handleAnswered(item);
-          },
+          ): Promise<void> => this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
+            sendAnswer(entryId, check, (): Promise<void> =>
+              this.store.genUiSubmit(item.sessionId!, entryId, action, state, label, summary))),
+          onDismiss: (entryId: string): Promise<void> =>
+            this.answerOnCard(item, (check: AnswerCheck): Promise<void> =>
+              sendAnswer(entryId, check, (): Promise<void> => this.store.genUiDismiss(item.sessionId!, entryId))),
           onPromote: (entryId: string): Promise<string | undefined> =>
             this.store.genUiPromote(item.sessionId!, entryId),
         });
@@ -379,11 +482,11 @@ export struct RequestSheet {
         Column({ space: 8 }) {
           Text(needItemSummary(item, this.askStateFor(item), undefined, this.lang))
             .fontSize(scaledFont(14, this.textSizeIndex))
-            .fontColor(this.palette.ink2)
+            .fontColor(this.approvalPalette().ink2)
             .width('100%')
             .padding(14)
             .borderRadius(14)
-            .backgroundColor(this.palette.subtle);
+            .backgroundColor(this.approvalPalette().subtle);
         }
         .width('100%');
       }
@@ -396,32 +499,32 @@ export struct RequestSheet {
     if (!item.hostOnline) {
       Column({ space: 10 }) {
         Row({ space: 8 }) {
-          YuyuIcon({ icon: 'wifi-off', iconSize: 16, tint: this.palette.warning });
+          YuyuIcon({ icon: 'wifi-off', iconSize: 16, tint: this.approvalPalette().warning });
           Text(projectStrings(this.lang).requestOfflineHost.replace('{host}', item.hostName))
             .fontSize(scaledFont(13.5, this.textSizeIndex))
-            .fontColor(this.palette.ink2)
+            .fontColor(this.approvalPalette().ink2)
             .layoutWeight(1);
         }
         .width('100%')
         .padding(14)
         .borderRadius(14)
-        .backgroundColor(this.palette.subtle);
+        .backgroundColor(this.approvalPalette().subtle);
       }
       .width('100%');
     } else if (item.kind === 'task' && item.task !== undefined) {
       Column({ space: 10 }) {
         Row({ space: 8 }) {
-          YuyuIcon({ icon: 'flowchart', iconSize: 16, tint: this.palette.att });
+          YuyuIcon({ icon: 'flowchart', iconSize: 16, tint: this.approvalPalette().att });
           Text(needItemSummary(item, undefined, this.taskViewFor(item), this.lang))
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
+            .fontColor(this.approvalPalette().ink)
             .layoutWeight(1);
         }
         .width('100%')
         .padding(14)
         .borderRadius(14)
-        .backgroundColor(this.palette.subtle);
+        .backgroundColor(this.approvalPalette().subtle);
       }
       .width('100%');
     } else if (this.activeRequestOf(item) !== undefined) {
@@ -436,13 +539,13 @@ export struct RequestSheet {
       Row({ space: 10 }) {
         TurnDots({
           phase: 'chase',
-          color: this.palette.attDot,
+          color: this.approvalPalette().attDot,
           dotGridSize: 14,
           reduceMotion: this.store.reduceMotion,
         });
         Text(projectStrings(this.lang).readingRequest)
           .fontSize(scaledFont(13.5, this.textSizeIndex))
-          .fontColor(this.palette.ink2);
+          .fontColor(this.approvalPalette().ink2);
       }
       .width('100%')
       .justifyContent(FlexAlign.Center)
@@ -451,16 +554,16 @@ export struct RequestSheet {
       Column({ space: 8 }) {
         Text(needItemSummary(item, this.askStateFor(item), undefined, this.lang))
           .fontSize(scaledFont(13.5, this.textSizeIndex))
-          .fontColor(this.palette.ink2)
+          .fontColor(this.approvalPalette().ink2)
           .width('100%')
           .padding(14)
           .borderRadius(14)
-          .backgroundColor(this.palette.subtle);
+          .backgroundColor(this.approvalPalette().subtle);
         if (item.sessionId !== undefined && this.askStateFor(item)?.failure !== undefined) {
           Button(projectStrings(this.lang).retry, { type: ButtonType.Normal })
             .fontSize(scaledFont(13, this.textSizeIndex))
-            .fontColor(this.palette.ink)
-            .backgroundColor(this.palette.subtle)
+            .fontColor(this.approvalPalette().ink)
+            .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(10)
             .height(36)
             .onClick((): void => {
@@ -472,25 +575,109 @@ export struct RequestSheet {
     }
   }
 
+  @Builder
+  private ItemPage(item: NeedItem) {
+    Column({ space: 0 }) {
+      // NeedHead: source mark, title, project/host/clock subtitle
+      Row({ space: 10 }) {
+        NeedSourceMark({
+          store: this.store,
+          item: item,
+          markSize: 34,
+          palette: this.approvalPalette(),
+          isDark: this.isDark,
+          showAskDot: true,
+          ringColor: this.approvalPalette().card,
+        });
+        Column({ space: 2 }) {
+          ReviewItemTitle({
+            title: item.title,
+            itemId: this.answerIdOf(item),
+            palette: this.approvalPalette(),
+            textSizeIndex: this.textSizeIndex,
+            lines: 1,
+            titleSize: 15,
+            weight: FontWeight.Medium,
+            drawn: this.drawn,
+          });
+          Row({ space: 5 }) {
+            HostIcon({
+              platform: item.hostPlatform,
+              iconSize: 11,
+              tint: this.approvalPalette().ink3,
+            });
+            Text(this.headerSubtitle(item))
+              .fontSize(scaledFont(12, this.textSizeIndex))
+              .fontColor(this.approvalPalette().ink3)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1);
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1);
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, bottom: 14 })
+      .alignItems(VerticalAlign.Center);
+
+      // Scrollable interactive body
+      Scroll() {
+        Column() {
+          this.NeedBody(item);
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 12 });
+      }
+      .scrollBar(BarState.Off)
+      .constraintSize({ maxHeight: 460 })
+      .width('100%');
+
+      // Footer jump action: "Open session" / "Open <Bot>" / "Open task"
+      Row() {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            Text(this.jumpLabel(item))
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.approvalPalette().ink);
+            YuyuIcon({ icon: 'external', iconSize: 14, tint: this.approvalPalette().ink2 });
+          }
+          .alignItems(VerticalAlign.Center);
+        }
+        .width('100%')
+        .height(44)
+        .borderRadius(14)
+        .backgroundColor(this.approvalPalette().subtle)
+        .onClick((): void => {
+          this.onDismiss();
+          this.onOpenItem(item);
+        });
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 24 + this.bottomInset })
+      .border({ width: { top: 0.5 }, color: this.approvalPalette().line });
+    }
+    .width('100%');
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       if (this.current() === undefined) {
         Column({ space: 10 }) {
-          YuyuIcon({ icon: 'check', iconSize: 22, tint: this.palette.ok });
+          YuyuIcon({ icon: 'check', iconSize: 22, tint: this.approvalPalette().ok });
           Text(projectStrings(this.lang).allClear)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink);
+            .fontColor(this.approvalPalette().ink);
         }
         .width('100%')
         .padding({ top: 28, bottom: 36 + this.bottomInset })
-        .backgroundColor(this.palette.card)
+        .backgroundColor(this.approvalPalette().card)
         .borderRadius({ topLeft: 24, topRight: 24 })
         .onAppear((): void => {
           setTimeout((): void => this.onDismiss(), 450);
@@ -502,7 +689,7 @@ export struct RequestSheet {
             .width(36)
             .height(4)
             .borderRadius(2)
-            .backgroundColor(this.palette.faint)
+            .backgroundColor(this.approvalPalette().faint)
             .margin({ top: 10, bottom: 10 });
 
           // Top bar: "Needs you", 1/N pager controls, close button
@@ -510,136 +697,59 @@ export struct RequestSheet {
             Text(projectStrings(this.lang).needsYouTitle)
               .fontSize(scaledFont(17, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink)
+              .fontColor(this.approvalPalette().ink)
               .layoutWeight(1);
 
             if (this.items().length > 1) {
               Row({ space: 6 }) {
                 Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.palette.ink2 });
+                  YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 });
                 }
                 .width(28)
                 .height(28)
                 .borderRadius(14)
-                .backgroundColor(this.palette.subtle)
+                .backgroundColor(this.approvalPalette().subtle)
                 .onClick((): void => this.step(-1));
 
                 Text(`${this.safeIndex() + 1} / ${this.items().length}`)
                   .fontSize(scaledFont(12.5, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink2);
+                  .fontColor(this.approvalPalette().ink2);
 
                 Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink2 });
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 });
                 }
                 .width(28)
                 .height(28)
                 .borderRadius(14)
-                .backgroundColor(this.palette.subtle)
+                .backgroundColor(this.approvalPalette().subtle)
                 .onClick((): void => this.step(1));
               }
               .alignItems(VerticalAlign.Center);
             }
 
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'close', iconSize: 15, tint: this.approvalPalette().ink2 });
             }
             .width(30)
             .height(30)
             .borderRadius(15)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .onClick((): void => this.onDismiss());
           }
           .width('100%')
           .padding({ left: 18, right: 16, bottom: 12 })
           .alignItems(VerticalAlign.Center);
 
-          // NeedHead: source mark, title, project/host/clock subtitle
-          Row({ space: 10 }) {
-            NeedSourceMark({
-              store: this.store,
-              item: this.current()!,
-              markSize: 34,
-              palette: this.palette,
-              isDark: this.isDark,
-              showAskDot: true,
-              ringColor: this.palette.card,
-            });
-            Column({ space: 2 }) {
-              Text(this.current()!.title)
-                .fontSize(scaledFont(15, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Row({ space: 5 }) {
-                HostIcon({
-                  platform: this.current()!.hostPlatform,
-                  iconSize: 11,
-                  tint: this.palette.ink3,
-                });
-                Text(this.headerSubtitle(this.current()!))
-                  .fontSize(scaledFont(12, this.textSizeIndex))
-                  .fontColor(this.palette.ink3)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1);
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center);
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1);
-          }
-          .width('100%')
-          .padding({ left: 18, right: 18, bottom: 14 })
-          .alignItems(VerticalAlign.Center);
-
-          // Scrollable interactive body
-          Scroll() {
-            Column() {
-              // A builder keeps what it was first given, so each request gets a body of its own.
-              ForEach(this.shown, (item: NeedItem) => {
-                this.NeedBody(item);
-              }, (item: NeedItem): string => `${item.id}\n${this.activeRequestOf(item)?.id ?? ''}`);
-            }
-            .width('100%')
-            .padding({ left: 16, right: 16, bottom: 12 });
-          }
-          .scrollBar(BarState.Off)
-          .constraintSize({ maxHeight: 460 })
-          .width('100%');
-
-          // Footer jump action: "Open session" / "Open <Bot>" / "Open task"
-          Row() {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 6 }) {
-                Text(this.jumpLabel(this.current()!))
-                  .fontSize(scaledFont(14.5, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink);
-                YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink2 });
-              }
-              .alignItems(VerticalAlign.Center);
-            }
-            .width('100%')
-            .height(44)
-            .borderRadius(14)
-            .backgroundColor(this.palette.subtle)
-            .onClick((): void => {
-              const target = this.current()!;
-              this.onDismiss();
-              this.onOpenItem(target);
-            });
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 8, bottom: 24 + this.bottomInset })
-          .border({ width: { top: 0.5 }, color: this.palette.line });
+          // Name, request and the way to it, always of one item
+          ForEach([this.current()!], (item: NeedItem) => {
+            this.ItemPage(item);
+          }, (item: NeedItem): string => this.revisionOf(item));
         }
         .width('100%')
-        .backgroundColor(this.palette.card)
+        .backgroundColor(this.approvalPalette().card)
         .borderRadius({ topLeft: 24, topRight: 24 })
-        .border({ width: { top: 0.5 }, color: this.palette.line })
+        .border({ width: { top: 0.5 }, color: this.approvalPalette().line })
         .shadow({ radius: 28, color: '#33000000', offsetY: -6 })
         .gesture(
           PanGesture({ direction: PanDirection.Horizontal, distance: 32 })
@@ -659,19 +769,18 @@ export struct RequestSheet {
           entry: this.compareDecision,
           initialOptionId: this.compareInitialOptionId,
           online: this.current()?.hostOnline ?? true,
-          palette: this.palette,
+          palette: this.approvalPalette(),
           lang: this.lang,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
           onDismiss: (): void => {
             this.compareDecision = null;
           },
+          check: this.compareCheck,
           onAnswered: (): void => {
-            const cur = this.current();
+            const answered = this.compareItem;
             this.compareDecision = null;
-            if (cur !== undefined) {
-              this.handleAnswered(cur);
-            }
+            if (answered !== undefined) this.handleAnswered(answered);
           },
         });
       }

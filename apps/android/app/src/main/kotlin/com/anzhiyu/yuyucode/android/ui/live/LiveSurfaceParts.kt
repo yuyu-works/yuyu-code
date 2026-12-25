@@ -318,7 +318,7 @@ fun SurfaceTapGuardBubble(
     }
 }
 
-/** Pulsing green Live pill for active Computer-use and Device streams. */
+/** Green Live pill for active Computer-use and Device streams. */
 @Composable
 fun LiveStatusPill(modifier: Modifier = Modifier) {
     val colors = Palette.colors
@@ -328,14 +328,7 @@ fun LiveStatusPill(modifier: Modifier = Modifier) {
             .background(colors.ok.copy(alpha = 0.14f))
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(colors.ok),
-        )
         Text(
             text = YuyuStrings.t("Live"),
             style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),

@@ -54,6 +54,12 @@ enum SentChips {
     chip(url.absoluteString, context: context)
   }
 
+  /// A session the message references, its parts together on one chip.
+  static func session(_ parts: [Text]) -> Text {
+    let pad = Text(verbatim: "\u{202F}")
+    return (BalancedReduce.reduce([pad] + parts + [pad]) { Text("\($0)\($1)") } ?? pad).customAttribute(ChipRun())
+  }
+
   private static func plain(_ piece: AttributedString, _ whole: String, _ range: Range<String.Index>) -> Text {
     var part = AttributedString(whole[range])
     part.mergeAttributes(piece.runs.first?.attributes ?? AttributeContainer())

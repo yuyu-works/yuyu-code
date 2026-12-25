@@ -43,6 +43,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { BackArrow } from '../components/BackStep';
 
 const MAX_UNDO_STACK: number = 60;
 const EDITOR_LINE_HEIGHT: number = 20;
@@ -737,6 +738,7 @@ export struct FileEditorPage {
         .width('100%')
         .alignItems(VerticalAlign.Top);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%')
       .backgroundColor(this.palette.app);
@@ -998,7 +1000,7 @@ export struct FilePreviewPage {
     } else if (this.showingDiff && this.diffResult !== null) {
       Column({ space: 0 }) {
         Row({ space: 10 }) {
-          Row() { YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink }); }
+          Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => { this.showingDiff = false; } }); }
             .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
             .onClick((): void => { this.showingDiff = false; });
@@ -1043,6 +1045,7 @@ export struct FilePreviewPage {
             }
           }.padding(12);
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .width('100%');
       }
@@ -1054,7 +1057,7 @@ export struct FilePreviewPage {
         Column({ space: 0 }) {
           // Top bar
           Row({ space: 10 }) {
-            Row() { YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink }); }
+            Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => this.onClose() }); }
               .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
               .onClick((): void => this.onClose());
@@ -1155,6 +1158,7 @@ export struct FilePreviewPage {
               .padding({ left: 16, right: 16, top: 14, bottom: 88 })
               .alignItems(HorizontalAlign.Start);
             }
+            .align(Alignment.Top)
             .layoutWeight(1)
             .width('100%');
           } else {
@@ -1208,6 +1212,7 @@ export struct FilePreviewPage {
               .width('100%')
               .alignItems(HorizontalAlign.Start);
             }
+            .align(Alignment.Top)
             .layoutWeight(1)
             .width('100%');
           }

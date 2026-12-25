@@ -322,7 +322,7 @@ class MemoryLocalAdapter implements LocalSyncAdapter {
 function makeProAccount(): AccountStatus {
   return {
     state: 'signed-in',
-    account: { id: 'acc_pro_1', email: 'pro@kettu.sh', name: 'Pro User', avatar: null },
+    account: { id: 'acc_pro_1', email: 'pro@example.test', name: 'Pro User', avatar: null },
     plan: {
       id: 'pro',
       name: 'Pro',
@@ -332,8 +332,8 @@ function makeProAccount(): AccountStatus {
     usage: { devices: 2, storageBytes: 0 },
     subscription: 'active',
     points: 0,
-    manageUrl: 'https://www.kettu.sh/pricing',
-    pointsUrl: 'https://www.kettu.sh/points',
+    manageUrl: 'https://code.example.test/pricing',
+    pointsUrl: 'https://code.example.test/points',
     plainText: false,
   }
 }
@@ -341,7 +341,7 @@ function makeProAccount(): AccountStatus {
 function makeFreeAccount(): AccountStatus {
   return {
     state: 'signed-in',
-    account: { id: 'acc_free_1', email: 'free@kettu.sh', name: 'Free User', avatar: null },
+    account: { id: 'acc_free_1', email: 'free@example.test', name: 'Free User', avatar: null },
     plan: {
       id: 'free',
       name: 'Free',
@@ -351,8 +351,8 @@ function makeFreeAccount(): AccountStatus {
     usage: { devices: 1, storageBytes: 0 },
     subscription: 'none',
     points: 0,
-    manageUrl: 'https://www.kettu.sh/pricing',
-    pointsUrl: 'https://www.kettu.sh/points',
+    manageUrl: 'https://code.example.test/pricing',
+    pointsUrl: 'https://code.example.test/points',
     plainText: false,
   }
 }
@@ -725,7 +725,14 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     await serviceB.start()
     await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
 
-    // A、B 两端同时修改 /ship.md 触发并发冲突
+    const setBase = (content: string) =>
+      adapterA.commandsRoles.set('base', { id: 'base', kind: 'command', name: 'base', content })
+    setBase('v1')
+    await serviceA.syncNow()
+    await serviceB.syncNow()
+
+    // A、B 两端同时修改 /ship.md 触发并发冲突；/base.md 只在 A 上改过，B 覆盖它之前建快照
+    setBase('v2')
     adapterA.commandsRoles.set('ship', {
       id: 'ship',
       kind: 'command',

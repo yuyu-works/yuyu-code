@@ -19,6 +19,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb, isWindows, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useOtherHost } from '@renderer/stores/hosts'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSession } from '@renderer/stores/view'
@@ -159,6 +160,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
   agentName: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const entry = useEntry(sessionId, entryId, 'computer_setup')
   const animation = useEntryAnimation(sessionId, entryId)
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
@@ -225,7 +227,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
   const canAct = here || step === 'enable'
 
   const doStep = async () => {
-    if (busy || !canAct) return
+    if (pageIsKept(sessionId) || busy || !canAct) return
     setBusy('step')
     setError(null)
     try {
@@ -233,7 +235,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
         await observeOverviewAnswer(
           overviewAnswer,
           () =>
-            !isWeb && hostId !== null
+            hostId !== null
               ? window.kettu.hosts.request(hostId, 'settings.update', {
                   patch: { computerUse: { enabled: true } },
                 })
@@ -252,7 +254,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
   }
 
   const decline = async () => {
-    if (busy) return
+    if (pageIsKept(sessionId) || busy) return
     setBusy('decline')
     setError(null)
     try {
@@ -318,6 +320,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
             }
             denyLabel={t('computerSetup.notNow')}
             allowAlways={false}
+            actionsDisabled={kept}
             shortcuts
             status="pending"
             onApprove={() => doStep()}

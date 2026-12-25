@@ -47,24 +47,37 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MainActivity
+import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.system.AppShortcutsController
+import com.anzhiyu.yuyucode.android.system.CachedPendingApproval
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
+import com.anzhiyu.yuyucode.android.system.LivePendingApproval
 import com.anzhiyu.yuyucode.android.system.LiveUpdatesController
 import com.anzhiyu.yuyucode.android.system.NotificationActionReceiver
 import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
 import com.anzhiyu.yuyucode.android.system.PendingWidgetApprovalCache
+import com.anzhiyu.yuyucode.android.system.loadedPermissions
+import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
+import com.anzhiyu.yuyucode.android.ui.requests.visualTextUnits
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.CardWindow
+import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
 import com.anzhiyu.yuyucode.kit.model.PlanLimitLevel
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.WidgetWindowResolver
 import com.anzhiyu.yuyucode.kit.model.WidgetWindowSelection
+import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.model.widgetBriefLabel
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlin.math.max
+import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
 
 /** Lightweight on-disk snapshot powering the Plan Limits and Overview Glance widgets. */
 @Serializable
@@ -113,6 +126,7 @@ data class WidgetSessionItem(
     val allowOptionId: String? = null,
     val isDestructive: Boolean = false,
     val requireBiometricForAllow: Boolean = false,
+    val appLockEnabled: Boolean = false,
 )
 
 /** Severity classification across an account's visible quota windows. */
@@ -157,12 +171,19 @@ internal data class WidgetSessionApproval(
     val summary: String,
     val isDestructive: Boolean,
     val requireBiometricForAllow: Boolean,
+    val appLockEnabled: Boolean = false,
 ) {
+    val blocksQuickAllow: Boolean
+        get() = NotificationReplySupport.blocksExternalAllow(
+            appLockEnabled = appLockEnabled,
+            requireBiometricForAllow = requireBiometricForAllow,
+        )
+
     val canQuickDeny: Boolean
         get() = !requestId.isNullOrBlank()
 
     val canQuickAllowOnce: Boolean
-        get() = !isDestructive && !requireBiometricForAllow && !requestId.isNullOrBlank() && !allowOptionId.isNullOrBlank()
+        get() = !isDestructive && !blocksQuickAllow && !requestId.isNullOrBlank() && !allowOptionId.isNullOrBlank()
 }
 
 /** Adaptive light/dark semantic color tokens for Home Screen Glance widgets (Kettu blue `#3C85E9` / `#4D8DFF`). */
@@ -306,7 +327,74 @@ internal fun resolveWidgetLimitCard(
     )
 }
 
-internal fun resolveWidgetSessionApproval(item: WidgetSessionItem): WidgetSessionApproval {
+/** The request a widget row stands for, with the text and the option of that same request. */
+internal data class WidgetRequest(
+    val requestId: String?,
+    val allowOptionId: String?,
+    val summary: String,
+    val isDestructive: Boolean,
+)
+
+/**
+ * Picks what a widget row shows and offers for a waiting session: the notice's request, else the
+ * first permission loaded, else the one kept from before. The loaded request decides over the
+ * notice, and Allow once is offered only where the line says all it allows.
+ */
+internal fun resolveWidgetRequest(
+    live: LivePendingApproval?,
+    waiting: List<ThreadRequest>,
+    cached: CachedPendingApproval?,
+    fallbackSummary: String,
+): WidgetRequest {
+    val permissions = loadedPermissions(waiting)
+    val liveId = live?.requestId
+    val loaded = if (liveId != null) {
+        permissions.firstOrNull { it.permission.requestId == liveId }
+    } else {
+        permissions.firstOrNull()
+    }
+    val destructive = live?.isDestructive == true ||
+        cached?.isDestructive == true ||
+        loaded?.let { resolvePermissionRisk(it.permission, it.tool.toolKind) } == PermissionRisk.DESTRUCTIVE
+    if (loaded != null) {
+        val presentation = buildPermissionRequestPresentation(loaded)
+        return WidgetRequest(
+            requestId = loaded.permission.requestId,
+            // For a Bot's work session only the computer's own offer counts.
+            allowOptionId = (
+                if (loaded in waiting) {
+                    loaded.permission.options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }?.id
+                } else {
+                    live?.allowOnce?.optionId
+                }
+                )
+                ?.takeIf { !destructive && presentation.offersAllowOnce && saysRequestWhole(presentation.headline) },
+            summary = presentation.headline,
+            isDestructive = destructive,
+        )
+    }
+    val kept = cached?.takeIf { liveId == null || it.requestId == liveId }
+    val liveSummary = live?.shownSummary?.takeIf { it.isNotBlank() }
+    return WidgetRequest(
+        requestId = liveId ?: kept?.requestId,
+        // Without the loaded request, the widget cannot verify the full command, so it opens the app.
+        allowOptionId = null,
+        summary = liveSummary
+            ?: waiting.firstOrNull()?.let { requestHeadline(it) }?.takeIf { it.isNotBlank() }
+            ?: kept?.summary?.takeIf { it.isNotBlank() }
+            ?: fallbackSummary,
+        isDestructive = destructive,
+    )
+}
+
+/** About two lines of the narrowest widget, beside its button. */
+private const val WIDGET_SUMMARY_MAX_UNITS = 40
+
+internal fun resolveWidgetSessionApproval(
+    item: WidgetSessionItem,
+    liveAppLockEnabled: Boolean = false,
+    liveConfirmApprovals: Boolean = false,
+): WidgetSessionApproval {
     val cached = if (item.hostId.isNotBlank() && item.sessionId.isNotBlank() && !item.isTask) {
         PendingWidgetApprovalCache.get(item.hostId, item.sessionId)
     } else {
@@ -314,15 +402,23 @@ internal fun resolveWidgetSessionApproval(item: WidgetSessionItem): WidgetSessio
     }
     val reqId = item.requestId?.takeIf { it.isNotBlank() } ?: cached?.requestId
     val destructive = item.isDestructive || cached?.isDestructive == true
-    val biometric = item.requireBiometricForAllow || cached?.requireBiometricForAllow == true
-    val allowOpt = if (destructive) null else (item.allowOptionId?.takeIf { it.isNotBlank() } ?: cached?.allowOptionId)
-    val summary = item.summary.takeIf { it.isNotBlank() } ?: cached?.summary.orEmpty()
+    val biometric = liveConfirmApprovals || item.requireBiometricForAllow || cached?.requireBiometricForAllow == true
+    val appLock = liveAppLockEnabled || item.appLockEnabled || cached?.appLockEnabled == true
+    // The row's own request decides; the kept one stands in only for a row that has none.
+    val fromRow = !item.requestId.isNullOrBlank()
+    val summary = if (fromRow) item.summary else cached?.summary?.takeIf { it.isNotBlank() } ?: item.summary
+    // Only a row backed by a loaded request may offer quick Allow; an unloaded row opens the app.
+    val allowOpt = item.allowOptionId
+        ?.takeIf { fromRow && it.isNotBlank() && !destructive }
+        // A line the widget would cut is opened, not allowed.
+        ?.takeIf { saysRequestWhole(summary) && visualTextUnits(summary) <= WIDGET_SUMMARY_MAX_UNITS }
     return WidgetSessionApproval(
         requestId = reqId,
         allowOptionId = allowOpt,
-        summary = summary,
+        summary = visibleRequestLine(summary),
         isDestructive = destructive,
         requireBiometricForAllow = biometric,
+        appLockEnabled = appLock,
     )
 }
 
@@ -1168,7 +1264,11 @@ private fun WaitingLeadCard(
     context: Context,
     item: WidgetSessionItem,
 ) {
-    val approval = resolveWidgetSessionApproval(item)
+    val approval = resolveWidgetSessionApproval(
+        item = item,
+        liveAppLockEnabled = AppLockController.isAppLockEnabled(context),
+        liveConfirmApprovals = AppLockController.isConfirmApprovalsEnabled(context),
+    )
     Column(
         modifier = GlanceModifier
             .fillMaxWidth()
@@ -1205,7 +1305,7 @@ private fun WaitingLeadCard(
             Text(
                 text = approval.summary,
                 style = TextStyle(fontSize = 11.sp, color = WidgetPalette.ink2),
-                maxLines = 1,
+                maxLines = if (approval.canQuickAllowOnce) 2 else 1,
             )
         }
         Spacer(GlanceModifier.height(7.dp))
@@ -1292,7 +1392,7 @@ private fun WaitingLeadCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (approval.requireBiometricForAllow) {
+                        text = if (approval.blocksQuickAllow) {
                             YuyuStrings.t("Open to allow")
                         } else {
                             YuyuStrings.t("Open")
@@ -1402,7 +1502,15 @@ private fun OverviewWidgetContent(
         Spacer(GlanceModifier.height(8.dp))
 
         if (lead != null) {
-            val approval = if (lead.waiting) resolveWidgetSessionApproval(lead) else null
+            val approval = if (lead.waiting) {
+                resolveWidgetSessionApproval(
+                    item = lead,
+                    liveAppLockEnabled = AppLockController.isAppLockEnabled(context),
+                    liveConfirmApprovals = AppLockController.isConfirmApprovalsEnabled(context),
+                )
+            } else {
+                null
+            }
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
@@ -1427,7 +1535,7 @@ private fun OverviewWidgetContent(
                         Text(
                             text = detailLine,
                             style = TextStyle(fontSize = 10.5.sp, color = WidgetPalette.ink3),
-                            maxLines = 1,
+                            maxLines = if (approval?.canQuickAllowOnce == true) 2 else 1,
                         )
                     }
                 }

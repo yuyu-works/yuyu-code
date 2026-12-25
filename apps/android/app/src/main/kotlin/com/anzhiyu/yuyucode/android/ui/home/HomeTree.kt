@@ -14,10 +14,13 @@ import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.waitsForTasks
+import com.anzhiyu.yuyucode.kit.model.work
 import java.util.Locale
 
 // ============================================================================
@@ -57,13 +60,17 @@ internal data class HomeChild(
 
     val waits: Boolean get() = asking != null
 
+    /** Its session replied and background tasks go on: neither running nor done. */
+    val waitsOnBackground: Boolean
+        get() = !waits && !running && session?.waitsForTasks == true
+
     val running: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val own = when {
             step != null -> step.state == StepState.RUNNING
             session != null -> session.isWorking
             else -> false
         }
-        own || subagents.any { it.isWorking }
+        own || (session?.waitsForTasks != true && subagents.any { it.isWorking })
     }
 
     val isUnread: Boolean
@@ -150,8 +157,13 @@ internal data class HomeNode(
     }
 
     val running: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        ownRuns || subagents.any { it.isWorking } || children.any { it.running }
+        // Sub-agents that a reply left running are its background tasks.
+        ownRuns || (session?.waitsForTasks != true && subagents.any { it.isWorking }) || children.any { it.running }
     }
+
+    /** Its session replied and background tasks go on: neither running nor done. */
+    val waitsOnBackground: Boolean
+        get() = !needsYou && !running && session?.waitsForTasks == true
 
     val ownUnread: Boolean
         get() = (session?.attention == SessionAttention.UNREAD) || (task?.unread == true)
@@ -262,7 +274,12 @@ internal data class HomeNode(
 internal val SessionSummary.isWaitingUser: Boolean
     get() = permissionCount > 0 || attention == SessionAttention.PERMISSION
 
+/** Whether the agent is at work; not while it only waits on background tasks. */
 internal val SessionSummary.isWorking: Boolean
+    get() = work == SessionWork.Running || status == SessionStatus.STARTING
+
+/** Whether a turn is open that can be stopped, also when it only waits on background tasks. */
+internal val SessionSummary.hasOpenTurn: Boolean
     get() = status.isRunning || status == SessionStatus.STARTING
 
 internal val SessionSummary.displayTitle: String

@@ -1008,7 +1008,9 @@ extension [PlanLimit] {
   }
 
   private static func normalizeVersion(_ text: String) -> String {
-    text.replacing(#/(\d+)\.0(?=$|[^0-9])/#) { match in
+    // Most names have no such version, and the pattern costs far more than a look for one.
+    guard text.contains(".0") else { return text }
+    return text.replacing(#/(\d+)\.0(?=$|[^0-9])/#) { match in
       String(match.1)
     }
   }
@@ -1160,6 +1162,10 @@ public struct BalanceTotal: Hashable, Sendable {
 }
 
 extension ProviderBalance {
+  private static let englishLabels: [String: String] = [
+    "Paid overage on": "Paid overage on · charges so far",
+  ]
+
   private static let chineseLabels: [String: String] = [
     "Balance": "余额",
     "Prepaid balance": "预付余额",
@@ -1170,6 +1176,8 @@ extension ProviderBalance {
     "Workspace AI Credits": "Workspace AI 积分",
     "Recharge balance": "充值余额",
     "Bonus balance": "赠送余额",
+    "Bonus credits": "赠送积分",
+    "Paid overage on": "已开启超额付费 · 目前费用",
   ]
 
   private static let isoCurrencyCodes: Set<String> = Set(Locale.Currency.isoCurrencies.map(\.identifier))
@@ -1182,8 +1190,10 @@ extension ProviderBalance {
   /// Translates a host-sent English balance name into `locale`, matching desktop's `BALANCE_LABELS`;
   /// unknown product names stay as sent.
   public static func localizedLabel(_ label: String, locale: Locale = ShownLanguage.locale) -> String {
-    guard isChinese(locale) else { return label }
-    return chineseLabels[label] ?? label
+    if isChinese(locale) {
+      return chineseLabels[label] ?? label
+    }
+    return englishLabels[label] ?? label
   }
 
   /// This balance's localized display name.

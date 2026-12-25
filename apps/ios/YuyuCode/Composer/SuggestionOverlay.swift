@@ -198,32 +198,17 @@ struct SuggestionInlineOverlay: View {
   private var pillControl: some View {
     let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
     let fill = colorScheme == .dark ? Palette.raised : Palette.card
-    return Menu {
-      Button(action: onEdit) {
-        Label {
-          Text("Edit this")
-        } icon: {
-          Image(icon: .arrowRightToLine)
-        }
-        Text("Put it in the box to edit")
-      }
-      Button(action: onSendNow) {
-        Label {
-          Text("Send now")
-        } icon: {
-          Image(icon: .send)
-        }
-        Text("Send this suggestion straight away")
-      }
-      Divider()
-      Button(action: onDismiss) {
-        Label {
-          Text("Dismiss suggestion")
-        } icon: {
-          Image(icon: .close)
-        }
-      }
-    } label: {
+    return PopButton(
+      items: {
+        [
+          .row(String(localized: "Edit this"), icon: .arrowRightToLine) { onEdit() },
+          .row(String(localized: "Send now"), icon: .send) { onSendNow() },
+          .line,
+          .row(String(localized: "Dismiss suggestion"), icon: .close) { onDismiss() },
+        ]
+      },
+      primary: onAccept
+    ) {
       Image(icon: .arrowRightToLine)
         .font(Typography.icon(13, .medium))
         .foregroundStyle(Palette.ink2)
@@ -234,12 +219,7 @@ struct SuggestionInlineOverlay: View {
         // A menu ignores a content shape past its label, so the label itself is the tap area.
         .frame(width: SuggestionOverlayLayout.tapSize, height: SuggestionOverlayLayout.tapSize)
         .contentShape(Rectangle())
-    } primaryAction: {
-      onAccept()
     }
-    .menuOrder(.fixed)
-    .tint(Palette.ink)
-    .menuIndicator(.hidden)
     .buttonStyle(.plain)
     .padding(.horizontal, (SuggestionOverlayLayout.pillWidth - SuggestionOverlayLayout.tapSize) / 2)
     .padding(.vertical, (SuggestionOverlayLayout.pillHeight - SuggestionOverlayLayout.tapSize) / 2)

@@ -1,10 +1,9 @@
 // Wire protocol parsers, encoders & RPC wrappers for Model Providers
-// (`providers.*` & `agentProviders.listAll`), aligned 1:1 with desktop host-admin & iOS PR #222.
-// One-way principle: providers manage endpoints/keys/models only; agents choose providers.
+// (`providers.*` & `agentProviders.*`). The names sent are the ones the computer checks: it turns a
+// request away that uses others.
 
 import type {
   AgentDefaultProviderChoice,
-  AgentProviderBinding,
   AgentProviderBindingConfig,
   AgentProvidersConfig,
   AgentProviderTerminalConfig,
@@ -201,23 +200,27 @@ function parsePricing(raw: unknown): ProviderPricing | undefined {
   };
 }
 
-/** `source` is for models the host lists without one: a preset's, and those found at the address. */
-export function parseProviderModel(raw: unknown, source?: string): ProviderModel | undefined {
+/** `defaultSource` is for models the host lists without one: a preset's, and those found at the address. */
+export function parseProviderModel(raw: unknown, defaultSource?: string): ProviderModel | undefined {
   const o = obj(raw);
   const id = str(o?.id);
   if (o === undefined || id.length === 0) return undefined;
   const reasoningLevels = strArray(o.reasoningLevels);
+  const source = optStr(o.source) ?? defaultSource;
   return {
     id,
     name: optStr(o.name),
     enabled: bool(o.enabled, true),
-    contextWindow: optNum(o.contextWindow),
-    pricing: parsePricing(o.price),
+    contextWindow: optNum(o.contextWindow) ?? optNum(o.contextLength) ?? optNum(o.context),
+    maxOutput: optNum(o.maxOutput) ?? optNum(o.maxOutputTokens),
+    pricing: parsePricing(o.price ?? o.pricing),
+    custom: source !== undefined ? source === 'custom' : optBool(o.custom),
     protocols: parseProtocolArray(o.protocols),
     reasoning: optBool(o.reasoning),
     reasoningLevels: reasoningLevels.length > 0 ? reasoningLevels : undefined,
     missingUpstream: optBool(o.missingUpstream),
-    wire: source === undefined ? o : { ...o, source },
+    source,
+    wire: o as Object,
   };
 }
 
@@ -231,16 +234,6 @@ function parseProviderModels(raw: unknown, source?: string): ProviderModel[] {
   return out;
 }
 
-/** A preset's models, with only the recommended ones on when it recommends any. */
-function parsePresetModels(raw: unknown): ProviderModel[] {
-  const models = parseProviderModels(raw, 'preset');
-  const recommended = (m: ProviderModel): boolean => (m.wire as WireObject).recommended === true;
-  if (models.some(recommended)) {
-    for (let i = 0; i < models.length; i++) models[i].enabled = recommended(models[i]);
-  }
-  return models;
-}
-
 /** The last four characters the host shows of a key. */
 function keyHint(last4: unknown): string | undefined {
   const shown = optStr(last4);
@@ -251,15 +244,20 @@ function keyHint(last4: unknown): string | undefined {
 export function parseProviderBalance(raw: unknown): ProviderBalance | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
-  const remaining = optNum(o.total);
+  const amount = optNum(o.amount) ?? optNum(o.balance);
+  const total = optNum(o.total) ?? optNum(o.granted);
+  const used = optNum(o.used);
+  // The computer gives what is left as `total`.
+  const remaining = optNum(o.remaining) ?? amount ?? total;
   const error = optStr(o.error);
-  if (remaining === undefined && error === undefined) return undefined;
+  if (remaining === undefined && used === undefined && error === undefined) return undefined;
   return {
     amount: remaining,
     currency: optStr(o.currency),
-    total: optNum(o.limit),
+    total: optNum(o.limit) ?? total,
+    used,
     remaining,
-    updatedAt: optNum(o.fetchedAt),
+    updatedAt: optNum(o.updatedAt) ?? optNum(o.fetchedAt) ?? optNum(o.checkedAt),
     error,
   };
 }
@@ -270,13 +268,18 @@ export function parseHostModelProvider(raw: unknown): HostModelProvider | undefi
   const id = str(o.id);
   if (id.length === 0) return undefined;
   const baseUrl = optStr(o.baseUrl) ?? optStr(o.url);
+  const key = obj(o.key);
+  const last4 = optStr(key?.last4);
   return {
     id,
     name: str(o.name) || id,
     presetId: optStr(o.presetId) ?? optStr(o.preset),
     category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.kind)),
-    hasKey: bool(obj(o.key)?.set, false),
-    keyHint: keyHint(obj(o.key)?.last4),
+    enabled: o.disabled !== true && bool(o.enabled, true),
+    hasKey: bool(key?.set, bool(o.hasKey, bool(o.apiKeySet, false))) || key?.unconfirmed === true,
+    keyHint: keyHint(last4) ?? optStr(o.keyHint) ?? optStr(o.apiKeyHint) ?? optStr(o.maskedKey),
+    keyUnconfirmed: key?.unconfirmed === true,
+    keyHeld: key?.held === true ? true : undefined,
     endpoints: parseProviderEndpoints(o.endpoints, baseUrl),
     models: parseProviderModels(o.models),
     followPresetUpdates: optBool(o.followPresetUpdates),
@@ -303,6 +306,13 @@ export function parseProviderPreset(raw: unknown): ProviderPreset | undefined {
   if (o === undefined) return undefined;
   const id = str(o.id);
   if (id.length === 0) return undefined;
+  const models = parseProviderModels(o.defaultModels ?? o.models);
+  // A preset that recommends some of its models starts with those on, any other with all of them.
+  const picks = models.some((m: ProviderModel): boolean => obj(m.wire)?.recommended === true);
+  for (let i = 0; i < models.length; i++) {
+    models[i].source = 'preset';
+    if (picks) models[i].enabled = obj(models[i].wire)?.recommended === true;
+  }
   const keywords = strArray(o.modelKeywords);
   return {
     id,
@@ -310,15 +320,16 @@ export function parseProviderPreset(raw: unknown): ProviderPreset | undefined {
     zhName: optStr(o.zhName),
     category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.catalogGroup)),
     website: optStr(o.website),
-    apiKeyUrl: optStr(o.apiKeyUrl),
+    apiKeyUrl: optStr(o.keyUrl) ?? optStr(o.apiKeyUrl),
     description: optStr(o.description),
     zhDescription: optStr(o.zhDescription),
     modelKeywords: keywords.length > 0 ? keywords : undefined,
     endpoints: parseProviderEndpoints(o.endpoints, optStr(o.baseUrl)),
-    defaultModels: parsePresetModels(o.models),
+    defaultModels: models,
     supportsBalance: optBool(o.supportsBalance),
     supportsModelSync: optBool(o.supportsModelSync),
     envVars: strArray(o.envVars),
+    wire: o as Object,
   };
 }
 
@@ -335,42 +346,62 @@ export function parseProviderPresets(raw: unknown): ProviderPreset[] {
 
 export function parseProviderTestResult(raw: unknown): ProviderTestResult {
   const o = obj(raw) ?? {};
-  // An address that lists no models still answered.
-  const ok = o.outcome === 'ok' || o.outcome === 'no_models_endpoint';
-  return {
+  const outcome = optStr(o.outcome);
+  // A provider without a list of models still answered.
+  const ok = outcome !== undefined ? outcome === 'ok' || outcome === 'no_models_endpoint' : bool(o.ok, false);
+  const out: ProviderTestResult = {
     ok,
-    latencyMs: optNum(o.latencyMs),
-    error: ok ? undefined : optStr(o.message),
-    statusCode: optNum(o.httpStatus),
+    latencyMs: optNum(o.latencyMs) ?? optNum(o.durationMs),
+    error: ok ? undefined : (optStr(o.error) ?? optStr(o.message)),
+    statusCode: optNum(o.httpStatus) ?? optNum(o.statusCode) ?? optNum(o.status),
   };
+  const model = optStr(o.model);
+  if (model !== undefined) out.model = model;
+  const endpoint = optStr(o.endpoint);
+  if (endpoint !== undefined) out.endpoint = endpoint;
+  return out;
 }
 
 export function parseProviderSyncModelsResult(raw: unknown): ProviderSyncModelsResult {
   const o = obj(raw) ?? {};
+  const added = parseProviderModels(o.added);
+  for (let i = 0; i < added.length; i++) {
+    if (added[i].source === undefined) added[i].source = 'synced';
+  }
+  const removed = strArray(o.missing ?? o.removed);
   return {
-    added: parseProviderModels(o.added, 'synced'),
-    missing: strArray(o.missing),
-    unchangedCount: strArray(o.unchanged).length,
+    added,
+    removed,
+    missing: removed,
+    updated: parseProviderModels(o.updated),
+    unchangedCount: Array.isArray(o.unchanged)
+      ? o.unchanged.length : Math.max(0, Math.round(num(o.unchangedCount, num(o.unchanged, 0)))),
+    error: optStr(o.error),
   };
 }
 
 export function parseDiscoveredConfigProviders(raw: unknown): DiscoveredConfigProvider[] {
-  if (!Array.isArray(raw)) return [];
+  const arr = Array.isArray(raw) ? raw : (obj(raw)?.providers ?? obj(raw)?.discovered);
+  if (!Array.isArray(arr)) return [];
   const out: DiscoveredConfigProvider[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const o = obj(raw[i]);
-    const id = optStr(o?.id);
-    const agentId = optStr(o?.agentId);
-    if (o === undefined || id === undefined || agentId === undefined) continue;
+  for (let i = 0; i < arr.length; i++) {
+    const o = obj(arr[i]);
+    if (o === undefined) continue;
+    const id = str(o.id) || `discovered-${i}`;
+    const agentId = optStr(o.agentId) ?? '';
+    const last4 = optStr(o.keyLast4);
+    const model = optStr(o.model);
     out.push({
       id,
       agentId,
-      name: optStr(o.matchedPresetName) ?? optStr(o.hostLabel) ?? id,
-      source: optStr(o.sourceFile) ?? str(o.sourceFileName),
-      endpoint: optStr(o.baseUrl),
-      hasKey: bool(o.keyFound, false),
-      keyHint: keyHint(o.keyLast4),
-      alreadyImported: optStr(o.matchedProviderId) !== undefined,
+      name: optStr(o.matchedPresetName) ?? optStr(o.hostLabel) ?? (str(o.name) || id),
+      source: optStr(o.sourceFile) ?? optStr(o.sourceFileName) ?? (str(o.source) || str(o.file) || 'config'),
+      endpoint: optStr(o.endpoint) ?? optStr(o.baseUrl),
+      hasKey: bool(o.keyFound, bool(o.hasKey, bool(o.apiKeySet, false))),
+      keyHint: keyHint(last4) ?? optStr(o.keyHint),
+      presetId: optStr(o.matchedPresetId) ?? optStr(o.presetId),
+      models: model !== undefined ? [model] : strArray(o.models),
+      alreadyImported: optStr(o.matchedProviderId) !== undefined ? true : bool(o.alreadyImported, false),
     });
   }
   return out;
@@ -558,65 +589,11 @@ export function parseAgentProvidersMap(raw: unknown): Record<string, AgentProvid
   return out;
 }
 
-export function parseAgentProviderBindings(raw: unknown): AgentProviderBinding[] {
-  const out: AgentProviderBinding[] = [];
-  if (Array.isArray(raw)) {
-    for (let i = 0; i < raw.length; i++) {
-      const o = obj(raw[i]);
-      if (o === undefined) continue;
-      const agentId = str(o.agentId) || str(o.id);
-      if (agentId.length === 0) continue;
-      const cfg = parseAgentProvidersConfig(o);
-      const ids: string[] = [];
-      for (let j = 0; j < cfg.bindings.length; j++) {
-        const pid = cfg.bindings[j].providerId;
-        if (!ids.includes(pid)) ids.push(pid);
-      }
-      const defId = cfg.defaultSelection?.kind === 'provider'
-        ? optStr(cfg.defaultSelection.providerId)
-        : (optStr(o.defaultProviderId) ?? optStr(o.providerId));
-      if (defId !== undefined && !ids.includes(defId)) ids.push(defId);
-      out.push({
-        agentId,
-        agentName: str(o.agentName) || str(o.name) || agentId,
-        providerIds: ids,
-        defaultProviderId: defId,
-      });
-    }
-    return out;
-  }
-  const map = obj(raw);
-  if (map === undefined) return out;
-  const inner = obj(map.agents) ?? obj(map.bindings) ?? map;
-  const keys = Object.keys(inner);
-  for (let i = 0; i < keys.length; i++) {
-    const agentId = keys[i];
-    const entry = obj(inner[agentId]);
-    if (entry === undefined) continue;
-    const cfg = parseAgentProvidersConfig(entry);
-    const ids: string[] = [];
-    for (let j = 0; j < cfg.bindings.length; j++) {
-      const pid = cfg.bindings[j].providerId;
-      if (!ids.includes(pid)) ids.push(pid);
-    }
-    const defId = cfg.defaultSelection?.kind === 'provider'
-      ? optStr(cfg.defaultSelection.providerId)
-      : (optStr(entry.defaultProviderId) ?? optStr(entry.providerId));
-    if (defId !== undefined && !ids.includes(defId)) ids.push(defId);
-    out.push({
-      agentId,
-      agentName: str(entry.agentName) || str(entry.name) || agentId,
-      providerIds: ids,
-      defaultProviderId: defId,
-    });
-  }
-  return out;
-}
-
 export interface CreateModelProviderInput {
   name: string;
+  /** The preset it is made from; what the form does not ask for is taken from it. */
+  preset?: ProviderPreset;
   presetId?: string;
-  category?: ProviderCategory;
   apiKey?: string;
   endpoints: ProviderEndpoints;
   models: ProviderModel[];
@@ -625,9 +602,33 @@ export interface CreateModelProviderInput {
 
 export interface UpdateModelProviderPatch {
   name?: string;
+  enabled?: boolean;
   endpoints?: ProviderEndpoints;
   models?: ProviderModel[];
+  /** Those of `models` that are new; the computer refuses one it has by then. */
+  addedModelIds?: string[];
   followPresetUpdates?: boolean;
+}
+
+/** One model's changed settings, for `changedProviderModels`. */
+export interface ProviderModelChange {
+  enabled?: boolean;
+  contextWindow?: number;
+}
+
+/** The provider's models with one of them changed; everything else on them stays. */
+export function changedProviderModels(
+  models: ProviderModel[],
+  modelId: string,
+  change: ProviderModelChange,
+): ProviderModel[] {
+  return models.map((m: ProviderModel): ProviderModel => {
+    if (m.id !== modelId) return m;
+    const wire: WireObject = { ...(obj(m.wire) ?? {}), userModified: true };
+    // Says the length is from public data; with it the computer would not keep the user's own.
+    if (change.contextWindow !== undefined) delete wire.contextFilled;
+    return { ...m, ...change, wire: wire as Object };
+  });
 }
 
 function encodeEndpoints(ep: ProviderEndpoints): WireObject {
@@ -639,18 +640,13 @@ function encodeEndpoints(ep: ProviderEndpoints): WireObject {
   return out;
 }
 
-/** The model as the host sent it, with what this app may change on top. */
-function encodeModel(model: ProviderModel): WireObject {
-  const wire: WireObject = { ...(model.wire as WireObject | undefined) };
-  const out: WireObject = {
-    ...wire,
-    id: model.id,
-    enabled: model.enabled,
-    contextWindow: model.contextWindow ?? null,
-    price: wire.price ?? null,
-    source: wire.source ?? 'custom',
-  };
-  if (model.name !== undefined) out.name = model.name;
+/** The model as the computer sent it, with what this app may change on top. */
+function encodeModel(m: ProviderModel): WireObject {
+  const wire = obj(m.wire);
+  const out: WireObject = { ...(wire ?? {}), id: m.id, enabled: m.enabled };
+  out.source = m.source ?? (typeof wire?.source === 'string' ? wire.source : 'custom');
+  out.contextWindow = m.contextWindow ?? null;
+  if (m.name !== undefined) out.name = m.name;
   return out;
 }
 
@@ -658,23 +654,12 @@ function encodeModels(models: ProviderModel[]): WireObject[] {
   return models.map(encodeModel);
 }
 
-/** The same models with one of them changed, marked so that a preset's update leaves it alone. */
-function withModel(models: ProviderModel[], modelId: string, change: (model: ProviderModel) => void): ProviderModel[] {
-  return models.map((model: ProviderModel): ProviderModel => {
-    if (model.id !== modelId) return model;
-    const wire: WireObject = { ...(model.wire as WireObject | undefined), userModified: true };
-    const next: ProviderModel = { ...model, wire };
-    change(next);
-    return next;
-  });
-}
-
 export function withModelEnabled(models: ProviderModel[], modelId: string, enabled: boolean): ProviderModel[] {
-  return withModel(models, modelId, (model: ProviderModel): void => { model.enabled = enabled; });
+  return changedProviderModels(models, modelId, { enabled });
 }
 
 export function withModelContext(models: ProviderModel[], modelId: string, tokens: number): ProviderModel[] {
-  return withModel(models, modelId, (model: ProviderModel): void => { model.contextWindow = tokens; });
+  return changedProviderModels(models, modelId, { contextWindow: tokens });
 }
 
 export function encodeCreateProviderInput(input: CreateModelProviderInput): WireObject {
@@ -683,7 +668,14 @@ export function encodeCreateProviderInput(input: CreateModelProviderInput): Wire
     endpoints: encodeEndpoints(input.endpoints),
     models: encodeModels(input.models),
   };
-  if (input.presetId !== undefined) out.presetId = input.presetId;
+  const preset = obj(input.preset?.wire);
+  if (input.preset !== undefined) out.presetId = input.preset.id;
+  else if (input.presetId !== undefined) out.presetId = input.presetId;
+  if (preset?.icon !== undefined) out.icon = preset.icon;
+  if (preset?.authKind !== undefined) out.authKind = preset.authKind;
+  if (preset?.headers !== undefined) out.headers = preset.headers;
+  if (preset?.currency !== undefined) out.currency = preset.currency;
+  if (preset?.balance !== undefined) out.balanceSpec = preset.balance;
   if (input.apiKey !== undefined && input.apiKey.length > 0) out.apiKey = input.apiKey;
   if (input.followPresetUpdates !== undefined) out.followPresetUpdates = input.followPresetUpdates;
   return out;
@@ -692,8 +684,10 @@ export function encodeCreateProviderInput(input: CreateModelProviderInput): Wire
 export function encodeUpdateProviderPatch(patch: UpdateModelProviderPatch): WireObject {
   const out: WireObject = {};
   if (patch.name !== undefined) out.name = patch.name;
+  if (patch.enabled !== undefined) out.disabled = !patch.enabled;
   if (patch.endpoints !== undefined) out.endpoints = encodeEndpoints(patch.endpoints);
   if (patch.models !== undefined) out.models = encodeModels(patch.models);
+  if (patch.addedModelIds !== undefined) out.addedModelIds = patch.addedModelIds;
   if (patch.followPresetUpdates !== undefined) out.followPresetUpdates = patch.followPresetUpdates;
   return out;
 }
@@ -738,14 +732,27 @@ export async function setModelProviderKey(
   rpc: ProvidersRpcCaller,
   id: string,
   apiKey: string,
-): Promise<void> {
+): Promise<HostModelProvider | undefined> {
   const params: WireObject = { providerId: id, apiKey };
-  await rpc('providers.setKey', params as Object);
+  return parseHostModelProvider(await rpc('providers.setKey', params as Object));
 }
 
-export async function clearModelProviderKey(rpc: ProvidersRpcCaller, id: string): Promise<void> {
+/** Uses the saved key with `endpoints`; the computer refuses when they are not its addresses now. */
+export async function confirmModelProviderKey(
+  rpc: ProvidersRpcCaller,
+  id: string,
+  endpoints: ProviderEndpoints,
+): Promise<HostModelProvider | undefined> {
+  const params: WireObject = { providerId: id, endpoints: encodeEndpoints(endpoints) };
+  return parseHostModelProvider(await rpc('providers.confirmKey', params as Object));
+}
+
+export async function clearModelProviderKey(
+  rpc: ProvidersRpcCaller,
+  id: string,
+): Promise<HostModelProvider | undefined> {
   const params: WireObject = { providerId: id };
-  await rpc('providers.clearKey', params as Object);
+  return parseHostModelProvider(await rpc('providers.clearKey', params as Object));
 }
 
 export async function removeModelProvider(rpc: ProvidersRpcCaller, id: string): Promise<void> {
@@ -787,26 +794,21 @@ export async function applyModelProviderSync(
   remove: string[],
 ): Promise<HostModelProvider | undefined> {
   const params: WireObject = { providerId: id, add: encodeModels(add), remove };
-  return parseHostModelProvider(await rpc('providers.applyModelSync', params as Object));
+  const res = await rpc('providers.applyModelSync', params as Object);
+  return parseHostModelProvider(obj(res)?.provider ?? res);
 }
 
 export async function discoverConfigProviders(rpc: ProvidersRpcCaller): Promise<DiscoveredConfigProvider[]> {
   return parseDiscoveredConfigProviders(await rpc('providers.discover', null));
 }
 
-/** Imports one, and lets the agent whose settings it was found in use it. */
+/** Adds a provider an agent's configuration file names, and has that agent use it. */
 export async function importDiscoveredProvider(
   rpc: ProvidersRpcCaller,
-  found: DiscoveredConfigProvider,
+  item: DiscoveredConfigProvider,
 ): Promise<HostModelProvider | undefined> {
-  const params: WireObject = {
-    agentId: found.agentId, discoveredId: found.id, name: found.name, bindAgent: true,
-  };
+  const params: WireObject = { agentId: item.agentId, discoveredId: item.id, name: item.name, bindAgent: true };
   return parseHostModelProvider(obj(await rpc('providers.import', params as Object))?.provider);
-}
-
-export async function listAgentProviderBindings(rpc: ProvidersRpcCaller): Promise<AgentProviderBinding[]> {
-  return parseAgentProviderBindings(await rpc('agentProviders.listAll', null));
 }
 
 export async function listAllAgentProviders(
@@ -821,6 +823,76 @@ export async function getAgentProvidersConfig(
 ): Promise<AgentProvidersConfig> {
   const params: WireObject = { agentId };
   return parseAgentProvidersConfig(await rpc('agentProviders.get', params as Object));
+}
+
+/** What turning a provider on or off for several agents came to. */
+export interface ProviderAgentsChange {
+  /** The agents it worked for, with the providers they use now. */
+  configs: Record<string, AgentProvidersConfig>;
+  /** The agents it did not work for, with the reason. */
+  failures: Record<string, string>;
+}
+
+function encodeSelections(bindings: AgentProviderBindingConfig[], providerId: string): WireObject[] {
+  const out: WireObject[] = [];
+  let listed = false;
+  for (let i = 0; i < bindings.length; i++) {
+    const b = bindings[i];
+    const item: WireObject = { providerId: b.providerId };
+    if (b.mainModel !== undefined) item.mainModel = b.mainModel;
+    if (b.fastModel !== undefined) item.fastModel = b.fastModel;
+    if (b.subagentModel !== undefined) item.subagentModel = b.subagentModel;
+    if (b.contextWindow !== undefined) item.contextWindow = b.contextWindow;
+    if (b.convert !== undefined) item.convert = b.convert;
+    if (b.providerId === providerId) {
+      listed = true;
+      // One that is off only because its conversion was turned off keeps its place and settings.
+      if (b.convert === false) item.convert = true;
+    }
+    out.push(item);
+  }
+  if (!listed) out.push({ providerId });
+  return out;
+}
+
+/**
+ * Turns one provider on or off for several agents, and says which of them it did not work for.
+ *
+ * An agent's providers are saved as one list, so the lists are read again first, and nothing is
+ * written when they cannot be read. Otherwise the agent would lose its other providers.
+ */
+export async function setProviderForAgents(
+  rpc: ProvidersRpcCaller,
+  providerId: string,
+  on: boolean,
+  agentIds: string[],
+): Promise<ProviderAgentsChange> {
+  const raw = await rpc('agentProviders.listAll', null);
+  if (obj(raw) === undefined) throw new Error("The computer did not say which providers its agents use.");
+  const known = parseAgentProvidersMap(raw);
+  const change: ProviderAgentsChange = { configs: {}, failures: {} };
+  await Promise.all(agentIds.map(async (agentId: string): Promise<void> => {
+    try {
+      const answer = on
+        ? await rpc('agentProviders.setSelected', {
+          agentId,
+          selections: encodeSelections(known[agentId]?.bindings ?? [], providerId),
+        } as Object)
+        : await rpc('agentProviders.disconnect', { agentId, providerId } as Object);
+      change.configs[agentId] = parseAgentProvidersConfig(answer);
+    } catch (err) {
+      change.failures[agentId] = (err as Error).message;
+    }
+  }));
+  return change;
+}
+
+/**
+ * Has the computer fetch its protocol converter when it lacks it, ahead of the first session that
+ * needs it. It fetches it then too, so a failure here is not worth a word.
+ */
+export async function prepareProtocolConverter(rpc: ProvidersRpcCaller): Promise<void> {
+  await rpc('protocolBridge.ensure', null).catch((): null => null);
 }
 
 export async function setAgentDefaultProvider(

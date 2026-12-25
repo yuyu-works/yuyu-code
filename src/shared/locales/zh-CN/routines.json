@@ -86,6 +86,27 @@
     "resumesDay": "{{day}} {{time}} 恢复后接着跑。",
     "notice": "{{use}}{{resume}}"
   },
+  "owed": {
+    "plan_limit": {
+      "title": "等待套餐额度",
+      "then": "额度恢复后补跑一次。"
+    },
+    "overlap": {
+      "title": "等待上次运行结束",
+      "then": "上次运行结束后补跑一次。"
+    },
+    "bot_slots": {
+      "title": "等待 Bot 名额",
+      "then": "它的 Bot 有空闲名额后补跑一次。"
+    },
+    "bot_daily": {
+      "title": "等待 Bot 名额",
+      "then": "它的 Bot 每日上限重新计算后补跑一次。"
+    },
+    "after": "{{time}} 额度恢复后补跑一次。",
+    "afterDay": "{{day}} {{time}} 额度恢复后补跑一次。",
+    "notice": "{{then}}{{use}}"
+  },
   "when": {
     "today": "今天 {{time}}",
     "tomorrow": "明天 {{time}}",
@@ -208,16 +229,22 @@
     "timeLimitDescription": "运行到达这个时间后自动中止，等待批准的时间一并计入。",
     "limits": "限制",
     "keptRuns": "保留的运行会话",
-    "keptRunsDescription": "更早的运行会话会被移除，结果仍留在运行记录里。置顶的、你接着聊过的、还在跑或等你回应的、工作树里有改动没提交或没合并的会一直留着，也不占个数。",
-    "keptRunsOption": "最近 {{count}} 次",
+    "keptRunsDescription": "更早的运行会话会被删除，结果仍留在运行记录里。置顶的、有草稿的、你接着聊过的、还在跑或等你回应的、工作树里有改动没提交或没合并的会一直留着，也不占个数。",
     "keptRunsAll": "全部保留",
     "keptRunsAllDescription": "每次运行的会话都留着，不会自动移除。",
     "keptAskedTitle": "同步来的设置只保留最近 {{count}} 次的运行会话",
     "keptAskedDescription": "更早的会被移除。你选好之前，一个都不会移除。",
     "keptAskedAccept": "只留最近 {{count}} 次",
     "keptAskedDecline": "保持不变",
-    "keptConfirm_other": "只保留最近 {{count}} 次。置顶的、你接着聊过的、还在跑或等你回应的、工作树里有改动没提交或没合并的也会留着。这些运行的结果仍留在运行记录里。",
-    "keptConfirmAction": "移除",
+    "keptRunsOlderHost": "更早的运行会话会被删除，置顶的也不例外，结果仍留在运行记录里。更新这台电脑上的鱼鱼 Code 后，仍有用的会话会保留。",
+    "keptRunsReview": "查看",
+    "keptRunsOption": "最近 {{count}} 次",
+    "keptConfirm_other": "删除后无法恢复。只保留最近 {{count}} 次；置顶的、有草稿的、你接着聊过的、还在跑或等你回应的、工作树里有改动没提交或没合并的也会留着。这些运行的结果仍留在运行记录里。",
+    "keptConfirmOlderHost_other": "只保留最近 {{count}} 次；这些运行的结果仍留在运行记录里。",
+    "keptConfirmNoneTitle_other": "保留最近 {{count}} 次？",
+    "keptConfirmNone": "现在不会删除会话。之后有新的运行开始时，更早的会话会被删除，结果仍留在运行记录里。",
+    "keptConfirmNoneAction": "保留",
+    "keptConfirmAction": "删除",
     "schedule": "计划",
     "scheduleHint": "按本地时间",
     "scheduleNotSaved": "这个计划尚未保存；修正后即可保存。",
@@ -243,13 +270,22 @@
     "deleteSynced": "定时任务同步已开启，其他同步的电脑上也会一起删掉。",
     "deleteConfirm": "删除",
     "deleteFailed": "无法删除定时任务：{{error}}",
-    "keptConfirmTitle_other": "最多移除 {{count}} 个更早的运行会话？"
+    "keptConfirmTitle_other": "最多删除 {{count}} 个更早的运行会话？"
   },
   "runsHint": {
     "new": "创建之后，点「现在跑」可以先试一次。",
     "newAt": "创建之后，点「现在跑」可以先试一次，或等第一次运行：{{when}}。"
   },
   "permission": {
+    "held": {
+      "outside": "有鱼鱼 Code 外部的人要求建立或修改了这个定时任务。",
+      "chat": "这个定时任务是在权限受限的聊天里建立或修改的。",
+      "read": "不管下面怎么设，它运行时只能读取。",
+      "write": "它运行时最多只能读取和修改文件。",
+      "commands": "它运行时最多只能读取、修改文件和运行命令。",
+      "full": "它运行时按下面的设置来。",
+      "own": "在这里改动任意一项设置，它就算你自己的了。"
+    },
     "levels": "权限",
     "level": {
       "read": {
@@ -335,6 +371,27 @@
     "manual": "手动",
     "catchUp": "补运行",
     "schedule": "按计划"
+  },
+  "delivery": {
+    "title": "完成后发到",
+    "note": "每次运行的完整结果由 Bot 发到这个会话，可以直接在那里回复、继续聊。只有你能设置。",
+    "emptyNote": "先在这个 Bot 的渠道里配对私聊，或让它加入群。",
+    "goneNote": "Bot 已经不能往这个会话发消息，结果不会发出。请重新选择。",
+    "replyOnly": "这个渠道只能回复消息",
+    "replyOnlyUpdate": "这个渠道的插件更新后才能主动发消息",
+    "needsThread": "这个渠道只能在某个 issue 下发消息",
+    "replyOnlyNote": "这个渠道只能回复消息，结果发不到 {{chat}}。",
+    "needsThreadNote": "这个渠道只能在某个 issue 下发消息，结果发不到 {{chat}}。",
+    "updatePlugin": "更新 {{channel}} 插件",
+    "none": "不指定",
+    "private": "私聊",
+    "privateWith": "和 {{name}} 的私聊",
+    "group": "群",
+    "unavailable": "已失效：{{chat}}",
+    "sent": "已发到 {{chat}}。",
+    "partial": "只有一部分发到了 {{chat}}。",
+    "failed": "没能发到 {{chat}}。",
+    "gone": "没有发出：Bot 已经不能往 {{chat}} 发消息。"
   },
   "run": {
     "starting": "启动中",

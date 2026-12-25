@@ -84,10 +84,14 @@ class WorkstreamA2SessionAndRequestsTest {
             }
         }
         val answeredSessions = mutableListOf<String>()
+        var verifyChecks = 0
         val answerer = RequestAnswerer(
             client = HostClient(channel),
             scope = scope,
-            mayAllow = { error("decisions should not trigger biometric allow gate") },
+            mayAllow = {
+                verifyChecks += 1
+                true
+            },
             computerName = { "Studio" },
             answered = { answeredSessions += it },
             changed = { _, _ -> },
@@ -116,6 +120,7 @@ class WorkstreamA2SessionAndRequestsTest {
 
         assertTrue(started)
         assertTrue(succeeded)
+        assertEquals(1, verifyChecks)
         assertEquals(listOf("sess-1"), answeredSessions)
         val sent = channel.lastRequest!!
         assertEquals("decisions.answer", sent.method)
@@ -135,7 +140,7 @@ class WorkstreamA2SessionAndRequestsTest {
         val answerer = RequestAnswerer(
             client = HostClient(channel),
             scope = scope,
-            mayAllow = { true },
+            mayAllow = { error("revise should not trigger biometric allow gate") },
             computerName = { "Studio" },
             answered = {},
             changed = { _, _ -> },

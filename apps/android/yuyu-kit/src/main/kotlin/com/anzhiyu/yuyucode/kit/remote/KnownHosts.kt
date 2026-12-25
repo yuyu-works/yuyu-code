@@ -11,8 +11,15 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.core.arr
+import com.anzhiyu.yuyucode.kit.core.str
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Base64
@@ -281,18 +288,45 @@ data class AccountHostGroups(
     val otherAccounts: Map<String, List<KnownHost>>,
 )
 
+/** What this device got out of the file of its paired computers. */
+data class PairingsReadout(
+    /** False until the file was read once. Nothing is saved before. */
+    val opened: Boolean,
+    /** How many entries of the file do not describe a computer. They stay in the file. */
+    val damaged: Int = 0,
+    /** The file as a whole makes no sense. False for one that is only out of reach for now. */
+    val fileDamaged: Boolean = false,
+    /** The copy of a damaged file. */
+    val copy: File? = null,
+    /** Why there is no copy of a damaged file. */
+    val copyProblem: String? = null,
+) {
+    val complete: Boolean get() = opened && damaged == 0
+
+    /** Whether the damaged file may be given up for an empty list. */
+    val canStartOver: Boolean get() = !opened && fileDamaged && copy != null
+}
+
+/** The file of paired computers was not read yet, so a change to it was not made. */
+class PairingsNotOpenedException(file: File) : IOException("${file.name} has not been read")
+
 /**
  * 已知主机持久化仓库：线程安全、原子落盘、支持 [StateFlow] 观察以及按账号折叠隔离。
+ *
+ * The file's own list is what the store works on: a change touches the entry of one computer and
+ * leaves every other as it stands in the file, also one that this version of the app cannot read.
  */
 class KnownHostStore(val file: File) {
-    @Serializable
-    private data class StoredFile(
-        val version: Int = 1,
-        val hosts: List<KnownHost> = emptyList(),
-    )
-
     private val lock = Any()
-    private val _hostsFlow: MutableStateFlow<List<KnownHost>>
+
+    /** The file's list; null as long as the file was not read. */
+    private var entries: List<JsonElement>? = null
+    private val _hostsFlow = MutableStateFlow<List<KnownHost>>(emptyList())
+    private val _readout = MutableStateFlow(PairingsReadout(opened = false))
+
+    init {
+        open()
+    }
 
     /** 当前全部已知主机列表（实时响应变更）。 */
     val hostsFlow: StateFlow<List<KnownHost>>
@@ -302,9 +336,13 @@ class KnownHostStore(val file: File) {
     val hosts: List<KnownHost>
         get() = synchronized(lock) { _hostsFlow.value }
 
-    init {
-        val loaded = loadFromDisk()
-        _hostsFlow = MutableStateFlow(loaded)
+    val readout: StateFlow<PairingsReadout>
+        get() = _readout.asStateFlow()
+
+    /** Reads the file unless that was done before. False when it did not work. */
+    fun open(): Boolean = synchronized(lock) {
+        if (entries == null) readFile()
+        entries != null
     }
 
     /** Returns the stored [KnownHost] matching [id], or null if not found. */
@@ -313,43 +351,39 @@ class KnownHostStore(val file: File) {
     }
 
     /** Updates the device-local [KnownHost.displayName] alias for [id], or clears it when null/blank. */
-    fun setDisplayName(id: String, displayName: String?): KnownHost? {
-        var updated: KnownHost? = null
-        val normalized = KnownHost.normalizeHostDisplayName(displayName)
-        update { list ->
-            val index = list.indexOfFirst { it.id == id }
-            if (index >= 0) {
-                val next = list[index].copy(displayName = normalized)
-                list[index] = next
-                updated = next
-            }
-        }
-        return updated
+    fun setDisplayName(id: String, displayName: String?): KnownHost? = synchronized(lock) {
+        find(id)?.copy(displayName = KnownHost.normalizeHostDisplayName(displayName))?.also(::save)
     }
 
-    /** 新增或按公钥 ID 覆盖已有主机。 */
-    fun save(host: KnownHost) {
-        update { list ->
-            val index = list.indexOfFirst { it.id == host.id }
-            if (index >= 0) {
-                list[index] = host
-            } else {
-                list.add(host)
-            }
+    /** 新增或按公钥 ID 覆盖已有主机。A damaged entry of the same computer gives way too. */
+    fun save(host: KnownHost) = edit { list ->
+        val written = YuyuJson.encodeToJsonElement(KnownHost.serializer(), host)
+        val place = list.indexOfFirst { computerOf(it) == host.id }
+        if (place < 0) {
+            list + written
+        } else {
+            list.take(place) + written + list.drop(place + 1).filter { computerOf(it) != host.id }
         }
     }
 
     /** 按主机 ID 删除已知主机。 */
-    fun remove(id: String) {
-        update { list ->
-            list.removeAll { it.id == id }
-        }
-    }
+    fun remove(id: String) = edit { list -> list.filterNot { hostOf(it)?.id == id } }
 
     /** 移除某个账号下的全部主机（例如清除旧账号本地缓存时使用）。 */
-    fun removeAccount(accountId: String) {
-        update { list ->
-            list.removeAll { it.accountId == accountId }
+    fun removeAccount(accountId: String) = edit { list -> list.filterNot { hostOf(it)?.accountId == accountId } }
+
+    /** Takes the damaged entries out of the file. */
+    fun discardDamaged() = edit { list -> list.filter { hostOf(it) != null } }
+
+    /**
+     * Gives up a damaged file, of which there is a copy, for an empty list. A file that can be read
+     * by now is kept.
+     */
+    fun startOver() {
+        synchronized(lock) {
+            if (open()) return
+            if (!_readout.value.canStartOver) throw PairingsNotOpenedException(file)
+            write(emptyList())
         }
     }
 
@@ -380,35 +414,70 @@ class KnownHostStore(val file: File) {
         return AccountHostGroups(current = current, otherAccounts = others)
     }
 
-    private fun update(change: (MutableList<KnownHost>) -> Unit) {
+    private fun edit(change: (List<JsonElement>) -> List<JsonElement>) {
         synchronized(lock) {
-            val next = _hostsFlow.value.toMutableList()
-            change(next)
-            writeToDisk(next)
-            _hostsFlow.value = next.toList()
+            if (!open()) throw PairingsNotOpenedException(file)
+            write(change(entries.orEmpty()))
         }
     }
 
-    private fun loadFromDisk(): List<KnownHost> {
-        if (!file.exists()) return emptyList()
-        return try {
-            val text = file.readText(Charsets.UTF_8)
-            YuyuJson.decodeFromString(StoredFile.serializer(), text).hosts
-        } catch (_: Exception) {
-            // 文件损坏时退回空列表，不阻塞应用启动（与 iOS 行为一致）。
-            emptyList()
+    private fun write(list: List<JsonElement>) {
+        val document = JsonObject(mapOf("version" to JsonPrimitive(1), "hosts" to JsonArray(list)))
+        replace(file, document.toString().toByteArray(Charsets.UTF_8))
+        show(list)
+    }
+
+    private fun show(list: List<JsonElement>) {
+        val readable = list.mapNotNull(::hostOf)
+        entries = list
+        _hostsFlow.value = readable
+        _readout.value = PairingsReadout(opened = true, damaged = list.size - readable.size)
+    }
+
+    private fun readFile() {
+        // Only a file known to be missing is an empty list; one that is out of reach is not.
+        if (Files.notExists(file.toPath())) return show(emptyList())
+        val content = runCatching { file.readBytes() }.getOrNull()
+        val list = content?.let {
+            runCatching { YuyuJson.parseToJsonElement(it.toString(Charsets.UTF_8)).arr("hosts") }.getOrNull()
+        }
+        if (list != null) {
+            show(list)
+        } else {
+            val copy = content?.let { runCatching { copyOf(it) } }
+            _readout.value = PairingsReadout(
+                opened = false,
+                fileDamaged = content != null,
+                copy = copy?.getOrNull(),
+                copyProblem = copy?.exceptionOrNull()?.let { it.localizedMessage ?: it.toString() },
+            )
         }
     }
 
-    private fun writeToDisk(list: List<KnownHost>) {
-        file.parentFile?.mkdirs()
-        val encoded = YuyuJson.encodeToString(StoredFile.serializer(), StoredFile(version = 1, hosts = list))
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(encoded, Charsets.UTF_8)
+    /** The computer an entry describes; null for a damaged one. */
+    private fun hostOf(entry: JsonElement): KnownHost? =
+        runCatching { YuyuJson.decodeFromJsonElement(KnownHost.serializer(), entry) }.getOrNull()
+
+    /** Whose entry it is, which a damaged one can still say. */
+    private fun computerOf(entry: JsonElement): String? =
+        runCatching { KnownHost.deviceId(Base64.getDecoder().decode(entry.str("publicKey"))) }.getOrNull()
+
+    /** Puts [content] beside the file as `known_hosts.damaged-1.json` and so on, once for the same content. */
+    private fun copyOf(content: ByteArray): File = generateSequence(1) { it + 1 }
+        .map { File(file.parentFile, "${file.nameWithoutExtension}.damaged-$it.${file.extension}") }
+        .first { copy ->
+            if (!copy.exists()) replace(copy, content)
+            copy.readBytes().contentEquals(content)
+        }
+
+    private fun replace(target: File, content: ByteArray) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeBytes(content)
         try {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } catch (_: Exception) {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 }

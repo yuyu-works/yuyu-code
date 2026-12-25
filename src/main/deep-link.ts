@@ -2,6 +2,7 @@
 
 import type { AppCommand } from '@shared/ipc'
 import { parseNavigationDeepLink } from '@shared/deep-links'
+import { parseMarketplaceLink } from '@shared/marketplace-links'
 import {
   parseNativeTeamInviteDeepLink,
   parseServerConfigImport,
@@ -44,6 +45,32 @@ export interface DeepLinkDispatcher {
 }
 
 const MAX_PENDING_COMMANDS = 4
+const LEGACY_URL_PREFIX = 'kettu://'
+const YUYU_URL_PREFIX = `${YUYU_URL_SCHEME}://`
+const MARKETPLACE_YUYU_PREFIX = `${YUYU_URL_PREFIX}marketplace/`
+
+function isSupportedDeepLink(raw: string): boolean {
+  return isYuyuDeepLink(raw) || raw.trim().toLowerCase().startsWith(LEGACY_URL_PREFIX)
+}
+
+function normalizeDeepLinkScheme(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.toLowerCase().startsWith(LEGACY_URL_PREFIX)) {
+    return `${YUYU_URL_PREFIX}${trimmed.slice(LEGACY_URL_PREFIX.length)}`
+  }
+  return trimmed
+}
+
+function parseSupportedMarketplaceLink(raw: string): string | null {
+  const direct = parseMarketplaceLink(raw)
+  if (direct !== null) return direct
+  if (raw.startsWith(MARKETPLACE_YUYU_PREFIX)) {
+    return parseMarketplaceLink(
+      `${LEGACY_URL_PREFIX}marketplace/${raw.slice(MARKETPLACE_YUYU_PREFIX.length)}`,
+    )
+  }
+  return null
+}
 
 /**
  * Registers Kettu as the OS handler for `kettu://` in packaged builds.
@@ -102,11 +129,12 @@ export function registerDeepLinkArgvSecrets(
   registerSecret: (secret: string) => void,
 ): void {
   for (const arg of argv) {
-    if (typeof arg !== 'string' || !isYuyuDeepLink(arg)) continue
-    for (const secret of extractDeepLinkSecrets(arg)) {
+    if (typeof arg !== 'string' || !isSupportedDeepLink(arg)) continue
+    const normalized = normalizeDeepLinkScheme(arg)
+    for (const secret of extractDeepLinkSecrets(normalized)) {
       registerSecret(secret)
     }
-    const invite = resolveTeamInviteDeepLink(arg)
+    const invite = resolveTeamInviteDeepLink(normalized)
     if (invite) {
       for (const secret of invite.secrets) registerSecret(secret)
     }
@@ -133,24 +161,25 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
 
   return {
     handle(rawUrl: string): boolean {
-      if (!isYuyuDeepLink(rawUrl)) return false
+      if (!isSupportedDeepLink(rawUrl)) return false
+      const normalizedUrl = normalizeDeepLinkScheme(rawUrl)
 
       // Register any embedded API key or team invite token/verification secret before logging.
-      for (const secret of extractDeepLinkSecrets(rawUrl)) {
+      for (const secret of extractDeepLinkSecrets(normalizedUrl)) {
         options.registerSecret(secret)
       }
-      const inviteLink = resolveTeamInviteDeepLink(rawUrl)
+      const inviteLink = resolveTeamInviteDeepLink(normalizedUrl)
       if (inviteLink) {
         for (const secret of inviteLink.secrets) options.registerSecret(secret)
       }
 
-      const safeUrl = redactYuyuDeepLink(rawUrl)
+      const safeUrl = redactYuyuDeepLink(normalizedUrl)
       const teamEnabled = options.teamInstancesEnabled ?? TEAM_INSTANCES
 
       if (teamEnabled) {
         // Handle `yuyu://server` company server links: pass only the normalized origin so external
         // deep links can never prefill or bypass out-of-band certificate fingerprint verification.
-        const serverImport = parseServerConfigImport(rawUrl)
+        const serverImport = parseServerConfigImport(normalizedUrl)
         if (serverImport) {
           options.log.info('Received company server deep link', {
             origin: serverImport.origin,
@@ -169,7 +198,14 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
         }
       }
 
-      const navigation = parseNavigationDeepLink(rawUrl)
+      const listing = parseSupportedMarketplaceLink(rawUrl)
+      if (listing !== null) {
+        options.log.info('Received Marketplace listing deep link', { url: safeUrl })
+        dispatch({ kind: 'open-marketplace-listing', address: listing })
+        return true
+      }
+
+      const navigation = parseNavigationDeepLink(normalizedUrl)
       if (navigation.ok) {
         if (navigation.target.kind === 'session') {
           options.log.info('Received session navigation deep link', {
@@ -212,7 +248,7 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
         return false
       }
 
-      const parsed = parseProviderImportLink(rawUrl)
+      const parsed = parseProviderImportLink(normalizedUrl)
       if (parsed.ok) {
         options.log.info('Received provider import deep link', {
           url: safeUrl,

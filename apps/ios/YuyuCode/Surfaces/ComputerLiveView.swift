@@ -525,7 +525,7 @@ struct ComputerLiveView: View {
               .disabled(togglingSetting || !host.state.isConnected)
             } else {
               NavigationLink {
-                ComputerUsePage(host: host)
+                PermissionsPage(host: host)
               } label: {
                 HStack(spacing: 4) {
                   Text(host.admin.settings?.effectiveComputerUse.enabled == true ? "On" : "Off")

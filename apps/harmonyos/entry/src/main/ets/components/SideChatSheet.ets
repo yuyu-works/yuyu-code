@@ -288,6 +288,7 @@ export struct SideChatSheet {
           .alignItems(HorizontalAlign.Start)
           .padding({ left: 18, right: 18, top: 4, bottom: 14 });
         }
+        .align(Alignment.Top)
         .scrollBar(BarState.Off)
         .layoutWeight(1)
         .width('100%');

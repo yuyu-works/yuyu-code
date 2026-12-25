@@ -15,6 +15,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { showAppToast } from './ToastOverlay';
 import { YuyuIcon } from './YuyuIcon';
+import { Scrim } from './Scrim';
 
 export const LINK_CONFIRM_KEY: string = 'kettu.pendingLinkUrl';
 export const LINK_CONFIRM_BLOCKED_KEY: string = 'kettu.pendingLinkBlocked';
@@ -303,14 +304,10 @@ export struct LinkConfirmationOverlay {
   build() {
     if (this.pendingUrl.length > 0 && parseLinkConfirmation(this.pendingUrl).valid) {
       Stack({ alignContent: this.isWideDialog() ? Alignment.Center : Alignment.Bottom }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#55000000')
-          .onClick((): void => {
+        Scrim({ tint: '#55000000', onBack: (): void => {
             this.copied = false;
             dismissLinkConfirmation();
-          });
+          } });
         this.Card(parseLinkConfirmation(this.pendingUrl));
       }
       .width('100%')

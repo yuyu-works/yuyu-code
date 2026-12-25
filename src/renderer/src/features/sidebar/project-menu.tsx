@@ -1,14 +1,11 @@
 import {
-  Add01Icon,
-  Archive01Icon,
-  Archive02Icon,
+  Archive03Icon,
   Clock01Icon,
   ComputerTerminal01Icon,
   Copy01Icon,
   Delete02Icon,
   Folder01Icon,
-  FolderMinusIcon,
-  FolderTransferIcon,
+  FolderEditIcon,
   InboxDownloadIcon,
   PencilEdit02Icon,
   PinIcon,
@@ -22,11 +19,10 @@ import {
   PINNED_SESSION_SORT_MODES,
   type PinnedSessionSortMode,
   type Project,
-  type ProjectGroup,
 } from '@shared/agent-host'
 import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
+import { PROJECT_FOLDER_CHANGE_SINCE } from '@shared/project-move'
 import { PROJECT_SORT_MODES, type ProjectSortMode } from '@shared/project-sort'
-import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import { newSession } from '@renderer/app/actions'
 import {
   DropdownMenuGroup,
@@ -45,10 +41,12 @@ import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
+import { MenuSlot } from '@renderer/features/slots/menu-slot'
 import { copyWithToast } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { cn } from '@renderer/lib/utils'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import {
   canArchiveProject,
@@ -56,11 +54,11 @@ import {
   hostProjectGroups,
   useProjectsStore,
 } from '@renderer/stores/projects'
-import { clearNewRoutineDraft } from '@renderer/stores/routines'
+import { changeProjectFolder } from '@renderer/stores/project-folder'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { openRoutine } from '@renderer/stores/view'
-import { windowHost } from '@renderer/stores/window-host'
 import {
+  hostChangesProjectFolder,
   hostImportsToNoProject,
   isNoProjectMenuItemDisabled,
   isProjectMenuItemDisabled,
@@ -75,6 +73,7 @@ import {
   type ProjectOpenWithItem,
 } from './project-menu-model'
 import { runSessionMenuAccelerator } from './session-menu-model'
+import { GroupSubMenu } from './group-sub-menu'
 import { MenuWhat } from './sidebar-menu-parts'
 
 /** The keys that run an Open with item while its submenu is open. */
@@ -130,6 +129,7 @@ export function ProjectMenuItems({
   // Only this computer's (and same-machine WSL 2 on Windows) folders open in its file manager.
   const revealable = !isWeb && localProjectPath !== null
   const pinned = project.pinnedAt != null
+  const canChangeFolder = hostChangesProjectFolder(useProjectHostVersion(hostId))
   const allHostGroups = useProjectsStore((s) => s.projectGroups)
   const hostGroups = hostProjectGroups(allHostGroups, hostId)
   const canGroup =
@@ -201,7 +201,7 @@ export function ProjectMenuItems({
     }
   }
   const renderItem = (item: ProjectMenuItem) => {
-    const disabled = isProjectMenuItemDisabled(item, { gone, away })
+    const disabled = isProjectMenuItemDisabled(item, { gone, away, canChangeFolder })
     switch (item) {
       case 'newSession':
         return (
@@ -216,16 +216,7 @@ export function ProjectMenuItems({
           <DropdownMenuItem
             key={item}
             disabled={disabled}
-            onClick={() => {
-              const current = windowHost()
-              clearNewRoutineDraft(
-                newRoutineDraftKey({
-                  fixedHost: current.kind === 'one' ? current.hostId : undefined,
-                  projectPath: project.path,
-                }),
-              )
-              openRoutine(null, { projectPath: project.path })
-            }}
+            onClick={() => openRoutine(null, { projectPath: project.path })}
           >
             <MenuGlyph icon={Clock01Icon} />
             {t('project.menu.newRoutine')}
@@ -240,7 +231,7 @@ export function ProjectMenuItems({
         )
       case 'group':
         return (
-          <ProjectGroupSubMenu
+          <GroupSubMenu
             key={item}
             groups={hostGroups}
             currentGroupId={project.groupId ?? null}
@@ -271,7 +262,7 @@ export function ProjectMenuItems({
       case 'archiveFinished':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchiveFinished}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             {t('project.menu.archiveFinishedLabel')}
             <DropdownMenuShortcut className="tabular-nums">{finishedCount}</DropdownMenuShortcut>
           </DropdownMenuItem>
@@ -296,10 +287,30 @@ export function ProjectMenuItems({
             {t('project.menu.settings')}
           </DropdownMenuItem>
         )
+      case 'changeFolder':
+        return (
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            data-reason={canChangeFolder ? undefined : ''}
+            className={cn(!canChangeFolder && 'h-auto items-start py-1.5')}
+            onClick={() => void changeProjectFolder(project)}
+          >
+            <MenuGlyph icon={FolderEditIcon} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{t('project.menu.changeFolder')}</span>
+              {!canChangeFolder && (
+                <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                  {t('project.folder.needsVersion', { version: PROJECT_FOLDER_CHANGE_SINCE })}
+                </span>
+              )}
+            </span>
+          </DropdownMenuItem>
+        )
       case 'archive':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchive}>
-            <MenuGlyph icon={Archive02Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             {t('project.menu.archive')}
           </DropdownMenuItem>
         )
@@ -318,6 +329,13 @@ export function ProjectMenuItems({
       <MenuWhat name={project.name} hostId={hostId} />
       {groups.map((group, index) => (
         <DropdownMenuGroup key={group[0]}>
+          {index === groups.length - 1 && (
+            <MenuSlot
+              place="project"
+              hostId={hostId}
+              subject={() => ({ kind: 'project', path: hostPath(project.path) })}
+            />
+          )}
           {index > 0 && <DropdownMenuSeparator />}
           {group.map(renderItem)}
         </DropdownMenuGroup>
@@ -392,7 +410,7 @@ export function NoProjectMenuItems({
       case 'archiveFinished':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchiveFinished}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             {t('project.menu.archiveFinishedLabel')}
             <DropdownMenuShortcut className="tabular-nums">{finishedCount}</DropdownMenuShortcut>
           </DropdownMenuItem>
@@ -425,62 +443,6 @@ export function NoProjectMenuItems({
         </DropdownMenuGroup>
       ))}
     </>
-  )
-}
-
-/** Submenu for moving a project into an existing group, creating a new group, or ungrouping it. */
-function ProjectGroupSubMenu({
-  groups,
-  currentGroupId,
-  disabled,
-  onAssign,
-  onCreateGroup,
-}: {
-  groups: readonly ProjectGroup[]
-  currentGroupId: string | null
-  disabled: boolean
-  onAssign: (groupId: string | null) => void
-  onCreateGroup: () => void
-}) {
-  const { t } = useTranslation('sidebar')
-  const inValidGroup =
-    currentGroupId !== null && groups.some((group) => group.id === currentGroupId)
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger disabled={disabled}>
-        <MenuGlyph icon={FolderTransferIcon} />
-        {t('project.menu.moveToGroup')}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent>
-        {groups.length > 0 && (
-          <>
-            <DropdownMenuRadioGroup
-              value={inValidGroup ? currentGroupId : ''}
-              onValueChange={(next) => {
-                if (next && next !== currentGroupId) onAssign(next)
-              }}
-            >
-              {groups.map((group) => (
-                <DropdownMenuRadioItem key={group.id} value={group.id}>
-                  <span className="truncate">{group.name}</span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-          </>
-        )}
-        {inValidGroup && (
-          <DropdownMenuItem onClick={() => onAssign(null)}>
-            <MenuGlyph icon={FolderMinusIcon} />
-            {t('project.menu.removeFromGroup')}
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuItem onClick={onCreateGroup}>
-          <MenuGlyph icon={Add01Icon} />
-          {t('project.menu.newGroup')}
-        </DropdownMenuItem>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   )
 }
 

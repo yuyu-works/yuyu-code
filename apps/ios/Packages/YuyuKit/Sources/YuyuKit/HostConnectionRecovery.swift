@@ -1,8 +1,8 @@
 import Foundation
 
-/// Coordinates a host's displayed `ConnectionState`, monotonic reload generations, and manual retry
-/// recovery when a current-generation base-list reload fails while the underlying transport still
-/// holds a live session.
+/// Coordinates a host's displayed `ConnectionState`, monotonic reload generations, and manual retry.
+/// Lists that cannot be read never change what is shown of the connection: only the channel says
+/// whether the host is reached.
 public struct HostConnectionRecovery: Equatable, Sendable {
   /// The recovery action `HostModel.retry()` should take for the current connection and reload state.
   public enum RetryAction: Equatable, Sendable {
@@ -10,21 +10,21 @@ public struct HostConnectionRecovery: Equatable, Sendable {
     case none
     /// Wake an offline or backing-off `RemoteChannel` (`remote.retry()`) without disturbing any live session.
     case retryTransport
-    /// Tear down an active or half-open `RemoteChannel` session and dial fresh (`remote.reconnect()`).
+    /// Tear down an active `RemoteChannel` session and dial fresh (`remote.reconnect()`).
     case reconnectTransport
-    /// Re-run the base-list reload directly on a connected non-remote channel (`remote == nil`).
+    /// Read the base lists again on the connection there is, which everything on screen goes on using.
     case reloadInPlace(generation: Int)
   }
 
-  /// State shown to the UI (`HostModel.state`).
+  /// State shown to the UI (`HostModel.state`), as the underlying `HostChannel` last reported it.
   public private(set) var displayedState: ConnectionState = .connecting
-  /// Latest state reported by the underlying `HostChannel`.
-  public private(set) var channelState: ConnectionState = .connecting
   /// Monotonic counter invalidating stale reload tasks across disconnects, reconnects, and retries.
   public private(set) var reloadGeneration = 0
   /// True while the current connection still needs a successful base-list reload (for example after
   /// a non-resumed connect or a reload failure, so a subsequent resumed reconnect still syncs).
   public private(set) var needsReload = false
+  /// The last reload of this connection ended without all of the lists, so Retry has something to do.
+  public private(set) var lacksLists = false
 
   public init() {}
 
@@ -33,8 +33,8 @@ public struct HostConnectionRecovery: Equatable, Sendable {
   /// reload is needed (either disconnected or a clean resume whose initial reload already succeeded).
   @discardableResult
   public mutating func channelStateChanged(_ next: ConnectionState, resuming: Bool) -> Int? {
-    channelState = next
     displayedState = next
+    lacksLists = false
     guard next == .connected else {
       reloadGeneration += 1
       return nil
@@ -61,15 +61,13 @@ public struct HostConnectionRecovery: Equatable, Sendable {
     return true
   }
 
-  /// Handles an error thrown while fetching `generation`'s base lists.
-  /// Ignores stale generations; for the active generation while connected, transitions
-  /// `displayedState` to `.unreachable` while keeping `needsReload = true` and `channelState`
-  /// intact so `retry(...)` can recover the live transport session instead of no-oping.
+  /// Marks `generation`'s reload as ended without all of the lists, if it is still current. The host
+  /// stays connected, and the lists are read again on Retry or the next connection.
   @discardableResult
   public mutating func reloadFailed(generation: Int) -> Bool {
     guard isCurrentReload(generation) else { return false }
-    displayedState = .unreachable
     needsReload = true
+    lacksLists = true
     return true
   }
 
@@ -78,16 +76,10 @@ public struct HostConnectionRecovery: Equatable, Sendable {
   ///   - hasRemote: Whether the host is backed by a `RemoteChannel`.
   ///   - forceReconnect: True when the user explicitly requests reconnect after an update restart timeout.
   public mutating func retry(hasRemote: Bool, forceReconnect: Bool = false) -> RetryAction {
-    if hasRemote {
-      guard displayedState != .connected || forceReconnect else { return .none }
-      if channelState == .connected {
-        return .reconnectTransport
-      }
-      return .retryTransport
-    }
-    guard channelState == .connected, displayedState != .connected else { return .none }
-    displayedState = .connected
-    needsReload = true
+    guard displayedState == .connected else { return hasRemote ? .retryTransport : .none }
+    if hasRemote && forceReconnect { return .reconnectTransport }
+    guard lacksLists else { return .none }
+    lacksLists = false
     reloadGeneration += 1
     return .reloadInPlace(generation: reloadGeneration)
   }

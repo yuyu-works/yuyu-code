@@ -135,6 +135,8 @@ struct ProjectFolderMark: View {
   var size: CGFloat = 16
   /// A Git repository's folder carries a white branch, as in the desktop's folder browser.
   var repo = false
+  /// One color for both blues, the tab fainter, where a surface has no colors.
+  var tint: Color?
 
   private static let tab = SVGPath.parse(
     "M2.5 6.6A2.6 2.6 0 0 1 5.1 4h3.6c.7 0 1.4.3 1.9.8l.9.9c.2.2.5.3.8.3h6.1A2.6 2.6 0 0 1 21 8.6V12H2.5V6.6Z")
@@ -144,9 +146,9 @@ struct ProjectFolderMark: View {
   var body: some View {
     let box = CGRect(x: 0, y: 0, width: 24, height: 24)
     ZStack {
-      VectorShape(path: Self.tab, viewBox: box).fill(Color(hex: 0x1A8CF0))
-      VectorShape(path: Self.body, viewBox: box).fill(Color(hex: 0x45B6FF))
-      if repo {
+      VectorShape(path: Self.tab, viewBox: box).fill(tint?.opacity(0.65) ?? Color(hex: 0x1A8CF0))
+      VectorShape(path: Self.body, viewBox: box).fill(tint ?? Color(hex: 0x45B6FF))
+      if repo, tint == nil {
         Image(icon: .branch)
           .font(.system(size: size * 0.5))
           .foregroundStyle(.white)

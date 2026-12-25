@@ -1,4 +1,4 @@
-// 官方 Kettu 云端加密密文库后端客户端：实现 SyncStorageBackend 契约，
+// 官方 Yuyu 云端加密密文库后端客户端：实现 SyncStorageBackend 契约，
 // 对接 `<accountUrl>/api/v1/sync` REST 接口并清晰处理 403/409/410/412 等业务响应。
 
 import { ACCOUNT_URL } from '@shared/account-api'
@@ -74,7 +74,7 @@ export function syncErrorKind(error: unknown): string {
 export interface YuyuCloudSyncBackendOptions {
   /** 可选自定义后端 ID（默认 `'kettu-cloud'`；自建 Relay 使用 `'own-relay'`）。 */
   id?: string
-  /** 账号服务基地址，默认 `https://www.kettu.sh`。 */
+  /** 账号服务基地址，默认 `ACCOUNT_URL`。 */
   accountUrl?: string
   /** 可选直接指定同步 API 基地址（如自建 Relay 的 `${ownRelayUrl}/v1/sync`），覆盖 `accountUrl`。 */
   syncBaseUrl?: string

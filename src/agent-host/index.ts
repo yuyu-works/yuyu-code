@@ -4,10 +4,12 @@
 import { startHostInspector } from '@shared/log/debug-inspector'
 import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
-import type { MainToHost } from '@shared/host-control'
+import type { HostToMain, MainToHost } from '@shared/host-control'
+import { PacedPort } from '@shared/paced-port'
 import type { PortChannel } from '@shared/port-channel'
 import { createComputerLiveGate, isComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { parsePortDevice } from '@shared/remote/device'
+import { mainStateKey } from './main-states'
 import { startAgentHost } from './start'
 
 startHostLog('agent-host')
@@ -35,10 +37,17 @@ function portEvents(message: { events?: unknown }): string[] | null {
   return events.filter((type): type is string => typeof type === 'string')
 }
 
+const paced = new PacedPort((message) => parentPort.postMessage(message))
+const main = paced.lane((message) => parentPort.postMessage(message), {
+  key: mainStateKey,
+  last: (message) => (message as HostToMain).type === 'host:stopped',
+})
+
 const host = startAgentHost({
-  send: (message) => parentPort.postMessage(message),
+  send: (message) => main.send(message),
   onMessage: (listener) =>
     parentPort.on('message', ({ data, ports }) => {
+      if (paced.take(data)) return
       const message = data as MainToHost
       if (message.type === 'host:computer-live') {
         const [viewer, gate] = ports

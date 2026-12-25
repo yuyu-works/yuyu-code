@@ -254,13 +254,14 @@ class SessionPutBackPreserveDraftTest {
 
             // Verify persisted draft also retains the newly typed text across cold start.
             drafts.flushNow()
+            val coldDrafts = DraftStore(folder = tempDir, delayMillis = 0L)
             val coldHost = sampleHost(
                 channel = baseChannel(
                     sessionId = "sess-typed-draft",
                     rewound = null,
                     onPutBack = { draftResponseJson(emptyList()) },
                 ),
-                drafts = DraftStore(folder = tempDir, delayMillis = 0L),
+                drafts = coldDrafts,
             )
             try {
                 val restored = coldHost.sessionModel("sess-typed-draft").state.value
@@ -269,6 +270,7 @@ class SessionPutBackPreserveDraftTest {
                 assertEquals(listOf("kept note"), restored.annotations.map { it.note })
             } finally {
                 coldHost.stop()
+                coldDrafts.flushNow()
             }
         } finally {
             host.stop()

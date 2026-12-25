@@ -8,7 +8,7 @@
 //   Default project picker, and Routing scopes (bindBotChannel).
 
 import {
-  BOT_GRANT_LEVELS,
+  botExternalGrantLevels,
   botBindingFor,
   botChannelConnectionFor,
   botChannelConnectionHelp,
@@ -51,6 +51,8 @@ import { copyPlainText } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 @Component
 export struct BotChannelEntryPage {
@@ -272,11 +274,7 @@ export struct BotChannelEntryPage {
   private ConnectSheet() {
     if (this.connectSheetOpen && this.channel()?.connection !== undefined) {
       Stack({ alignContent: Alignment.Bottom }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#55000000')
-          .onClick((): void => { if (!this.busy) this.connectSheetOpen = false; });
+        Scrim({ tint: '#55000000', onBack: (): void => { if (!this.busy) this.connectSheetOpen = false; } });
 
         Column({ space: 12 }) {
           Column()
@@ -411,7 +409,7 @@ export struct BotChannelEntryPage {
         // Top bar
         Row({ space: 10 }) {
           Button() {
-            YuyuIcon({ icon: 'back', iconSize: 19, tint: this.palette.ink });
+            BackArrow({ iconSize: 19, tint: this.palette.ink, onBack: (): void => this.onBack() });
           }
           .type(ButtonType.Circle)
           .width(38)
@@ -746,7 +744,7 @@ export struct BotChannelEntryPage {
                   .fontColor(this.palette.ink)
                   .width('100%');
                 Row({ space: 6 }) {
-                  ForEach(BOT_GRANT_LEVELS, (lvl: BotGrantLevel) => {
+                  ForEach(botExternalGrantLevels(this.binding()?.maxLevel), (lvl: BotGrantLevel) => {
                     Text(grantLevelTitle(lvl, this.lang()))
                       .layoutWeight(1)
                       .textAlign(TextAlign.Center)
@@ -756,7 +754,7 @@ export struct BotChannelEntryPage {
                       .padding({ top: 6, bottom: 6 })
                       .backgroundColor((this.binding()?.maxLevel ?? 'read') === lvl ? this.palette.primaryBg : this.palette.subtle)
                       .borderRadius(9)
-                      .onClick((): void => { void this.patchBinding({ maxLevel: lvl }); });
+                      .onClick((): void => { if (lvl !== 'full') { void this.patchBinding({ maxLevel: lvl }); } });
                   }, (lvl: BotGrantLevel): string => `cl-${lvl}`);
                 }
                 .width('100%');

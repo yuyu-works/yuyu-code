@@ -1,20 +1,33 @@
 // Bot approval views & live work strip — 1:1 port of Kettu for iOS
 // BotNeedsApprovalCard (BotsListView.swift), BotWorkApprovalDock & BotLiveWorkStrip (BotChatView.swift).
 
-import { isExternalBotSource, wordedText } from '@yuyu/kit';
-import type { BotRequest } from '@yuyu/kit';
+import {
+  AnswerNotShown,
+  dockAllowStep,
+  isDestructivePermission,
+  isExternalBotSource,
+  mayAllowPermission,
+  permissionOpenKey,
+  SecondTap,
+  targetInSight,
+  wordedText,
+} from '@yuyu/kit';
+import type { AllowStep, AnswerCheck, BotRequest, PermissionRequest } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { interruptedWaitingWork } from '../state/BotHelpers';
 import type { PendingBotAsk, WaitingBotWorkItem } from '../state/BotHelpers';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { overviewStrings } from '../theme/OverviewStrings';
 import { botStrings } from '../theme/BotStrings';
 import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotSourceBadge } from './BotBadges';
-import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
+import { permissionOptionLabel } from './RequestCardParts';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
+import { PermissionTargetBox } from './PermissionTargetBox';
 import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
@@ -113,20 +126,96 @@ struct InterruptedWorkButtons {
 
 @Component
 export struct BotNeedsApprovalCard {
-  @ObjectLink store: AppStore;
-  @Prop items: WaitingBotWorkItem[] = [];
+  @ObjectLink @Watch('onItemsChanged') store: AppStore;
+  @Prop @Watch('onItemsChanged') items: WaitingBotWorkItem[] = [];
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
   @State selectedIndex: number = 0;
   @State private pendingTick: number = 0;
+  @State openedKey: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
+  @State private tapCooldownTick: number = 0;
+  private cooldownTimer: number = -1;
+  private secondTap: SecondTap = new SecondTap();
+  private lastAskId: string = '';
   onOpenSession: (fullSessionId: string) => void = () => {};
 
+  aboutToAppear(): void {
+    const id = this.askIdentityOf(this.current(), this.currentAsk());
+    this.lastAskId = id;
+    if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
+  }
+
   aboutToDisappear(): void {
+    this.clearCooldownTimer();
     this.pendingActions.dispose();
+  }
+
+  private clearCooldownTimer(): void {
+    if (this.cooldownTimer !== -1) {
+      clearTimeout(this.cooldownTimer);
+      this.cooldownTimer = -1;
+    }
+  }
+
+  private scheduleCooldownRefresh(id: string): void {
+    this.clearCooldownTimer();
+    const left = this.secondTap.remainingMs(id, Date.now());
+    if (left > 0) {
+      this.cooldownTimer = setTimeout((): void => {
+        this.cooldownTimer = -1;
+        this.tapCooldownTick++;
+      }, left + 16);
+    }
+    this.tapCooldownTick++;
+  }
+
+  private isApproveCooling(): boolean {
+    const _tick = this.tapCooldownTick;
+    void _tick;
+    const id = this.askIdentityOf(this.current(), this.currentAsk());
+    return id.length > 0 && this.secondTap.isCooling(id, Date.now());
+  }
+
+  onItemsChanged(): void {
+    if (this.items.length > 0 && this.selectedIndex >= this.items.length) {
+      this.selectedIndex = this.items.length - 1;
+    }
+    const id = this.askIdentityOf(this.current(), this.currentAsk());
+    if (id !== this.lastAskId) {
+      this.lastAskId = id;
+      if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
+    }
+  }
+
+  private askIdentityOf(item: WaitingBotWorkItem | undefined, ask: PendingBotAsk | undefined): string {
+    if (item === undefined || ask === undefined) return '';
+    return `${item.id}\u0001${ask.kind}\u0001${ask.requestId}`;
+  }
+
+  private checkFor(item: WaitingBotWorkItem, ask: PendingBotAsk, approve: boolean): AnswerCheck {
+    const expectedId = this.askIdentityOf(item, ask);
+    const expectedRequestId = ask.requestId;
+    return (sentTo: string): void => {
+      const shownItem = this.current();
+      const shownAsk = this.currentAsk();
+      if (shownItem !== undefined && shownAsk !== undefined &&
+        this.askIdentityOf(shownItem, shownAsk) === expectedId &&
+        expectedRequestId.length > 0 && sentTo === expectedRequestId) {
+        if (approve && this.secondTap.drops(expectedId, Date.now())) throw new AnswerNotShown('');
+        return;
+      }
+      const text = overviewStrings(this.lang).detailItemChanged;
+      showAppToast(text, '', undefined, 'alert-circle', 2.8);
+      throw new AnswerNotShown(text);
+    };
   }
 
   private isBusy(): boolean {
@@ -165,10 +254,28 @@ export struct BotNeedsApprovalCard {
   private step(delta: number): void {
     if (this.items.length <= 1) return;
     this.selectedIndex = (this.selectedIndex + delta + this.items.length) % this.items.length;
+    const id = this.askIdentityOf(this.current(), this.currentAsk());
+    this.lastAskId = id;
+    if (id.length > 0) { this.secondTap.choose(id); this.clearCooldownTimer(); }
   }
 
+  private isOpen(permission: PermissionRequest): boolean {
+    return this.openedKey === permissionOpenKey(permission);
+  }
+
+  private setOpen(open: boolean): void {
+    const permission = this.currentAsk()?.permission;
+    this.openedKey = open && permission !== undefined ? permissionOpenKey(permission) : '';
+    if (open) {
+      const id = this.askIdentityOf(this.current(), this.currentAsk());
+      if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
+    }
+  }
+
+  /** Until the whole request can be read here, the button opens the session instead. */
   private canDirectApprove(ask: PendingBotAsk): boolean {
-    return ask.kind === 'bot_change' || ask.kind === 'bot_target_access' || ask.approveOptionId !== undefined;
+    if (ask.permission === undefined || ask.approveOptionId === undefined) return false;
+    return mayAllowPermission(ask.permission, this.isOpen(ask.permission) ? 'open' : 'box');
   }
 
   private canDirectDecline(ask: PendingBotAsk): boolean {
@@ -183,15 +290,19 @@ export struct BotNeedsApprovalCard {
   }
 
   private async answer(ask: PendingBotAsk, approve: boolean, overrideOptionId?: string): Promise<void> {
+    const item = this.current();
+    if (item === undefined || this.isBusy() || (approve && !this.canDirectApprove(ask))) return;
+    const check = this.checkFor(item, ask, approve);
     const key = approve ? (overrideOptionId !== undefined ? 'always_bot' : 'approve') : 'deny';
     await this.pendingActions.run(
       `ask:${key}`,
       async (): Promise<void> => {
-        await this.store.answerPendingBotAsk(ask, approve, overrideOptionId);
+        await this.store.answerPendingBotAsk(ask, approve, overrideOptionId, check);
       },
       {
         groupKey: 'bot_approval',
         onError: (err: Error, timedOut: boolean): void => {
+          if (err instanceof AnswerNotShown) return;
           showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
         },
       },
@@ -202,15 +313,10 @@ export struct BotNeedsApprovalCard {
     if (this.current() !== undefined) {
       Column({ space: 10 }) {
         Row({ space: 7 }) {
-          Column()
-            .width(7)
-            .height(7)
-            .borderRadius(3.5)
-            .backgroundColor(this.palette.attDot);
           Text(this.headerLine(this.current()!))
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.att)
+            .fontColor(this.approvalPalette().att)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
@@ -219,7 +325,7 @@ export struct BotNeedsApprovalCard {
               kind: this.current()!.sourceKind,
               label: this.current()!.sourceLabel ?? '',
               compact: true,
-              palette: this.palette,
+              palette: this.approvalPalette(),
               lang: this.lang,
               isDark: this.isDark,
               textSizeIndex: this.store.textSizeIndex,
@@ -228,23 +334,23 @@ export struct BotNeedsApprovalCard {
           if (this.items.length > 1) {
             Row({ space: 4 }) {
               Stack() {
-                YuyuIcon({ icon: 'chevron-left', iconSize: 12, tint: this.palette.ink2 });
+                YuyuIcon({ icon: 'chevron-left', iconSize: 12, tint: this.approvalPalette().ink2 });
               }
               .width(22)
               .height(22)
               .borderRadius(11)
-              .backgroundColor(this.palette.subtle)
+              .backgroundColor(this.approvalPalette().subtle)
               .onClick((): void => this.step(-1));
               Text(`${(this.selectedIndex % this.items.length) + 1}/${this.items.length}`)
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3);
+                .fontColor(this.approvalPalette().ink3);
               Stack() {
-                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.ink2 });
+                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.approvalPalette().ink2 });
               }
               .width(22)
               .height(22)
               .borderRadius(11)
-              .backgroundColor(this.palette.subtle)
+              .backgroundColor(this.approvalPalette().subtle)
               .onClick((): void => this.step(1));
             }
           }
@@ -254,27 +360,33 @@ export struct BotNeedsApprovalCard {
 
         Column({ space: 3 }) {
           if (this.currentAsk() !== undefined) {
-            if (this.currentAsk()!.command !== undefined) {
-              RequestSubject({
-                subject: this.currentAsk()!.command!,
-                palette: this.palette,
-                baseSize: 12.5,
-                shownHeight: 120,
-                textSizeIndex: this.store.textSizeIndex,
-              });
-            }
-            if (this.currentAsk()!.headline.length > 0) {
+            if (this.currentAsk()!.permission !== undefined) {
+              Scroll() {
+                PermissionTargetBox({
+                  request: this.currentAsk()!.permission!,
+                  open: this.isOpen(this.currentAsk()!.permission!),
+                  palette: this.approvalPalette(),
+                  lang: this.lang,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onOpenChange: (open: boolean): void => this.setOpen(open),
+                });
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 260 })
+              .align(Alignment.Top)
+              .scrollBar(BarState.Auto);
+            } else if (this.currentAsk()!.headline.length > 0) {
               Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
+                .fontColor(this.approvalPalette().ink)
                 .maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             if (this.current()!.title.length > 0) {
               Text(this.current()!.title)
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3)
+                .fontColor(this.approvalPalette().ink3)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
@@ -282,29 +394,29 @@ export struct BotNeedsApprovalCard {
             Text(this.current()!.title)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink)
+              .fontColor(this.approvalPalette().ink)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
             if (this.interrupted() !== undefined) {
               Text(personalAgentCopy(this.lang).interruptedNote)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3);
+                .fontColor(this.approvalPalette().ink3);
             }
           }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
         .padding({ left: 11, right: 11, top: 9, bottom: 9 })
-        .backgroundColor(this.palette.codeBlock)
+        .backgroundColor(this.approvalPalette().codeBlock)
         .borderRadius(12)
-        .border({ width: 0.5, color: this.palette.line });
+        .border({ width: 0.5, color: this.approvalPalette().line });
 
         if (this.interrupted() !== undefined) {
           InterruptedWorkButtons({
             store: this.store,
             hostId: this.current()!.homeHostId,
             requestId: this.interrupted()!.id,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
           });
         }
@@ -315,44 +427,45 @@ export struct BotNeedsApprovalCard {
               if (this.isSpinning('approve')) {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.primaryInk,
+                  color: this.approvalPalette().primaryInk,
                   dotGridSize: 13,
                   reduceMotion: this.store.reduceMotion,
                 });
               } else {
-                YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.primaryInk });
+                YuyuIcon({ icon: 'check', iconSize: 14, tint: this.approvalPalette().primaryInk });
               }
               Text(this.approveButtonLabel(this.currentAsk()!))
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
+                .fontColor(this.approvalPalette().primaryInk)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             .layoutWeight(1)
             .height(38)
             .justifyContent(FlexAlign.Center)
-            .backgroundColor(this.palette.primaryBg)
+            .backgroundColor(this.approvalPalette().primaryBg)
             .borderRadius(10)
-            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
+            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() && !this.isApproveCooling() ? 1 : 0.45)
+            .enabled(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() && !this.isApproveCooling())
             .onClick((): void => {
               const ask = this.currentAsk();
-              if (ask !== undefined && !this.isBusy() && this.store.isHostConnected(this.current()!.targetHostId)) {
+              if (ask !== undefined && !this.isBusy() && !this.isApproveCooling() && this.store.isHostConnected(this.current()!.targetHostId)) {
                 void this.answer(ask, true);
               }
             });
           } else if (this.interrupted() === undefined && this.current()!.fullSessionId !== undefined) {
             Row({ space: 5 }) {
-              YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.primaryInk });
+              YuyuIcon({ icon: 'external', iconSize: 14, tint: this.approvalPalette().primaryInk });
               Text(botStrings(this.lang).reviewAndApprove)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk);
+                .fontColor(this.approvalPalette().primaryInk);
             }
             .layoutWeight(1)
             .height(38)
             .justifyContent(FlexAlign.Center)
-            .backgroundColor(this.palette.primaryBg)
+            .backgroundColor(this.approvalPalette().primaryBg)
             .borderRadius(10)
             .onClick((): void => {
               const fid = this.current()?.fullSessionId;
@@ -365,22 +478,22 @@ export struct BotNeedsApprovalCard {
               if (this.isSpinning('deny')) {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.ink,
+                  color: this.approvalPalette().ink,
                   dotGridSize: 13,
                   reduceMotion: this.store.reduceMotion,
                 });
               } else {
-                YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink });
+                YuyuIcon({ icon: 'close', iconSize: 14, tint: this.approvalPalette().ink });
               }
               Text(botStrings(this.lang).deny)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
+                .fontColor(this.approvalPalette().ink);
             }
             .height(38)
             .padding({ left: 12, right: 12 })
             .justifyContent(FlexAlign.Center)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(10)
             .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
             .onClick((): void => {
@@ -393,11 +506,11 @@ export struct BotNeedsApprovalCard {
 
           if (this.current()!.fullSessionId !== undefined) {
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'external', iconSize: 15, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'external', iconSize: 15, tint: this.approvalPalette().ink2 });
             }
             .width(38)
             .height(38)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(10)
             .onClick((): void => {
               const fid = this.current()?.fullSessionId;
@@ -409,9 +522,9 @@ export struct BotNeedsApprovalCard {
       }
       .width('100%')
       .padding(14)
-      .backgroundColor(this.palette.card)
+      .backgroundColor(this.approvalPalette().card)
       .borderRadius(20)
-      .border({ width: 1, color: this.palette.attRing })
+      .border({ width: 1, color: this.approvalPalette().attRing })
       .shadow({ radius: 12, color: this.isDark ? '#33000000' : '#0D000000', offsetY: 3 });
     }
   }
@@ -419,21 +532,99 @@ export struct BotNeedsApprovalCard {
 
 @Component
 export struct BotWorkApprovalDock {
-  @ObjectLink store: AppStore;
-  @Prop items: WaitingBotWorkItem[] = [];
+  @ObjectLink @Watch('onItemsChanged') store: AppStore;
+  @Prop @Watch('onItemsChanged') items: WaitingBotWorkItem[] = [];
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
   @State selectedIndex: number = 0;
   @State private pendingTick: number = 0;
+  @State openedKey: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
+  @State private tapCooldownTick: number = 0;
+  private cooldownTimer: number = -1;
+  private secondTap: SecondTap = new SecondTap();
+  private lastAskId: string = '';
   onOpenSession: (fullSessionId: string) => void = () => {};
   onReplyInstead: () => void = () => {};
 
+  aboutToAppear(): void {
+    const id = this.askIdentityOf(this.current(), this.currentAsk());
+    this.lastAskId = id;
+    if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
+  }
+
   aboutToDisappear(): void {
+    this.clearCooldownTimer();
     this.pendingActions.dispose();
+  }
+
+  private clearCooldownTimer(): void {
+    if (this.cooldownTimer !== -1) {
+      clearTimeout(this.cooldownTimer);
+      this.cooldownTimer = -1;
+    }
+  }
+
+  private scheduleCooldownRefresh(id: string): void {
+    this.clearCooldownTimer();
+    const left = this.secondTap.remainingMs(id, Date.now());
+    if (left > 0) {
+      this.cooldownTimer = setTimeout((): void => {
+        this.cooldownTimer = -1;
+        this.tapCooldownTick++;
+      }, left + 16);
+    }
+    this.tapCooldownTick++;
+  }
+
+  private isApproveCooling(): boolean {
+    const _tick = this.tapCooldownTick;
+    void _tick;
+    const ask = this.currentAsk();
+    if (ask !== undefined && this.allowStep(ask) === 'open') return false;
+    const id = this.askIdentityOf(this.current(), ask);
+    return id.length > 0 && this.secondTap.isCooling(id, Date.now());
+  }
+
+  onItemsChanged(): void {
+    if (this.items.length > 0 && this.selectedIndex >= this.items.length) {
+      this.selectedIndex = this.items.length - 1;
+    }
+    const id = this.askIdentityOf(this.current(), this.currentAsk());
+    if (id !== this.lastAskId) {
+      this.lastAskId = id;
+      if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
+    }
+  }
+
+  private askIdentityOf(item: WaitingBotWorkItem | undefined, ask: PendingBotAsk | undefined): string {
+    if (item === undefined || ask === undefined) return '';
+    return `${item.id}\u0001${ask.kind}\u0001${ask.requestId}`;
+  }
+
+  private checkFor(item: WaitingBotWorkItem, ask: PendingBotAsk, approve: boolean): AnswerCheck {
+    const expectedId = this.askIdentityOf(item, ask);
+    const expectedRequestId = ask.requestId;
+    return (sentTo: string): void => {
+      const shownItem = this.current();
+      const shownAsk = this.currentAsk();
+      if (shownItem !== undefined && shownAsk !== undefined &&
+        this.askIdentityOf(shownItem, shownAsk) === expectedId &&
+        expectedRequestId.length > 0 && sentTo === expectedRequestId) {
+        if (approve && this.secondTap.drops(expectedId, Date.now())) throw new AnswerNotShown('');
+        return;
+      }
+      const text = overviewStrings(this.lang).detailItemChanged;
+      showAppToast(text, '', undefined, 'alert-circle', 2.8);
+      throw new AnswerNotShown(text);
+    };
   }
 
   private isBusy(): boolean {
@@ -475,10 +666,34 @@ export struct BotWorkApprovalDock {
   private step(delta: number): void {
     if (this.items.length <= 1) return;
     this.selectedIndex = (this.selectedIndex + delta + this.items.length) % this.items.length;
+    const id = this.askIdentityOf(this.current(), this.currentAsk());
+    this.lastAskId = id;
+    if (id.length > 0) { this.secondTap.choose(id); this.clearCooldownTimer(); }
   }
 
+  private isOpen(permission: PermissionRequest): boolean {
+    return this.openedKey === permissionOpenKey(permission);
+  }
+
+  private setOpen(open: boolean): void {
+    const permission = this.currentAsk()?.permission;
+    this.openedKey = open && permission !== undefined ? permissionOpenKey(permission) : '';
+    if (open) {
+      const id = this.askIdentityOf(this.current(), this.currentAsk());
+      if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
+    }
+  }
+
+  private allowStep(ask: PendingBotAsk): AllowStep {
+    if (ask.permission === undefined) return 'now';
+    return dockAllowStep(ask.permission, 'box', this.isOpen(ask.permission), targetInSight(permissionOpenKey(ask.permission)));
+  }
+
+  /** Without the whole request there is nothing to allow here, and the button opens the session instead. */
   private canDirectApprove(ask: PendingBotAsk): boolean {
-    return ask.kind === 'bot_change' || ask.kind === 'bot_target_access' || ask.approveOptionId !== undefined;
+    if (ask.permission === undefined || ask.approveOptionId === undefined) return false;
+    const step = this.allowStep(ask);
+    return step !== 'elsewhere' && step !== 'never';
   }
 
   private canDirectDecline(ask: PendingBotAsk): boolean {
@@ -493,15 +708,23 @@ export struct BotWorkApprovalDock {
   }
 
   private async answer(ask: PendingBotAsk, approve: boolean, overrideOptionId?: string): Promise<void> {
+    const item = this.current();
+    if (item === undefined || this.isBusy() || (approve && !this.canDirectApprove(ask))) return;
+    if (approve && this.allowStep(ask) === 'open') {
+      this.setOpen(true);
+      return;
+    }
+    const check = this.checkFor(item, ask, approve);
     const key = approve ? (overrideOptionId !== undefined ? 'always_bot' : 'approve') : 'decline';
     await this.pendingActions.run(
       `dock:${key}`,
       async (): Promise<void> => {
-        await this.store.answerPendingBotAsk(ask, approve, overrideOptionId);
+        await this.store.answerPendingBotAsk(ask, approve, overrideOptionId, check);
       },
       {
         groupKey: 'bot_dock',
         onError: (err: Error, timedOut: boolean): void => {
+          if (err instanceof AnswerNotShown) return;
           showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
         },
       },
@@ -512,15 +735,10 @@ export struct BotWorkApprovalDock {
     if (this.current() !== undefined) {
       Column({ space: 10 }) {
         Row({ space: 7 }) {
-          Column()
-            .width(7)
-            .height(7)
-            .borderRadius(3.5)
-            .backgroundColor(this.palette.attDot);
           Text(this.headerLine(this.current()!))
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.att)
+            .fontColor(this.approvalPalette().att)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
@@ -529,7 +747,7 @@ export struct BotWorkApprovalDock {
               kind: this.current()!.sourceKind,
               label: this.current()!.sourceLabel ?? '',
               compact: true,
-              palette: this.palette,
+              palette: this.approvalPalette(),
               lang: this.lang,
               isDark: this.isDark,
               textSizeIndex: this.store.textSizeIndex,
@@ -538,23 +756,23 @@ export struct BotWorkApprovalDock {
           if (this.items.length > 1) {
             Row({ space: 4 }) {
               Stack() {
-                YuyuIcon({ icon: 'chevron-left', iconSize: 12, tint: this.palette.ink2 });
+                YuyuIcon({ icon: 'chevron-left', iconSize: 12, tint: this.approvalPalette().ink2 });
               }
               .width(22)
               .height(22)
               .borderRadius(11)
-              .backgroundColor(this.palette.subtle)
+              .backgroundColor(this.approvalPalette().subtle)
               .onClick((): void => this.step(-1));
               Text(`${(this.selectedIndex % this.items.length) + 1}/${this.items.length}`)
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3);
+                .fontColor(this.approvalPalette().ink3);
               Stack() {
-                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.ink2 });
+                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.approvalPalette().ink2 });
               }
               .width(22)
               .height(22)
               .borderRadius(11)
-              .backgroundColor(this.palette.subtle)
+              .backgroundColor(this.approvalPalette().subtle)
               .onClick((): void => this.step(1));
             }
           }
@@ -564,27 +782,33 @@ export struct BotWorkApprovalDock {
 
         Column({ space: 4 }) {
           if (this.currentAsk() !== undefined) {
-            if (this.currentAsk()!.command !== undefined) {
-              RequestSubject({
-                subject: this.currentAsk()!.command!,
-                palette: this.palette,
-                baseSize: 12.5,
-                shownHeight: 120,
-                textSizeIndex: this.store.textSizeIndex,
-              });
-            }
-            if (this.currentAsk()!.headline.length > 0) {
+            if (this.currentAsk()!.permission !== undefined) {
+              Scroll() {
+                PermissionTargetBox({
+                  request: this.currentAsk()!.permission!,
+                  open: this.isOpen(this.currentAsk()!.permission!),
+                  palette: this.approvalPalette(),
+                  lang: this.lang,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onOpenChange: (open: boolean): void => this.setOpen(open),
+                });
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 260 })
+              .align(Alignment.Top)
+              .scrollBar(BarState.Auto);
+            } else if (this.currentAsk()!.headline.length > 0) {
               Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
+                .fontColor(this.approvalPalette().ink)
                 .maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             if (this.current()!.title.length > 0) {
               Text(this.current()!.title)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3)
+                .fontColor(this.approvalPalette().ink3)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
@@ -592,29 +816,29 @@ export struct BotWorkApprovalDock {
             Text(this.current()!.title)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink)
+              .fontColor(this.approvalPalette().ink)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
             if (this.interrupted() !== undefined) {
               Text(personalAgentCopy(this.lang).interruptedNote)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3);
+                .fontColor(this.approvalPalette().ink3);
             }
           }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-        .backgroundColor(this.palette.codeBlock)
+        .backgroundColor(this.approvalPalette().codeBlock)
         .borderRadius(13)
-        .border({ width: 0.5, color: this.palette.line });
+        .border({ width: 0.5, color: this.approvalPalette().line });
 
         if (this.interrupted() !== undefined) {
           InterruptedWorkButtons({
             store: this.store,
             hostId: this.current()!.homeHostId,
             requestId: this.interrupted()!.id,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
           });
         } else if (this.currentAsk() !== undefined && this.canDirectApprove(this.currentAsk()!)) {
@@ -622,62 +846,65 @@ export struct BotWorkApprovalDock {
             if (this.isSpinning('approve')) {
               TurnDots({
                 phase: 'chase',
-                color: this.palette.primaryInk,
+                color: this.approvalPalette().primaryInk,
                 dotGridSize: 14,
                 reduceMotion: this.store.reduceMotion,
               });
             } else {
-              YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.primaryInk });
+              YuyuIcon({ icon: 'check', iconSize: 16, tint: this.approvalPalette().primaryInk });
             }
             Text(this.approveButtonLabel(this.currentAsk()!))
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
+              .fontColor(this.approvalPalette().primaryInk)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
           .width('100%')
           .height(48)
           .justifyContent(FlexAlign.Center)
-          .backgroundColor(this.palette.primaryBg)
+          .backgroundColor(this.approvalPalette().primaryBg)
           .borderRadius(14)
-          .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
+          .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() && !this.isApproveCooling() ? 1 : 0.45)
+          .enabled(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() && !this.isApproveCooling())
           .onClick((): void => {
             const ask = this.currentAsk();
-            if (ask !== undefined && !this.isBusy() && this.store.isHostConnected(this.current()!.targetHostId)) {
+            if (ask !== undefined && !this.isBusy() && !this.isApproveCooling() && this.store.isHostConnected(this.current()!.targetHostId)) {
               void this.answer(ask, true);
             }
           });
 
-          if (this.currentAsk()!.botMcpOptionId !== undefined) {
+          if (this.currentAsk()!.botMcpOptionId !== undefined &&
+            (this.currentAsk()!.permission === undefined || !isDestructivePermission(this.currentAsk()!.permission!))) {
             Row({ space: 6 }) {
               if (this.isSpinning('always_bot')) {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.control,
+                  color: this.approvalPalette().control,
                   dotGridSize: 13,
                   reduceMotion: this.store.reduceMotion,
                 });
               } else {
-                YuyuIcon({ icon: 'mcp', iconSize: 15, tint: this.palette.control });
+                YuyuIcon({ icon: 'mcp', iconSize: 15, tint: this.approvalPalette().control });
               }
               Text(botV2Strings(this.lang).alwaysAllowForBot)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.control)
+                .fontColor(this.approvalPalette().control)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             .width('100%')
             .height(42)
             .justifyContent(FlexAlign.Center)
-            .backgroundColor(this.palette.controlTint)
+            .backgroundColor(this.approvalPalette().controlTint)
             .borderRadius(12)
-            .border({ width: 0.5, color: this.palette.control })
-            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
+            .border({ width: 0.5, color: this.approvalPalette().control })
+            .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() && !this.isApproveCooling() ? 1 : 0.45)
+            .enabled(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() && !this.isApproveCooling())
             .onClick((): void => {
               const ask = this.currentAsk();
-              if (ask !== undefined && ask.botMcpOptionId !== undefined && !this.isBusy() &&
+              if (ask !== undefined && ask.botMcpOptionId !== undefined && !this.isBusy() && !this.isApproveCooling() &&
                 this.store.isHostConnected(this.current()!.targetHostId)) {
                 void this.answer(ask, true, ask.botMcpOptionId);
               }
@@ -685,16 +912,16 @@ export struct BotWorkApprovalDock {
           }
         } else if (this.current()!.fullSessionId !== undefined) {
           Row({ space: 6 }) {
-            YuyuIcon({ icon: 'external', iconSize: 16, tint: this.palette.primaryInk });
+            YuyuIcon({ icon: 'external', iconSize: 16, tint: this.approvalPalette().primaryInk });
             Text(botStrings(this.lang).reviewAndApprove)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk);
+              .fontColor(this.approvalPalette().primaryInk);
           }
           .width('100%')
           .height(48)
           .justifyContent(FlexAlign.Center)
-          .backgroundColor(this.palette.primaryBg)
+          .backgroundColor(this.approvalPalette().primaryBg)
           .borderRadius(14)
           .onClick((): void => {
             const fid = this.current()?.fullSessionId;
@@ -708,22 +935,22 @@ export struct BotWorkApprovalDock {
               if (this.isSpinning('decline')) {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.ink,
+                  color: this.approvalPalette().ink,
                   dotGridSize: 13,
                   reduceMotion: this.store.reduceMotion,
                 });
               } else {
-                YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink });
+                YuyuIcon({ icon: 'close', iconSize: 14, tint: this.approvalPalette().ink });
               }
               Text(botStrings(this.lang).decline)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
+                .fontColor(this.approvalPalette().ink);
             }
             .layoutWeight(1)
             .height(40)
             .justifyContent(FlexAlign.Center)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(12)
             .opacity(this.store.isHostConnected(this.current()!.targetHostId) && !this.isBusy() ? 1 : 0.45)
             .onClick((): void => {
@@ -736,16 +963,16 @@ export struct BotWorkApprovalDock {
 
           if (this.current()!.fullSessionId !== undefined) {
             Row({ space: 5 }) {
-              YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'external', iconSize: 14, tint: this.approvalPalette().ink2 });
               Text(botStrings(this.lang).openSession)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink2);
+                .fontColor(this.approvalPalette().ink2);
             }
             .layoutWeight(1)
             .height(40)
             .justifyContent(FlexAlign.Center)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(12)
             .onClick((): void => {
               const fid = this.current()?.fullSessionId;
@@ -755,18 +982,18 @@ export struct BotWorkApprovalDock {
         }
         .width('100%');
 
-        Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
+        Divider().color(this.approvalPalette().lineSubtle).strokeWidth(0.5);
 
         Row({ space: 8 }) {
           Text(botStrings(this.lang).approvalsStayInKettu)
             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3)
+            .fontColor(this.approvalPalette().ink3)
             .maxLines(1)
             .layoutWeight(1);
           Text(botStrings(this.lang).messageBot)
             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryInk)
+            .fontColor(this.approvalPalette().primaryInk)
             .onClick((): void => this.onReplyInstead());
         }
         .width('100%')
@@ -778,9 +1005,9 @@ export struct BotWorkApprovalDock {
       .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
         policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
         colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-        inactiveColor: this.palette.tray,
+        inactiveColor: this.approvalPalette().tray,
       })
-      .border({ width: 1, color: this.palette.attRing })
+      .border({ width: 1, color: this.approvalPalette().attRing })
       .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#14000000', offsetY: 4 });
     }
   }

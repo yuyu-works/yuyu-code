@@ -8,11 +8,15 @@ import type * as V1 from './v1'
  * The names of every key in `T`, at any depth. A type that lost an optional key still accepts a
  * value that has it, so the keys are compared on their own.
  */
-type Keys<T> = T extends readonly (infer Item)[]
-  ? Keys<Item>
-  : T extends object
-    ? { [K in keyof T & string]-?: K | `${K}.${Keys<NonNullable<T[K]>>}` }[keyof T & string]
-    : never
+type Keys<T, Depth extends readonly unknown[] = []> = Depth['length'] extends 5
+  ? never
+  : T extends readonly (infer Item)[]
+    ? Keys<Item, Depth>
+    : T extends object
+      ? {
+          [K in keyof T & string]-?: K | `${K}.${Keys<NonNullable<T[K]>, [...Depth, unknown]>}`
+        }[keyof T & string]
+      : never
 
 /** Names `Name` unless what a plugin gives, `Old`, is still taken whole by `New`. */
 type Taken<Name extends string, Old, New> = [Old] extends [New]
@@ -35,9 +39,19 @@ type Calls = {
     : `${N} is gone`
 }[keyof V1.KettuCalls]
 
+// `page` views widened `ViewActionRequest.values` to `FormValue` (adding `number | null | string[]`);
+// v1 `form` views still receive only `string | boolean`, so narrow `values` after verifying v1 fits.
+type NowEvent<N extends keyof V1.KettuEvents & keyof Now.KettuEvents> = N extends 'view.action'
+  ? [V1.ViewActionRequest['values']] extends [Now.KettuEvents[N]['values']]
+    ? Omit<Now.KettuEvents[N], 'values'> & {
+        values?: Record<string, Extract<Now.FormValue, string | boolean>>
+      }
+    : Now.KettuEvents[N]
+  : Now.KettuEvents[N]
+
 type Events = {
   [N in keyof V1.KettuEvents]: N extends keyof Now.KettuEvents
-    ? Given<`${N} payload`, V1.KettuEvents[N], Now.KettuEvents[N]>
+    ? Given<`${N} payload`, V1.KettuEvents[N], NowEvent<N>>
     : `${N} is gone`
 }[keyof V1.KettuEvents]
 

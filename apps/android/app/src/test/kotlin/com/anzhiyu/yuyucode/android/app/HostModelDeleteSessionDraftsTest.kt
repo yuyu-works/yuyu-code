@@ -23,7 +23,13 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.Attachment
+import com.anzhiyu.yuyucode.kit.model.BotChat
+import com.anzhiyu.yuyucode.kit.model.BotChatKind
+import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotSessionRef
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
+import com.anzhiyu.yuyucode.kit.model.Pace
 import com.anzhiyu.yuyucode.kit.model.SessionSnapshot
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -31,9 +37,11 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionTaskRef
 import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.ThreadState
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
+import com.anzhiyu.yuyucode.kit.model.Workflow
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.io.File
 
@@ -66,6 +74,21 @@ class HostModelDeleteSessionDraftsTest {
         dispatcher = Dispatchers.Unconfined,
         drafts = drafts,
     )
+
+    private fun tearDownHost(
+        host: HostModel,
+        drafts: DraftStore,
+        cache: DeviceCache? = null,
+    ) {
+        host.stop()
+        drafts.flushNow()
+        drafts.stopWriting()
+        cache?.let {
+            it.flushNow()
+            it.stopWriting()
+            it.close()
+        }
+    }
 
     private fun sampleSummary(
         id: String,
@@ -230,8 +253,7 @@ class HostModelDeleteSessionDraftsTest {
             assertEquals("unsent child draft", host.sessionModel("child").state.value.draft)
             assertEquals("unsent grandchild draft", host.sessionModel("grandchild").state.value.draft)
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -291,8 +313,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(reloadedStore.read(host.id, "grandchild"))
             assertEquals("other draft", reloadedStore.read(host.id, "other")?.text)
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -317,7 +338,8 @@ class HostModelDeleteSessionDraftsTest {
                 )
             }
         val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
-        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
             assertEquals(setOf("other"), host.state.value.sessions.map { it.id }.toSet())
@@ -338,8 +360,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(cache.thread("step-2", host.id))
             assertNotNull(cache.thread("other", host.id))
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -412,7 +433,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(reloadedStore.read(host.id, "grandchild"))
             assertEquals("other dust draft", reloadedStore.read(host.id, "other")?.text)
         } finally {
-            host.stop()
+            tearDownHost(host, drafts)
         }
     }
 
@@ -465,7 +486,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(DraftStore(tempDir, delayMillis = 0L).read(host.id, "parent"))
             assertNull(DraftStore(tempDir, delayMillis = 0L).read(host.id, "child"))
         } finally {
-            host.stop()
+            tearDownHost(host, drafts)
         }
     }
 
@@ -487,7 +508,8 @@ class HostModelDeleteSessionDraftsTest {
         val channel = channelWithSessions(listOf(sampleSummary("other")))
             .handle("tasks.list") { YuyuJson.encodeToJsonElement(tasks) }
         val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
-        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
             for (id in listOf("step-1", "step-2", "other")) cache.save(cachedThread(id), host.id)
@@ -501,8 +523,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(cache.thread("step-2", host.id))
             assertNotNull(cache.thread("other", host.id))
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -523,7 +544,8 @@ class HostModelDeleteSessionDraftsTest {
         val channel = channelWithSessions(stepSessions)
             .handle("tasks.list") { YuyuJson.encodeToJsonElement(listOf(task)) }
         val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
-        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
             for (id in listOf("step-1", "step-2", "other")) {
@@ -548,8 +570,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(cache.thread("step-2", host.id))
             assertNotNull(cache.thread("other", host.id))
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -574,7 +595,8 @@ class HostModelDeleteSessionDraftsTest {
             ),
         ).handle("tasks.list") { YuyuJson.encodeToJsonElement(listOf(task)) }
         val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
-        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
             for (id in listOf("step-1", "step-2", "other")) cache.save(cachedThread(id), host.id)
@@ -595,8 +617,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(cache.thread("step-2", host.id))
             assertNotNull(cache.thread("other", host.id))
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -631,8 +652,7 @@ class HostModelDeleteSessionDraftsTest {
             assertEquals("keep this draft", drafts.read(host.id, "gone")?.text)
             assertEquals(listOf("keep-image"), drafts.read(host.id, "gone")?.attachments?.map { it.id })
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -655,7 +675,8 @@ class HostModelDeleteSessionDraftsTest {
         val channel = channelWithSessions(listOf(sampleSummary("other")))
             .handle("tasks.list") { YuyuJson.encodeToJsonElement(listOf(task)) }
         val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
-        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
             for (id in listOf("step-1", "step-2", "other")) cache.save(cachedThread(id), host.id)
@@ -674,8 +695,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(cache.thread("step-2", host.id))
             assertNotNull(cache.thread("other", host.id))
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -694,7 +714,8 @@ class HostModelDeleteSessionDraftsTest {
         val channel = channelWithSessions(listOf(sampleSummary("other")))
             .handle("tasks.list") { YuyuJson.encodeToJsonElement(listOf(task)) }
         val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
-        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
             cache.save(cachedThread("step-1"), host.id)
@@ -711,8 +732,7 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(cache.thread("step-1", host.id))
             assertNotNull(cache.thread("other", host.id))
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -723,7 +743,8 @@ class HostModelDeleteSessionDraftsTest {
         val sessions = listOf(sampleSummary("parent"), sampleSummary("child", parentId = "parent"), sampleSummary("deleted"))
         val channel = channelWithSessions(sessions)
         val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 60_000L)
-        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
 
@@ -756,8 +777,7 @@ class HostModelDeleteSessionDraftsTest {
             cache.flushNow()
             assertNull(cache.thread("deleted", host.id))
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -795,7 +815,8 @@ class HostModelDeleteSessionDraftsTest {
                 )
             }
         val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
-        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
 
@@ -822,8 +843,7 @@ class HostModelDeleteSessionDraftsTest {
             host.didReadAhead("unsent")
             assertNotNull(unsentModel.state.value.thread)
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -831,7 +851,8 @@ class HostModelDeleteSessionDraftsTest {
     fun `stopSavingCache blocks subsequent thread writes after host removal`(@TempDir tempDir: File) = runBlocking {
         val channel = channelWithSessions(listOf(sampleSummary("s1")))
         val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
-        val host = sampleHost(channel, DraftStore(File(tempDir, "drafts"), delayMillis = 0L), cache)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
         try {
             host.refreshAll()
             host.stopSavingCache()
@@ -840,8 +861,7 @@ class HostModelDeleteSessionDraftsTest {
             cache.flushNow()
             assertNull(cache.thread("s1", host.id))
         } finally {
-            host.stop()
-            cache.close()
+            tearDownHost(host, drafts, cache)
         }
     }
 
@@ -883,7 +903,188 @@ class HostModelDeleteSessionDraftsTest {
             assertNull(DraftStore(tempDir, delayMillis = 0L).read(host.id, "parent"))
             assertNull(DraftStore(tempDir, delayMillis = 0L).read(host.id, "child"))
         } finally {
-            host.stop()
+            tearDownHost(host, drafts)
+        }
+    }
+
+    @Test
+    fun `archiveBotChat and deleteBotChat clear thread caches and block archived bot chat writes`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val mainChat = BotChat(id = "main", kind = BotChatKind.MAIN, sessionId = "bot-main-1", title = "Main")
+        val sideChat = BotChat(id = "side", kind = BotChatKind.USER, sessionId = "bot-side-1", title = "Side")
+        val initialBot = BotView(
+            id = "bot-1",
+            name = "Helper",
+            mainSessionId = "bot-main-1",
+            defaultChatId = "main",
+            chats = listOf(mainChat, sideChat),
+        )
+        val afterArchiveSide = initialBot.copy(chats = listOf(mainChat, sideChat.copy(archived = true)))
+        val afterDeleteMain = afterArchiveSide.copy(mainSessionId = null, defaultChatId = null, chats = listOf(sideChat.copy(archived = true)))
+        val sessions = listOf(
+            sampleSummary("bot-main-1", origin = SessionOrigin.BOT_MAIN)
+                .copy(bot = BotSessionRef(botId = "bot-1", role = BotSessionRef.Role.MAIN)),
+            sampleSummary("bot-side-1", origin = SessionOrigin.BOT_MAIN)
+                .copy(bot = BotSessionRef(botId = "bot-1", role = BotSessionRef.Role.MAIN)),
+            sampleSummary("other"),
+        )
+        val channel = channelWithSessions(sessions)
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(initialBot))) }
+            .handle("bots.archiveChat") { YuyuJson.encodeToJsonElement(afterArchiveSide) }
+            .handle("bots.deleteChat") { YuyuJson.encodeToJsonElement(afterDeleteMain) }
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
+        try {
+            host.refreshAll()
+            for (id in listOf("bot-main-1", "bot-side-1", "other")) {
+                cache.save(cachedThread(id), host.id)
+            }
+            host.sessionModel("bot-main-1").updateDraft("main draft")
+            drafts.flushNow()
+            cache.flushNow()
+
+            assertTrue(host.archiveBotChat("bot-1", "side").isSuccess)
+            cache.flushNow()
+            assertNull(cache.thread("bot-side-1", host.id))
+            assertNotNull(cache.thread("bot-main-1", host.id))
+            assertNotNull(cache.thread("other", host.id))
+
+            // Attempting to re-cache an archived bot chat must be blocked immediately.
+            host.cacheThread(cachedThread("bot-side-1"))
+            cache.flushNow()
+            assertNull(cache.thread("bot-side-1", host.id))
+
+            assertTrue(host.deleteBotChat("bot-1", "main").isSuccess)
+            drafts.flushNow()
+            cache.flushNow()
+            assertNull(cache.thread("bot-main-1", host.id))
+            assertNull(drafts.read(host.id, "bot-main-1"))
+            assertNotNull(cache.thread("other", host.id))
+        } finally {
+            tearDownHost(host, drafts, cache)
+        }
+    }
+
+    @Test
+    fun `deleteBot clears cached bot threads only when keepSessions is false`(@TempDir tempDir: File) = runBlocking {
+        val botA = BotView(
+            id = "bot-a",
+            name = "Bot A",
+            mainSessionId = "bot-a-main",
+            chats = listOf(BotChat(id = "main", kind = BotChatKind.MAIN, sessionId = "bot-a-main")),
+        )
+        val botB = BotView(
+            id = "bot-b",
+            name = "Bot B",
+            mainSessionId = "bot-b-main",
+            chats = listOf(BotChat(id = "main", kind = BotChatKind.MAIN, sessionId = "bot-b-main")),
+        )
+        val sessions = listOf(
+            sampleSummary("bot-a-main", origin = SessionOrigin.BOT_MAIN)
+                .copy(bot = BotSessionRef(botId = "bot-a", role = BotSessionRef.Role.MAIN)),
+            sampleSummary("bot-a-work", origin = SessionOrigin.BOT_WORK)
+                .copy(bot = BotSessionRef(botId = "bot-a", role = BotSessionRef.Role.WORK)),
+            sampleSummary("bot-b-main", origin = SessionOrigin.BOT_MAIN)
+                .copy(bot = BotSessionRef(botId = "bot-b", role = BotSessionRef.Role.MAIN)),
+            sampleSummary("other"),
+        )
+        var failRefresh = false
+        val channel = channelWithSessions(sessions)
+            .handle("sessions.list") {
+                if (failRefresh) throw HostRpcException("offline", "Host is offline")
+                YuyuJson.encodeToJsonElement(sessions)
+            }
+            .handle("bots.list") {
+                if (failRefresh) throw HostRpcException("offline", "Host is offline")
+                YuyuJson.encodeToJsonElement(BotList(bots = listOf(botA, botB)))
+            }
+            .handle("bots.delete") { JsonNull }
+        val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
+        try {
+            host.refreshAll()
+            for (id in listOf("bot-a-main", "bot-a-work", "bot-b-main", "other")) {
+                cache.save(cachedThread(id), host.id)
+            }
+            cache.flushNow()
+
+            failRefresh = true
+            assertTrue(host.deleteBot("bot-b", keepSessions = true).isSuccess)
+            cache.flushNow()
+            assertNotNull(cache.thread("bot-b-main", host.id))
+
+            assertTrue(host.deleteBot("bot-a", keepSessions = false).isSuccess)
+            cache.flushNow()
+            assertNull(cache.thread("bot-a-main", host.id))
+            assertNull(cache.thread("bot-a-work", host.id))
+            assertNotNull(cache.thread("other", host.id))
+
+            // Deleted Bot sessions must not be written back into cache.
+            host.cacheThread(cachedThread("bot-a-main"))
+            cache.flushNow()
+            assertNull(cache.thread("bot-a-main", host.id))
+        } finally {
+            tearDownHost(host, drafts, cache)
+        }
+    }
+
+    @Test
+    fun `archiveTask clears step thread caches immediately even before a refresh succeeds`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val task = TaskSummary(
+            id = "task-1",
+            projectPath = "/work/demo",
+            title = "Task 1",
+            workflowId = "workflow-1",
+            workflowName = "Workflow 1",
+            steps = listOf(
+                TaskStepSummary(id = "step-1", name = "Step 1", sessionId = "step-1"),
+                TaskStepSummary(id = "step-2", name = "Step 2", sessionId = "step-2"),
+            ),
+        )
+        var failTasksList = false
+        val channel = channelWithSessions(listOf(sampleSummary("other")))
+            .handle("tasks.list") {
+                if (failTasksList) throw HostRpcException("offline", "Host is offline")
+                YuyuJson.encodeToJsonElement(listOf(task))
+            }
+            .handle("tasks.update") {
+                YuyuJson.encodeToJsonElement(
+                    TaskView(
+                        summary = task.copy(archivedAt = 2_000.0),
+                        text = "",
+                        pace = Pace.BALANCED,
+                        workflow = Workflow(name = "Workflow 1"),
+                        workflowHash = "hash-1",
+                    ),
+                )
+            }
+        val cache = DeviceCache(File(tempDir, "thread-cache"), delayMillis = 0L)
+        val drafts = DraftStore(File(tempDir, "drafts"), delayMillis = 0L)
+        val host = sampleHost(channel, drafts, cache)
+        try {
+            host.refreshAll()
+            for (id in listOf("step-1", "step-2", "other")) cache.save(cachedThread(id), host.id)
+            cache.flushNow()
+
+            failTasksList = true
+            host.archiveTask("task-1", archived = true)
+            cache.flushNow()
+
+            assertNull(cache.thread("step-1", host.id))
+            assertNull(cache.thread("step-2", host.id))
+            assertNotNull(cache.thread("other", host.id))
+
+            // Archived step thread must stay blocked from re-caching.
+            host.cacheThread(cachedThread("step-1"))
+            cache.flushNow()
+            assertNull(cache.thread("step-1", host.id))
+        } finally {
+            tearDownHost(host, drafts, cache)
         }
     }
 }

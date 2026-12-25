@@ -1,15 +1,11 @@
 import SwiftUI
 import YuyuKit
 
-/// Per-status alert sound configuration under Settings › Notifications › Sounds:
-/// - 5 status categories (approval/prompts, turn finished, errors/limits, Bot, subtask/routine)
-/// - Desktop's 5 subtle tones (Glass, Pop, Tink, Chime, Basso) plus System default and Muted
-/// - Independent preview button per category
-/// - Follows the active theme's sound by default when present; manual per-category choices always win
-/// - Security/pairing alerts remain fixed on the iOS system default sound.
+/// The sound of each kind of notification, with a button that plays it: one of the built-in tones, the
+/// system's or none. The theme's own sounds are used until one is picked. Pairing requests always use
+/// the system's.
 struct NotificationSoundsView: View {
   @Environment(ThemeStore.self) private var themes
-  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var themeSounds = ThemeSoundManager.shared
   @State private var playingScenario: YuyuNotificationSoundScenario?
   @State private var previewTask: Task<Void, Never>?
@@ -25,18 +21,10 @@ struct NotificationSoundsView: View {
         ForEach(YuyuNotificationSoundScenario.displayOrder, id: \.self) { scenario in
           soundRow(for: scenario, notifications: notifications)
         }
-      } header: {
-        Text("By status")
       } footer: {
         FormFootnoteMark {
           if hasThemeSounds {
-            Text(
-              "Unchanged categories follow the active theme (\(themes.activeThemeName)). Picking a tone overrides that category."
-            )
-          } else {
-            Text(
-              "When an installed theme includes sounds, unchanged categories follow the theme by default."
-            )
+            Text("What you leave alone follows the theme \(themes.activeThemeName).")
           }
           Text("Security notifications such as device pairing requests always use the system default sound.")
         }
@@ -44,18 +32,16 @@ struct NotificationSoundsView: View {
 
       if notifications.hasCustomSoundOverrides {
         Section {
-          Button {
+          SetAction(chevron: false) {
             stopPreview()
             notifications.resetSoundOverrides()
-          } label: {
-            Text("Reset to defaults")
-              .foregroundStyle(Palette.primaryInk)
-              .frame(maxWidth: .infinity)
+          } row: {
+            SetRow(Text("Reset to defaults"), lead: .icon(.undo)) {}
           }
         }
       }
     }
-    .formPage(Text("Sounds"))
+    .formPage(Text("Sounds"), subtitle: Text("On this \(UIDevice.current.model)"))
     .onDisappear {
       stopPreview()
     }
@@ -70,115 +56,55 @@ struct NotificationSoundsView: View {
     let isMuted = isEffectivelyMuted(scenario, override: override, themeHasSound: themeHasSound)
     let isPlaying = playingScenario == scenario
 
-    // The largest text sizes leave no room beside the label, so the tone goes under it.
-    let row =
-      typeSize.isAccessibilitySize
-      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
-    return row {
-      TwoLineLabel(title: Text(scenario.title), note: Text(scenario.note), icon: scenario.icon)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      HStack(spacing: 10) {
-        toneMenu(for: scenario, override: override, themeHasSound: themeHasSound, notifications: notifications)
-        if typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-        previewButton(for: scenario, isMuted: isMuted, isPlaying: isPlaying, notifications: notifications)
+    return HStack(spacing: 10) {
+      SetMenu(
+        Text(scenario.title.shown), lead: .icon(scenario.icon),
+        value: Text(verbatim: selectionLabel(for: scenario, override: override, themeHasSound: themeHasSound))
+      ) {
+        tones(for: scenario, notifications: notifications)
       }
-      .layoutPriority(1)
+      Button {
+        runPreview(for: scenario, notifications: notifications)
+      } label: {
+        Image(icon: isPlaying ? .volumeUp : .play)
+          .font(Typography.icon(13, .semibold))
+          .foregroundStyle(isPlaying ? Palette.control : (isMuted ? Palette.faint : Palette.ink2))
+          .frame(width: 32, height: 32)
+          .background(Circle().fill(isPlaying ? Palette.controlTint : Palette.subtle))
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.borderless)
+      .padding(.vertical, -6)
+      .padding(.trailing, -6)
+      .disabled(isMuted)
+      .accessibilityLabel(
+        isMuted
+          ? Text("\(String(shown: scenario.title)): Muted")
+          : Text("Preview sound for \(String(shown: scenario.title))"))
     }
   }
 
-  private func toneMenu(
-    for scenario: YuyuNotificationSoundScenario,
-    override: KettuNotificationSoundPreset?,
-    themeHasSound: Bool,
-    notifications: NotificationsModel
-  ) -> some View {
-    Menu {
-      if themeHasSound {
-        Button {
+  /// The tones to pick from, the theme's own first where it has one.
+  private func tones(for scenario: YuyuNotificationSoundScenario, notifications: NotificationsModel) -> [PopItem] {
+    let override = notifications.soundOverride(for: scenario)
+    let themeHasSound = themeSounds.hasActiveThemeSound(for: scenario)
+    func item(_ preset: KettuNotificationSoundPreset, icon: ImageResource) -> PopItem {
+      let standard = !themeHasSound && preset == scenario.defaultPreset
+      return .row(preset.displayName, icon: icon, on: override == preset || (override == nil && standard)) {
+        selectOverride(standard ? nil : preset, for: scenario, notifications: notifications)
+      }
+    }
+    var items: [PopItem] = []
+    if themeHasSound {
+      items.append(
+        .row(String(localized: "Follow theme"), icon: .appearance, on: override == nil) {
           selectOverride(nil, for: scenario, notifications: notifications)
-        } label: {
-          menuItemLabel(String(localized: "Follow theme"), selected: override == nil)
-        }
-        Divider()
-      }
-
-      ForEach(KettuNotificationSoundPreset.builtInTones) { preset in
-        let isSelected =
-          if let override {
-            override == preset
-          } else {
-            !themeHasSound && scenario.defaultPreset == preset
-          }
-        Button {
-          let stored: KettuNotificationSoundPreset? =
-            (!themeHasSound && preset == scenario.defaultPreset) ? nil : preset
-          selectOverride(stored, for: scenario, notifications: notifications)
-        } label: {
-          menuItemLabel(preset.displayName, selected: isSelected)
-        }
-      }
-
-      Divider()
-
-      Button {
-        selectOverride(.system, for: scenario, notifications: notifications)
-      } label: {
-        menuItemLabel(KettuNotificationSoundPreset.system.displayName, selected: override == .system)
-      }
-
-      let mutedSelected =
-        if let override {
-          override == .muted
-        } else {
-          !themeHasSound && scenario.defaultPreset == .muted
-        }
-      Button {
-        let stored: KettuNotificationSoundPreset? =
-          (!themeHasSound && scenario.defaultPreset == .muted) ? nil : .muted
-        selectOverride(stored, for: scenario, notifications: notifications)
-      } label: {
-        menuItemLabel(KettuNotificationSoundPreset.muted.displayName, selected: mutedSelected)
-      }
-    } label: {
-      MenuValue(
-        text: Text(verbatim: selectionLabel(for: scenario, override: override, themeHasSound: themeHasSound)))
+        })
+      items.append(.line)
     }
-    .accessibilityLabel(Text("Sound for \(String(localized: scenario.title))"))
-  }
-
-  private func previewButton(
-    for scenario: YuyuNotificationSoundScenario,
-    isMuted: Bool,
-    isPlaying: Bool,
-    notifications: NotificationsModel
-  ) -> some View {
-    Button {
-      runPreview(for: scenario, notifications: notifications)
-    } label: {
-      Image(icon: isPlaying ? .volumeUp : .play)
-        .font(Typography.icon(13, .semibold))
-        .foregroundStyle(isPlaying ? Palette.control : (isMuted ? Palette.faint : Palette.ink2))
-        .frame(width: 30, height: 30)
-        .background(
-          Circle().fill(isPlaying ? Palette.control.opacity(0.14) : Palette.subtle)
-        )
-        .contentShape(Circle())
-    }
-    .buttonStyle(.borderless)
-    .disabled(isMuted)
-    .accessibilityLabel(
-      isMuted
-        ? Text("\(String(localized: scenario.title)): Muted")
-        : Text("Preview sound for \(String(localized: scenario.title))"))
-  }
-
-  @ViewBuilder
-  private func menuItemLabel(_ title: String, selected: Bool) -> some View {
-    if selected {
-      Label(title, systemImage: "checkmark")
-    } else {
-      Text(verbatim: title)
-    }
+    items += KettuNotificationSoundPreset.builtInTones.map { item($0, icon: .volume) }
+    return items + [.line, item(.system, icon: .phone), item(.muted, icon: .bellOff)]
   }
 
   private func isEffectivelyMuted(
@@ -262,16 +188,6 @@ extension YuyuNotificationSoundScenario {
     case .error: "Errors or interruptions"
     case .bot: "Bot messages & summaries"
     case .subtask: "Subagent / routine"
-    }
-  }
-
-  var note: LocalizedStringResource {
-    switch self {
-    case .approval: "Permission requests and agent questions"
-    case .turnEnded: "Regular session turn finishes"
-    case .error: "Failed turns, paused routines, and reached plan limits"
-    case .bot: "Bot replies and completed work summaries"
-    case .subtask: "Subagent turns and scheduled routine completions"
     }
   }
 

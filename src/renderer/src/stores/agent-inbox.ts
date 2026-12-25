@@ -79,14 +79,10 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
           status: 'all',
           cursor,
         })
-        for (const item of page.items) {
-          learnAgentInboxHost(item.id, hostId)
-        }
+        for (const item of page.items) learnAgentInboxHost(item.id, hostId)
         set((state) => {
           const next = applyAgentInboxListPage(state, read, page)
-          if (hostId === null) {
-            return { ...next, loaded: true, error: null }
-          }
+          if (hostId === null) return { ...next, loaded: true, error: null }
           if (!(hostId in state.remoteErrors)) return next
           const remoteErrors = { ...state.remoteErrors }
           delete remoteErrors[hostId]

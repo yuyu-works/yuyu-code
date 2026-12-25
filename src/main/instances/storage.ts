@@ -23,7 +23,7 @@ import {
   type NormalizeOriginOptions,
   type SavedInstanceRecord,
 } from '@shared/instances'
-import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
+import { quarantineFile, readJsonFile, UnreadFileError, writeFileAtomic } from '../json-file'
 
 const REGISTRY_VERSION = 1
 const ACCOUNT_META_VERSION = 1
@@ -261,6 +261,9 @@ export async function readInstanceRegistry(
   if (read.kind === 'missing') {
     return { version: REGISTRY_VERSION, activeInstanceId: OFFICIAL_INSTANCE_ID, instances: [] }
   }
+  if (read.kind === 'failed') {
+    throw new UnreadFileError(path, read.reason)
+  }
   if (read.kind === 'ok' && isRecord(read.value) && read.value.version === REGISTRY_VERSION) {
     const rawInstances = Array.isArray(read.value.instances) ? read.value.instances : null
     const activeInstanceId =
@@ -424,7 +427,7 @@ export async function loadManagedPolicy(options?: {
     return {
       kind: 'invalid',
       path,
-      reason: read.kind === 'unreadable' ? read.reason : 'Malformed managed policy JSON',
+      reason: read.reason,
     }
   }
   const parsed = parseManagedDevicePolicy(read.value, options?.originOptions)

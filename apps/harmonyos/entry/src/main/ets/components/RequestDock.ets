@@ -4,15 +4,37 @@
 // ported from Kettu for iOS RequestDock.swift, RequestChoices.swift, McpDocks.swift, and SheetParts.swift.
 
 import {
+  analyzeBotChange,
+  approvalCardCopy,
   applyExtensionChangeRpcOutcome,
   beginExtensionChangeAnswer,
+  BOT_TOOLS_FOLD_LIMIT,
+  botToolKindLabel,
+  folderTrustTitleText,
+  handoffTargetDisplay,
+  handoffTitleText,
+  ASKED_ACCESS_FOLD_LIMIT,
+  askedAccess,
+  BROWSER_UPLOAD_PREVIEW_LIMIT,
+  boxAllowStep,
+  foldedAllowStep,
+  listHasHidden,
+  MCP_CHANGE_DOCK_LIMIT,
+  permissionDiffHasHidden,
+  permissionDiffs,
+  botGrantDisplayLabel,
   botGrantLevelsUpTo,
   botTargetAccessRequestedLevel,
+  minBotGrantLevel,
+  visibleInlineText,
+  visibleText,
+  botWorkEditMissing,
   botWorkRequestTitle,
   canSubmitExtensionChangeAnswer,
   classifyExtensionChangeError,
   createExtensionChangeAnswerState,
   decisionEntryOf,
+  dockAllowStep,
   describeFileAccessPath,
   extensionChangeAnswerStateFor,
   extractPlanSteps,
@@ -25,27 +47,47 @@ import {
   mcpChangeTurnsOn,
   parseMarkdown,
   permissionAllows,
-  permissionReasons,
+  entryCommandText,
+  permissionFitsLine,
+  permissionOpenKey,
   permissionRiskOf,
-  permissionSubject,
-  permissionTarget,
+  onTargetSightChange,
+  previewText,
+  targetInSight,
+  targetSightKey,
+  textAllowStep,
+  textShownWhole,
+  permissionHeadline,
   planBuildOptions,
   planFeedbackOption,
   preferredPlanOptionId,
   projectMcpIsWhole,
   pruneExtensionChangeAnswerMap,
   withExtensionChangeAnswerState,
+  AnswerNotShown,
+  requestAnswerId,
+  SecondTap,
 } from '@yuyu/kit';
 import type {
+  AllowStep,
+  AnswerCheck,
+  BotChangeDiffRow,
   BotChangeEntry,
+  BotChangeGrantLine,
+  BotChangeSummary,
+  BotChangeToolLine,
+  BotGrant,
   BotGrantLevel,
   BotHostProjectMode,
+  BotLimits,
   BotSshAccessDecision,
+  BotSshGrantLevel,
   BotTargetAccessDecision,
   ControlAskEntry,
   DecisionAnswerKind,
   DecisionEntry,
   DeviceAccessEntry,
+  DiffFile,
   ExtensionChangeAnswerMap,
   ExtensionChangeAnswerState,
   ExtensionChangeDecision,
@@ -65,6 +107,7 @@ import type {
   RoutineChangeDecision,
   RoutineChangeEntry,
   SettingsChangeEntry,
+  SettingsChangeItem,
   SshAccessDecision,
   SshAccessEntry,
   SshExecDecision,
@@ -79,13 +122,15 @@ import { common } from '@kit.AbilityKit';
 import type { AppStore } from '../state/AppStore';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { HostCallError } from '../state/HostSessions';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import { formatReportSubmitError } from '../yuyu/YuyuReportText';
-import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
-import { botV2Strings, grantLevelTitle } from '../theme/BotV2Strings';
+import { botV2Strings, grantLevelTitle, grantLevelTone, sshLevelTitle, sshLevelTone } from '../theme/BotV2Strings';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
+import { sessionStrings } from '../theme/SessionStrings';
 import { routineChangeActionHeading } from '../theme/RoutineStrings';
 import { sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeading } from '../yuyu/YuyuExtensionChangeText';
@@ -96,6 +141,7 @@ import { DecisionDock, submitDecisionAnswer } from './DecisionCards';
 import { DiffBlock } from './DiffBlock';
 import { ExtensionChangeDock } from './ExtensionChangeCards';
 import { YuyuIcon } from './YuyuIcon';
+import { ExpandableCode, PermissionTargetBox } from './PermissionTargetBox';
 import { MarkdownText } from './MarkdownText';
 import { McpChangeDock, ProjectSettingsDock } from './McpChangeCards';
 import { RoutineChangeDock } from './RoutineChangeCards';
@@ -106,8 +152,6 @@ import {
   permissionOptionLabel,
   planOptionLabel,
   RequestCountdown,
-  RequestReasonBar,
-  RequestSubject,
 } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
@@ -121,6 +165,9 @@ interface DockActionSpec {
   destructiveOutline?: boolean;
   tint?: string;
 }
+
+/** The action that opens a request to be read whole, never sent to the computer. */
+const OPEN_TARGET: string = '__open_target__';
 
 @Component
 export struct RequestDock {
@@ -136,6 +183,10 @@ export struct RequestDock {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
   @State activeIndex: number = 0;
   // Dock-wide busy flag used solely by extension-approval submissions.
   @State busy: boolean = false;
@@ -145,30 +196,89 @@ export struct RequestDock {
   @State planOptionId: string = '';
   @State planKeepMode: boolean = false;
   @State planFeedback: string = '';
+  /** What was opened to be read whole: a permission request, or the commands of another one. */
+  @State openedKey: string = '';
+  @State accessOpenedKey: string = '';
+  @State diffOpenedKey: string = '';
+  @State uploadFilesExpandedKey: string = '';
   // PublishDock state
   @State pubVisibility: MarketPublishVisibility = 'public';
   @State pubHandle: string = '';
   @State pubNotes: string = '';
-  // Bot target access downgrade level state
+  // Bot target & SSH access downgrade level state
   @State botGrantLevel: BotGrantLevel = 'read';
+  @State botSshGrantLevel: BotSshGrantLevel = 'read';
   @State extAnswerStates: ExtensionChangeAnswerMap = {};
   private lastRequestId: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
+  @State private sightTick: number = 0;
+  @State private tapCooldownTick: number = 0;
+  private cooldownTimer: number = -1;
+  private unsubSight: (() => void) | null = null;
+  private secondTap: SecondTap = new SecondTap();
   @Prop hideReplyInstead: boolean = false;
   @Prop inSheet: boolean = false;
+  @Prop isBotWork: boolean = false;
   onReplyInstead: () => void = () => {};
+  /** Shows a request where it can be answered: its card in the thread, or its session from a panel. */
+  onOpenRequest: (entryId: string) => void = () => {};
+  /** Asked right before an answer is sent; throws to stop it. */
+  check: AnswerCheck | undefined = undefined;
   onAnswered: () => void = () => {};
   onOpenDecisionCompare: (entry: DecisionEntry, selectedOptionId: string) => void = () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
-    this.syncActiveRequestState();
+    this.syncActiveRequestState(this.inSheet);
+    this.unsubSight = onTargetSightChange((): void => {
+      this.sightTick++;
+    });
   }
 
   aboutToDisappear(): void {
+    this.clearCooldownTimer();
     this.pendingActions.dispose();
+    if (this.unsubSight !== null) {
+      this.unsubSight();
+      this.unsubSight = null;
+    }
+  }
+
+  private clearCooldownTimer(): void {
+    if (this.cooldownTimer !== -1) {
+      clearTimeout(this.cooldownTimer);
+      this.cooldownTimer = -1;
+    }
+  }
+
+  private scheduleCooldownRefresh(id: string): void {
+    this.clearCooldownTimer();
+    const left = this.secondTap.remainingMs(id, Date.now());
+    if (left > 0) {
+      this.cooldownTimer = setTimeout((): void => {
+        this.cooldownTimer = -1;
+        this.tapCooldownTick++;
+      }, left + 16);
+    }
+  }
+
+  private armCooldown(id: string): void {
+    this.secondTap.appear(id, Date.now());
+    this.scheduleCooldownRefresh(id);
+    this.tapCooldownTick++;
+  }
+
+  private isDockCooling(req: OpenRequest): boolean {
+    const _tick = this.tapCooldownTick;
+    void _tick;
+    return this.secondTap.isCooling(requestAnswerId(req), Date.now());
+  }
+
+  private isAllowActionCooling(req: OpenRequest, actionId: string): boolean {
+    if (actionId === OPEN_TARGET || this.isRefusal(req, actionId)) return false;
+    return this.isDockCooling(req);
   }
 
   private isReqBusy(reqId: string): boolean {
@@ -201,6 +311,7 @@ export struct RequestDock {
       {
         groupKey: `dock:${reqId}`,
         onError: (err: Error, timedOut: boolean): void => {
+          if (err instanceof AnswerNotShown) return;
           const msg = !timedOut && actionId.startsWith('report:')
             ? formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed)
             : pendingErrorMessage(err, timedOut, this.lang);
@@ -236,12 +347,25 @@ export struct RequestDock {
     return this.requests[idx];
   }
 
-  private syncActiveRequestState(): void {
+  private syncActiveRequestState(chosen: boolean = false): void {
     const req = this.current();
-    if (req === undefined || req.id === this.lastRequestId) return;
-    this.lastRequestId = req.id;
+    const answerId = requestAnswerId(req);
+    if (req === undefined || answerId === this.lastRequestId) return;
+    this.lastRequestId = answerId;
+    if (chosen) {
+      this.secondTap.choose(answerId);
+      this.clearCooldownTimer();
+    } else {
+      this.secondTap.appear(answerId, Date.now());
+      this.scheduleCooldownRefresh(answerId);
+      this.tapCooldownTick++;
+    }
     this.dockError = '';
     this.planKeepMode = false;
+    this.openedKey = '';
+    this.accessOpenedKey = '';
+    this.diffOpenedKey = '';
+    this.uploadFilesExpandedKey = '';
     this.planFeedback = '';
     if (req.kind === 'plan' && req.entry?.permission !== undefined) {
       this.planOptionId = preferredPlanOptionId(req.entry.permission.options);
@@ -255,6 +379,259 @@ export struct RequestDock {
     if (req.kind === 'bot_target_access' && req.entry?.botTargetAccess !== undefined) {
       this.botGrantLevel = botTargetAccessRequestedLevel(req.entry.botTargetAccess);
     }
+    if (req.kind === 'bot_ssh_access' && req.entry?.botSshAccess !== undefined) {
+      this.botSshGrantLevel = req.entry.botSshAccess.level;
+    }
+  }
+
+  private sheetSubjectText(req: OpenRequest): string {
+    if (!this.inSheet) return '';
+    if (req.kind === 'surface' && req.entry?.surfaceAccess !== undefined) {
+      if (req.entry.surfaceAccess.browserUpload !== undefined) {
+        return req.entry.surfaceAccess.browserUpload.url;
+      }
+      return this.headlineFor(req);
+    }
+    if (req.kind === 'device' && req.entry?.deviceAccess !== undefined) {
+      return this.headlineFor(req);
+    }
+    if (req.kind === 'host_request' && req.entry?.hostRequest !== undefined) {
+      return this.headlineFor(req);
+    }
+    if (req.kind === 'control' && req.entry?.controlAsk !== undefined) {
+      const head = this.headlineFor(req);
+      const reason = req.entry.controlAsk.reason;
+      return reason.length > 0 ? `${head}\n${reason}` : head;
+    }
+    return '';
+  }
+
+  private targetKey(): string {
+    const req = this.current();
+    if (req === undefined) return '';
+    const perm = req.kind === 'permission' ? req.entry?.permission : undefined;
+    const answerId = requestAnswerId(req);
+    if (perm !== undefined) return `${answerId}\n${permissionOpenKey(perm)}`;
+    if (req.kind === 'bot_target_access' && req.entry?.botTargetAccess?.handoff !== undefined) {
+      return `${answerId}\n${req.entry.botTargetAccess.handoff.text}`;
+    }
+    if (req.kind === 'bot_change' && req.entry?.botChange !== undefined) {
+      const bc = req.entry.botChange;
+      return `${answerId}\n${bc.bot.roleMarkdown ?? ''}\n${bc.before?.roleMarkdown ?? ''}\n${bc.bot.ownTools?.length ?? 0}`;
+    }
+    if (req.kind === 'memory' && req.entry?.memoryWrite?.draft !== undefined) {
+      return `${answerId}\n${req.entry.memoryWrite.draft.body}`;
+    }
+    const body = entryCommandText(req.entry) || this.sheetSubjectText(req);
+    return `${answerId}\n${body}`;
+  }
+
+  private targetOpen(): boolean {
+    return this.openedKey.length > 0 && this.openedKey === this.targetKey();
+  }
+
+  private setTargetOpen(open: boolean): void {
+    const wasOpen = this.targetOpen();
+    this.openedKey = open ? this.targetKey() : '';
+    if (open && !wasOpen) {
+      const cur = this.current();
+      if (cur !== undefined) this.armCooldown(requestAnswerId(cur));
+    }
+  }
+
+  private hasSheetBody(req: OpenRequest): boolean {
+    switch (req.kind) {
+      case 'permission':
+      case 'plan':
+      case 'publish':
+      case 'report':
+      case 'extension_change':
+      case 'routine_change':
+      case 'ssh_access':
+      case 'ssh_exec':
+      case 'ssh_rollout':
+      case 'decision':
+      case 'file_access':
+      case 'project_hooks':
+      case 'mcp_change':
+      case 'project_mcp':
+        return true;
+      case 'bot_target_access':
+        return req.entry?.botTargetAccess !== undefined;
+      case 'bot_ssh_access':
+        return req.entry?.botSshAccess !== undefined;
+      case 'settings':
+        return (req.entry?.settingsChange?.items.length ?? 0) > 0;
+      case 'bot_change':
+        return (req.entry?.botChange?.bot.name.length ?? 0) > 0;
+      case 'memory': {
+        const m = req.entry?.memoryWrite;
+        if (m === undefined) return false;
+        if (m.action === 'forget') return true;
+        return m.draft !== undefined && (m.draft.description.length > 0 || m.draft.body.length > 0);
+      }
+      case 'surface': {
+        const se = req.entry?.surfaceAccess;
+        if (se === undefined) return false;
+        return se.browserUpload !== undefined ? se.browserUpload.files.length > 0 : se.targetName.length > 0;
+      }
+      case 'device':
+        return (req.entry?.deviceAccess?.deviceName.length ?? 0) > 0;
+      case 'host_request': {
+        const he = req.entry?.hostRequest;
+        if (he === undefined) return false;
+        if (he.subjectKind === 'site') return (he.origin?.length ?? 0) > 0;
+        if (he.subjectKind === 'app') return (he.appName?.length ?? 0) > 0;
+        return false;
+      }
+      case 'control': {
+        const ce = req.entry?.controlAsk;
+        return ce !== undefined && ((ce.target?.length ?? 0) > 0 || ce.reason.length > 0);
+      }
+      case 'mcp_ask':
+        return (req.entry?.permission?.elicitation?.url?.length ?? 0) > 0;
+      case 'suggestion':
+        return req.suggestion !== undefined &&
+          ((req.suggestion.title?.length ?? 0) > 0 || (req.suggestion.workflowName?.length ?? 0) > 0);
+      default:
+        return false;
+    }
+  }
+
+  private accessOpen(perm: PermissionRequest): boolean {
+    return this.accessOpenedKey === permissionOpenKey(perm);
+  }
+
+  private setAccessOpen(perm: PermissionRequest, open: boolean): void {
+    this.accessOpenedKey = open ? permissionOpenKey(perm) : '';
+  }
+
+  private diffOpen(perm: PermissionRequest): boolean {
+    return this.diffOpenedKey === permissionOpenKey(perm);
+  }
+
+  private setDiffOpen(perm: PermissionRequest, open: boolean): void {
+    this.diffOpenedKey = open ? permissionOpenKey(perm) : '';
+  }
+
+  private uploadFilesExpanded(req: OpenRequest): boolean {
+    return this.uploadFilesExpandedKey === req.id;
+  }
+
+  private expandRequest(req: OpenRequest): void {
+    this.setTargetOpen(true);
+    if (req.kind === 'permission' && req.entry?.permission !== undefined) {
+      const perm = req.entry.permission;
+      this.setAccessOpen(perm, true);
+      this.setDiffOpen(perm, true);
+    }
+    if (req.kind === 'surface' && req.entry?.surfaceAccess?.browserUpload !== undefined) {
+      this.uploadFilesExpandedKey = req.id;
+    }
+    this.secondTap.appear(requestAnswerId(req), Date.now());
+    this.scheduleCooldownRefresh(requestAnswerId(req));
+    this.tapCooldownTick++;
+  }
+
+  /** What an answer that allows does now. A panel has no card beside it that could be in sight. */
+  private allowStep(req: OpenRequest): AllowStep {
+    const _sight = this.sightTick;
+    void _sight;
+    if (this.inSheet && !this.hasSheetBody(req)) return 'elsewhere';
+    const perm = req.kind === 'permission' ? req.entry?.permission : undefined;
+    const open = this.targetOpen();
+    const inSight = !this.inSheet && targetInSight(targetSightKey(req.entry));
+    if (perm === undefined) {
+      if (req.kind === 'bot_change' && req.entry?.botChange !== undefined &&
+        this.botChangeSummaryFor(req.entry.botChange).unlistedDiff) {
+        return 'never';
+      }
+      if (req.kind === 'bot_target_access' && req.entry?.botTargetAccess?.unknownLevel === true) {
+        return 'never';
+      }
+      if (req.kind === 'bot_ssh_access' && req.entry?.botSshAccess?.unknownLevel === true) {
+        return 'never';
+      }
+      if (!this.inSheet && !inSight && (
+        req.kind === 'settings' ||
+        req.kind === 'bot_change' ||
+        req.kind === 'memory' ||
+        req.kind === 'mcp_ask'
+      )) {
+        return 'elsewhere';
+      }
+      let step = textAllowStep(entryCommandText(req.entry), open, inSight);
+      if (req.kind === 'surface' && req.entry?.surfaceAccess?.browserUpload !== undefined) {
+        step = foldedAllowStep(step, listHasHidden(
+          req.entry.surfaceAccess.browserUpload.files.length,
+          BROWSER_UPLOAD_PREVIEW_LIMIT,
+          this.uploadFilesExpanded(req),
+        ));
+      }
+      if (req.kind === 'mcp_change' && req.entry?.mcpChange !== undefined) {
+        step = foldedAllowStep(step, listHasHidden(
+          req.entry.mcpChange.items.length,
+          MCP_CHANGE_DOCK_LIMIT,
+          open,
+        ));
+      }
+      if (req.kind === 'bot_target_access' && req.entry?.botTargetAccess?.handoff !== undefined) {
+        step = foldedAllowStep(step, !textShownWhole(req.entry.botTargetAccess.handoff.text, open));
+      }
+      if (this.inSheet && req.kind === 'memory' && (req.entry?.memoryWrite?.draft?.body?.length ?? 0) > 0) {
+        step = foldedAllowStep(step, !textShownWhole(req.entry!.memoryWrite!.draft!.body, open));
+      }
+      if (req.kind === 'bot_change' && req.entry?.botChange !== undefined) {
+        const sum = this.botChangeSummaryFor(req.entry.botChange);
+        if (sum.unlistedDiff) return 'never';
+        const hiddenTools = listHasHidden(sum.toolLines.length, BOT_TOOLS_FOLD_LIMIT, open);
+        const hiddenRole = sum.roleChanged && (
+          (sum.roleBefore.length > 0 && !textShownWhole(sum.roleBefore, open)) ||
+          (sum.roleAfter.length > 0 && !textShownWhole(sum.roleAfter, open))
+        );
+        step = foldedAllowStep(step, hiddenTools || hiddenRole);
+      }
+      const sheetSubject = this.sheetSubjectText(req);
+      if (sheetSubject.length > 0) {
+        step = foldedAllowStep(step, !textShownWhole(sheetSubject, open));
+      }
+      return step;
+    }
+    if (botWorkEditMissing(req, this.isBotWork)) return 'elsewhere';
+    const base = this.inSheet
+      ? boxAllowStep(perm, open, false, this.folder)
+      : dockAllowStep(perm, 'line', open, inSight, this.folder);
+    const hiddenAccess = listHasHidden(askedAccess(perm, this.lang).length, ASKED_ACCESS_FOLD_LIMIT, this.accessOpen(perm));
+    const hiddenDiff = permissionDiffHasHidden(perm, this.diffOpen(perm)) ||
+      (!this.inSheet && !inSight && !open && permissionDiffs(perm).length > 0);
+    return foldedAllowStep(base, hiddenAccess || hiddenDiff);
+  }
+
+  private isRefusal(req: OpenRequest, actionId: string): boolean {
+    if (req.kind === 'permission' || req.kind === 'mcp_ask') {
+      const opt = req.entry?.permission?.options.find((o: PermissionOption): boolean => o.optionId === actionId);
+      return opt !== undefined && !permissionAllows(opt.kind);
+    }
+    return actionId === 'skip' || actionId === 'skipped' || actionId === 'decline' ||
+      actionId === 'deny' || actionId === 'keep' || actionId === 'not_save';
+  }
+
+  /**
+   * The actions of a request. Whenever content is folded or clipped, allow buttons give way to
+   * expanding the full content first; refusal actions stay available.
+   */
+  private standardActions(req: OpenRequest): DockActionSpec[] {
+    const actions = this.allActions(req);
+    const step = this.allowStep(req);
+    if (step === 'now') return actions;
+    const left = actions.filter((a: DockActionSpec): boolean => this.isRefusal(req, a.id));
+    const s = requestStrings(this.lang);
+    if (step === 'elsewhere') {
+      left.unshift({ id: OPEN_TARGET, label: s.open, icon: 'eye', role: 'main' });
+    } else if (step === 'open') {
+      left.unshift({ id: OPEN_TARGET, label: s.targetOpen, icon: 'eye', role: 'main' });
+    }
+    return left;
   }
 
   private stepPage(delta: number): void {
@@ -262,6 +639,8 @@ export struct RequestDock {
     const len = this.requests.length;
     this.activeIndex = (this.activeIndex + delta + len) % len;
     this.syncActiveRequestState();
+    this.secondTap.choose(this.lastRequestId);
+    this.clearCooldownTimer();
   }
 
   private iconFor(req: OpenRequest): string {
@@ -285,11 +664,11 @@ export struct RequestDock {
       }
       case 'file_access': return 'shield';
       case 'device': return 'phone';
-      case 'project_mcp': return req.entry?.projectMcp !== undefined && projectMcpIsWhole(req.entry.projectMcp) ? 'folder' : 'mcp';
+      case 'project_mcp': return req.entry?.projectMcp !== undefined && (req.entry.projectMcp.folderTrust === true || projectMcpIsWhole(req.entry.projectMcp)) ? 'folder' : 'mcp';
       case 'extension_change': return 'marketplace';
       case 'mcp_change': return 'mcp';
       case 'bot_change': return 'bot';
-      case 'bot_target_access': return 'folder';
+      case 'bot_target_access': return req.entry?.botTargetAccess?.handoff !== undefined ? 'bot' : (req.entry?.botTargetAccess?.requestedProjectPath === undefined ? 'computer' : 'folder');
       case 'bot_ssh_access': return 'terminal';
       case 'ssh_access': return 'server';
       case 'ssh_exec': return 'terminal';
@@ -328,16 +707,7 @@ export struct RequestDock {
       case 'permission': {
         const perm: PermissionRequest | undefined = req.entry?.permission;
         if (perm === undefined) return '';
-        const subj = permissionSubject(perm, this.folder, this.lang);
-        // A title the computer wrote says it all, so no verb goes before it.
-        if (perm.titleMessage !== undefined && permissionTarget(perm, this.folder) === undefined) return subj;
-        if (perm.toolKind === 'execute') return this.lang === 'zh-CN' ? `运行 ${subj}` : `Run ${subj}`;
-        if (perm.toolKind === 'edit') return this.lang === 'zh-CN' ? `编辑 ${subj}` : `Edit ${subj}`;
-        if (perm.toolKind === 'delete') return this.lang === 'zh-CN' ? `删除 ${subj}` : `Delete ${subj}`;
-        if (perm.toolKind === 'move') return this.lang === 'zh-CN' ? `移动 ${subj}` : `Move ${subj}`;
-        if (perm.toolKind === 'read') return this.lang === 'zh-CN' ? `读取 ${subj}` : `Read ${subj}`;
-        if (perm.toolKind === 'fetch') return this.lang === 'zh-CN' ? `访问 ${subj}` : `Fetch ${subj}`;
-        return subj;
+        return permissionHeadline(perm, this.folder, this.lang === 'zh-CN');
       }
       case 'plan': {
         const md = req.entry?.permission?.plan?.markdown ?? '';
@@ -392,6 +762,7 @@ export struct RequestDock {
       case 'project_mcp': {
         const e: ProjectMcpEntry | undefined = req.entry?.projectMcp;
         if (e === undefined) return '';
+        if (e.folderTrust === true) return folderTrustTitleText(this.agentName, this.lang);
         return projectMcpIsWhole(e) ? s.projectSettingsTitle : s.projectMcpTitle.replace('{n}', String(e.servers.length));
       }
       case 'extension_change': {
@@ -417,7 +788,10 @@ export struct RequestDock {
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
         if (e === undefined) return '';
-        const target = e.requestedProjectName ?? e.hostName;
+        if (e.handoff !== undefined) return handoffTitleText(e.handoff, this.lang);
+        const target = e.requestedProjectPath === undefined
+          ? `${e.hostName} (${botV2Strings(this.lang).wholeComputer})`
+          : (e.requestedProjectName ?? e.requestedProjectPath);
         if (e.registerProjectOnly === true) {
           return botV2Strings(this.lang).wantsRegisterProject
             .replace('{bot}', e.botName)
@@ -523,16 +897,16 @@ export struct RequestDock {
     }
   }
 
-  private standardActions(req: OpenRequest): DockActionSpec[] {
+  private allActions(req: OpenRequest): DockActionSpec[] {
     const s = requestStrings(this.lang);
     const bs = botStrings(this.lang);
     const bv2 = botV2Strings(this.lang);
     const main = (id: string, label: string, dangerMain: boolean = false): DockActionSpec =>
       ({ id, label, icon: 'check', role: 'main', dangerMain });
     const decline = (id: string, label: string): DockActionSpec =>
-      ({ id, label, icon: 'close', role: 'decline', tint: this.palette.dangerStrong });
+      ({ id, label, icon: 'close', role: 'decline', tint: this.approvalPalette().dangerStrong });
     const more = (id: string, label: string): DockActionSpec =>
-      ({ id, label, icon: 'check-double', role: 'more', tint: this.palette.ok });
+      ({ id, label, icon: 'check-double', role: 'more', tint: this.approvalPalette().ok });
 
     switch (req.kind) {
       case 'permission': {
@@ -577,7 +951,7 @@ export struct RequestDock {
             label: permissionOptionLabel(alwaysOpt, this.lang),
             icon: alwaysOpt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID ? 'bot' : 'check-double',
             role: 'more',
-            tint: alwaysOpt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID ? this.palette.control : this.palette.ok,
+            tint: alwaysOpt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID ? this.approvalPalette().control : this.approvalPalette().ok,
           });
         }
         if (botMcpOpt !== undefined && !shown.has(botMcpOpt.optionId)) {
@@ -587,7 +961,7 @@ export struct RequestDock {
             label: permissionOptionLabel(botMcpOpt, this.lang),
             icon: 'bot',
             role: 'extra',
-            tint: this.palette.control,
+            tint: this.approvalPalette().control,
           });
         }
         for (let i = 0; i < opts.length; i++) {
@@ -599,7 +973,7 @@ export struct RequestDock {
                 ? 'bot'
                 : (permissionAllows(opts[i].kind) ? 'check' : 'close'),
               role: 'extra',
-              tint: opts[i].optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID ? this.palette.control : this.palette.ink3,
+              tint: opts[i].optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID ? this.approvalPalette().control : this.approvalPalette().ink3,
             });
           }
         }
@@ -626,10 +1000,16 @@ export struct RequestDock {
         return [main('allow', s.allowForSession), decline('deny', s.dontAllow)];
       }
       case 'file_access': {
-        return [{ id: 'decline', label: s.notNow, icon: 'close', role: 'decline', tint: this.palette.ink3 }];
+        return [{ id: 'decline', label: s.notNow, icon: 'close', role: 'decline', tint: this.approvalPalette().ink3 }];
       }
       case 'device': return [main('session', s.allowForSession), decline('deny', s.dontAllow), more('always', s.alwaysAllow)];
-      case 'project_mcp': return [main('use', s.useAction), decline('skip', s.dontUseAction), more('all', s.useAllAction)];
+      case 'project_mcp': {
+        if (req.entry?.projectMcp?.folderTrust === true) {
+          const cc = approvalCardCopy(this.lang);
+          return [main('use', cc.folderTrustAction), decline('skip', cc.folderTrustSkip)];
+        }
+        return [main('use', s.useAction), decline('skip', s.dontUseAction), more('all', s.useAllAction)];
+      }
       case 'mcp_change': {
         const e = req.entry?.mcpChange;
         const act = e?.action === 'add' ? s.mcpAddAction
@@ -644,6 +1024,9 @@ export struct RequestDock {
       }
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
+        if (e?.handoff !== undefined) {
+          return [main('allow_once', s.allowOnce), decline('decline', s.deny)];
+        }
         if (e?.registerProjectOnly === true) {
           return [
             { id: 'allow_permanent_register', label: bv2.addAsProjectAndAllow, icon: 'folder', role: 'main' },
@@ -666,7 +1049,7 @@ export struct RequestDock {
             label: bv2.addAsProjectAndAllow,
             icon: 'folder',
             role: 'extra',
-            tint: this.palette.control,
+            tint: this.approvalPalette().control,
           });
         }
         return actions;
@@ -686,12 +1069,12 @@ export struct RequestDock {
       }
       case 'control': return [
         main('done', s.done),
-        { id: 'skipped', label: s.skip, icon: 'skip', role: 'decline', tint: this.palette.ink3 },
+        { id: 'skipped', label: s.skip, icon: 'skip', role: 'decline', tint: this.approvalPalette().ink3 },
       ];
       case 'host_request': {
         const sub = req.entry?.hostRequest?.subjectKind;
         if (sub === 'computer_setup') {
-          return [{ id: 'decline', label: s.notNow, icon: 'close', role: 'decline', tint: this.palette.ink3 }];
+          return [{ id: 'decline', label: s.notNow, icon: 'close', role: 'decline', tint: this.approvalPalette().ink3 }];
         }
         return [
           main('session', s.allowForSession),
@@ -714,13 +1097,28 @@ export struct RequestDock {
     }
   }
 
+  /** Every answer below is sent in the same step as this check. */
+  private confirmShown(req: OpenRequest, allow: boolean = true): void {
+    if (this.check !== undefined) this.check(req.id);
+    if (allow && this.secondTap.drops(requestAnswerId(req), Date.now())) throw new AnswerNotShown('');
+  }
+
   private async runAction(req: OpenRequest, actionId: string): Promise<void> {
+    if (actionId === OPEN_TARGET || (!this.isRefusal(req, actionId) && this.allowStep(req) !== 'now')) {
+      const step = this.allowStep(req);
+      if (step === 'elsewhere') this.onOpenRequest(req.entry?.id ?? req.id);
+      else if (step === 'open') this.expandRequest(req);
+      return;
+    }
     if (!this.online) return;
     await this.runTracked(req.id, actionId, async (): Promise<void> => {
+      this.confirmShown(req, !this.isRefusal(req, actionId));
       switch (req.kind) {
         case 'permission': {
           const perm = req.entry?.permission;
-          if (perm !== undefined) await this.store.resolvePermission(this.sessionId, perm.requestId, actionId);
+          if (perm !== undefined) {
+            await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.check);
+          }
           break;
         }
         case 'mcp_ask': {
@@ -733,7 +1131,7 @@ export struct RequestDock {
                 openGuardedExternalLink(ctx, perm.elicitation!.url!, this.lang, { appLinkingOnly: false });
               } catch { /* ignore */ }
             }
-            await this.store.resolvePermission(this.sessionId, perm.requestId, actionId);
+            await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.check);
           }
           break;
         }
@@ -750,38 +1148,52 @@ export struct RequestDock {
           await this.store.answerDeviceAccess(
             this.sessionId, req.entryId, actionId === 'always' ? 'always' : (actionId === 'deny' ? 'deny' : 'session'));
           break;
-        case 'project_mcp':
+        case 'project_mcp': {
+          const choice = actionId === 'all' ? 'all' : (actionId === 'skip' ? 'skip' : 'use');
           await this.store.answerProjectMcp(
-            this.sessionId, req.entryId, actionId === 'all' ? 'all' : (actionId === 'skip' ? 'skip' : 'use'));
+            this.sessionId, req.entryId, choice, choice !== 'skip' ? ['folderTrust'] : undefined);
           break;
+        }
         case 'mcp_change':
           await this.store.answerMcpChange(this.sessionId, req.entryId, actionId === 'confirm' ? 'confirm' : 'decline');
           break;
-        case 'bot_change':
+        case 'bot_change': {
+          const decision = actionId === 'confirm' ? 'confirm' : 'decline';
           await this.store.answerBotChange(
-            this.sessionId, req.entryId, actionId === 'confirm' ? 'confirm' : 'decline', req.entry?.botChange?.bot.keepSessions);
+            this.sessionId,
+            req.entryId,
+            decision,
+            req.entry?.botChange?.bot.keepSessions,
+            undefined,
+            decision === 'confirm' ? ['tools'] : undefined,
+          );
           break;
+        }
         case 'bot_target_access': {
           const e = req.entry?.botTargetAccess;
-          const registerProject = actionId === 'allow_permanent_register' ? true : undefined;
+          const handoff = e?.handoff !== undefined;
+          const registerProject = !handoff && actionId === 'allow_permanent_register' ? true : undefined;
           const decision: BotTargetAccessDecision =
-            (actionId === 'allow_permanent' || actionId === 'allow_permanent_register')
+            (!handoff && (actionId === 'allow_permanent' || actionId === 'allow_permanent_register'))
               ? 'allow_permanent'
               : (actionId === 'allow_once' ? 'allow_once' : 'decline');
           const paths: string[] | undefined = decision === 'decline'
             ? undefined
-            : (e?.requestedProjectPath !== undefined ? [e.requestedProjectPath] : undefined);
+            : (handoff ? [] : (e?.requestedProjectPath !== undefined ? [e.requestedProjectPath] : undefined));
           const projectMode: BotHostProjectMode | undefined = decision === 'decline'
             ? undefined
-            : (paths !== undefined ? 'selected_projects' : 'all_projects');
+            : (handoff || paths === undefined ? 'all_projects' : 'selected_projects');
           await this.store.answerBotTargetAccess(
             this.sessionId,
             req.entryId,
             decision,
             projectMode,
             paths,
-            decision === 'decline' ? undefined : this.botGrantLevel,
+            decision === 'decline' || handoff || e === undefined
+              ? undefined
+              : minBotGrantLevel(this.botGrantLevel, botTargetAccessRequestedLevel(e)),
             registerProject,
+            decision !== 'decline' ? ['handoff'] : undefined,
           );
           break;
         }
@@ -789,7 +1201,10 @@ export struct RequestDock {
           const e = req.entry?.botSshAccess;
           const decision: BotSshAccessDecision = actionId === 'allow_permanent' ? 'allow_permanent'
             : (actionId === 'allow_once' ? 'allow_once' : 'decline');
-          await this.store.answerBotSshAccess(this.sessionId, req.entryId, decision, e?.level);
+          const level: BotSshGrantLevel | undefined = decision === 'decline' || e === undefined
+            ? undefined
+            : (e.level === 'read' ? 'read' : this.botSshGrantLevel);
+          await this.store.answerBotSshAccess(this.sessionId, req.entryId, decision, level);
           break;
         }
         case 'project_hooks':
@@ -838,13 +1253,24 @@ export struct RequestDock {
     });
   }
 
+  private planCardInSight(req: OpenRequest): boolean {
+    const _sight = this.sightTick;
+    void _sight;
+    return this.inSheet || targetInSight(targetSightKey(req.entry));
+  }
+
   private async submitPlanBuild(req: OpenRequest): Promise<void> {
     const perm = req.entry?.permission;
     if (!this.online || perm === undefined) return;
+    if (!this.planCardInSight(req)) {
+      this.onOpenRequest(req.entry?.id ?? req.id);
+      return;
+    }
     const optionId = this.planOptionId.length > 0 ? this.planOptionId : preferredPlanOptionId(perm.options);
     if (optionId.length === 0) return;
     await this.runTracked(req.id, 'plan:build', async (): Promise<void> => {
-      await this.store.resolvePermission(this.sessionId, perm.requestId, optionId);
+      this.confirmShown(req);
+      await this.store.resolvePermission(this.sessionId, perm.requestId, optionId, undefined, this.check);
       this.onAnswered();
     });
   }
@@ -855,7 +1281,8 @@ export struct RequestDock {
     const trimmed = this.planFeedback.trim();
     if (!this.online || perm === undefined || fb === undefined || trimmed.length === 0) return;
     await this.runTracked(req.id, 'plan:feedback', async (): Promise<void> => {
-      await this.store.resolvePermission(this.sessionId, perm.requestId, fb.optionId, trimmed);
+      this.confirmShown(req, false);
+      await this.store.resolvePermission(this.sessionId, perm.requestId, fb.optionId, trimmed, this.check);
       this.planKeepMode = false;
       this.planFeedback = '';
       this.onAnswered();
@@ -871,6 +1298,7 @@ export struct RequestDock {
       return;
     }
     await this.runTracked(req.id, `publish:${decision}`, async (): Promise<void> => {
+      this.confirmShown(req, decision !== 'later');
       const vis = isNewMarketListing(pub) ? this.pubVisibility : undefined;
       const notes = isNewMarketVersion(pub) ? this.pubNotes : undefined;
       const handle = needsHandle ? this.pubHandle.trim().replace(/^@/, '') : undefined;
@@ -883,6 +1311,7 @@ export struct RequestDock {
     const rep = req.entry?.problemReport;
     if (!this.online || rep === undefined) return;
     await this.runTracked(req.id, send ? 'report:send' : 'report:skip', async (): Promise<void> => {
+      this.confirmShown(req, send);
       if (send) {
         await this.store.submitProblemReport(this.sessionId, rep.id, rep.details || rep.title, rep.error);
       } else {
@@ -898,6 +1327,12 @@ export struct RequestDock {
     const curState = this.extAnswerStateFor(reqId);
     if (!this.online || this.busy || entry === undefined) return;
     if (!canSubmitExtensionChangeAnswer(entry, curState)) return;
+    try {
+      this.confirmShown(req, decision !== 'decline');
+    } catch (err) {
+      if (err instanceof AnswerNotShown) return;
+      throw err as Error;
+    }
     this.busy = true;
     this.dockError = '';
     this.extAnswerStates = withExtensionChangeAnswerState(
@@ -906,7 +1341,7 @@ export struct RequestDock {
       beginExtensionChangeAnswer(entry, curState, decision),
     );
     try {
-      const outcome = await this.store.answerExtensionChange(this.sessionId, req.entryId, decision);
+      const outcome = await this.store.answerExtensionChange(this.sessionId, req.entryId, decision, decision === 'confirm' ? ['allowedTools'] : undefined);
       if (this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
         const latest = this.extAnswerStateFor(reqId);
         this.extAnswerStates = withExtensionChangeAnswerState(
@@ -942,6 +1377,7 @@ export struct RequestDock {
   ): Promise<void> {
     if (!this.online) return;
     await this.runTracked(req.id, `ssh_access:${decision}`, async (): Promise<void> => {
+      this.confirmShown(req, decision !== 'deny');
       await this.store.answerSshAccess(this.sessionId, req.entryId, decision, durationMinutes);
       this.onAnswered();
     });
@@ -955,6 +1391,7 @@ export struct RequestDock {
   ): Promise<void> {
     if (!this.online) return;
     await this.runTracked(req.id, `ssh_exec:${decision}`, async (): Promise<void> => {
+      this.confirmShown(req, decision !== 'deny');
       await this.store.answerSshExec(this.sessionId, req.entryId, decision, canary, canaryAlias);
       this.onAnswered();
     });
@@ -963,6 +1400,7 @@ export struct RequestDock {
   private async submitSshRollout(req: OpenRequest, decision: SshRolloutDecision): Promise<void> {
     if (!this.online) return;
     await this.runTracked(req.id, `ssh_rollout:${decision}`, async (): Promise<void> => {
+      this.confirmShown(req, decision !== 'stop');
       await this.store.answerSshRollout(this.sessionId, req.entryId, decision);
       this.onAnswered();
     });
@@ -976,6 +1414,7 @@ export struct RequestDock {
   ): Promise<void> {
     if (!this.online) return;
     await this.runTracked(req.id, `decision:${kind}`, async (): Promise<void> => {
+      this.confirmShown(req, kind !== 'none');
       await submitDecisionAnswer(this.store, this.hostId, this.sessionId, req.entryId, kind, optionId, note);
       this.onAnswered();
     });
@@ -991,6 +1430,38 @@ export struct RequestDock {
     const e = this.current()?.entry?.botTargetAccess;
     if (e === undefined) return [];
     return botGrantLevelsUpTo(botTargetAccessRequestedLevel(e));
+  }
+
+  private botTargetScopeLabel(): string {
+    const e = this.current()?.entry?.botTargetAccess;
+    if (e === undefined) return '';
+    const bv2 = botV2Strings(this.lang);
+    if (e.requestedFolder === true) return bv2.folder;
+    if (e.requestedProjectPath === undefined) return bv2.wholeComputer;
+    return bv2.project;
+  }
+
+  private botChangeGrantSummary(g: BotGrant): string {
+    return botGrantDisplayLabel(g, this.store, this.hostId, this.lang, botV2Strings(this.lang).wholeComputer);
+  }
+
+  private botChangeSummaryFor(entry: BotChangeEntry): BotChangeSummary {
+    return analyzeBotChange(
+      entry,
+      this.lang,
+      (id: string): string => this.store.agentNameForHost(this.hostId, id),
+      (g: BotGrant): string => this.botChangeGrantSummary(g),
+    );
+  }
+
+  private botChangeLimitsSummary(limits: BotLimits): string {
+    const zh = this.lang === 'zh-CN';
+    const parts: string[] = [];
+    if (limits.maxConcurrent !== null) parts.push(zh ? `同时 ${limits.maxConcurrent}` : `${limits.maxConcurrent} at once`);
+    if (limits.maxDaily !== null) parts.push(zh ? `每天 ${limits.maxDaily}` : `${limits.maxDaily} a day`);
+    if (limits.timeLimitMinutes !== null) parts.push(zh ? `时长 ${limits.timeLimitMinutes} 分钟` : `${limits.timeLimitMinutes} min each`);
+    if (limits.maxUnattendedRounds !== null) parts.push(zh ? `无人值守 ${limits.maxUnattendedRounds} 轮` : `${limits.maxUnattendedRounds} unattended rounds`);
+    return parts.length > 0 ? parts.join(' · ') : botStrings(this.lang).unlimited;
   }
 
   private secondaryActions(req: OpenRequest): DockActionSpec[] {
@@ -1011,55 +1482,106 @@ export struct RequestDock {
     return '';
   }
 
+  private showsPermissionLine(): boolean {
+    const req = this.current();
+    return !this.inSheet && req !== undefined && req.kind === 'permission' && req.entry?.permission !== undefined;
+  }
+
+  /** A permission request short enough to stand whole in the line above the buttons, which then wraps. */
+  private lineFits(): boolean {
+    const perm = this.current()?.entry?.permission;
+    return this.showsPermissionLine() && perm !== undefined && permissionFitsLine(perm, this.folder);
+  }
+
   private mainAction(req: OpenRequest): DockActionSpec | undefined {
     return this.standardActions(req).find((a: DockActionSpec): boolean => a.role === 'main');
   }
 
-  @Builder
-  private SheetPermissionPreview(perm: PermissionRequest) {
-    Column({ space: 8 }) {
-      if (perm.diff !== undefined) {
-        Row({ space: 6 }) {
-          Text(permissionSubject(perm, this.folder, this.lang))
-            .fontSize(scaledFont(12.5, this.textSizeIndex))
-            .fontFamily(MONO_FONT_FAMILY)
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1);
-          Text(`+${perm.diff.added}`)
-            .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontColor(this.palette.added);
-          Text(`-${perm.diff.removed}`)
-            .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontColor(this.palette.removed);
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center);
+  private diffTotals(perm: PermissionRequest): [number, number] {
+    const list = permissionDiffs(perm);
+    let added = 0;
+    let removed = 0;
+    for (let i = 0; i < list.length; i++) {
+      added += list[i].added;
+      removed += list[i].removed;
+    }
+    return [added, removed];
+  }
 
-        Column() {
-          DiffBlock({ diff: perm.diff, palette: this.palette, textSizeIndex: this.textSizeIndex, language: this.lang });
+  @Builder
+  private PermissionDiffPreview() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        if (permissionDiffs(this.current()!.entry!.permission!).length > 1) {
+          Text(formatFileCount(permissionDiffs(this.current()!.entry!.permission!).length, this.lang))
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.approvalPalette().ink2);
+        }
+        Text(`+${this.diffTotals(this.current()!.entry!.permission!)[0]}`)
+          .fontSize(scaledFont(12, this.textSizeIndex))
+          .fontColor(this.approvalPalette().added);
+        Text(`-${this.diffTotals(this.current()!.entry!.permission!)[1]}`)
+          .fontSize(scaledFont(12, this.textSizeIndex))
+          .fontColor(this.approvalPalette().removed);
+      }
+      .width('100%');
+
+      if (permissionDiffHasHidden(this.current()!.entry!.permission!, this.diffOpen(this.current()!.entry!.permission!))) {
+        Scroll() {
+          DiffBlock({
+            diff: permissionDiffs(this.current()!.entry!.permission!)[0],
+            palette: this.approvalPalette(),
+            textSizeIndex: this.textSizeIndex,
+            language: this.lang,
+          });
         }
         .width('100%')
         .constraintSize({ maxHeight: 150 })
-        .clip(true);
-      } else if (permissionSubject(perm, this.folder, this.lang).length > 0) {
-        RequestSubject({
-          subject: permissionSubject(perm, this.folder, this.lang),
-          palette: this.palette,
-          baseSize: 12.5,
-          textSizeIndex: this.textSizeIndex,
-        })
-          .width('100%')
-          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .backgroundColor(this.palette.codeBlock)
-          .borderRadius(10)
-          .border({ width: 0.5, color: this.palette.lineSubtle });
-      }
+        .align(Alignment.Top)
+        .scrollBar(BarState.On);
 
-      ForEach(permissionReasons(perm, this.folder), (reason: string) => {
-        RequestReasonBar({ reason, palette: this.palette, textSizeIndex: this.textSizeIndex });
-      }, (reason: string): string => reason);
+        Text(requestStrings(this.lang).showFullDiff)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.approvalPalette().control)
+          .padding({ top: 2, bottom: 2 })
+          .onClick((): void => { this.setDiffOpen(this.current()!.entry!.permission!, true); });
+      } else {
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(permissionDiffs(this.current()!.entry!.permission!), (diff: DiffFile, idx: number) => {
+              DiffBlock({ diff, palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex, language: this.lang });
+            }, (diff: DiffFile, idx: number): string => `dock-diff-${diff.path}:${idx}`);
+          }
+          .width('100%');
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 320 })
+        .align(Alignment.Top)
+        .scrollBar(BarState.On);
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private SheetPermissionPreview() {
+    // Read here and not handed over: a builder keeps the values it was first called with.
+    Column({ space: 8 }) {
+      PermissionTargetBox({
+        request: this.current()!.entry!.permission!,
+        folder: this.folder,
+        open: this.targetOpen(),
+        palette: this.approvalPalette(),
+        lang: this.lang,
+        textSizeIndex: this.textSizeIndex,
+        onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+      });
+      if (permissionDiffs(this.current()!.entry!.permission!).length > 0) {
+        this.PermissionDiffPreview();
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start);
@@ -1070,49 +1592,60 @@ export struct RequestDock {
     Column({ space: 10 }) {
       // DockHead: icon + 1-line headline + risk tag + pager/countdown/reply-instead
       Row({ space: 8 }) {
-        YuyuIcon({ icon: this.iconFor(this.current()!), iconSize: 16, tint: this.palette.ink });
-        Text(this.headlineFor(this.current()!))
+        YuyuIcon({ icon: this.iconFor(this.current()!), iconSize: 16, tint: this.approvalPalette().ink });
+        Text(visibleText(this.headlineFor(this.current()!)))
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
-          .maxLines(1)
+          .fontColor(this.approvalPalette().ink)
+          .maxLines(this.inSheet ? 20 : (this.lineFits() ? 20 : 1))
+          .wordBreak(this.inSheet ? WordBreak.BREAK_ALL : WordBreak.NORMAL)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1);
+          .layoutWeight(1)
+          .onClick((): void => { if (this.showsPermissionLine()) this.setTargetOpen(!this.targetOpen()); });
+
+        if (this.showsPermissionLine()) {
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: this.targetOpen() ? 'chevron-down' : 'chevron-up', iconSize: 13, tint: this.approvalPalette().ink2 });
+          }
+          .width(26)
+          .height(26)
+          .onClick((): void => { this.setTargetOpen(!this.targetOpen()); });
+        }
 
         if (this.permissionRiskTag(this.current()!).length > 0) {
           Text(this.permissionRiskTag(this.current()!))
             .fontSize(scaledFont(11.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.dangerStrong)
+            .fontColor(this.approvalPalette().dangerStrong)
             .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-            .backgroundColor(this.palette.dangerTint)
+            .backgroundColor(this.approvalPalette().dangerTint)
             .borderRadius(999);
         }
 
         if (this.requests.length > 1) {
           Row({ space: 4 }) {
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 });
             }
             .width(26)
             .height(26)
             .borderRadius(13)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .onClick((): void => this.stepPage(-1));
 
             Text(requestStrings(this.lang).requestOf
               .replace('{index}', String(Math.min(this.activeIndex + 1, this.requests.length)))
               .replace('{total}', String(this.requests.length)))
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink2);
+              .fontColor(this.approvalPalette().ink2);
 
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 });
             }
             .width(26)
             .height(26)
             .borderRadius(13)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .onClick((): void => this.stepPage(1));
           }
           .alignItems(VerticalAlign.Center);
@@ -1120,28 +1653,52 @@ export struct RequestDock {
           RequestCountdown({
             expiresAt: this.current()!.expiresAt ?? 0,
             closes: this.current()!.closesOnExpire,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
           });
         } else if (!this.hideReplyInstead) {
           Row({ space: 4 }) {
-            YuyuIcon({ icon: 'keyboard', iconSize: 14, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'keyboard', iconSize: 14, tint: this.approvalPalette().ink2 });
             Text(requestStrings(this.lang).replyInstead)
               .fontSize(scaledFont(12.5, this.textSizeIndex))
-              .fontColor(this.palette.ink2);
+              .fontColor(this.approvalPalette().ink2);
           }
           .padding({ left: 8, right: 8, top: 5, bottom: 5 })
           .borderRadius(999)
-          .backgroundColor(this.palette.subtle)
+          .backgroundColor(this.approvalPalette().subtle)
           .onClick((): void => this.onReplyInstead());
         }
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
+      if (this.showsPermissionLine() && this.targetOpen()) {
+        Scroll() {
+          Column({ space: 8 }) {
+            PermissionTargetBox({
+              request: this.current()!.entry!.permission!,
+              folder: this.folder,
+              open: true,
+              onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+              palette: this.approvalPalette(),
+              lang: this.lang,
+              textSizeIndex: this.textSizeIndex,
+            });
+            if (permissionDiffs(this.current()!.entry!.permission!).length > 0) {
+              this.PermissionDiffPreview();
+            }
+          }
+          .width('100%');
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 240 })
+        .align(Alignment.Top)
+        .scrollBar(BarState.Auto);
+      }
+
       if (this.inSheet && this.current()!.kind === 'permission' && this.current()!.entry?.permission !== undefined) {
-        this.SheetPermissionPreview(this.current()!.entry!.permission!);
+        this.SheetPermissionPreview();
       }
 
       if (this.current()!.kind === 'permission' && this.current()!.entry?.permission !== undefined &&
@@ -1150,9 +1707,13 @@ export struct RequestDock {
         Scroll() {
           AskedAccessRows({
             permission: this.current()!.entry!.permission!,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
+            expanded: this.accessOpen(this.current()!.entry!.permission!),
+            onExpandedChange: (open: boolean): void => {
+              this.setAccessOpen(this.current()!.entry!.permission!, open);
+            },
           });
         }
         .width('100%')
@@ -1165,7 +1726,7 @@ export struct RequestDock {
         Scroll() {
           MarkdownText({
             blocks: parseMarkdown(this.current()!.entry!.permission!.plan!.markdown),
-            palette: this.palette,
+            palette: this.approvalPalette(),
             language: this.lang,
             textSizeIndex: this.textSizeIndex,
             onOpenArtifactLink: this.onOpenArtifactLink,
@@ -1175,21 +1736,21 @@ export struct RequestDock {
         .constraintSize({ maxHeight: 160 })
         .scrollBar(BarState.Off)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .backgroundColor(this.palette.planPaper)
+        .backgroundColor(this.approvalPalette().planPaper)
         .borderRadius(11)
-        .border({ width: 0.5, color: this.palette.lineSubtle });
+        .border({ width: 0.5, color: this.approvalPalette().lineSubtle });
       }
 
         if (this.current()!.kind === 'memory' && this.current()!.entry?.memoryWrite?.layer === 'global') {
           Row({ space: 5 }) {
-            YuyuIcon({ icon: 'globe', iconSize: 12, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'globe', iconSize: 12, tint: this.approvalPalette().ink2 });
             Text(botV2Strings(this.lang).globalMemoryAlwaysAsks)
               .fontSize(scaledFont(11.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink2);
+              .fontColor(this.approvalPalette().ink2);
           }
           .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-          .backgroundColor(this.palette.subtle)
+          .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(999)
           .alignSelf(ItemAlign.Start);
         }
@@ -1197,7 +1758,7 @@ export struct RequestDock {
         if (this.dockError.length > 0) {
           Text(this.dockError)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
-            .fontColor(this.palette.danger)
+            .fontColor(this.approvalPalette().danger)
             .width('100%');
         }
 
@@ -1209,11 +1770,11 @@ export struct RequestDock {
               placeholder: requestStrings(this.lang).keepPlanningPlaceholder,
             })
               .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.ink)
-              .placeholderColor(this.palette.faint)
-              .backgroundColor(this.palette.card)
+              .fontColor(this.approvalPalette().ink)
+              .placeholderColor(this.approvalPalette().faint)
+              .backgroundColor(this.approvalPalette().card)
               .borderRadius(11)
-              .border({ width: 0.5, color: this.palette.line })
+              .border({ width: 0.5, color: this.approvalPalette().line })
               .constraintSize({ minHeight: 48, maxHeight: 110 })
               .onChange((val: string): void => { this.planFeedback = val; });
 
@@ -1222,9 +1783,9 @@ export struct RequestDock {
                 .layoutWeight(1)
                 .height(40)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .fontColor(this.palette.ink2)
-                .backgroundColor(this.palette.card)
-                .border({ width: 0.5, color: this.palette.line })
+                .fontColor(this.approvalPalette().ink2)
+                .backgroundColor(this.approvalPalette().card)
+                .border({ width: 0.5, color: this.approvalPalette().line })
                 .borderRadius(12)
                 .enabled(!this.isReqBusy(this.current()!.id))
                 .onClick((): void => { this.planKeepMode = false; });
@@ -1234,7 +1795,7 @@ export struct RequestDock {
                   if (this.isActionSpinning(this.current()!.id, 'plan:feedback')) {
                     TurnDots({
                       phase: 'chase',
-                      color: this.palette.primaryInk,
+                      color: this.approvalPalette().primaryInk,
                       dotGridSize: 13,
                       reduceMotion: this.store.reduceMotion,
                     });
@@ -1242,70 +1803,89 @@ export struct RequestDock {
                   Text(requestStrings(this.lang).sendFeedback)
                     .fontSize(scaledFont(13.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk);
+                    .fontColor(this.approvalPalette().primaryInk);
                 }
               }
                 .layoutWeight(2)
                 .height(40)
-                .backgroundColor(this.palette.primaryBg)
+                .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(12)
                 .enabled(this.online && !this.isReqBusy(this.current()!.id) && this.planFeedback.trim().length > 0)
                 .onClick((): void => { void this.submitPlanFeedback(this.current()!); });
             }
             .width('100%');
           } else {
-            if (planBuildOptions(this.current()!.entry!.permission!.options).length > 1) {
-              Flex({ wrap: FlexWrap.Wrap }) {
-                ForEach(planBuildOptions(this.current()!.entry!.permission!.options), (opt: PermissionOption) => {
-                  Text(planOptionLabel(opt, this.lang))
-                    .fontSize(scaledFont(12.5, this.textSizeIndex))
-                    .fontWeight(this.planOptionId === opt.optionId ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.planOptionId === opt.optionId ? this.palette.control : this.palette.ink2)
-                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                    .margin({ right: 6, bottom: 6 })
-                    .backgroundColor(this.planOptionId === opt.optionId ? this.palette.controlTint : this.palette.card)
-                    .border({
-                      width: 0.75,
-                      color: this.planOptionId === opt.optionId ? this.palette.control : this.palette.line,
-                    })
-                    .borderRadius(10)
-                    .onClick((): void => { this.planOptionId = opt.optionId; });
-                }, (opt: PermissionOption): string => opt.optionId);
-              }
-              .width('100%');
-            }
-
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 6 }) {
-                if (this.isActionSpinning(this.current()!.id, 'plan:build')) {
-                  TurnDots({
-                    phase: 'chase',
-                    color: this.palette.primaryInk,
-                    dotGridSize: 14,
-                    reduceMotion: this.store.reduceMotion,
-                  });
+            if (this.planCardInSight(this.current()!)) {
+              if (planBuildOptions(this.current()!.entry!.permission!.options).length > 1) {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(planBuildOptions(this.current()!.entry!.permission!.options), (opt: PermissionOption) => {
+                    Text(planOptionLabel(opt, this.lang))
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontWeight(this.planOptionId === opt.optionId ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.planOptionId === opt.optionId ? this.approvalPalette().control : this.approvalPalette().ink2)
+                      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                      .margin({ right: 6, bottom: 6 })
+                      .backgroundColor(this.planOptionId === opt.optionId ? this.approvalPalette().controlTint : this.approvalPalette().card)
+                      .border({
+                        width: 0.75,
+                        color: this.planOptionId === opt.optionId ? this.approvalPalette().control : this.approvalPalette().line,
+                      })
+                      .borderRadius(10)
+                      .onClick((): void => { this.planOptionId = opt.optionId; });
+                  }, (opt: PermissionOption): string => `${opt.optionId}-${opt.label}`);
                 }
-                Text(requestStrings(this.lang).startBuilding)
-                  .fontSize(scaledFont(14.5, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryInk);
+                .width('100%');
               }
+
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 6 }) {
+                  if (this.isActionSpinning(this.current()!.id, 'plan:build')) {
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.approvalPalette().primaryInk,
+                      dotGridSize: 14,
+                      reduceMotion: this.store.reduceMotion,
+                    });
+                  }
+                  Text(requestStrings(this.lang).startBuilding)
+                    .fontSize(scaledFont(14.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.approvalPalette().primaryInk);
+                }
+              }
+                .width('100%')
+                .height(44)
+                .backgroundColor(this.approvalPalette().primaryBg)
+                .borderRadius(13)
+                .opacity(this.isDockCooling(this.current()!) ? 0.45 : 1)
+                .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isDockCooling(this.current()!))
+                .onClick((): void => { void this.submitPlanBuild(this.current()!); });
+            } else {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 6 }) {
+                  YuyuIcon({ icon: 'eye', iconSize: 16, tint: this.approvalPalette().primaryInk });
+                  Text(requestStrings(this.lang).open)
+                    .fontSize(scaledFont(14.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.approvalPalette().primaryInk);
+                }
+              }
+                .width('100%')
+                .height(44)
+                .backgroundColor(this.approvalPalette().primaryBg)
+                .borderRadius(13)
+                .enabled(!this.isReqBusy(this.current()!.id))
+                .onClick((): void => { this.onOpenRequest(this.current()!.entry?.id ?? this.current()!.id); });
             }
-              .width('100%')
-              .height(44)
-              .backgroundColor(this.palette.primaryBg)
-              .borderRadius(13)
-              .enabled(this.online && !this.isReqBusy(this.current()!.id))
-              .onClick((): void => { void this.submitPlanBuild(this.current()!); });
 
             if (planFeedbackOption(this.current()!.entry!.permission!.options) !== undefined) {
               Button(requestStrings(this.lang).keepPlanning)
                 .width('100%')
                 .height(38)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .fontColor(this.palette.ink)
-                .backgroundColor(this.palette.card)
-                .border({ width: 0.5, color: this.palette.line })
+                .fontColor(this.approvalPalette().ink)
+                .backgroundColor(this.approvalPalette().card)
+                .border({ width: 0.5, color: this.approvalPalette().line })
                 .borderRadius(12)
                 .enabled(this.online && !this.isReqBusy(this.current()!.id))
                 .onClick((): void => { this.planKeepMode = true; });
@@ -1323,16 +1903,16 @@ export struct RequestDock {
                     .textAlign(TextAlign.Center)
                     .fontSize(scaledFont(12, this.textSizeIndex))
                     .fontWeight(this.pubVisibility === vis ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.pubVisibility === vis ? this.palette.ink : this.palette.ink3)
+                    .fontColor(this.pubVisibility === vis ? this.approvalPalette().ink : this.approvalPalette().ink3)
                     .padding({ top: 5, bottom: 5 })
-                    .backgroundColor(this.pubVisibility === vis ? this.palette.card : Color.Transparent)
+                    .backgroundColor(this.pubVisibility === vis ? this.approvalPalette().card : Color.Transparent)
                     .borderRadius(8)
                     .onClick((): void => { this.pubVisibility = vis; });
                 }, (vis: MarketPublishVisibility): string => vis);
               }
               .width('100%')
               .padding(3)
-              .backgroundColor(this.palette.subtle)
+              .backgroundColor(this.approvalPalette().subtle)
               .borderRadius(10);
             }
 
@@ -1341,10 +1921,10 @@ export struct RequestDock {
               Row({ space: 4 }) {
                 Text('@')
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
-                  .fontColor(this.palette.ink3);
+                  .fontColor(this.approvalPalette().ink3);
                 TextInput({ text: this.pubHandle, placeholder: 'handle' })
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
-                  .fontColor(this.palette.ink)
+                  .fontColor(this.approvalPalette().ink)
                   .backgroundColor(Color.Transparent)
                   .layoutWeight(1)
                   .onChange((v: string): void => {
@@ -1354,8 +1934,8 @@ export struct RequestDock {
               }
               .width('100%')
               .padding({ left: 10, right: 10, top: 2, bottom: 2 })
-              .backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line })
+              .backgroundColor(this.approvalPalette().card)
+              .border({ width: 0.5, color: this.approvalPalette().line })
               .borderRadius(10);
             }
 
@@ -1365,9 +1945,9 @@ export struct RequestDock {
                 placeholder: requestStrings(this.lang).releaseNotesPlaceholder,
               })
                 .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontColor(this.palette.ink)
-                .backgroundColor(this.palette.card)
-                .border({ width: 0.5, color: this.palette.line })
+                .fontColor(this.approvalPalette().ink)
+                .backgroundColor(this.approvalPalette().card)
+                .border({ width: 0.5, color: this.approvalPalette().line })
                 .borderRadius(10)
                 .onChange((v: string): void => { this.pubNotes = v; });
             }
@@ -1379,7 +1959,7 @@ export struct RequestDock {
                     phase: 'chase',
                     color: this.current()!.entry!.marketPublish!.action === 'unlist' ||
                       this.current()!.entry!.marketPublish!.action === 'delete'
-                      ? this.palette.dangerStrong : this.palette.primaryInk,
+                      ? this.approvalPalette().dangerStrong : this.approvalPalette().primaryInk,
                     dotGridSize: 14,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -1393,16 +1973,17 @@ export struct RequestDock {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.current()!.entry!.marketPublish!.action === 'unlist' ||
                     this.current()!.entry!.marketPublish!.action === 'delete'
-                    ? this.palette.dangerStrong : this.palette.primaryInk);
+                    ? this.approvalPalette().dangerStrong : this.approvalPalette().primaryInk);
               }
             }
               .width('100%')
               .height(44)
               .backgroundColor(this.current()!.entry!.marketPublish!.action === 'unlist' ||
                 this.current()!.entry!.marketPublish!.action === 'delete'
-                ? this.palette.dangerTint : this.palette.primaryBg)
+                ? this.approvalPalette().dangerTint : this.approvalPalette().primaryBg)
               .borderRadius(13)
-              .enabled(this.online && !this.isReqBusy(this.current()!.id))
+              .opacity(this.isDockCooling(this.current()!) ? 0.45 : 1)
+              .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isDockCooling(this.current()!))
               .onClick((): void => { void this.submitPublish(this.current()!, 'confirm'); });
 
             Button({ type: ButtonType.Normal }) {
@@ -1410,20 +1991,20 @@ export struct RequestDock {
                 if (this.isActionSpinning(this.current()!.id, 'publish:later')) {
                   TurnDots({
                     phase: 'chase',
-                    color: this.palette.ink2,
+                    color: this.approvalPalette().ink2,
                     dotGridSize: 13,
                     reduceMotion: this.store.reduceMotion,
                   });
                 }
                 Text(requestStrings(this.lang).notNow)
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
-                  .fontColor(this.palette.ink2);
+                  .fontColor(this.approvalPalette().ink2);
               }
             }
               .width('100%')
               .height(38)
-              .backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line })
+              .backgroundColor(this.approvalPalette().card)
+              .border({ width: 0.5, color: this.approvalPalette().line })
               .borderRadius(12)
               .enabled(this.online && !this.isReqBusy(this.current()!.id))
               .onClick((): void => { void this.submitPublish(this.current()!, 'later'); });
@@ -1436,7 +2017,7 @@ export struct RequestDock {
                 if (this.isActionSpinning(this.current()!.id, 'report:send')) {
                   TurnDots({
                     phase: 'chase',
-                    color: this.palette.primaryInk,
+                    color: this.approvalPalette().primaryInk,
                     dotGridSize: 14,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -1446,14 +2027,15 @@ export struct RequestDock {
                   : requestStrings(this.lang).sendToKettu)
                   .fontSize(scaledFont(14.5, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryInk);
+                  .fontColor(this.approvalPalette().primaryInk);
               }
             }
               .width('100%')
               .height(44)
-              .backgroundColor(this.palette.primaryBg)
+              .backgroundColor(this.approvalPalette().primaryBg)
               .borderRadius(13)
-              .enabled(this.online && !this.isReqBusy(this.current()!.id))
+              .opacity(this.isDockCooling(this.current()!) ? 0.45 : 1)
+              .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isDockCooling(this.current()!))
               .onClick((): void => { void this.submitReport(this.current()!, true); });
 
             Button({ type: ButtonType.Normal }) {
@@ -1461,20 +2043,20 @@ export struct RequestDock {
                 if (this.isActionSpinning(this.current()!.id, 'report:skip')) {
                   TurnDots({
                     phase: 'chase',
-                    color: this.palette.danger,
+                    color: this.approvalPalette().danger,
                     dotGridSize: 13,
                     reduceMotion: this.store.reduceMotion,
                   });
                 }
                 Text(requestStrings(this.lang).dontSend)
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
-                  .fontColor(this.palette.danger);
+                  .fontColor(this.approvalPalette().danger);
               }
             }
               .width('100%')
               .height(38)
-              .backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line })
+              .backgroundColor(this.approvalPalette().card)
+              .border({ width: 0.5, color: this.approvalPalette().line })
               .borderRadius(12)
               .enabled(this.online && !this.isReqBusy(this.current()!.id))
               .onClick((): void => { void this.submitReport(this.current()!, false); });
@@ -1486,7 +2068,7 @@ export struct RequestDock {
             answerState: this.activeExtensionChangeAnswerState(),
             online: this.online,
             dockBusy: this.busy,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
             onSubmit: (decision: ExtensionChangeDecision): void => {
@@ -1502,7 +2084,7 @@ export struct RequestDock {
             sessionId: this.sessionId,
             hostId: this.hostId,
             entry: this.current()!.entry!.routineChange!,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             busy: this.isReqBusy(this.current()!.id),
             onDecision: (decision: RoutineChangeDecision): void => {
@@ -1514,24 +2096,27 @@ export struct RequestDock {
             entry: this.current()!.entry!.sshAccess!,
             online: this.online,
             busy: this.isReqBusy(this.current()!.id),
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
             onSubmit: (decision: SshAccessDecision, durationMinutes?: SshLeaseDurationMinutes): void => {
               void this.submitSshAccess(this.current()!, decision, durationMinutes);
             },
+                      isDark: this.isDark,
           });
         } else if (this.current()!.kind === 'ssh_exec' && this.current()!.entry?.sshExec !== undefined) {
           SshExecDock({
             entry: this.current()!.entry!.sshExec!,
+            inSheet: this.inSheet,
             online: this.online,
             busy: this.isReqBusy(this.current()!.id),
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
             onSubmit: (decision: SshExecDecision, canary?: boolean, canaryAlias?: string): void => {
               void this.submitSshExec(this.current()!, decision, canary, canaryAlias);
             },
+                      isDark: this.isDark,
           });
         } else if (this.current()!.kind === 'decision' && this.currentDecisionEntry() !== undefined) {
           DecisionDock({
@@ -1542,7 +2127,7 @@ export struct RequestDock {
             online: this.online,
             busy: this.isReqBusy(this.current()!.id),
             spinnerAction: this.spinningActionFor(this.current()!.id),
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
             onOpenCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
@@ -1555,14 +2140,16 @@ export struct RequestDock {
         } else if (this.current()!.kind === 'ssh_rollout' && this.current()!.entry?.sshExec !== undefined) {
           SshRolloutDock({
             entry: this.current()!.entry!.sshExec!,
+            inSheet: this.inSheet,
             online: this.online,
             busy: this.isReqBusy(this.current()!.id),
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
             onSubmit: (decision: SshRolloutDecision): void => {
               void this.submitSshRollout(this.current()!, decision);
             },
+                      isDark: this.isDark,
           });
         } else {
           if (this.current()!.kind === 'file_access' && this.current()!.entry?.fileAccess !== undefined) {
@@ -1573,7 +2160,7 @@ export struct RequestDock {
                     YuyuIcon({
                       icon: this.current()!.entry!.fileAccess!.hasDirectory === true ? 'folder' : 'file',
                       iconSize: 13,
-                      tint: this.palette.ink3,
+                      tint: this.approvalPalette().ink3,
                     });
                     Text(describeFileAccessPath(
                       p,
@@ -1582,28 +2169,28 @@ export struct RequestDock {
                     ).name)
                       .fontSize(scaledFont(12.5, this.textSizeIndex))
                       .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.ink)
+                      .fontColor(this.approvalPalette().ink)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .layoutWeight(1);
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Center);
-                }, (_p: string, idx: number): string => `fa-dock-${idx}`);
+                }, (p: string, idx: number): string => `fa-dock-${idx}-${p}`);
               }
               Row({ space: 6 }) {
-                YuyuIcon({ icon: 'computer', iconSize: 13, tint: this.palette.control });
+                YuyuIcon({ icon: 'computer', iconSize: 13, tint: this.approvalPalette().control });
                 Text(requestStrings(this.lang).fileAccessAway
                   .replace('{host}', this.hostName.length > 0 ? this.hostName : requestStrings(this.lang).fileAccessThisMac))
                   .fontSize(scaledFont(12.5, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control)
+                  .fontColor(this.approvalPalette().control)
                   .layoutWeight(1);
               }
               .width('100%')
               .padding({ left: 9, right: 9, top: 7, bottom: 7 })
               .borderRadius(10)
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(this.approvalPalette().controlTint)
               .alignItems(VerticalAlign.Center);
             }
             .width('100%')
@@ -1611,82 +2198,651 @@ export struct RequestDock {
           } else if (this.current()!.kind === 'surface' &&
             this.current()!.entry?.surfaceAccess?.browserUpload !== undefined &&
             this.current()!.entry!.surfaceAccess!.browserUpload!.files.length > 0) {
-            Column({ space: 4 }) {
-              ForEach(this.current()!.entry!.surfaceAccess!.browserUpload!.files.slice(0, 3), (f: SurfaceAccessUploadFile, idx: number) => {
-                Row({ space: 6 }) {
-                  YuyuIcon({ icon: 'file', iconSize: 13, tint: this.palette.ink3 });
-                  Text(f.name)
-                    .fontSize(scaledFont(12.5, this.textSizeIndex))
-                    .fontFamily(MONO_FONT_FAMILY)
-                    .fontColor(this.palette.ink)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .layoutWeight(1);
-                  if (f.size !== undefined && f.size >= 0) {
-                    Text(formatRequestBytes(f.size))
-                      .fontSize(scaledFont(11.5, this.textSizeIndex))
-                      .fontColor(this.palette.ink3);
-                  }
+            Column({ space: 5 }) {
+              Text(formatFileCount(this.current()!.entry!.surfaceAccess!.browserUpload!.files.length, this.lang))
+                .fontSize(scaledFont(11.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.approvalPalette().ink2)
+                .alignSelf(ItemAlign.Start);
+              Scroll() {
+                Column({ space: 4 }) {
+                  ForEach(this.current()!.entry!.surfaceAccess!.browserUpload!.files.slice(0, this.uploadFilesExpanded(this.current()!) ? this.current()!.entry!.surfaceAccess!.browserUpload!.files.length : BROWSER_UPLOAD_PREVIEW_LIMIT),
+                    (f: SurfaceAccessUploadFile, idx: number) => {
+                      Row({ space: 6 }) {
+                        YuyuIcon({ icon: 'file', iconSize: 13, tint: this.approvalPalette().ink3 });
+                        Text(visibleText(f.name))
+                          .fontSize(scaledFont(12.5, this.textSizeIndex))
+                          .fontFamily(MONO_FONT_FAMILY)
+                          .fontColor(this.approvalPalette().ink)
+                          .wordBreak(WordBreak.BREAK_ALL)
+                          .layoutWeight(1);
+                        if (f.size !== undefined && f.size >= 0) {
+                          Text(formatRequestBytes(f.size))
+                            .fontSize(scaledFont(11.5, this.textSizeIndex))
+                            .fontColor(this.approvalPalette().ink3);
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Top);
+                    }, (f: SurfaceAccessUploadFile, idx: number): string => `bu-dock-${idx}-${f.name}-${f.size ?? ''}`);
                 }
-                .width('100%')
-                .alignItems(VerticalAlign.Center);
-              }, (_f: SurfaceAccessUploadFile, idx: number): string => `bu-dock-${idx}`);
+                .width('100%');
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 200 })
+              .scrollBar(BarState.Auto);
+
+              if (this.current()!.entry!.surfaceAccess!.browserUpload!.files.length > BROWSER_UPLOAD_PREVIEW_LIMIT) {
+                Text(this.uploadFilesExpanded(this.current()!)
+                  ? sessionStrings(this.lang).showLess
+                  : yuyuUiCopy(this.lang).showAllCount.replace(
+                    '{n}', String(this.current()!.entry!.surfaceAccess!.browserUpload!.files.length)))
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.approvalPalette().control)
+                  .padding({ top: 2, bottom: 2 })
+                  .alignSelf(ItemAlign.Start)
+                  .onClick((): void => {
+                    this.uploadFilesExpandedKey = this.uploadFilesExpanded(this.current()!) ? '' : this.current()!.id;
+                  });
+              }
             }
             .width('100%')
             .padding(8)
             .borderRadius(10)
-            .backgroundColor(this.palette.subtle);
+            .backgroundColor(this.approvalPalette().subtle);
+          } else if (this.current()!.kind === 'project_hooks' && this.current()!.entry?.projectHooks !== undefined) {
+            Scroll() {
+              ExpandableCode({
+                content: entryCommandText(this.current()!.entry),
+                open: this.targetOpen(),
+                palette: this.approvalPalette(),
+                lang: this.lang,
+                textSizeIndex: this.textSizeIndex,
+                onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+              });
+            }
+            .width('100%')
+            .constraintSize({ maxHeight: 200 })
+            .align(Alignment.Top)
+            .scrollBar(BarState.Auto)
+            .padding(10)
+            .backgroundColor(this.approvalPalette().codeBlock)
+            .borderRadius(11);
           } else if (this.current()!.kind === 'mcp_change' && this.current()!.entry?.mcpChange !== undefined) {
             McpChangeDock({
               entry: this.current()!.entry!.mcpChange!,
-              palette: this.palette,
+              open: this.targetOpen(),
+              onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+              palette: this.approvalPalette(),
               lang: this.lang,
               textSizeIndex: this.textSizeIndex,
             });
           } else if (this.current()!.kind === 'project_mcp' && this.current()!.entry?.projectMcp !== undefined) {
             ProjectSettingsDock({
               entry: this.current()!.entry!.projectMcp!,
-              palette: this.palette,
+              agentName: this.agentName,
+              open: this.targetOpen(),
+              onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+              palette: this.approvalPalette(),
               lang: this.lang,
               textSizeIndex: this.textSizeIndex,
             });
-          } else if (this.current()!.kind === 'bot_target_access' && this.botTargetGrantLevels().length > 1) {
-            Column({ space: 5 }) {
-              Text(requestStrings(this.lang).botGrantLevelLabel)
-                .fontSize(scaledFont(11.5, this.textSizeIndex))
-                .fontColor(this.palette.ink3)
-                .alignSelf(ItemAlign.Start);
-              Row({ space: 4 }) {
-                ForEach(this.botTargetGrantLevels(), (lvl: BotGrantLevel) => {
-                  Text(grantLevelTitle(lvl, this.lang))
+          } else if (this.current()!.kind === 'bot_target_access' && this.current()!.entry?.botTargetAccess !== undefined) {
+            if (this.current()!.entry!.botTargetAccess!.handoff !== undefined) {
+              Column({ space: 6 }) {
+                Text(`${visibleText(this.current()!.entry!.botTargetAccess!.botName)} → ${visibleText(handoffTargetDisplay(this.current()!.entry!.botTargetAccess!.handoff!))}`)
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink3)
+                  .width('100%');
+                Scroll() {
+                  ExpandableCode({
+                    content: this.current()!.entry!.botTargetAccess!.handoff!.text,
+                    open: this.targetOpen(),
+                    palette: this.approvalPalette(),
+                    lang: this.lang,
+                    textSizeIndex: this.textSizeIndex,
+                    onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+                  });
+                }
+                .width('100%')
+                .constraintSize({ maxHeight: 200 })
+                .align(Alignment.Top)
+                .scrollBar(BarState.On);
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(10)
+              .borderRadius(11)
+              .backgroundColor(this.approvalPalette().codeBlock);
+            } else {
+              Column({ space: 6 }) {
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    Text(`${visibleInlineText(this.current()!.entry!.botTargetAccess!.hostName)} · ${this.botTargetScopeLabel()}`)
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.current()!.entry!.botTargetAccess!.requestedProjectPath === undefined
+                        ? this.approvalPalette().warning : this.approvalPalette().ink)
+                      .layoutWeight(1);
+                    Text(grantLevelTitle(this.botGrantLevel, this.lang))
+                      .fontSize(scaledFont(11.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.approvalPalette().ink)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(999)
+                      .backgroundColor(this.approvalPalette().card);
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center);
+
+                  if (this.current()!.entry!.botTargetAccess!.requestedProjectPath !== undefined &&
+                    this.current()!.entry!.botTargetAccess!.requestedProjectPath!.length > 0) {
+                    Text(visibleInlineText(this.current()!.entry!.botTargetAccess!.requestedProjectPath!))
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontFamily(MONO_FONT_FAMILY)
+                      .fontColor(this.approvalPalette().ink2)
+                      .wordBreak(WordBreak.BREAK_ALL)
+                      .width('100%');
+                  }
+
+                  if (this.current()!.entry!.botTargetAccess!.reason.length > 0) {
+                    Text(visibleText(this.current()!.entry!.botTargetAccess!.reason))
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontColor(this.approvalPalette().ink2)
+                      .width('100%');
+                  }
+                  if (this.current()!.entry!.botTargetAccess!.unknownLevel === true) {
+                    Text(approvalCardCopy(this.lang).botChangeUnlistedWarning)
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.approvalPalette().dangerStrong)
+                      .width('100%');
+                  }
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+                .padding(10)
+                .borderRadius(11)
+                .backgroundColor(this.approvalPalette().subtle);
+
+                if (this.botTargetGrantLevels().length > 1) {
+                  Text(requestStrings(this.lang).botGrantLevelLabel)
+                    .fontSize(scaledFont(11.5, this.textSizeIndex))
+                    .fontColor(this.approvalPalette().ink3)
+                    .alignSelf(ItemAlign.Start);
+                  Row({ space: 4 }) {
+                    ForEach(this.botTargetGrantLevels(), (lvl: BotGrantLevel) => {
+                      Text(grantLevelTitle(lvl, this.lang))
+                        .layoutWeight(1)
+                        .textAlign(TextAlign.Center)
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontWeight(this.botGrantLevel === lvl ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(this.botGrantLevel === lvl ? this.approvalPalette().ink : this.approvalPalette().ink3)
+                        .padding({ top: 5, bottom: 5, left: 4, right: 4 })
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .borderRadius(8)
+                        .backgroundColor(this.botGrantLevel === lvl ? this.approvalPalette().card : Color.Transparent)
+                        .onClick((): void => { this.botGrantLevel = lvl; });
+                    }, (lvl: BotGrantLevel): string => lvl);
+                  }
+                  .width('100%')
+                  .padding(3)
+                  .borderRadius(10)
+                  .backgroundColor(this.approvalPalette().subtle);
+                }
+              }
+              .width('100%');
+            }
+          } else if (this.current()!.kind === 'bot_ssh_access' && this.current()!.entry?.botSshAccess !== undefined) {
+            Column({ space: 6 }) {
+              Column({ space: 4 }) {
+                Row({ space: 6 }) {
+                  Text(visibleInlineText(this.current()!.entry!.botSshAccess!.alias || this.current()!.entry!.botSshAccess!.endpoint))
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.approvalPalette().ink)
+                    .layoutWeight(1);
+                  if (this.current()!.entry!.botSshAccess!.production) {
+                    Text(botV2Strings(this.lang).productionBadge)
+                      .fontSize(scaledFont(10.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.approvalPalette().danger)
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .borderRadius(999)
+                      .backgroundColor(this.approvalPalette().dangerTint);
+                  }
+                  Text(sshLevelTitle(this.botSshGrantLevel, this.lang))
+                    .fontSize(scaledFont(11.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.botSshGrantLevel === 'exec'
+                      ? this.approvalPalette().warning : this.approvalPalette().ink)
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .borderRadius(999)
+                    .backgroundColor(this.botSshGrantLevel === 'exec'
+                      ? this.approvalPalette().warningTint : this.approvalPalette().card);
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center);
+
+                if (this.current()!.entry!.botSshAccess!.endpoint.length > 0) {
+                  Text(visibleInlineText(this.current()!.entry!.botSshAccess!.endpoint))
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.approvalPalette().ink2)
+                    .wordBreak(WordBreak.BREAK_ALL)
+                    .width('100%');
+                }
+
+                if (this.current()!.entry!.botSshAccess!.reason.length > 0) {
+                  Text(visibleText(this.current()!.entry!.botSshAccess!.reason))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontColor(this.approvalPalette().ink2)
+                    .width('100%');
+                }
+                if (this.current()!.entry!.botSshAccess!.unknownLevel === true) {
+                  Text(approvalCardCopy(this.lang).botChangeUnlistedWarning)
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.approvalPalette().dangerStrong)
+                    .width('100%');
+                }
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(10)
+              .borderRadius(11)
+              .backgroundColor(this.approvalPalette().subtle);
+
+              if (this.current()!.entry!.botSshAccess!.level === 'exec' &&
+                this.current()!.entry!.botSshAccess!.current === 'none') {
+                Row({ space: 4 }) {
+                  Text(sshLevelTitle('read', this.lang))
                     .layoutWeight(1)
                     .textAlign(TextAlign.Center)
                     .fontSize(scaledFont(12, this.textSizeIndex))
-                    .fontWeight(this.botGrantLevel === lvl ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.botGrantLevel === lvl ? this.palette.ink : this.palette.ink3)
-                    .padding({ top: 5, bottom: 5, left: 4, right: 4 })
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .fontWeight(this.botSshGrantLevel === 'read' ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.botSshGrantLevel === 'read' ? this.approvalPalette().ink : this.approvalPalette().ink3)
+                    .padding({ top: 5, bottom: 5 })
                     .borderRadius(8)
-                    .backgroundColor(this.botGrantLevel === lvl ? this.palette.card : Color.Transparent)
-                    .onClick((): void => { this.botGrantLevel = lvl; });
-                }, (lvl: BotGrantLevel): string => lvl);
+                    .backgroundColor(this.botSshGrantLevel === 'read' ? this.approvalPalette().card : Color.Transparent)
+                    .onClick((): void => { this.botSshGrantLevel = 'read'; });
+                  Text(sshLevelTitle('exec', this.lang))
+                    .layoutWeight(1)
+                    .textAlign(TextAlign.Center)
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontWeight(this.botSshGrantLevel === 'exec' ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.botSshGrantLevel === 'exec' ? this.approvalPalette().ink : this.approvalPalette().ink3)
+                    .padding({ top: 5, bottom: 5 })
+                    .borderRadius(8)
+                    .backgroundColor(this.botSshGrantLevel === 'exec' ? this.approvalPalette().card : Color.Transparent)
+                    .onClick((): void => { this.botSshGrantLevel = 'exec'; });
+                }
+                .width('100%')
+                .padding(3)
+                .borderRadius(10)
+                .backgroundColor(this.approvalPalette().subtle);
               }
-              .width('100%')
-              .padding(3)
-              .borderRadius(10)
-              .backgroundColor(this.palette.subtle);
             }
             .width('100%');
+          } else if (this.inSheet && this.current()!.kind === 'settings' &&
+            this.current()!.entry?.settingsChange !== undefined &&
+            this.current()!.entry!.settingsChange!.items.length > 0) {
+            Scroll() {
+              Column({ space: 8 }) {
+                ForEach(this.current()!.entry!.settingsChange!.items, (it: SettingsChangeItem, idx: number) => {
+                  Column({ space: 3 }) {
+                    Text(visibleText(it.place.length > 0 ? `${it.place} › ${it.name}` : it.name))
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.approvalPalette().ink)
+                      .width('100%');
+                    Row({ space: 6 }) {
+                      Text(visibleText(it.from.text))
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontColor(this.approvalPalette().ink3)
+                        .decoration({ type: TextDecorationType.LineThrough })
+                        .wordBreak(WordBreak.BREAK_ALL)
+                        .constraintSize({ maxWidth: '42%' });
+                      Text('→')
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontColor(this.approvalPalette().ink3);
+                      Text(visibleText(it.to.text))
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.approvalPalette().ink)
+                        .wordBreak(WordBreak.BREAK_ALL)
+                        .layoutWeight(1);
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Top);
+                    if (it.warning !== undefined && it.warning.length > 0) {
+                      Row({ space: 6 }) {
+                        YuyuIcon({ icon: 'alert', iconSize: 13, tint: this.approvalPalette().warning });
+                        Text(visibleText(it.warning))
+                          .fontSize(scaledFont(12, this.textSizeIndex))
+                          .fontColor(this.approvalPalette().warning)
+                          .layoutWeight(1);
+                      }
+                      .width('100%')
+                      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                      .backgroundColor(this.approvalPalette().warningTint)
+                      .borderRadius(8);
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }, (it: SettingsChangeItem, idx: number): string => `dock-sc-${it.id}-${idx}`);
+              }
+              .width('100%');
+            }
+            .width('100%')
+            .constraintSize({ maxHeight: 220 })
+            .scrollBar(BarState.Auto)
+            .padding(10)
+            .borderRadius(11)
+            .backgroundColor(this.approvalPalette().subtle);
+          } else if (this.current()!.kind === 'bot_change' &&
+            this.current()!.entry?.botChange !== undefined) {
+            Scroll() {
+              Column({ space: 6 }) {
+                if ((this.current()!.entry!.botChange!.proposer?.botName?.length ?? 0) > 0) {
+                  Text(botV2Strings(this.lang).proposedBy.replace(
+                    '{name}', visibleText(this.current()!.entry!.botChange!.proposer?.botName ?? '')))
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.approvalPalette().ink2)
+                    .width('100%');
+                }
+                ForEach(this.botChangeSummaryFor(this.current()!.entry!.botChange!).rows, (row: BotChangeDiffRow) => {
+                  Column({ space: 2 }) {
+                    Text(row.label)
+                      .fontSize(scaledFont(11.5, this.textSizeIndex))
+                      .fontColor(this.approvalPalette().ink3)
+                      .width('100%');
+                    if (row.before.length > 0) {
+                      Text(`${approvalCardCopy(this.lang).botChangeBefore}: ${visibleText(row.before)}`)
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontColor(this.approvalPalette().ink3)
+                        .width('100%');
+                      Text(`${approvalCardCopy(this.lang).botChangeNow}: ${visibleText(row.after)}`)
+                        .fontSize(scaledFont(12.5, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.approvalPalette().ink)
+                        .width('100%');
+                    } else {
+                      Text(visibleText(row.after))
+                        .fontSize(scaledFont(12.5, this.textSizeIndex))
+                        .fontColor(this.approvalPalette().ink)
+                        .width('100%');
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }, (row: BotChangeDiffRow): string => `dock-bcr-${row.key}-${row.before}-${row.after}`);
+                if (this.botChangeSummaryFor(this.current()!.entry!.botChange!).grantLines.length > 0) {
+                  Column({ space: 4 }) {
+                    Text(botV2Strings(this.lang).resources)
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontColor(this.approvalPalette().ink3);
+                    ForEach(this.botChangeSummaryFor(this.current()!.entry!.botChange!).grantLines, (gl: BotChangeGrantLine) => {
+                      Row({ space: 6 }) {
+                        Text(visibleInlineText((gl.kind === 'added' ? '+ ' : (gl.kind === 'removed' ? '- ' : '')) + gl.label))
+                          .fontSize(scaledFont(12, this.textSizeIndex))
+                          .fontFamily(MONO_FONT_FAMILY)
+                          .fontColor(gl.kind === 'removed' ? this.approvalPalette().dangerStrong : this.approvalPalette().ink)
+                          .wordBreak(WordBreak.BREAK_ALL)
+                          .layoutWeight(1);
+                        if (gl.grantIndex >= 0 && this.current()!.entry!.botChange!.proposer?.widerGrantIndices?.includes(gl.grantIndex) === true) {
+                          Text(botV2Strings(this.lang).widerThanProposer)
+                            .fontSize(scaledFont(10.5, this.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.approvalPalette().warning)
+                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                            .borderRadius(999)
+                            .backgroundColor(this.approvalPalette().warningTint);
+                        }
+                        Text(gl.kind === 'changed'
+                          ? `${gl.beforeLevel} → ${gl.afterLevel}`
+                          : (gl.grant.kind === 'mcp_tool'
+                            ? botV2Strings(this.lang).alwaysAllowedBadge
+                            : (gl.grant.kind === 'ssh' ? sshLevelTitle(gl.grant.level, this.lang) : grantLevelTitle(gl.grant.level, this.lang))))
+                          .fontSize(scaledFont(10.5, this.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(gl.grant.kind === 'mcp_tool'
+                            ? this.approvalPalette().control
+                            : (gl.grant.kind === 'ssh'
+                              ? sshLevelTone(gl.grant.level, this.approvalPalette()).ink
+                              : grantLevelTone(gl.grant.level, this.approvalPalette()).ink))
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(999)
+                          .backgroundColor(gl.grant.kind === 'mcp_tool'
+                            ? this.approvalPalette().controlTint
+                            : (gl.grant.kind === 'ssh'
+                              ? sshLevelTone(gl.grant.level, this.approvalPalette()).tint
+                              : grantLevelTone(gl.grant.level, this.approvalPalette()).tint));
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Top);
+                    }, (gl: BotChangeGrantLine): string => `dock-${gl.key}`);
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }
+                if (this.botChangeSummaryFor(this.current()!.entry!.botChange!).toolLines.length > 0) {
+                  Column({ space: 4 }) {
+                    Text(approvalCardCopy(this.lang).botChangeToolsLabel)
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontColor(this.approvalPalette().ink3);
+                    ForEach(
+                      this.botChangeSummaryFor(this.current()!.entry!.botChange!).toolLines.slice(
+                        0,
+                        this.targetOpen() ? this.botChangeSummaryFor(this.current()!.entry!.botChange!).toolLines.length : BOT_TOOLS_FOLD_LIMIT,
+                      ),
+                      (tl: BotChangeToolLine) => {
+                        Column({ space: 1 }) {
+                          Text(`${tl.kind === 'added' ? '+ ' : (tl.kind === 'removed' ? '- ' : '')}${botToolKindLabel(tl.toolKind, this.lang)} · ${visibleText(tl.title)}`)
+                            .fontSize(scaledFont(12, this.textSizeIndex))
+                            .fontColor(tl.kind === 'removed' ? this.approvalPalette().dangerStrong : this.approvalPalette().ink)
+                            .width('100%');
+                          if (tl.note.length > 0) {
+                            Text(tl.note)
+                              .fontSize(scaledFont(11.5, this.textSizeIndex))
+                              .fontColor(this.approvalPalette().dangerStrong)
+                              .width('100%');
+                          }
+                        }
+                        .width('100%')
+                        .alignItems(HorizontalAlign.Start);
+                      },
+                      (tl: BotChangeToolLine): string => `dock-${tl.key}`,
+                    );
+                    if (this.botChangeSummaryFor(this.current()!.entry!.botChange!).toolLines.length > BOT_TOOLS_FOLD_LIMIT) {
+                      Text(this.targetOpen() ? requestStrings(this.lang).hideDetails : requestStrings(this.lang).targetOpen)
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.approvalPalette().control)
+                        .padding({ top: 2, bottom: 2 })
+                        .onClick((): void => { this.setTargetOpen(!this.targetOpen()); });
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }
+                if (this.botChangeSummaryFor(this.current()!.entry!.botChange!).roleChanged) {
+                  Column({ space: 4 }) {
+                    if (this.botChangeSummaryFor(this.current()!.entry!.botChange!).roleBefore.length > 0) {
+                      Text(`${approvalCardCopy(this.lang).botChangeRoleLabel} (${approvalCardCopy(this.lang).botChangeBefore})`)
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontColor(this.approvalPalette().ink3);
+                      ExpandableCode({
+                        content: this.botChangeSummaryFor(this.current()!.entry!.botChange!).roleBefore,
+                        open: this.targetOpen(),
+                        palette: this.approvalPalette(),
+                        lang: this.lang,
+                        textSizeIndex: this.textSizeIndex,
+                        onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+                      });
+                    }
+                    Text(this.current()!.entry!.botChange!.before !== undefined
+                      ? `${approvalCardCopy(this.lang).botChangeRoleLabel} (${approvalCardCopy(this.lang).botChangeNow})`
+                      : approvalCardCopy(this.lang).botChangeRoleLabel)
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontColor(this.approvalPalette().ink3);
+                    if (this.botChangeSummaryFor(this.current()!.entry!.botChange!).roleAfter.length > 0) {
+                      ExpandableCode({
+                        content: this.botChangeSummaryFor(this.current()!.entry!.botChange!).roleAfter,
+                        open: this.targetOpen(),
+                        palette: this.approvalPalette(),
+                        lang: this.lang,
+                        textSizeIndex: this.textSizeIndex,
+                        onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+                      });
+                    } else {
+                      Text(approvalCardCopy(this.lang).botChangeNone)
+                        .fontSize(scaledFont(12, this.textSizeIndex))
+                        .fontColor(this.approvalPalette().ink3)
+                        .width('100%');
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }
+                if (this.botChangeSummaryFor(this.current()!.entry!.botChange!).unlistedDiff) {
+                  Text(approvalCardCopy(this.lang).botChangeUnlistedWarning)
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.approvalPalette().dangerStrong)
+                    .width('100%');
+                }
+                if (this.current()!.entry!.botChange!.action === 'delete' &&
+                  (this.current()!.entry!.botChange!.sessions ?? 0) > 0) {
+                  Row({ space: 8 }) {
+                    Text(botStrings(this.lang).sessionsLabel)
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontColor(this.approvalPalette().ink3)
+                      .width(64);
+                    Text((this.current()!.entry!.botChange!.bot.keepSessions !== false
+                      ? yuyuUiCopy(this.lang).keepsHistoricalSessions
+                      : yuyuUiCopy(this.lang).deletesHistoricalSessions)
+                      .replace('{n}', String(this.current()!.entry!.botChange!.sessions ?? 0)))
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.current()!.entry!.botChange!.bot.keepSessions === false
+                        ? this.approvalPalette().danger : this.approvalPalette().ink2)
+                      .layoutWeight(1);
+                  }
+                  .width('100%');
+                }
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start);
+            }
+            .width('100%')
+            .constraintSize({ maxHeight: 220 })
+            .scrollBar(BarState.Auto)
+            .padding(10)
+            .borderRadius(11)
+            .backgroundColor(this.approvalPalette().subtle);
+          } else if (this.inSheet && this.current()!.kind === 'memory' &&
+            this.current()!.entry?.memoryWrite !== undefined) {
+            Column({ space: 6 }) {
+              if (this.current()!.entry!.memoryWrite!.layer === 'bot') {
+                Text(botV2Strings(this.lang).botMemoryProposedNote)
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink3)
+                  .width('100%');
+              }
+              if (this.current()!.entry!.memoryWrite!.draft !== undefined &&
+                (this.current()!.entry!.memoryWrite!.draft!.description.length > 0 ||
+                  this.current()!.entry!.memoryWrite!.draft!.body.length > 0)) {
+                Scroll() {
+                  Column({ space: 5 }) {
+                    if (this.current()!.entry!.memoryWrite!.draft!.description.length > 0) {
+                      Text(visibleText(this.current()!.entry!.memoryWrite!.draft!.description))
+                        .fontSize(scaledFont(12.5, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.approvalPalette().ink)
+                        .width('100%');
+                    }
+                    if (this.current()!.entry!.memoryWrite!.draft!.body.length > 0) {
+                      ExpandableCode({
+                        content: this.current()!.entry!.memoryWrite!.draft!.body,
+                        open: this.targetOpen(),
+                        palette: this.approvalPalette(),
+                        lang: this.lang,
+                        textSizeIndex: this.textSizeIndex,
+                        onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+                      });
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }
+                .width('100%')
+                .constraintSize({ maxHeight: 200 })
+                .scrollBar(BarState.Auto)
+                .padding(10)
+                .borderRadius(11)
+                .backgroundColor(this.approvalPalette().subtle);
+              }
+            }
+            .width('100%');
+          } else if (this.inSheet && this.current()!.kind === 'mcp_ask' &&
+            this.current()!.entry?.permission?.elicitation !== undefined) {
+            Column({ space: 4 }) {
+              if (this.current()!.entry!.permission!.elicitation!.message.length > 0) {
+                Text(visibleText(this.current()!.entry!.permission!.elicitation!.message))
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2)
+                  .width('100%');
+              }
+              if ((this.current()!.entry!.permission!.elicitation!.url?.length ?? 0) > 0) {
+                Text(visibleText(this.current()!.entry!.permission!.elicitation!.url!))
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.approvalPalette().control)
+                  .wordBreak(WordBreak.BREAK_ALL)
+                  .width('100%');
+              }
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(11)
+            .backgroundColor(this.approvalPalette().subtle);
+          } else if (this.inSheet && this.sheetSubjectText(this.current()!).length > 0 &&
+            (previewText(this.sheetSubjectText(this.current()!)).cut ||
+              (this.current()!.kind === 'control' && (this.current()!.entry?.controlAsk?.reason.length ?? 0) > 0))) {
+            Scroll() {
+              ExpandableCode({
+                content: this.sheetSubjectText(this.current()!),
+                open: this.targetOpen(),
+                palette: this.approvalPalette(),
+                lang: this.lang,
+                textSizeIndex: this.textSizeIndex,
+                onOpenChange: (open: boolean): void => {
+                  this.setTargetOpen(open);
+                  if (open) this.armCooldown(requestAnswerId(this.current()));
+                },
+              });
+            }
+            .width('100%')
+            .constraintSize({ maxHeight: 200 })
+            .align(Alignment.Top)
+            .scrollBar(BarState.Auto)
+            .padding(10)
+            .backgroundColor(this.approvalPalette().codeBlock)
+            .borderRadius(11);
           }
 
           // Standard DockActions (primary bar + secondary row + extra options)
           if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.answer.kind === 'starting') {
             Row({ space: 8 }) {
-              TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+              TurnDots({ phase: 'chase', color: this.approvalPalette().control, dotGridSize: 16 });
               Text(requestStrings(this.lang).workflowStarting)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .fontColor(this.palette.ink2);
+                .fontColor(this.approvalPalette().ink2);
             }
             .width('100%')
             .justifyContent(FlexAlign.Center)
@@ -1700,7 +2856,7 @@ export struct RequestDock {
                       if (this.isActionSpinning(this.current()!.id, this.mainAction(this.current()!)!.id)) {
                         TurnDots({
                           phase: 'chase',
-                          color: this.palette.danger,
+                          color: this.approvalPalette().danger,
                           dotGridSize: 14,
                           reduceMotion: this.store.reduceMotion,
                         });
@@ -1708,30 +2864,31 @@ export struct RequestDock {
                         YuyuIcon({
                           icon: this.mainAction(this.current()!)!.icon,
                           iconSize: 16,
-                          tint: this.palette.danger,
+                          tint: this.approvalPalette().danger,
                         });
                       }
                       Text(this.mainAction(this.current()!)!.label)
                         .fontSize(scaledFont(14.5, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.danger)
+                        .fontColor(this.approvalPalette().danger)
                         .maxLines(1);
                     }
                   }
                   .width('100%')
                   .height(44)
-                  .backgroundColor(this.palette.card)
-                  .border({ width: 0.5, color: this.palette.line })
+                  .backgroundColor(this.approvalPalette().card)
+                  .border({ width: 0.5, color: this.approvalPalette().line })
                   .stateStyles({
                     normal: {
-                      .backgroundColor(this.palette.card)
+                      .backgroundColor(this.approvalPalette().card)
                     },
                     pressed: {
-                      .backgroundColor(this.palette.dangerTint)
+                      .backgroundColor(this.approvalPalette().dangerTint)
                     },
                   })
                   .borderRadius(13)
-                  .enabled(this.online && !this.isReqBusy(this.current()!.id))
+                  .opacity(this.isAllowActionCooling(this.current()!, this.mainAction(this.current()!)!.id) ? 0.45 : 1)
+                  .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, this.mainAction(this.current()!)!.id))
                   .onClick((): void => { void this.runAction(this.current()!, this.mainAction(this.current()!)!.id); });
                 } else {
                   Button() {
@@ -1740,7 +2897,7 @@ export struct RequestDock {
                         TurnDots({
                           phase: 'chase',
                           color: this.mainAction(this.current()!)!.dangerMain === true
-                            ? this.palette.dangerStrong : this.palette.primaryInk,
+                            ? this.approvalPalette().dangerStrong : this.approvalPalette().primaryInk,
                           dotGridSize: 14,
                           reduceMotion: this.store.reduceMotion,
                         });
@@ -1749,23 +2906,24 @@ export struct RequestDock {
                           icon: this.mainAction(this.current()!)!.icon,
                           iconSize: 16,
                           tint: this.mainAction(this.current()!)!.dangerMain === true
-                            ? this.palette.dangerStrong : this.palette.primaryInk,
+                            ? this.approvalPalette().dangerStrong : this.approvalPalette().primaryInk,
                         });
                       }
                       Text(this.mainAction(this.current()!)!.label)
                         .fontSize(scaledFont(14.5, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.mainAction(this.current()!)!.dangerMain === true
-                          ? this.palette.dangerStrong : this.palette.primaryInk)
+                          ? this.approvalPalette().dangerStrong : this.approvalPalette().primaryInk)
                         .maxLines(1);
                     }
                   }
                   .width('100%')
                   .height(44)
                   .backgroundColor(this.mainAction(this.current()!)!.dangerMain === true
-                    ? this.palette.dangerTint : this.palette.primaryBg)
+                    ? this.approvalPalette().dangerTint : this.approvalPalette().primaryBg)
                   .borderRadius(13)
-                  .enabled(this.online && !this.isReqBusy(this.current()!.id))
+                  .opacity(this.isAllowActionCooling(this.current()!, this.mainAction(this.current()!)!.id) ? 0.45 : 1)
+                  .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, this.mainAction(this.current()!)!.id))
                   .onClick((): void => { void this.runAction(this.current()!, this.mainAction(this.current()!)!.id); });
                 }
               }
@@ -1778,27 +2936,28 @@ export struct RequestDock {
                         if (this.isActionSpinning(this.current()!.id, act.id)) {
                           TurnDots({
                             phase: 'chase',
-                            color: act.tint ?? this.palette.ink2,
+                            color: act.tint ?? this.approvalPalette().ink2,
                             dotGridSize: 13,
                             reduceMotion: this.store.reduceMotion,
                           });
                         } else {
-                          YuyuIcon({ icon: act.icon, iconSize: 15, tint: act.tint ?? this.palette.ink2 });
+                          YuyuIcon({ icon: act.icon, iconSize: 15, tint: act.tint ?? this.approvalPalette().ink2 });
                         }
                         Text(act.label)
                           .fontSize(scaledFont(13.5, this.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.ink)
+                          .fontColor(this.approvalPalette().ink)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis });
                       }
                     }
                     .layoutWeight(1)
                     .height(38)
-                    .backgroundColor(this.palette.card)
-                    .border({ width: 0.5, color: this.palette.line })
+                    .backgroundColor(this.approvalPalette().card)
+                    .border({ width: 0.5, color: this.approvalPalette().line })
                     .borderRadius(12)
-                    .enabled(this.online && !this.isReqBusy(this.current()!.id))
+                    .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
+                    .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
                     .onClick((): void => { void this.runAction(this.current()!, act.id); });
                   }, (act: DockActionSpec): string => `${this.current()!.id}-${act.id}`);
                 }
@@ -1811,7 +2970,7 @@ export struct RequestDock {
                     if (this.isActionSpinning(this.current()!.id, act.id)) {
                       TurnDots({
                         phase: 'chase',
-                        color: act.tint ?? this.palette.ink2,
+                        color: act.tint ?? this.approvalPalette().ink2,
                         dotGridSize: 13,
                         reduceMotion: this.store.reduceMotion,
                       });
@@ -1819,7 +2978,7 @@ export struct RequestDock {
                       YuyuIcon({
                         icon: act.icon,
                         iconSize: 14,
-                        tint: act.tint ?? this.palette.ink2,
+                        tint: act.tint ?? this.approvalPalette().ink2,
                       });
                     }
                     Text(act.label)
@@ -1827,7 +2986,7 @@ export struct RequestDock {
                       .fontWeight(act.id === KETTU_ALLOW_BOT_MCP_OPTION_ID || act.id === 'allow_permanent_register'
                         ? FontWeight.Medium : FontWeight.Normal)
                       .fontColor(act.id === KETTU_ALLOW_BOT_MCP_OPTION_ID || act.id === 'allow_permanent_register'
-                        ? this.palette.control : this.palette.ink)
+                        ? this.approvalPalette().control : this.approvalPalette().ink)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
                   }
@@ -1835,14 +2994,15 @@ export struct RequestDock {
                 .width('100%')
                 .height(36)
                 .backgroundColor(act.id === KETTU_ALLOW_BOT_MCP_OPTION_ID || act.id === 'allow_permanent_register'
-                  ? this.palette.controlTint : this.palette.card)
+                  ? this.approvalPalette().controlTint : this.approvalPalette().card)
                 .border({
                   width: 0.5,
                   color: act.id === KETTU_ALLOW_BOT_MCP_OPTION_ID || act.id === 'allow_permanent_register'
-                    ? this.palette.control : this.palette.line,
+                    ? this.approvalPalette().control : this.approvalPalette().line,
                 })
                 .borderRadius(11)
-                .enabled(this.online && !this.isReqBusy(this.current()!.id))
+                .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
+                .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
                 .onClick((): void => { void this.runAction(this.current()!, act.id); });
               }, (act: DockActionSpec): string => `${this.current()!.id}-ex-${act.id}`);
             }
@@ -1853,10 +3013,10 @@ export struct RequestDock {
         // Secondary Reply instead pill when pager or countdown took the top-right slot
         if (!this.hideReplyInstead && (this.requests.length > 1 || (this.current()!.expiresAt ?? 0) > 0)) {
           Row({ space: 5 }) {
-            YuyuIcon({ icon: 'keyboard', iconSize: 13, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'keyboard', iconSize: 13, tint: this.approvalPalette().ink3 });
             Text(requestStrings(this.lang).replyInstead)
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink3);
+              .fontColor(this.approvalPalette().ink3);
           }
           .padding({ top: 2, bottom: 2 })
           .onClick((): void => this.onReplyInstead());
@@ -1885,10 +3045,10 @@ export struct RequestDock {
         .width('100%')
         .padding({ left: 13, right: 13, top: 12, bottom: 12 })
         .borderRadius(18)
-        .backgroundColor(this.palette.card)
+        .backgroundColor(this.approvalPalette().card)
         .border({
           width: 0.5,
-          color: this.palette.line,
+          color: this.approvalPalette().line,
         });
       } else {
         Column() {
@@ -1900,11 +3060,11 @@ export struct RequestDock {
         .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
           policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
           colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-          inactiveColor: this.palette.tray,
+          inactiveColor: this.approvalPalette().tray,
         })
         .border({
           width: this.current()!.calm ? 0.5 : 1,
-          color: this.current()!.calm ? this.palette.line : this.palette.attRing,
+          color: this.current()!.calm ? this.approvalPalette().line : this.approvalPalette().attRing,
         })
         .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#1A000000', offsetY: 4 })
         .gesture(

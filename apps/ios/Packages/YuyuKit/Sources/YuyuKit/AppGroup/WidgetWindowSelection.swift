@@ -175,6 +175,16 @@ extension PlanLimit {
     length == Self.sevenDaysMs
   }
 
+  /// When the window runs out at the pace so far, when that is before it resets; nil while there is
+  /// too little of it behind to tell.
+  public func runsOut(now: Double) -> Double? {
+    guard let length, let resetsAt, let used = usedPercent, used >= 20, used < 100, resetsAt > now else { return nil }
+    let passed = length - (resetsAt - now)
+    guard passed > length * 0.1 else { return nil }
+    let at = now + (100 - used) * passed / used
+    return at < resetsAt - length * 0.02 ? at : nil
+  }
+
   /// Short cycle label safe for tight widget columns ("5h", "7d", "30d", "1y"), handling
   /// scoped window ids such as `five_hour_gemini_models`, `seven_day_claude_and_gpt_models`, and
   /// untimed scoped windows such as `gemini_models_usage`.
@@ -196,7 +206,7 @@ extension UsageSnapshot {
   /// Returns the cascading window options available for `accountKey` (or generic defaults when
   /// no specific account is picked).
   public func widgetWindowOptions(accountKey: String?, now: Double) -> [WidgetWindowSelection] {
-    if let accountKey, let account = accounts.first(where: { $0.key == accountKey }) {
+    if let accountKey, let account = account(accountKey) {
       let options = account.widgetWindowOptions(now: now)
       if !options.isEmpty { return options }
     }

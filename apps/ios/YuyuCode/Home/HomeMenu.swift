@@ -57,6 +57,7 @@ struct HomeSessionMenu: View {
           Image(icon: summary.attention == .unread ? .circle : .inbox)
         }
       }
+      FollowMenuItem(subject: .session(hostId: host.id, sessionId: summary.id))
       if !summary.isBotWork {
         Button(action: rename) {
           Label("Rename…", image: .edit)

@@ -75,8 +75,10 @@ struct ProviderAndHarnessSearchTests {
 
   @Test func providerAndAgentSearchScreensUseKeywordAndAliasMatching() throws {
     let providersSource = try Self.iosSource("YuyuCode/Hosts/ModelProvidersPage.swift")
-    let modelMenuSource = try Self.iosSource("YuyuCode/Session/ModelMenu.swift")
+    let agentPanelSource = try Self.iosSource("YuyuCode/Session/AgentPanel.swift")
+    let searchResultsSource = try Self.iosSource("YuyuCode/Search/SearchResults.swift")
     #expect(providersSource.contains(".matchesSearch(query)"))
-    #expect(modelMenuSource.contains("HarnessSearch.matches("))
+    #expect(agentPanelSource.contains("HarnessSearch.matches("))
+    #expect(searchResultsSource.contains("HarnessSearch.matches("))
   }
 }

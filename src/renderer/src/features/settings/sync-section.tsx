@@ -13,6 +13,8 @@ import { Tooltip, TooltipTrigger, TooltipContent } from '@renderer/components/ui
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Bar } from '@renderer/components/ui/bar'
+import { errorMessage } from '@renderer/lib/host'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -44,6 +46,7 @@ import {
   SettingSelect,
   SettingSwitch,
 } from './controls'
+import { syncConflictTitle } from './sync-labels'
 import { syncWaitsFor, useSyncActionError, useSyncFailure } from './sync-text'
 
 function openSyncPluginsInMarketplace(): void {
@@ -81,17 +84,10 @@ export function SyncMasterStatusRow() {
   const isError = state.status === 'error'
   const isWaiting = syncWaitsFor(state) !== null
   const [notice] = unreadPeerConflicts(state)
-  const dotTone = isError
-    ? 'danger'
-    : isWaiting || (notice && !isSyncing)
-      ? 'warn'
-      : isSyncing
-        ? 'info'
-        : state.enabled
-          ? 'ok'
-          : undefined
   const statusHeadline = isError
-    ? failure
+    ? state.lastSyncAt === null
+      ? failure
+      : t('sync.status.withLastSync', { headline: failure, age: ageText })
     : isWaiting
       ? own('sync.waiting.headline')
       : isSyncing
@@ -128,8 +124,17 @@ export function SyncMasterStatusRow() {
         </b>
         <small>
           <span className="ks-meta-line ks-meta-line--status">
-            <span data-kettu-slot="status-dot" className="ks-dot" data-tone={dotTone} aria-hidden />
-            <span>{statusHeadline}</span>
+            {isError ? (
+              <Pill tone="error" className="ks-badge-danger ks-status-pill">
+                {statusHeadline}
+              </Pill>
+            ) : isWaiting || rowView.isPaused || (notice && !isSyncing) ? (
+              <Pill tone="warning" className="ks-badge-warn ks-status-pill">
+                {statusHeadline}
+              </Pill>
+            ) : (
+              <span>{statusHeadline}</span>
+            )}
           </span>
         </small>
       </span>
@@ -187,16 +192,7 @@ export function SyncQuotaRow() {
       </span>
       <span className="ui-sg-control">
         <div className="ks-storage-bar">
-          <div
-            className="ks-storage-track"
-            role="progressbar"
-            aria-label={t('sync.status.quotaName')}
-            aria-valuenow={percent}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <div className="ks-storage-fill" style={{ width: `${percent}%` }} />
-          </div>
+          <Bar className="ks-storage-track" value={percent} label={t('sync.status.quotaName')} />
           <span className="k-fact">{summary}</span>
         </div>
       </span>
@@ -258,15 +254,50 @@ export function SyncPendingConflictsRow() {
         <small>
           {first.remoteDeviceName
             ? t('sync.pending.conflictSummary', {
-                title: first.title,
+                title: syncConflictTitle(t, first),
                 remote: first.remoteDeviceName,
               })
-            : t('sync.pending.conflictSummaryUnnamed', { title: first.title })}
+            : t('sync.pending.conflictSummaryUnnamed', { title: syncConflictTitle(t, first) })}
         </small>
       </span>
       <span className="ui-sg-control">
         <SetButton variant="secondary" size="sm" onClick={openConflict}>
           {t('sync.pending.compareConflicts')}
+        </SetButton>
+      </span>
+    </div>
+  )
+}
+
+/** The items automatic sync leaves out for having gone back and forth between computers. */
+export function SyncPausedItemsRow() {
+  const { t } = useTranslation('settings')
+  const items = useConfigSyncStore((s) => s.state?.pausedItems) ?? []
+  const busy = useConfigSyncStore((s) => s.busy)
+  const syncing = useConfigSyncStore((s) => s.state?.status === 'syncing')
+  const syncNow = useConfigSyncStore((s) => s.syncNow)
+  if (items.length === 0) return null
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>
+          {t('sync.pending.pausedTitle', {
+            count: items.length,
+            names: items.slice(0, 3).join(', '),
+          })}{' '}
+          <Pill className="ks-badge-warn">{t('sync.pending.badgePaused')}</Pill>
+        </b>
+        <small>{t('sync.pending.pausedDesc')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SetButton
+          variant="secondary"
+          size="sm"
+          disabled={syncing || busy !== null}
+          onClick={() => void syncNow().catch(() => {})}
+        >
+          {t('sync.status.syncNow')}
         </SetButton>
       </span>
     </div>
@@ -830,7 +861,7 @@ export function SyncRemoteBotBackupsRow() {
         tone: 'success',
       })
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), undefined, {
+      toast(errorMessage(error), undefined, {
         tone: 'warning',
       })
     }

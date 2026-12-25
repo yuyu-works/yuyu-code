@@ -64,6 +64,18 @@ describe("a folder's project settings & hooks authorization store", () => {
     expect(reloaded.allowed('/other', 'd3', 'opencode')).toBe(false)
   })
 
+  it('flips the skips of one harness alone when it is named', async () => {
+    const store = await answers()
+    store.answer('/repo', 'd-1', 'skip', 'claude-code')
+    store.answer('/repo', 'd-2', 'skip', 'kiro')
+
+    expect(store.allowSkipped('/repo', 'codex')).toBe(false)
+    expect(store.allowSkipped('/repo', 'kiro')).toBe(true)
+    expect(store.allowSkipped('/repo', 'kiro')).toBe(false)
+    expect(store.allowed('/repo', 'd-1', 'claude-code')).toBe(false)
+    expect(store.allowed('/repo', 'd-2', 'kiro')).toBe(true)
+  })
+
   it('removes legacy digest-less skip entries on allowSkipped instead of blindly promoting to all', async () => {
     await mkdir(path.join(dir, 'state'), { recursive: true })
     await writeFile(

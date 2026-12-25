@@ -196,6 +196,7 @@ export struct OverviewResolvedView {
       .width('100%')
       .alignItems(HorizontalAlign.Center);
     }
+    .align(Alignment.Top)
     .width('100%')
     .layoutWeight(1)
     .scrollBar(BarState.Off)
@@ -209,6 +210,7 @@ export struct OverviewResolvedView {
         if (this.botFor(entry) !== undefined) {
           BotAvatarView({
             avatar: this.botFor(entry)!.avatar,
+            customImageUrl: this.store.botAvatarUrl(this.botFor(entry)!.hostId, this.botFor(entry)!.id),
             avatarSize: 30,
             status: 'idle',
             fallbackName: this.botFor(entry)!.name,
@@ -258,12 +260,6 @@ export struct OverviewResolvedView {
           .width('100%');
 
           Row({ space: 5 }) {
-            Column()
-              .width(6)
-              .height(6)
-              .borderRadius(3)
-              .backgroundColor(entry.declined ? this.palette.danger : this.palette.ok);
-
             Text(entry.outcomeLabel)
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)

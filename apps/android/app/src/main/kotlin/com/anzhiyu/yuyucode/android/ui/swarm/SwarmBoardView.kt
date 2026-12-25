@@ -2,11 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.swarm
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,7 +38,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -278,16 +271,6 @@ private fun SwarmBoardFilterBar(
     onSelectFocus: (String?) -> Unit,
 ) {
     val colors = Palette.colors
-    val pulseTransition = rememberInfiniteTransition(label = "swarmBoardLive")
-    val liveAlpha by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "swarmLiveDotAlpha",
-    )
 
     Row(
         modifier = Modifier
@@ -335,24 +318,12 @@ private fun SwarmBoardFilterBar(
         }
 
         if (live) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .alpha(liveAlpha)
-                        .clip(CircleShape)
-                        .background(colors.ok),
-                )
-                Text(
-                    text = YuyuStrings.t("Live"),
-                    style = YuyuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                    color = colors.ink3,
-                    maxLines = 1,
-                )
-            }
+            Text(
+                text = YuyuStrings.t("Live"),
+                style = YuyuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                color = colors.ink3,
+                maxLines = 1,
+            )
         }
     }
 }

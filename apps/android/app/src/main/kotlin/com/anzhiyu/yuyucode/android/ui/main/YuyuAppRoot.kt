@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.main
 import com.anzhiyu.yuyucode.android.ui.common.HeldBackLinkDialog
+import com.anzhiyu.yuyucode.android.ui.common.ProvideThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
@@ -181,6 +182,7 @@ import com.anzhiyu.yuyucode.android.ui.search.SearchScreen
 import com.anzhiyu.yuyucode.android.ui.session.LocalSessionActionBridge
 import com.anzhiyu.yuyucode.android.ui.session.SessionActionBridge
 import com.anzhiyu.yuyucode.android.ui.session.SessionScreen
+import com.anzhiyu.yuyucode.android.ui.session.WorktreeRemovalSheetHost
 import com.anzhiyu.yuyucode.android.ui.settings.YouScreen
 import com.anzhiyu.yuyucode.android.ui.settings.YouSubPageScreen
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmPanelScreen
@@ -286,6 +288,7 @@ fun YuyuAppRoot(
         app = app,
         isMainPhase = ui.phase == AppPhase.Main,
         readingRequests = routeReadsRequests,
+        overviewShown = activeRoute is AppRoute.Overview,
     )
 
     // 使用 remember 稳定顶层导航回调，避免每次 AppUiState 刷新都生成新 lambda 引发子树重组
@@ -572,6 +575,9 @@ fun YuyuAppRoot(
         ExternalPairingPage(app.externalPairing, activity, isOfficialRelay = app.regions::isOfficialOrigin)
         // What the user does about a team, one step at a time.
         TeamErrandPages(app, activity)
+
+        // The question about removing a worktree, wherever it was asked.
+        WorktreeRemovalSheetHost(app = app)
 
         // Global host action error alert isolated so host streaming updates never recompose YuyuAppRoot.
         HostActionErrorDialogHost(hosts = ui.hosts)
@@ -2583,22 +2589,24 @@ private fun SessionRouteWithWorkbenchHost(
         }
     }
 
-    SessionScreen(
-        app = app,
-        host = host,
-        sessionRef = sessionRef,
-        routineRun = routineRun,
-        onBack = onBack,
-        onNavigate = onNavigate,
-        onOpenWorkbench = {
-            if (tabletWorkbench != null) {
-                tabletWorkbench.toggle()
-            } else {
-                phoneWorkbenchOpen = true
-            }
-        },
-        onOpenSwarm = openSwarm,
-    )
+    ProvideThreadRefs(app = app, host = host, onNavigate = onNavigate) {
+        SessionScreen(
+            app = app,
+            host = host,
+            sessionRef = sessionRef,
+            routineRun = routineRun,
+            onBack = onBack,
+            onNavigate = onNavigate,
+            onOpenWorkbench = {
+                if (tabletWorkbench != null) {
+                    tabletWorkbench.toggle()
+                } else {
+                    phoneWorkbenchOpen = true
+                }
+            },
+            onOpenSwarm = openSwarm,
+        )
+    }
 
     if (phoneWorkbenchOpen && tabletWorkbench == null) {
         val hostUi by host.state.collectAsState()

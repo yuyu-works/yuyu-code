@@ -24,6 +24,7 @@ import {
   isPendingBotWorktreeDelivery,
   matchesOverviewHostFilter,
   messageTagToneOf,
+  noteAgentInboxListEvent,
   OVERVIEW_THIS_COMPUTER,
   OverviewRefreshError,
   orderBlockingItems,
@@ -44,11 +45,14 @@ import {
   startAgentInboxListRead,
   summarizeOverviewRefresh,
   undoOverviewSessions,
+  type AgentInboxChangedPayload,
   type AgentInboxStoreState,
   type HomeKeyInput,
   type OverviewDecisionSource,
   type OverviewUndoableHold,
   type OverviewUndoTarget,
+  discardedDeliverySessions,
+  isRecentBotDelivery,
 } from './home-inbox'
 import enOverview from './locales/en/overview.json'
 import zhOverview from './locales/zh-CN/overview.json'
@@ -69,15 +73,6 @@ function makeInboxItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem 
     status: overrides.status ?? 'open',
     ...overrides,
   }
-}
-
-/** A host's whole list in one page. */
-function applyAgentInboxList(
-  state: AgentInboxStoreState,
-  hostId: string | null,
-  items: readonly AgentInboxItem[],
-): AgentInboxStoreState {
-  return applyAgentInboxListPage(state, startAgentInboxListRead(state, hostId), { items })
 }
 
 function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -146,7 +141,70 @@ function baseKeyInput(overrides: Partial<HomeKeyInput> = {}): HomeKeyInput {
   }
 }
 
+/** A host's list that fits in one page. */
+function loadList(
+  state: AgentInboxStoreState,
+  hostId: string | null,
+  items: readonly AgentInboxItem[],
+): AgentInboxStoreState {
+  return applyAgentInboxListPage(state, startAgentInboxListRead(state, hostId), { items })
+}
+
 describe('multi-host agentInbox store reducer', () => {
+  it('keeps what live events said while the pages come in, and drops what no page has', () => {
+    const item = (id: string, overrides: Partial<AgentInboxItem> = {}) =>
+      makeInboxItem({ id, ...overrides })
+    let state = loadList(createEmptyAgentInboxState(), null, [item('gone'), item('late')])
+    state = loadList(state, 'host-b', [item('elsewhere')])
+    const read = startAgentInboxListRead(state, null)
+    const live = (event: AgentInboxChangedPayload) => {
+      noteAgentInboxListEvent(read, event)
+      state = applyAgentInboxEvent(state, null, event)
+    }
+
+    state = applyAgentInboxListPage(state, read, { items: [item('first')], nextCursor: 'more' })
+    // The rest of the last load stays until the last page is in.
+    expect(Object.keys(state.byId).sort()).toEqual(['elsewhere', 'first', 'gone', 'late'])
+
+    live({ item: item('posted', { updatedAt: 3_000 }) })
+    live({ removedId: 'deleted' })
+    const answered = item('answered', {
+      status: 'done',
+      updatedAt: 3_000,
+      done: { answer: 'approve', at: 3_000 },
+    })
+    live({ item: answered })
+
+    // The page was sent before the events, and arrives after them.
+    state = applyAgentInboxListPage(state, read, {
+      items: [item('answered'), item('deleted'), item('late')],
+    })
+    expect(Object.keys(state.byId).sort()).toEqual([
+      'answered',
+      'elsewhere',
+      'first',
+      'late',
+      'posted',
+    ])
+    expect(state.byId.answered).toEqual(answered)
+    expect(state.hosts.deleted).toBeUndefined()
+  })
+
+  it('takes what a page sent before everything was marked read still calls unread as read', () => {
+    let state = createEmptyAgentInboxState()
+    const read = startAgentInboxListRead(state, null)
+    noteAgentInboxListEvent(read, { allRead: true })
+    state = applyAgentInboxEvent(state, null, { allRead: true })
+    const posted = makeInboxItem({ id: 'posted', updatedAt: 3_000 })
+    noteAgentInboxListEvent(read, { item: posted })
+    state = applyAgentInboxEvent(state, null, { item: posted })
+
+    const page = [makeInboxItem({ id: 'known' }), posted]
+    state = applyAgentInboxListPage(state, read, { items: page })
+    expect(state.byId.known?.unread).toBe(false)
+    expect(state.byId.posted?.unread).toBe(true)
+  })
+
   it('replaces items per host, applies scoped events, and drops disconnected hosts', () => {
     let state = createEmptyAgentInboxState()
     const localItem = makeInboxItem({ id: 'ibx-local', createdAt: 2_000, unread: true })
@@ -165,8 +223,8 @@ describe('multi-host agentInbox store reducer', () => {
       done: { answer: 'approve', at: 4_000 },
     })
 
-    state = applyAgentInboxList(state, null, [localItem])
-    state = applyAgentInboxList(state, 'host-mini', [remoteItemA, remoteItemB])
+    state = loadList(state, null, [localItem])
+    state = loadList(state, 'host-mini', [remoteItemA, remoteItemB])
 
     expect(Object.keys(state.byId)).toHaveLength(3)
     expect(state.hosts['ibx-local']).toBeNull()
@@ -330,6 +388,8 @@ describe('blocking-only sidebar badge counter', () => {
         needsYou: true,
         needKinds: ['person'],
       }),
+      // A step's own question counts, though its session has no request (#9780).
+      tQuestion: makeTask({ id: 'tQuestion', needsYou: true, needKinds: ['question'] }),
       tCoveredByStep: makeTask({
         id: 'tCoveredByStep',
         needsYou: true,
@@ -355,9 +415,9 @@ describe('blocking-only sidebar badge counter', () => {
       }),
     }
 
-    // 2 (sWaitLocal) + 1 (sWaitRemote) + 1 (sStepWaiting) + 1 (tOwnNeed) = 5
+    // 2 (sWaitLocal) + 1 (sWaitRemote) + 1 (sStepWaiting) + 1 (tOwnNeed) + 1 (tQuestion) = 6
     // sReadyUnread, sArchived, sArchivedBotChat, tCoveredByStep, tFinishedUnread do NOT count.
-    expect(countBlockingHomeBadge(tasks, sessions, bots)).toBe(5)
+    expect(countBlockingHomeBadge(tasks, sessions, bots)).toBe(6)
     expect(formatHomeBadgeCount(5)).toBe('5')
     expect(formatHomeBadgeCount(99)).toBe('99')
     expect(formatHomeBadgeCount(100)).toBe('99+')
@@ -1234,12 +1294,12 @@ function makeBotRequest(
 describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier grouping, and default tab', () => {
   it('optimistically bulk-archives only open reports across hosts via applyAgentInboxArchiveReports', () => {
     let state = createEmptyAgentInboxState()
-    state = applyAgentInboxList(state, null, [
+    state = loadList(state, null, [
       makeInboxItem({ id: 'rep-auto', kind: 'report', renderKind: 'report', autoGenerated: true }),
       makeInboxItem({ id: 'rep-explicit', kind: 'report', renderKind: 'report' }),
       makeInboxItem({ id: 'hand-off', kind: 'hand_off' }),
     ])
-    state = applyAgentInboxList(state, 'host-b', [
+    state = loadList(state, 'host-b', [
       makeInboxItem({ id: 'rep-remote', kind: 'report', renderKind: 'report' }),
       makeInboxItem({ id: 'fail-remote', kind: 'failed', autoGenerated: true }),
       makeInboxItem({
@@ -1486,14 +1546,14 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
 
   it('scopes bulk archiveReports strictly to the filtered host without touching other hosts', () => {
     let state = createEmptyAgentInboxState()
-    state = applyAgentInboxList(state, null, [
+    state = loadList(state, null, [
       makeInboxItem({ id: 'rep-local', kind: 'report', renderKind: 'report', unread: true }),
       makeInboxItem({ id: 'hand-local', kind: 'hand_off', unread: true }),
     ])
-    state = applyAgentInboxList(state, 'host-b', [
+    state = loadList(state, 'host-b', [
       makeInboxItem({ id: 'rep-b', kind: 'report', renderKind: 'report', unread: true }),
     ])
-    state = applyAgentInboxList(state, 'host-c', [
+    state = loadList(state, 'host-c', [
       makeInboxItem({ id: 'rep-c', kind: 'report', renderKind: 'report', unread: true }),
     ])
 
@@ -2026,13 +2086,13 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     })
 
     let state = createEmptyAgentInboxState()
-    state = applyAgentInboxList(state, null, [localReport])
-    state = applyAgentInboxList(state, 'host-b', [
+    state = loadList(state, null, [localReport])
+    state = loadList(state, 'host-b', [
       remoteReportUnchanged,
       remoteReportLiveUpdated,
       remoteReportRemoved,
     ])
-    state = applyAgentInboxList(state, 'host-c', [remoteReportHostC])
+    state = loadList(state, 'host-c', [remoteReportHostC])
 
     const optimistic = applyAgentInboxArchiveReports(state, { at: 50_000 })
     expect(optimistic.count).toBe(5)
@@ -2136,5 +2196,36 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(zhLive.cancelWorkflowAria).toContain('{{name}}')
     expect(enLive.cancelledToast).toContain('{{name}}')
     expect(zhLive.cancelledToast).toContain('{{name}}')
+  })
+})
+
+describe('Recent deliveries', () => {
+  const discarded = {
+    ...makeBotRequest({
+      id: 'discarded',
+      delivery: makeBotDelivery({
+        choice: 'discard',
+        steps: [{ kind: 'pr', state: 'done', pr: 12 }],
+      }),
+    }),
+    sessionId: 's-discarded',
+  }
+  const merged = {
+    ...makeBotRequest({
+      id: 'merged',
+      delivery: makeBotDelivery({ steps: [{ kind: 'merge', state: 'done', into: 'dev' }] }),
+    }),
+    sessionId: 's-merged',
+  }
+
+  it('leaves out a discarded delivery, with or without a pull request', () => {
+    const plain = makeBotRequest({ id: 'p', delivery: makeBotDelivery({ choice: 'discard' }) })
+    expect([merged, discarded, plain].filter(isRecentBotDelivery)).toEqual([merged])
+  })
+
+  it("leaves out a discarded change's session, unless it delivered something else", () => {
+    expect([...discardedDeliverySessions([discarded, merged])]).toEqual(['s-discarded'])
+    const again = { ...merged, sessionId: 's-discarded' }
+    expect(discardedDeliverySessions([discarded, again]).size).toBe(0)
   })
 })

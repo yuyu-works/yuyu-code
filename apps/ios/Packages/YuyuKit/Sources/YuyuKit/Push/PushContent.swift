@@ -99,7 +99,21 @@ public struct LiveQuickOptions: Codable, Hashable, Sendable {
     var items = Array(rawItems.prefix(Self.maxItems).compactMap { LiveQuickOption(json: $0) })
     if target == .permission {
       for (index, item) in items.enumerated() {
-        items[index].label = PendingPermission.Option(id: item.id, name: item.label, kind: .allowOnce).shownName
+        let inferredKind: PermissionKind? =
+          switch item.style {
+          case .allow: .allowOnce
+          case .deny: .rejectOnce
+          case .recommended: .allowAlways
+          case .normal: nil
+          }
+        if let kind = inferredKind {
+          items[index].label = PendingPermission.Option(id: item.id, name: item.label, kind: kind).shownName
+        } else {
+          items[index].label =
+            item.id == "allow_always"
+            ? item.label
+            : PermissionOptionCopy.title(optionId: item.id) ?? item.label
+        }
       }
     }
     let total = max(obj["total"]?.intValue ?? items.count, items.count)
@@ -264,6 +278,14 @@ public struct ActivityFacts: Hashable, Sendable {
   public var resetsAt: Date?
   /// 当前会话所属的项目目录名，供运行中与结束卡片展示。
   public var projectName: String?
+  /// What a request is about in the agent's words, above the command in the body.
+  public var ask: String?
+  /// What allowing the request leads to beyond the folder.
+  public var caution: String?
+  /// The pull request a finished session opened.
+  public var pullRequest: Int?
+  /// The project's folder is a Git repository.
+  public var projectIsRepo = false
   /// 请求动作类型（如 execute、edit、review），用于展示对应语义图标。
   public var actionKind: String?
   /// 文件编辑请求的新增与删除行数摘要。
@@ -284,6 +306,9 @@ public struct ActivityFacts: Hashable, Sendable {
   public var phase: String?
   /// 运行中会话当前工具类型（如 execute / edit / read / search / fetch）。
   public var activityKind: String?
+  /// The ended turn left work running in the background, and how much when its host counts it.
+  public var waitsOnBackground = false
+  public var backgroundTasks: Int?
   /// Number of concurrent running sessions across visible hosts (>1 shows "+N running").
   public var runningCount: Int?
   /// Permission risk rating when carried by the host push or local Live Activity snapshot.
@@ -341,6 +366,10 @@ public struct ActivityFacts: Hashable, Sendable {
     window = json["label"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     resetsAt = Self.date(json["resetsAt"])
     projectName = json["project"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    ask = json["ask"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    caution = json["caution"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    projectIsRepo = json["repo"]?.boolValue == true
+    pullRequest = json["pullRequest"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
     actionKind = json["actionKind"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     diffAdded = json["diffAdded"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }
     diffRemoved = json["diffRemoved"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }
@@ -352,6 +381,8 @@ public struct ActivityFacts: Hashable, Sendable {
     limitLevel = json["limitLevel"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     phase = json["phase"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     activityKind = json["activityKind"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    backgroundTasks = json["backgroundTasks"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
+    waitsOnBackground = backgroundTasks != nil || json["waitsOnBackground"]?.boolValue == true
     runningCount = json["runningCount"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
     soundScenario = json["soundScenario"]?.stringValue.flatMap(YuyuNotificationSoundScenario.init(rawValue:))
     botId = json["botId"]?.stringValue.flatMap { isPushId($0) ? $0 : nil }

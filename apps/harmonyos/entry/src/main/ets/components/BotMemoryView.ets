@@ -29,6 +29,7 @@ import {
   parseMarkdown,
   resolveMemoryLayerStatus,
   resolveMemoryProvidersConfig,
+  visibleText,
 } from '@yuyu/kit';
 import type {
   BotMemoryProposal,
@@ -60,6 +61,8 @@ import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { BackStep } from './BackStep';
+import { Scrim } from './Scrim';
 
 const BOT_SEARCH_DEBOUNCE_MS: number = 250;
 
@@ -76,6 +79,7 @@ export struct BotMemoryView {
   onOpenHostMemory: (hostId: string) => void = () => {};
   onOpenPlugin: (hostId: string, pluginId: string) => void = () => {};
   onBrowseMemoryPlugins: (hostId: string) => void = () => {};
+  onOpenSession: (fullSessionId: string) => void = () => {};
   onWriteCapabilityChanged: (canWrite: boolean) => void = () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
 
@@ -471,7 +475,7 @@ export struct BotMemoryView {
   }
 
   private async answerProposal(prop: BotMemoryProposal, remember: boolean): Promise<void> {
-    if (!this.hostOnline()) return;
+    if (!this.hostOnline() || remember) return;
     await this.pendingActions.run(
       `prop:${prop.id}:${remember ? 'allow' : 'deny'}`,
       async (): Promise<void> => {
@@ -551,6 +555,7 @@ export struct BotMemoryView {
         Row({ space: 8 }) {
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink });
+            BackStep({ over: false, onBack: (): void => { this.readingEntry = null; } });
           }
           .width(34)
           .height(34)
@@ -685,6 +690,7 @@ export struct BotMemoryView {
           .borderRadius(16)
           .border({ width: 0.5, color: this.palette.line });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .width('100%')
         .padding({ left: 14, right: 14 })
@@ -752,11 +758,7 @@ export struct BotMemoryView {
   private MemoryEditorModal() {
     if (this.editorOpen) {
       Stack({ alignContent: Alignment.Bottom }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#55000000')
-          .onClick((): void => { if (!this.saving) this.editorOpen = false; });
+        Scrim({ tint: '#55000000', onBack: (): void => { if (!this.saving) this.editorOpen = false; } });
 
         Column({ space: 12 }) {
           Column()
@@ -966,7 +968,7 @@ export struct BotMemoryView {
               Column({ space: 8 }) {
                 Row({ space: 7 }) {
                   YuyuIcon({ icon: 'brain', iconSize: 15, tint: this.palette.att });
-                  Text(prop.title)
+                  Text(visibleText(prop.title))
                     .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink)
@@ -978,7 +980,7 @@ export struct BotMemoryView {
                 .width('100%');
 
                 if (prop.description.length > 0) {
-                  Text(prop.description)
+                  Text(visibleText(prop.description))
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
                     .fontColor(this.palette.ink2)
                     .width('100%');
@@ -1002,23 +1004,16 @@ export struct BotMemoryView {
                     .enabled(this.hostOnline() && !this.isProposalBusy(prop.id))
                     .onClick((): void => { void this.answerProposal(prop, false); });
 
-                  Button({ type: ButtonType.Normal }) {
-                    Row({ space: 5 }) {
-                      if (this.isProposalSpinning(prop.id, 'allow')) {
-                        TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
-                      }
-                      Text(botV2Strings(this.lang).rememberAction)
-                        .fontSize(scaledFont(13, this.store.textSizeIndex))
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.primaryInk);
-                    }
-                  }
+                  Button(botV2Strings(this.lang).reviewAction, { type: ButtonType.Normal })
                     .layoutWeight(1)
                     .height(36)
+                    .fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk)
                     .backgroundColor(this.palette.primaryBg)
                     .borderRadius(10)
-                    .enabled(this.hostOnline() && !this.isProposalBusy(prop.id))
-                    .onClick((): void => { void this.answerProposal(prop, true); });
+                    .enabled(prop.sessionId.length > 0)
+                    .onClick((): void => { this.onOpenSession(`${this.hostId}/${prop.sessionId}`); });
                 }
                 .width('100%');
               }

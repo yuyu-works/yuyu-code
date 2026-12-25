@@ -58,8 +58,8 @@ export struct BotEditorSheet {
   // character and keeps them, naming them as a new app always does when it saves.
   @State avatarSet: string = 'geo';
   @State avatarOutfit: string = 'none';
-  // Whether a character or color was picked here. A picture, a pack or letters show as the fox until then.
-  private lookPicked: boolean = false;
+  /** The Bot has a picture, pack or letters not offered here, and no character/color was picked instead. */
+  @State keepsAvatar: boolean = false;
   @State nameText: string = '';
   @State handleText: string = '';
   @State handleEditedManually: boolean = false;
@@ -90,6 +90,7 @@ export struct BotEditorSheet {
       } else {
         this.preset = 'fox';
         this.avatarPalette = 'fox';
+        this.keepsAvatar = true;
       }
       this.nameText = bot.name;
       this.handleText = bot.handle;
@@ -118,6 +119,10 @@ export struct BotEditorSheet {
     }
     this.ensurePresetCompatibleWithHost(this.targetHostId());
     void this.store.refreshAgentOptions(this.targetHostId());
+  }
+
+  private isChosen(preset: BotAvatarPreset): boolean {
+    return !this.keepsAvatar && this.preset === preset;
   }
 
   private isEditing(): boolean {
@@ -175,6 +180,7 @@ export struct BotEditorSheet {
 
   private applyTemplate(tpl: BotStarterTemplate): void {
     this.selectedTemplateId = tpl.id;
+    this.keepsAvatar = false;
     this.preset = resolveBotAvatarPreset(tpl.avatar.preset);
     this.avatarPalette = tpl.avatar.palette ?? defaultBotPalette(this.preset);
     this.nameText = tpl.name;
@@ -224,7 +230,7 @@ export struct BotEditorSheet {
           name: trimmedName,
           handle: resolvedHandle,
           description: trimmedDesc,
-          avatar: this.lookPicked ? avatar : undefined,
+          avatar: this.keepsAvatar ? undefined : avatar,
           agentId: this.agentId,
           model: this.model.length > 0 ? this.model : undefined,
           clearModel: this.model.length === 0 && (this.editingBot.model?.length ?? 0) > 0,
@@ -475,22 +481,22 @@ export struct BotEditorSheet {
                     .borderRadius(13)
                     .clip(true)
                     .border({
-                      width: this.preset === item ? 2.2 : 0.5,
-                      color: this.preset === item ? this.palette.control : this.palette.line,
+                      width: this.isChosen(item) ? 2.2 : 0.5,
+                      color: this.isChosen(item) ? this.palette.control : this.palette.line,
                     });
 
                     Text(botAvatarCharacterLabel(botAvatarDrawnSet(this.look(item)), item, this.lang === 'zh-CN'))
                       .fontSize(scaledFont(11, this.store.textSizeIndex))
-                      .fontWeight(this.preset === item ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.preset === item ? this.palette.ink : this.palette.ink3)
+                      .fontWeight(this.isChosen(item) ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.isChosen(item) ? this.palette.ink : this.palette.ink3)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
                   }
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Center)
                   .onClick((): void => {
+                    this.keepsAvatar = false;
                     this.preset = item;
-                    this.lookPicked = true;
                   });
                 }, (item: BotAvatarPreset): string => item);
               }
@@ -512,12 +518,12 @@ export struct BotEditorSheet {
                 .height(30)
                 .borderRadius(15)
                 .border({
-                  width: this.avatarPalette === pal ? 2 : 0,
-                  color: this.avatarPalette === pal ? this.palette.control : Color.Transparent,
+                  width: !this.keepsAvatar && this.avatarPalette === pal ? 2 : 0,
+                  color: !this.keepsAvatar && this.avatarPalette === pal ? this.palette.control : Color.Transparent,
                 })
                 .onClick((): void => {
+                  this.keepsAvatar = false;
                   this.avatarPalette = pal;
-                  this.lookPicked = true;
                 });
               }, (pal: BotAvatarPalette): string => pal);
             }

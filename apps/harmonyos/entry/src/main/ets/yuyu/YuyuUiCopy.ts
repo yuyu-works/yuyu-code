@@ -12,6 +12,8 @@ export interface YuyuUiCopy {
   scopePlaceholder: string;
   discardChangeTitle: string;
   discardChangeBody: string;
+  keepsHistoricalSessions: string;
+  deletesHistoricalSessions: string;
   // Git & session PR / token telemetry
   prChecksCompact: string;
   prChecksSummary: string;
@@ -90,6 +92,8 @@ const EN: YuyuUiCopy = {
   scopePlaceholder: 'e.g. yuyu-works/yuyu-code',
   discardChangeTitle: 'Discard this change?',
   discardChangeBody: 'This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.',
+  keepsHistoricalSessions: 'Keeps {n} historical sessions',
+  deletesHistoricalSessions: 'Deletes {n} historical sessions',
   prChecksCompact: '{passed} passed / {failed} failed',
   prChecksSummary: 'Checks: {passed} passed · {failed} failed · {pending} pending',
   tokensLabel: 'Tokens',
@@ -163,6 +167,8 @@ const ZH: YuyuUiCopy = {
   scopePlaceholder: '例如：yuyu-works/yuyu-code',
   discardChangeTitle: '丢弃这次改动？',
   discardChangeBody: '电脑上的工作树和本地分支会被删掉，没提交、没推送的改动也一起删掉。无法恢复。',
+  keepsHistoricalSessions: '保留 {n} 个历史会话',
+  deletesHistoricalSessions: '删除 {n} 个历史会话',
   prChecksCompact: '{passed} 项通过 / {failed} 项失败',
   prChecksSummary: '检查：{passed} 项通过 · {failed} 项失败 · {pending} 项进行中',
   tokensLabel: 'Token 数',
