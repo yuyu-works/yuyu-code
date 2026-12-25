@@ -328,7 +328,7 @@ struct BareTexTests {
       #"\mathbf{x} + \mathrm{d}x = \frac{a}{b}"#,
       #"\textcolor{red}{\frac{a}{b}} = c"#,
       #"\textcolor{#ff0000}{\frac{a}{b}} = c"#,
-      #"\text{price \#1} + \frac{a}{b} = c"#,
+      ##"\text{price \#1} + \frac{a}{b} = c"##,
       #"\operatorname*{arg\,min}_{x} \frac{a}{b} = c"#,
     ]
     for input in accepted {
