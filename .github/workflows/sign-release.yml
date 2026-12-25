@@ -117,9 +117,10 @@ jobs:
         working-directory: apps/android
         env:
           VERSION: ${{ needs.source.outputs.version }}
+        # Kotlin needs more than the 4 GB it takes over from Gradle, as in android.yml.
         run: |
-          JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --no-daemon -Pyuyu.version="$VERSION" \
-            :app:assembleRelease
+          JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew-retry --no-daemon -Pyuyu.version="$VERSION" \
+            -Pkotlin.daemon.jvmargs=-Xmx6g :app:assembleRelease
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-unsigned
