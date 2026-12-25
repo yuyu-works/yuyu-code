@@ -679,6 +679,44 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  /// What a scheduled config change is waiting for, or that it is already restarting.
+  public enum PendingWait: String, Codable, Hashable, Sendable {
+    case turn
+    case background
+    case restarting
+
+    public init(from decoder: any Decoder) throws {
+      let raw = (try? decoder.singleValueContainer().decode(String.self))?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+      self = raw.flatMap(Self.init(rawValue:)) ?? .turn
+    }
+  }
+
+  /// Target value scheduled on the host while waiting for the current turn, background work, or restart.
+  public struct Pending: Codable, Hashable, Sendable {
+    public var value: String
+    public var wait: PendingWait
+
+    public init(value: String, wait: PendingWait = .turn) {
+      self.value = value
+      self.wait = wait
+    }
+
+    private enum CodingKeys: String, CodingKey { case value, wait }
+
+    public init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      let rawValue = try container.decode(String.self, forKey: .value)
+      guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .value, in: container, debugDescription: "Pending config value must not be empty")
+      }
+      value = rawValue
+      wait = (try? container.decodeIfPresent(PendingWait.self, forKey: .wait)) ?? .turn
+    }
+  }
+
   public var id: String
   public var name: String
   public var description: String?
@@ -689,6 +727,8 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
   public var idleOnly: Bool?
   /// A boolean's inherited value; nil until the agent has resolved its settings.
   public var defaultValue: Bool? = nil
+  /// Target value scheduled to apply once the current turn or background work finishes.
+  public var pending: Pending? = nil
 
   private static let standardSpeedAliases: Set<String> = ["default", "standard", "off", "normal"]
 
@@ -774,8 +814,31 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     }
     switch value {
     case .bool(let on): return on ? "On" : "Off"
-    case .string(let value): return choices?.first(where: { $0.value == value })?.name ?? value
+    case .string(let value): return choiceName(for: value)
     }
+  }
+
+  /// The choice matching `value`, if any.
+  public func choice(for value: String) -> Choice? {
+    choices?.first { $0.value == value }
+  }
+
+  /// The host's own name for `value`, or `value` itself when no choice names it.
+  public func choiceName(for value: String) -> String {
+    choice(for: value)?.name ?? value
+  }
+
+  /// Whether `value` matches the host-reported pending target value.
+  public func matchesPending(_ value: ConfigValue) -> Bool {
+    guard let pending, case .string(let picked) = value else { return false }
+    return pending.value == picked
+  }
+
+  /// The value to send when cancelling a pending switch (re-sending the current active value),
+  /// or nil when no pending switch exists or the host is already restarting into the new value.
+  public var cancelPendingValue: ConfigValue? {
+    guard let pending, pending.wait != .restarting else { return nil }
+    return value
   }
 
   /// Builds a model option focused on `value`, falling back to a synthetic select option when
@@ -796,6 +859,26 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
       choices: [],
       idleOnly: nil
     )
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, name, description, category, type, value, choices, idleOnly, defaultValue, pending
+  }
+}
+
+extension ConfigOption {
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(String.self, forKey: .id)
+    name = try container.decode(String.self, forKey: .name)
+    description = try container.decodeIfPresent(String.self, forKey: .description)
+    category = try container.decode(Category.self, forKey: .category)
+    type = try container.decode(String.self, forKey: .type)
+    value = try container.decode(ConfigValue.self, forKey: .value)
+    choices = try container.decodeIfPresent([Choice].self, forKey: .choices)
+    idleOnly = try container.decodeIfPresent(Bool.self, forKey: .idleOnly)
+    defaultValue = try container.decodeIfPresent(Bool.self, forKey: .defaultValue)
+    pending = try? container.decodeIfPresent(Pending.self, forKey: .pending)
   }
 }
 

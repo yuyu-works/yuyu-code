@@ -49,6 +49,31 @@ enum ModeIcon {
   }
 }
 
+/// Localized copy for a pending permission mode switch (banner sentence and menu hint).
+enum ModeSwitchCopy {
+  static func bannerMessage(pending: ConfigOption.Pending, modeName: String) -> String {
+    switch pending.wait {
+    case .restarting:
+      String(localized: "Switching to \(modeName)…", table: "Yuyu")
+    case .background:
+      String(localized: "Switches to \(modeName) once background work ends.", table: "Yuyu")
+    case .turn:
+      String(localized: "Switches to \(modeName) after this turn.", table: "Yuyu")
+    }
+  }
+
+  static func shortHint(pending: ConfigOption.Pending) -> String {
+    switch pending.wait {
+    case .restarting:
+      String(localized: "Switching…", table: "Yuyu")
+    case .background:
+      String(localized: "Switches after background work", table: "Yuyu")
+    case .turn:
+      String(localized: "Switches after this turn", table: "Yuyu")
+    }
+  }
+}
+
 /// The mode button: its icon and short label, or the icon alone where the row needs the room.
 struct ModeChipLabel: View {
   let mode: ConfigOption
@@ -190,11 +215,25 @@ struct ModeMenu: View {
 
   private func row(_ choice: ConfigOption.Choice, full: Bool) -> some View {
     let selected = option.stringValue == choice.value
+    let pendingHint: String? =
+      if let pending = option.pending, pending.value == choice.value {
+        ModeSwitchCopy.shortHint(pending: pending)
+      } else {
+        nil
+      }
+    let isPending = pendingHint != nil
+    let subtitle: String? =
+      switch (pendingHint, choice.shownDescription?.isEmpty == false ? choice.shownDescription : nil) {
+      case (let hint?, let description?): "\(hint) \u{00B7} \(description)"
+      case (let hint?, nil): hint
+      case (nil, let description?): description
+      case (nil, nil): nil
+      }
     let locked = isDisabled?(choice.value) == true
     let tint = full ? Palette.dangerStrong : Palette.ink
     return Button {
       guard !locked else { return }
-      guard !selected else { return pick(choice.value) }
+      guard !selected, !isPending else { return pick(choice.value) }
       if full {
         guard !confirmingFullAccess else { return }
         confirmingFullAccess = true
@@ -215,10 +254,10 @@ struct ModeMenu: View {
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
           Text(choice.shownName)
-            .font(Typography.body.weight(selected ? .medium : .regular))
+            .font(Typography.body.weight(selected || isPending ? .medium : .regular))
             .foregroundStyle(tint)
-          if let description = choice.shownDescription, !description.isEmpty {
-            Text(description)
+          if let subtitle {
+            Text(verbatim: subtitle)
               .font(Typography.scaled(13, relativeTo: .footnote))
               .foregroundStyle(full ? AnyShapeStyle(Palette.dangerStrong.opacity(0.85)) : AnyShapeStyle(Palette.ink3))
               .fixedSize(horizontal: false, vertical: true)
@@ -227,6 +266,10 @@ struct ModeMenu: View {
         Spacer(minLength: 8)
         if selected {
           Image(icon: .check).font(Typography.icon(16, .semibold)).foregroundStyle(Palette.control)
+        } else if isPending {
+          Image(icon: .clock)
+            .font(Typography.icon(15, .medium))
+            .foregroundStyle(full ? Palette.dangerStrong : Palette.control)
         }
       }
       .padding(.horizontal, 12)
@@ -239,6 +282,6 @@ struct ModeMenu: View {
     }
     .buttonStyle(MenuCardRowStyle())
     .disabled(locked)
-    .accessibilityHint(Text(choice.shownDescription ?? ""))
+    .accessibilityHint(Text(verbatim: subtitle ?? ""))
   }
 }

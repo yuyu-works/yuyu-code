@@ -15129,6 +15129,72 @@
           }
         }
       }
+    },
+    "Switches to %@ after this turn.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮结束后将切换为%@。"
+          }
+        }
+      }
+    },
+    "Switches to %@ once background work ends.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台任务结束后将切换为%@。"
+          }
+        }
+      }
+    },
+    "Switching to %@…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在切换为%@…"
+          }
+        }
+      }
+    },
+    "Switches after this turn": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮结束后切换"
+          }
+        }
+      }
+    },
+    "Switches after background work": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台任务结束后切换"
+          }
+        }
+      }
+    },
+    "Switching…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在切换…"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

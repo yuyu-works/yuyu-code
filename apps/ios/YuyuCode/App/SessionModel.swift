@@ -355,7 +355,7 @@ final class SessionModel {
     if !pendingOptions.isEmpty {
       shown = shown.map { option in
         var copy = option
-        if let value = pendingOptions[option.id] { copy.value = value }
+        if let value = pendingOptions[option.id], !option.matchesPending(value) { copy.value = value }
         return copy
       }
     }
@@ -473,9 +473,14 @@ final class SessionModel {
     suggestionState.observe(suggestion: session?.suggestion, isActivelyRunning: session?.isActivelyRunning ?? false)
     if let queue = session?.queue { queueEdit.reconcileQueue(queue) }
     mirrorSummary()
-    // A value the host now holds needs no holding here.
+    // A value the host now holds or has queued as pending needs no holding here.
     if !pendingOptions.isEmpty, let config = session?.config {
-      for option in config where pendingOptions[option.id] == option.value { pendingOptions[option.id] = nil }
+      for option in config {
+        guard let held = pendingOptions[option.id] else { continue }
+        if (held == option.value && option.pending == nil) || option.matchesPending(held) {
+          pendingOptions[option.id] = nil
+        }
+      }
     }
     if let notice = providerSwitchNotice, notice.mode == .sameProtocol, session?.isActivelyRunning == true {
       providerSwitchNotice = nil
@@ -2726,6 +2731,9 @@ final class SessionModel {
 
   /// Shows the value at once and sends it; a value the host refuses goes back to the host's.
   func setOption(_ optionId: String, _ value: ConfigValue) {
+    if let current = session?.config.first(where: { $0.id == optionId }), current.matchesPending(value) {
+      return
+    }
     pendingOptions[optionId] = value
     Task {
       do {
