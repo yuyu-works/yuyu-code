@@ -284,6 +284,82 @@ private enum WorkflowFixtureError: Error { case missingRound }
     let next: CheckNext = try JSONValue.object(["kind": "start", "steps": ["build", "test"]]).decode()
     #expect(next == .start(steps: ["build", "test"]))
   }
+
+  @Test func localizesOutcomeNamesAndFallsBackToRawName() throws {
+    let flowJson: JSONValue = [
+      "format": 1, "name": "Frontend + Backend", "description": "Split and verify.",
+      "locales": [
+        "zh-CN": [
+          "name": "前端 + 后端",
+          "steps": ["integration": "集成测试", "review": "代码审查"],
+          "outcomes": [
+            "integration": ["Done": "完成", "Frontend problem": "前端有问题", "Empty": ""],
+            "review": ["Changes needed": "需要修改"],
+          ],
+        ]
+      ],
+      "sendBackLimit": 3,
+      "steps": [
+        [
+          "id": "integration", "name": "Integration test", "prompt": "Test it.", "by": "agent", "handIn": "outcome",
+          "outcomes": [
+            ["name": "Done", "to": ["review"], "end": nil, "limit": nil],
+            ["name": "Frontend problem", "to": ["integration"], "end": nil, "limit": 2],
+            ["name": "Backend problem", "to": ["integration"], "end": nil, "limit": 2],
+          ],
+          "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ],
+        [
+          "id": "review", "name": "Code review", "prompt": "Review it.", "by": "agent", "handIn": "outcome",
+          "outcomes": [
+            ["name": "Approved", "to": [], "end": "done", "limit": nil],
+            ["name": "Changes needed", "to": ["integration"], "end": nil, "limit": 2],
+          ],
+          "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ],
+      ],
+    ]
+    let flow: Workflow = try flowJson.decode()
+    #expect(flow.outcomeName("integration", "Done", locale: "zh-CN") == "完成")
+    #expect(flow.outcomeName("integration", "Frontend problem", locale: "zh-CN") == "前端有问题")
+    #expect(flow.outcomeName("review", "Changes needed", locale: "zh-CN") == "需要修改")
+    // Missing outcome translation, missing step, missing language, nil locale and blank text fall back to raw.
+    #expect(flow.outcomeName("integration", "Backend problem", locale: "zh-CN") == "Backend problem")
+    #expect(flow.outcomeName("missing", "Done", locale: "zh-CN") == "Done")
+    #expect(flow.outcomeName("integration", "Done", locale: "fr") == "Done")
+    #expect(flow.outcomeName("integration", "Done") == "Done")
+    #expect(flow.outcomeName("integration", "Empty", locale: "zh-CN") == "Empty")
+    // Stored step outcomes keep their original names.
+    #expect(flow.steps[0].outcomes.map(\.name) == ["Done", "Frontend problem", "Backend problem"])
+  }
+
+  @Test func answerStepSendsRawOutcomeNameEvenWhenLocalized() async throws {
+    let channel = RecordingChannel(["tasks.answer": taskView()])
+    let client = HostClient(channel: channel)
+    let flowJson: JSONValue = [
+      "format": 1, "name": "Decide flow", "description": "Choose what to do.",
+      "locales": [
+        "zh-CN": [
+          "outcomes": ["decide": ["Fix them now": "现在修复"]]
+        ]
+      ],
+      "sendBackLimit": 3,
+      "steps": [
+        [
+          "id": "decide", "name": "Decide", "prompt": "Pick one.", "by": "you", "handIn": "outcome",
+          "outcomes": [["name": "Fix them now", "to": [], "end": "done", "limit": nil]],
+          "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    let flow: Workflow = try flowJson.decode()
+    let rawOutcome = try #require(flow.steps.first?.outcomes.first?.name)
+    #expect(flow.outcomeName("decide", rawOutcome, locale: "zh-CN") == "现在修复")
+    _ = try await client.answerStep(taskId: "t-1", roundId: "r-1", outcome: rawOutcome, note: nil)
+    let sent = try #require(channel.requests.first)
+    #expect(sent.method == "tasks.answer")
+    #expect(sent.params["outcome"] == .string("Fix them now"))
+  }
 }
 
 @Suite struct TaskList {

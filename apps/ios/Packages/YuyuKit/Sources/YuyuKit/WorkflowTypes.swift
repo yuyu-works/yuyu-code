@@ -70,11 +70,24 @@ public struct WorkflowStep: Codable, Hashable, Sendable, Identifiable {
   public var tools: StepTools
 }
 
-/// A workflow's name, description and step names in another language.
+/// A workflow's name, description, step names and outcome names in another language.
 public struct WorkflowLocale: Codable, Hashable, Sendable {
   public var name: String?
   public var description: String?
   public var steps: [String: String]?
+  public var outcomes: [String: [String: String]]?
+
+  public init(
+    name: String? = nil,
+    description: String? = nil,
+    steps: [String: String]? = nil,
+    outcomes: [String: [String: String]]? = nil
+  ) {
+    self.name = name
+    self.description = description
+    self.steps = steps
+    self.outcomes = outcomes
+  }
 }
 
 public struct Workflow: Codable, Hashable, Sendable {
@@ -99,6 +112,13 @@ public struct Workflow: Codable, Hashable, Sendable {
   public func stepName(_ stepId: String, locale: String? = nil) -> String {
     if let locale, let own = locales[locale]?.steps?[stepId] { return own }
     return steps.first { $0.id == stepId }?.name ?? stepId
+  }
+
+  /// An outcome's name in `locale` when the workflow has one, else the file's own.
+  /// Only for showing it: reports, comparisons and answers keep the file's own name.
+  public func outcomeName(_ stepId: String, _ outcome: String, locale: String? = nil) -> String {
+    if let locale, let own = locales[locale]?.outcomes?[stepId]?[outcome], !own.isEmpty { return own }
+    return outcome
   }
 
   /// The workflow's name and description in `locale`, falling back to the file's own.
