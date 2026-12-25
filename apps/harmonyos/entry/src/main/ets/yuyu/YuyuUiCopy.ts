@@ -204,3 +204,11 @@ const ZH: YuyuUiCopy = {
 export function yuyuUiCopy(language: string): YuyuUiCopy {
   return language.toLowerCase().startsWith('zh') ? ZH : EN;
 }
+
+/** Formats a file count with singular/plural English and unchanged Chinese. */
+export function formatFileCount(count: number, language: string): string {
+  if (language.toLowerCase().startsWith('zh')) {
+    return `${count} 个文件`;
+  }
+  return count === 1 ? '1 file' : `${count} files`;
+}

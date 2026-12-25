@@ -12,6 +12,7 @@ import { AGENT_DOT_COLORS, isAgentNameTooLong, normalizedAgentName } from '@yuyu
 import type {
   AgentDotColor,
   AgentProviderInfo,
+  AgentProviderMethod,
   ClaudeSettings,
   HostSignal,
   RichAgentStatus,
@@ -162,6 +163,10 @@ export struct HostAgentDetailPage {
     return agent.signIn === 'expired' ||
       agent.credentialExpired === true ||
       (agent.account !== undefined && agent.signIn === 'required');
+  }
+
+  private providerTakesKey(prov: AgentProviderInfo): boolean {
+    return prov.methods === undefined || prov.methods.some((m: AgentProviderMethod): boolean => m.type === 'key');
   }
 
   private shouldShowAccountSection(agent: RichAgentStatus): boolean {
@@ -631,25 +636,31 @@ export struct HostAgentDetailPage {
                       Row({ space: 8 }) {
                         Column({ space: 2 }) {
                           Text(prov.name).fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
-                          Text(prov.connected ? hostAdminStrings(this.strings.language).connected : hostAdminStrings(this.strings.language).agentApiKeyUnset)
+                          Text(prov.connected
+                            ? hostAdminStrings(this.strings.language).connected
+                            : (this.providerTakesKey(prov)
+                              ? hostAdminStrings(this.strings.language).agentApiKeyUnset
+                              : hostAdminStrings(this.strings.language).agentNotSignedIn))
                             .fontSize(scaledFont(12, this.store.textSizeIndex))
                             .fontColor(prov.connected ? this.palette.success : this.palette.ink3);
                         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
 
-                        Button(hostAdminStrings(this.strings.language).agentSetApiKey)
-                          .height(30).padding({ left: 10, right: 10 }).borderRadius(12)
-                          .fontSize(scaledFont(12, this.store.textSizeIndex))
-                          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                          .onClick((): void => {
-                            this.keyTargetProviderId = prov.id;
-                            this.keyTargetTitle = prov.name;
-                            this.keyTargetEnv = prov.apiKey?.env ?? '';
-                            this.showKeySheet = true;
-                          });
+                        if (this.providerTakesKey(prov)) {
+                          Button(hostAdminStrings(this.strings.language).agentSetApiKey)
+                            .height(30).padding({ left: 10, right: 10 }).borderRadius(12)
+                            .fontSize(scaledFont(12, this.store.textSizeIndex))
+                            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                            .onClick((): void => {
+                              this.keyTargetProviderId = prov.id;
+                              this.keyTargetTitle = prov.name;
+                              this.keyTargetEnv = prov.apiKey?.env ?? '';
+                              this.showKeySheet = true;
+                            });
+                        }
                       }
                       .padding({ left: 14, right: 14, top: 11, bottom: 11 }).width('100%');
                     }
-                  }, (prov: AgentProviderInfo): string => `${prov.id}:${prov.connected}`);
+                  }, (prov: AgentProviderInfo): string => `${prov.id}:${prov.connected}:${this.providerTakesKey(prov)}`);
                 }
                 .borderRadius(14).backgroundColor(this.palette.card)
                 .border({ width: 0.5, color: this.palette.line }).width('100%');

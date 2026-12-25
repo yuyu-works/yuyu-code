@@ -66,6 +66,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1058,20 +1061,50 @@ private fun HostHarnessesManagePage(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     target.installMethods.orEmpty().forEach { method ->
+                        val presentation = installMethodPresentation(method)
+                        val textAlpha = if (presentation.isClickable) 1f else 0.45f
                         YuyuCard(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(if (method.available) 1f else 0.45f)
-                                .clickable(enabled = method.available) {
+                                .semantics(mergeDescendants = true) {
+                                    installMethodSemantics(method)
+                                }
+                                .clickable(enabled = presentation.isClickable, role = Role.Button) {
                                     installMethodTarget = null
                                     runHarnessAction(target.id) {
                                         host.client.installAgent(target.id, method.id)
                                     }
                                 },
                         ) {
-                            Text(text = method.label, style = YuyuType.rowTitle, color = colors.ink)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = method.label,
+                                    style = YuyuType.rowTitle,
+                                    color = colors.ink,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .alpha(textAlpha),
+                                )
+                                presentation.unavailableBadge?.let { badge ->
+                                    YuyuTag(
+                                        text = badge,
+                                        color = colors.ink3,
+                                        background = colors.subtle,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(4.dp))
-                            Text(text = method.command, style = YuyuType.code, color = colors.ink3)
+                            Text(
+                                text = method.command,
+                                style = YuyuType.code,
+                                color = colors.ink3,
+                                modifier = Modifier.alpha(textAlpha),
+                            )
                         }
                     }
                     Spacer(Modifier.height(8.dp))

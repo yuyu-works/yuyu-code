@@ -4,6 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { blankComments, closing } from './host-contract.mjs';
+import { all, controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
+import * as kit from '../main/ets/index.ts';
+import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 
 const ets = new URL('../../../entry/src/main/ets/', import.meta.url);
 const files = readdirSync(ets, { recursive: true }).filter((name) => name.endsWith('.ets'))
@@ -59,4 +62,133 @@ test('a short Overview starts at the top', () => {
   const lists = [...components(page, 'Scroll')].filter(({ inside }) => inside.includes('this.TierSectionHeader('));
   assert.equal(lists.length, 1);
   assert.deepEqual(lists[0].set.find(([name]) => name === 'align'), ['align', 'Alignment.Top']);
+});
+
+
+test('Overview top tabs shrink and ellipsize labels while keeping the badge whole and heights equal', () => {
+  const page = readFileSync(new URL('pages/OverviewPage.ets', ets), 'utf8');
+  const rows = [...components(page, 'Row')].filter(
+    ({ inside }) => inside.includes('Text(label)') && inside.includes('this.waitingCount()'),
+  );
+  assert.equal(rows.length, 1);
+  const segRow = rows[0];
+  assert.deepEqual(segRow.set.find(([name]) => name === 'layoutWeight'), ['layoutWeight', '1']);
+  assert.deepEqual(segRow.set.find(([name]) => name === 'height'), ['height', '32']);
+  const padding = segRow.set.find(([name]) => name === 'padding')?.[1] ?? '';
+  assert.match(padding, /\bleft:\s*\d+/);
+  assert.match(padding, /\bright:\s*\d+/);
+
+  const texts = [...components(segRow.inside, 'Text')];
+  assert.equal(texts.length, 2);
+  const [labelText, badgeText] = texts;
+  assert.deepEqual(labelText.set.find(([name]) => name === 'maxLines'), ['maxLines', '1']);
+  assert.match(labelText.set.find(([name]) => name === 'textOverflow')?.[1] ?? '', /TextOverflow\.Ellipsis/);
+  assert.deepEqual(labelText.set.find(([name]) => name === 'flexShrink'), ['flexShrink', '1']);
+
+  assert.deepEqual(badgeText.set.find(([name]) => name === 'maxLines'), ['maxLines', '1']);
+  assert.deepEqual(badgeText.set.find(([name]) => name === 'flexShrink'), ['flexShrink', '0']);
+});
+
+test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerProject only after closing', () => {
+  const sheet = sheetsIn().find(({ file, content }) => file === 'pages/HostViewPage.ets' && content === 'IconPickerModal');
+  assert.ok(sheet, 'IconPickerModal bindSheet must exist');
+  assert.match(sheet.options, /\.bindSheet\(\$\$this\.showIconPicker,\s*this\.IconPickerModal\b/);
+  assert.match(sheet.options, /onDisappear:/);
+
+  let pickerProps = null;
+  const parts = {
+    ...kit,
+    yuyuUiCopy,
+    $r: (k) => k,
+    MONO_FONT_FAMILY: 'mono',
+    BOTTOM_INSET_KEY: 'bottom',
+    showAppToast: () => {},
+    scaledFont: (size) => size,
+    emptyRelaySnapshot: () => ({ rows: [], updatedAt: 0 }),
+    RELAY_REGION_STATE_KEY: 'relay',
+    relayRegions: () => [],
+    hostRenamedText: () => '',
+    rpcFailureWords: () => '',
+    desktopStrings: () => ({ title: 'Desktop' }),
+    platformDisplayName: () => 'macOS',
+    ProjectIconPickerSheet: (props) => { pickerProps = props; },
+    ...load('theme/HostAdminStrings.ets'),
+    ...load('theme/ProvidersThemesStrings.ets'),
+    ...load('theme/RelayComboStrings.ets'),
+  };
+  const { HostViewPage } = load('pages/HostViewPage.ets', parts);
+
+  const project = { path: '/repo/alpha', name: 'Alpha', isRepository: true };
+  const store = {
+    hostAdminRevision: 0,
+    providersRevision: 0,
+    textSizeIndex: 2,
+    sessions: [],
+    hostById: () => ({ id: 'mac', name: 'Studio Mac', platform: 'darwin', version: '0.2.0', ownRelayUrls: [] }),
+    hostOnline: () => true,
+    isHostConnected: () => true,
+    hostSignal: () => 'connected',
+    hostProjectsByHost: { mac: [project] },
+    hostRichAgentsByHost: {},
+    hostLoadByHost: {},
+    hostDiagnosticsByHost: {},
+    hostUpdateTrackersByHost: {},
+    hostProvidersByHost: {},
+    loadHostAdminCore: async () => {},
+    isHostLoadSupported: () => false,
+    startWatchingHostLoad: () => {},
+    stopWatchingHostLoad: () => {},
+    hostActiveRoute: () => undefined,
+    hostRelayPreference: () => 'auto',
+    hostDirectAddress: () => undefined,
+    hostOwnRelayUrl: () => undefined,
+    hostOfficialRelayRegion: () => undefined,
+    isHostRemoteDesktopSupported: () => false,
+    hostHasRecording: () => false,
+    hostDebugPorts: () => [],
+    savedHostRelay: () => undefined,
+  };
+
+  const page = open(HostViewPage, {
+    store,
+    hostId: 'mac',
+    palette: {},
+    isDark: false,
+    strings: { language: 'en' },
+  });
+
+  const findIconSheet = () =>
+    all(page, 'Column').find((set) => set.bindSheet && set.bindSheet[1] === page.IconPickerModal)?.bindSheet;
+  const openForAlpha = () => {
+    pickerProps = null;
+    controls(page).find((c) => c.label.includes('Alpha')).press();
+    textOn(page);
+    assert.equal(page.showIconPicker, true);
+    assert.equal(page.iconPickerProject?.path, '/repo/alpha');
+    assert.equal(pickerProps?.projectPath, '/repo/alpha');
+  };
+
+  // Path 1: saved (keeps content during closing animation until onDisappear)
+  openForAlpha();
+  pickerProps.onSaved();
+  pickerProps.onDismiss();
+  assert.equal(page.showIconPicker, false);
+  assert.equal(page.iconPickerProject?.path, '/repo/alpha');
+  findIconSheet()[2].onDisappear();
+  assert.equal(page.iconPickerProject, null);
+
+  // Path 2: cancelled
+  openForAlpha();
+  pickerProps.onDismiss();
+  assert.equal(page.showIconPicker, false);
+  assert.equal(page.iconPickerProject?.path, '/repo/alpha');
+  findIconSheet()[2].onDisappear();
+  assert.equal(page.iconPickerProject, null);
+
+  // Path 3: swiped down / system close button
+  openForAlpha();
+  page.showIconPicker = false;
+  findIconSheet()[2].onDisappear();
+  assert.equal(page.showIconPicker, false);
+  assert.equal(page.iconPickerProject, null);
 });
