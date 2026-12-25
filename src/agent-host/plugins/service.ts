@@ -99,6 +99,7 @@ import {
   tarballUrl,
   type TarLimits,
 } from '../marketplace/tarball'
+import { placeState } from '../replace-folder'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
 import type { NativePlugin } from '../plugin-runtime/native-programs'
@@ -2412,8 +2413,7 @@ export class PluginsService {
     const accepted = await this.refuseRecalled(source, fetched, before, acceptRecall)
     const was = before ? await this.snapshot(before) : null
     const file = await this.load()
-    const undoable = this.trash.has(id)
-    if (!before && !undoable && file.pendingRemovals?.includes(id)) {
+    if (!before && !this.trash.has(id) && file.pendingRemovals?.includes(id)) {
       try {
         await this.removeDir(this.folderOf(id))
         this.setPendingRemovals(
@@ -2445,7 +2445,7 @@ export class PluginsService {
       await this.apply(record, fetched.pkg, dir)
     } catch (error) {
       await this.undo(record, was)
-      if ((before || undoable) && program && !had.includes(program)) {
+      if (program && !had.includes(program)) {
         await this.removePackageDirLocked(id, program.dir, file)
       }
       try {
@@ -2546,7 +2546,7 @@ export class PluginsService {
 
   /**
    * After a failed change: the version before is applied again, or a first install removed, but for
-   * the folder when Undo still needs it.
+   * the folder when Undo still needs it or a plugin whose record was lost has data in it.
    */
   private async undo(record: PluginRecord, was: PluginSnapshot | null): Promise<void> {
     try {
@@ -2561,7 +2561,8 @@ export class PluginsService {
         servers: { remove: record.kept.servers },
       })
       await this.deps.workflows.remove(record.id)
-      if (!this.trash.has(record.id)) await rm(this.folderOf(record.id), RM_DIR)
+      const isEmpty = (await placeState(this.dataDir(record.id))) === 'empty'
+      if (isEmpty && !this.trash.has(record.id)) await rm(this.folderOf(record.id), RM_DIR)
     } catch (error) {
       this.deps.log('warn', `Could not undo a change to the plugin ${record.id}: ${logText(error)}`)
     } finally {

@@ -102,7 +102,7 @@ export interface PluginComputer {
   plugins: PluginsService
   /**
    * While `fails`, the list of plugins cannot be read, as when the process has no file handles.
-   * While `isFull`, the settings cannot be written.
+   * While `isFull`, a plugin's skills cannot be copied.
    */
   disk: { fails: boolean; isFull: boolean }
   install(url: string): Promise<InstalledYuyuPlugin>
@@ -133,13 +133,14 @@ export function pluginsOf(
     appVersion: '0.3.0',
     settings: async () => settings,
     editSettings: async ({ skills, servers }) => {
-      if (disk.isFull) throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' })
       settings = {
         skills: skills ? applyListEdit([...settings.skills], skills) : settings.skills,
         servers: servers ? applyListEdit([...settings.servers], servers) : settings.servers,
       }
     },
-    keepSkill: async () => {},
+    keepSkill: async () => {
+      if (disk.isFull) throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' })
+    },
     workflows: { install: notUsed, remove: async () => {}, changed: () => {} },
     kettu: notUsed,
     listing: notUsed,

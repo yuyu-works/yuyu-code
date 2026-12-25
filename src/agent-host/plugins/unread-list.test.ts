@@ -112,13 +112,35 @@ describe('a record of a plugin that does not read', () => {
 })
 
 describe('a list of plugins that is damaged or missing', () => {
-  it('sets a damaged one aside, and does not sync it as empty', async () => {
+  it('sets a damaged one aside, and says of no plugin that it was uninstalled', async () => {
     const { plugins } = await restarted()
     await writeFile(path.join(dir, LIST), '{"version":1,"plugins":{')
-    expect(await plugins.list()).toEqual([])
-    await expect(plugins.listForSync()).rejects.toThrow()
+    expect(await plugins.listForSync()).toEqual([])
+    expect(await plugins.uninstalledForSync()).toEqual([])
     const names = await readdir(path.join(dir, 'state'))
     expect(names.filter((name) => name.includes('.corrupt-'))).toHaveLength(1)
+  })
+
+  it('syncs nothing of one that a later version wrote, and leaves it as it is', async () => {
+    const { plugins } = await restarted()
+    const later = JSON.stringify({ ...JSON.parse(await list()), version: 99 })
+    await writeFile(path.join(dir, LIST), later)
+    await expect(plugins.listForSync()).rejects.toThrow('newer version')
+    await plugins.flush()
+    expect(await list()).toBe(later)
+  })
+
+  it('keeps what a lost plugin kept when installing it again fails', async () => {
+    const { plugin, plugins, disk, install } = await restarted()
+    const notes = path.join(plugins.dataDir(plugin.id), 'notes.txt')
+    await writeFile(notes, 'What it keeps.')
+    await writeFile(path.join(dir, LIST), '{"version":1,"plugins":{')
+    disk.isFull = true
+    await expect(install(REVIEW_KIT)).rejects.toThrow('ENOSPC')
+    expect(await readFile(notes, 'utf8')).toBe('What it keeps.')
+    disk.isFull = false
+    expect((await install(REVIEW_KIT)).id).toBe(plugin.id)
+    expect(await readFile(notes, 'utf8')).toBe('What it keeps.')
   })
 
   it('is empty when there is no file', async () => {

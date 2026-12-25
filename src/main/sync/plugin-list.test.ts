@@ -79,21 +79,67 @@ describe('a computer whose list of plugins cannot be read', () => {
     await expectKept()
     expect((await a.names()).sort()).toEqual(['review-kit', 'ship-kit'])
   })
+})
 
-  it('gets its plugins back after its list was damaged', async () => {
+describe('a computer whose list of plugins was damaged', () => {
+  it.each<[string, (list: string, id: string) => string]>([
+    ['all of it', () => '{"version":1,"plugins":{'],
+    [
+      'one record',
+      (list, id) => {
+        const read = JSON.parse(list)
+        read.plugins[id].updatedAt = null
+        return JSON.stringify(read)
+      },
+    ],
+  ])('has its plugins back in the same run as they were, for %s', async (_, damage) => {
+    const { a, id, settle, expectKept, traffic } = await pair()
+    await a.host().install(SHIP_KIT)
+    await a.host().plugins.setSetting(id, 'team', 'blue')
+    const kept = await keepNotes(a, id)
+    await settle()
+    await a.restart()
+    await writeFile(a.list, damage(await readFile(a.list, 'utf8'), id))
+    await settle()
+    expect((await a.names()).sort()).toEqual(['review-kit', 'ship-kit'])
+    const plugin = (await a.host().plugins.list()).find((one) => one.id === id)
+    expect(plugin).toMatchObject({ enabled: true, values: { team: 'blue' } })
+    expect(a.removed).toEqual([])
+    expect(await readFile(kept, 'utf8')).toBe(NOTES)
+    await expectKept()
+    const before = traffic()
+    await settle()
+    expect(traffic()).toEqual(before)
+  })
+
+  it('has them back when its user installed another first', async () => {
     const { a, b, settle, expectKept } = await pair()
     await a.restart()
     await writeFile(a.list, '{"version":1,"plugins":{')
-    await settle()
     await a.host().install(SHIP_KIT)
-    await settle()
-    await expectKept()
-    await a.restart()
     await settle()
     await expectKept()
     for (const { names } of [a, b]) {
       expect((await names()).sort()).toEqual(['review-kit', 'ship-kit'])
     }
+  })
+
+  it('leaves one that sync never installs to its user, and downloads it once', async () => {
+    const { a, id, settle, expectKept, traffic } = await pair(platformPackage('review-kit'))
+    await a.host().plugins.setSetting(id, 'team', 'blue')
+    await settle()
+    await restartOnLaterRecord(a, id)
+    await settle()
+    expect(await a.names()).toEqual([])
+    expect((await a.sync.getStatus()).issues).toMatchObject([{ reason: 'install_by_hand' }])
+    const before = traffic()
+    await settle()
+    expect(traffic()).toEqual(before)
+    await a.host().install(REVIEW_KIT)
+    await settle()
+    expect(await a.sync.getStatus()).toMatchObject({ issues: [], unresolvedConflicts: 0 })
+    expect((await a.host().plugins.list())[0]).toMatchObject({ values: { team: 'blue' } })
+    await expectKept()
   })
 })
 
