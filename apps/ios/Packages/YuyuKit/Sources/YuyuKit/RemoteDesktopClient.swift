@@ -39,10 +39,12 @@ public struct RemoteDesktopClient: Sendable {
     }
   }
 
-  /// Opens a remote desktop viewer stream on the host.
+  /// Opens a remote desktop viewer stream on the host. `replaces` is the viewer whose place it takes
+  /// without the user asking, which only a host with `desktopReplacesFeature` reads.
   public func open(
     mode: RemoteDesktopMode? = nil,
     takeOver: Bool? = nil,
+    replaces: String? = nil,
     quality: RemoteDesktopQuality? = nil,
     codec: RemoteDesktopCodec? = nil,
     displayIndex: Int? = nil,
@@ -52,6 +54,7 @@ public struct RemoteDesktopClient: Sendable {
     var params: JSONObject = [:]
     if let mode { params["mode"] = .string(mode.rawValue) }
     if let takeOver { params["takeOver"] = .bool(takeOver) }
+    if let replaces { params["replaces"] = .string(replaces) }
     if let quality { params["quality"] = .string(quality.rawValue) }
     if let codec { params["codec"] = .string(codec.rawValue) }
     if let displayIndex { params["displayIndex"] = .int(displayIndex) }

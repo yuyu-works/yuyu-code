@@ -39,7 +39,7 @@ export interface SourceList {
   serial: number
   sources: UpdateSource[] // in the order to try them, GitHub last
   connectTimeoutSeconds: number
-  stallSeconds: number // a download without progress for this long moves on to the next source
+  stallSeconds: number // an attempt without progress for this long is stopped
   channels?: ReleaseChannelsPolicy
 }
 
@@ -326,11 +326,21 @@ export class SourceRun {
     return this.sources.length === 1 && this.current === GITHUB_SOURCE
   }
 
+  /** The sources before the current one, from the one that answered the check. */
+  get earlier(): readonly UpdateSource[] {
+    return this.sources.slice(this.start, this.index)
+  }
+
   /** Moves on to the next source; null when this was the last. */
   next(): UpdateSource | null {
     if (this.index + 1 >= this.sources.length) return null
     this.index++
     return this.current
+  }
+
+  /** Goes back to one of the `earlier` sources. */
+  backTo(source: UpdateSource): void {
+    this.index = this.sources.indexOf(source, this.start)
   }
 
   /** The same sources from the one that answered the check, for another download. */
