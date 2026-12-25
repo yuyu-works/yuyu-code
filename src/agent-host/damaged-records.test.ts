@@ -242,3 +242,25 @@ it('writes no file while everything reads', async () => {
   await damaged.flush()
   expect(await readdir(state)).toEqual([])
 })
+
+it('refreshes open-work copies and session-wide holds without restart once backups are removed', async () => {
+  const openCopy = await copyOf('agent-inbox.json')
+  const sessionsCopy = await copyOf('sessions.json')
+  const damaged = await loaded()
+  await damaged.note('sessions', { backup: sessionsCopy, records: [{ id: 's1' }] })
+  expect(damaged.openWork).toBe(true)
+  expect(damaged.openWorkFiles()).toEqual([openCopy])
+  expect(damaged.allSessionHoldFiles()).toEqual([sessionsCopy])
+  expect(damaged.mayUse('sessions', 'any-session')).toBe(true)
+
+  await rm(openCopy)
+  await damaged.refresh()
+  expect(damaged.openWork).toBe(false)
+  expect(damaged.openWorkFiles()).toEqual([])
+  expect(damaged.allSessionHoldFiles()).toEqual([sessionsCopy])
+
+  await rm(sessionsCopy)
+  await damaged.refresh()
+  expect(damaged.allSessionHoldFiles()).toEqual([])
+  expect(damaged.mayUse('sessions', 'any-session')).toBe(false)
+})

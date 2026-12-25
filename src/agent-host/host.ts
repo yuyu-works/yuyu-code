@@ -36,6 +36,7 @@ import type nodeNet from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import type tls from 'node:tls'
+import { watch as fsWatch, type FSWatcher } from 'node:fs'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import WebSocket from 'ws'
 import {
@@ -1078,11 +1079,22 @@ export class AgentHost {
   private botWorkRetentionStartTimer: ReturnType<typeof setTimeout> | null = null
   private botWorkRetentionInterval: ReturnType<typeof setInterval> | null = null
   /** yuyu: The files of what waits for the user in a session's or task's own cards. */
-  private readonly cardFiles: Pick<JsonFile<unknown>, 'unread'>[] = []
+  private readonly cardFiles: Pick<JsonFile<unknown>, 'unread' | 'unreadPath' | 'refreshUnread'>[] =
+    []
+  /** yuyu: The returned-messages store, tracked here so removing its backup clears pause. */
+  private readonly returnedStore: ReturnType<typeof returnedFile>
+  /** yuyu: Last reported pause key so changes broadcast once and clear the sweep wait. */
+  private lastIdleArchivePauseKey = ''
+  private idleArchivePauseWatcher: FSWatcher | null = null
+  private idleArchivePauseWatchTimer: ReturnType<typeof setTimeout> | null = null
+  private idleArchivePauseRefresh: Promise<string[]> = Promise.resolve([])
   /** yuyu: Some stored task could not be read, so what is still open is not known. */
   private tasksUnread = false
   /** Archives the sessions left without activity for as long as the user chose. */
   private readonly idleArchiver = new IdleArchiver({
+    refresh: async (sweepDue) => {
+      if (sweepDue || this.lastIdleArchivePauseKey !== '') await this.refreshIdleArchivePause()
+    },
     now: () => Date.now(),
     days: () =>
       effectiveIdleArchiveDays(
@@ -2775,6 +2787,9 @@ export class AgentHost {
           createWorker: options.threadWorker,
           deferSearchIndex: true,
           log,
+          onRecovered: () => {
+            if (!this.stopping) void this.refreshIdleArchivePause()
+          },
         })
       : null
     this.artifacts = new ArtifactStore({
@@ -3879,7 +3894,7 @@ export class AgentHost {
       }),
       damaged: this.damaged,
       runningSessions: runningSessionsFile(options.userDataPath, log),
-      returned: returnedFile(options.userDataPath, log),
+      returned: (this.returnedStore = returnedFile(options.userDataPath, log)),
       projectMcp: new ProjectMcpAnswers(projectMcpFile(options.userDataPath, log)),
       projectHooks: new ProjectHooksAnswers(projectHooksFile(options.userDataPath, log)),
       onProjectConfigConsentsChanged: (change) =>
@@ -5931,9 +5946,18 @@ export class AgentHost {
       tasksById: storedTaskIds ? tasksById : null,
       unreadTaskIds: new Set(storedTaskIds?.filter((id) => !tasksById.has(id))),
     })
+    const threadsStatus = await host.threads?.ready.catch(() => 'unavailable' as const)
+    await host.damaged.refresh()
+    const threadsBackedUp =
+      threadsStatus === 'recovered' &&
+      host.damaged
+        .openWorkFiles()
+        .some((file) => path.basename(file).startsWith('threads.db.corrupt-'))
     host.tasksUnread =
       host.threads !== null &&
-      (storedTaskIds === null || storedTaskIds.some((id) => !tasksById.has(id)))
+      ((storedTaskIds === null && !threadsBackedUp) ||
+        (storedTaskIds !== null && storedTaskIds.some((id) => !tasksById.has(id))))
+    await host.refreshIdleArchivePause(false)
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
@@ -10939,6 +10963,85 @@ export class AgentHost {
     )
   }
 
+  /** yuyu: Files currently pausing auto-archive on this host; empty when not paused. */
+  private idleArchivePauseFiles(): string[] {
+    const files: string[] = [
+      ...this.damaged.openWorkFiles(),
+      ...this.damaged.allSessionHoldFiles(),
+      ...this.bots.unreadWorkFiles(),
+    ]
+    for (const file of this.cardFiles) {
+      if (file.unreadPath) files.push(file.unreadPath)
+    }
+    if (this.returnedStore.unreadPath) files.push(this.returnedStore.unreadPath)
+    const dispatchFile = this.dispatcher.unreadFile()
+    if (dispatchFile) files.push(dispatchFile)
+    if (this.tasksUnread) files.push(path.join(this.options.userDataPath, 'state', 'threads.db'))
+    return [...new Set(files)].sort()
+  }
+
+  /** yuyu: Re-checks backup files on disk, resuming auto-archive and notifying windows on change. */
+  private refreshIdleArchivePause(notify = true): Promise<string[]> {
+    const next = this.idleArchivePauseRefresh
+      .catch(() => [])
+      .then(async () => {
+        await Promise.all([
+          this.damaged.refresh(),
+          ...this.cardFiles.map((file) => file.refreshUnread()),
+          this.returnedStore.refreshUnread(),
+          this.bots.refreshWorkUnread(),
+          this.dispatcher.refreshUnread(),
+        ])
+        const files = this.idleArchivePauseFiles()
+        const key = files.join('\0')
+        const prev = this.lastIdleArchivePauseKey
+        this.lastIdleArchivePauseKey = key
+        this.syncIdleArchivePauseWatcher(files.length > 0)
+        if (prev !== key) {
+          if (prev !== '' && key === '') this.idleArchiver.resume()
+          if (notify) this.hub.broadcast({ type: 'idleArchive.changed', pause: { files } })
+        }
+        return files
+      })
+    this.idleArchivePauseRefresh = next
+    return next
+  }
+
+  private closeIdleArchivePauseWatcher(): void {
+    if (this.idleArchivePauseWatchTimer) {
+      clearTimeout(this.idleArchivePauseWatchTimer)
+      this.idleArchivePauseWatchTimer = null
+    }
+    this.idleArchivePauseWatcher?.close()
+    this.idleArchivePauseWatcher = null
+  }
+
+  private syncIdleArchivePauseWatcher(paused: boolean): void {
+    if (!paused || this.stopping) {
+      this.closeIdleArchivePauseWatcher()
+      return
+    }
+    if (this.idleArchivePauseWatcher) return
+    try {
+      const watcher = fsWatch(
+        path.join(this.options.userDataPath, 'state'),
+        { persistent: false },
+        () => {
+          if (this.idleArchivePauseWatchTimer) clearTimeout(this.idleArchivePauseWatchTimer)
+          this.idleArchivePauseWatchTimer = setTimeout(() => {
+            this.idleArchivePauseWatchTimer = null
+            if (!this.stopping) void this.refreshIdleArchivePause()
+          }, 150)
+          this.idleArchivePauseWatchTimer.unref?.()
+        },
+      )
+      watcher.on('error', () => this.closeIdleArchivePauseWatcher())
+      this.idleArchivePauseWatcher = watcher
+    } catch {
+      // A state folder that cannot be watched still refreshes on ticks and requests.
+    }
+  }
+
   /** Whether work a session handed on is still open, or some record of such work is not known. */
   private hasOpenWork(sessionId: string): boolean {
     return (
@@ -11410,6 +11513,7 @@ export class AgentHost {
       this.fileAccessTools.shutdown()
       this.stopBotWorkRetentionMaintenance()
       this.attachments.sent.stop()
+      this.closeIdleArchivePauseWatcher()
       this.idleArchiver.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
@@ -12496,6 +12600,9 @@ export class AgentHost {
       'host.shortage.unwatch': (_, { portId }) => this.shortage.unwatch(portId),
       'host.shortage.stop': ({ id, confirmed }) => this.shortage.stopProcess(id, confirmed),
       'host.takeDamagedRecords': () => this.damaged.take(), // yuyu: ours
+      'sessions.idleArchivePause': async () => ({
+        files: await this.refreshIdleArchivePause(),
+      }), // yuyu: ours
       'sessions.stopTask': ({ sessionId, taskId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stopTask(sessionId, taskId)
@@ -12973,9 +13080,11 @@ export class AgentHost {
       'sessions.reportDrafts': ({ sessionIds }, { device }) =>
         sessions.noteDrafts(sessionIds, device?.id ?? null),
       'sessions.countInactive': async ({ days }) => {
+        const files = await this.refreshIdleArchivePause()
         const idleMs = days * IDLE_DAY_MS
-        const count = await sessions.countInactive(idleMs)
-        return { count: count + (await this.tasks.countInactive(idleMs)) }
+        const count =
+          (await sessions.countInactive(idleMs)) + (await this.tasks.countInactive(idleMs))
+        return files.length > 0 ? { count, paused: { files } } : { count }
       },
       'sessions.removeEmpty': ({ keep }) => sessions.removeEmptyOnce(keep),
       'sessions.takeReturned': ({ sessionId }, { portId }) =>

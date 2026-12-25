@@ -1,7 +1,7 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
 import { randomBytes } from 'node:crypto'
-import { copyFile, link, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { access, copyFile, link, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   isPinnedSessionSortMode,
@@ -376,6 +376,11 @@ export class DamagedOriginal {
     private readonly options: Pick<JsonFileOptions<unknown>, 'file' | 'log' | 'onDamaged' | 'now'>,
   ) {}
 
+  /** yuyu: Whether the damaged original has not been copied aside yet. */
+  get pending(): boolean {
+    return this.owed !== null
+  }
+
   /** Tells what did not read, and returns the name `keep` gives the copy. */
   async found(records: readonly unknown[] | null): Promise<string> {
     const { file, log, now } = this.options
@@ -448,6 +453,7 @@ export class JsonFile<T> {
   /** `corrupt` when some of the file did not read, even if the rest did. */
   status: LoadStatus = 'missing'
   backupPath: string | null = null
+  private backupGone = false
 
   constructor(private readonly options: JsonFileOptions<T>) {
     if (options.onWrite) this.writeListeners.add(options.onWrite)
@@ -460,7 +466,25 @@ export class JsonFile<T> {
 
   /** yuyu: Whether there was a file whose content this run does not know, unlike one not there. */
   get unread(): boolean {
-    return this.status === 'corrupt' || this.status === 'newer'
+    return (this.status === 'corrupt' && !this.backupGone) || this.status === 'newer'
+  }
+
+  /** yuyu: The file or copy holding what did not read, or null once handled. */
+  get unreadPath(): string | null {
+    if (!this.unread) return null
+    if (this.status === 'newer' || this.original.pending) return this.file
+    return this.backupPath ?? this.file
+  }
+
+  /** yuyu: Rechecks whether a corrupt copy still sits on disk so removing it takes effect without restart. */
+  async refreshUnread(): Promise<boolean> {
+    if (this.status !== 'corrupt' || this.original.pending || !this.backupPath) return this.unread
+    const kept = await access(this.backupPath).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
+    )
+    this.backupGone = !kept
+    return this.unread
   }
 
   /** 动态设置或清除原始 JSON 序列化回调，用于局部增量序列化缓存。 */
@@ -481,6 +505,7 @@ export class JsonFile<T> {
   }
 
   async load(): Promise<T> {
+    this.backupGone = false
     const { file, log } = this.options
     let text: string
     try {

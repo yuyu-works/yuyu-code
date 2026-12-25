@@ -5,6 +5,7 @@ import messages from '@shared/message-templates.json'
 import { createHash } from 'node:crypto'
 import type { Dirent, Stats } from 'node:fs'
 import {
+  access,
   lstat,
   mkdir,
   open,
@@ -2630,6 +2631,7 @@ export class BotStorage {
 
   /** yuyu: The ledger of the work or of the hand-offs is there but could not all be read. */
   workUnread = false
+  private unreadBackups: { original: DamagedOriginal; file: string; backup: string }[] = []
 
   /** Loads all persisted Bots and their ROLE.md files from disk. */
   async loadAllBots(): Promise<StoredBot[]> {
@@ -2918,7 +2920,7 @@ export class BotStorage {
     const requests = readRecords(ledger?.requests ?? [], parseRequest, damaged)
     if (!ledger || damaged.length > 0) {
       const all = new Set(requests.map((request) => request.id))
-      await this.leaveOut(this.requestsOriginal, ledger && damaged, () =>
+      await this.leaveOut(this.requestsOriginal, this.requestsFile, ledger && damaged, () =>
         this.saveRequests(requests, all),
       )
     }
@@ -2928,14 +2930,49 @@ export class BotStorage {
   /** Writes a ledger with only what read, so that the next start finds one that does. */
   private async leaveOut(
     original: DamagedOriginal,
+    file: string,
     damaged: readonly unknown[] | null,
     save: () => Promise<void>,
   ): Promise<void> {
     this.workUnread = true
-    await original.found(damaged)
+    const backup = await original.found(damaged)
+    this.unreadBackups.push({ original, file, backup })
     await save().catch((error: Error) =>
       this.log('error', `Could not write a Bot ledger without its damage: ${error.message}`),
     )
+  }
+
+  /** yuyu: Damaged Bot ledger files or copies still holding back auto-archive. */
+  unreadWorkFiles(): string[] {
+    if (!this.workUnread) return []
+    if (this.unreadBackups.length === 0) return [this.requestsFile]
+    return [
+      ...new Set(
+        this.unreadBackups.map((item) => (item.original.pending ? item.file : item.backup)),
+      ),
+    ]
+  }
+
+  /** yuyu: Rechecks whether damaged Bot ledger backups still sit on disk. */
+  async refreshWorkUnread(): Promise<boolean> {
+    if (this.unreadBackups.length === 0) return this.workUnread
+    const snapshot = [...this.unreadBackups]
+    const kept = await Promise.all(
+      snapshot.map((item) =>
+        item.original.pending
+          ? Promise.resolve(true)
+          : access(item.backup).then(
+              () => true,
+              (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
+            ),
+      ),
+    )
+    const gone = new Set(snapshot.filter((_, index) => !kept[index]))
+    if (gone.size > 0) {
+      this.unreadBackups = this.unreadBackups.filter((item) => !gone.has(item))
+    }
+    this.workUnread = this.unreadBackups.length > 0
+    return this.workUnread
   }
 
   /** Atomically persists the dispatch ledger (keeps all active/waiting/pinned items plus up to 500 recent). */
@@ -2994,7 +3031,7 @@ export class BotStorage {
       if (outcomes.length > 0) requestChildHandoffs[reqId] = outcomes
     }
     if (!ledger || damaged.length > 0) {
-      await this.leaveOut(this.handoffsOriginal, ledger && damaged, () =>
+      await this.leaveOut(this.handoffsOriginal, this.handoffsFile, ledger && damaged, () =>
         this.saveHandoffs(handoffs, history, requestChildHandoffs),
       )
     }

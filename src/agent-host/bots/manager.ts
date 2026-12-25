@@ -4279,6 +4279,16 @@ export class BotManager {
     return !this.loaded || this.storage.workUnread
   }
 
+  /** yuyu: Damaged Bot ledger files or copies currently holding back auto-archive. */
+  unreadWorkFiles(): string[] {
+    return this.loaded ? this.storage.unreadWorkFiles() : []
+  }
+
+  /** yuyu: Rechecks whether damaged Bot ledger backups still sit on disk. */
+  refreshWorkUnread(): Promise<boolean> {
+    return this.storage.refreshWorkUnread()
+  }
+
   /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
   hasOpenWorkFrom(sessionId: string): boolean {
     for (const handoffs of [this.handoffs, this.settlingHandoffs]) {

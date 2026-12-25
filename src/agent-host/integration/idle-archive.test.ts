@@ -507,3 +507,92 @@ it('leaves alone what a session that did not read is under, or a step of', async
   await removeCopies(dir)
   expect(await goneAfterRestart(dir, [parent, other], [task])).toEqual([parent, other, task])
 })
+
+it('reports the copies pausing auto-archive and resumes without restart once they are removed', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+
+  // Simulate a backup left behind from an earlier start.
+  const copy = path.join(dir, 'state', 'agent-inbox.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  await writeFile(copy, '{ "version": 1, ')
+
+  const restarted = await start({ userDataPath: dir })
+  const w = restarted.window
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [copy] })
+  expect(await w.request('sessions.countInactive', { days: 7 })).toEqual({
+    count: 0,
+    paused: { files: [copy] },
+  })
+  await pass(8)
+  expect((await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt).toBeNull()
+
+  // Removing the backup resumes auto-archive in the same host process without restarting.
+  await rm(copy)
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [] })
+  expect(
+    w.events.some(
+      (event) => event.type === 'idleArchive.changed' && event.pause.files.length === 0,
+    ),
+  ).toBe(true)
+  expect(await w.request('sessions.countInactive', { days: 7 })).toEqual({ count: 1 })
+  await pass(1)
+  expect(
+    (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+it.each([
+  'agent-inbox.json',
+  'bots-handoffs.json',
+  'bots-requests.json',
+  'returned.json',
+  'threads.db',
+  'workflow-suggestions.json',
+])('resumes without restart once %s corrupt backup from this startup is removed', async (name) => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+
+  await writeFile(path.join(dir, 'state', name), '{ "version": 1, ')
+  const restarted = await start({ userDataPath: dir })
+  const w = restarted.window
+  const paused = await w.request('sessions.idleArchivePause', undefined)
+  expect(paused.files.length).toBeGreaterThan(0)
+  expect(paused.files.every((file) => path.basename(file).startsWith(`${name}.corrupt-`))).toBe(
+    true,
+  )
+  await pass(8)
+  expect((await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt).toBeNull()
+
+  await removeCopies(dir)
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [] })
+  await pass(1)
+  expect(
+    (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+it('reports unreadable dispatches.json and resumes without restart once handled', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+
+  const dispatches = path.join(dir, 'state', 'dispatches.json')
+  await writeFile(dispatches, '{ "version": 1, ')
+  const restarted = await start({ userDataPath: dir })
+  const w = restarted.window
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [dispatches] })
+  await pass(8)
+  expect((await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt).toBeNull()
+
+  await rm(dispatches)
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [] })
+  await pass(1)
+  expect(
+    (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
+  ).not.toBeNull()
+})

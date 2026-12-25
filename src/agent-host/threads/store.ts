@@ -102,6 +102,8 @@ export interface ThreadStoreOptions {
   closeTimeoutMs?: number
   /** Defer initial search index reconcile until `setSearchExcludedSessions` provides exclusions. */
   deferSearchIndex?: boolean
+  /** yuyu: Called when a damaged database was moved aside and replaced with an empty one. */
+  onRecovered?: () => void
 }
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -277,10 +279,12 @@ export class ThreadStore {
       switch (reply.type) {
         case 'ready':
           settleReady(reply.status)
+          if (reply.status === 'recovered') this.options.onRecovered?.()
           break
         case 'recovered':
           // The reader still has the damaged file open.
           this.restartReader()
+          this.options.onRecovered?.()
           break
         case 'log':
           this.options.log(reply.level, `Thread database: ${reply.message}`)

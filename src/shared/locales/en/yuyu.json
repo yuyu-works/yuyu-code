@@ -396,6 +396,20 @@
     "keptOn": "Nothing was deleted, and the original file is kept on “{{host}}”.",
     "show": "Show file"
   },
+  "idleArchive": {
+    "paused_one": "Paused while {{count}} record could not be read. Auto-archive resumes once it is handled.",
+    "paused_other": "Paused while {{count}} records could not be read. Auto-archive resumes once they are handled.",
+    "showFiles_one": "Show file",
+    "showFiles_other": "Show files",
+    "dialogPaused_one": "{{count}} record could not be read, so auto-archive is paused until it is handled. You can still turn this on now; Yuyu Code will archive sessions and tasks inactive for {{days}} days once it is resolved. Nothing is deleted, worktrees stay, and you can restore them at any time.",
+    "dialogPaused_other": "{{count}} records could not be read, so auto-archive is paused until they are handled. You can still turn this on now; Yuyu Code will archive sessions and tasks inactive for {{days}} days once they are resolved. Nothing is deleted, worktrees stay, and you can restore them at any time.",
+    "filesTitle_one": "{{count}} unreadable record",
+    "filesTitle_other": "{{count}} unreadable records",
+    "filesHint": "Auto-archive resumes automatically once these backup files are moved away or removed — no restart needed.",
+    "filesHintOn": "These backup files are on “{{host}}”. Auto-archive resumes automatically there once they are moved away or removed — no restart needed.",
+    "filesHintLive": "Auto-archive stays paused while these files have unreadable records. Once they are resolved, auto-archive can resume.",
+    "filesHintLiveOn": "These files are on “{{host}}”. Auto-archive stays paused there while they have unreadable records."
+  },
   "agentInstall": {
     "scriptsOff": "{{tool}} is set to skip install scripts (ignore-scripts), and {{agent}} needs its own, so nothing was changed. To let them run this once, run this in a terminal: {{command}}",
     "putBack": "The program did not run after the update, so {{version}} was put back. Reason: {{reason}}",

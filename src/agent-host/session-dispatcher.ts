@@ -2,7 +2,7 @@
 // starts and messages sessions there, and keeps a persisted ledger that drives completion reports.
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile } from 'node:fs/promises'
+import { access, mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   isRecordDamaged,
@@ -229,6 +229,7 @@ export class SessionDispatcher {
   private loaded = false
   /** yuyu: The ledger is there but could not all be read, so what is still open is not known. */
   unread = false
+  private unreadBackup: string | null = null
   private eventsNeeded = false
   private readonly sessionEventListeners = new Set<(event: CliSessionEvent) => void>()
   private saveChain: Promise<void> = Promise.resolve()
@@ -413,6 +414,28 @@ export class SessionDispatcher {
     this.ledgerOriginal = new DamagedOriginal({ file: this.ledgerFile, log: deps.log })
   }
 
+  /** yuyu: The unreadable dispatch ledger or its backup copy, or null once handled. */
+  unreadFile(): string | null {
+    if (!this.unread) return null
+    return this.ledgerOriginal.pending ? this.ledgerFile : (this.unreadBackup ?? this.ledgerFile)
+  }
+
+  /** yuyu: Rechecks whether the unreadable dispatch ledger or backup still sits on disk. */
+  async refreshUnread(): Promise<boolean> {
+    if (!this.unread) return false
+    const target = this.unreadFile()
+    if (!target) return false
+    const kept = await access(target).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
+    )
+    if (!kept) {
+      this.unread = false
+      this.unreadBackup = null
+    }
+    return this.unread
+  }
+
   /** Loads the ledger; remote events are subscribed to only while a dispatch is unsettled. */
   async load(): Promise<void> {
     if (this.loaded) return
@@ -442,7 +465,8 @@ export class SessionDispatcher {
       // No ledger yet on first start.
       this.unread = (error as NodeJS.ErrnoException).code !== 'ENOENT'
     }
-    if (this.unread) await this.ledgerOriginal.found(damaged.length > 0 ? damaged : null)
+    if (this.unread)
+      this.unreadBackup = await this.ledgerOriginal.found(damaged.length > 0 ? damaged : null)
     this.syncEventsNeeded()
   }
 

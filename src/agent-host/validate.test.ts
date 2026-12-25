@@ -156,6 +156,12 @@ describe('createValidators', () => {
     rejects(() => posix['sessions.idleRelease']({ fallback: ['2.1.325'] }))
   })
 
+  it('takes nothing for sessions.idleArchivePause', () => {
+    expect(posix['sessions.idleArchivePause'](undefined)).toBeUndefined()
+    expect(posix['sessions.idleArchivePause']({})).toBeUndefined()
+    rejects(() => posix['sessions.idleArchivePause']({ files: [] }))
+  })
+
   it('takes no parameters for host.load.watch and host.load.unwatch', () => {
     for (const method of ['host.load.watch', 'host.load.unwatch'] as const) {
       expect(posix[method](undefined)).toBeUndefined()

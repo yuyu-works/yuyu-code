@@ -98,7 +98,7 @@ import { EffortStyleSection } from './effort-style-section'
 import { PetRow } from './pet-row'
 import { TrayIconSection } from './tray-icon-section'
 import { useIdleArchiveChoice } from './idle-archive-choice'
-import { IdleArchive } from './idle-archive-row'
+import { IdleArchive, IdleArchiveDescription } from './idle-archive-row'
 import { useIdleSessionRows } from './idle-sessions'
 import { IslandManageRow } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
@@ -651,6 +651,7 @@ export function useConversationSection(): SectionDef {
         description: idleArchive.waiting
           ? t('conversation.archiveInactive.waiting', { days: idleArchive.days })
           : undefined,
+        rich: <IdleArchiveDescription />,
         group: group('archive', t('conversation.groups.archive')),
         render: () => <IdleArchive />,
       },

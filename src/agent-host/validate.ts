@@ -5774,6 +5774,7 @@ export function createValidators(
       return { id: string(o, 'id', ID_CHARS), confirmed: flag(o, 'confirmed') }
     },
     'host.takeDamagedRecords': none, // yuyu: ours
+    'sessions.idleArchivePause': none, // yuyu: ours
     'sessions.stopTask': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), taskId: string(o, 'taskId', ID_CHARS) }

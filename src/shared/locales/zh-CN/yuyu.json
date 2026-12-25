@@ -391,6 +391,16 @@
     "keptOn": "内容都没删，原来的文件在“{{host}}”上留了一份",
     "show": "查看文件"
   },
+  "idleArchive": {
+    "paused_other": "有 {{count}} 份记录没读出来，处理好之前不会自动归档。",
+    "showFiles_other": "查看文件",
+    "dialogPaused_other": "有 {{count}} 份记录没读出来，处理好之前不会自动归档。你仍然可以先开启，等这些文件处理好以后，鱼鱼 Code 会自动归档闲置超过 {{days}} 天的会话和任务。只归档不删除，工作树会保留，随时可以恢复。",
+    "filesTitle_other": "有 {{count}} 份记录没读出来",
+    "filesHint": "这些备份文件移走或删掉以后，自动归档会自己接着工作，不用重启。",
+    "filesHintOn": "这些备份文件在“{{host}}”上。移走或删掉以后，那台电脑上的自动归档会自己接着工作，不用重启。",
+    "filesHintLive": "这些文件里还有没读出来的记录，处理好之前不会自动归档。",
+    "filesHintLiveOn": "这些文件在“{{host}}”上。处理好之前，那台电脑不会自动归档。"
+  },
   "agentInstall": {
     "scriptsOff": "你的 {{tool}} 设置了不运行安装脚本（ignore-scripts），而 {{agent}} 需要运行自己的安装脚本，所以这次什么都没动。想只放开这一次，在终端运行：{{command}}",
     "putBack": "更新后程序无法运行，已换回原来的 {{version}}。原因：{{reason}}",

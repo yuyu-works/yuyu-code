@@ -81,6 +81,8 @@ export class DamagedRecords {
   private readonly state: string
   private readonly file: JsonFile<DamagedRecordsFile>
   private entries: DamagedEntry[] = []
+  private openWorkCopies: string[] = []
+  private stateUnread = false
   /** Whether a copy from an earlier start may hold work that is still open, for any session. */
   openWork = false
 
@@ -101,11 +103,7 @@ export class DamagedRecords {
   }
 
   async load(): Promise<void> {
-    const names = await readdir(this.state).catch((error: NodeJS.ErrnoException) =>
-      error.code === 'ENOENT' ? [] : null,
-    )
-    const mayHold = (name: string) => OPEN_WORK.some((file) => name.startsWith(`${file}.corrupt-`))
-    this.openWork = !names || names.some(mayHold)
+    const names = await this.scanOpenWork()
     const { files } = await this.file.load()
     const kept = await Promise.all(files.map((entry) => this.isKept(entry)))
     // Whoever removes the copy has no more use for what it holds.
@@ -122,6 +120,51 @@ export class DamagedRecords {
       })
       this.save()
     }
+  }
+
+  /** Re-checks backup copies on disk so removing them resumes cleanup without restart. */
+  async refresh(): Promise<void> {
+    await this.scanOpenWork()
+    const entries = [...this.entries]
+    if (entries.length === 0) return
+    const kept = await Promise.all(entries.map((entry) => this.isKept(entry)))
+    const gone = new Set(entries.filter((_, index) => !kept[index]))
+    if (gone.size === 0) return
+    this.entries = this.entries.filter((entry) => !gone.has(entry))
+    this.save()
+  }
+
+  /** Open-work backup copies currently on disk, or the state dir if it cannot be listed. */
+  openWorkFiles(): string[] {
+    return this.stateUnread ? [this.state] : [...this.openWorkCopies]
+  }
+
+  /** Files that hold back every session (not only named ones) from idle archiving. */
+  allSessionHoldFiles(): string[] {
+    const files: string[] = []
+    if (this.file.readOnly) files.push(this.file.file)
+    for (const entry of this.entries) {
+      if (entry.kind === 'sessions' && entry.uses === null) {
+        files.push(path.join(this.state, entry.backup))
+      }
+    }
+    return files
+  }
+
+  private async scanOpenWork(): Promise<string[] | null> {
+    const names = await readdir(this.state).catch((error: NodeJS.ErrnoException) =>
+      error.code === 'ENOENT' ? [] : null,
+    )
+    const mayHold = (name: string) => OPEN_WORK.some((file) => name.startsWith(`${file}.corrupt-`))
+    this.stateUnread = !names
+    this.openWorkCopies = names
+      ? names
+          .filter(mayHold)
+          .sort()
+          .map((name) => path.join(this.state, name))
+      : []
+    this.openWork = this.stateUnread || this.openWorkCopies.length > 0
+    return names
   }
 
   flush(): Promise<void> {
