@@ -294,6 +294,7 @@ import {
   toggleRole,
   useRoleChoice,
 } from './new-session/role-choice'
+import { usePreparedCommands } from './new-session/use-prepared-commands'
 import { useStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
 import {
@@ -1242,9 +1243,11 @@ function DraftComposer({
   const parentId = parent?.id ?? null
   // The commands the session will list once it starts, as its agent reported them to the session
   // the first message will use.
-  const reported = useAgentOptionsStore((s) =>
-    agentId ? preparedFor(s, hostId, agentId)?.summary?.prepared?.commands : undefined,
-  )
+  const {
+    commands: reported,
+    loading: commandsLoading,
+    retry: retryCommands,
+  } = usePreparedCommands(hostId, agentId)
   const opening = useAgentOptionsStore((s) => {
     const prepared = agentId ? preparedFor(s, hostId, agentId) : null
     return !prepared || (!prepared.summary && !prepared.error)
@@ -1266,7 +1269,13 @@ function DraftComposer({
   const slashCommands = useSlashCommands(hostId, NO_COMMANDS, agentCommands)
   const commands = task ? NO_COMMANDS : slashCommands
   const commandsNote: SlashNote | null =
-    !agentId || signIn || task ? null : !ready ? 'chooseProject' : opening ? 'loading' : null
+    !agentId || signIn || task
+      ? null
+      : !ready
+        ? 'chooseProject'
+        : opening || commandsLoading
+          ? 'loading'
+          : null
   const stash = usePromptStash({ box, hostId, disabled: submitting })
   const displacedRef = useRef<DisplacedTargetDraft | null>(null)
   const restoreStashedRef = useRef(stash.restoreEntry)
@@ -2238,6 +2247,7 @@ function DraftComposer({
               agentName={inBotMode ? selectedBot.name : (name ?? tc('attachments.theAgent'))}
               commands={inBotMode ? NO_COMMANDS : commands}
               commandsNote={inBotMode ? null : commandsNote}
+              onSlashTyped={inBotMode ? undefined : retryCommands}
               placeholder={
                 inBotMode
                   ? selectedBotAway

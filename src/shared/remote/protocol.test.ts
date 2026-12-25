@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parsePortDevice } from './device'
 import { hello } from './link'
 import {
+  COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   parseClosing,
   parseHello,
@@ -106,6 +107,27 @@ describe('structured-diff feature negotiation', () => {
       structuredDiff: true,
     })
     expect(parsePortDevice({ id, name: 'Legacy', structuredDiff: 'yes' })).toEqual({
+      id,
+      name: 'Legacy',
+    })
+  })
+})
+
+describe('command-reference feature negotiation', () => {
+  it('preserves command references in hello, web link hello, and PortDevice parsing', () => {
+    const parsedHello = parseHello({ ...HELLO, features: [COMMAND_REFS_FEATURE] })
+    expect(parsedHello?.features).toEqual([COMMAND_REFS_FEATURE])
+
+    const webHello = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
+    expect(webHello.features).toContain(COMMAND_REFS_FEATURE)
+
+    const id = '0123456789abcdef0123456789abcdef'
+    expect(parsePortDevice({ id, name: 'Web', commandRefs: true })).toEqual({
+      id,
+      name: 'Web',
+      commandRefs: true,
+    })
+    expect(parsePortDevice({ id, name: 'Legacy', commandRefs: 'yes' })).toEqual({
       id,
       name: 'Legacy',
     })

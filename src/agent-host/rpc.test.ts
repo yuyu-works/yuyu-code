@@ -13,6 +13,7 @@ import {
   type Handlers,
   type Validators,
 } from './rpc'
+import { commandListHash } from './command-refs'
 
 const DEVICE: PortDevice = { id: 'a'.repeat(32), name: 'Phone' }
 
@@ -745,6 +746,206 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
         },
       },
     ])
+  })
+})
+
+describe('prepared command-list capability negotiation', () => {
+  it('replaces prepared command lists with a hash for capable devices', async () => {
+    const commands = [
+      { name: 'deploy', description: 'Deploy the current project', kind: 'command' as const },
+      { name: 'review', description: 'Review the current changes', kind: 'skill' as const },
+    ]
+    const summary = {
+      id: 'prepared-session',
+      origin: 'user',
+      prepared: { config: [], commands, notices: [], openedAt: 1 },
+    }
+    const hash = commandListHash(commands)
+    const changedCommands = [{ name: 'ship', description: 'Ship the project' }]
+    const changedHash = commandListHash(changedCommands)
+    const h = hubWithResults({
+      'sessions.prepare': summary,
+      'sessions.preparedCommands': { commands: changedCommands, hash: changedHash },
+      'bots.prepareChat': { preparedId: summary.id, commands },
+    })
+    const modern = new FakePort()
+    const legacy = new FakePort()
+    const modernId = h.add(modern, {
+      id: '6'.repeat(32),
+      name: 'Modern',
+      commandRefs: true,
+    } as PortDevice)
+    const legacyId = h.add(legacy, { id: '7'.repeat(32), name: 'Legacy' })
+
+    modern.request(1, 'sessions.prepare', {})
+    legacy.request(1, 'sessions.prepare', {})
+    await settle()
+
+    const modernResult = modern.answer(1)?.result as {
+      prepared: { commands?: unknown; commandsHash?: string }
+    }
+    expect(modernResult.prepared.commands).toBeUndefined()
+    expect(modernResult.prepared.commandsHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(legacy.answer(1)?.result).toEqual(summary)
+
+    modern.request(2, 'sessions.preparedCommands', { sessionId: summary.id })
+    await settle()
+    expect(modern.answer(2)?.result).toEqual({ commands: changedCommands, hash: changedHash })
+
+    modern.request(3, 'bots.prepareChat', {})
+    await settle()
+    expect(modern.answer(3)?.result).toEqual({ preparedId: summary.id, commandsHash: hash })
+
+    h.send([modernId, legacyId], { type: 'session.summary', summary, source: 'test' } as never)
+    const modernEvent = modern.sent.at(-1) as unknown as {
+      event: {
+        source: string
+        summary: { prepared: { commands?: unknown; commandsHash?: string } }
+      }
+    }
+    const legacyEvent = legacy.sent.at(-1) as unknown as { event: { summary: typeof summary } }
+    expect(modernEvent.event.summary.prepared.commands).toBeUndefined()
+    expect(modernEvent.event.summary.prepared.commandsHash).toBe(hash)
+    expect(modernEvent.event.source).toBe('test')
+    expect(legacyEvent.event.summary).toEqual(summary)
+  })
+
+  it('keeps an empty Bot command list identical for capable and legacy devices', async () => {
+    const emptyResult = { preparedId: 'prepared-session', commands: [] }
+    const h = hubWithResults({ 'bots.prepareChat': emptyResult })
+    const modern = new FakePort()
+    const legacy = new FakePort()
+    h.add(modern, { id: 'a'.repeat(32), name: 'Modern', commandRefs: true })
+    h.add(legacy, { id: 'b'.repeat(32), name: 'Legacy' })
+
+    modern.request(1, 'bots.prepareChat', {})
+    legacy.request(1, 'bots.prepareChat', {})
+    await settle()
+
+    expect(modern.answer(1)?.result).toEqual(emptyResult)
+    expect(JSON.stringify(modern.answer(1)?.result)).toBe(JSON.stringify(emptyResult))
+    expect(legacy.answer(1)?.result).toEqual(emptyResult)
+  })
+
+  it('keeps empty prepared-session commands intact for capable devices', async () => {
+    const summary = {
+      id: 'prepared-empty',
+      origin: 'user',
+      prepared: { config: [], commands: [], notices: [], openedAt: 1 },
+    }
+    const h = hubWithResults({ 'sessions.prepare': summary })
+    const modern = new FakePort()
+    const modernId = h.add(modern, {
+      id: 'c'.repeat(32),
+      name: 'Modern',
+      commandRefs: true,
+    })
+
+    modern.request(1, 'sessions.prepare', {})
+    await settle()
+    expect(modern.answer(1)?.result).toEqual(summary)
+
+    h.send([modernId], { type: 'session.summary', summary } as never)
+    expect(
+      (modern.sent.at(-1) as unknown as { event: { summary: typeof summary } }).event.summary,
+    ).toEqual(summary)
+  })
+
+  it('keeps legacy bytes intact while reducing a large prepare answer and summaries', async () => {
+    const commands = Array.from({ length: 220 }, (_, index) => ({
+      name: `command-${index}`,
+      description: 'x'.repeat(70),
+      kind: 'command' as const,
+    }))
+    const summary = {
+      id: 'large-prepared-session',
+      origin: 'user',
+      prepared: { config: [], commands, notices: [], openedAt: 1 },
+    }
+    const botAnswer = { preparedId: summary.id, commands }
+    const h = hubWithResults({
+      'sessions.prepare': summary,
+      'bots.prepareChat': botAnswer,
+    })
+    const modern = new FakePort()
+    const web = new FakePort()
+    const legacy = new FakePort()
+    const local = new FakePort()
+    const modernId = h.add(modern, {
+      id: '8'.repeat(32),
+      name: 'Modern',
+      commandRefs: true,
+    })
+    const webId = h.add(web, {
+      id: 'a'.repeat(32),
+      name: 'Web',
+      commandRefs: true,
+    })
+    const legacyId = h.add(legacy, { id: '9'.repeat(32), name: 'Legacy' })
+    const localId = h.add(local)
+
+    for (const port of [modern, web, legacy, local]) port.request(1, 'sessions.prepare', {})
+    await settle()
+
+    const oldAnswer = legacy.answer(1)!
+    const oldAnswerBytes = Buffer.byteLength(JSON.stringify(oldAnswer))
+    const modernAnswerBytes = Buffer.byteLength(JSON.stringify(modern.answer(1)))
+    const webAnswerBytes = Buffer.byteLength(JSON.stringify(web.answer(1)))
+    expect(oldAnswerBytes).toBeGreaterThan(25_000)
+    expect(oldAnswerBytes).toBeLessThan(32_000)
+    expect(modernAnswerBytes).toBeLessThanOrEqual(6 * 1024)
+    expect(webAnswerBytes).toBe(modernAnswerBytes)
+    expect(local.answer(1)).toEqual(oldAnswer)
+    expect(JSON.stringify(local.answer(1))).toBe(JSON.stringify(oldAnswer))
+    expect(JSON.stringify(legacy.answer(1))).toBe(JSON.stringify(oldAnswer))
+
+    modern.request(2, 'bots.prepareChat', {})
+    web.request(2, 'bots.prepareChat', {})
+    legacy.request(2, 'bots.prepareChat', {})
+    local.request(2, 'bots.prepareChat', {})
+    await settle()
+    const oldBotAnswer = legacy.answer(2)!
+    const modernBotAnswer = modern.answer(2)!
+    const oldBotAnswerBytes = Buffer.byteLength(JSON.stringify(oldBotAnswer))
+    const modernBotAnswerBytes = Buffer.byteLength(JSON.stringify(modernBotAnswer))
+    const webBotAnswerBytes = Buffer.byteLength(JSON.stringify(web.answer(2)))
+    expect(oldBotAnswerBytes).toBeGreaterThan(25_000)
+    expect(modernBotAnswerBytes).toBeLessThanOrEqual(6 * 1024)
+    expect(webBotAnswerBytes).toBe(modernBotAnswerBytes)
+    expect(JSON.stringify(local.answer(2))).toBe(JSON.stringify(oldBotAnswer))
+    expect((modernBotAnswer.result as { commands?: unknown }).commands).toBeUndefined()
+    expect((modernBotAnswer.result as { commandsHash?: unknown }).commandsHash).toMatch(
+      /^[0-9a-f]{64}$/,
+    )
+
+    const oldSummaryBytes: number[] = []
+    const modernSummaryBytes: number[] = []
+    const webSummaryBytes: number[] = []
+    for (let index = 0; index < 3; index++) {
+      const event = {
+        type: 'session.summary' as const,
+        summary: {
+          ...summary,
+          prepared: {
+            ...summary.prepared,
+            config: [{ id: 'model', category: 'model', value: `model-${index}` }],
+          },
+        },
+      }
+      h.send([modernId, webId, legacyId, localId], event as never)
+      oldSummaryBytes.push(Buffer.byteLength(JSON.stringify(legacy.sent.at(-1))))
+      modernSummaryBytes.push(Buffer.byteLength(JSON.stringify(modern.sent.at(-1))))
+      webSummaryBytes.push(Buffer.byteLength(JSON.stringify(web.sent.at(-1))))
+      expect(
+        (modern.sent.at(-1) as unknown as { event: { summary: typeof summary } }).event.summary
+          .prepared.commands,
+      ).toBeUndefined()
+      expect(JSON.stringify(local.sent.at(-1))).toBe(JSON.stringify(legacy.sent.at(-1)))
+    }
+    expect(modernSummaryBytes.reduce((sum, bytes) => sum + bytes, 0)).toBeLessThanOrEqual(6 * 1024)
+    expect(webSummaryBytes).toEqual(modernSummaryBytes)
+    expect(oldSummaryBytes[0]).toBe(oldSummaryBytes[1])
+    expect(oldSummaryBytes[1]).toBe(oldSummaryBytes[2])
   })
 })
 

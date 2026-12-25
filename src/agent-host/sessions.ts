@@ -29612,6 +29612,13 @@ export class SessionManager {
     return { mimeType: stored.mime, bytes: toArrayBuffer(stored.data) }
   }
 
+  /** Returns the current command list for a prepared session, or null after it was adopted. */
+  preparedCommands(sessionId: string, portId: string): SlashCommand[] | null {
+    const live = this.live.get(sessionId)
+    if (!live?.prepared || live.prepared.portId !== portId) return null
+    return [...live.thread.session.commands]
+  }
+
   /**
    * Whether an agent reply, user message, or tool call location/diff in the session's thread
    * authorizes `text`: in memory first, since a live turn is not stored yet, then in the thread store.

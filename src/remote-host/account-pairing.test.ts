@@ -18,7 +18,7 @@ import type { PortDevice } from '@shared/remote/device'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { hostDisplayName, type HostPairingState } from '@shared/remote/hosts'
 import { generateKeyPair } from '@shared/remote/noise'
-import { BROWSER_FEATURE } from '@shared/remote/protocol'
+import { BROWSER_FEATURE, COMMAND_REFS_FEATURE } from '@shared/remote/protocol'
 import {
   encodeRelayBytes,
   hostProfile,
@@ -686,6 +686,7 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
     })
     cleanups.push(() => desktopClient.stop())
     expect(desktopClient.hello().features).toContain(BROWSER_FEATURE)
+    expect(desktopClient.hello().features).toContain(COMMAND_REFS_FEATURE)
 
     desktopClient.pairDiscovered(1, daemonRelayId, null, 'MacBook Pro')
     await expect.poll(() => desktopStates.at(-1)?.state, POLL).toBe('compare')

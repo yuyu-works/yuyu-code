@@ -166,7 +166,11 @@ import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useBotChatListStore } from '@renderer/stores/bot-chat-list'
-import { loadBotCommands, useBotCommands } from '@renderer/stores/bot-commands'
+import {
+  loadBotCommands,
+  refreshBotCommandsForSlash,
+  useBotCommands,
+} from '@renderer/stores/bot-commands'
 import { loadYuyuCommands, useYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
@@ -2825,7 +2829,12 @@ export function BotEmptyComposer({
             commandsNote={commandsNote}
             onSlashTyped={() => {
               if (!offline) {
-                void loadBotCommands(hostId, composerTarget.botId, start.agentId, start.model)
+                void refreshBotCommandsForSlash(
+                  hostId,
+                  composerTarget.botId,
+                  start.agentId,
+                  start.model,
+                )
               }
             }}
             placeholder={placeholder}

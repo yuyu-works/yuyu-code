@@ -553,6 +553,7 @@ import { ShortageMonitor } from './shortage/monitor' // yuyu: ours
 import { ShortageProcesses } from './shortage/processes' // yuyu: ours
 import { SystemReader } from './load/system'
 import { marketRequestLocale, PortHub, type Handlers } from './rpc'
+import { commandListHash } from './command-refs'
 import {
   Attachments,
   materializeStepAttachment,
@@ -12947,6 +12948,11 @@ export class AgentHost {
         return this.userSends.run(sessionId, () => sessions.resumeQueue(sessionId))
       },
       'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
+      'sessions.preparedCommands': ({ sessionId }, { portId }) => {
+        const commands = sessions.preparedCommands(sessionId, portId)
+        if (!commands) throw new HostError('not_found', 'Prepared session is no longer available')
+        return { commands, hash: commandListHash(commands) }
+      },
       'sessions.setConfigOption': ({ sessionId, optionId, value }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.setConfigOption(sessionId, optionId, value)
