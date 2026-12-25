@@ -1,0 +1,281 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as kit from '../main/ets/index.ts';
+
+test('prepareMathMarkup converts standalone bare TeX paragraphs including \\frac{a}{b} = c', () => {
+  const simple = '\\frac{a}{b} = c';
+  const preparedSimple = kit.prepareMathMarkup(simple, false);
+  assert.match(preparedSimple, /^```math\n\\frac\{a\}\{b\} = c\n```$/);
+
+  const issueSample = 'Here is the result:\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\nNext paragraph.';
+  const preparedSample = kit.prepareMathMarkup(issueSample, false);
+  assert.equal(
+    preparedSample,
+    'Here is the result:\n\n```math\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n```\n\nNext paragraph.',
+  );
+
+  // End-to-end through parseMarkdown produces a formula block.
+  const blocks = kit.parseMarkdown(issueSample, { streaming: false });
+  assert.ok(
+    blocks.some((b) => b.kind === 'formula' || (b.kind === 'code' && b.language === 'math')),
+    'expected parseMarkdown to emit a formula block for standalone bare TeX',
+  );
+});
+
+test('bare TeX block formula detection (all desktop positive cases)', () => {
+  assert.equal(typeof kit.fenceBareMath, 'function', 'fenceBareMath must be exported from @yuyu/kit');
+  assert.equal(typeof kit.validateBareDisplayTex, 'function', 'validateBareDisplayTex must be exported from @yuyu/kit');
+
+  const input = 'Here is the result:\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\nNext paragraph.';
+  assert.equal(
+    kit.fenceBareMath(input, false, kit.validateBareDisplayTex),
+    'Here is the result:\n\n$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$\n\nNext paragraph.',
+  );
+
+  const formula = 'a = \\frac{b}{c},\\qquad d = \\sqrt{e}';
+  assert.equal(kit.fenceBareMath(formula, false, kit.validateBareDisplayTex), `$$\n${formula}\n$$`);
+
+  const envCases = [
+    ['\\begin{aligned}', '  a &= \\frac{b}{c} \\\\[4pt]', '  d &= \\sqrt{e}', '\\end{aligned}'].join('\n'),
+    ['\\begin{equation}', 'E = mc^2', '\\end{equation}'].join('\n'),
+    ['\\begin{pmatrix}', '1 & 0 \\\\', '0 & 1', '\\end{pmatrix}'].join('\n'),
+    ['f(x) = \\begin{cases}', 'x^2, & \\text{if } x \\ge 0 \\\\', '-x, & \\text{otherwise}', '\\end{cases}'].join('\n'),
+    ['\\begin{align*}', 'x_1 &= \\alpha + \\beta \\\\', 'x_2 &= \\gamma - \\delta', '\\end{align*}'].join('\n'),
+  ];
+  for (const block of envCases) {
+    assert.equal(kit.fenceBareMath(block, false, kit.validateBareDisplayTex), `$$\n${block}\n$$`);
+  }
+
+  const calculusFormulas = [
+    '\\int_{0}^{\\infty} e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}',
+    '\\sum_{n=1}^{\\infty} \\frac{1}{n^2} = \\frac{\\pi^2}{6}',
+    '\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1',
+    '\\prod_{k=1}^{n} (1 + x_k) \\ge 1 + \\sum_{k=1}^{n} x_k',
+  ];
+  for (const f of calculusFormulas) {
+    assert.equal(kit.fenceBareMath(f, false, kit.validateBareDisplayTex), `$$\n${f}\n$$`);
+  }
+
+  const richFormulas = [
+    '\\nabla \\cdot \\mathbf{E} = \\frac{\\rho}{\\varepsilon_0}',
+    '\\alpha + \\beta \\leq \\gamma \\cdot \\delta',
+    '\\theta^* = \\arg\\min_{\\theta \\in \\mathbb{R}^d} \\mathcal{L}(\\theta)',
+    'P(A \\mid B) = \\frac{P(B \\mid A) P(A)}{P(B)}',
+    '\\frac{\\partial u}{\\partial t} = \\alpha \\nabla^2 u',
+    'e^{i\\pi} + 1 = 0',
+    'V_{out} = \\frac{R_2}{R_1 + R_2} V_{in}',
+    '\\text{MSE} = \\frac{1}{n} \\sum_{i=1}^{n} (y_i - \\hat{y}_i)^2',
+    '\\text{\u51c6\u786e\u7387} = \\frac{\\text{TP} + \\text{TN}}{\\text{TP} + \\text{TN} + \\text{FP} + \\text{FN}}',
+    'f:\\mathbb{R}\\to\\mathbb{R}, \\quad f(x) = \\sqrt{x^2 + 1}',
+    '\\frac{a}{b} = c',
+  ];
+  for (const f of richFormulas) {
+    assert.equal(kit.fenceBareMath(f, false, kit.validateBareDisplayTex), `$$\n${f}\n$$`, `failed on: ${f}`);
+  }
+
+  const crlfInput = 'Intro\r\n\r\n  a = \\frac{b}{c},\\qquad d = \\sqrt{e}\r\n\r\nOutro';
+  assert.equal(
+    kit.fenceBareMath(crlfInput, false, kit.validateBareDisplayTex),
+    'Intro\r\n\r\n$$\n  a = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$\r\n\r\nOutro',
+  );
+});
+
+test('bare TeX negative cases (all desktop negative cases must stay untouched)', () => {
+  assert.equal(typeof kit.fenceBareMath, 'function');
+  const delimited = [
+    '$a = \\frac{b}{c}$',
+    '$$a = \\frac{b}{c}$$',
+    '$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$',
+    '$$\na = \\frac{b}{c}\n\nd = \\sqrt{e}\n$$',
+    '\\(a = \\frac{b}{c}\\)',
+    '\\[a = \\frac{b}{c}\\]',
+    '$a = \\frac{b}{c}$ and d = \\sqrt{e}',
+  ];
+  for (const input of delimited) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input);
+  }
+
+  const codeInputs = [
+    '```tex\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n```',
+    '```\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n```',
+    '~~~latex\n\\begin{aligned}\na &= \\frac{b}{c}\n\\end{aligned}\n~~~',
+    '    a = \\frac{b}{c},\\qquad d = \\sqrt{e}',
+    '\ta = \\frac{b}{c},\\qquad d = \\sqrt{e}',
+    '`a = \\frac{b}{c},\\qquad d = \\sqrt{e}`',
+    'Use `\\frac{a}{b}` or \\frac in LaTeX tutorials',
+  ];
+  for (const input of codeInputs) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input);
+  }
+
+  const windowsPaths = [
+    'C:\\Users\\name\\frac_test',
+    'C:\\Users\\alice\\Documents\\sum_2026 = 10',
+    'D:\\dev\\alpha\\beta = \\gamma',
+    '\\\\server\\share\\file',
+    '\\\\fileserver\\math\\frac_1 = 2',
+    'c:\\temp\\frac = \\sqrt{2}',
+  ];
+  for (const input of windowsPaths) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input);
+    assert.equal(kit.prepareMathMarkup(input, false), input);
+  }
+
+  const proseInputs = [
+    'Use \\frac{a}{b} or \\frac in LaTeX tutorials',
+    'Use \\frac{a}{b} or \\sqrt{x} in LaTeX tutorials.',
+    'In LaTeX, \\frac{a}{b} = c renders a fraction.',
+    'For example, \\sum_{i=1}^n x_i = 0 represents the sum.',
+    'Note: \\frac{1}{2} + \\frac{1}{2} = 1 is a simple identity.',
+    'a = \\frac{b}{c} where c \\neq 0',
+    '\u516c\u5f0f a = \\frac{b}{c} \u8868\u793a\u6bd4\u503c\u3002',
+    'a = \\frac{b}{c}\uff0c\u5176\u4e2d c \\neq 0',
+    'Here \\alpha = 0.05 and \\beta = 0.2.',
+    'What is \\frac{1}{2} + \\frac{1}{3}?',
+  ];
+  for (const input of proseInputs) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `prose falsely matched: ${input}`);
+  }
+
+  const preambleInputs = [
+    '\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\na = \\frac{b}{c}\n\\end{document}',
+    '\\begin{itemize}\n\\item a = \\frac{b}{c}\n\\end{itemize}',
+    '\\newcommand{\\R}{\\mathbb{R}}',
+    '\\href{https://example.com}{\\frac{a}{b}} = 1',
+    '\\includegraphics{plot.png}',
+    '\\htmlClass{x}{\\frac{a}{b}} = 1',
+  ];
+  for (const input of preambleInputs) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input);
+  }
+
+  const invalidInputs = [
+    'a = \\frac{b}{c',
+    'a = \\frac{b}',
+    '\\begin{aligned}\na &= \\frac{b}{c}',
+    '\\begin{aligned}\na &= \\frac{b}{c}\n\\end{equation}',
+    'a = \\frac{b}{c} + \\notarealcommand{d}',
+    '\\left( a + \\frac{b}{c}',
+    '\\frac{1}{2} + \\frac{1}{3} = \\frac{5}{6',
+  ];
+  for (const input of invalidInputs) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `invalid falsely matched: ${input}`);
+  }
+
+  const miscInputs = [
+    'a \\ b',
+    'a \\ b = c',
+    '\\alpha',
+    'x = \\alpha',
+    'a = b + c',
+    'foo_bar = \\alpha',
+    'totalCount = \\alpha + \\beta',
+    'const x = \\frac{1}{2}',
+    '{"formula": "a = \\\\frac{b}{c}"}',
+    'https://example.com/?a=\\frac{b}{c}',
+    '# a = \\frac{b}{c},\\qquad d = \\sqrt{e}',
+    '> a = \\frac{b}{c},\\qquad d = \\sqrt{e}',
+    '- a = \\frac{b}{c},\\qquad d = \\sqrt{e}',
+    '1. a = \\frac{b}{c},\\qquad d = \\sqrt{e}',
+    '- item 1\n\n  a = \\frac{b}{c},\\qquad d = \\sqrt{e}',
+    '| Formula | Value |\n| --- | --- |\n| \\frac{a}{b} = c | 1 |',
+    '<div>a = \\frac{b}{c},\\qquad d = \\sqrt{e}</div>',
+    '<!--\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\n-->',
+    '<pre>\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\n</pre>',
+    'Intro line without blank line\na = \\frac{b}{c},\\qquad d = \\sqrt{e}',
+    'a = \\frac{b}{c},\\qquad d = \\sqrt{e}\n```js\nconst x = 1\n```',
+    'a = \\frac{b}{c}\n---',
+  ];
+  for (const input of miscInputs) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `misc falsely matched: ${input}`);
+  }
+
+  assert.equal(kit.isBareMathParagraph('\\text{Hello} = \\text{World}'), false);
+  assert.equal(kit.isBareMathParagraph('\\text{Hello world}'), false);
+});
+
+test('streaming safety, fail-closed validation, mid-text rewrite, and throwing validator', () => {
+  assert.equal(typeof kit.fenceBareMathIncremental, 'function');
+
+  // Fail-closed when no validator is supplied yet
+  const md = 'Intro\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\nOutro';
+  const withoutValidator = kit.fenceBareMathIncremental(md, false);
+  assert.equal(withoutValidator.output, md);
+  assert.equal(withoutValidator.needsValidator, true);
+
+  const withValidator = kit.fenceBareMathIncremental(
+    md,
+    false,
+    withoutValidator,
+    true,
+    kit.validateBareDisplayTex,
+  );
+  assert.equal(withValidator.needsValidator, false);
+  assert.equal(
+    withValidator.output,
+    'Intro\n\n$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$\n\nOutro',
+  );
+
+  // Never wraps an unclosed trailing paragraph while streaming until a blank line or completion
+  const p1 = 'Intro\n\na = \\frac{b}{c';
+  const s1 = kit.fenceBareMathIncremental(p1, true, undefined, false, kit.validateBareDisplayTex);
+  assert.equal(s1.output, p1);
+  assert.equal(kit.prepareMathMarkup(p1, true), p1);
+
+  const p2 = 'Intro\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}';
+  const s2 = kit.fenceBareMathIncremental(p2, true, s1, true, kit.validateBareDisplayTex);
+  assert.equal(s2.output, p2);
+  assert.equal(kit.prepareMathMarkup(p2, true), p2);
+
+  const p2Spaces = p2 + '\n   ';
+  const s2Spaces = kit.fenceBareMathIncremental(p2Spaces, true, s2, true, kit.validateBareDisplayTex);
+  assert.equal(s2Spaces.output, p2Spaces);
+  assert.equal(kit.prepareMathMarkup(p2Spaces, true), p2Spaces);
+
+  const p3 = p2 + '\n\nNext ';
+  const s3 = kit.fenceBareMathIncremental(p3, true, s2, true, kit.validateBareDisplayTex);
+  assert.equal(s3.output, 'Intro\n\n$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$\n\nNext ');
+  assert.ok(s3.settledOutput.includes('$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$'));
+  assert.equal(
+    kit.prepareMathMarkup(p3, true),
+    'Intro\n\n```math\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n```\n\nNext ',
+  );
+
+  const finalOnly = kit.fenceBareMathIncremental(p2, false, s2, true, kit.validateBareDisplayTex);
+  assert.equal(finalOnly.output, 'Intro\n\n$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$');
+
+  // Untrusted mid-text rewrite does not serve stale settled prefixes
+  const base = 'Paragraph 1\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\nParagraph 2\n';
+  const m0 = kit.fenceBareMathIncremental(base, true, undefined, false, kit.validateBareDisplayTex);
+  assert.ok(m0.output.includes('$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$'));
+  const rewritten = base.replace('Paragraph 1', 'UPDATED_1') + 'more\n';
+  const m1 = kit.fenceBareMathIncremental(rewritten, true, m0, false, kit.validateBareDisplayTex);
+  assert.ok(m1.output.includes('UPDATED_1'));
+  assert.ok(!m1.output.includes('Paragraph 1'));
+  assert.ok(m1.output.includes('$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$'));
+
+  // Integrates cleanly with inline SVG and \[...\] blocks
+  const mixed = [
+    '<svg width="10" height="10"></svg>',
+    '',
+    '\\[',
+    'x^2 + y^2 = z^2',
+    '\\]',
+    '',
+    'a = \\frac{b}{c},\\qquad d = \\sqrt{e}',
+    '',
+    'C:\\Users\\name\\frac_test',
+  ].join('\n');
+  const preparedMixed = kit.prepareMathMarkup(kit.prepareInlineSvgMarkup(mixed, false), false);
+  assert.ok(preparedMixed.includes('```svg\n<svg width="10" height="10"></svg>\n```'));
+  assert.ok(preparedMixed.includes('```math\nx^2 + y^2 = z^2\n```'));
+  assert.ok(preparedMixed.includes('```math\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n```'));
+  assert.ok(preparedMixed.includes('\nC:\\Users\\name\\frac_test'));
+  assert.ok(!preparedMixed.includes('```math\nC:\\Users\\name\\frac_test'));
+
+  // Fails closed if validator throws
+  const throwingValidator = () => {
+    throw new Error('boom');
+  };
+  assert.equal(kit.fenceBareMath('a = \\frac{b}{c},\\qquad d = \\sqrt{e}', false, throwingValidator), 'a = \\frac{b}{c},\\qquad d = \\sqrt{e}');
+});

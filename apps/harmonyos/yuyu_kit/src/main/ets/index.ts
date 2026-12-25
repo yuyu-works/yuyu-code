@@ -152,6 +152,7 @@ export * from './model/NotificationSounds';
 export * from './model/RemoteFilesSyncModels';
 export * from './model/SiteIcon';
 export * from './model/LocalFileLink';
+export * from './model/BareTex';
 export * from './model/MediaReferences';
 export * from './model/GitFilesModels';
 export * from './model/UnifiedPatch';

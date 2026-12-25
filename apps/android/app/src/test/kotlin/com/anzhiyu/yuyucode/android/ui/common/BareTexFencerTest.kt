@@ -1,0 +1,305 @@
+package com.anzhiyu.yuyucode.android.ui.common
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class BareTexFencerTest {
+    @Test
+    fun `wraps canonical and all desktop positive bare TeX cases`() {
+        val simple = """\frac{a}{b} = c"""
+        assertEquals(listOf(MdBlock.MathBlock(simple)), parseMarkdownBlocks(simple))
+
+        val issueInput = "Here is the result:\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\nNext paragraph."
+        assertEquals(
+            "Here is the result:\n\n$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$\n\nNext paragraph.",
+            BareTexFencer.fenceBareMath(issueInput, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+        )
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph("Here is the result:"),
+                MdBlock.MathBlock("""a = \frac{b}{c},\qquad d = \sqrt{e}"""),
+                MdBlock.Paragraph("Next paragraph."),
+            ),
+            parseMarkdownBlocks(issueInput),
+        )
+
+        val formula = """a = \frac{b}{c},\qquad d = \sqrt{e}"""
+        assertEquals(
+            "$$\n$formula\n$$",
+            BareTexFencer.fenceBareMath(formula, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+        )
+
+        val envCases = listOf(
+            listOf("\\begin{aligned}", "  a &= \\frac{b}{c} \\\\[4pt]", "  d &= \\sqrt{e}", "\\end{aligned}").joinToString("\n"),
+            listOf("\\begin{equation}", "E = mc^2", "\\end{equation}").joinToString("\n"),
+            listOf("\\begin{pmatrix}", "1 & 0 \\\\", "0 & 1", "\\end{pmatrix}").joinToString("\n"),
+            listOf("f(x) = \\begin{cases}", "x^2, & \\text{if } x \\ge 0 \\\\", "-x, & \\text{otherwise}", "\\end{cases}").joinToString("\n"),
+            listOf("\\begin{align*}", "x_1 &= \\alpha + \\beta \\\\", "x_2 &= \\gamma - \\delta", "\\end{align*}").joinToString("\n"),
+        )
+        for (block in envCases) {
+            assertEquals(
+                "$$\n$block\n$$",
+                BareTexFencer.fenceBareMath(block, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+            )
+            assertEquals(listOf(MdBlock.MathBlock(block)), parseMarkdownBlocks(block))
+        }
+
+        val calculusFormulas = listOf(
+            """\int_{0}^{\infty} e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}""",
+            """\sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}""",
+            """\lim_{x \to 0} \frac{\sin x}{x} = 1""",
+            """\prod_{k=1}^{n} (1 + x_k) \ge 1 + \sum_{k=1}^{n} x_k""",
+        )
+        for (f in calculusFormulas) {
+            assertEquals(
+                "$$\n$f\n$$",
+                BareTexFencer.fenceBareMath(f, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+            )
+        }
+
+        val richFormulas = listOf(
+            """\nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}""",
+            """\alpha + \beta \leq \gamma \cdot \delta""",
+            """\theta^* = \arg\min_{\theta \in \mathbb{R}^d} \mathcal{L}(\theta)""",
+            """P(A \mid B) = \frac{P(B \mid A) P(A)}{P(B)}""",
+            """\frac{\partial u}{\partial t} = \alpha \nabla^2 u""",
+            """e^{i\pi} + 1 = 0""",
+            """V_{out} = \frac{R_2}{R_1 + R_2} V_{in}""",
+            """\text{MSE} = \frac{1}{n} \sum_{i=1}^{n} (y_i - \hat{y}_i)^2""",
+            "\\text{\u51c6\u786e\u7387} = \\frac{\\text{TP} + \\text{TN}}{\\text{TP} + \\text{TN} + \\text{FP} + \\text{FN}}",
+            """f:\mathbb{R}\to\mathbb{R}, \quad f(x) = \sqrt{x^2 + 1}""",
+        )
+        for (f in richFormulas) {
+            assertEquals(
+                "$$\n$f\n$$",
+                BareTexFencer.fenceBareMath(f, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+            )
+        }
+
+        val crlfInput = "Intro\r\n\r\n  a = \\frac{b}{c},\\qquad d = \\sqrt{e}\r\n\r\nOutro"
+        assertEquals(
+            "Intro\r\n\r\n$$\n  a = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$\r\n\r\nOutro",
+            BareTexFencer.fenceBareMath(crlfInput, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+        )
+    }
+
+    @Test
+    fun `leaves all desktop negative cases untouched`() {
+        val delimited = listOf(
+            """${'$'}a = \frac{b}{c}${'$'}""",
+            """${'$'}${'$'}a = \frac{b}{c}${'$'}${'$'}""",
+            "$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$",
+            "$$\na = \\frac{b}{c}\n\nd = \\sqrt{e}\n$$",
+            """\(a = \frac{b}{c}\)""",
+            """\[a = \frac{b}{c}\]""",
+            """${'$'}a = \frac{b}{c}${'$'} and d = \sqrt{e}""",
+        )
+        for (input in delimited) {
+            assertEquals(input, BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR))
+        }
+
+        val codeInputs = listOf(
+            "```tex\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n```",
+            "```\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n```",
+            "~~~latex\n\\begin{aligned}\na &= \\frac{b}{c}\n\\end{aligned}\n~~~",
+            "    a = \\frac{b}{c},\\qquad d = \\sqrt{e}",
+            "\ta = \\frac{b}{c},\\qquad d = \\sqrt{e}",
+            """`a = \frac{b}{c},\qquad d = \sqrt{e}`""",
+            """Use `\frac{a}{b}` or \frac in LaTeX tutorials""",
+        )
+        for (input in codeInputs) {
+            assertEquals(input, BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR))
+        }
+
+        val windowsPaths = listOf(
+            """C:\Users\name\frac_test""",
+            """C:\Users\alice\Documents\sum_2026 = 10""",
+            """D:\dev\alpha\beta = \gamma""",
+            """\\server\share\file""",
+            """\\fileserver\math\frac_1 = 2""",
+            """c:\temp\frac = \sqrt{2}""",
+        )
+        for (input in windowsPaths) {
+            assertEquals(input, BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR))
+            assertEquals(listOf(MdBlock.Paragraph(input)), parseMarkdownBlocks(input))
+        }
+
+        val proseInputs = listOf(
+            """Use \frac{a}{b} or \frac in LaTeX tutorials""",
+            """Use \frac{a}{b} or \sqrt{x} in LaTeX tutorials.""",
+            """In LaTeX, \frac{a}{b} = c renders a fraction.""",
+            """For example, \sum_{i=1}^n x_i = 0 represents the sum.""",
+            """Note: \frac{1}{2} + \frac{1}{2} = 1 is a simple identity.""",
+            """a = \frac{b}{c} where c \neq 0""",
+            "\u516c\u5f0f a = \\frac{b}{c} \u8868\u793a\u6bd4\u503c\u3002",
+            "a = \\frac{b}{c}\uff0c\u5176\u4e2d c \\neq 0",
+            """Here \alpha = 0.05 and \beta = 0.2.""",
+            """What is \frac{1}{2} + \frac{1}{3}?""",
+        )
+        for (input in proseInputs) {
+            assertEquals(input, BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR))
+        }
+
+        val preambleInputs = listOf(
+            "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\na = \\frac{b}{c}\n\\end{document}",
+            "\\begin{itemize}\n\\item a = \\frac{b}{c}\n\\end{itemize}",
+            """\newcommand{\R}{\mathbb{R}}""",
+            """\href{https://example.com}{\frac{a}{b}} = 1""",
+            """\includegraphics{plot.png}""",
+            """\htmlClass{x}{\frac{a}{b}} = 1""",
+        )
+        for (input in preambleInputs) {
+            assertEquals(input, BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR))
+        }
+
+        val invalidInputs = listOf(
+            """a = \frac{b}{c""",
+            """a = \frac{b}""",
+            "\\begin{aligned}\na &= \\frac{b}{c}",
+            "\\begin{aligned}\na &= \\frac{b}{c}\n\\end{equation}",
+            """a = \frac{b}{c} + \notarealcommand{d}""",
+            """\left( a + \frac{b}{c}""",
+            """\frac{1}{2} + \frac{1}{3} = \frac{5}{6""",
+        )
+        for (input in invalidInputs) {
+            assertEquals(input, BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR))
+        }
+
+        val miscInputs = listOf(
+            """a \ b""",
+            """a \ b = c""",
+            """\alpha""",
+            """x = \alpha""",
+            "a = b + c",
+            """foo_bar = \alpha""",
+            """totalCount = \alpha + \beta""",
+            """const x = \frac{1}{2}""",
+            """{"formula": "a = \\frac{b}{c}"}""",
+            """https://example.com/?a=\frac{b}{c}""",
+            """# a = \frac{b}{c},\qquad d = \sqrt{e}""",
+            """> a = \frac{b}{c},\qquad d = \sqrt{e}""",
+            """- a = \frac{b}{c},\qquad d = \sqrt{e}""",
+            """1. a = \frac{b}{c},\qquad d = \sqrt{e}""",
+            "- item 1\n\n  a = \\frac{b}{c},\\qquad d = \\sqrt{e}",
+            "| Formula | Value |\n| --- | --- |\n| \\frac{a}{b} = c | 1 |",
+            """<div>a = \frac{b}{c},\qquad d = \sqrt{e}</div>""",
+            "<!--\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\n-->",
+            "<pre>\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\n</pre>",
+            "Intro line without blank line\na = \\frac{b}{c},\\qquad d = \\sqrt{e}",
+            "a = \\frac{b}{c},\\qquad d = \\sqrt{e}\n```js\nconst x = 1\n```",
+            "a = \\frac{b}{c}\n---",
+        )
+        for (input in miscInputs) {
+            assertEquals(input, BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR))
+        }
+
+        assertFalse(BareTexFencer.isBareMathParagraph("""\text{Hello} = \text{World}"""))
+        assertFalse(BareTexFencer.isBareMathParagraph("""\text{Hello world}"""))
+    }
+
+    @Test
+    fun `handles streaming stability fail-closed validation mid-text rewrite and throwing validator`() {
+        val md = "Intro\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\nOutro"
+        val withoutValidator = BareTexFencer.fenceBareMathIncremental(md, live = false)
+        assertEquals(md, withoutValidator.output)
+        assertTrue(withoutValidator.needsValidator)
+
+        val withValidator = BareTexFencer.fenceBareMathIncremental(
+            md,
+            live = false,
+            previous = withoutValidator,
+            trustedAppend = true,
+            validate = BareTexFencer.DEFAULT_VALIDATOR,
+        )
+        assertFalse(withValidator.needsValidator)
+        assertEquals("Intro\n\n$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$\n\nOutro", withValidator.output)
+
+        val parser = IncrementalMarkdownParser()
+
+        val p1 = "Intro\n\na = \\frac{b}{c"
+        val s1 = BareTexFencer.fenceBareMathIncremental(p1, live = true, validate = BareTexFencer.DEFAULT_VALIDATOR)
+        assertEquals(p1, s1.output)
+        assertEquals(
+            listOf(MdBlock.Paragraph("Intro"), MdBlock.Paragraph("""a = \frac{b}{c""")),
+            parser.parse(p1, streaming = true),
+        )
+
+        val p2 = "Intro\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}"
+        val s2 = BareTexFencer.fenceBareMathIncremental(
+            p2, live = true, previous = s1, trustedAppend = true, validate = BareTexFencer.DEFAULT_VALIDATOR,
+        )
+        assertEquals(p2, s2.output)
+        assertEquals(
+            listOf(MdBlock.Paragraph("Intro"), MdBlock.Paragraph("""a = \frac{b}{c},\qquad d = \sqrt{e}""")),
+            parser.parse(p2, streaming = true),
+        )
+
+        val p2Spaces = "$p2\n   "
+        val s2Spaces = BareTexFencer.fenceBareMathIncremental(
+            p2Spaces, live = true, previous = s2, trustedAppend = true, validate = BareTexFencer.DEFAULT_VALIDATOR,
+        )
+        assertEquals(p2Spaces, s2Spaces.output)
+        assertEquals(
+            listOf(MdBlock.Paragraph("Intro"), MdBlock.Paragraph("""a = \frac{b}{c},\qquad d = \sqrt{e}""")),
+            parser.parse(p2Spaces, streaming = true),
+        )
+
+        val p3 = "$p2\n\nNext "
+        val s3 = BareTexFencer.fenceBareMathIncremental(
+            p3, live = true, previous = s2, trustedAppend = true, validate = BareTexFencer.DEFAULT_VALIDATOR,
+        )
+        assertEquals("Intro\n\n$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$\n\nNext ", s3.output)
+        assertTrue(s3.settledOutput.contains("$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$"))
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph("Intro"),
+                MdBlock.MathBlock("""a = \frac{b}{c},\qquad d = \sqrt{e}"""),
+                MdBlock.Paragraph("Next "),
+            ),
+            parser.parse(p3, streaming = true),
+        )
+
+        val finalOnly = BareTexFencer.fenceBareMathIncremental(
+            p2, live = false, previous = s2, trustedAppend = true, validate = BareTexFencer.DEFAULT_VALIDATOR,
+        )
+        assertEquals("Intro\n\n$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$", finalOnly.output)
+        assertEquals(
+            listOf(MdBlock.Paragraph("Intro"), MdBlock.MathBlock("""a = \frac{b}{c},\qquad d = \sqrt{e}""")),
+            parseMarkdownBlocks(p2, streaming = false),
+        )
+
+        val base = "Paragraph 1\n\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n\nParagraph 2\n"
+        val m0 = BareTexFencer.fenceBareMathIncremental(base, live = true, validate = BareTexFencer.DEFAULT_VALIDATOR)
+        assertTrue(m0.output.contains("$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$"))
+        val rewritten = base.replace("Paragraph 1", "UPDATED_1") + "more\n"
+        val m1 = BareTexFencer.fenceBareMathIncremental(
+            rewritten, live = true, previous = m0, trustedAppend = false, validate = BareTexFencer.DEFAULT_VALIDATOR,
+        )
+        assertTrue(m1.output.contains("UPDATED_1"))
+        assertFalse(m1.output.contains("Paragraph 1"))
+        assertTrue(m1.output.contains("$$\na = \\frac{b}{c},\\qquad d = \\sqrt{e}\n$$"))
+
+        val mixed = listOf(
+            """<svg width="10" height="10"></svg>""",
+            "",
+            """\[""",
+            "x^2 + y^2 = z^2",
+            """\]""",
+            "",
+            """a = \frac{b}{c},\qquad d = \sqrt{e}""",
+            "",
+            """C:\Users\name\frac_test""",
+        ).joinToString("\n")
+        val blocks = parseMarkdownBlocks(mixed, streaming = false)
+        assertTrue(blocks.any { it is MdBlock.CodeBlock && it.language == "svg" })
+        assertTrue(blocks.contains(MdBlock.MathBlock("x^2 + y^2 = z^2")))
+        assertTrue(blocks.contains(MdBlock.MathBlock("""a = \frac{b}{c},\qquad d = \sqrt{e}""")))
+        assertTrue(blocks.contains(MdBlock.Paragraph("""C:\Users\name\frac_test""")))
+
+        val throwingValidator: (String) -> Boolean = { throw IllegalStateException("boom") }
+        val input = """a = \frac{b}{c},\qquad d = \sqrt{e}"""
+        assertEquals(input, BareTexFencer.fenceBareMath(input, live = false, validate = throwingValidator))
+    }
+}

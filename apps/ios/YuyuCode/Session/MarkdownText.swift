@@ -1235,7 +1235,7 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     let key = String(part) as NSString
     if !streaming, let kept = keptParts.object(forKey: key) { return kept.blocks }
     let raw = MarkdownHtmlComments.strip(String(part))
-    let prepared = keepingLineBreaks(MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming)))
+    let prepared = keepingLineBreaks(MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming), streaming: streaming))
     let blocks = parsePrepared(prepared)
     if keep && !streaming { keptParts.setObject(Kept(blocks), forKey: key, cost: key.length) }
     return blocks
