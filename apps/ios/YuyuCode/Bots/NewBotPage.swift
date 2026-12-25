@@ -566,11 +566,10 @@ struct NewBotPage: View {
         if let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
           let thread = originHost?.loadedThread(session)
         {
-          let stillOpen = thread.entries.contains {
-            if case .botChange(let change) = $0 { return change.id == entry && change.outcome == nil }
-            return false
+          guard NewBotFormPolicy.isOriginCardStillOpen(entries: thread.entries, entryId: entry) else {
+            failure = String(localized: "This card was already handled.", table: "Yuyu")
+            return
           }
-          guard stillOpen else { return }
         }
       }
       do {

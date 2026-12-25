@@ -15875,6 +15875,23 @@
           }
         }
       }
+    },
+    "This card was already handled.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This card was already handled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这张卡已经处理过了。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

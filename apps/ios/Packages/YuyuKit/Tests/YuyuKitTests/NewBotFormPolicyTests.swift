@@ -315,4 +315,42 @@ struct NewBotFormPolicyTests {
     #expect(!newBot.contains("value: host.displayName"))
     #expect(!newBot.contains("Text(verbatim: host.displayName)"))
   }
+
+  @Test func alreadyHandledOriginCardReportsMessageInsteadOfFailingSilently() throws {
+    let openEntry = ThreadEntry(json: [
+      "id": .string("entry-open"),
+      "kind": .string("bot_change"),
+      "action": .string("create"),
+      "bot": .object(["name": .string("Ops")]),
+    ])
+    let answeredEntry = ThreadEntry(json: [
+      "id": .string("entry-done"),
+      "kind": .string("bot_change"),
+      "action": .string("create"),
+      "bot": .object(["name": .string("Ops")]),
+      "outcome": .object(["kind": .string("done"), "botId": .string("bot-1")]),
+    ])
+    let declinedEntry = ThreadEntry(json: [
+      "id": .string("entry-declined"),
+      "kind": .string("bot_change"),
+      "action": .string("create"),
+      "bot": .object(["name": .string("Ops")]),
+      "outcome": .object(["kind": .string("declined")]),
+    ])
+
+    let entries = [openEntry, answeredEntry, declinedEntry]
+    #expect(NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-open"))
+    #expect(!NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-done"))
+    #expect(!NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-declined"))
+    #expect(!NewBotFormPolicy.isOriginCardStillOpen(entries: entries, entryId: "entry-missing"))
+
+    let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
+    #expect(newBot.contains("NewBotFormPolicy.isOriginCardStillOpen("))
+    #expect(newBot.contains("This card was already handled."))
+    #expect(!newBot.contains("guard stillOpen else { return }"))
+
+    let catalog = try read("YuyuCode/Resources/Yuyu.xcstrings")
+    #expect(catalog.contains("This card was already handled."))
+    #expect(catalog.contains("这张卡已经处理过了。"))
+  }
 }

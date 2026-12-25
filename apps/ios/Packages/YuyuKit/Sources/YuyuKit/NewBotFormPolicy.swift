@@ -310,4 +310,14 @@ public enum NewBotFormPolicy {
       applied: true
     )
   }
+
+  /// Returns true when the originating `bot_change` card in `entries` is still awaiting an answer.
+  public static func isOriginCardStillOpen(entries: [ThreadEntry], entryId: String) -> Bool {
+    entries.contains {
+      if case .botChange(let change) = $0 {
+        return change.id == entryId && change.outcome == nil
+      }
+      return false
+    }
+  }
 }
