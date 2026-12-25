@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import * as agentSettings from '../main/ets/state/AgentSettingsModel.ts';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText, normalizeLoadedDraft, serializeDraftForStorage } from '../main/ets/state/DraftTypes.ts';
@@ -34,7 +35,7 @@ export function openApp(disk = new Map(), system = {}) {
     }
   }
   const deps = {
-    ...kit, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions,
+    ...kit, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',

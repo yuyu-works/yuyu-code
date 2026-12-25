@@ -70,7 +70,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.composer.PluginMentionGroup
 import com.anzhiyu.yuyucode.android.ui.main.pickerConnection
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
-import com.anzhiyu.yuyucode.kit.client.installAgent
+import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent
 import com.anzhiyu.yuyucode.kit.client.updateAgent
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BranchList
@@ -784,7 +784,7 @@ internal fun NewSessionAgentSheet(
                                         } else {
                                             busyAgents[status.id] = true
                                             scope.launch {
-                                                runCatching { host.client.installAgent(status.id) }
+                                                runCatching { host.client.installAndRegisterAgent(status) }
                                                     .onSuccess { host.refreshAll() }
                                                     .onFailure {
                                                         onDismiss()

@@ -60,7 +60,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.client.checkAgents
 import com.anzhiyu.yuyucode.kit.client.detectedPrograms
-import com.anzhiyu.yuyucode.kit.client.installAgent
+import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent
 import com.anzhiyu.yuyucode.kit.client.reloadEnvironment
 import com.anzhiyu.yuyucode.kit.client.retryFailed
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
@@ -889,7 +889,7 @@ internal fun NewSessionAgentGuideCard(
                                 scope.launch {
                                     runCatching {
                                         if (installFailed) host.client.retryFailed(status)
-                                        else host.client.installAgent(status.id)
+                                        else host.client.installAndRegisterAgent(status)
                                     }.onSuccess { host.refreshAll() }
                                         .onFailure { err ->
                                             failures[status.id] = err.message ?: YuyuStrings.t("Install failed")

@@ -148,7 +148,7 @@ import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.importMemory
 import com.anzhiyu.yuyucode.kit.client.inboxStatus
-import com.anzhiyu.yuyucode.kit.client.installAgent
+import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent
 import com.anzhiyu.yuyucode.kit.client.isCloudflareToken
 import com.anzhiyu.yuyucode.kit.client.lightAgents
 import com.anzhiyu.yuyucode.kit.client.listLoopbackPorts
@@ -1010,7 +1010,7 @@ private fun HostHarnessesManagePage(
                                     installMethodTarget = agent
                                 } else {
                                     runHarnessAction(agent.id) {
-                                        host.client.installAgent(agent.id, agent.installMethod)
+                                        host.client.installAndRegisterAgent(agent, agent.installMethod)
                                     }
                                 }
                             },
@@ -1074,7 +1074,7 @@ private fun HostHarnessesManagePage(
                                 .clickable(enabled = presentation.isClickable, role = Role.Button) {
                                     installMethodTarget = null
                                     runHarnessAction(target.id) {
-                                        host.client.installAgent(target.id, method.id)
+                                        host.client.installAndRegisterAgent(target, method.id)
                                     }
                                 },
                         ) {
@@ -1678,7 +1678,7 @@ fun HarnessDetailScreen(
                                     compact = true,
                                     enabled = !busy && !isRunning,
                                     onClick = {
-                                        runAction { host.client.installAgent(harness.id, harness.installMethod) }
+                                        runAction { host.client.installAndRegisterAgent(harness, harness.installMethod) }
                                     },
                                 )
                             } else {
@@ -2009,6 +2009,7 @@ fun HarnessLogScreen(
                                                 harness?.let { host.client.retryFailed(it) }
                                             }
                                             harness = host.client.agents().firstOrNull { it.id == harnessId }
+                                            host.refreshAll()
                                         }.onFailure { error = it.message }
                                         busy = false
                                     }
