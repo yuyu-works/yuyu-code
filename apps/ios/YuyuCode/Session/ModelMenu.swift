@@ -829,7 +829,9 @@ struct ModelMenu: View {
 
   @ViewBuilder private var agents: some View {
     let list = host.agents.menuAgents.filter { $0.disabled != true }
-    let shown = filtered(list) { host.agentName($0.id) }
+    let shown = list.filter { agent in
+      HarnessSearch.matches(harnessId: agent.harnessId ?? agent.id, name: host.agentName(agent.id), query: query)
+    }
     let searchable = list.count > 7
     let scrollTarget = AnyHashable(activeRole.map(AgentScrollID.role) ?? .agent(agentId))
     if let cap = FloatingMenuLayout.levelMaxHeight(fillsContainer: sheetMode, maxHeight: maxHeight) {

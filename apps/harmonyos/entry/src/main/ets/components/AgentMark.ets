@@ -13,6 +13,8 @@ export function agentMarkMedia(agentId: string, isDark: boolean): Resource | nul
       return isDark ? $r('app.media.agent_copilot_dark') : $r('app.media.agent_copilot');
     case 'deveco':
       return isDark ? $r('app.media.agent_deveco_dark') : $r('app.media.agent_deveco');
+    case 'doubao':
+      return isDark ? $r('app.media.agent_doubao_dark') : $r('app.media.agent_doubao');
     case 'gemini':
       return isDark ? $r('app.media.agent_gemini_dark') : $r('app.media.agent_gemini');
     case 'opencode':
@@ -21,6 +23,8 @@ export function agentMarkMedia(agentId: string, isDark: boolean): Resource | nul
       return isDark ? $r('app.media.agent_openclaw_dark') : $r('app.media.agent_openclaw');
     case 'pi':
       return isDark ? $r('app.media.agent_pi_dark') : $r('app.media.agent_pi');
+    case 'trae':
+      return isDark ? $r('app.media.agent_trae_dark') : $r('app.media.agent_trae');
     default:
       return null;
   }

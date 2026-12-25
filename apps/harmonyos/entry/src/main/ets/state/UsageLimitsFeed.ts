@@ -62,7 +62,12 @@ function windows(value: Object | null | undefined): UsageLimitsWindow[] {
 function balances(value: Object | null | undefined): UsageLimitsBalance[] {
   return list(value).map((value: Object | null | undefined): UsageLimitsBalance => {
     const row = object(value);
-    return { label: text(row.label), amount: numeric(row.amount), currency: text(row.currency) };
+    return {
+      label: text(row.label),
+      amount: numeric(row.amount),
+      currency: text(row.currency),
+      expiresAt: optionalNumber(row.expiresAt),
+    };
   });
 }
 function agentStatus(value: Object | null | undefined): LimitsAgent {
