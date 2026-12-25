@@ -27,7 +27,8 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { formatSharingFailure, sharingErrorWords } from '../yuyu/YuyuServerCopy';
+import { classifyHostLoadFailure, formatSharingFailure, hostSettingsLoadFailedTitle, sharingErrorWords, sharingLoadFailureReason } from '../yuyu/YuyuServerCopy';
+import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
@@ -41,28 +42,32 @@ export struct HostSharingSettingsPage {
   onBack: () => void = () => {};
 
   @State loading: boolean = true;
+  @State loadFailure: HostLoadFailure | null = null;
   @State cfToken: string = '';
   @State cfChoices: CloudflareAccountChoice[] = [];
   @State busy: boolean = false;
   @State errorText: string = '';
+  private loadSeq: number = 0;
 
   aboutToAppear(): void {
     void this.load();
   }
 
   private async load(): Promise<void> {
+    const seq = ++this.loadSeq;
     this.loading = true;
+    this.loadFailure = null;
     this.errorText = '';
     try {
       await this.store.loadHostSharingStatus(this.hostId);
     } catch (err) {
-      this.errorText = sharingErrorWords(
-        err,
-        this.strings.language,
-        hostAdminStrings(this.strings.language).olderHostNotice,
-      );
+      if (seq === this.loadSeq) {
+        this.loadFailure = classifyHostLoadFailure(err);
+      }
     } finally {
-      this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loading = false;
+      }
     }
   }
 
@@ -155,7 +160,43 @@ export struct HostSharingSettingsPage {
             .padding(12).borderRadius(12).backgroundColor(this.palette.warningTint).width('100%');
           }
 
-          if (this.loading) {
+          if (this.loadFailure !== null) {
+            if (this.loadFailure.kind === 'older') {
+              Row({ space: 10 }) {
+                YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 });
+                Text(hostAdminStrings(this.strings.language).olderHostNotice)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+              }
+              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            } else {
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.dangerStrong });
+                  Text(hostSettingsLoadFailedTitle('sharing', this.strings.language))
+                    .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+                    .fontColor(this.palette.dangerStrong).layoutWeight(1);
+                }.width('100%');
+                Text(sharingLoadFailureReason(this.loadFailure, this.strings.language, undefined, this.store.hostById(this.hostId)?.name))
+                  .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%');
+                Row() {
+                  Button(hostAdminStrings(this.strings.language).retry)
+                    .height(34).padding({ left: 14, right: 14 })
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink).backgroundColor(this.palette.card)
+                    .border({ width: 0.5, color: this.palette.line })
+                    .borderRadius(10)
+                    .enabled(!this.loading)
+                    .onClick((): void => { void this.load(); });
+                }.width('100%');
+              }
+              .alignItems(HorizontalAlign.Start).padding(14).borderRadius(14)
+              .backgroundColor(this.palette.dangerTint)
+              .border({ width: 0.5, color: this.palette.dangerBorder }).width('100%');
+            }
+          }
+
+          if (this.loading && this.sharing() === undefined) {
             Row() {
               TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
             }.padding({ top: 32 }).justifyContent(FlexAlign.Center).width('100%');
