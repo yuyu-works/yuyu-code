@@ -37,6 +37,7 @@ import type { AppStore, OverviewResolvedRecord } from '../state/AppStore';
 import { botWorkAskedInChats } from '../state/RequestStore';
 import type { NeedItem } from '../state/RequestStore';
 import type { AppLanguage } from '../theme/Strings';
+import { botV2Strings } from '../theme/BotV2Strings';
 import { overviewStrings } from '../theme/OverviewStrings';
 import type { TeamHandledRow } from '../yuyu/YuyuTeamViewText';
 import { inboxRequestRowTitle } from './RequestCopy';
@@ -61,7 +62,12 @@ export interface UnifiedReviewItem {
 }
 
 export type PanoramaLiveJobKind = 'workflow' | 'bot' | 'session' | 'routine';
-export type PanoramaLiveJobState = 'needs-you' | 'running' | 'paused';
+export type PanoramaLiveJobState = 'needs-you' | 'running' | 'paused' | 'queued';
+
+/** The jobs at work, of those Overview lists: waiting, paused, interrupted, and queued jobs are not. */
+export function runningPanoramaLiveJobs(jobs: PanoramaLiveJob[]): PanoramaLiveJob[] {
+  return jobs.filter((job: PanoramaLiveJob): boolean => job.state === 'running');
+}
 
 export interface PanoramaLiveJob {
   id: string;
@@ -459,8 +465,59 @@ export function buildPanoramaLiveJobs(
   const allowHost = (hid: string): boolean => hostScope === null || hid === hostScope;
   const botRequestsHere = store.botRequests.filter((r: BotRequest): boolean => allowHost(r.hostId));
   const seenSessionIds = botWorkAskedInChats(store.bots, botRequestsHere, store.botSessions);
+  const botMap = new Map<string, BotView>();
+  for (let i = 0; i < store.bots.length; i++) {
+    botMap.set(store.bots[i].id, store.bots[i]);
+  }
+  const botSessionById = new Map<string, SessionSummary>();
+  for (let i = 0; i < store.botSessions.length; i++) {
+    botSessionById.set(store.botSessions[i].id, store.botSessions[i]);
+  }
 
-  // 1. Running workflow tasks
+  // 1. Active Bot dispatches (running / queued / received)
+  for (let i = 0; i < botRequestsHere.length; i++) {
+    const req = botRequestsHere[i];
+    if (req.archivedAt !== undefined) continue;
+    if (req.status !== 'running' && req.status !== 'queued' && req.status !== 'received') continue;
+    const fullSid = req.sessionId !== undefined && req.sessionId.length > 0
+      ? (req.sessionId.includes('/') ? req.sessionId : `${req.hostId}/${req.sessionId}`)
+      : undefined;
+    if (fullSid !== undefined && seenSessionIds.has(fullSid)) continue;
+    if (fullSid !== undefined) seenSessionIds.add(fullSid);
+    const bot = botMap.get(req.botId);
+    const sess = fullSid !== undefined ? botSessionById.get(fullSid) : undefined;
+    const waiting = sess !== undefined &&
+      (sess.phase === 'needs_you' || sess.pendingRequestCount > 0 || sess.status === 'awaiting_permission');
+    const state: PanoramaLiveJobState = waiting ? 'needs-you' : (req.status === 'queued' ? 'queued' : 'running');
+    const stepText = state === 'needs-you'
+      ? s.liveStatusWaiting
+      : (state === 'queued' ? botV2Strings(lang).queued : s.liveStatusRunning);
+    const title = req.title.trim().length > 0
+      ? req.title.trim()
+      : (bot !== undefined && bot.name.length > 0 ? bot.name : s.liveFilterBot);
+    out.push({
+      id: `botreq:${req.hostId}/${req.id}`,
+      kind: 'bot',
+      state,
+      hostId: req.hostId,
+      hostName: hostDisplayNameOf(store, req.hostId),
+      title,
+      projectName: req.projectName,
+      agentId: req.agentId,
+      agentName: store.agentDisplayName(req.hostId, req.agentId),
+      botId: req.botId,
+      stepText,
+      doneSteps: sess?.plan?.done ?? 0,
+      totalSteps: sess?.plan?.total ?? 0,
+      startedAt: req.startedAt ?? req.updatedAt,
+      updatedAt: req.updatedAt,
+      sessionId: fullSid,
+      botRequestId: req.id,
+      canStop: fullSid !== undefined && state === 'running',
+    });
+  }
+
+  // 2. Running workflow tasks
   for (let i = 0; i < store.tasks.length; i++) {
     const task: TaskSummary = store.tasks[i];
     if (task.archivedAt !== undefined || task.status !== 'running') continue;
@@ -468,6 +525,7 @@ export function buildPanoramaLiveJobs(
     let done = 0;
     let frontName = '';
     let frontSessionId: string | undefined;
+    let frontPriority = 3;
     for (let j = 0; j < task.steps.length; j++) {
       const st = task.steps[j];
       if (st.sessionId !== undefined && st.sessionId.length > 0) {
@@ -476,14 +534,20 @@ export function buildPanoramaLiveJobs(
       }
       if (st.state === 'done') {
         done++;
-      } else if (frontName.length === 0) {
+        continue;
+      }
+      const priority = (st.state === 'needs_you' || st.state === 'error')
+        ? 0
+        : (st.state === 'running' ? 1 : 2);
+      if (priority < frontPriority) {
+        frontPriority = priority;
         frontName = st.name;
-        if (st.sessionId !== undefined && st.sessionId.length > 0) {
-          frontSessionId = st.sessionId.includes('/') ? st.sessionId : `${task.hostId}/${st.sessionId}`;
-        }
+        frontSessionId = st.sessionId !== undefined && st.sessionId.length > 0
+          ? (st.sessionId.includes('/') ? st.sessionId : `${task.hostId}/${st.sessionId}`)
+          : undefined;
       }
     }
-    const state: PanoramaLiveJobState = task.error ? 'paused' : (task.needsYou ? 'needs-you' : 'running');
+    const state: PanoramaLiveJobState = task.needsYou ? 'needs-you' : (task.error ? 'paused' : 'running');
     const stepText = frontName.length > 0
       ? frontName
       : (state === 'needs-you' ? s.liveStatusWaiting : (state === 'paused' ? s.liveStatusPaused : s.liveStatusRunning));
@@ -510,12 +574,8 @@ export function buildPanoramaLiveJobs(
     });
   }
 
-  // 2. Active sessions & Bot sessions
+  // 3. Active sessions & Bot sessions
   const allSessions: SessionSummary[] = store.sessions.concat(store.botSessions);
-  const botMap = new Map<string, BotView>();
-  for (let i = 0; i < store.bots.length; i++) {
-    botMap.set(store.bots[i].id, store.bots[i]);
-  }
   for (let i = 0; i < allSessions.length; i++) {
     const sess = allSessions[i];
     if (sess.archivedAt !== undefined) continue;
@@ -570,7 +630,9 @@ export function buildPanoramaLiveJobs(
       ? (run.sessionId.includes('/') ? run.sessionId : `${routine.hostId}/${run.sessionId}`)
       : undefined;
     if (fullSid !== undefined && seenSessionIds.has(fullSid)) continue;
-    const state: PanoramaLiveJobState = run.status === 'waiting' ? 'needs-you' : 'running';
+    const state: PanoramaLiveJobState = run.status === 'waiting'
+      ? 'needs-you'
+      : (run.status === 'queued' ? 'queued' : 'running');
     out.push({
       id: `routine:${routine.hostId}/${routine.id}:${run.id}`,
       kind: 'routine',
@@ -582,7 +644,9 @@ export function buildPanoramaLiveJobs(
       agentId: routine.agentId,
       agentName: store.agentDisplayName(routine.hostId, routine.agentId),
       botId: routine.botId ?? '',
-      stepText: run.status === 'starting' ? s.liveStatusStarting : (state === 'needs-you' ? s.liveStatusWaiting : s.liveStatusRunning),
+      stepText: run.status === 'starting'
+        ? s.liveStatusStarting
+        : (state === 'needs-you' ? s.liveStatusWaiting : (state === 'queued' ? botV2Strings(lang).queued : s.liveStatusRunning)),
       doneSteps: 0,
       totalSteps: 0,
       startedAt: run.startedAt ?? routine.updatedAt,
@@ -594,7 +658,9 @@ export function buildPanoramaLiveJobs(
     });
   }
 
-  const rankOf = (st: PanoramaLiveJobState): number => (st === 'needs-you' ? 0 : (st === 'running' ? 1 : 2));
+  const rankOf = (st: PanoramaLiveJobState): number => (
+    st === 'needs-you' ? 0 : (st === 'running' ? 1 : (st === 'queued' ? 2 : 3))
+  );
   out.sort((a: PanoramaLiveJob, b: PanoramaLiveJob): number => {
     const ra = rankOf(a.state);
     const rb = rankOf(b.state);

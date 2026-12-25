@@ -74,7 +74,7 @@ struct OverviewPage: View {
     .background(Palette.app)
     .overlay {
       if tab == .open && isOpenEmpty {
-        InboxOpenEmpty(runningCount: runningItems.count) {
+        InboxOpenEmpty(runningCount: runningCount) {
           showRunningSheet = true
         }
       } else if tab == .done && isDoneEmpty {

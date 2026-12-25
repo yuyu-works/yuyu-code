@@ -498,6 +498,102 @@ class OverviewWorkbenchModelTest {
     }
 
     @Test
+    fun `runningOverviewLiveJobs counts only actively running jobs, excluding waiting paused interrupted and queued`() {
+        val host = testHost("Mini", 16)
+        val runningSession = SessionSummary(
+            id = "s-run",
+            agentId = "codex",
+            projectPath = "/work/app",
+            title = "Working session",
+            status = SessionStatus.RUNNING,
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val interruptedSession = SessionSummary(
+            id = "s-paused",
+            agentId = "codex",
+            projectPath = "/work/app",
+            title = "Cut off session",
+            status = SessionStatus.READY,
+            interrupted = SessionInterrupted(at = BASE_NOW_MS, reason = "restart"),
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val waitingSession = SessionSummary(
+            id = "s-wait",
+            agentId = "codex",
+            projectPath = "/work/app",
+            title = "Waiting session",
+            status = SessionStatus.AWAITING_PERMISSION,
+            permissionCount = 1,
+            attention = SessionAttention.PERMISSION,
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val queuedBot = BotRequest(
+            id = "req-q",
+            botId = "b1",
+            title = "Queued Bot job",
+            status = BotRequestStatus.Queued,
+            createdAt = BASE_NOW_MS.toDouble() - 5_000.0,
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val stuckTask = TaskSummary(
+            id = "t-stuck",
+            projectPath = "/work/app",
+            title = "Stuck flow",
+            workflowId = "wf-1",
+            workflowName = "Release",
+            status = TaskStatus.RUNNING,
+            needsYou = true,
+            error = true,
+            steps = listOf(
+                TaskStepSummary(id = "st1", name = "Build", state = StepState.DONE),
+                TaskStepSummary(id = "st2", name = "Docs", state = StepState.RUNNING),
+                TaskStepSummary(id = "st3", name = "Merge", state = StepState.ERROR),
+            ),
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val queuedRoutine = Routine(
+            id = "rt-q",
+            name = "Queued audit",
+            prompt = "Audit",
+            agentId = "codex",
+            trigger = RoutineTrigger(schedule = Schedule.CronExpr("0 9 * * *")),
+            enabled = true,
+            activeRun = RoutineRun(
+                id = "run-q",
+                routineId = "rt-q",
+                trigger = RunTrigger.ScheduleTrigger,
+                status = RunStatus.Queued,
+                startedAt = BASE_NOW_MS.toDouble() - 10_000.0,
+            ),
+        )
+        val state = HostUiState(
+            id = host.id,
+            name = "Mini",
+            linkVisual = HostLinkVisual.Online,
+            sessions = listOf(runningSession, interruptedSession, waitingSession),
+            tasks = listOf(stuckTask),
+            botRequests = listOf(queuedBot),
+            loaded = true,
+        )
+
+        val jobs = buildOverviewLiveJobs(
+            scopedHosts = listOf(host to state),
+            routinesByHost = mapOf(host.id to listOf(queuedRoutine)),
+        )
+        assertEquals(6, jobs.size)
+        assertEquals(OverviewLiveJobState.Queued, jobs.first { it.id == "botreq:${host.id}/req-q" }.state)
+        assertEquals(OverviewLiveJobState.NeedsYou, jobs.first { it.id == "task:${host.id}/t-stuck" }.state)
+        assertEquals("Merge", jobs.first { it.id == "task:${host.id}/t-stuck" }.statusLine)
+        assertEquals(OverviewLiveJobState.Paused, jobs.first { it.id == "session:${host.id}/s-paused" }.state)
+        assertEquals(OverviewLiveJobState.NeedsYou, jobs.first { it.id == "session:${host.id}/s-wait" }.state)
+        assertEquals(OverviewLiveJobState.Queued, jobs.first { it.id == "routine:${host.id}/rt-q:run-q" }.state)
+
+        val running = runningOverviewLiveJobs(jobs)
+        assertEquals(listOf("session:${host.id}/s-run"), running.map { it.id })
+        host.stop()
+    }
+
+    @Test
     fun `OverviewInboxModel recognizes decoded SessionInterrupted objects and legacy boolean for live jobs and offline alerts`() {
         val onlineHost = testHost("OnlineMac", 17)
         val offlineHost = testHost("OfflineMac", 18)

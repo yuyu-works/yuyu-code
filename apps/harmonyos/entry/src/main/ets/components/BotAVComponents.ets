@@ -13,6 +13,7 @@ import {
   botMemoryScope,
   botRequestAwaitsDeliveryAction,
   botSpaceTotalFileCount,
+  botTodayCount,
   buildBotTaskSections,
   canWriteMemoryLayer,
   defaultBotChat,
@@ -44,7 +45,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { loadStoredStringPref, writeAppearancePref } from '../state/AppearancePrefs';
-import { botHandoffAskedIn, isBotHandoffCutOff } from '../state/BotHelpers';
+import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -700,7 +701,7 @@ export struct BotAVSegmentPreview {
 
       this.FooterAllRow(
         botV2Strings(this.lang).todayAndWorkingSummary
-          .replace('{today}', String(this.bot.todayCount + this.handoffs().todayDone.length))
+          .replace('{today}', String(botTodayCount(this.taskSections()) + botHandoffTodayCount(this.handoffs())))
           .replace('{working}', String(this.store.botPageActiveCount(this.bot))),
         'tasks',
       );

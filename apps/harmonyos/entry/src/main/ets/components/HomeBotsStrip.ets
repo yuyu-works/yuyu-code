@@ -10,6 +10,7 @@
 // - Idle 30+ days cleanup banner with Review & Dismiss
 
 import {
+  botDoneTodayCount,
   botTotalWaitingCount,
   homeBotOrderId,
   isBotIdleEligible,
@@ -161,7 +162,8 @@ export struct HomeBotsStrip {
     if (asks > 0) parts.push(`${asks} ${hs.botPeekWaitingSuffix}`);
     if (bot.activeCount > 0) parts.push(`${hs.botPeekWorking} · ${bot.activeCount}`);
     if (bot.pendingHostCount > 0) parts.push(`${hs.botPeekQueued} · ${bot.pendingHostCount}`);
-    if (bot.todayCount > 0 && parts.length === 0) parts.push(`${hs.botPeekDoneToday} · ${bot.todayCount}`);
+    const doneToday = botDoneTodayCount(this.store.requestsForBot(bot.hostId, bot.id));
+    if (doneToday > 0 && parts.length === 0) parts.push(`${hs.botPeekDoneToday} · ${doneToday}`);
     return parts.length > 0 ? parts.join(' · ') : hs.botPeekNothing;
   }
 

@@ -645,7 +645,7 @@ internal fun BotAVSegmentPreview(
                     val waitingHost = taskSections.waitingHost.size + handedOff.waitingHost.size
                     if (queued > 0) add(YuyuStrings.tf("Queued %lld", queued.toLong()))
                     if (waitingHost > 0) add(YuyuStrings.tf("For a computer %lld", waitingHost.toLong()))
-                    add(YuyuStrings.tf("Today %lld", (taskSections.todayDone.size + handedOff.todayDone.size).toLong()))
+                    add(YuyuStrings.tf("Today %lld", (taskSections.todayCount() + handedOff.todayCount()).toLong()))
                 }.joinToString(" · ")
                 BotAVSegmentFooterRow(
                     summary = summaryParts,
@@ -1636,7 +1636,7 @@ fun BotColumnSheet(
                 Text(
                     text = YuyuStrings.tf(
                         "%lld today · %lld working",
-                        (taskSections.todayDone.size + handedOff.todayDone.size).toLong(),
+                        (taskSections.todayCount() + handedOff.todayCount()).toLong(),
                         activeCount.toLong(),
                     ),
                     style = YuyuType.tag.tabular,

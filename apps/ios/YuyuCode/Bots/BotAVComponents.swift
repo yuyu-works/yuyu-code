@@ -759,7 +759,7 @@ struct BotAVSegmentPreview: View {
     if waitingHostCount > 0 {
       parts.append(String(localized: "For a computer \(waitingHostCount)"))
     }
-    let todayCount = max(current.todayDone.count, bot.todayCount) + handed.todayDone.count
+    let todayCount = current.todayCount() + handed.todayCount()
     if todayCount > 0 {
       parts.append(String(localized: "Today \(todayCount)"))
     }
@@ -1670,7 +1670,8 @@ struct BotColumnSheet: View {
               .padding(.horizontal, 16)
 
               HStack {
-                let today = bot.todayCount + host.handedOut(by: bot).todayDone.count
+                let today = BotTaskSections.build(from: host.requests(forBot: bot.id)).todayCount()
+                  + host.handedOut(by: bot).todayCount()
                 Text("\(today) today · \(activeCount) working")
                   .font(Typography.scaled(12, relativeTo: .caption))
                   .foregroundStyle(Palette.ink3)

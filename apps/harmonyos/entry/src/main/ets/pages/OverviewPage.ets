@@ -54,6 +54,7 @@ import {
   reviewItemTagLabel,
   reviewItemTitle,
   reviewItemTone,
+  runningPanoramaLiveJobs,
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { PageTitleBar } from '../components/PageTitleBar';
@@ -153,7 +154,7 @@ export struct OverviewPage {
   private refreshReview(): void {
     const hostId = this.store.selectedHostId;
     this.review = buildUnifiedReviewItems(this.store, hostId, Date.now());
-    this.runningCount = buildPanoramaLiveJobs(this.store, hostId, this.lang()).length;
+    this.runningCount = runningPanoramaLiveJobs(buildPanoramaLiveJobs(this.store, hostId, this.lang())).length;
     if (hostId === this.listedHostId) return;
     // Another computer was chosen, here or in the sidebar, so the item open beside the list makes way unless listed.
     this.listedHostId = hostId;

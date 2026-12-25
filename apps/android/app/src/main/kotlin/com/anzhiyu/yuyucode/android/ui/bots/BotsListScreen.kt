@@ -667,10 +667,15 @@ private fun BotDirectoryCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val listedTodayCount = remember(bot, item.hostState.botRequests) {
+                    val ownRequests = item.hostState.botRequests.filter { it.botId == bot.id }
+                    val handedOff = handedOffJobs(bot, item.hostState.botRequests)
+                    jobsToday(bot, ownRequests, handedOff)
+                }
                 val todayText = if (maxDaily != null) {
                     YuyuStrings.tf("Today %lld / %lld", bot.todayCount.toLong(), maxDaily.toLong())
                 } else {
-                    YuyuStrings.tf("Today %lld", bot.todayCount.toLong())
+                    YuyuStrings.tf("Today %lld", listedTodayCount.toLong())
                 }
                 val concurrentText = if (maxConcurrent != null) {
                     YuyuStrings.tf("Concurrent %lld / %lld", bot.activeCount.toLong(), maxConcurrent.toLong())

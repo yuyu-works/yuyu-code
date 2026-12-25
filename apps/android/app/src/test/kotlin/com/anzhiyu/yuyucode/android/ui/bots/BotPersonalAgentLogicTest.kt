@@ -628,11 +628,19 @@ class BotPersonalAgentLogicTest {
             handedOffRequest(BotRequestStatus.Delivered, id = "req-$it", updatedAt = now)
                 .copy(botId = "b-me", createdAt = now, endedAt = now)
         }
-        val handedOff = handedOffJobs(assistant, emptyList())
-        assertEquals(9, jobsToday(assistant.copy(todayCount = 4), own, handedOff))
-        // Jobs still under way count as the computer counts them.
-        assertEquals(11, jobsToday(assistant.copy(todayCount = 6), own, handedOff))
-        assertEquals(9, jobsToday(assistant, own, handedOff))
+        val handedOff = handedOffJobs(assistant, emptyList(), nowMs = now)
+        assertEquals(9, jobsToday(assistant.copy(todayCount = 4), own, handedOff, nowMs = now))
+        // Cancelled work raises host todayCount for the daily limit, not the human-facing Today count.
+        val withCancelled = own + handedOffRequest(BotRequestStatus.Cancelled, id = "req-cancel", updatedAt = now)
+            .copy(botId = "b-me", createdAt = now, endedAt = now)
+        assertEquals(9, jobsToday(assistant.copy(todayCount = 5), withCancelled, handedOff, nowMs = now))
+        // Live jobs started today count alongside delivered work, as the Tasks list shows them.
+        val withRunning = own + (1..2).map {
+            handedOffRequest(BotRequestStatus.Running, id = "req-run-$it", updatedAt = now)
+                .copy(botId = "b-me", createdAt = now, startedAt = now)
+        }
+        assertEquals(11, jobsToday(assistant.copy(todayCount = 6), withRunning, handedOff, nowMs = now))
+        assertEquals(9, jobsToday(assistant, own, handedOff, nowMs = now))
     }
 
     @Test

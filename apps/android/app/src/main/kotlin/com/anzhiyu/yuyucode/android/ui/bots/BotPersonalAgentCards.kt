@@ -391,7 +391,19 @@ internal data class HandedOffJobs(
     val queued: List<BotHandoffView> = emptyList(),
     val waitingHost: List<BotHandoffView> = emptyList(),
     val todayDone: List<BotHandoffView> = emptyList(),
-)
+) {
+    /** How many of the handed-off jobs listed in a Bot's Tasks view came in or ended today. */
+    fun todayCount(
+        nowMs: Double = System.currentTimeMillis().toDouble(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Int {
+        val dayStart = startOfDayMs(nowMs, zoneId)
+        return (needsYou + running + queued + waitingHost + todayDone).count { ho ->
+            ho.createdAt >= dayStart ||
+                (ho.status == BotHandoffStatus.COMPLETED && (ho.endedAt ?: ho.createdAt) >= dayStart)
+        }
+    }
+}
 
 /**
  * Sorts the jobs [bot] handed on by how they really stand, as the desktop does: a hand-off runs from the start,

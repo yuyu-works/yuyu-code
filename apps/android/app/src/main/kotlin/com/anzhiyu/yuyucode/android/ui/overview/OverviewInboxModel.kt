@@ -757,7 +757,12 @@ internal enum class OverviewLiveJobState {
     NeedsYou,
     Running,
     Paused,
+    Queued,
 }
+
+/** The jobs at work, of those Overview lists: waiting, paused, interrupted, and queued jobs are not. */
+internal fun runningOverviewLiveJobs(jobs: List<OverviewLiveJob>): List<OverviewLiveJob> =
+    jobs.filter { it.state == OverviewLiveJobState.Running }
 
 internal data class OverviewLiveJob(
     val id: String,
@@ -817,9 +822,17 @@ internal fun buildOverviewLiveJobs(
                     projectLabel = req.projectName.ifBlank { state.projectName(req.projectPath) },
                     title = req.title.ifBlank { bot?.name ?: YuyuStrings.t("Bot") },
                     stepBadge = bot?.name ?: YuyuStrings.t("Bot"),
-                    statusLine = YuyuStrings.t("Working"),
+                    statusLine = if (req.status == BotRequestStatus.Queued) {
+                        YuyuStrings.t("Queued")
+                    } else {
+                        YuyuStrings.t("Working")
+                    },
                     startedAtMs = (req.startedAt ?: req.updatedAt).toLong(),
-                    state = OverviewLiveJobState.Running,
+                    state = if (req.status == BotRequestStatus.Queued) {
+                        OverviewLiveJobState.Queued
+                    } else {
+                        OverviewLiveJobState.Running
+                    },
                     canStop = sid != null,
                     canResume = false,
                 ),
@@ -832,14 +845,16 @@ internal fun buildOverviewLiveJobs(
             val done = task.steps.count { it.state == StepState.DONE }
             val total = task.steps.size
             val front = task.steps.firstOrNull {
-                it.state == StepState.NEEDS_YOU || it.state == StepState.RUNNING || it.state == StepState.ERROR
+                it.state == StepState.NEEDS_YOU || it.state == StepState.ERROR
+            } ?: task.steps.firstOrNull {
+                it.state == StepState.RUNNING
             } ?: task.steps.firstOrNull { it.state != StepState.DONE }
             for (s in task.steps) {
                 s.sessionId?.let { seenSessions.add("${host.id}/$it") }
             }
             val jobState = when {
-                task.error -> OverviewLiveJobState.Paused
                 task.needsYou -> OverviewLiveJobState.NeedsYou
+                task.error -> OverviewLiveJobState.Paused
                 else -> OverviewLiveJobState.Running
             }
             val stepProgress = if (total > 0) "$done/$total" else null
@@ -866,6 +881,7 @@ internal fun buildOverviewLiveJobs(
                     statusLine = front?.name?.takeIf { it.isNotBlank() } ?: when (jobState) {
                         OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
                         OverviewLiveJobState.Paused -> YuyuStrings.t("Paused")
+                        OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
                         OverviewLiveJobState.Running -> YuyuStrings.t("Working")
                     },
                     startedAtMs = task.createdAt.toLong().takeIf { it > 0L } ?: task.updatedAt.toLong(),
@@ -917,6 +933,7 @@ internal fun buildOverviewLiveJobs(
                     statusLine = when (jobState) {
                         OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
                         OverviewLiveJobState.Paused -> YuyuStrings.t("Paused")
+                        OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
                         OverviewLiveJobState.Running -> summary.plan?.current?.text?.takeIf { it.isNotBlank() }
                             ?: YuyuStrings.t("Working")
                     },
@@ -934,6 +951,11 @@ internal fun buildOverviewLiveJobs(
             if (!run.status.isActive) continue
             val sid = run.sessionId
             if (sid != null && "${host.id}/$sid" in seenSessions) continue
+            val routineState = when (run.status) {
+                com.anzhiyu.yuyucode.kit.model.RunStatus.Waiting -> OverviewLiveJobState.NeedsYou
+                com.anzhiyu.yuyucode.kit.model.RunStatus.Queued -> OverviewLiveJobState.Queued
+                else -> OverviewLiveJobState.Running
+            }
             out.add(
                 OverviewLiveJob(
                     id = "routine:${host.id}/${routine.id}:${run.id}",
@@ -951,9 +973,14 @@ internal fun buildOverviewLiveJobs(
                         ?: YuyuStrings.t("No project"),
                     title = routine.name.ifBlank { YuyuStrings.t("Routine") },
                     stepBadge = YuyuStrings.t("Routine"),
-                    statusLine = YuyuStrings.t("Working"),
+                    statusLine = when (routineState) {
+                        OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
+                        OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
+                        OverviewLiveJobState.Paused -> YuyuStrings.t("Paused")
+                        OverviewLiveJobState.Running -> YuyuStrings.t("Working")
+                    },
                     startedAtMs = (run.startedAt ?: routine.updatedAt).toLong(),
-                    state = OverviewLiveJobState.Running,
+                    state = routineState,
                     canStop = true,
                     canResume = false,
                 ),
@@ -965,7 +992,8 @@ internal fun buildOverviewLiveJobs(
         when (it) {
             OverviewLiveJobState.NeedsYou -> 0
             OverviewLiveJobState.Running -> 1
-            OverviewLiveJobState.Paused -> 2
+            OverviewLiveJobState.Queued -> 2
+            OverviewLiveJobState.Paused -> 3
         }
     }
     return out.sortedWith(

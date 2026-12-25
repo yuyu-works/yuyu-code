@@ -181,7 +181,7 @@ struct BotTasksView: View {
       // 6. Compact desktop footer (`N today · M working` + `Work record ›`).
       Section {
         HStack {
-          let today = max(bot.todayCount, current.todayDone.count) + handed.todayDone.count
+          let today = current.todayCount() + handed.todayCount()
           Text("\(today) today · \(activeSlots + handed.running.count) working")
             .font(Typography.scaled(12.5, relativeTo: .caption))
             .foregroundStyle(Palette.ink3)
