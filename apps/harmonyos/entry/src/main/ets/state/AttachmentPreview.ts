@@ -51,6 +51,7 @@ export function draftTileToMediaItem(tile: DraftTile): MediaItem | undefined {
     name: tile.name,
     mimeType: tile.record?.mimeType ?? undefined,
     dataUrl: src,
+    attachmentId: nonEmpty(tile.localUri) === undefined ? tile.record?.id : undefined,
     size: tile.record?.size ?? undefined,
   };
 }

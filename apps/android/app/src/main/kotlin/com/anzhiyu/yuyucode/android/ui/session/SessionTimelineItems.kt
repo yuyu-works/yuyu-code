@@ -5089,7 +5089,10 @@ private fun InlineImageTile(
             failed = item.previewBytes() == null
             return@LaunchedEffect
         }
-        if (!connected) return@LaunchedEffect
+        if (!connected) {
+            fullBytes = keptConversationImageBytes(host, sessionId, item)
+            return@LaunchedEffect
+        }
         loading = true
         failed = false
         runCatching { loadConversationImageBytes(host, sessionId, item) }
@@ -5150,7 +5153,9 @@ private fun AttachmentImageTile(
 
     // Fetch full bytes reactively whenever host comes online and no embedded thumbnail is present.
     LaunchedEffect(item.stableKey, thumbBytes != null, connected, retryNonce) {
-        if (thumbBytes == null && fullBytes == null && connected) {
+        if (thumbBytes == null && fullBytes == null && !connected) {
+            fullBytes = keptConversationImageBytes(host, sessionId, item)
+        } else if (thumbBytes == null && fullBytes == null) {
             loading = true
             failed = false
             runCatching { loadConversationImageBytes(host, sessionId, item) }

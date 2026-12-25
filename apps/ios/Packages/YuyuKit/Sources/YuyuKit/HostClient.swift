@@ -183,6 +183,8 @@ public struct HostClient: Sendable {
   public func queue(_ sessionId: String, content: [UserContent], comments: QueuedComments? = nil) async throws
     -> String?
   {
+    pictures.beginSessionUse(sessionId)
+    defer { pictures.finishSessionUse(sessionId) }
     var params: JSONObject = ["sessionId": .string(sessionId), "content": try JSONValue(encoding: content)]
     if let comments { params["comments"] = try JSONValue(encoding: comments) }
     let result = try await channel.request("sessions.queue", .object(params))
@@ -344,6 +346,8 @@ public struct HostClient: Sendable {
     _ sessionId: String, agentId: String, content: [UserContent], options: [String: ConfigValue] = [:],
     summarize: Bool = false, provider: SessionProviderArg? = nil
   ) async throws {
+    pictures.beginSessionUse(sessionId)
+    defer { pictures.finishSessionUse(sessionId) }
     var params: JSONObject = [
       "sessionId": .string(sessionId), "agentId": .string(agentId), "content": try JSONValue(encoding: content),
     ]
