@@ -42,14 +42,14 @@
       "host": "desktop"
     },
     "yuyu.files@1": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "platform": 2,
       "type": "PluginFilesPickInput",
       "host": "desktop"
     },
     "yuyu.media@1": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "platform": 2,
       "type": "PluginMediaRef",
@@ -302,21 +302,21 @@
       "scope": "originatingAction"
     },
     "yuyu.files.pick": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "confirmation": "systemPicker",
       "scope": "originatingAction",
       "limit": "media"
     },
     "yuyu.media.describe": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "allOf": ["yuyu.files.pick"],
       "scope": "page",
       "limit": "media.items"
     },
     "yuyu.media.release": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "allOf": ["yuyu.files.pick"],
       "scope": "page",
@@ -332,7 +332,7 @@
       "capability": "yuyu.pages@1"
     },
     "yuyu.files.pick": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "risk": "caution",
       "platform": 2,
@@ -742,21 +742,21 @@
       "result": "PluginJobSubmitResult"
     },
     "yuyu.files.pick": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "permission": "yuyu.files.pick",
       "args": "PluginFilesPickInput",
       "result": "PluginFilesPickResult"
     },
     "yuyu.media.describe": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "permission": null,
       "args": "PluginMediaRefsInput",
       "result": "PluginMediaRefsResult"
     },
     "yuyu.media.release": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "permission": null,
       "args": "PluginMediaRefsInput",
@@ -1000,7 +1000,7 @@
       "permission": "yuyu.pages"
     },
     "yuyu.page.result": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "permission": "yuyu.pages"
     },
@@ -2169,7 +2169,7 @@
       }
     },
     "media": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "direction": "maximum",
       "values": {
