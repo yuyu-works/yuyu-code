@@ -26,8 +26,10 @@ function add(name, args) {
   const chain = new Proxy({}, {
     get: (_, key) => key === 'set' ? node.set : (...values) => {
       if (key === '$') fill(node, values[0]);
-      else if (key !== 'bindSheet') node.set[key] = values;
-      else if (values[0]) fill(node, () => values[1].call(shown));
+      else {
+        node.set[key] = values;
+        if (key === 'bindSheet' && values[0]) fill(node, () => values[1].call(shown));
+      }
       return chain;
     },
   });

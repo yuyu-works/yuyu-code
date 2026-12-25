@@ -42,7 +42,7 @@ import {
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { TurnDots } from './TurnDots';
-import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { formatFileCount, gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct ChangesPage {
@@ -729,7 +729,7 @@ export struct ChangesPage {
                   .border(this.unticked.length < this.files.length ? { width: 0 } : { width: 1.5, color: this.palette.lineStrong })
                   .onClick((): void => this.toggleAllTicks());
 
-                  Text(this.zh() ? `${this.files.length} 个文件` : `${this.files.length} files`)
+                  Text(formatFileCount(this.files.length, this.language))
                     .fontSize(13.5).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
 
                   Text(`+${this.status.changes.insertions} -${this.status.changes.deletions}`)
