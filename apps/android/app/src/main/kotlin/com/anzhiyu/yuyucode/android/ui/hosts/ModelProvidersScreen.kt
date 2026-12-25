@@ -1508,6 +1508,7 @@ private fun AddModelProviderSheet(
     }
     val effectiveCurrency: String? = initialImport?.currency ?: selectedPreset?.currency
 
+    var presetQuery by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<ProviderTestResult?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -1568,6 +1569,14 @@ private fun AddModelProviderSheet(
             ) {
                 when (step) {
                     0 -> {
+                        val allPresets = presetsState?.presets.orEmpty()
+                        if (allPresets.isNotEmpty()) {
+                            HostTextField(
+                                value = presetQuery,
+                                onValueChange = { presetQuery = it },
+                                placeholder = YuyuStrings.t("Search presets"),
+                            )
+                        }
                         YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             HostNavRow(
                                 title = YuyuStrings.t("Custom API provider"),
@@ -1577,8 +1586,8 @@ private fun AddModelProviderSheet(
                                 onClick = { applyPreset(null) },
                             )
                         }
-                        val grouped = presetsState?.presets.orEmpty().groupBy { it.category }
-                        if (grouped.isEmpty()) {
+                        val grouped = allPresets.filter { it.matchesSearch(presetQuery) }.groupBy { it.category }
+                        if (allPresets.isEmpty()) {
                             YuyuButton(
                                 text = YuyuStrings.t("Load provider presets"),
                                 icon = YuyuIcon.Refresh,

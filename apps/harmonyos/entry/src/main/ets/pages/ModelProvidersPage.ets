@@ -103,6 +103,7 @@ export struct ModelProvidersPage {
   // 3-step Wizard state
   @State wizardStep: number = 1;
   @State wizardPresetId: string = '';
+  @State wizardPresetQuery: string = '';
   @State wizardCategory: ProviderCategory = 'custom';
   @State wizardName: string = '';
   @State wizardApiKey: string = '';
@@ -183,6 +184,7 @@ export struct ModelProvidersPage {
   private startWizard(): void {
     this.wizardStep = 1;
     this.wizardPresetId = '';
+    this.wizardPresetQuery = '';
     this.wizardCategory = 'custom';
     this.wizardName = '';
     this.wizardApiKey = '';
@@ -436,7 +438,7 @@ export struct ModelProvidersPage {
   }
 
   private presetsInCategory(cat: ProviderCategory): ProviderPreset[] {
-    return filterPresetsByCategory(this.presets, cat);
+    return filterPresetsByCategory(this.presets, cat, this.wizardPresetQuery);
   }
 
   private picked(ids: string[], id: string, on: boolean): string[] {
@@ -1234,6 +1236,28 @@ export struct ModelProvidersPage {
         .width('100%')
 
         if (this.wizardStep === 1) {
+          Row({ space: 8 }) {
+            YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink3 })
+            TextInput({
+              text: this.wizardPresetQuery,
+              placeholder: yuyuUiCopy(this.lang).searchPresets,
+            })
+              .fontSize(scaledFont(14, this.textScaleIndex))
+              .fontColor(this.palette.ink)
+              .placeholderColor(this.palette.faint)
+              .backgroundColor(Color.Transparent)
+              .layoutWeight(1)
+              .height(36)
+              .padding(0)
+              .onChange((v: string) => { this.wizardPresetQuery = v; })
+          }
+          .width('100%')
+          .height(40)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(12)
+          .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.line })
+
           ForEach(PRESET_PICKER_CATEGORIES, (cat: ProviderCategory) => {
             if (this.presetsInCategory(cat).length > 0) {
               Column({ space: 6 }) {

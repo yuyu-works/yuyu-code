@@ -83,6 +83,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -156,6 +157,11 @@ import com.anzhiyu.yuyucode.kit.model.planName
 import com.anzhiyu.yuyucode.kit.model.resetsSoon
 import com.anzhiyu.yuyucode.kit.model.summarizePlanLimitSources
 import com.anzhiyu.yuyucode.kit.model.tightest
+import com.anzhiyu.yuyucode.kit.model.expiryNote
+import com.anzhiyu.yuyucode.kit.model.formatPlanBalance
+import com.anzhiyu.yuyucode.kit.model.formattedAmount
+import com.anzhiyu.yuyucode.kit.model.localizedBalanceLabel
+import com.anzhiyu.yuyucode.kit.model.localizedLabel
 import com.anzhiyu.yuyucode.kit.model.total
 import com.anzhiyu.yuyucode.kit.model.usesModelGroupPresentation
 import java.time.DayOfWeek
@@ -1696,22 +1702,76 @@ private fun PlanLimitCardView(
             }
 
             // 余额展示（若有）
-            card.balanceTotal?.let { bal ->
-                Row(
+            val balanceLocale = YuyuStrings.activeLocale()
+            val hasExpiringBalances = card.balances.any { it.expiryNote(nowMs = nowMs, locale = balanceLocale) != null }
+            if (hasExpiringBalances) {
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = trU(isZh, "Balance", "余额"),
-                        style = YuyuType.tag,
-                        color = colors.ink3,
-                    )
-                    Text(
-                        text = formatCurrency(bal.amount, bal.currency),
-                        style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
-                        color = colors.ink,
-                    )
+                    card.balances.forEach { bal ->
+                        val expiry = bal.expiryNote(nowMs = nowMs, locale = balanceLocale)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = bal.localizedLabel(balanceLocale).ifBlank {
+                                        localizedBalanceLabel("Balance", balanceLocale)
+                                    },
+                                    style = YuyuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = bal.formattedAmount(balanceLocale),
+                                    style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
+                                    color = colors.ink,
+                                )
+                            }
+                            if (expiry != null) {
+                                Text(
+                                    text = expiry,
+                                    style = YuyuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                card.balanceTotal?.let { bal ->
+                    val singleLabel = bal.wallets.singleOrNull()
+                        ?.localizedLabel(balanceLocale)
+                        ?.takeIf { it.isNotBlank() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = singleLabel ?: localizedBalanceLabel("Balance", balanceLocale),
+                            style = YuyuType.tag,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = formatPlanBalance(bal.amount, bal.currency, balanceLocale),
+                            style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
+                            color = colors.ink,
+                        )
+                    }
                 }
             }
 
@@ -3700,6 +3760,7 @@ fun PlanLimitsDetailScreen(
                             .padding(horizontal = 16.dp),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val detailBalanceLocale = YuyuStrings.activeLocale()
                             card.balanceTotal?.let { total ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -3712,7 +3773,7 @@ fun PlanLimitsDetailScreen(
                                         color = colors.ink,
                                     )
                                     Text(
-                                        text = formatCurrency(total.amount, total.currency),
+                                        text = formatPlanBalance(total.amount, total.currency, detailBalanceLocale),
                                         style = YuyuType.navTitle.tabular,
                                         color = colors.ink,
                                     )
@@ -3720,14 +3781,29 @@ fun PlanLimitsDetailScreen(
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                             }
                             card.balances.forEach { bal ->
+                                val expiry = bal.expiryNote(nowMs = nowMs, locale = detailBalanceLocale)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(text = bal.label, style = YuyuType.facts, color = colors.ink2)
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = bal.localizedLabel(detailBalanceLocale).ifBlank {
+                                                localizedBalanceLabel("Balance", detailBalanceLocale)
+                                            },
+                                            style = YuyuType.facts,
+                                            color = colors.ink2,
+                                        )
+                                        if (expiry != null) {
+                                            Text(text = expiry, style = YuyuType.tag, color = colors.ink3)
+                                        }
+                                    }
                                     Text(
-                                        text = formatCurrency(bal.amount, bal.currency),
+                                        text = bal.formattedAmount(detailBalanceLocale),
                                         style = YuyuType.buttonSmall.tabular,
                                         color = colors.ink,
                                     )

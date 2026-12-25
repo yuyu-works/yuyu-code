@@ -1422,10 +1422,13 @@ export interface ProviderBalance {
 export interface ProviderPreset {
   id: string;
   name: string;
+  zhName?: string;
   category: ProviderCategory;
   website?: string;
   apiKeyUrl?: string;
   description?: string;
+  zhDescription?: string;
+  modelKeywords?: string[];
   endpoints: ProviderEndpoints;
   defaultModels: ProviderModel[];
   supportsBalance?: boolean;

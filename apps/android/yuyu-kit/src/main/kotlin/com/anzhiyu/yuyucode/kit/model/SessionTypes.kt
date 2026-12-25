@@ -1187,6 +1187,7 @@ data class ProviderBalance(
     val label: String,
     val amount: Double,
     val currency: String,
+    val expiresAt: Double? = null,
 )
 
 /** Harness 自行登录的供应商及其提供的模型数。 */
