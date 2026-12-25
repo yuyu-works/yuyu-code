@@ -2548,9 +2548,10 @@ export class SessionManager {
     return {
       holdFiles: () => {
         const { file, returned } = this.deps
-        const files: string[] = []
-        if (file.readOnly && file.status !== 'missing') files.push(file.file)
-        if (file.unreadable?.stateUnread === true) files.push(...file.unreadable.stateHoldFiles())
+        const files = file.unreadable?.stateUnread ? file.unreadable.stateHoldFiles() : []
+        // A ledger that did not read also keeps a list with nothing wrong, or none, from being saved.
+        const unread = file.status === 'corrupt' || file.status === 'newer'
+        if (file.readOnly && (unread || files.length === 0)) files.push(file.file)
         if (file.unreadable?.hasEntry((value) => sessionUses(value) === null, 'sessions')) {
           files.push(...file.unreadable.holdFiles())
         }
@@ -42713,7 +42714,6 @@ export class SessionManager {
     const { file, damaged } = this.deps
     return (
       file.readOnly ||
-      file.unreadable?.stateUnread === true ||
       file.unreadable?.mayHold(sessionId) === true ||
       damaged?.mayBe('sessions', sessionId) === true
     )

@@ -2592,8 +2592,9 @@ export class BotStorage {
     if (!this.workUnread) return []
     const files: string[] = []
     const botRecordsFile = path.join(path.dirname(this.requestsFile), BOT_RECORDS_FILE)
-    if (this.handoffsStuck) files.push(this.handoffsFile)
-    if (this.requests.isStuck) files.push(this.requestsFile)
+    // One stuck on a ledger that did not read may not even be there; the ledger is listed below.
+    if (this.handoffsStuck && !this.unreadable[1].stateUnread) files.push(this.handoffsFile)
+    if (this.requests.isStuck && !this.unreadable[0].stateUnread) files.push(this.requestsFile)
     if (!this.requests.windowLoaded) files.push(botRecordsFile)
     files.push(
       ...this.unreadable[0].holdFiles(),

@@ -1,7 +1,7 @@
 // Archiving what was left alone, over a whole host: beside plain sessions, the chats next to a
 // Bot's main one and the workflow tasks that ended go too, each in its own list as well.
 import { watch as fsWatch } from 'node:fs'
-import { access, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -553,6 +553,13 @@ interface PauseCase {
   corrupt: (dir: string) => Promise<void>
   /** When the existing sessions list cannot be read, create a fresh idle session after restart. */
   freshAfterRestart?: boolean
+  /** The one file in `state/` to be told of, where a neighbor could be blamed instead. */
+  only?: string
+}
+
+/** Puts a folder where the file belongs, which nobody can read as a file on any system. */
+async function blockRead(dir: string, name: string): Promise<void> {
+  await mkdir(path.join(dir, 'state', name))
 }
 
 async function addBadSession(dir: string, extra: Record<string, unknown>): Promise<void> {
@@ -591,6 +598,34 @@ const PAUSE_CASES: readonly PauseCase[] = [
     label: 'sessions-unreadable.json corrupt',
     expectKind: 'backup',
     corrupt: (dir) => writeFile(path.join(dir, 'state', 'sessions-unreadable.json'), 'broken'),
+  },
+  {
+    label: 'sessions-unreadable.json that cannot be read beside a good sessions.json',
+    expectKind: 'live',
+    only: 'sessions-unreadable.json',
+    corrupt: (dir) => blockRead(dir, 'sessions-unreadable.json'),
+  },
+  {
+    label: 'sessions-unreadable.json that cannot be read without a sessions.json',
+    expectKind: 'live',
+    only: 'sessions-unreadable.json',
+    freshAfterRestart: true,
+    corrupt: async (dir) => {
+      await rm(path.join(dir, 'state', 'sessions.json'))
+      await blockRead(dir, 'sessions-unreadable.json')
+    },
+  },
+  {
+    label: 'bots-requests-unreadable.json that cannot be read',
+    expectKind: 'live',
+    only: 'bots-requests-unreadable.json',
+    corrupt: (dir) => blockRead(dir, 'bots-requests-unreadable.json'),
+  },
+  {
+    label: 'bots-handoffs-unreadable.json that cannot be read',
+    expectKind: 'live',
+    only: 'bots-handoffs-unreadable.json',
+    corrupt: (dir) => blockRead(dir, 'bots-handoffs-unreadable.json'),
   },
   {
     label: 'bots.db single corrupt request row',
@@ -687,7 +722,7 @@ const PAUSE_CASES: readonly PauseCase[] = [
 
 it.each(PAUSE_CASES)(
   'pauses auto-archive and reports real on-disk files for $label',
-  async ({ expectKind, corrupt, freshAfterRestart }) => {
+  async ({ expectKind, corrupt, freshAfterRestart, only }) => {
     const dir = await tempFolder('yuyu-idle-archive-')
     const { host, window } = await start({ userDataPath: dir })
     const initial = await newSession(window, host.project)
@@ -708,6 +743,7 @@ it.each(PAUSE_CASES)(
     const { files } = await w.request('sessions.idleArchivePause', undefined)
     expect(files.length).toBeGreaterThan(0)
     for (const file of files) await expect(access(file)).resolves.toBeUndefined()
+    if (only) expect(files).toEqual([path.join(dir, 'state', only)])
 
     if (expectKind === 'backup') {
       // 3. All reported files are backups: removing ONLY those listed resumes without restart.

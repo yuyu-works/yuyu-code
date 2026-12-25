@@ -170,6 +170,37 @@ describe('the entries kept aside', () => {
     expect(await copies()).toHaveLength(1)
   })
 
+  it('are left alone and hold everything when they cannot be read or copied', async () => {
+    const list = listOf(session('a'), null)
+    const cases: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+      // Reading a folder fails for every user on every system.
+      ['read', () => mkdir(kept()), async () => (await stat(kept())).isDirectory()],
+      ['copied', () => writeFile(kept(), 'broken'), () => readFile(kept(), 'utf8')],
+    ]
+    for (const [what, damage, content] of cases) {
+      await rm(state, { recursive: true, force: true })
+      await mkdir(state)
+      await writeFile(file, list)
+      await damage()
+      const before = await content()
+      if (what === 'copied') {
+        vi.spyOn(
+          UnreadableEntries.prototype as unknown as { copyOf(target: string): Promise<string> },
+          'copyOf',
+        ).mockRejectedValueOnce(new Error('ENOSPC'))
+      }
+      const { store, unreadable } = await load()
+      expect(store.readOnly, what).toBe(true)
+      expect(unreadable.stateUnread, what).toBe(true)
+      expect(unreadable.stateHoldFiles(), what).toEqual([kept()])
+      expect(unreadable.mayHold('x'), what).toBe(true)
+      // What was found in the list meanwhile is not written over it either.
+      expect(await copies(), what).toHaveLength(1)
+      expect(await content(), what).toEqual(before)
+      expect(await readFile(file, 'utf8'), what).toBe(list)
+    }
+  })
+
   it('take on the copies of a damaged database once', async () => {
     const entries = new UnreadableEntries(
       path.join(state, 'bots-requests.json'),

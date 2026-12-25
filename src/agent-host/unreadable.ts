@@ -60,7 +60,7 @@ export class UnreadableEntries implements UnreadableSource {
   /** Unreadable rows observed from a live database whose file stays untouched. */
   private live: UnreadableEntry[] = []
   private rev = 0
-  /** Written by a newer version, so this one leaves it alone. */
+  /** Written by a newer version, so this one leaves it alone. yuyu: So is one that did not read. */
   private newer = false
   /** yuyu: Strict state writes failed, so bad records stay in the live file until a strict write succeeds. */
   private stateStuck = false
@@ -86,6 +86,7 @@ export class UnreadableEntries implements UnreadableSource {
       text = await readFile(this.stateFile, 'utf8')
     } catch (error) {
       if (errorCode(error) === 'ENOENT') return
+      this.leaveAlone()
       throw error
     }
     let state: unknown
@@ -95,12 +96,14 @@ export class UnreadableEntries implements UnreadableSource {
       state = null
     }
     if (isRecord(state) && typeof state.version === 'number' && state.version > VERSION) {
-      this.newer = true
-      this.rev++
+      this.leaveAlone()
       return
     }
     if (!isRecord(state) || !Array.isArray(state.copies) || !Array.isArray(state.entries)) {
-      const aside = await this.copyOf(this.stateFile)
+      const aside = await this.copyOf(this.stateFile).catch((error: unknown) => {
+        this.leaveAlone()
+        throw error
+      })
       this.copies = [{ name: path.basename(aside), kind: this.kind, entries: null }]
       this.rev++
       this.stateStuck = true
@@ -119,6 +122,12 @@ export class UnreadableEntries implements UnreadableSource {
       await this.write()
     }
     if (this.entries.length > 0 || this.lost) this.rev++
+  }
+
+  /** yuyu: Nobody knows what the ledger holds, so it stays as it is and everything is held. */
+  private leaveAlone(): void {
+    this.newer = true
+    this.rev++
   }
 
   /** Incremented whenever unreadable entries or damaged copies are recorded. */
@@ -159,7 +168,7 @@ export class UnreadableEntries implements UnreadableSource {
     )
   }
 
-  /** yuyu: Whether the unreadable-state ledger itself is corrupt or written by a newer version. */
+  /** yuyu: Whether the ledger itself did not read, or a newer version wrote it. */
   get stateUnread(): boolean {
     const own = `${path.basename(this.stateFile)}.corrupt-`
     return this.newer || this.stateStuck || this.copies.some((copy) => copy.name.startsWith(own))
