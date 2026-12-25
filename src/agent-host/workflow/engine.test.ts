@@ -7987,6 +7987,440 @@ steps:
     }, 15_000)
   })
 
+  describe('what is left of nested multi-repository branch steps (#1233)', () => {
+    const NESTED_AGENT_JOIN = `format: 1
+name: Nested agent join
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    outcomes:
+      - name: Done
+        to: [outer-a, outer-b]
+  - id: outer-a
+    name: Outer A
+    prompt: Split inner work.
+    outcomes:
+      - name: Done
+        to: [inner-a, inner-b]
+  - id: inner-a
+    name: Inner A
+    prompt: Do inner A.
+    outcomes:
+      - name: Done
+        to: inner-join
+  - id: inner-b
+    name: Inner B
+    prompt: Do inner B.
+    outcomes:
+      - name: Done
+        to: inner-join
+  - id: inner-join
+    name: Inner join
+    prompt: Join inner work.
+    outcomes:
+      - name: Done
+        to: join
+  - id: outer-b
+    name: Outer B
+    prompt: Do outer B.
+    outcomes:
+      - name: Done
+        to: join
+  - id: join
+    name: Join
+    prompt: Join work.
+    outcomes:
+      - name: Done
+        end: done
+`
+
+    /**
+     * Runs a nested parallel workflow over two real repositories up to its final join step. Each test
+     * runs hundreds of git commands, so the limits leave room for a busy machine.
+     */
+    async function joined(
+      options: {
+        git239?: boolean
+        commitSecond?: boolean
+        commitInner?: boolean
+        detachOuterSecond?: boolean
+        stopAtInnerJoin?: boolean
+      } = {},
+    ) {
+      const {
+        git239 = false,
+        commitSecond = true,
+        commitInner = true,
+        detachOuterSecond = false,
+        stopAtInnerJoin = false,
+      } = options
+      const fixture = makeGitRepoFixture('kettu-wf-nested-')
+      const first = fixture.repo
+      const second = path.join(fixture.fixture, 'second')
+      mkdirSync(second)
+      fixture.runGit(second, 'init', '-q', '-b', 'main')
+      fixture.commitFile(second, 'second.txt', 'second\n', 'second')
+      const baseExec = createExec(() => fixture.gitEnv).exec
+      const worktrees = createWorktreeGit({
+        exec: git239
+          ? async (file, args, opts) => {
+              const result = await baseExec(file, args, opts)
+              const name = /^(.+)@\{upstream\}/.exec(args.at(-1) ?? '')?.[1]
+              return name === undefined || result.code !== 1
+                ? result
+                : { ...result, code: 128, stderr: `fatal: no such branch: '${name}'\n` }
+            }
+          : baseExec,
+        platform: process.platform as Platform,
+        homeDir: path.join(fixture.fixture, 'home'),
+        random: () => 'fedcba9876',
+      })
+      let creating = Promise.resolve()
+      const serializeCreate = <T>(fn: () => Promise<T>): Promise<T> => {
+        const next = creating.then(fn, fn)
+        creating = next.then(
+          () => {},
+          () => {},
+        )
+        return next
+      }
+      const h = await harness({
+        projectPath: first,
+        workflows: { nested: NESTED_AGENT_JOIN },
+        useRealDefault: true,
+        git: fixture.realGit,
+        createWorktree: (projectPath, request) =>
+          serializeCreate(() =>
+            worktrees.create({
+              projectPath,
+              projectRoot: first,
+              projectRepositories: [first, second],
+              root: path.join(fixture.fixture, 'worktrees'),
+              template: 'kettu/{slug}',
+              ...request,
+            }),
+          ),
+        // As the host removes them.
+        removeWorktree: taskWorktreeRemoval(worktrees, {
+          worktreeUsers: () => [],
+          usersBesideTask: () => [],
+          closeUsers: async () => {},
+        }).remove,
+      })
+      const task = await h.start('nested', { model: 'opus' })
+      const working = (stepId: string) =>
+        waitFor(() => {
+          const round = h.engine.get(task.id).rounds.findLast((r) => r.stepId === stepId)
+          if (round?.state === 'stuck') {
+            throw new Error(
+              `Step ${stepId} got stuck: ${round.stuck?.reason ?? 'unknown'} ${round.stuck?.detail ?? ''}`,
+            )
+          }
+          return round?.state === 'working'
+        }, 60_000)
+      const report = (stepId: string) =>
+        h.engine.report(h.sessionOf(task.id, stepId), {
+          outcome: 'Done',
+          note: stepId,
+          artifactId: null,
+        })
+      const treeOf = (stepId: string) =>
+        h.created.find((entry) => entry.task.stepId === stepId)!.worktree!
+      const commitStep = (worktree: WorktreeRecord, name: string) => {
+        const [wtFirst, wtSecond] = worktree.repositories!
+        fixture.commitFile(wtFirst!.path, `${name}.txt`, `${name}\n`, name)
+        if (commitSecond) {
+          fixture.commitFile(wtSecond!.path, `${name}.txt`, `${name}\n`, name)
+        }
+      }
+
+      await working('split')
+      await report('split')
+      await working('outer-a')
+      await working('outer-b')
+      const outerA = treeOf('outer-a')
+      const outerB = treeOf('outer-b')
+      if (detachOuterSecond) {
+        fixture.runGit(outerA.repositories![1]!.path, 'switch', '-q', '--detach')
+      }
+      commitStep(outerA, 'outer-a')
+      commitStep(outerB, 'outer-b')
+      await report('outer-a')
+      await working('inner-a')
+      await working('inner-b')
+      const innerA = treeOf('inner-a')
+      const innerB = treeOf('inner-b')
+      if (commitInner) {
+        commitStep(innerA, 'inner-a')
+        commitStep(innerB, 'inner-b')
+      }
+      await report('inner-a')
+      await report('inner-b')
+      await working('inner-join')
+      if (!stopAtInnerJoin) {
+        await report('inner-join')
+        await report('outer-b')
+        await working('join')
+      }
+
+      const repoState = (repo: string) => {
+        const listed = fixture.runGit(repo, 'worktree', 'list', '--porcelain')
+        return {
+          branches: fixture
+            .runGit(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')
+            .split('\n'),
+          worktrees: listed.split('\n').filter((line) => line.startsWith('worktree ')).length,
+        }
+      }
+      const branchesContaining = (repo: string, oid: string) =>
+        fixture
+          .runGit(repo, 'branch', '--format=%(refname:short)', '--contains', oid)
+          .split('\n')
+          .filter(Boolean)
+      let lastKept: NonNullable<ReturnType<typeof h.engine.get>['keptWorktrees']> = []
+      const settle = async (endTask: () => Promise<unknown>) => {
+        await endTask()
+        const warnings = () => h.logs.filter((entry) => entry.level === 'warn')
+        const pending = () =>
+          h.store
+            .get(task.id)!
+            .lanes.filter(
+              (lane) => lane.id !== 'main' && lane.state !== 'removed' && !lane.kept?.length,
+            )
+        await waitFor(() => pending().length === 0, 60_000)
+        lastKept = h.engine.get(task.id).keptWorktrees ?? []
+        h.engine.close()
+        return {
+          first: repoState(first),
+          second: repoState(second),
+          warnings: warnings(),
+        }
+      }
+      const finish = () => settle(() => report('join'))
+      const cancel = () => settle(() => h.engine.cancel(task.id))
+      return {
+        fixture,
+        h,
+        task,
+        first,
+        second,
+        main: treeOf('split'),
+        outerA,
+        outerB,
+        innerA,
+        innerB,
+        branchesContaining,
+        kept: () => lastKept,
+        finish,
+        cancel,
+      }
+    }
+
+    it.each([
+      ['git 2.39', true],
+      ['git 2.41+', false],
+    ])(
+      'leaves only the task branch in both repositories (%s)',
+      async (_label, git239) => {
+        const { fixture, first, second, main, finish } = await joined({ git239 })
+        expect(await finish()).toEqual({
+          first: { branches: [main.branch, 'main'], worktrees: 2 },
+          second: { branches: [main.branch, 'main'], worktrees: 2 },
+          warnings: [],
+        })
+        for (const repo of [first, second]) {
+          expect(fixture.runGit(repo, 'show', `${main.branch}:outer-a.txt`)).toBe('outer-a')
+          expect(fixture.runGit(repo, 'show', `${main.branch}:outer-b.txt`)).toBe('outer-b')
+          expect(fixture.runGit(repo, 'show', `${main.branch}:inner-a.txt`)).toBe('inner-a')
+          expect(fixture.runGit(repo, 'show', `${main.branch}:inner-b.txt`)).toBe('inner-b')
+        }
+      },
+      180_000,
+    )
+
+    it('cleans inner branches cut from a detached commit in one repository', async () => {
+      const { fixture, first, second, main, finish } = await joined({
+        git239: true,
+        detachOuterSecond: true,
+      })
+      expect(await finish()).toEqual({
+        first: { branches: [main.branch, 'main'], worktrees: 2 },
+        second: { branches: [main.branch, 'main'], worktrees: 2 },
+        warnings: [],
+      })
+      expect(fixture.runGit(first, 'show', `${main.branch}:inner-a.txt`)).toBe('inner-a')
+      expect(fixture.runGit(second, 'show', `${main.branch}:inner-a.txt`)).toBe('inner-a')
+    }, 180_000)
+
+    it('cleans both repositories when one repository has no changes', async () => {
+      const { fixture, first, main, finish } = await joined({ commitSecond: false })
+      expect(await finish()).toEqual({
+        first: { branches: [main.branch, 'main'], worktrees: 2 },
+        second: { branches: [main.branch, 'main'], worktrees: 2 },
+        warnings: [],
+      })
+      expect(fixture.runGit(first, 'show', `${main.branch}:inner-a.txt`)).toBe('inner-a')
+      expect(fixture.runGit(first, 'show', `${main.branch}:inner-b.txt`)).toBe('inner-b')
+      expect(fixture.runGit(first, 'show', `${main.branch}:outer-b.txt`)).toBe('outer-b')
+    }, 180_000)
+
+    it.each([
+      ['git 2.39', true],
+      ['git 2.41+', false],
+    ])(
+      'keeps an inner branch with a commit made after it was merged (%s)',
+      async (_label, git239) => {
+        const { fixture, first, main, innerA, innerB, finish } = await joined({ git239 })
+        fixture.commitFile(innerA.repositories![0]!.path, 'late.txt', 'late\n', 'late')
+        const result = await finish()
+        expect(result.first.branches).toEqual([main.branch, innerA.branch, 'main'].sort())
+        expect(result.second.branches).toEqual([main.branch, innerA.branch, 'main'].sort())
+        expect(existsSync(innerA.path)).toBe(true)
+        expect(existsSync(innerB.path)).toBe(false)
+        expect(result.warnings).toEqual([])
+        expect(fixture.runGit(first, 'show', `${innerA.branch}:late.txt`)).toBe('late')
+      },
+      180_000,
+    )
+
+    it('keeps branches holding the work when the task left its own branch', async () => {
+      const { fixture, first, main, outerA, outerB, finish } = await joined()
+      fixture.runGit(
+        main.repositories![0]!.path,
+        'branch',
+        '-q',
+        '-m',
+        main.branch,
+        'fix/elsewhere',
+      )
+      const result = await finish()
+      expect(result.first.branches).toEqual(
+        ['fix/elsewhere', outerA.branch, outerB.branch, 'main'].sort(),
+      )
+      expect(result.second.branches).toEqual(
+        [main.branch, outerA.branch, outerB.branch, 'main'].sort(),
+      )
+      expect(fixture.runGit(first, 'show', `${outerA.branch}:inner-a.txt`)).toBe('inner-a')
+      expect(fixture.runGit(first, 'show', `${outerA.branch}:inner-b.txt`)).toBe('inner-b')
+      expect(fixture.runGit(first, 'show', `${outerB.branch}:outer-b.txt`)).toBe('outer-b')
+      expect(result.warnings).toEqual([])
+    }, 180_000)
+
+    it('keeps a detached outer commit when cancelled after inner steps with no new commits', async () => {
+      const { fixture, first, second, outerA, branchesContaining, kept, cancel } = await joined({
+        commitInner: false,
+        detachOuterSecond: true,
+        stopAtInnerJoin: true,
+      })
+      const outerFirstOid = fixture.runGit(outerA.repositories![0]!.path, 'rev-parse', 'HEAD')
+      const detachedSecondOid = fixture.runGit(outerA.repositories![1]!.path, 'rev-parse', 'HEAD')
+      const result = await cancel()
+      expect(existsSync(outerA.path)).toBe(true)
+      expect(branchesContaining(first, outerFirstOid)).toContain(outerA.branch)
+      expect(fixture.runGit(outerA.repositories![1]!.path, 'rev-parse', 'HEAD')).toBe(
+        detachedSecondOid,
+      )
+      expect(kept()).toContainEqual(
+        expect.objectContaining({
+          path: outerA.path,
+          branch: outerA.branch,
+          holds: expect.arrayContaining([
+            expect.objectContaining({
+              repo: second,
+              path: outerA.repositories![1]!.path,
+              why: 'unpushed',
+            }),
+          ]),
+        }),
+      )
+      expect(result.warnings).toEqual([])
+    }, 180_000)
+
+    it('keeps an outer branch with no inner commits when the task branch was reset', async () => {
+      const { fixture, first, main, outerA, branchesContaining, kept, finish } = await joined({
+        commitInner: false,
+      })
+      const outerOid = fixture.runGit(outerA.repositories![0]!.path, 'rev-parse', 'HEAD')
+      fixture.runGit(main.repositories![0]!.path, 'reset', '--hard', '-q', 'main')
+      const result = await finish()
+      expect(existsSync(outerA.path)).toBe(true)
+      expect(result.first.branches).toContain(outerA.branch)
+      expect(branchesContaining(first, outerOid)).toContain(outerA.branch)
+      expect(fixture.runGit(outerA.repositories![0]!.path, 'rev-parse', 'HEAD')).toBe(outerOid)
+      expect(kept()).toContainEqual(
+        expect.objectContaining({
+          path: outerA.path,
+          branch: outerA.branch,
+          holds: expect.arrayContaining([
+            expect.objectContaining({
+              repo: first,
+              path: outerA.repositories![0]!.path,
+              why: 'unpushed',
+            }),
+          ]),
+        }),
+      )
+      expect(result.warnings).toEqual([])
+    }, 180_000)
+
+    it('keeps an outer branch with no inner commits when the task left its own branch', async () => {
+      const { fixture, first, main, outerA, outerB, branchesContaining, kept, finish } =
+        await joined({
+          commitInner: false,
+        })
+      const outerOid = fixture.runGit(outerA.repositories![0]!.path, 'rev-parse', 'HEAD')
+      fixture.runGit(
+        main.repositories![0]!.path,
+        'branch',
+        '-q',
+        '-m',
+        main.branch,
+        'fix/elsewhere',
+      )
+      const result = await finish()
+      expect(existsSync(outerA.path)).toBe(true)
+      expect(result.first.branches).toEqual(
+        ['fix/elsewhere', outerA.branch, outerB.branch, 'main'].sort(),
+      )
+      expect(branchesContaining(first, outerOid)).toContain(outerA.branch)
+      expect(fixture.runGit(outerA.repositories![0]!.path, 'rev-parse', 'HEAD')).toBe(outerOid)
+      expect(kept()).toContainEqual(
+        expect.objectContaining({
+          path: outerA.path,
+          branch: outerA.branch,
+          holds: expect.arrayContaining([
+            expect.objectContaining({
+              repo: first,
+              path: outerA.repositories![0]!.path,
+              why: 'unpushed',
+            }),
+          ]),
+        }),
+      )
+      expect(result.warnings).toEqual([])
+    }, 180_000)
+
+    it('cleans outer and inner branches when inner steps have no new commits', async () => {
+      const { fixture, first, second, main, outerA, innerA, branchesContaining, kept, finish } =
+        await joined({
+          commitInner: false,
+        })
+      const outerFirstOid = fixture.runGit(outerA.repositories![0]!.path, 'rev-parse', 'HEAD')
+      const outerSecondOid = fixture.runGit(outerA.repositories![1]!.path, 'rev-parse', 'HEAD')
+      expect(await finish()).toEqual({
+        first: { branches: [main.branch, 'main'], worktrees: 2 },
+        second: { branches: [main.branch, 'main'], worktrees: 2 },
+        warnings: [],
+      })
+      expect(existsSync(outerA.path)).toBe(false)
+      expect(existsSync(innerA.path)).toBe(false)
+      expect(kept()).toEqual([])
+      expect(branchesContaining(first, outerFirstOid)).toEqual([main.branch])
+      expect(branchesContaining(second, outerSecondOid)).toEqual([main.branch])
+    }, 180_000)
+  })
+
   it('#6014: relocates branch worktree file deliverables to the retained main worktree before cleanup', async () => {
     const gitFixture = makeGitRepoFixture('kettu-wf-deliverable-')
     const h = await harness({
