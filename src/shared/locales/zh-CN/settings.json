@@ -3065,8 +3065,8 @@
       "description": "开启这台电脑的远程访问后，即可直接生成二维码供手机端 Kettu 扫码连接。",
       "enableAction": "开启并显示二维码",
       "starting": "正在开启远程访问…",
-      "failed": "未能启动远程访问，请前往「远程控制」设置检查或重试。",
-      "openRemote": "前往远程控制"
+      "failed": "未能启动远程访问，请前往「远程访问」设置检查或重试。",
+      "openRemote": "前往远程访问"
     },
     "away": {
       "reconnect": "重新连接",
@@ -3225,9 +3225,12 @@
     "add": {
       "button": "添加电脑…",
       "title": "添加电脑",
-      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的 8 位配对码或链接填到这里。",
+      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程访问 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的 8 位配对码或链接填到这里。",
+      "hintLocal": "在那台电脑的 Kettu 里打开 设置 › 远程访问 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的链接粘贴到这里。",
       "label": "配对链接或 8 位配对码",
+      "labelLocal": "配对链接",
       "placeholder": "K7M9-P4X2 或 https://kettu.sh/pair#…",
+      "placeholderLocal": "https://kettu.sh/pair#…",
       "add": "添加",
       "connecting": "正在连接…",
       "waiting": "等那台电脑确认…",
@@ -3235,6 +3238,7 @@
       "confirmBody": "已连上，正在等那台电脑上点添加。确认之后才算添加，别人拿到这个链接也连不进来。",
       "confirmBodyCode": "确认那台电脑上显示相同的 6 位验证码后再点击添加。在那之前不会完成添加。",
       "invalid": "请输入有效的 8 位配对码（如 K7M9-P4X2）或完整的 Kettu 配对链接。",
+      "invalidLocal": "请输入完整的 Kettu 配对链接。",
       "code_not_found": "这个配对码无效、已过期或已被使用。请在对方电脑重新打开“添加设备”或运行 kettu pair 获取新码。",
       "code_rate_limited": "配对码尝试次数过多，请稍后再试。",
       "void": "这个配对码已经失效：过期了、用过了，或者那台电脑换了新码。在那台电脑上点添加设备，换一个新码再粘贴。",
@@ -3257,7 +3261,7 @@
       "updated": "已更新 {{name}}",
       "updatedBody": "{{name}} 之前已经配对过，已更新它的中继和地址并重新连接。",
       "nameLabel": "这台电脑在 {{name}} 上显示的名称",
-      "nameHint": "将显示在 {{name}} 的「远程控制 › 设备」列表中。",
+      "nameHint": "将显示在 {{name}} 的「远程访问 › 设备」列表中。",
       "done": "完成",
       "tabs": {
         "label": "怎么连",
@@ -3397,7 +3401,7 @@
         "official": "仅 Kettu 中继",
         "noteAuto": "直连优先；无直连时在 Kettu 中继与自建中继间按实测延迟自动择优并无缝热备。",
         "noteOwn": "优先使用 {{name}} 的自建中继；自建节点不可达时自动回退至 Kettu 中继（局域网直连始终优先）。",
-        "noteOfficial": "仅通过 Kettu 中继连接此电脑，跳过其自建中继（遵循「远程控制 › 连接其他电脑的区域节点」的区域偏好）。",
+        "noteOfficial": "仅通过 Kettu 中继连接此电脑，跳过其自建中继（遵循「远程访问 › 连接其他电脑的区域节点」的区域偏好）。",
         "descriptionMulti": "这台电脑配置了多个中继。可选择遵循宿主机优先级、自动择优，或为本机指定偏好的中继。",
         "follow": "跟随宿主机",
         "prefer": "指定偏好",
@@ -3414,7 +3418,7 @@
       "updateRelay": {
         "button": "更新中继…",
         "title": "更新 {{name}} 的中继",
-        "hint": "在 {{name}} 的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在上面运行 <code>kettu pair</code>，把显示的链接粘贴到这里。这会更新 {{name}} 的中继和地址，不用先移除。",
+        "hint": "在 {{name}} 的 Kettu 里打开 设置 › 远程访问 › 添加设备，或在上面运行 <code>kettu pair</code>，把显示的链接粘贴到这里。这会更新 {{name}} 的中继和地址，不用先移除。",
         "submit": "更新"
       },
       "sshTarget": "SSH 地址",
@@ -3616,7 +3620,7 @@
         "addedOtherAccount": "已添加，登录的是其他账号",
         "addedOtherAccountHint": "它现在登录的是另一个 Kettu 账号，所以不在上面的列表里。在那台电脑上登录这个账号后就会回来。",
         "remoteOff": "未开启远程访问",
-        "remoteOffHint": "这台电脑可能未打开远程访问、未开启账号发现，或仅使用了自建中继。请在那台电脑的设置 › 远程控制里检查。",
+        "remoteOffHint": "这台电脑可能未打开远程访问、未开启账号发现，或仅使用了自建中继。请在那台电脑的设置 › 远程访问里检查。",
         "lastSeen": "上次在线 {{ago}}"
       },
       "refresh": "刷新",
@@ -3821,8 +3825,8 @@
       "noteDaemonWebAdminGeneric": "已授权通过网页端管理该主机的中继、设备发现开关和添加设备；直连端口、移除其他设备和重置远程访问仍需在主机本机操作。",
       "noteDaemonWebLocked": "网页端默认保持安全只读。在 {{host}} 上运行 kettu web-admin on（或设置环境变量 KETTU_WEB_REMOTE_ADMIN=1）后，即可直接在这里管理中继、设备发现与添加设备。",
       "noteDaemonWebLockedGeneric": "网页端默认保持安全只读。在该主机上运行 kettu web-admin on（或设置环境变量 KETTU_WEB_REMOTE_ADMIN=1）后，即可直接在这里管理中继、设备发现与添加设备。",
-      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程控制。",
-      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程控制。",
+      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程访问。",
+      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程访问。",
       "devicesNoteDaemon": "要添加或移除其他设备，请在 {{host}} 上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonGeneric": "要添加或移除其他设备，请在该主机上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonPairable": "你可以直接在这里为 {{host}} 配对新设备；要移除其他设备，请在 {{host}} 上使用 kettu 命令行。",
@@ -3845,8 +3849,8 @@
       "relayWebGeneric": "网页端默认保持安全只读。可在该主机终端执行以下命令配置中继，或授权网页端直接管理：",
       "relayDaemon": "中继配置需在 {{host}} 本机终端更改，可复制以下命令：",
       "relayDaemonGeneric": "中继配置需在该主机本机终端更改，可复制以下命令：",
-      "relayDesktop": "桌面主机的中继配置保持安全只读，请在 {{host}} 桌面端打开「设置 › 远程控制」修改。",
-      "relayDesktopGeneric": "桌面主机的中继配置保持安全只读，请在该桌面端打开「设置 › 远程控制」修改。",
+      "relayDesktop": "桌面主机的中继配置保持安全只读，请在 {{host}} 桌面端打开「设置 › 远程访问」修改。",
+      "relayDesktopGeneric": "桌面主机的中继配置保持安全只读，请在该桌面端打开「设置 › 远程访问」修改。",
       "pairWeb": "当前未授权网页端添加设备。可在 {{host}} 终端运行 kettu pair 配对，或先授权网页端管理：",
       "pairWebGeneric": "当前未授权网页端添加设备。可在该主机终端运行 kettu pair 配对，或先授权网页端管理：",
       "pairDaemon": "请在 {{host}} 终端运行 kettu pair 添加新设备：",
@@ -4006,6 +4010,7 @@
       "titleFor": "为 {{host}} 添加设备",
       "scan": "用 iPhone、iPad、Android 手机或鸿蒙设备上的 Kettu 扫这个码。",
       "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中输入 8 位配对码或粘贴链接。",
+      "otherComputerLocal": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中粘贴链接。",
       "shortCodeLabel": "8 位短配对码 {{code}}",
       "copyCode": "复制短码",
       "target": "打开方式",
@@ -4070,7 +4075,7 @@
       "expiresIn": "{{time}} 后过期",
       "ownRelay": "经 {{host}} 连接：配对码里带着你的中继，设备不用登录账号，也不用设置什么。",
       "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。",
-      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程控制 › 直连 开启“局域网 HTTP 网页端”。",
+      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程访问 › 直连 开启“局域网 HTTP 网页端”。",
       "ownRelaysMany": "配对链接也会包含当前启用的 {{count}} 个自建中继。"
     },
     "device": {
@@ -4218,7 +4223,7 @@
         "name": "使用 Kettu 中继",
         "description": "由 Kettu 运行，使用你的 Kettu 账号；与自建中继同时开启时会自动择优切换。",
         "description_web": "由 Kettu 运行，使用 {{host}} 登录的 Kettu 账号；可与自建中继同时开启自动择优。",
-        "descriptionLocal": "本地模式下不可用。在「通用」里开启 Kettu 云服务后才能使用云中继。"
+        "descriptionLocal": "本地模式下不可用。在「账号」里开启 Kettu 云服务后才能使用云中继。"
       },
       "choice": {
         "kettu": {
@@ -4354,7 +4359,7 @@
         "communityName": "赞助中继池",
         "communityShort": "赞助池",
         "communityDesc": "登录账号免费使用，不保证连接品质 · 不承载远程桌面视频流",
-        "communityLocal": "本地模式下不可用。可在「通用」中重新开启 Kettu 云服务。",
+        "communityLocal": "本地模式下不可用。可在「账号」中重新开启 Kettu 云服务。",
         "communitySignedOut": "登录 Kettu 账号后即可使用赞助中继池。",
         "proBadge": "品质保障",
         "freeBadge": "免费",
