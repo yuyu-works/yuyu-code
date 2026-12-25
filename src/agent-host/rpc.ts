@@ -77,6 +77,9 @@ export const DEVICE_WAITING = 256
 /** Places for the requests in `LIVE_METHODS`, apart from `DEVICE_RUNNING`'s. */
 export const DEVICE_LIVE_RUNNING = 8
 
+/** Places for the vendor network refreshes in `REFRESH_METHODS`, apart from `DEVICE_RUNNING`'s. */
+export const DEVICE_REFRESH_RUNNING = 3
+
 /**
  * The requests that follow a session or settle what it waits for, with places of their own so a
  * session page that opens, or an answer, never waits behind reads that take seconds. Only quick
@@ -143,6 +146,20 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'ssh.cancelDraftProbe',
 ])
 
+/**
+ * Refreshes and probes that call out to an AI vendor or model provider, with their own smaller
+ * lane so a burst on reconnect never fills `DEVICE_RUNNING` behind multi-second network waits.
+ */
+const REFRESH_METHODS: ReadonlySet<string> = new Set<HostMethod>([
+  'agents.refreshLimits',
+  'agents.refreshAccount',
+  'usage.refreshExternalQuotas',
+  'providers.refreshBalance',
+  'providers.refreshModels',
+  'providers.syncModels',
+  'providers.test',
+])
+
 /** Reads that tell the host something of the port, which each request must reach. */
 const UNSHARED_READS = new Set(['watch', 'unwatch', 'waiting'])
 
@@ -166,6 +183,7 @@ interface DeviceLoad {
   closed: boolean
   normal: Lane
   live: Lane
+  refresh: Lane
   /** Reads in flight by method and params, whose answer every identical request gets. */
   shared: Map<string, Promise<Outcome>>
 }
@@ -346,6 +364,7 @@ export class PortHub {
         closed: false,
         normal: { limit: DEVICE_RUNNING, running: 0, waiting: [] },
         live: { limit: DEVICE_LIVE_RUNNING, running: 0, waiting: [] },
+        refresh: { limit: DEVICE_REFRESH_RUNNING, running: 0, waiting: [] },
         shared: new Map(),
       })
     } else if (typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0) {
@@ -678,7 +697,11 @@ export class PortHub {
     }
     const limit = hostRequestLimit(method)
     if (limit === null) return { outcome: run(), shared: false }
-    const lane = LIVE_METHODS.has(method) ? load.live : load.normal
+    const lane = LIVE_METHODS.has(method)
+      ? load.live
+      : REFRESH_METHODS.has(method)
+        ? load.refresh
+        : load.normal
     if (lane.running >= lane.limit && lane.waiting.length >= DEVICE_WAITING) {
       return { outcome: Promise.resolve('busy'), shared: false }
     }

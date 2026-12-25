@@ -5,6 +5,7 @@ import type { PortDevice } from '@shared/remote/device'
 import type { DiffContent, ToolEntry } from '@shared/thread'
 import {
   DEVICE_LIVE_RUNNING,
+  DEVICE_REFRESH_RUNNING,
   DEVICE_RUNNING,
   DEVICE_WAITING,
   PortHub,
@@ -25,14 +26,19 @@ interface Answer {
 class FakePort implements PortChannel<unknown> {
   readonly sent: Answer[] = []
   private listener: ((data: unknown) => void) | null = null
+  private closeListener: (() => void) | null = null
   send(message: unknown): void {
     this.sent.push(message as Answer)
   }
   onMessage(listener: (data: unknown) => void): void {
     this.listener = listener
   }
-  onClose(): void {}
-  close(): void {}
+  onClose(listener: () => void): void {
+    this.closeListener = listener
+  }
+  close(): void {
+    this.closeListener?.()
+  }
   request(id: number, method: string, params: unknown): void {
     this.listener?.({ type: 'request', id, method, params })
   }
@@ -370,6 +376,101 @@ describe("a paired device's requests", () => {
     await settle()
     const busy = port.sent.filter((message) => message.error?.code === 'busy')
     expect(busy.map((message) => message.id)).toEqual([total - 1, total])
+  })
+
+  it('answer tasks.list while 12 agents.refreshLimits are pending, and run the refreshes in order', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= 12; id++) {
+      port.request(id, 'agents.refreshLimits', { agentId: `a${id}` })
+    }
+    port.request(100, 'tasks.list', undefined)
+    await settle()
+    expect(calls.at(-1)?.method).toBe('tasks.list')
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING + 1)
+    release(DEVICE_REFRESH_RUNNING)
+    await settle()
+    expect(port.answer(100)).toMatchObject({ type: 'response', id: 100 })
+    for (let done = 1; done <= 12; done++) {
+      release(0)
+      await settle()
+      expect(port.answer(done)).toMatchObject({ type: 'response', id: done })
+      const expectedRefreshes = Math.min(12, DEVICE_REFRESH_RUNNING + done)
+      expect(calls.filter((call) => call.method === 'agents.refreshLimits')).toHaveLength(
+        expectedRefreshes,
+      )
+    }
+    expect(
+      calls
+        .filter((call) => call.method === 'agents.refreshLimits')
+        .map((call) => (call.params as { agentId: string }).agentId),
+    ).toEqual(Array.from({ length: 12 }, (_, index) => `a${index + 1}`))
+  })
+
+  it('keep every vendor refresh method in the refresh lane without holding back normal requests', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_REFRESH_RUNNING; id++) {
+      port.request(id, 'agents.refreshLimits', { agentId: `a${id}` })
+    }
+    const others: [string, unknown][] = [
+      ['agents.refreshAccount', { agentId: 'a1' }],
+      ['usage.refreshExternalQuotas', { force: true }],
+      ['providers.refreshBalance', { providerId: 'p1' }],
+      ['providers.refreshModels', { providerIds: ['p1'] }],
+      ['providers.syncModels', { providerId: 'p1' }],
+      ['providers.test', { providerId: 'p1' }],
+    ]
+    others.forEach(([method, params], index) => port.request(10 + index, method, params))
+    await settle()
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING)
+    port.request(200, 'tasks.list', undefined)
+    await settle()
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING + 1)
+    expect(calls.at(-1)?.method).toBe('tasks.list')
+    release(DEVICE_REFRESH_RUNNING)
+    for (let i = 0; i < DEVICE_REFRESH_RUNNING + others.length; i++) {
+      release(0)
+      await settle()
+    }
+    expect(calls.slice(DEVICE_REFRESH_RUNNING + 1).map((call) => call.method)).toEqual(
+      others.map(([method]) => method),
+    )
+  })
+
+  it('refuse refresh requests as busy past the waiting bound without affecting normal requests', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    const total = DEVICE_REFRESH_RUNNING + DEVICE_WAITING + 2
+    for (let id = 1; id <= total; id++) {
+      port.request(id, 'agents.refreshLimits', { agentId: `a${id}` })
+    }
+    port.request(1000, 'tasks.list', undefined)
+    await settle()
+    const busy = port.sent.filter((message) => message.error?.code === 'busy')
+    expect(busy.map((message) => message.id)).toEqual([total - 1, total])
+    expect(calls.at(-1)?.method).toBe('tasks.list')
+    expect(port.answer(1000)).toBeUndefined()
+  })
+
+  it('do not run queued refresh requests after the port closes', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_REFRESH_RUNNING + 2; id++) {
+      port.request(id, 'agents.refreshLimits', { agentId: `a${id}` })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING)
+    port.close()
+    for (let i = 0; i < DEVICE_REFRESH_RUNNING; i++) {
+      release(0)
+      await settle()
+    }
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING)
   })
 })
 
