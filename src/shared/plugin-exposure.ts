@@ -591,6 +591,7 @@ export const HOST_METHODS_CLOSED = {
     'sessions.show',
     'sessions.attachEarly',
     'sessions.idleRelease',
+    'sessions.idleArchivePause',
     'host.load.watch',
     'host.load.unwatch',
     'host.shortage.watch',
