@@ -104,6 +104,26 @@ struct TaskFlowLayoutTests {
     }
   }
 
+  @Test("Single left-side back-arrow label stays inside the canvas and clear of step boxes")
+  func singleLeftSideBackArrowLabelStaysInsideCanvas() throws {
+    let workflow = try Self.frontendBackendWorkflow()
+    let layout = TaskFlowLayout.of(workflow) { _ in 64 }
+
+    let leftBacks = layout.edges.filter { $0.back && !$0.rightLane }
+    #expect(leftBacks.count == 1)
+
+    for edge in leftBacks {
+      let rect = edge.labelRect
+      #expect(rect.minX >= 0)
+      // MarketStepChart shifts the canvas left by 10pt; labels must still stay inside bounds.
+      #expect(rect.minX >= 10)
+      #expect(rect.maxX == edge.label.x - TaskFlowLayout.backLabelGap)
+      for node in layout.nodes {
+        #expect(!rect.intersects(node.rect))
+      }
+    }
+  }
+
   @Test("Multiple left-side back-arrow labels also stay disjoint and clear of step boxes")
   func leftSideBackArrowLabelsDoNotOverlap() throws {
     let json: JSONValue = [
@@ -148,6 +168,9 @@ struct TaskFlowLayoutTests {
     let rects = leftBacks.map(\.labelRect)
     #expect(!rects[0].intersects(rects[1]))
     for (index, edge) in leftBacks.enumerated() {
+      #expect(rects[index].minX >= 0)
+      // MarketStepChart shifts the canvas left by 10pt; labels must still stay inside bounds.
+      #expect(rects[index].minX >= 10)
       #expect(rects[index].maxX == edge.label.x - TaskFlowLayout.backLabelGap)
       for node in layout.nodes {
         #expect(!rects[index].intersects(node.rect))

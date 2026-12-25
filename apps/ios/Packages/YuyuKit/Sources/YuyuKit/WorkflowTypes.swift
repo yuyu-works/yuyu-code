@@ -108,23 +108,30 @@ public struct Workflow: Codable, Hashable, Sendable {
     return outcome.to.contains { (stepIndex($0) ?? .max) <= at }
   }
 
+  /// The workflow's locale entry for `locale` in the desktop fallback order.
+  private func localeEntry(_ locale: String?) -> WorkflowLocale? {
+    guard let locale else { return nil }
+    return PluginText.pickLocale(locales, locale: locale)
+  }
+
   /// A step's name in `locale` when the workflow has one, else the file's own.
   public func stepName(_ stepId: String, locale: String? = nil) -> String {
-    if let locale, let own = locales[locale]?.steps?[stepId] { return own }
+    if let own = localeEntry(locale)?.steps?[stepId], !own.isEmpty { return own }
     return steps.first { $0.id == stepId }?.name ?? stepId
   }
 
   /// An outcome's name in `locale` when the workflow has one, else the file's own.
   /// Only for showing it: reports, comparisons and answers keep the file's own name.
   public func outcomeName(_ stepId: String, _ outcome: String, locale: String? = nil) -> String {
-    if let locale, let own = locales[locale]?.outcomes?[stepId]?[outcome], !own.isEmpty { return own }
+    if let own = localeEntry(locale)?.outcomes?[stepId]?[outcome], !own.isEmpty { return own }
     return outcome
   }
 
   /// The workflow's name and description in `locale`, falling back to the file's own.
   public func text(locale: String? = nil) -> (name: String, description: String) {
-    let own = locale.flatMap { locales[$0] }
-    return (own?.name ?? name, own?.description ?? description)
+    let own = localeEntry(locale)
+    let localizedName = own?.name.flatMap { $0.isEmpty ? nil : $0 }
+    return (localizedName ?? name, own?.description ?? description)
   }
 }
 

@@ -360,6 +360,90 @@ private enum WorkflowFixtureError: Error { case missingRound }
     #expect(sent.method == "tasks.answer")
     #expect(sent.params["outcome"] == .string("Fix them now"))
   }
+
+  @Test func resolvesLocaleKeysLikeDesktopFallbackOrder() throws {
+    func decodeFlow(_ locales: [String: JSONValue]) throws -> Workflow {
+      let json: JSONValue = [
+        "format": 1, "name": "Own Flow", "description": "Own description.",
+        "locales": .object(locales), "sendBackLimit": 3,
+        "steps": [
+          [
+            "id": "check", "name": "Own Step", "prompt": "Check.", "by": "agent", "handIn": "outcome",
+            "outcomes": [["name": "Own Outcome", "to": [], "end": "done", "limit": nil]],
+            "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ]
+        ],
+      ]
+      return try json.decode()
+    }
+
+    // Matches zh, zh-Hans, zh_CN, and mixed-case variants for workflow, step and outcome names.
+    for (key, prefix) in [("zh", "通用"), ("zh-Hans", "简体"), ("zh_CN", "下划线"), ("ZH_cn", "大小写")] {
+      let flow = try decodeFlow([
+        key: [
+          "name": .string("\(prefix)流"),
+          "steps": ["check": .string("\(prefix)步")],
+          "outcomes": ["check": ["Own Outcome": .string("\(prefix)结果")]],
+        ]
+      ])
+      #expect(flow.text(locale: "zh-CN").name == "\(prefix)流")
+      #expect(flow.stepName("check", locale: "zh-CN") == "\(prefix)步")
+      #expect(flow.outcomeName("check", "Own Outcome", locale: "zh-CN") == "\(prefix)结果")
+    }
+
+    // Traditional Chinese (zh-TW / zh-Hant) never outranks Simplified Chinese for zh-CN.
+    for simplifiedKey in ["zh", "zh-Hans", "zh_CN", "zh-SG"] {
+      let flow = try decodeFlow([
+        "zh-TW": [
+          "name": "繁體流",
+          "steps": ["check": "繁體步"],
+          "outcomes": ["check": ["Own Outcome": "繁體結果"]],
+        ],
+        "zh-Hant": [
+          "name": "繁體字流",
+          "steps": ["check": "繁體字步"],
+          "outcomes": ["check": ["Own Outcome": "繁體字結果"]],
+        ],
+        simplifiedKey: [
+          "name": "简体流",
+          "steps": ["check": "简体步"],
+          "outcomes": ["check": ["Own Outcome": "简体结果"]],
+        ],
+      ])
+      #expect(flow.text(locale: "zh-CN").name == "简体流")
+      #expect(flow.stepName("check", locale: "zh-CN") == "简体步")
+      #expect(flow.outcomeName("check", "Own Outcome", locale: "zh-CN") == "简体结果")
+    }
+
+    // Without Chinese, falls back to English.
+    let englishOnly = try decodeFlow([
+      "fr": [
+        "name": "Flux FR",
+        "steps": ["check": "Étape FR"],
+        "outcomes": ["check": ["Own Outcome": "Résultat FR"]],
+      ],
+      "en": [
+        "name": "English Flow",
+        "steps": ["check": "English Step"],
+        "outcomes": ["check": ["Own Outcome": "English Outcome"]],
+      ],
+    ])
+    #expect(englishOnly.text(locale: "zh-CN").name == "English Flow")
+    #expect(englishOnly.stepName("check", locale: "zh-CN") == "English Step")
+    #expect(englishOnly.outcomeName("check", "Own Outcome", locale: "zh-CN") == "English Outcome")
+
+    // Without Chinese or English, falls back to the workflow's own names.
+    let frenchOnly = try decodeFlow([
+      "fr": [
+        "name": "Flux FR",
+        "steps": ["check": "Étape FR"],
+        "outcomes": ["check": ["Own Outcome": "Résultat FR"]],
+      ]
+    ])
+    #expect(frenchOnly.text(locale: "zh-CN").name == "Own Flow")
+    #expect(frenchOnly.stepName("check", locale: "zh-CN") == "Own Step")
+    #expect(frenchOnly.outcomeName("check", "Own Outcome", locale: "zh-CN") == "Own Outcome")
+  }
 }
 
 @Suite struct TaskList {

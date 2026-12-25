@@ -17,7 +17,7 @@ public struct TaskFlowLayout: Sendable {
   private static let laneStart: CGFloat = 18
   private static let laneGap: CGFloat = 14
   /// Beside the outermost lane: its two short lines of words.
-  private static let labelRoom: CGFloat = 100
+  private static let labelRoom: CGFloat = backLabelGap + backLabelWidth
   /// How far from a step's top and bottom an arrow back meets it.
   private static let backInset: CGFloat = 32
   /// Between arrows back that leave or enter one side of a step.
