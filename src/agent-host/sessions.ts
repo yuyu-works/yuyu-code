@@ -1994,6 +1994,8 @@ interface Turn {
   promptDispatched?: boolean
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
+  /** What it opened with, as it goes back to the queue when it has to wait for the user after all. */
+  openedWith?: QueuedPrompt
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
   fallback: ReturnType<typeof setTimeout> | null
@@ -28151,18 +28153,23 @@ export class SessionManager {
       const turnIdx = live.thread.order.indexOf(turn.entryId)
       if (turnIdx >= 0 && noticeIdx <= turnIdx) return
     }
-    const cutPos = live.positions.get(noticeId)
+    const hadOutputBefore = turn.hadOutput
+    this.removeEntry(live, noticeId)
+    if (!hadOutputBefore) turn.hadOutput = false
+  }
+
+  /** Takes an entry out of the thread, where what came after it stays. */
+  private removeEntry(live: Live, entryId: string): void {
+    const cutPos = live.positions.get(entryId)
     const tailEntries = live.thread.order
-      .slice(noticeIdx + 1)
+      .slice(live.thread.order.indexOf(entryId) + 1)
       .map((id) => live.thread.byId[id])
       .filter((item): item is ThreadEntry => item !== undefined)
-    const hadOutputBefore = turn.hadOutput
     this.emit(live, [
-      { op: 'thread.truncate', id: noticeId },
+      { op: 'thread.truncate', id: entryId },
       ...tailEntries.map((item) => ({ op: 'entry.add' as const, entry: item })),
     ])
     if (cutPos !== undefined) this.rewriteFrom(live, cutPos)
-    if (!hadOutputBefore) turn.hadOutput = false
   }
 
   private async evictPoisonedAgySession(live: Live, reason: string): Promise<void> {
@@ -35305,6 +35312,18 @@ export class SessionManager {
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
       if (!isAutoReport) this.refuseAboveTurn(live.record, live.thread.session.config, from)
+      const item: QueuedPrompt = {
+        id: randomUUID(),
+        content,
+        at: this.now(),
+        ...(from ? { from: this.withOrigin(from) } : {}),
+        ...(device ? { device } : {}),
+        ...(comments ? { comments } : {}),
+        ...(kettu ? { kettu } : {}),
+        ...(channel ? { channel } : {}),
+        ...(isAutoReport ? { interSessionKind: 'notification' as const } : {}),
+        ...(source ? { source: queuedSource(source) } : {}),
+      }
       if (
         canSend(status) &&
         !this.hasActiveTransition(live) &&
@@ -35328,22 +35347,11 @@ export class SessionManager {
           language,
           channel,
         )
+        this.mayLeaveToUser(live, item)
         return { itemId: null }
       }
       if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
         throw busyError(status, status === 'failed' ? live.thread.session.error?.message : null)
-      }
-      const item: QueuedPrompt = {
-        id: randomUUID(),
-        content,
-        at: this.now(),
-        ...(from ? { from: this.withOrigin(from) } : {}),
-        ...(device ? { device } : {}),
-        ...(comments ? { comments } : {}),
-        ...(kettu ? { kettu } : {}),
-        ...(channel ? { channel } : {}),
-        ...(isAutoReport ? { interSessionKind: 'notification' as const } : {}),
-        ...(source ? { source: queuedSource(source) } : {}),
       }
       // Route automatic completion reports (e.g. Bot subtask reports) into the independent
       // inter-session channel so they coalesce cleanly and never trap user prompts in FIFO order.
@@ -36428,6 +36436,7 @@ export class SessionManager {
       queuedLanguage,
       next.channel,
     )
+    this.mayLeaveToUser(live, next)
     if (meta?.beforeDelivery && live.turn) {
       const ready = meta.beforeDelivery()
       // A turn stopped before its prompt goes never waits for it.
@@ -39035,6 +39044,14 @@ export class SessionManager {
           await live.originSaved
           if (cancelledBeforePrompt()) return
         }
+        // The user may have let the session do more since that was let in.
+        if (attempt === 0 && turn.openedWith && this.waitsForUser(live, turn.openedWith)) {
+          // What was to go ahead of it goes ahead of the next one.
+          if (carry && carried !== resolved.wire) live.record.carry = carry
+          if (ahead) delete live.record.memorySentTo
+          this.leaveTurnToUser(live, turn, turn.openedWith)
+          return
+        }
         const runtimeConnection = this.deps.agents.runtime(expectedAgentId)?.connection
         if (
           live.connection !== connection ||
@@ -40106,6 +40123,36 @@ export class SessionManager {
     }
     this.persist(live)
     this.touch(live.id)
+  }
+
+  /**
+   * The turn that `item` just opened leaves it to the user after all once they let the session do
+   * more before it goes in.
+   */
+  private mayLeaveToUser(live: Live, item: QueuedPrompt): void {
+    if (!live.turn || !item.from) return
+    live.turn.openedWith = { ...item, from: this.withOrigin(item.from) }
+  }
+
+  /**
+   * Takes back a turn before the agent gets it. What opened it waits as if it had come after the
+   * user let the session do more, and whoever sent it hears of its end once it has run.
+   */
+  private leaveTurnToUser(live: Live, turn: Turn, item: QueuedPrompt): void {
+    turn.suppressReport = true
+    this.finishTurn(live, turn, null)
+    if (turn.entryId !== null) this.removeEntry(live, turn.entryId)
+    this.update(live, {
+      status: 'ready',
+      turnStartedAt: null,
+      turnStartUsed: null,
+      queue: [item, ...live.thread.session.queue],
+    })
+    this.persist(live)
+    this.touch(live.id)
+    const next = () => this.drainNextAfterTurn(live)
+    if (!this.applyPendingSwitchAfterTurn(live, next)) next()
+    this.followAgentTurn(live)
   }
 
   /** Removes a single queued item and notifies its drop hook when requested. */
@@ -51892,6 +51939,7 @@ export class SessionManager {
     const interSessionKind = this.interSessionKindOfBatch(batch)
     this.persist(live)
     this.startTurn(live, prompts, wireContent, now, lastEntryId, null, interSessionKind)
+    this.mayLeaveToUser(live, batch[0]!)
     return true
   }
 
@@ -52239,6 +52287,14 @@ export class SessionManager {
       throw busyError(status, this.sessionErrorForTool(live.record, live))
     }
     const busyTransition = this.hasActiveTransition(live) || this.isTeardownPending(sessionId)
+    const item: QueuedPrompt = {
+      id: randomUUID(),
+      content,
+      at: this.now(),
+      ...(effectiveFrom ? { from: effectiveFrom } : {}),
+      interSessionKind: 'directive',
+      source,
+    }
     if (
       canSend(status) &&
       !busyTransition &&
@@ -52256,15 +52312,8 @@ export class SessionManager {
         undefined,
         'directive',
       )
+      this.mayLeaveToUser(live, item)
       return { delivered: 'sent' }
-    }
-    const item: QueuedPrompt = {
-      id: randomUUID(),
-      content,
-      at: this.now(),
-      ...(effectiveFrom ? { from: effectiveFrom } : {}),
-      interSessionKind: 'directive',
-      source,
     }
     if (canSend(status) && !this.waitsForWorktree(live)) {
       this.enqueueInterSession(live, item, now)
@@ -52605,6 +52654,7 @@ export class SessionManager {
       null,
       this.interSessionKindOfItem(item),
     )
+    this.mayLeaveToUser(live, item)
   }
 
   /** Ends a Bot's turn: its scope goes at once, and the user's mode comes back. */
@@ -52853,10 +52903,11 @@ export class SessionManager {
         }
         switched = true
         if (params.text !== undefined && !(params.botUserSession && params.from?.bot)) {
+          const content: UserContent[] = [{ type: 'text', text: params.text }]
           this.sendPrompt(
             live,
             'session',
-            [{ type: 'text', text: params.text }],
+            content,
             effectiveFrom,
             undefined,
             undefined,
@@ -52864,6 +52915,14 @@ export class SessionManager {
             undefined,
             'directive',
           )
+          this.mayLeaveToUser(live, {
+            id: randomUUID(),
+            content,
+            at: this.now(),
+            ...(effectiveFrom ? { from: effectiveFrom } : {}),
+            interSessionKind: 'directive',
+            source: 'session',
+          })
           delivery = { delivered: 'sent' }
         }
       } finally {

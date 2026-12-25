@@ -21,7 +21,7 @@ import type {
 } from '@shared/thread'
 import { TURN_SOURCES } from '@shared/turn-origin'
 import type { AgentManager } from '../agents'
-import { AgentRequestError, type SessionTarget } from '../connection'
+import { AgentRequestError, type PromptBlock, type SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
@@ -157,9 +157,12 @@ async function setup(
   }
   const saved = (await sessionsFile(dir, () => {}).load()).sessions
   const modeOf = new Map(saved.map((item) => [item.acpSessionId, String(item.config?.mode)]))
+  const modelOf = new Map<string, string>()
   type End = 'end_turn' | 'cancelled' | Error
   const running = new Map<string, (how: End) => void>()
   const targets = new Map<string, SessionTarget>()
+  /** The text of each prompt the agent got. */
+  const given: string[] = []
   /** Whether the agent may have left a subagent running that it does not tell of. */
   const untold = { may: false }
   const configOf = (acpId: string): ConfigOption[] => [
@@ -171,6 +174,14 @@ async function setup(
       value: modeOf.get(acpId) ?? 'default',
       choices: MODES.map((value) => ({ value, name: value })),
       ...(nextMode ? { pending: { value: nextMode, wait: 'restarting' as const } } : {}),
+    },
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: modelOf.get(acpId) ?? 'small',
+      choices: ['small', 'large'].map((value) => ({ value, name: value })),
     },
   ]
   const reopened = async (acpId: string) => ({ config: configOf(acpId), commands: [] })
@@ -189,18 +200,21 @@ async function setup(
     },
     resumeSession: reopened,
     loadSession: reopened,
-    setConfigOption: async (acpId: string, _optionId: string, value: string) => {
-      modeOf.set(acpId, value)
+    setConfigOption: async (acpId: string, optionId: string, value: string) => {
+      const chosen = optionId === 'model' ? modelOf : modeOf
+      chosen.set(acpId, value)
       return configOf(acpId)
     },
-    prompt: (acpId: string) =>
-      new Promise((resolve, reject) => {
+    prompt: (acpId: string, blocks: readonly PromptBlock[]) => {
+      given.push(blocks.map((block) => (block.type === 'text' ? block.text : '')).join(''))
+      return new Promise((resolve, reject) => {
         running.set(acpId, (how) =>
           how instanceof Error
             ? reject(how)
             : resolve({ stopReason: how, tokens: null, models: [] }),
         )
-      }),
+      })
+    },
     steer: async () => (steers === 'late' ? ('promptRequired' as const) : ('injected' as const)),
     cancel: async () => {},
     closeSession: async () => {},
@@ -358,6 +372,8 @@ async function setup(
     untold,
     asks,
     target,
+    given,
+    connection,
   }
 }
 
@@ -1214,11 +1230,13 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     await h.finish('work')
   })
 
-  /** The user lets the work do all while what its next message brings is written. */
-  const raisesMeanwhile = (h: Harness) => {
+  /** The user lets the work do all, then does `more`, while what its next message brings is written. */
+  const raisesMeanwhile = (h: Harness, more?: () => Promise<unknown>) => {
     let raised = false
     vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
-      await h.sessions.setConfigOption('work', 'mode', FULL)
+      // An agent that just took the work over offers its modes once it has started.
+      await vi.waitFor(() => h.sessions.setConfigOption('work', 'mode', FULL))
+      await more?.()
       raised = true
       return true
     })
@@ -1285,6 +1303,186 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
     await h.finish('work')
     expect(await heard(h, 'work')).toEqual(['First'])
     expect(await queued(h, 'work')).toEqual([[go], true])
+  })
+
+  const own = { workOrigin: 'owner', received: 'owner', turnOrigin: 'owner' } as const
+
+  it.each<[string, (h: Harness) => Promise<unknown>]>([
+    ['a message', (h) => h.tell('work', theirs('write'))],
+    ['a call or comment that its entry hands on', (h) => write(h, 'work', go, theirs('write'))],
+    ['one from its Bot', (h) => h.sessions.sendFromBot('work', go, { ...theirs('write'), bot })],
+    [
+      'one from its Bot that may do less there',
+      (h) => {
+        const less = { ...bot, level: 'read' as const }
+        return h.sessions.sendFromBot('work', go, { ...theirs('write'), bot: less })
+      },
+    ],
+  ])('leaves to them %s when they do so before its turn begins', async (_what, send) => {
+    const h = await setup([work('work', 'acceptEdits', 'write', { ...own, ...inProject })])
+    const raised = raisesMeanwhile(h)
+    await send(h)
+    await raised()
+    await vi.waitFor(() => expect(h.sessions.summary('work').status).toBe('ready'))
+    expect(h.given).toEqual([])
+    expect(await heard(h, 'work')).toEqual([])
+    expect(await queued(h, 'work')).toEqual([[go], true])
+    expect(await h.sessions.workLevel('work')).toBe('full')
+
+    // They send it on, and it is still theirs.
+    await h.sessions.resumeQueue('work')
+    await h.started('work')
+    expect(h.given).toEqual([go])
+    const { sessions } = h
+    expect([sessions.turnOrigin('work'), sessions.turnCeiling('work')]).toEqual([
+      'outside',
+      'write',
+    ])
+    await h.finish('work')
+    expect(await heard(h, 'work')).toEqual([go])
+    expect(await queued(h, 'work')).toEqual([[], false])
+  })
+
+  it.each<[string, (h: Harness, words: string) => Promise<unknown>]>([
+    ['its queue', (h, words) => write(h, 'work', words, theirs('write'))],
+    ['line', (h, words) => h.sessions.sendFromTool('work', words, theirs('write'), false)],
+  ])('does so with what waited in %s too, and goes on with the rest', async (_where, send) => {
+    const h = await setup([work('work', 'default', 'write', own)], {}, { steers: false })
+    await write(h, 'work', 'First')
+    await h.started('work')
+    for (const words of ['Theirs', 'Theirs too']) await send(h, words)
+    const raised = raisesMeanwhile(h, () => write(h, 'work', 'Second'))
+    h.end('work')
+    await raised()
+    await vi.waitFor(() => expect(h.given).toEqual(['First', 'Second']))
+    expect(await heard(h, 'work')).toEqual(['First', 'Second'])
+    expect(await queued(h, 'work')).toEqual([['Theirs', 'Theirs too'], false])
+    await h.finish('work')
+    expect(await queued(h, 'work')).toEqual([['Theirs', 'Theirs too'], true])
+  })
+
+  it.each([false, true])(
+    'gives the next message what was to go ahead of that one, its history taken: %s',
+    async (taken) => {
+      const role = { name: 'reviewer', title: 'Reviewer', instructions: 'Read it twice.' }
+      const h = await setup([work('work', 'default', 'write', { ...own, role })])
+      const injectHistory = vi.fn(async () => true)
+      if (taken) Object.assign(h.connection, { injectHistory })
+      await write(h, 'work', 'First')
+      await h.started('work')
+      await h.finish('work')
+      const raised = raisesMeanwhile(h)
+      const next = { agentId: 'antigravity', text: go, from: theirs('write') } as const
+      await h.sessions.switchAgentFromTool('work', next)
+      await raised()
+      await vi.waitFor(() => expect(h.sessions.summary('work').status).toBe('ready'))
+      expect(h.given).toHaveLength(1)
+      expect(await queued(h, 'work')).toEqual([[go], true])
+
+      await write(h, 'work', 'Second')
+      await vi.waitFor(() => expect(h.given).toHaveLength(2))
+      const said = [role.instructions, 'First', go, 'Second']
+      expect(said.map((text) => h.given[1]!.includes(text))).toEqual([true, !taken, false, true])
+      expect(injectHistory).toHaveBeenCalledTimes(taken ? 1 : 0)
+    },
+  )
+
+  it('goes by the turn that sent it, whatever its sender does meanwhile', async () => {
+    const h = await setup([work('work', 'default', 'write', own), record('x', 'default')])
+    const outside: FromSession = { ...from('y'), outside: true, ceiling: 'write' }
+    await h.during(
+      'x',
+      () => h.tell('x', outside),
+      () => null,
+    )
+    const raised = raisesMeanwhile(h, () => h.say('x'))
+    await h.tell('work', from('x'))
+    await raised()
+    await vi.waitFor(() => expect(h.sessions.summary('work').status).toBe('ready'))
+    expect(await queued(h, 'work')).toEqual([[go], true])
+  })
+
+  it('goes on after that as after any turn', async () => {
+    const h = await setup([work('work', 'default', 'write', own)])
+    await write(h, 'work', 'First')
+    await h.started('work')
+    await h.finish('work')
+    const raised = raisesMeanwhile(h, async () => {
+      await h.sessions.setConfigOption('work', 'model', 'large')
+      h.effect('work', { kind: 'agentTurn', phase: 'started' })
+    })
+    await h.tell('work', theirs('write'))
+    await raised()
+    // The model they picked for what comes next is in use, and the agent's own turn shows.
+    const config = async () => (await h.sessions.snapshot('work'))!.session.config
+    await vi.waitFor(async () => expect((await config())[1]).toMatchObject({ value: 'large' }))
+    expect(h.sessions.summary('work').status).toBe('running')
+    const result = { stopReason: 'end_turn' as const, tokens: null, models: [] }
+    h.effect('work', { kind: 'agentTurn', phase: 'ended', result })
+    expect(h.sessions.summary('work').status).toBe('ready')
+    expect(h.given).toEqual(['First'])
+    expect(await queued(h, 'work')).toEqual([[go], true])
+  })
+
+  it('is saved and shown as such at once, whatever is still to be set', async () => {
+    const shown: string[] = []
+    const summary: SessionEvents['summary'] = ({ status }) => void shown.push(status)
+    const events = new Proxy({} as SessionEvents, {
+      get: (_, name) => (name === 'summary' ? summary : () => {}),
+    })
+    const h = await setup([work('work', 'default', 'write', own)], {}, { events })
+    await write(h, 'work', 'First')
+    await h.started('work')
+    const usage = { used: 10, size: 200, cost: null, tokens: null }
+    h.target('work').apply({
+      patches: [{ op: 'session.update', changes: { usage } }],
+      effects: [],
+    })
+    await h.finish('work')
+    const { setConfigOption } = h.connection
+    let sets: (() => void) | undefined
+    h.connection.setConfigOption = async (acpId, optionId, value) => {
+      if (optionId === 'model') await new Promise<void>((resolve) => (sets = resolve))
+      return setConfigOption(acpId, optionId, value)
+    }
+    const raised = raisesMeanwhile(h, () => h.sessions.setConfigOption('work', 'model', 'large'))
+    await h.tell('work', theirs('write'))
+    expect(shown.at(-1)).toBe('running')
+    await raised()
+    await vi.waitFor(() => expect(sets).toBeDefined())
+    expect(shown.at(-1)).toBe('ready')
+    const { session } = (await h.sessions.snapshot('work'))!
+    expect(session).toMatchObject({ status: 'ready', turnStartedAt: null, turnStartUsed: null })
+    await h.file.flush()
+    const [saved] = (await sessionsFile(dir, () => {}).load()).sessions
+    expect(saved!.queue).toMatchObject([{ content: [{ text: go }] }])
+    sets!()
+  })
+
+  it('reports to whoever sent it once it has run', async () => {
+    const h = await setup([work('work', 'default', 'write', own), record('x', 'default')])
+    const raised = raisesMeanwhile(h)
+    await h.tell('work', { ...theirs('write'), report: undefined })
+    await raised()
+    await vi.waitFor(() => expect(h.sessions.summary('work').status).toBe('ready'))
+    await h.sessions.resumeQueue('work')
+    await h.started('work')
+    expect(h.given).toEqual([go])
+    h.end('work')
+    await h.started('x')
+    expect(h.given).toEqual([go, expect.stringContaining('work')])
+    await h.finish('x')
+  })
+
+  it('tries again with what went in, though they let it do more meanwhile', async () => {
+    const timings = { concurrencyRetryBackoffMs: 0 }
+    const h = await setup([work('work', 'default', 'write', own)], {}, { timings })
+    await h.tell('work', theirs('write'))
+    await h.started('work')
+    await h.sessions.setConfigOption('work', 'mode', FULL)
+    h.end('work', new AgentRequestError('agent_error', 'Too many concurrent requests'))
+    await vi.waitFor(() => expect(h.given).toEqual([go, go]))
+    await h.finish('work')
   })
 })
 
