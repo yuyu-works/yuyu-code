@@ -14,13 +14,14 @@ import {
   DataFolderText,
   DetailedRecords,
   LogsFolderActions,
-  Proxy,
   RecordSteps,
-  RemoveAll,
   ReportProblem,
   ScratchRootLocation,
   ScratchSessionSubdirs,
-} from './sections'
+} from './data-controls'
+import { HardwareAcceleration } from './graphics-row'
+import { Proxy } from './proxy-control'
+import { RemoveAll } from './browser-controls'
 
 function group(id: string, label: string): GroupDef {
   return { id, label }
@@ -65,6 +66,18 @@ export function buildAdvancedSection({
         layout: 'block',
         render: (text) => <Proxy label={text} />,
       },
+      ...(remote
+        ? []
+        : [
+            {
+              id: 'hardware-acceleration',
+              setting: 'advanced.hardware-acceleration',
+              group: group('graphics', t('advanced.groups.graphics')),
+              render: () => (
+                <HardwareAcceleration label={t('advanced.hardwareAcceleration.name')} />
+              ),
+            } satisfies RowDef,
+          ]),
       {
         id: 'report',
         setting: 'advanced.report',

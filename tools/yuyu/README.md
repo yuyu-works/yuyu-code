@@ -486,9 +486,11 @@ checkout bundles, signs it and puts nothing online:
 )
 ```
 
-An app uses the list with the higher number, `sequence`: the one online or the one it bundles. So
-`<number>` has to be above both, and an app whose own list has a higher number than the one online
-reads nothing of that one, such as after a release that raised it, until there is a new one.
+An app uses whichever list has the later `updatedAt` timestamp (using the online list on a tie):
+served and bundled lists maintain independent `sequence` numbers, so `sequence` does not decide
+between them. `<number>` still has to be above the bundled `sequence` when generating a new file,
+and the script stamps `updatedAt` with the current UTC time so a freshly generated online list
+supersedes older bundled lists.
 
 `--letter`, which may be left out, names a file with a letter for people who have no key for YUYU.API
 yet. These fields of it, and no others, go into that preset's entry:

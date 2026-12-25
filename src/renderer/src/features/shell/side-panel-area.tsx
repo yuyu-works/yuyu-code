@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -20,6 +18,8 @@ import {
   type Layout,
   type LayoutChangedMeta,
 } from 'react-resizable-panels'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { onAppEvent } from '@renderer/app/events'
 import {
   ResizableHandle,
@@ -82,42 +82,43 @@ import {
   initialPaneGlideState,
   nextPaneGlideState,
   preparePaneGlideDom,
-  readTranslateX,
+  readPaneGlidePosition,
   SIDE_PANEL_GLIDE_MS,
+  type PaneGlidePosition,
 } from './side-panel-glide'
 import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
 import { SURFACE_ICON } from './surface-rows'
 import { SurfacesPane, SurfaceTabs } from './surface-tabs'
 
-const TerminalBottomDock = lazy(() =>
+const TerminalBottomDock = lazyPart(() =>
   import('@renderer/features/terminal/terminal-bottom-dock').then((module) => ({
     default: module.TerminalBottomDock,
   })),
 )
-const TerminalPanel = lazy(() =>
+const TerminalPanel = lazyPart(() =>
   import('@renderer/features/terminal/terminal-panel').then((module) => ({
     default: module.TerminalPanel,
   })),
 )
-const FilesPanel = lazy(() => import('@renderer/features/files/files-panel'))
-const DocPane = lazy(() => import('@renderer/features/files/doc-pane'))
-const PreviewFloatingChat = lazy(() =>
+const FilesPanel = lazyPart(() => import('@renderer/features/files/files-panel'))
+const DocPane = lazyPart(() => import('@renderer/features/files/doc-pane'))
+const PreviewFloatingChat = lazyPart(() =>
   import('@renderer/features/files/preview-floating-chat').then((module) => ({
     default: module.PreviewFloatingChat,
   })),
 )
-const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
-const DevicesPane = lazy(() => import('@renderer/features/devices/devices-pane'))
-const ComputerPane = lazy(() => import('@renderer/features/computer/computer-pane'))
-const RequestsPane = lazy(() => import('@renderer/features/requests/requests-pane'))
-const BoardPane = lazy(() => import('@renderer/features/board/board-pane'))
-const SwarmPane = lazy(() => import('@renderer/features/swarm/swarm-pane'))
-const SideChatPane = lazy(() => import('@renderer/features/side-chat/side-chat-rail'))
-const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
-const BranchGraphPane = lazy(() => import('@renderer/features/git/pane/branch-graph-pane'))
-const ArtifactsListPane = lazy(() => import('@renderer/features/artifacts/side-list'))
-const PluginPane = lazy(() => import('@renderer/features/plugin-views/plugin-pane'))
-const BrowserPane = lazy(() =>
+const ArtifactViewer = lazyPart(() => import('@renderer/features/artifacts/artifact-viewer'))
+const DevicesPane = lazyPart(() => import('@renderer/features/devices/devices-pane'))
+const ComputerPane = lazyPart(() => import('@renderer/features/computer/computer-pane'))
+const RequestsPane = lazyPart(() => import('@renderer/features/requests/requests-pane'))
+const BoardPane = lazyPart(() => import('@renderer/features/board/board-pane'))
+const SwarmPane = lazyPart(() => import('@renderer/features/swarm/swarm-pane'))
+const SideChatPane = lazyPart(() => import('@renderer/features/side-chat/side-chat-rail'))
+const GitPane = lazyPart(() => import('@renderer/features/git/pane/git-pane'))
+const BranchGraphPane = lazyPart(() => import('@renderer/features/git/pane/branch-graph-pane'))
+const ArtifactsListPane = lazyPart(() => import('@renderer/features/artifacts/side-list'))
+const PluginPane = lazyPart(() => import('@renderer/features/plugin-views/plugin-pane'))
+const BrowserPane = lazyPart(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
     default: module.BrowserPane,
   })),
@@ -160,6 +161,7 @@ const ARTIFACT_PANEL: Record<ArtifactKind, number | null> = {
   web: 648,
   document: null,
   sheet: 648,
+  diagram: 648,
 }
 // The Swarm lanes + board view opens at 640px by default when room allows.
 const SWARM_PANEL_WIDTH = 640
@@ -421,33 +423,36 @@ export function SidePanelArea({
     [floatingChatActive, renderPanel, floatingChatSessionId],
   )
   const overlayGlide = maximized || compactPane || folded || (glide === 'close' && wasMaximized)
-  const interruptedTx = useRef<number | null>(null)
+  const interruptedGlide = useRef<PaneGlidePosition | null>(null)
   useLayoutEffect(() => {
     const area = areaRef.current
     if (!area || !glide) {
-      interruptedTx.current = null
+      interruptedGlide.current = null
       clearPaneGlideDom(area)
       return
     }
     const sideEl = sidePanelBox.current
-    const gapPx = Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8
-    const previousTx = interruptedTx.current
-    interruptedTx.current = null
-    preparePaneGlideDom({
-      area,
-      content: contentBox.current,
-      sidePanel: sideEl,
-      glide,
-      overlay: overlayGlide,
-      gapPx,
-      previousTx,
+    const paneEl = paneShellRef.current
+    const interrupted = interruptedGlide.current
+    interruptedGlide.current = null
+    // The group gives a panel that has just mounted its size in a render of its own, which follows
+    // this effect and comes before the paint: measured here, the panel is a few pixels wide.
+    let live = true
+    queueMicrotask(() => {
+      if (!live) return
+      preparePaneGlideDom({
+        area,
+        content: contentBox.current,
+        sidePanel: sideEl,
+        glide,
+        overlay: overlayGlide,
+        gapPx: Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8,
+        interrupted,
+      })
     })
     return () => {
-      if (area.dataset.glideReady === 'split' && sideEl) {
-        interruptedTx.current = readTranslateX(getComputedStyle(sideEl).transform)
-      } else {
-        interruptedTx.current = null
-      }
+      live = false
+      interruptedGlide.current = readPaneGlidePosition(area, sideEl, paneEl, glide)
       clearPaneGlideDom(area)
     }
   }, [glide, overlayGlide])
@@ -849,13 +854,13 @@ export function SidePanelArea({
             </RowEndContext>
           </OverlayBoundaryContext>
           {bottomOpen && dockPanel && dockProjectPath && (
-            <Suspense fallback={null}>
+            <PartBoundary>
               <TerminalBottomDock
                 panel={dockPanel}
                 projectPath={dockProjectPath}
                 containerRef={mainColRef}
               />
-            </Suspense>
+            </PartBoundary>
           )}
         </div>
         {glide === 'open' && !overlayGlide && (
@@ -863,6 +868,7 @@ export function SidePanelArea({
             <span className="kp-glide-wing" />
           </span>
         )}
+        {glide === 'close' && !overlayGlide && <span aria-hidden className="kp-glide-edge" />}
       </ResizablePanel>
       {held && (
         <>
@@ -917,14 +923,14 @@ export function SidePanelArea({
                     />
                     {held === 'terminal' ? (
                       renderProjectPath ? (
-                        <Suspense fallback={<div className="min-h-0 flex-1" />}>
+                        <PartBoundary fallback={<div className="min-h-0 flex-1" />}>
                           <TerminalPanel projectPath={renderProjectPath} panel={renderPanel} />
-                        </Suspense>
+                        </PartBoundary>
                       ) : (
                         <UnavailablePane kind="terminal" reason="noProject" />
                       )
                     ) : (
-                      <Suspense fallback={<div className="min-h-0 flex-1" />}>
+                      <PartBoundary fallback={<div className="min-h-0 flex-1" />}>
                         {held === 'files' || held === 'file' ? (
                           renderProjectPath ? (
                             <FilesPanel projectPath={renderProjectPath} panel={renderPanel} />
@@ -1009,16 +1015,16 @@ export function SidePanelArea({
                             />
                           )
                         )}
-                      </Suspense>
+                      </PartBoundary>
                     )}
                     {floatingChatActive && floatingChatSessionId && (
-                      <Suspense fallback={null}>
+                      <PartBoundary>
                         <PreviewFloatingChat
                           panel={renderPanel}
                           sessionId={floatingChatSessionId}
                           paneRef={paneShellRef}
                         />
-                      </Suspense>
+                      </PartBoundary>
                     )}
                   </div>
                 </PreviewFloatingChatContext>

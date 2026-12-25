@@ -10,6 +10,7 @@ import {
   isProviderAuthKind,
   isProviderProtocol,
   parseBalanceJsonPath,
+  type ModelEdits,
   type ModelPrice,
   type ModelProvider,
   type ProviderBalanceSpec,
@@ -23,10 +24,21 @@ import {
   type ProviderPresetModel,
   type ProviderPresetRoute,
 } from '@shared/providers'
+import {
+  MODEL_EDIT_FIELDS,
+  fieldValues,
+  modelEdits,
+  sameField,
+  withField,
+  withModelEdits,
+} from '@shared/model-edits'
+import { ticksNewModel } from '@shared/provider-new-models'
+import { hostFetch } from '../network'
 import { verifySignature } from '../../main/update-sources'
 import KEYS from '../../main/update-keys.json'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { withPublicContext } from './model-facts'
 import bundledPresets from './presets.json'
 import { DOWNLOADS_URL } from '@shared/yuyu/brand'
 import type { ListedLetter } from '@shared/yuyu/letter'
@@ -515,7 +527,7 @@ export async function fetchProviderManifest(
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   let response: Response
   try {
-    response = await (options.fetch ?? fetch)(url, {
+    response = await (options.fetch ?? hostFetch)(url, {
       signal,
       redirect: 'error',
       ...(options.userAgent ? { headers: { 'User-Agent': options.userAgent } } : {}),
@@ -542,6 +554,30 @@ export function loadBundledProviderManifest(): ProviderPresetManifest {
     return { sequence: 1, updatedAt: '', pricesAsOf: '', presets: [] }
   }
   return parsed
+}
+
+const UPDATED_AT_RE =
+  /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/
+
+/** When a list was made, or null for a text that is not an ISO 8601 date or time with its zone. */
+function manifestTime(manifest: ProviderPresetManifest): number | null {
+  const at = UPDATED_AT_RE.test(manifest.updatedAt) ? Date.parse(manifest.updatedAt) : NaN
+  return Number.isNaN(at) ? null : at
+}
+
+/**
+ * Whether the cached list is used over the bundled one: when its `updatedAt` is the same or later.
+ * Their sequences cannot tell, since served and bundled lists are counted differently. A cached
+ * list without a readable date cannot be shown to be as new and gives way; one with such a date is
+ * used over a bundled list without.
+ */
+export function cachedManifestWins(
+  cached: ProviderPresetManifest,
+  bundled: ProviderPresetManifest,
+): boolean {
+  const cachedAt = manifestTime(cached)
+  const bundledAt = manifestTime(bundled)
+  return cachedAt !== null && (bundledAt === null || cachedAt >= bundledAt)
 }
 
 export function presetModelsToProviderModels(
@@ -628,7 +664,7 @@ const MODEL_DETAILS = [
  * yuyu: what `from` tells about a model that the preset its provider follows leaves open. Starts
  * and listings both go by it: if either took more, they would change the model back and forth.
  */
-export function detailsBesidePreset(
+function detailsBesidePreset(
   from: ProviderDiscoveredModel | ProviderModel,
   preset: ProviderPresetModel | undefined,
 ): Partial<Pick<ProviderModel, (typeof MODEL_DETAILS)[number]>> {
@@ -638,6 +674,40 @@ export function detailsBesidePreset(
   return structuredClone(Object.fromEntries(open.map((key) => [key, from[key]])))
 }
 
+/** yuyu: A model as its preset gives it, with what the preset leaves open as `from` has it. */
+export function presetModelBeside(
+  preset: ProviderPresetModel,
+  from: ProviderDiscoveredModel | ProviderModel,
+): ProviderPresetModel & Pick<ProviderModel, 'contextFilled'> {
+  return {
+    ...preset,
+    ...detailsBesidePreset(from, preset),
+    ...(preset.contextWindow === null && from.contextFilled ? { contextFilled: true } : {}),
+    price: structuredClone(preset.price ?? from.price ?? null),
+  }
+}
+
+/**
+ * An edited model with what the preset says now about the fields the user did not edit. yuyu: what
+ * the preset leaves open stays as the listing has it.
+ */
+function withPreset(current: ProviderModel, preset: ProviderPresetModel): ProviderModel {
+  const edits: ModelEdits = { ...modelEdits(current) }
+  const besides = presetModelBeside(preset, current)
+  let next = { ...current }
+  for (const field of MODEL_EDIT_FIELDS) {
+    if (edits[field] === 'maybe' && sameField(current, preset, field)) edits[field] = false
+    if (!edits[field]) next = withField(next, field, structuredClone(besides))
+    else {
+      const given = Object.entries(fieldValues(preset, field)).filter(([, value]) => value !== null)
+      next.reported = { ...next.reported, ...structuredClone(Object.fromEntries(given)) }
+    }
+  }
+  if (besides.maxOutputTokens !== undefined) next.maxOutputTokens = besides.maxOutputTokens
+  if (besides.protocols !== undefined) next.protocols = [...besides.protocols]
+  return withPublicContext(withModelEdits(next, edits))
+}
+
 /**
  * Merges updated preset definitions into a provider that opted into `followPresetUpdates`.
  * Preserves user-selected preset routes, custom endpoint overrides, user-modified models, and toggles.
@@ -645,7 +715,7 @@ export function detailsBesidePreset(
 export function mergePresetIntoProvider(
   provider: ModelProvider,
   preset: ProviderPreset,
-  options?: { endpointsModified?: boolean },
+  options?: { endpointsModified?: boolean; now?: number },
 ): {
   changed: boolean
   endpoints: ProviderEndpoints
@@ -688,23 +758,31 @@ export function mergePresetIntoProvider(
     handled.add(presetModel.id)
     const current = existingById.get(presetModel.id)
     if (!current) {
-      merged.push({
-        ...presetModel,
-        enabled: false,
-        source: 'preset',
-      })
+      merged.push(
+        withPublicContext({
+          ...presetModel,
+          enabled: ticksNewModel(provider, presetModel.id),
+          source: 'preset',
+          isNew: true,
+          newSince: options?.now ?? Date.now(),
+        }),
+      )
     } else if (current.userModified) {
-      merged.push(current)
+      merged.push(withPreset(current, presetModel))
     } else {
-      merged.push({
-        ...presetModel,
-        ...detailsBesidePreset(current, presetModel),
-        enabled: current.enabled,
-        source: current.source,
-        ...(current.missingUpstream !== undefined
-          ? { missingUpstream: current.missingUpstream }
-          : {}),
-      })
+      const { isNew, newSince, missingUpstream, missingSince } = current
+      merged.push(
+        withPublicContext({
+          ...presetModelBeside(presetModel, current),
+          enabled: current.enabled,
+          source: current.source,
+          ...(current.priceCleared ? { price: null, priceCleared: true } : {}),
+          ...(isNew !== undefined ? { isNew } : {}),
+          ...(newSince !== undefined ? { newSince } : {}),
+          ...(missingUpstream !== undefined ? { missingUpstream } : {}),
+          ...(missingSince !== undefined ? { missingSince } : {}),
+        }),
+      )
     }
   }
   for (const model of provider.models) {

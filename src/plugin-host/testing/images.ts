@@ -2,7 +2,11 @@
 // out the references; only what the user does at the file picker comes from the fixtures.
 import { PluginCallError } from '@shared/plugin-host'
 import { MEDIA_LIMITS, validDimensions, type MediaRef } from '@shared/plugin-media'
-import type { TestFixtures, TestImage, TestPick } from '../../../packages/plugin-api/testing'
+import type {
+  TestFixtures,
+  TestImage,
+  TestPick,
+} from '../../../packages/plugin-api/testing-fixtures'
 import { PluginFilePicks } from '../../agent-host/plugin-runtime/file-picks'
 import type { PluginImagesDeps } from '../../agent-host/plugin-runtime/files-api'
 import {

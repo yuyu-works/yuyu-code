@@ -1,7 +1,7 @@
 // Resolves a Claude Code model's maximum context window separately from its auto-compact
-// threshold. `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (from settings or provider metadata) defines the
-// model's maximum window, while `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `modelSettings[model]`, and
-// top-level `autoCompactWindow` define the auto-compact threshold.
+// threshold. A model named `[1m]` has 1M; `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (from settings or
+// provider metadata) defines the maximum window of any other. `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+// `modelSettings[model]`, and top-level `autoCompactWindow` define the auto-compact threshold.
 
 import { canonicalClaudeModel } from '@shared/agents'
 import type { Platform } from '@shared/platform'
@@ -83,6 +83,18 @@ export function hasOneMillionContextSuffix(model: string): boolean {
   return ONE_M_SUFFIX.test(model.trim())
 }
 
+const DOTTED_CLAUDE_VERSION = /(claude-(?:[a-z]+-)*\d{1,2})\.(?=\d{1,2}(?!\d))/
+
+/**
+ * A model id for comparing context windows: gateways answer `claude-opus-5.5` for the
+ * `claude-opus-5-5` they were asked for. The provider's prefix, the family and the version stay.
+ */
+export function contextModelKey(model: string): string {
+  const canonical = canonicalClaudeModel(model)
+  const name = canonical.lastIndexOf('/') + 1
+  return canonical.slice(0, name) + canonical.slice(name).replace(DOTTED_CLAUDE_VERSION, '$1-')
+}
+
 /** The windows in Claude Code's resolved settings and the agent's environment. */
 export function compactWindows(
   settings: Record<string, unknown>,
@@ -139,13 +151,14 @@ export function resolveContextWindow(
       : (rawWindow ?? reported)
 
   let size: number | null
-  if (maxCtx !== null) {
+  if (hasOneMillionContextSuffix(model)) {
+    // As Claude Code does: the variable only speaks for models without the suffix.
+    size = ONE_M_TOKENS
+  } else if (maxCtx !== null) {
     size = maxCtx
   } else if (knownReported !== null) {
     const clampedToCompact = compact !== null && knownReported === compact
-    if (clampedToCompact && hasOneMillionContextSuffix(model) && compact < ONE_M_TOKENS) {
-      size = ONE_M_TOKENS
-    } else if (
+    if (
       clampedToCompact &&
       FIRST_PARTY_CLAUDE_MODEL.test(model.trim()) &&
       compact < CLAUDE_MIN_WINDOW
@@ -154,8 +167,6 @@ export function resolveContextWindow(
     } else {
       size = knownReported
     }
-  } else if (hasOneMillionContextSuffix(model)) {
-    size = ONE_M_TOKENS
   } else {
     size = null
   }

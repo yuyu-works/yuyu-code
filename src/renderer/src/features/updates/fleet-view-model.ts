@@ -3,6 +3,7 @@
 
 import { appName } from '@renderer/lib/yuyu-name'
 import type { TFunction } from 'i18next'
+import { i18n } from '@renderer/lib/i18n'
 import {
   deriveBrowserExtensionUpdateOffer,
   type BrowserExtensionDownloadTarget,
@@ -32,6 +33,7 @@ import {
 import type { AgentId, HarnessId } from '@shared/thread'
 import { mediumAgo } from '@renderer/lib/format'
 import type { FleetSidebarState } from '@renderer/stores/fleet-updates'
+import { manualUpdateText } from './manual-update'
 
 export type FleetCardState = 'available' | 'updating' | 'attention' | 'done'
 
@@ -94,6 +96,8 @@ export interface FleetTaskItem {
   primary?: boolean
   pendingKey?: string
   manualCommand?: string | null
+  /** Nothing came through the network, so the task offers the proxy's settings too. */
+  network?: boolean
   action: FleetTaskAction
   skipAction?: FleetTaskSkipAction
 }
@@ -396,6 +400,9 @@ function buildTasks(
     if (item.phase !== 'failed' || !item.failure) continue
     const host = hostLabelOf(item.isSelf, item.hostName, t)
     const id = `fail-harness:${item.key}`
+    const retry = item.failure.network
+      ? i18n.t('settings:agents.task.tryAgain')
+      : t('harness.retry')
     badTasks.push({
       id,
       tone: 'bad',
@@ -405,10 +412,11 @@ function buildTasks(
       sub: formatFailedSub(item.failure.error, item.from, t),
       cardTitle: t('fleet.cardSingleFailedHarnessTitle', { host, name: item.name }),
       cardSub: cleanCause(item.failure.error) || t('fleet.failedCauseGeneric'),
-      cardActionLabel: t('harness.retry'),
+      cardActionLabel: retry,
       directOnCard: true,
       focusRow: fleetTaskRowId(id),
-      actionLabel: t('harness.retry'),
+      actionLabel: retry,
+      network: item.failure.network === true,
       action: {
         kind: 'retry-harness',
         hostId: item.hostId,
@@ -713,9 +721,9 @@ function buildTasks(
       hostLabel: host,
       hostId: item.hostId,
       title: t('fleet.taskManualHarnessTitle', { name: item.name, host }),
-      sub: t('fleet.taskManualHarnessSub'),
+      sub: manualUpdateText(t, item.name, item.manual),
       cardTitle: t('fleet.cardSingleManualHarnessTitle', { host, name: item.name }),
-      cardSub: t('fleet.taskManualHarnessSub'),
+      cardSub: manualUpdateText(t, item.name, item.manual),
       cardActionLabel: t('fleet.openSettings'),
       directOnCard: true,
       focusRow: fleetTaskRowId(id),

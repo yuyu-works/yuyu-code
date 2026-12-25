@@ -36,6 +36,15 @@ export const ACCOUNT_EXPORT: boolean = false
  */
 export const LISTING_TEXT: boolean = false
 
+/** Marketplace features whose backend endpoints are not live yet; kept hidden until server support lands. */
+export const MARKETPLACE_FEATURED: boolean = false
+export const MARKETPLACE_SHARE_LINK: boolean = false
+export const MARKETPLACE_REPORT: boolean = false
+export const MARKETPLACE_GITHUB_PUBLISH: boolean = false
+export const MARKETPLACE_GITHUB_SOURCE: boolean = false
+/** Plugin recall list polling; kept off until the cloud /plugin-recalls endpoint is live. */
+export const PLUGIN_RECALLS: boolean = false
+
 /**
  * Moving in from Orca, T3 Code and Paseo, which runs a helper downloaded at that time. Off until our
  * own releases carry one; importing Bots from a folder or a zip needs none and stays.

@@ -170,5 +170,37 @@ describe('evaluateEffectivePolicy', () => {
     expect(unreadableManaged.allowPublicEgress).toBe(false)
     expect(unreadableManaged.allowedModelEndpoints).toEqual([])
     expect(unreadableManaged.allowedGitHosts).toEqual([])
+
+    const unreadableRegistry = evaluateEffectivePolicy({
+      activeInstance: null,
+      managedPolicy: null,
+      registryUnreadable: true,
+      clientVersion: '0.2.5',
+      now,
+    })
+    expect(unreadableRegistry.blockedReason).toBe('registry-unreadable')
+    expect(unreadableRegistry.managedLocked).toBe(false)
+    expect(unreadableRegistry.allowPersonalSpace).toBe(false)
+    expect(unreadableRegistry.allowPublicEgress).toBe(false)
+    expect(unreadableRegistry.allowPublicUpdates).toBe(false)
+    expect(unreadableRegistry.allowOfficialMarketplace).toBe(false)
+    expect(unreadableRegistry.allowOfficialRelay).toBe(false)
+    expect(unreadableRegistry.allowCloudSync).toBe(false)
+    expect(unreadableRegistry.allowPublicSharing).toBe(false)
+    expect(unreadableRegistry.allowExternalAvatars).toBe(false)
+    expect(unreadableRegistry.allowSiteIcons).toBe(false)
+    expect(unreadableRegistry.allowNativePluginDownloads).toBe(false)
+    expect(unreadableRegistry.allowedModelEndpoints).toEqual([])
+    expect(unreadableRegistry.allowedGitHosts).toEqual([])
+
+    const bothUnreadable = evaluateEffectivePolicy({
+      activeInstance: null,
+      managedPolicy: null,
+      managedPolicyUnreadable: true,
+      registryUnreadable: true,
+      clientVersion: '0.2.5',
+      now,
+    })
+    expect(bothUnreadable.blockedReason).toBe('managed-policy-unreadable')
   })
 })

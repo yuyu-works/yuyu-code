@@ -335,7 +335,15 @@ test('the reader follows builders, variables and choices, and names what is wron
   const host = readHostContract([`
 export interface Page { routineId: string; before?: number }
 export type Target = { id: string } | { path: string; line?: number }
-export interface Table {
+export interface ExtraTable {
+  'plugins.viewData': { params: { pluginId: string }; result: void }
+}
+export interface MidTable
+  extends
+    ExtraTable {
+  'plugins.list': { params: void; result: void }
+}
+export interface Table extends MidTable {
   // a comment with a brace {
   'routines.runs': { params: Page; result: void }
   'files.open': { params: Target & { quiet?: boolean }; result: void }
@@ -367,6 +375,8 @@ export function build(id: string, before?: number): Object {
     [[undefined, 'never sends required path']]);
   assert.deepEqual(check(`rpc('files.open', { ...(id ? { id } : {}) })`), [['may omit required id']]);
   assert.deepEqual(check(`rpc('files.list', null); rpc('files.list', handedIn(1));`), [[undefined], null]);
+  assert.deepEqual(check(`rpc('plugins.list', null); rpc('plugins.viewData', { pluginId });`), [[undefined], [undefined]]);
+  assert.deepEqual(check(`rpc('plugins.viewData', {});`), [['never sends required pluginId']]);
 });
 
 test("an agent provider's key goes to that provider, not to the agent", () => {

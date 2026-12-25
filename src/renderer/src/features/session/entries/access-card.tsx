@@ -7,6 +7,7 @@ import type { FromDevice } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   PermissionRequest,
+  type PermissionConfirmKey,
   type PermissionDecision,
   type PermissionPreviewItem,
 } from '@renderer/components/affect/permission-request'
@@ -17,6 +18,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useOtherHost } from '@renderer/stores/hosts'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useOverviewAnswerObserver } from './answer-observer'
@@ -47,6 +49,7 @@ export function AccessCard({
   request,
   trailing,
   title,
+  confirmKey,
 }: {
   sessionId: string
   entryId: string
@@ -80,8 +83,10 @@ export function AccessCard({
     | null
   /** The card's title in place of "wants to", from the agent's name and the action. */
   title?: (agent: string, action: string) => ReactNode
+  confirmKey?: PermissionConfirmKey
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
   const other = useOtherHost(hostId)
@@ -97,7 +102,7 @@ export function AccessCard({
   }, [waiting])
 
   const send = async (decision: AccessDecision) => {
-    if (answering) return
+    if (answering || pageIsKept(sessionId)) return
     setAnswering(decision)
     setError(null)
     const finish = overviewAnswer?.begin(decision === 'deny' ? 'denied' : 'allowed')
@@ -140,6 +145,7 @@ export function AccessCard({
           target={target}
           toolIcon={<Icon icon={glyph} size={12} />}
           risk="safe"
+          confirmKey={confirmKey}
           reason={reason}
           {...(preview ? { preview, previewTitle, previewLimit: preview.length } : {})}
           scopes={['once']}
@@ -148,14 +154,16 @@ export function AccessCard({
             if (next) void send(next.allow ? 'session' : 'deny')
           }}
           revocable={false}
-          disabled={answering !== null}
+          disabled={answering !== null || kept}
           trailingActions={
             trailing === null ? undefined : trailing ? (
               <button
                 type="button"
                 className="ui-prc__btn"
-                disabled={answering !== null}
-                onClick={trailing.onClick}
+                disabled={answering !== null || kept}
+                onClick={() => {
+                  if (!pageIsKept(sessionId)) trailing.onClick()
+                }}
               >
                 {trailing.glyph ? <Icon icon={trailing.glyph} size={14} /> : trailing.mark}
                 {trailing.label}
@@ -164,7 +172,7 @@ export function AccessCard({
               <button
                 type="button"
                 className="ui-prc__btn ks-permission__always"
-                disabled={answering !== null}
+                disabled={answering !== null || kept}
                 onClick={() => void send('always')}
               >
                 <Icon icon={TickDouble02Icon} size={14} />

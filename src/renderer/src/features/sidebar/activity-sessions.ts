@@ -7,13 +7,13 @@ import {
   type Project,
   type SessionSummary,
 } from '@shared/agent-host'
+import { botWorkInActivity } from '@shared/bot-open-work'
 import {
   botChatOfSession,
   botChats,
   botDefaultChat,
   botRequestChatSession,
   isBotRequestAwaitingApproval,
-  isBotWorkProjectVisible,
   type BotRequest,
   type BotView,
 } from '@shared/bots'
@@ -335,7 +335,7 @@ function isUnreadCompletedSummary(
 ): boolean {
   // bot_work and subagent rows never emit independent unread completed items.
   if (summary.origin === 'bot_work' || summary.origin === 'subagent') return false
-  if (summary.origin === 'bot_main' && summary.empty === true) return false
+  if (summary.origin === 'bot_main' && summary.empty === true && !summary.manualUnread) return false
   return (
     summary.archivedAt == null &&
     summary.attention === 'unread' &&
@@ -401,7 +401,7 @@ export function classifyActivityNode(
     const ownWaiting = node.own.permissionCount > 0 || hasWaitingSummary(node.summary)
 
     // 1. bot_work 存在不经 Bot 上报的直审非工具等待项，或其普通子会话在等用户审批时，直接进入 waiting。
-    if (directWaitingCount > 0 || waitingChild) {
+    if (directWaitingCount > 0 || waitingChild || node.summary.folderAsk) {
       return {
         bucket: 'waiting',
         status: {
@@ -494,7 +494,10 @@ function resolveEscalatedBotWork(
       escalatedWorkIds.add(req.sessionId)
       const bot = bots?.[req.botId]
       const targetMain = req.escalatedSessionId ?? (bot ? botRequestChatSession(bot, req) : null)
-      if (targetMain) botMainByWorkId.set(req.sessionId, targetMain)
+      // A webhook's work asks in its own session, whatever else the Bot's chats wait for.
+      const asksItself = req.source.kind === 'webhook' ? req.sessionId : null
+      const asksIn = targetMain ?? asksItself
+      if (asksIn) botMainByWorkId.set(req.sessionId, asksIn)
     }
   }
   return { escalatedWorkIds, botMainByWorkId }
@@ -567,10 +570,8 @@ function forEachClassifiedActivitySession(
       botMainByWorkId,
     })
     if (!classified) continue
-    if (classified.bucket !== 'waiting') {
-      const bot = entry.node.summary.bot?.botId ? bots?.[entry.node.summary.bot.botId] : undefined
-      if (!isBotWorkProjectVisible(entry.node.summary, bot)) continue
-    }
+    const bot = entry.node.summary.bot?.botId ? bots?.[entry.node.summary.bot.botId] : undefined
+    if (!botWorkInActivity(classified.bucket, entry.node.summary, bot)) continue
     visit(entry.node, entry.hostId, classified)
   }
 }
@@ -995,20 +996,22 @@ export function collectUnreadTaskIds(
 }
 
 /**
- * Session IDs to mark read when opening a row in the Recently completed section: clears the opened
- * session itself when unread, or falls back to unread sub-sessions if a collapsed parent rolled
- * them up while already read itself.
+ * Session IDs to mark read when opening a row in the Recently completed section: the opened session
+ * itself, and with `rolledUp`, a collapsed parent whose dot stands for its sub-sessions as well,
+ * the unread ones among them.
  */
 export function unreadIdsForOpen(
   item: Pick<ActivitySession, 'node'>,
   opened: Pick<SessionSummary, 'id' | 'attention'>,
+  rolledUp: boolean,
   activeIds?: ReadonlySet<string>,
 ): string[] {
-  if (opened.attention === 'unread') return [opened.id]
-  if (opened.id === item.node.summary.id) {
-    return collectUnreadSessionIds([item], activeIds, true)
+  const ids = new Set<string>()
+  if (opened.attention === 'unread') ids.add(opened.id)
+  if (rolledUp && opened.id === item.node.summary.id) {
+    for (const id of collectUnreadSessionIds([item], activeIds, true)) ids.add(id)
   }
-  return []
+  return [...ids]
 }
 
 /** 收集可由用户忽略的非归档已中断会话 ID（跳过对用户只读的 bot_work 会话）。 */

@@ -1,5 +1,7 @@
-import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   FILE_ACCESS_TOOL,
   type FileAccessCopiedFile,
@@ -14,7 +16,7 @@ import {
   type ThreadState,
   type ToolEntry,
 } from '@shared/thread'
-import { ToolCallCard, type ToolCallLabels } from '@renderer/components/affect/tool-call-card'
+import type { ToolCallCardProps, ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { BrandIcon } from '@renderer/components/brand'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -25,6 +27,8 @@ import {
   useThoughtTranslationsStore,
 } from '@renderer/stores/thought-translations'
 import { isFresh, useThreadsStore } from '@renderer/stores/threads'
+import { useToolCard } from '@renderer/features/slots/tool-card'
+import { ToolCard } from '@renderer/features/slots/tool-slot'
 import { sshExecOfCall } from '../thread-items'
 import { FileAccessDoneBadge } from './file-access-entry'
 import { GeneratedImageGallery } from './generated-images'
@@ -33,6 +37,7 @@ import { MemoryStep } from './memory-entry'
 import { entryPictures, isCompletedImageGenerationTool } from './row-pictures'
 import { RowThumbs } from './row-thumbs'
 import { sshNote, sshStepFacts } from './ssh-call'
+import { ThoughtStep, ToolStep } from './themed-step'
 import { ThoughtTranslationHeaderAction } from './thought-translation'
 import { ThoughtBody, ToolBody, ToolSummary } from './tool-call-parts'
 import { toolHasBody, type StepFacts } from './tool-call-model'
@@ -44,7 +49,7 @@ import {
 } from './use-opened'
 
 // Kept with the SSH cards, which few threads need.
-const SshExecDetails = lazy(() =>
+const SshExecDetails = lazyPart(() =>
   import('./ssh-exec-entry').then((m) => ({ default: m.SshExecDetails })),
 )
 
@@ -209,6 +214,7 @@ export function StepCard({
   time: ownTime,
   icon,
   late = false,
+  leads = false,
 }: Omit<StepFacts, 'glyph'> & {
   sessionId: string
   entry: ThreadEntry
@@ -219,6 +225,8 @@ export function StepCard({
   icon: ReactNode
   /** Mounted after its run first opened, out of view, so it takes no part in the entrance. */
   late?: boolean
+  /** A step just arrived after it, which its rail draws down to. */
+  leads?: boolean
 }) {
   const { t } = useTranslation('session')
   const ssh = useThreadsStore((s) => sshExecOfCall(s.replicas[sessionId]?.state, entry.id))
@@ -228,7 +236,9 @@ export function StepCard({
   const [fresh] = useState(() => isFresh(sessionId, entry.id))
   const prefs = useThreadExpandPrefs()
   const revealNonce = useFindRevealNonce(sessionId, entry.id)
-  const autoOpen = shouldAutoExpandStep(entry, status, prefs)
+  const card = useToolCard(sessionId, entry)
+  const autoOpen =
+    shouldAutoExpandStep(entry, status, prefs) || (!!card && prefs.autoExpandTools !== 'none')
   const { open, opened, onOpenChange, opening } = useAutoExpand(
     autoOpen,
     expandPrefsKey(prefs),
@@ -257,7 +267,12 @@ export function StepCard({
     labels,
     chevron: rail ? ('after' as const) : ('before' as const),
     className:
-      cn(fresh && 'ks-step-new', opening && 'ks-step-opening', late && 'ks-step-late') || undefined,
+      cn(
+        fresh && 'ks-step-new',
+        leads && 'ks-step-leads',
+        opening && 'ks-step-opening',
+        late && 'ks-step-late',
+      ) || undefined,
     shine: true,
     onOpenChange,
   }
@@ -265,8 +280,11 @@ export function StepCard({
     const ended = sshNote(t, ssh, entry)
     const ran = ssh.outcome !== null && 'nodes' in ssh.outcome
     return (
-      <ToolCallCard
+      <ToolStep
         {...facts}
+        kind="execute"
+        target={singleLineCommandPreview(ssh.command)}
+        note={ended ?? undefined}
         open={open}
         openOnError={openOnError}
         name={t('kettuTool.ssh_exec')}
@@ -281,20 +299,22 @@ export function StepCard({
       >
         {opened ? (
           <>
-            <Suspense fallback={null}>
+            <PartBoundary>
               <SshExecDetails entry={ssh} />
-            </Suspense>
+            </PartBoundary>
             {!ran && toolHasBody(entry, projectPath) && (
               <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
             )}
           </>
         ) : null}
-      </ToolCallCard>
+      </ToolStep>
     )
   }
   if (entry.kind === 'tool') {
     const label = toolLabel(entry, projectPath, entry.status === 'completed')
     const pictures = entryPictures(entry, projectPath)
+    const hasBody = toolHasBody(entry, projectPath)
+    const body = <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
     const showGeneratedGallery =
       !rail && !open && pictures.length > 0 && isCompletedImageGenerationTool(entry)
     if (note === undefined && deniedOnItsOwn) {
@@ -315,14 +335,17 @@ export function StepCard({
         copied={fileAccessResult.copied}
       />
     ) : label.verb && label.target ? (
-      <ToolSummary entry={entry} target={label.target} note={note} />
+      <ToolSummary entry={entry} target={label.target} files={label.files} note={note} />
     ) : (
       note
     )
     return (
       <>
-        <ToolCallCard
+        <ToolStep
           {...facts}
+          kind={entry.toolKind}
+          target={(label.verb && label.target) || undefined}
+          note={note}
           open={open}
           openOnError={openOnError}
           name={label.verb ?? label.target ?? entry.title}
@@ -333,14 +356,23 @@ export function StepCard({
             ) : undefined
           }
         >
-          {toolHasBody(entry, projectPath) ? (
+          {card || hasBody ? (
             opened ? (
-              <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
+              card ? (
+                <ToolCard
+                  sessionId={sessionId}
+                  entry={card}
+                  call={entry}
+                  body={hasBody ? body : null}
+                />
+              ) : (
+                body
+              )
             ) : null
           ) : (
             false
           )}
-        </ToolCallCard>
+        </ToolStep>
         {showGeneratedGallery && (
           <GeneratedImageGallery sessionId={sessionId} pictures={pictures} />
         )}
@@ -373,7 +405,7 @@ function ThoughtStepCard({
 }: {
   sessionId: string
   entry: Extract<ThreadEntry, { kind: 'thought' }>
-  facts: Omit<Parameters<typeof ToolCallCard>[0], 'name' | 'summary' | 'children'>
+  facts: Omit<ToolCallCardProps, 'name' | 'summary' | 'children'>
   open: boolean
   opened: boolean
 }) {
@@ -392,8 +424,9 @@ function ThoughtStepCard({
   const summarySource = showingTranslation ? record.translation! : entry.markdown
   const summary = useMemo(() => thoughtTitle(summarySource) ?? undefined, [summarySource])
   return (
-    <ToolCallCard
+    <ThoughtStep
       {...facts}
+      title={summary}
       className={cn(facts.className, 'ks-thought-card')}
       open={open}
       openOnError={false}
@@ -412,6 +445,6 @@ function ThoughtStepCard({
       }
     >
       {hasText ? opened ? <ThoughtBody sessionId={sessionId} entryId={entry.id} /> : null : false}
-    </ToolCallCard>
+    </ThoughtStep>
   )
 }

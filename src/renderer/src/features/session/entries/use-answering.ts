@@ -4,6 +4,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import type { OverviewAnswerHint } from '@shared/overview-own-answer'
@@ -49,7 +50,13 @@ export function useAnswering(sessionId: string, respondSessionId?: string) {
   )
   const other = useOtherHost(hostId)
   const respondOther = useOtherHost(respondHostId)
-  const away = isAway(other?.connection ?? null) || isAway(respondOther?.connection ?? null)
+  const kept = useKeptPage(sessionId)
+  const respondKept = useKeptPage(targetSessionId)
+  const away =
+    isAway(other?.connection ?? null) ||
+    isAway(respondOther?.connection ?? null) ||
+    kept ||
+    respondKept
   const served = useWebHostStore((s) => s.host?.name ?? null)
   const [answering, setAnswering] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -79,7 +86,7 @@ export function useAnswering(sessionId: string, respondSessionId?: string) {
 
   /** Sends the answer under `key`; false when it did not go, after saying why. */
   const send = async (key: string, request: () => Promise<void>): Promise<boolean> => {
-    if (inFlightRef.current) return false
+    if (pageIsKept(sessionId) || pageIsKept(targetSessionId) || inFlightRef.current) return false
     inFlightRef.current = true
     setAnswering(key)
     setError(null)

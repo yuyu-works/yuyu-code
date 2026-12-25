@@ -1,13 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -41,6 +32,8 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   botChatOfSession,
   botRequestSourceChat,
@@ -58,10 +51,10 @@ import {
   MEDIA_AUDIO_NAME,
   MEDIA_DOCUMENT_NAME,
   MEDIA_VIDEO_NAME,
-  OFFICE_PREVIEW_LIMIT,
   PPTX_TYPE,
   XLS_TYPE,
   XLSX_TYPE,
+  isTooLargeToShow,
   mediaGrantVersion,
   mediaKindOfName,
   type MediaGrant,
@@ -107,6 +100,7 @@ import {
   resolveLayerStatus,
 } from '@renderer/features/settings/memory-providers'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { copyText } from '@renderer/lib/copy-text'
 import { bytes, clockTime, fullTime, monthDay } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -128,13 +122,14 @@ import {
   refreshBotMemoryOverview,
   useBotMemoryStore,
 } from './bot-memory-store'
+import { BotSpaceAsks } from './bot-space-asks'
 import { refreshSpace, useSpaceStore } from './bot-space-store'
 import { readBotMemoryAccess, useBotMemoryAccess } from './use-bot-memory-access'
 
-const PdfStage = lazy(() => import('@renderer/features/files/pdf-viewer'))
-const WordStage = lazy(() => import('@renderer/features/files/word-viewer'))
-const SheetStage = lazy(() => import('@renderer/features/files/sheet-viewer'))
-const PptxStage = lazy(() => import('@renderer/features/files/pptx-viewer'))
+const PdfStage = lazyPart(() => import('@renderer/features/files/pdf-viewer'))
+const WordStage = lazyPart(() => import('@renderer/features/files/word-viewer'))
+const SheetStage = lazyPart(() => import('@renderer/features/files/sheet-viewer'))
+const PptxStage = lazyPart(() => import('@renderer/features/files/pptx-viewer'))
 
 type T = TFunction<'bots'>
 
@@ -1213,15 +1208,18 @@ export function BotSpaceSection({
 }
 
 function SpaceDocumentPreview({
-  botId,
+  bot,
   path,
+  quotePath,
   name,
   grant,
   onPages,
   onFailed,
 }: {
-  botId: string
+  bot: BotView
   path: string
+  /** The file as a quote of its words names it. */
+  quotePath: string
   name: string
   grant: MediaGrant
   onPages: (pages: { current: number; total: number } | null) => void
@@ -1238,25 +1236,30 @@ function SpaceDocumentPreview({
 
   if (!kind) return null
   const stage = {
-    viewKey: `bot-space:${botId}\0${path}`,
+    viewKey: `bot-space:${bot.id}\0${path}`,
     url: grant.url,
     name,
     onFailed,
   }
   return (
     <div className="kbs-preview__doc-stage">
-      <Suspense
+      <PartBoundary
         fallback={
           <div className="kbs-preview__state">
             <Spinner className="size-4" />
           </div>
         }
       >
-        {kind === 'pdf' && <PdfStage {...stage} path={path} onPicture={onPicture} />}
-        {kind === 'word' && <WordStage {...stage} path={path} onPicture={onPicture} />}
-        {kind === 'sheet' && <SheetStage {...stage} />}
-        {kind === 'slides' && <PptxStage {...stage} />}
-      </Suspense>
+        {kind === 'sheet' ? (
+          <SheetStage {...stage} />
+        ) : (
+          <BotSpaceAsks bot={bot} path={quotePath}>
+            {kind === 'pdf' && <PdfStage {...stage} path={path} onPicture={onPicture} />}
+            {kind === 'word' && <WordStage {...stage} path={path} onPicture={onPicture} />}
+            {kind === 'slides' && <PptxStage {...stage} />}
+          </BotSpaceAsks>
+        )}
+      </PartBoundary>
     </div>
   )
 }
@@ -1483,15 +1486,14 @@ export function BotSpacePreview({
   }
 
   const copyContent = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
-      copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
-      toast(t('space.previewCopied'))
-    } catch {
+    if (!(await copyText(text))) {
       toast(t('memory.copyFailed'), undefined, { tone: 'warning' })
+      return
     }
+    setCopied(true)
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
+    toast(t('space.previewCopied'))
   }
 
   const matched = preview?.key === previewKey ? preview : null
@@ -1628,12 +1630,11 @@ export function BotSpacePreview({
   }
 
   const isMarkdown = MARKDOWN.test(entry.name)
+  // The Bot works in its workspace, so a file there goes by its path in it.
+  const quotePath = root ? hostFilePath(root, entry.path) : entry.path
   const canCopy = !!data && !data.binary && data.content.length > 0
   const docKind = media?.kind === 'document' ? spaceDocumentKind(media.mimeType) : null
-  const mediaTooLarge =
-    media !== null &&
-    (media.tooLarge === true ||
-      (docKind !== null && docKind !== 'pdf' && media.size > OFFICE_PREVIEW_LIMIT))
+  const mediaTooLarge = media !== null && isTooLargeToShow(media)
   const isDocStage =
     !loading && !loadError && docKind !== null && !mediaTooLarge && !activeMediaState.failure
   const downloadLabel = isWeb || home !== null ? t('space.download') : t('space.saveAs')
@@ -1958,8 +1959,9 @@ export function BotSpacePreview({
               ) : docKind ? (
                 <SpaceDocumentPreview
                   key={mediaKey}
-                  botId={bot.id}
+                  bot={bot}
                   path={previewKey}
+                  quotePath={quotePath}
                   name={entry.name}
                   grant={media}
                   onPages={setDocPages}
@@ -1983,16 +1985,20 @@ export function BotSpacePreview({
                 <span>{t('space.previewEmpty')}</span>
               </div>
             ) : isMarkdown ? (
-              <div className="kbs-preview__md" data-selectable="">
-                <Markdown
-                  markdown={data.content}
-                  className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
-                />
-              </div>
+              <BotSpaceAsks bot={bot} path={quotePath} flow>
+                <div className="kbs-preview__md" data-selectable="">
+                  <Markdown
+                    markdown={data.content}
+                    className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
+                  />
+                </div>
+              </BotSpaceAsks>
             ) : (
-              <pre className="kbs-preview__code" data-selectable="">
-                <code>{data.content}</code>
-              </pre>
+              <BotSpaceAsks bot={bot} path={quotePath} code={data.content} flow>
+                <pre className="kbs-preview__code" data-selectable="">
+                  <code>{data.content}</code>
+                </pre>
+              </BotSpaceAsks>
             )}
           </>
         )}

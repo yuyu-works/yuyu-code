@@ -3,7 +3,8 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionView, UserContent } from '@shared/thread'
-import { host } from '@renderer/lib/host'
+import { host, sessionHost } from '@renderer/lib/host'
+import { sendOnce } from '@renderer/lib/send-once'
 import { followMessage } from '@renderer/stores/sent-messages'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -86,12 +87,15 @@ export async function sendFileSelectionNote({
   passage,
   note,
   optimistic = false,
+  onArrived,
 }: {
   sessionId: string
   path: string
   passage: FilePassage
   note: string
   optimistic?: boolean
+  /** The note had arrived after all, though the send failed for want of an answer. */
+  onArrived?: () => void
 }): Promise<SendFileNoteResult> {
   const trimmed = note.trim()
   if (!trimmed) {
@@ -99,13 +103,24 @@ export async function sendFileSelectionNote({
   }
   const text = fileNoteMessage(path, passage, trimmed)
   const content: UserContent[] = [{ type: 'text', text }]
-  const message = followMessage(sessionId, content, { shown: optimistic })
+  const message: { current?: ReturnType<typeof followMessage> } = {}
   try {
-    const { itemId } = await host('sessions.queue', { sessionId, content })
-    message.answered(Boolean(itemId))
+    const { itemId } = await sendOnce({
+      place: 'file-note',
+      hostId: sessionHost(sessionId),
+      scope: sessionId,
+      sent: text,
+      send: (requestId, again) => {
+        // One sent again may be in the thread already.
+        message.current = followMessage(sessionId, content, { shown: optimistic && !again })
+        return host('sessions.queue', { sessionId, content, requestId })
+      },
+      onArrived,
+    })
+    message.current?.answered(Boolean(itemId))
     if (itemId) return { outcome: 'queued', itemId, text }
   } catch (error) {
-    if (message.failed(error)) throw error
+    if (message.current?.failed(error) ?? true) throw error
   }
   return { outcome: 'sent', itemId: null, text }
 }

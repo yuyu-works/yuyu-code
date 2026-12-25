@@ -64,6 +64,7 @@ import { openRoutines } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { tallySentences } from './detail-model'
+import { useHoldText } from './hold-text'
 import { Notice, SettingsStyles, Toggle } from './kit'
 import { pauseNotice, pausePercent, routineState } from './model'
 import { RoutineMenuItems } from './routine-menu'
@@ -456,6 +457,7 @@ function Notices({
   const now = useNow()
   const list = useRef<HTMLDivElement>(null)
   const state = routineState(routine)
+  const holdText = useHoldText(routine)
   const asked = routine.syncedKeptRunSessions
   const { error } = edits
   // A setting far down the page can fail to save, and why is said up here.
@@ -489,6 +491,11 @@ function Notices({
           title={t('pause.title', { agent: agentName(state.pause.agentId, hostId) })}
         >
           {pauseNotice(state.pause, pausePercent(routine), now, hostId)}
+        </Notice>
+      )}
+      {holdText && (
+        <Notice tone="amber" mark={<Icon icon={Alert02Icon} size={16} />}>
+          {holdText}
         </Notice>
       )}
       {asked !== undefined && (

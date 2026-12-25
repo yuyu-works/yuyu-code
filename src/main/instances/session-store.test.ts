@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { writeTemporary } from '../atomic-write'
 import { newSessionSeed } from './session-proof'
 import { SessionStore, type StoredSession } from './session-store'
 import { instanceSessionFilePath } from './storage'
@@ -81,8 +82,11 @@ describe('SessionStore', () => {
     expect(existsSync(file)).toBe(false)
 
     // A write the app was killed in leaves the same secrets in its temporary file.
+    const left = [`${file}.tmp`, await writeTemporary(file, 'cut short')]
     writeFileSync(`${file}.tmp`, 'cut short')
+    const other = await writeTemporary(`${file}.other`, 'not a sign-in')
     await store.remove(saved.storageKey)
-    expect(existsSync(`${file}.tmp`)).toBe(false)
+    for (const each of left) expect(existsSync(each)).toBe(false)
+    expect(existsSync(other)).toBe(true)
   })
 })

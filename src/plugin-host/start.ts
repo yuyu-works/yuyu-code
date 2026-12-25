@@ -4,6 +4,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { addLogSecretSource, LOG_LIMITS, writeLog } from '@shared/log/process-log'
+import { isPluginAsked } from '@shared/plugin-asked'
 import {
   isPluginId,
   isPluginScript,
@@ -122,7 +123,8 @@ function servePort(
           if (
             !isPluginId(message.pluginId) ||
             typeof message.name !== 'string' ||
-            !Array.isArray(message.args)
+            !Array.isArray(message.args) ||
+            !(message.asked ?? []).every(isPluginAsked)
           ) {
             return invalid('The call is not valid')
           }
@@ -135,6 +137,7 @@ function servePort(
               : message.deadline === 'action'
                 ? 'action'
                 : 'call',
+            message.asked,
           )
         case 'event':
           if (!isPluginId(message.pluginId) || typeof message.name !== 'string') {
@@ -256,7 +259,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
   const manager = new PluginManager({
     engine: options.engine,
     functions: HOST_FUNCTIONS,
-    forward: (pluginId, name, args, invocation) => {
+    forward: (pluginId, name, args, asked, invocation) => {
       const to = port
       if (!to) return Promise.reject(unreachable())
       const callId = nextForward++
@@ -268,6 +271,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
           pluginId,
           name,
           args,
+          ...(asked.length > 0 ? { asked } : {}),
           ...(invocation ? { invocation } : {}),
         })
       } catch (error) {
@@ -307,9 +311,11 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
         if (!call) return
         forwarded.delete(callId)
         clearTimeout(call.timer)
-        if ('error' in answer)
+        if ('error' in answer) {
           call.reject(new PluginCallError(answer.error.code, answer.error.message))
-        else call.resolve(answer.result)
+        } else {
+          call.resolve(answer.result)
+        }
       })
     },
     stop: () => {

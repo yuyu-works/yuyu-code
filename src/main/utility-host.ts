@@ -1,7 +1,9 @@
 import { app, BrowserWindow, dialog, MessageChannelMain, shell, utilityProcess } from 'electron'
 import { siteUrl } from '@shared/yuyu/brand'
+import { compileCacheDir } from './compile-cache'
 import { locale, t } from './i18n'
 import { hostInspectEnv, hostInspector } from './debug-mode'
+import hostBootPath from './host-boot?modulePath'
 import {
   queryUtilityHostBusy,
   UtilityHostCore,
@@ -45,7 +47,12 @@ function showTranslatedHint(): void {
 }
 
 const ELECTRON_RUNTIME: UtilityHostRuntime = {
-  fork: (modulePath, args, options) => utilityProcess.fork(modulePath, args, options),
+  fork: (modulePath, args, options) => {
+    const cache = compileCacheDir()
+    return cache
+      ? utilityProcess.fork(hostBootPath, [...args, modulePath, cache], options)
+      : utilityProcess.fork(modulePath, args, options)
+  },
   windowIdOf: (webContents) => BrowserWindow.fromWebContents(webContents)?.id ?? -1,
   createMessageChannel: () => new MessageChannelMain(),
   inspectEnv: () => hostInspectEnv(),
