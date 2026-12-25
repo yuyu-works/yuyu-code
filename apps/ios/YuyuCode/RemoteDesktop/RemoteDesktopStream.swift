@@ -98,7 +98,10 @@ final class RemoteDesktopStream {
   /// Whether a picture is on screen, be it the last one before the connection went.
   private(set) var hasRenderedFrame = false
   private(set) var averageDecodeMs: Double?
-  private(set) var e2eRttMs: Double?
+  /// How the heartbeats of the stream that is open come back.
+  private(set) var latency = RemoteDesktopLatency()
+  /// Whether the picture has stopped and the computer is asked if it ended it.
+  private(set) var isAskingHost = false
   private(set) var sessionStats: RemoteDesktopSessionStats?
   private(set) var localFps: Double?
   private(set) var localBitrateBps: Double?
@@ -255,8 +258,20 @@ final class RemoteDesktopStream {
     return localFps
   }
 
+  /// How the connection does under the picture: well, poorly, or not at all.
+  enum Health {
+    case good
+    case poor
+    case reconnecting
+  }
+
+  var health: Health {
+    if phase == .reconnecting || isAskingHost { return .reconnecting }
+    return latency.isPoor ? .poor : .good
+  }
+
   var displayRttMs: Double? {
-    if let e2eRttMs { return e2eRttMs }
+    if let e2eRttMs = latency.smoothedMs { return e2eRttMs }
     if let stats = sessionStats, stats.rttMs > 0 { return stats.rttMs }
     return nil
   }
@@ -343,7 +358,11 @@ final class RemoteDesktopStream {
         activeController = RemoteDesktopControllerInfo(viewerId: "tablet", deviceId: "tablet", deviceName: "iPad")
       }
       routeKind = .lanDirect
-      e2eRttMs = 12
+      for id in 1...3 {
+        latency.sent(id, atMs: 0)
+        latency.answered(id, atMs: RemoteDesktopGallery.has("slow") ? 320 : 12)
+      }
+      isAskingHost = RemoteDesktopGallery.has("asking")
       localFps = 60
       pictureSize = size
       fallbackImage = RemoteDesktopGallery.picture()
@@ -956,7 +975,7 @@ final class RemoteDesktopStream {
     phase = openingPhase
     repeatedNotices = toldNotices
     sessionStats = nil
-    e2eRttMs = nil
+    latency = RemoteDesktopLatency()
     localFps = nil
     localBitrateBps = nil
     localIdrPerMin = 0
@@ -1042,6 +1061,9 @@ final class RemoteDesktopStream {
       binaryTask = nil
       openLegacyRpcStream(routeKind: route, generation: gen)
 
+    case .asking:
+      isAskingHost = true
+
     case .error(let error):
       failStream(with: error)
 
@@ -1125,13 +1147,8 @@ final class RemoteDesktopStream {
     case .sessionClosed(_, let reason, let rawReason):
       end(.over) { $0.phase = .closed(reason, rawReason) }
 
-    case .sessionPong(_, let sentAtMs, _):
-      let rtt = Double(max(0, Self.monotonicMillis() - sentAtMs))
-      if let current = e2eRttMs {
-        e2eRttMs = current * 0.7 + rtt * 0.3
-      } else {
-        e2eRttMs = rtt
-      }
+    case .sessionPong(let id, _, _):
+      latency.answered(id, atMs: Self.monotonicMillis())
 
     case .unknown:
       break
@@ -1192,15 +1209,24 @@ final class RemoteDesktopStream {
     stream.phase = .closed(.hostDisconnected, RemoteDesktopCloseReason.hostDisconnected.rawValue)
   }
 
+  /// Sends a heartbeat every two seconds, and looks once in between at those that are still out.
   private func startPingLoop(generation gen: Int) {
     pingTask?.cancel()
     pingTask = Task { [weak self] in
+      var isTurn = true
       while !Task.isCancelled {
         guard let self, self.generation == gen, let session = self.binarySession, !session.isClosed else { return }
-        let id = self.nextPingId
-        self.nextPingId += 1
-        session.send(.sessionPing(id: id, sentAtMs: Self.monotonicMillis()))
-        try? await Task.sleep(for: .seconds(2))
+        let now = Self.monotonicMillis()
+        if isTurn {
+          let id = self.nextPingId
+          self.nextPingId += 1
+          self.latency.sent(id, atMs: now)
+          session.send(.sessionPing(id: id, sentAtMs: now))
+        } else {
+          self.latency.look(atMs: now)
+        }
+        isTurn.toggle()
+        try? await Task.sleep(for: .seconds(1))
       }
     }
   }
@@ -1645,6 +1671,7 @@ final class RemoteDesktopStream {
     pingTask = nil
     firstFrameWatchdog.close()
     gotPicture = false
+    isAskingHost = false
 
     if let session = binarySession {
       binarySession = nil

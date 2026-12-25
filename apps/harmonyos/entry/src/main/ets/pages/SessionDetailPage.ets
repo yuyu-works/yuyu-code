@@ -12,6 +12,7 @@ import type {
   GitPanelStatus,
   HostSignal,
   HostSummary,
+  ImageBlobRef,
   MediaItem,
   NoticeCardActions,
   OpenRequest,
@@ -1958,7 +1959,10 @@ export struct SessionDetailPage {
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
       const imgs = e.images ?? [];
+      const imgBlobs = e.imageBlobs ?? [];
       for (let j = 0; j < imgs.length; j++) {
+        // The original it stands for is listed below.
+        if (imgBlobs.some((b: ImageBlobRef): boolean => b.thumb === imgs[j])) continue;
         const key = `${this.sessionId}/${e.id}#${j}`;
         out.push({
           sourceKey: mediaCarriedSourceKey(key),
@@ -1971,7 +1975,6 @@ export struct SessionDetailPage {
           carriedKey: key,
         });
       }
-      const imgBlobs = e.imageBlobs ?? [];
       for (let j = 0; j < imgBlobs.length; j++) {
         const b = imgBlobs[j];
         out.push({
@@ -1984,6 +1987,7 @@ export struct SessionDetailPage {
           blobHash: b.hash,
           mimeType: b.mimeType,
           dataUrl: blobs[`${this.sessionId}:${b.hash}`],
+          thumb: b.thumb,
         });
       }
       if (e.tool !== undefined) {

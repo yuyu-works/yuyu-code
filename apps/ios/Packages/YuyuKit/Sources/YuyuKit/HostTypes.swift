@@ -937,6 +937,12 @@ public struct SessionListSync: Hashable, Sendable {
   /// 主机摘要中是否包含运行态字段（如 `turnStartedAt`）。
   public var runState: Bool
 
+  /// Sessions explicitly removed by an incremental response, never those merely absent from a full list.
+  public var explicitlyRemovedSessionIds: Set<String> {
+    guard let delta, !delta.full else { return [] }
+    return Set(delta.removed)
+  }
+
   public init(delta: SessionListDelta?, sessions: [SessionSummary], runState: Bool) {
     self.delta = delta
     self.sessions = sessions

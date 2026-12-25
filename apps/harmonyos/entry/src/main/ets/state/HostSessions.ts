@@ -2,6 +2,7 @@ import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '
 import { hostMessage, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
+import type { PictureCache } from './PictureCache';
 import { SlowLineMonitor, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions';
 
 interface PendingCall {
@@ -47,13 +48,15 @@ export class HostSessions {
   private readonly send: (message: string, upload?: Uint8Array) => Promise<void>;
   private readonly publish: (update: LiveSessionUpdate) => void;
   private readonly cancel?: (id: number) => void;
+  private readonly pictures?: PictureCache;
 
   constructor(hostId: string, hostName: string, send: (message: string, upload?: Uint8Array) => Promise<void>,
     publish: (update: LiveSessionUpdate) => void, cancel?: (id: number) => void,
-    onSlowChange?: (slow: boolean) => void) {
+    onSlowChange?: (slow: boolean) => void, pictures?: PictureCache) {
     this.send = send;
     this.publish = publish;
     this.cancel = cancel;
+    this.pictures = pictures;
     this.wire = new LiveSessions(hostId, hostName);
     this.slowMonitor = new SlowLineMonitor(
       (): Promise<void> => {
@@ -81,6 +84,12 @@ export class HostSessions {
   }
 
   call(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
+    if (this.pictures === undefined) return this.watchedCall(request, upload);
+    return this.pictures.following(request, upload,
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload));
+  }
+
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
     if (!isSlowWatchedMethod(request.method)) {
       return this.rawCall(request, upload);
     }
@@ -122,6 +131,7 @@ export class HostSessions {
   receive(raw: unknown): void {
     const update = this.wire.receive(raw);
     if (update === null) return;
+    if (update.removedSessionIds !== undefined) this.pictures?.forget(update.removedSessionIds);
     const id = update.ack?.requestId ?? update.error?.requestId;
     if (id !== undefined) {
       const call = this.calls.get(id);

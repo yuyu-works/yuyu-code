@@ -1923,14 +1923,15 @@ extension RemoteChannel {
   }
 
   @Test func staysOnceTheDesktopClosedWhereNoOtherRelayIsFaster() async throws {
-    let (channel, recorder) = try await connect(beside: 250)
+    // One as long as `here` would win on a machine busy enough to hold up both times taken of that.
+    let (channel, recorder) = try await connect(beside: 500)
     let (desktop, _) = try await channel.openDesktop()
     let tried = tries
     await channel.comparePaths()
     await channel.releaseRD(desktop)
     // Once, and again as a relay never timed before may only have been held up.
-    try await waitFor { tries == tried + 2 }
-    try await Task.sleep(for: .milliseconds(500))
+    try await waitFor(within: .seconds(8)) { tries == tried + 2 }
+    try await Task.sleep(for: .seconds(1))
     #expect(tries == tried + 2)
     #expect(recorder.reaches == [Self.here])
     await channel.stop()

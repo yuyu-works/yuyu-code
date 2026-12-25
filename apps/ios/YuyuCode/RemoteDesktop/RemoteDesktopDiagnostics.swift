@@ -1,6 +1,91 @@
 import SwiftUI
 import YuyuKit
 
+/// The delay, or that the network is poor or the connection gone. A tap leads to all there is to know
+/// of it.
+struct RemoteDesktopLatencyLabel: View {
+  let stream: RemoteDesktopStream
+  let layout: RemoteDesktopLayout
+  /// The computer's picture, from where this stands. Nil in the toolbar, which is over it.
+  let picture: CGRect?
+  let onTap: () -> Void
+
+  var body: some View {
+    if let words {
+      let tone: Tone = stream.health == .good ? .neutral : .warn
+      Button(action: onTap) {
+        Group {
+          if layout.form == .sideways {
+            Tile(words: words, tone: tone, room: layout.latencyWords.size)
+              .padding(.top, layout.latencyWords.minY)
+              .frame(width: layout.latency.width, height: layout.latency.height, alignment: .top)
+          } else {
+            Pill(Text(verbatim: words).font(.desktop(12.5, .medium)).monospacedDigit(), tone: tone)
+              .contentShape(Rectangle())
+              .padding(.horizontal, RemoteDesktopLayout.latencyMargin.width)
+              .padding(.vertical, RemoteDesktopLayout.latencyMargin.height)
+          }
+        }
+        .background(Color.clear.contentShape(Around(picture: picture)))
+      }
+      .buttonStyle(RemoteDesktopPressStyle())
+      .accessibilityLabel(Text("Latency", tableName: "Yuyu"))
+      .accessibilityValue(Text(verbatim: words))
+      .accessibilityHint("Stream diagnostics")
+      .accessibilityAddTraits(.updatesFrequently)
+    }
+  }
+
+  /// Nothing before the first picture and after the last one, when a card says how things are.
+  private var words: String? {
+    guard stream.hasRenderedFrame, !stream.isWaitingForHost, stream.phase == .live || stream.phase == .reconnecting
+    else { return nil }
+    let bundle = ShownLanguage.resources(of: .main)
+    if stream.health == .reconnecting {
+      return String(localized: "Reconnecting…", bundle: bundle, locale: ShownLanguage.locale)
+    }
+    guard let delay = stream.latency.shownMs ?? stream.displayRttMs else { return nil }
+    let number = String(Int(max(1, delay.rounded())))
+    return stream.health == .poor
+      ? RemoteDesktopText.string("Poor network, \(number) ms")
+      : String(localized: "\(number) ms", bundle: bundle, locale: ShownLanguage.locale)
+  }
+
+  /// What a finger may hit around the words: as much as the picture leaves. Where the picture is seen,
+  /// it is the computer that is tapped.
+  private nonisolated struct Around: Shape {
+    let picture: CGRect?
+
+    func path(in rect: CGRect) -> Path { picture.map { Path(rect).subtracting(Path($0)) } ?? Path(rect) }
+  }
+
+  /// The pill in the toolbar: always as wide, with what is said before the number on a line of its own.
+  private struct Tile: View {
+    let words: String
+    let tone: Tone
+    let room: CGSize
+
+    var body: some View {
+      let number = words.rangeOfCharacter(from: .decimalDigits)?.lowerBound ?? words.startIndex
+      let lines = [words[..<number], words[number...]].map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+      Text(verbatim: lines.joined(separator: "\n"))
+        .font(.desktop(12.5, .medium, for: lines, on: 1, in: room.width - 4, always: true))
+        .monospacedDigit()
+        .foregroundStyle(tone.ink)
+        .multilineTextAlignment(.center)
+        .lineLimit(lines.count)
+        .minimumScaleFactor(0.75)
+        .padding(2)
+        .frame(width: room.width)
+        .frame(minHeight: 22)
+        .background(tone.tint, in: RoundedRectangle(cornerRadius: Palette.radii(dark: true).pill, style: .continuous))
+        .contentShape(Rectangle())
+        .frame(height: room.height)
+    }
+  }
+}
+
 /// How the stream does: `summary` in one line, the view in full.
 struct RemoteDesktopDiagnostics: View {
   let host: HostModel
