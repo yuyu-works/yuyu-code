@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -924,6 +925,88 @@ func TestStatsQueueDrops(t *testing.T) {
 		if st := h.relay.Stats(); st.QueueDrops != n || st.WriteTimeouts != 0 {
 			t.Fatalf("stats = %+v, want QueueDrops=%d WriteTimeouts=0", st, n)
 		}
+	})
+}
+
+// signedIn is a host's socket in a synctest bubble that has all it was sent.
+func signedIn(t *testing.T, p *pipeHarness, key ed25519.PrivateKey) *websocket.Conn {
+	t.Helper()
+	c := p.dial("/v1/hosts/" + p.id)
+	challenge := readText(t, c)
+	sendJSON(t, c, map[string]string{
+		"type":      "sign-in",
+		"publicKey": Encode(key.Public().(ed25519.PublicKey)),
+		"signature": Encode(ed25519.Sign(key, SignInText("http://pipe", p.id, challenge["nonce"]))),
+		"token":     "secret",
+	})
+	if m := readText(t, c); m["type"] != "ready" {
+		t.Fatalf("not ready: %v", m)
+	}
+	return c
+}
+
+func TestKeepaliveWhileAMessageGoesOut(t *testing.T) {
+	// The peer stops reading just before the ping is due, so a message holds the socket: a pipe
+	// takes nothing that is not read.
+	stall := func(t *testing.T) (*pipeHarness, *websocket.Conn) {
+		p := newPipeHarness(t, 0)
+		pub, key, _ := ed25519.GenerateKey(nil)
+		p.id = HostID(pub)
+		c := signedIn(t, p, key)
+		time.Sleep(keepaliveInterval - 500*time.Millisecond)
+		send(t, c, websocket.MessageText, []byte(Ping))
+		return p, c
+	}
+
+	t.Run("a message that takes 6 s leaves the socket open", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p, c := stall(t)
+			time.Sleep(6 * time.Second)
+			if _, data, err := read(t, c); err != nil || string(data) != Pong {
+				t.Fatalf("after the stall: %q, %v", data, err)
+			}
+			// Reading answers the pings from here on.
+			gone := make(chan error, 1)
+			go func() {
+				_, _, err := c.Read(context.Background())
+				gone <- err
+			}()
+			select {
+			case err := <-gone:
+				t.Fatalf("closed after the stall: %v", err)
+			case <-time.After(3 * keepaliveInterval):
+			}
+			if got := p.relay.Sockets(); got != 1 {
+				t.Fatalf("Sockets = %d, want 1", got)
+			}
+			c.CloseNow()
+			<-gone
+		})
+	})
+
+	t.Run("a peer that is gone is dropped by the write timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p, _ := stall(t)
+			time.Sleep(writeTimeout + closeTimeout)
+			synctest.Wait()
+			if got := p.relay.Sockets(); got != 0 {
+				t.Fatalf("Sockets = %d, want 0", got)
+			}
+		})
+	})
+
+	t.Run("a peer that answers no ping is dropped", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := newPipeHarness(t, 0)
+			pub, key, _ := ed25519.GenerateKey(nil)
+			p.id = HostID(pub)
+			signedIn(t, p, key)
+			time.Sleep(2*keepaliveInterval + time.Second)
+			synctest.Wait()
+			if got := p.relay.Sockets(); got != 0 {
+				t.Fatalf("Sockets = %d, want 0", got)
+			}
+		})
 	})
 }
 

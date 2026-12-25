@@ -1,6 +1,7 @@
 #if DEBUG
   import Foundation
   import YuyuKit
+  import Synchronization
 
   /// Two computers whose sessions each wait on a request of another kind, a workflow task waiting
   /// for a review, a Bot's work session and a routine's run waiting too, sessions at work, a failed
@@ -8,26 +9,29 @@
   /// cannot reach; with projects in each computer's order, for every state of a project's row, and
   /// Bots with each mark of their avatars. Every answer goes through. A Debug build launched with
   /// `-KettuGallery home` opens the app on them; with `-KettuGallery home-one`, on the same
-  /// computers with only one request; with `-KettuGallery overview`, on one computer with the
-  /// Overview frames' six rows. None is in a Release build.
+  /// computers with only one request; with `-KettuGallery home-bots`, with work two Bots put in the
+  /// MacBook's projects; with `-KettuGallery home-gaps`, with the MacBook's sessions, and the other
+  /// computer's agents and one of its projects, unreadable, until Retry for all but the project;
+  /// with `-KettuGallery home-offline`, on two computers that cannot be reached and never sent their
+  /// lists; with `-KettuGallery overview`, on one computer with the Overview frames' six rows. None is in a
+  /// Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-one", "home-ready", "overview", "inbox", "inbox-batch", "inbox-sheet", "inbox-destructive",
-      "inbox-done", "inbox-running", "inbox-pick", "inbox-handoff", "remote-desktop",
+      "home", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline", "overview", "inbox", "inbox-sheet",
+      "inbox-pick",
+      "inbox-handoff", "remote-desktop",
     ]
-    static var isOn: Bool { page.map { modes.contains($0) } ?? false }
+    static var isOn: Bool { page.map { modes.contains($0) } ?? false || NewSessionGallery.isOn }
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
     private static var overviewOnly: Bool { page == "overview" }
     /// Only the command waits, for the bar with one request.
     private static var oneOnly: Bool { page == "home-one" }
     /// Zero waiting requests with ready sessions remaining.
     private static var readyOnly: Bool { page == "home-ready" }
-    /// Pre-enter Inbox selection with safe permissions checked.
-    static var startInBatch: Bool { page == "inbox-batch" }
-    /// Pre-select the Done tab on Inbox.
-    static var startInDone: Bool { page == "inbox-done" }
-    /// Pre-open the Running now sheet on Inbox.
-    static var startInRunningSheet: Bool { page == "inbox-running" }
+    /// The user's own sessions beside the many two Bots work in.
+    private static var botsOnly: Bool { page == "home-bots" }
+    /// Lists that cannot be read, on computers that are connected.
+    private static var gaps: Bool { page == "home-gaps" }
     /// Optional primary host display name override for screenshot verification (e.g. `m5-max.local`).
     private static var hostNameOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeHostName") }
     /// Optional host filter id to apply on launch (e.g. `gallery-macbook`).
@@ -36,33 +40,24 @@
     private static var detailOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeDetail") }
 
     @MainActor static func stage(_ app: AppModel) {
+      if NewSessionGallery.isOn { return NewSessionGallery.stage(app) }
       if let filter = hostFilterOverride, app.hosts.contains(where: { $0.id == filter }) {
         app.hostFilter = filter
       }
       if detailOverride == "host", let hostId = app.hostFilter ?? app.hosts.first?.id {
         app.open(.host(hostId))
       }
-      let target: String? =
-        switch page {
-        case "inbox-sheet": "gallery-macbook/g-command/t-command"
-        case "inbox-destructive": "gallery-macbook/g-destructive/t-destructive"
-        default: nil
-        }
       switch page {
-      case "inbox", "inbox-batch", "inbox-done", "inbox-running":
+      case "inbox":
         app.open(.overview)
         seedDoneRecords(in: app)
-      case "inbox-sheet", "inbox-destructive":
-        app.open(.overview)
-        seedDoneRecords(in: app)
-        if let target {
-          Task { @MainActor in
-            for _ in 0..<120 {
-              if app.requests.items(in: app).contains(where: { $0.id == target }) { break }
-              try? await Task.sleep(for: .milliseconds(100))
-            }
-            app.open(.inboxDetail(.blocking(id: target)))
+      case "inbox-sheet":
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if !app.requests.items(in: app).isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(100))
           }
+          app.openNeeds()
         }
       case "inbox-pick":
         app.open(.overview)
@@ -93,6 +88,8 @@
     }
 
     static func hosts() -> [HostModel] {
+      if NewSessionGallery.isOn { return NewSessionGallery.hosts() }
+      if page == "home-offline" { return awayHosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
       let base = ComputersGallery.answers()
       var mac = base
@@ -100,7 +97,9 @@
       let macAll =
         overviewOnly
         ? overviewSessions
-        : macSessions + [botWork] + working(grid: "Paginate GET /notes", sync: "Benchmark the batch writer")
+        : botsOnly
+          ? botSessions
+          : macSessions + [botWork] + working(grid: "Paginate GET /notes", sync: "Benchmark the batch writer")
       let macList =
         readyOnly
         ? macAll.filter { $0.entry == nil }
@@ -143,18 +142,68 @@
         box["sessions.requests#\(session.id)"] = session.requests(now)
         box["sessions.outputs#\(session.id)"] = session.outputs(now)
       }
+      if gaps, case .array(let projects)? = box["projects.list"] {
+        box["projects.list"] = .array(projects + [["path": "/srv/unnamed"]])
+      }
+      let macChannel = FixtureChannel(answers: mac, offline: false)
       let macbook = HostModel(
         info: HostInfo(
           id: "gallery-macbook", name: hostNameOverride ?? "MacBook Pro", kind: .laptop, system: "macOS",
           version: "0.2.4"),
-        channel: FixtureChannel(answers: mac, offline: false))
+        channel: gaps ? BrokenListChannel(macChannel, breaks: "sessions.list") : macChannel)
       if overviewOnly { return [macbook] }
+      let boxChannel = FixtureChannel(answers: box, offline: false)
       return [
         macbook,
         HostModel(
           info: HostInfo(id: "gallery-box", name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
-          channel: FixtureChannel(answers: box, offline: false)),
+          channel: gaps ? BrokenListChannel(boxChannel, breaks: "agents.list") : boxChannel),
       ]
+    }
+
+    /// Real channels to addresses where nothing answers, so each try and Retry takes its rounds.
+    private static func awayHosts() -> [HostModel] {
+      let key = NoiseKeyPair()
+      return [("MacBook Pro", "darwin"), ("build-box", "linux")].map { name, platform in
+        let host = KnownHost(
+          name: name, publicKey: NoiseKeyPair().publicKey, addresses: [DirectAddress(host: "192.0.2.1", port: 9)],
+          platform: platform)
+        return HostModel(
+          info: host.info,
+          channel: RemoteChannel(
+            host: host, client: ClientInfo(version: "0.0.0", platform: "ios"), deviceKey: { key },
+            connect: { _ in
+              try await Task.sleep(for: .seconds(2))
+              throw URLError(.cannotConnectToHost)
+            }))
+      }
+    }
+
+    /// One of its lists is no JSON until it is asked for again, which takes a moment.
+    private final class BrokenListChannel: HostChannel {
+      private let whole: FixtureChannel
+      private let method: String
+      private let asked = Mutex(false)
+
+      init(_ whole: FixtureChannel, breaks method: String) {
+        self.whole = whole
+        self.method = method
+      }
+
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        guard method == self.method else { return try await whole.request(method, params) }
+        let again = asked.withLock { asked in
+          defer { asked = true }
+          return asked
+        }
+        guard again else {
+          throw HostRequestError(code: "internal", message: "", reply: ReplyFailure(stage: .parse, code: "3840"))
+        }
+        try await Task.sleep(for: .seconds(1.5))
+        return try await whole.request(method, params)
+      }
+
+      func messages() -> AsyncStream<ChannelMessage> { whole.messages() }
     }
 
     /// A session waiting on one request, asked `minutes` ago after its turn worked `turn` minutes;
@@ -417,14 +466,52 @@
         minutes: 4, turn: 6,
         bot: [
           "botId": "b-dev", "role": "work", "requestId": "q-ship", "homeHostId": "gallery-macbook",
-          "botName": "Dev", "botHandle": "dev",
+          "botName": "Dev", "botHandle": "dev", "visibility": "project",
         ],
         entry: [
           "kind": "tool", "id": "t-bot-ship", "title": "Run fastlane beta", "toolKind": "execute",
           "status": "pending", "content": [], "locations": [],
           "permission": ["requestId": "r-bot-ship", "options": permissionOptions], "permissionResult": nil,
-          "rawInput": "fastlane beta", "description": "Uploads build 0.0.11 to TestFlight.",
+          "rawInput": "# Upload the build\nfastlane beta\nnode scripts/announce.mjs --channel beta",
+          "description": "Uploads build 0.0.11 to TestFlight.",
         ])
+    }
+
+    /// Dev's many sessions in one project and Argus's only one in another, beside the user's own. One
+    /// more of Dev's is private to it, so no project lists it.
+    private static var botSessions: [Session] {
+      func work(
+        _ id: String, _ title: String, by bot: (id: String, name: String) = ("b-dev", "Dev"),
+        in project: String = tracker, minutes: Double, running: Bool = false, seen: Bool = false,
+        visibility: String = "project"
+      ) -> Session {
+        Session(
+          id: id, title: title, project: project, minutes: minutes, running: running, seen: seen,
+          bot: [
+            "botId": .string(bot.id), "role": "work", "homeHostId": "gallery-macbook", "botName": .string(bot.name),
+            "botHandle": .string(bot.name.lowercased()), "visibility": .string(visibility),
+          ])
+      }
+      return [
+        work("g-w-1", "Fix the crash when a widget has no habits", minutes: 6, running: true),
+        work("g-w-2", "Keep the streak over a time zone change", minutes: 21),
+        work("g-w-3", "Remove the old onboarding strings", minutes: 34),
+        work("g-w-4", "Speed up the first launch", minutes: 58),
+        work("g-w-5", "Update the TestFlight notes", minutes: 95, seen: true),
+        work("g-w-6", "Triage widget crash reports", minutes: 180, seen: true),
+        work("g-w-7", "Notes to self", minutes: 3, visibility: "bot_private"),
+        work(
+          "g-w-8", "Check the grid in dark mode", by: ("b-argus", "Argus"), in: "/Users/me/Dev/habits-web", minutes: 12),
+        Session(
+          id: "g-own-1", title: "JSON flag for habits report", project: tracker, branch: "feat/report-json", pr: 208,
+          minutes: 14, turn: 14),
+        Session(
+          id: "g-own-2", title: "Quiet hours for notifications", agent: "codex", project: tracker, minutes: 130,
+          seen: true),
+        Session(
+          id: "g-own-3", title: "Weekly habit grid view", agent: "codex", project: "/Users/me/Dev/habits-web",
+          minutes: 40, seen: true),
+      ]
     }
 
     /// The nightly sweep's run session, which waits on a command and is listed under its routine
@@ -463,9 +550,11 @@
     /// What answering a request sends, each taken as done.
     private static let answerMethods = [
       "permissions.respond", "settings.answerChange", "surfaces.answerAccess", "devices.answerAccess",
-      "sessions.answerProjectMcp", "market.answerMcpChange", "bots.answerChange", "routines.answerChange",
+      "sessions.answerProjectMcp", "market.answerMcpChange", "market.answerExtensionChange", "bots.answerChange",
+      "routines.answerChange",
       "sessions.answerProjectHooks", "sessions.answerMemory", "control.answerAsk", "computer.answerApp",
-      "browser.answerOrigin", "computer.declineSetup",
+      "browser.answerOrigin", "computer.declineSetup", "sessions.setBotWorkVisibility", "sessions.archive",
+      "sessions.unarchive", "sessions.markUnread",
     ]
 
     /// The finished session with a pull request, a document and two sub-sessions.
@@ -747,7 +836,11 @@
               "unread": true,
               "status": "open",
               "options": [
-                ["id": "retry-alt", "title": "Start on port 8788", "summary": "Keeps the existing worker intact.", "recommended": true, "pros": ["No downtime for current preview"], "cons": ["Updates local preview URL"]],
+                [
+                  "id": "retry-alt", "title": "Start on port 8788", "summary": "Keeps the existing worker intact.",
+                  "recommended": true, "pros": ["No downtime for current preview"],
+                  "cons": ["Updates local preview URL"],
+                ],
                 ["id": "restart", "title": "Restart listener on 8787", "summary": "Stops the stale process first."],
               ],
             ],
@@ -801,7 +894,8 @@
             "kind": "hand_off",
             "renderKind": "question",
             "title": "Submit build 30 for review",
-            "context": "Build 30 with the scroll fix is on TestFlight and passed the smoke test. Submitting it for review needs you in App Store Connect; I can’t sign in there.",
+            "context":
+              "Build 30 with the scroll fix is on TestFlight and passed the smoke test. Submitting it for review needs you in App Store Connect; I can’t sign in there.",
             "taskTitle": "Fix the composer scroll jump",
             "createdAt": .double(now - 9 * 60_000),
             "updatedAt": .double(now - 9 * 60_000),
@@ -823,7 +917,8 @@
             "kind": "default_chosen",
             "renderKind": "pick",
             "title": "Folder icons for the project list",
-            "context": "I went with B so the list could keep moving. Pick another one and I will switch it in the next commit.",
+            "context":
+              "I went with B so the list could keep moving. Pick another one and I will switch it in the next commit.",
             "taskTitle": "Refresh the project icons",
             "createdAt": .double(now - 12 * 60_000),
             "updatedAt": .double(now - 12 * 60_000),

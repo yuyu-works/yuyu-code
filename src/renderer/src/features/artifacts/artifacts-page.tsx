@@ -9,7 +9,6 @@ import {
   type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -30,6 +29,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { NO_SESSION, type ArtifactSummary } from '@shared/artifacts'
+import { shownAccess } from '@shared/sharing'
 import type { AgentId } from '@shared/thread'
 import {
   Dropdown,
@@ -55,8 +55,10 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { Notice } from '@renderer/features/routines/kit'
 import {
+  GROUP_HEAD_HEIGHT,
   buildVirtualGridLayout,
   computeColumns,
   estimateCardHeight,
@@ -67,7 +69,9 @@ import {
   type VirtualGridLayout,
   type VisibleRange,
 } from '@renderer/lib/artifacts-virtual'
+import { useUiScale } from '@renderer/lib/ui-scale'
 import { basename, longAgo } from '@renderer/lib/format'
+import { moveGridFocus } from '@renderer/lib/grid-focus'
 import { useHostContext } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { artifactHost } from '@renderer/lib/host'
@@ -116,7 +120,7 @@ import {
 } from '@renderer/stores/view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing, isArtifactPublishedNow } from './artifact-host'
-import { ArtifactCard, CardSkeleton } from './artifact-card'
+import { ArtifactCard, CardSkeleton, type SelectEvent } from './artifact-card'
 import type { OpenAt } from './artifact-tile'
 import { askForArtifact } from './ask'
 import { runBatchRestore, runBatchSoftDelete } from './batch-ops'
@@ -224,9 +228,7 @@ function VersionTime({ artifact }: { artifact: ArtifactSummary }) {
 /** Published so that someone else can open it, by its code or its link. */
 function isPublished(id: string): boolean {
   const pages = artifactSharing(id).useSharingStore.getState().status?.published ?? []
-  return pages.some(
-    (page) => page.id === id && (page.access === 'public' || page.access === 'code'),
-  )
+  return pages.some((page) => page.id === id && shownAccess(page) !== 'private')
 }
 
 /**
@@ -534,11 +536,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     }
   }
 
-  const toggleCardSelection = (
-    scope: SelectionScope,
-    id: string,
-    event: MouseEvent<HTMLButtonElement>,
-  ) => {
+  const toggleCardSelection = (scope: SelectionScope, id: string, event: SelectEvent) => {
     if (batchBusy || away) return
     const ordered = scope === 'live' ? renderedLiveIds : orderedTrashIds
     const current = scope === 'live' ? activeLiveSelection : activeTrashSelection
@@ -701,15 +699,16 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     toggleSelectionRef.current = toggleCardSelection
   })
   const handleToggleSelection = useCallback(
-    (scope: SelectionScope, id: string, event: MouseEvent<HTMLButtonElement>) => {
+    (scope: SelectionScope, id: string, event: SelectEvent) => {
       toggleSelectionRef.current(scope, id, event)
     },
     [],
   )
 
   // 计算主网格行级虚拟化布局，仅挂载视口及上下缓冲区内的行。
+  const scale = useUiScale()
   const cols = computeColumns(viewport.width)
-  const cardHeight = measuredCardHeight ?? estimateCardHeight(viewport.width, cols)
+  const cardHeight = measuredCardHeight ?? estimateCardHeight(viewport.width, cols, scale)
   const virtualInputs = useMemo<VirtualGroupInput<ArtifactSummary>[]>(
     () =>
       groups.map((g) => ({
@@ -721,8 +720,8 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     [groups, folded],
   )
   const layout = useMemo(
-    () => buildVirtualGridLayout(virtualInputs, cols, cardHeight),
-    [virtualInputs, cols, cardHeight],
+    () => buildVirtualGridLayout(virtualInputs, cols, cardHeight, GROUP_HEAD_HEIGHT * scale),
+    [virtualInputs, cols, cardHeight, scale],
   )
   const overscanPx = Math.max(480, cardHeight * 2)
   const baseRange = useMemo(
@@ -1529,11 +1528,7 @@ const ArtifactTileCell = memo(function ArtifactTileCell({
   selecting: boolean
   selected: boolean
   enterIndex: number | null
-  onToggleSelection: (
-    scope: SelectionScope,
-    id: string,
-    event: MouseEvent<HTMLButtonElement>,
-  ) => void
+  onToggleSelection: (scope: SelectionScope, id: string, event: SelectEvent) => void
 }) {
   const { t } = useTranslation('artifacts')
   const kind = artifactKind(artifact)
@@ -1564,8 +1559,7 @@ const ArtifactTileCell = memo(function ArtifactTileCell({
         : {
             active: selecting,
             selected,
-            onToggle: (event: MouseEvent<HTMLButtonElement>) =>
-              onToggleSelection(scope, artifact.id, event),
+            onToggle: (event: SelectEvent) => onToggleSelection(scope, artifact.id, event),
           },
     [away, selecting, selected, onToggleSelection, scope, artifact.id],
   )
@@ -1763,7 +1757,7 @@ function MakeRow() {
   )
 }
 
-/** No artifacts yet: the four kinds fill the page, each a card that asks an agent for one. */
+/** No artifacts yet: the kinds fill the page, each a card that asks an agent for one. */
 function NoArtifacts() {
   const { t } = useTranslation('artifacts')
   return (
@@ -1824,67 +1818,9 @@ function NoArtifacts() {
   )
 }
 
-/**
- * The cards are one Tab stop: `←` `→` move through them in reading order, `↑` `↓` to the nearest
- * card in the row above or below, `Home` and `End` to the first and last.
- */
+/** The cards are one Tab stop, and the arrow keys move between them. */
 function moveCardFocus(event: KeyboardEvent<HTMLElement>): void {
-  const from = event.target as HTMLElement
-  if (!from.dataset.artifactCard || event.altKey || event.metaKey || event.ctrlKey) return
-  const cards = Array.from(
-    event.currentTarget.querySelectorAll<HTMLElement>('[data-artifact-card]'),
-  )
-  const at = cards.indexOf(from)
-  let to: HTMLElement | undefined
-  switch (event.key) {
-    case 'ArrowLeft':
-      to = cards[at - 1]
-      break
-    case 'ArrowRight':
-      to = cards[at + 1]
-      break
-    case 'Home':
-      to = cards[0]
-      break
-    case 'End':
-      to = cards.at(-1)
-      break
-    case 'ArrowUp':
-    case 'ArrowDown':
-      to = nearestInNextRow(cards, from, event.key === 'ArrowUp' ? -1 : 1)
-      break
-    default:
-      return
-  }
-  event.preventDefault()
-  to?.focus()
-}
-
-function nearestInNextRow(
-  cards: HTMLElement[],
-  from: HTMLElement,
-  direction: -1 | 1,
-): HTMLElement | undefined {
-  const origin = from.getBoundingClientRect()
-  const centre = origin.left + origin.width / 2
-  let row: number | null = null
-  let best: { card: HTMLElement; distance: number } | undefined
-  for (const card of cards) {
-    const box = card.getBoundingClientRect()
-    const ahead = direction < 0 ? box.top < origin.top - 1 : box.top > origin.top + 1
-    if (!ahead) continue
-    // The nearest row first, then the card closest to the same column.
-    const closer = row === null || (direction < 0 ? box.top > row + 1 : box.top < row - 1)
-    if (closer) {
-      row = box.top
-      best = undefined
-    } else if (Math.abs(box.top - row!) > 1) {
-      continue
-    }
-    const distance = Math.abs(box.left + box.width / 2 - centre)
-    if (!best || distance < best.distance) best = { card, distance }
-  }
-  return best?.card
+  moveGridFocus(event, '[data-artifact-card]')
 }
 
 /** The title, update time and folder of each session the artifacts show under. */
@@ -2032,17 +1968,13 @@ function NoMatch({ query, onClear }: { query: string; onClear: () => void }) {
   const { t } = useTranslation('artifacts')
   return (
     <div className="k-arts__none">
-      <div className="ui-as-empty">
-        <span className="ui-as-empty__icon">
-          <Icon icon={Search01Icon} size={18} />
-        </span>
-        <b className="ui-as-empty__title">{t('page.noMatch')}</b>
-        <p className="ui-as-empty__text">
-          {query.trim()
-            ? t('page.noMatchQuery', { query: query.trim() })
-            : t('page.noMatchFilters')}
-        </p>
-      </div>
+      <EmptyNote
+        icon={<Icon icon={Search01Icon} size={18} />}
+        title={t('page.noMatch')}
+        text={
+          query.trim() ? t('page.noMatchQuery', { query: query.trim() }) : t('page.noMatchFilters')
+        }
+      />
       <Button size="md" variant="secondary" onClick={onClear}>
         {t('page.clearFilters')}
       </Button>

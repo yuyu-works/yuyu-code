@@ -14,9 +14,15 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import type { TFunction } from 'i18next'
 import type { McpSpec } from '@shared/marketplace'
-import { classifyMcpSignIn, curatedMcpPromptKey, urlHost } from '@shared/marketplace-item'
+import {
+  classifyMcpSignIn,
+  curatedMcpPromptKey,
+  pluginSandboxDetail,
+  urlHost,
+} from '@shared/marketplace-item'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { asksFirst, oauthFlow } from './model'
+import { RUNS_PROGRAMS } from './plugin-model'
 
 /** Where a need sits in "What happens after you install". */
 export type NeedGroup = 'adds' | 'prepare' | 'can' | 'who'
@@ -199,27 +205,56 @@ export function pluginSandboxNeeds(
   script: boolean,
   permissions: readonly string[],
   t: TFunction<'marketplace'>,
-  extra?: { hasBotChannels?: boolean; hasSettings?: boolean },
+  extra?: { hasBotChannels?: boolean; hasSettings?: boolean; ownProgram?: boolean },
 ): NeedItem[] {
   const items: NeedItem[] = []
-  if (!script) {
-    items.push({
-      icon: Tick02Icon,
-      title: t('redesign.needs.nothingToSetUp'),
-      detail: t('plugin.script.noneNote'),
-      tone: 'ok',
-    })
-  } else {
-    const domains = permissions
-      .filter((p) => p.startsWith('network:'))
-      .map((p) => p.slice('network:'.length))
+  if (extra?.ownProgram) {
     items.push({
       icon: Shield01Icon,
-      title: t('redesign.needs.runsInSandbox'),
-      detail:
-        domains.length > 0
-          ? t('redesign.needs.sandboxDomains', { domains: domains.join(', ') })
-          : t('plugin.script.runsNote'),
+      title: t('redesign.needs.ownProgram'),
+      detail: t('plugin.permission.native.description'),
+      tone: 'warn',
+    })
+  }
+  if (!script) {
+    // It says that nothing runs, which its own program does.
+    if (!extra?.ownProgram)
+      items.push({
+        icon: Tick02Icon,
+        title: t('redesign.needs.nothingToSetUp'),
+        detail: t('plugin.script.noneNote'),
+        tone: 'ok',
+      })
+  } else if (permissions.includes(RUNS_PROGRAMS)) {
+    items.push({
+      icon: Shield01Icon,
+      title: t('redesign.needs.programsOutsideSandbox'),
+      detail: t('plugin.permission.processRun.description'),
+      tone: 'warn',
+    })
+  } else {
+    const sandbox = pluginSandboxDetail(permissions)
+    let detail: string
+    switch (sandbox.key) {
+      case 'redesign.needs.sandboxDomainsAndCustom':
+        detail = t('redesign.needs.sandboxDomainsAndCustom', { domains: sandbox.domains })
+        break
+      case 'redesign.needs.sandboxDomains':
+        detail = t('redesign.needs.sandboxDomains', { domains: sandbox.domains })
+        break
+      case 'redesign.needs.sandboxCustomOnly':
+        detail = t('redesign.needs.sandboxCustomOnly')
+        break
+      case 'plugin.script.runsNote':
+        detail = t('plugin.script.runsNote')
+        break
+    }
+    items.push({
+      icon: Shield01Icon,
+      title: t(
+        extra?.ownProgram ? 'redesign.needs.scriptInSandbox' : 'redesign.needs.runsInSandbox',
+      ),
+      detail,
     })
   }
   if (extra?.hasBotChannels) {

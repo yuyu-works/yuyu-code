@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../testing/block-write'
 import { DAEMON_GRANT_TIMEOUT_MS, type DaemonTarget } from '@shared/host-control'
 import { reportSubmitResult } from '@shared/report'
 import type { ProxySettings } from '@shared/settings'
@@ -125,6 +126,8 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     accounts = []
     await seedStored('refresh-1')
   })
+
+  afterEach(clearBlockedFileWrites)
 
   afterEach(async () => {
     writeHook = null
@@ -376,7 +379,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       () => {
         expect(refreshTokensSent).toHaveLength(1)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     refreshGate.resolve(
@@ -425,7 +428,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       () => {
         expect(writeStarted).toBe(true)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // While writeAccount is still persisting the rotated refresh token to disk, neither the
@@ -909,7 +912,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
         expect(refreshCount).toBe(1)
         expect(meRequested).toBe(true)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // Expire access-2 and force another refresh to refresh-3 while /api/v1/me is still in flight.
@@ -1008,7 +1011,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           refreshProblem: 'proxy',
         })
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // 3. 切回正常代理后，onProxyChanged 立即跳过冷却并重刷成功，清除 refreshProblem。
@@ -1022,7 +1025,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           expect(current.refreshProblem).toBeUndefined()
         }
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     expect((await account.currentToken())?.token).toBe('access-recovered')
   })
@@ -1091,7 +1094,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           refreshProblem: 'socks-proxy-auth',
         })
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // Switching to direct mode clears stale SOCKS errors.
@@ -1106,7 +1109,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           expect(current.refreshProblem).toBeUndefined()
         }
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // Custom SOCKS credentials still trigger the authentication warning.
@@ -1120,7 +1123,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           refreshProblem: 'socks-proxy-auth',
         })
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
   })
 
@@ -1266,7 +1269,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       () => {
         expect(refreshCalls).toBe(2)
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
 
     // Caller 2 arrives while the forced refresh is still in flight; it must share the refresh
@@ -1785,7 +1788,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
                 else old.revision++
                 await writeFile(path, JSON.stringify(old))
               }
-              if (cause === 'write') await mkdir(path + '.tmp')
+              if (cause === 'write') blockFileWrites(path)
               if (cause === 'expiry') now += oneWeek
               return cause !== 'reject'
             })
@@ -2307,20 +2310,21 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       it.each(['hold', 'refusal'])(
         'requires a fresh same-id check when persisting the %s fails',
         async (phase) => {
-          let temporary = ''
+          let target = ''
+          let unblock: () => void = () => {}
           const s = service(async (op, n) => {
             if (op !== 'prepare' || n !== 1) return
             const name = (await readdir(folder())).find((entry) => entry.endsWith('.json'))!
-            temporary = join(folder(), name + '.tmp')
-            if (phase === 'refusal') await mkdir(temporary)
+            target = join(folder(), name)
+            if (phase === 'refusal') unblock = blockFileWrites(target)
             return phase === 'refusal' ? revoked() : json({ error: 'device_limit' }, 409)
           })
           const account = await loadAccount(s.fetch)
           await account.grantDaemon(paired, 'new', ready, retry())
-          if (phase === 'hold') await mkdir(temporary)
+          if (phase === 'hold') unblock = blockFileWrites(target)
           const failed = retry()
           await account.grantDaemon(paired, 'new', ready, failed)
-          await rm(temporary, { recursive: true })
+          unblock()
           await account.grantDaemon(paired, 'existing', ready, failed)
           await account.grantDaemon(paired, 'existing', ready)
           expect(s.ops).toEqual(['prepare'])

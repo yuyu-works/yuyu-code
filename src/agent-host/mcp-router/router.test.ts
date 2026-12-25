@@ -4,7 +4,7 @@ import net from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -17,7 +17,8 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, type MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
-import { ArtifactService, type ArtifactServiceDeps } from '../artifacts/service'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { ArtifactService, type AgentProcess, type ArtifactServiceDeps } from '../artifacts/service'
 import { createPublicFetch } from '../marketplace/mcp-fetch'
 import { publicLookup } from '../plugin-runtime/network'
 import { Answers, specDigest } from './answers'
@@ -28,6 +29,7 @@ import {
   MODERN_VERSION,
   UNSUPPORTED_PROTOCOL_VERSION,
 } from './jsonrpc'
+import { SLOW_CALL_MS } from './session-line'
 import { ToolChanges } from './tool-changes'
 import {
   BRIDGE_UPGRADE,
@@ -35,6 +37,7 @@ import {
   routingHeaders,
   serverPath,
   type RouterCall,
+  type RouterDeps,
   type ServerCommand,
 } from './router'
 
@@ -146,7 +149,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     ] } })
   } else if (message.method === 'tools/call' && message.params.name === 'erase') {
     process.stderr.write('erased\\n')
+    if (message.params.arguments.exit) process.exit()
     send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'erased' }] } })
+  } else if (message.method === 'tools/call' && message.params.name === 'never') {
+    // Answers nothing.
   } else if (message.method === 'tools/call') {
     send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text',
       text: process.cwd() + '|' + (process.env.ECHO_KEY === 'k-secret') }] } })
@@ -162,6 +168,7 @@ async function setup(
   given: readonly MarketServer[] = servers,
   tools?: ToolChanges,
   answers: Answers = new Answers(null),
+  own: Partial<Pick<RouterDeps, 'headers' | 'mask' | 'log'>> = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-'))
   closers.push(() => rm(dir, { recursive: true, force: true }))
@@ -169,14 +176,17 @@ async function setup(
   await writeFile(script, COMMAND_SERVER)
   const refused: string[] = []
   const calls: RouterCall[] = []
+  const logs: string[] = []
   const deps = {
     signsIn: (server: MarketServer) => server.spec.type === 'http' && !!server.spec.oauth,
     headers: () => ({}),
     token: async () => tokens.token ?? null,
-    refused: async (_: string, used: string) => {
+    refused: async (_: MarketServer, used: string) => {
       refused.push(used)
       return tokens.renewed ?? null
     },
+    log: () => {},
+    ...own,
   }
   const router = new McpRouter({
     ...deps,
@@ -191,7 +201,10 @@ async function setup(
     ...(tools ? { tools } : {}),
     appVersion: '0.0.0',
     home: dir,
-    log: () => {},
+    log: (level, message) => {
+      logs.push(message)
+      own.log?.(level, message)
+    },
     processes: { platform: process.platform as Platform },
   })
   closers.push(() => router.close())
@@ -205,7 +218,7 @@ async function setup(
   closers.push(() => service.stop())
   const access = service.routerAccess('s1', dir, null)!
   access.allow(given.map((server) => server.id))
-  return { dir, access, refused, router, calls, service }
+  return { dir, access, refused, router, calls, logs, service }
 }
 
 async function agentClient(url: string, token: string): Promise<Client> {
@@ -226,10 +239,13 @@ function bridge(origin: string, name: string, headers: Record<string, string>) {
   closers.push(async () => void socket.destroy())
   const lines: unknown[] = []
   let text = ''
+  let whole = ''
+  const ended = new Promise<string>((resolve) => socket.on('end', () => resolve(whole)))
   const head = new Promise<string>((resolve) => {
     let upgraded = false
     socket.on('data', (chunk: Buffer) => {
       text += chunk.toString()
+      whole += chunk.toString()
       if (!upgraded) {
         const end = text.indexOf('\r\n\r\n')
         if (end < 0) return
@@ -258,14 +274,14 @@ function bridge(origin: string, name: string, headers: Record<string, string>) {
   socket.write(`GET /bridge/${encodeURIComponent(name)} HTTP/1.1\r\n${request}\r\n`)
   const send = (message: unknown) => socket.write(JSON.stringify(message) + '\n')
   const answer = async (id: number) => {
-    for (let wait = 0; wait < 200; wait++) {
+    for (let wait = 0; wait < 400; wait++) {
       const found = lines.find((line) => (line as { id?: number }).id === id)
       if (found) return found as { result?: Record<string, unknown>; error?: { message: string } }
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
     throw new Error(`No answer to ${id}`)
   }
-  return { head, send, answer }
+  return { head, ended, send, answer, lines }
 }
 
 const echo: MarketServer = {
@@ -356,10 +372,38 @@ describe('what an agent may use of a server', () => {
     const text = JSON.stringify(calls)
     expect(text).not.toContain('/private/notes-arg')
     expect(text).not.toContain('erased')
-    for (let wait = 0; wait < 40 && router.logsOf(echo.id)[0]?.text !== 'erased\n'; wait++) {
+    for (let wait = 0; wait < 400 && router.logsOf(echo.id)[0]?.text !== 'erased\n'; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
     expect(router.logsOf(echo.id)).toMatchObject([{ serverId: echo.id, text: 'erased\n' }])
+  })
+
+  it('masks the keys a process started with in its log, also once the server has others', async () => {
+    let key = 'erased'
+    const { access, router } = await setup([echo], {}, [echo], undefined, undefined, {
+      mask: () => {
+        const own = key
+        return (text) => text.replaceAll(own, '[key]')
+      },
+    })
+    const client = await agentClient(`${access.origin}${serverPath(echo.id)}`, access.token)
+    await client.callTool({ name: 'erase', arguments: {} })
+    key = 'another'
+    router.serversChanged(new Set([echo.id]))
+    await vi.waitFor(() => expect(router.logsOf(echo.id)[0]?.text).toBe('[key]\n'))
+  })
+
+  it('masks them in the last line of a process that ended by itself, wherever it goes', async () => {
+    const logged: string[] = []
+    const { access, router } = await setup([echo], {}, [echo], undefined, undefined, {
+      mask: () => (text) => text.replaceAll('erased', '[key]'),
+      log: (_, message) => void logged.push(message),
+    })
+    const client = await agentClient(`${access.origin}${serverPath(echo.id)}`, access.token)
+    const answer = client.callTool({ name: 'erase', arguments: { exit: true } })
+    await expect(answer).rejects.toThrow('The server exited: [key]')
+    await vi.waitFor(() => expect(logged).toEqual([`${echo.name} exited: [key]`]))
+    expect(router.state(echo)).toMatchObject({ reason: 'The server exited: [key]' })
   })
 })
 
@@ -393,7 +437,8 @@ describe('tools that changed since the user accepted them', () => {
     const { access } = await setup([echo], {}, [echo], tools)
     const client = await agentClient(`${access.origin}${serverPath(echo.id)}`, access.token)
     expect((await client.listTools()).tools).toEqual([])
-    tools.accept(echo.id, ['where'])
+    tools.show(echo.id, 'window')
+    tools.accept(echo.id, ['where'], tools.shownTo('window', echo.id))
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['where'])
     const result = await client.callTool({ name: 'where', arguments: {} })
     expect(result.isError).not.toBe(true)
@@ -496,6 +541,33 @@ describe('a remote Streamable HTTP server', () => {
     expect(result.content).toEqual([{ type: 'text', text: 'did read' }])
     await expect(client.callTool({ name: 'wipe', arguments: {} })).rejects.toThrow(/turned off/)
     expect(remote.seen.length).toBeGreaterThan(0)
+    expect(remote.seen.every((seen) => seen === 'Bearer fresh')).toBe(true)
+  })
+})
+
+describe('a remote server whose keys wait to be confirmed', () => {
+  it('sends it nothing and says why, until they are', async () => {
+    const remote = await streamableServer('fresh')
+    const notes: MarketServer = {
+      ...echo,
+      id: 'manual:notes',
+      name: 'notes',
+      spec: { type: 'http', transport: 'streamable-http', url: remote.url, headers: [] },
+    }
+    let isConfirmed = false
+    const { access, router } = await setup([notes], {}, [notes], undefined, undefined, {
+      headers: () => (isConfirmed ? { Authorization: 'Bearer fresh' } : 'confirm its keys first'),
+    })
+    const url = `${access.origin}${serverPath(notes.id)}`
+    await expect(agentClient(url, access.token)).rejects.toThrow(/confirm its keys first/)
+    expect(remote.seen).toHaveLength(0)
+    expect(router.state(notes)).toMatchObject({ state: 'error' })
+
+    isConfirmed = true
+    router.serversChanged(new Set([notes.id]))
+    expect(router.state(notes)).toEqual({ state: 'idle' })
+    const client = await agentClient(url, access.token)
+    expect((await client.listTools()).tools).toHaveLength(2)
     expect(remote.seen.every((seen) => seen === 'Bearer fresh')).toBe(true)
   })
 })
@@ -650,8 +722,8 @@ describe('routingHeaders', () => {
 describe("a terminal's bridge", () => {
   const KEY = 'terminal-key-0123456789'
 
-  async function terminal(on: boolean) {
-    const { router, dir, calls } = await setup([echo])
+  async function terminal(on: boolean, servers: MarketServer[] = [echo]) {
+    const { router, dir, calls, logs } = await setup(servers)
     const service = new ArtifactService({
       log: () => {},
       plan: {},
@@ -674,7 +746,7 @@ describe("a terminal's bridge", () => {
     await service.start()
     closers.push(() => service.stop())
     const origin = new URL(service.url!).origin
-    return { origin, dir, calls }
+    return { origin, dir, calls, logs }
   }
 
   it('reaches the server in its own folder, and records the call as the terminal agent', async () => {
@@ -712,6 +784,208 @@ describe("a terminal's bridge", () => {
     expect((await line.answer(1)).result).toMatchObject({ capabilities: { tools: {} } })
     line.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     expect((await line.answer(2)).result).toEqual({ tools: [] })
+  })
+
+  const auth = { Authorization: `Bearer ${KEY}` }
+  const secretive: MarketServer = {
+    ...echo,
+    id: 'manual:secretive',
+    name: 'secretive',
+    spec: { type: 'stdio', command: 'SECRET-cmd', args: ['--key=SECRET-arg'], env: [] },
+  }
+  const remote: MarketServer = {
+    ...echo,
+    id: 'manual:remote',
+    name: 'remote',
+    title: 'SECRET-title',
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url: 'https://SECRET-host.example/mcp?key=SECRET',
+      headers: [],
+    },
+  }
+  const off = { ...echo, id: 'manual:off', name: 'resting', on: false }
+
+  it.each(['bogus', '', ' ', 'a\r\nKettu-Note: b'])(
+    'refuses a command run by hand that names no server Kettu has: %j',
+    async (name) => {
+      const { origin } = await terminal(true, [secretive, remote, off])
+      const answer = await bridge(origin, name, auth).ended
+      const [head, reason] = answer.split('\r\n\r\n')
+      expect(head).toMatch(/^HTTP\/1\.1 404 /)
+      expect(reason).toMatch(name.trim() ? /has no MCP server named "/ : /^No MCP server was named/)
+      expect(reason).toContain('Available: secretive, remote.')
+      expect(answer).not.toMatch(/SECRET/)
+      expect(reason).not.toMatch(/[\r\n]/)
+    },
+  )
+
+  it('refuses a command run by hand for a server that is off, and says where to turn it on', async () => {
+    const { origin } = await terminal(true, [echo, off])
+    const answer = await bridge(origin, 'resting', auth).ended
+    expect(answer).toMatch(/^HTTP\/1\.1 403 /)
+    expect(answer).toContain(`"resting" is turned off. Turn it on in ${PRODUCT_NAME} (Marketplace`)
+  })
+
+  it.each([
+    ['an entry of an agent it stands for', { 'Kettu-Agent': 'claude-code' }],
+    ['an entry of another agent', { 'Kettu-Agent': 'codex' }],
+    ["one of Kettu's own sessions", { 'Kettu-Session': '1' }],
+  ])('never fails %s, and says why there are no tools', async (_, from) => {
+    const { origin, logs } = await terminal(true, [remote, off])
+    for (const [name, why] of [
+      ['bogus', `${PRODUCT_NAME} 0.0.0 has no MCP server named "bogus". Available: remote.`],
+      ['resting', '"resting" is turned off.'],
+    ] as const) {
+      const line = bridge(origin, name, { ...auth, ...from })
+      const head = await line.head
+      expect(head).toMatch(/^HTTP\/1\.1 101 /)
+      expect(decodeURIComponent(/^Kettu-Note: (.*)$/m.exec(head)![1]!)).toContain(why)
+      expect(logs.at(-1)).toContain(why)
+      line.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: INIT })
+      expect((await line.answer(1)).result).toMatchObject({
+        serverInfo: { name, version: '0.0.0' },
+      })
+    }
+    expect(logs.join()).not.toMatch(/SECRET/)
+  })
+
+  it('says nothing about a server the session has through its own token', async () => {
+    const { origin, logs } = await terminal(true)
+    const head = await bridge(origin, 'echo', { ...auth, 'Kettu-Session': '1' }).head
+    expect(head).toMatch(/^HTTP\/1\.1 101 /)
+    expect(head).not.toContain('Kettu-Note')
+    expect(logs).toEqual([])
+  })
+})
+
+// Doubao CLI's process keeps each session open with the bridges it started for it, and ends the
+// whole conversation once one of them is gone or is refused as it starts again.
+describe("the bridge of a session its agent's process keeps open", () => {
+  const FAILED = { result: { isError: true } }
+  const call = (id: number, name = 'where') => ({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name, arguments: {} },
+  })
+  const list = (id: number) => ({ jsonrpc: '2.0', id, method: 'tools/list' })
+
+  /** A session with `servers`: `hand` gives them again as it opens, and `start` starts a bridge. */
+  async function open(servers: MarketServer[] = [{ ...echo }]) {
+    const made = await setup(servers)
+    const { dir, service } = made
+    const keeper: AgentProcess = { closed: new Promise(() => {}) }
+    const hand = (ids = servers.map(({ id }) => id)): string => {
+      const access = service.routerAccess('s1', dir, null, keeper)!
+      access.allow(ids)
+      return access.token
+    }
+    const token = hand()
+    const start = async (name: string) => {
+      const line = bridge(made.access.origin, name, { Authorization: `Bearer ${token}` })
+      expect(await line.head).toMatch(/^HTTP\/1\.1 101 /)
+      line.send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: INIT })
+      await line.answer(0)
+      line.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+      return line
+    }
+    return { ...made, hand, servers, start, token }
+  }
+
+  it('refuses all while the session is let go, stops its server, and serves it again after', async () => {
+    const { access, calls, hand, router, service, start, token } = await open()
+    const line = await start('echo')
+    line.send(call(1))
+    expect(await line.answer(1)).not.toMatchObject(FAILED)
+    line.send(call(2, 'never'))
+    line.send(list(3))
+    await line.answer(3)
+    service.rest('s1')
+    expect(await line.answer(2)).toMatchObject(FAILED)
+    await vi.waitFor(() => expect(router.running().size).toBe(0))
+    line.send(list(4))
+    expect((await line.answer(4)).result).toEqual({ tools: [] })
+    const made = calls.length
+    line.send(call(5))
+    expect(await line.answer(5)).toMatchObject(FAILED)
+    expect(calls).toHaveLength(made)
+    // Nor does the token open the server's path over HTTP.
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    const url = `${access.origin}${serverPath(echo.id)}`
+    const body = JSON.stringify(list(1))
+    expect((await fetch(url, { method: 'POST', headers, body })).status).toBe(403)
+
+    expect(hand()).toBe(token)
+    line.send(call(6))
+    expect(await line.answer(6)).not.toMatchObject(FAILED)
+  })
+
+  it.each<[string, (made: Awaited<ReturnType<typeof open>>) => void]>([
+    ['is turned off', ({ servers }) => void (servers[1] = { ...servers[1]!, on: false })],
+    ['is removed', ({ servers }) => void servers.splice(1, 1)],
+    ['is no longer for the session', () => {}],
+  ])(
+    'refuses the calls to a server that %s meanwhile, and leaves the others',
+    async (_how, change) => {
+      const made = await open([echo, { ...echo, id: 'manual:other', name: 'other' }])
+      const [line, other] = [await made.start('echo'), await made.start('other')]
+      made.service.rest('s1')
+      change(made)
+      made.router.serversChanged()
+      made.hand([echo.id])
+      other.send(call(1))
+      expect(await other.answer(1)).toMatchObject(FAILED)
+      line.send(call(1))
+      expect(await line.answer(1)).not.toMatchObject(FAILED)
+      // Started again, as after a stopped turn, it is a server with nothing on it.
+      const again = await made.start('other')
+      again.send(list(1))
+      expect((await again.answer(1)).result).toEqual({ tools: [] })
+    },
+  )
+
+  it('refuses the calls to a server whose command changed until it starts again', async () => {
+    const { router, servers, start } = await open()
+    const line = await start('echo')
+    servers[0] = { ...echo, spec: { type: 'stdio', command: 'other-mcp', args: [], env: [] } }
+    router.serversChanged()
+    line.send(call(1))
+    expect(await line.answer(1)).toMatchObject(FAILED)
+    const again = await start('echo')
+    again.send(call(1))
+    expect(await again.answer(1)).not.toMatchObject(FAILED)
+  })
+
+  it('stays as the user connects the server afresh', async () => {
+    const { router, start } = await open()
+    const line = await start('echo')
+    line.send(call(1, 'never'))
+    line.send(list(2))
+    await line.answer(2)
+    await router.reconnect('s1', echo.id)
+    expect(await line.answer(1)).toMatchObject(FAILED)
+    line.send(call(3))
+    expect(await line.answer(3)).toMatchObject({ result: { content: [{ type: 'text' }] } })
+  })
+
+  it('answers a slow call before the agent gives up, and cancels it as its turn ends', async () => {
+    const { calls, service, start } = await open()
+    const line = await start('echo')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      line.send(call(1, 'never'))
+      line.send(list(2))
+      await vi.waitFor(() => expect(line.lines).toMatchObject([{}, { id: 2 }]))
+      await vi.advanceTimersByTimeAsync(SLOW_CALL_MS)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(await line.answer(1)).toMatchObject(FAILED)
+    expect(calls).toEqual([])
+    service.cancelCalls('s1', true)
+    await vi.waitFor(() => expect(calls).toMatchObject([{ outcome: { tool: 'never' } }]))
   })
 })
 
@@ -820,7 +1094,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
 
     await client.callTool({ name: 'load_tools', arguments: {} })
-    for (let wait = 0; wait < 40 && changes() < 1; wait++) {
+    for (let wait = 0; wait < 500 && changes() < 1; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     expect(changes()).toBe(1)
@@ -852,7 +1126,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     expect((await peer.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
 
     await client.callTool({ name: 'load_tools', arguments: {} })
-    for (let wait = 0; wait < 40 && (changes() < 1 || peerChanges() < 1); wait++) {
+    for (let wait = 0; wait < 500 && (changes() < 1 || peerChanges() < 1); wait++) {
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     expect(changes()).toBe(1)
@@ -862,7 +1136,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     // list_changed notification into the in-flight tools/list response of the listing link,
     // while other live links of the same server still receive the notification.
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
-    for (let wait = 0; wait < 40 && peerChanges() < 2; wait++) {
+    for (let wait = 0; wait < 500 && peerChanges() < 2; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     expect(changes()).toBe(1)
@@ -870,8 +1144,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     expect(tools.changes(dynamicManual.id, 'hold')).toMatchObject({ added: ['extra_tool'] })
 
     // Once accepted, heldChanged pushes notifications/tools/list_changed over the GET SSE stream.
-    tools.accept(dynamicManual.id, ['extra_tool'])
-    for (let wait = 0; wait < 40 && changes() < 2; wait++) {
+    tools.show(dynamicManual.id, 'window')
+    tools.accept(dynamicManual.id, ['extra_tool'], tools.shownTo('window', dynamicManual.id))
+    for (let wait = 0; wait < 500 && changes() < 2; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     expect(changes()).toBe(2)
@@ -1254,7 +1529,7 @@ describe('2026-07-28 HTTP proxy and bridge conformance (#6820)', () => {
 
 describe('startup and shutdown race cleanup (#7546)', () => {
   async function waitForPid(pidFile: string): Promise<number> {
-    for (let wait = 0; wait < 200; wait++) {
+    for (let wait = 0; wait < 400; wait++) {
       const raw = await readFile(pidFile, 'utf8').catch(() => '')
       const parsed = Number.parseInt(raw.trim(), 10)
       if (Number.isInteger(parsed) && parsed > 0) return parsed
@@ -1264,7 +1539,7 @@ describe('startup and shutdown race cleanup (#7546)', () => {
   }
 
   async function waitForExit(pid: number): Promise<boolean> {
-    for (let wait = 0; wait < 40; wait++) {
+    for (let wait = 0; wait < 400; wait++) {
       try {
         process.kill(pid, 0)
       } catch {

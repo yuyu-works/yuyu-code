@@ -85,8 +85,10 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +116,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryStore
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoverySummary
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
@@ -121,7 +124,9 @@ import com.anzhiyu.yuyucode.android.app.YouSubPage
 import com.anzhiyu.yuyucode.android.system.BiometricHelper
 import com.anzhiyu.yuyucode.android.system.YuyuAppIcon
 import com.anzhiyu.yuyucode.android.system.OemLiveUpdates
+import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AppearanceMode
 import com.anzhiyu.yuyucode.android.theme.YuyuBrandIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuProtectedSurface
@@ -161,6 +166,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.PHONE_TOP_BAR_HEIGHT_DP
+import com.anzhiyu.yuyucode.android.ui.common.PullToRefresh
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
@@ -575,6 +581,8 @@ internal fun SettingsLazyPage(
     topPadding: Dp = 14.dp,
     bottomPadding: Dp = 36.dp,
     itemSpacing: Dp = 20.dp,
+    /** Lets the page be pulled down to read again what it shows. */
+    onRefresh: (suspend () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val colors = Palette.colors
@@ -590,20 +598,24 @@ internal fun SettingsLazyPage(
                 .fillMaxSize()
                 .background(colors.desk),
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .yuyuHazeSource(hazeState),
-                contentPadding = PaddingValues(
-                    start = horizontalPadding,
-                    end = horizontalPadding,
-                    top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + topPadding,
-                    bottom = navBottom + bottomPadding,
-                ),
-                verticalArrangement = Arrangement.spacedBy(itemSpacing),
-                content = content,
-            )
+            val top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + topPadding
+            val list = @Composable {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .yuyuHazeSource(hazeState),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        end = horizontalPadding,
+                        top = top,
+                        bottom = navBottom + bottomPadding,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(itemSpacing),
+                    content = content,
+                )
+            }
+            if (onRefresh == null) list() else PullToRefresh(topPadding = top, onRefresh = onRefresh) { list() }
 
             SettingsTopBar(
                 title = title,
@@ -820,6 +832,8 @@ internal fun SettingsItemRow(
     showExternal: Boolean = false,
     titleColor: Color = Palette.colors.ink,
     enabled: Boolean = true,
+    /** Whether long text goes on in more lines instead of being cut. */
+    wraps: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -848,7 +862,7 @@ internal fun SettingsItemRow(
                     text = title,
                     style = YuyuType.rowTitle,
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = if (wraps) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!subtitle.isNullOrBlank()) {
@@ -856,7 +870,7 @@ internal fun SettingsItemRow(
                         text = subtitle,
                         style = YuyuType.facts,
                         color = subtitleColor,
-                        maxLines = 2,
+                        maxLines = if (wraps) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1114,7 +1128,7 @@ fun YouScreen(
         var anyRead = false
         for ((host, st) in hostPairs) {
             if (st.linkVisual != HostLinkVisual.Online) continue
-            runCatching { host.client.routines() }.onSuccess { list ->
+            runCatchingActive { host.client.routines() }.onSuccess { list ->
                 anyRead = true
                 total += list.routines.count { it.state is Routine.State.On }
             }
@@ -1364,7 +1378,6 @@ fun YouScreen(
                                             background = if (isFox) colors.attTint else colors.primaryBg,
                                         )
                                     }
-                                    ConnectionStatusDot(state = visualLink, size = 7.dp)
                                     Text(
                                         text = formatHostReachShort(hostUi, relaySnapshot, app.regions.main),
                                         style = YuyuType.facts,
@@ -2551,6 +2564,21 @@ private fun AccountSettingsSubScreen(
                                 onClick = { onNavigate(AppRoute.VerifyServerCertificate(activeInst.key)) },
                             )
                         }
+                    }
+                }
+                item(key = "acct_self_hosted_id") {
+                    val clipboard = LocalClipboardManager.current
+                    SettingsGroupSection(footer = YuyuTeamStrings.t("The person inviting you may ask for this.")) {
+                        SettingsItemRow(
+                            title = YuyuTeamStrings.t("Account ID"),
+                            subtitle = signedIn.profile.id,
+                            icon = YuyuIcon.User,
+                            trailing = { YuyuIconView(icon = YuyuIcon.Copy, size = 16.dp, tint = colors.ink3) },
+                            onClick = {
+                                clipboard.setText(AnnotatedString(signedIn.profile.id))
+                                app.showToast(YuyuStrings.t("Copied"))
+                            },
+                        )
                     }
                 }
                 item(key = "acct_self_hosted_sign_out") {
@@ -4069,6 +4097,7 @@ private fun NotificationsSettingsSubScreen(
     val supportsPromoted = remember { app.notifications.supportsPromotedLiveUpdates() }
     val oemEnv = remember { app.notifications.oemLiveEnvironment() }
     val requireBiometricForAllow by app.lock.confirmApprovals.collectAsState()
+    val appLockEnabled by app.lock.lockApp.collectAsState()
     var masterEnabled by remember { mutableStateOf(app.notifications.enabled) }
     var liveUpdates by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
     var keepAliveInBackground by remember { mutableStateOf(app.notifications.keepAliveInBackgroundEnabled) }
@@ -4238,24 +4267,15 @@ private fun NotificationsSettingsSubScreen(
                         title = if (YuyuStrings.isChinese()) "系统通知横幅与铃声" else "Channels, banners and sounds",
                         icon = YuyuIcon.Settings,
                         trailing = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                ConnectionStatusDot(
-                                    state = if (systemGranted) HostLinkVisual.Online else HostLinkVisual.Failed,
-                                    size = 7.dp,
-                                )
-                                Text(
-                                    text = if (systemGranted) {
-                                        if (YuyuStrings.isChinese()) "已允许" else "Allowed"
-                                    } else {
-                                        YuyuStrings.t("Off")
-                                    },
-                                    style = YuyuType.facts,
-                                    color = if (systemGranted) colors.ink2 else colors.danger,
-                                )
-                            }
+                            Text(
+                                text = if (systemGranted) {
+                                    if (YuyuStrings.isChinese()) "已允许" else "Allowed"
+                                } else {
+                                    YuyuStrings.t("Off")
+                                },
+                                style = YuyuType.facts,
+                                color = if (systemGranted) colors.ink2 else colors.danger,
+                            )
                         },
                         showExternal = true,
                         onClick = { openAppNotificationSettings(activity) },
@@ -4378,24 +4398,15 @@ private fun NotificationsSettingsSubScreen(
                                 },
                                 icon = YuyuIcon.Settings,
                                 trailing = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        ConnectionStatusDot(
-                                            state = if (promotedGranted) HostLinkVisual.Online else HostLinkVisual.Failed,
-                                            size = 7.dp,
-                                        )
-                                        Text(
-                                            text = if (promotedGranted) {
-                                                YuyuStrings.t("Allowed")
-                                            } else {
-                                                YuyuStrings.t("Off")
-                                            },
-                                            style = YuyuType.facts,
-                                            color = if (promotedGranted) colors.ink2 else colors.danger,
-                                        )
-                                    }
+                                    Text(
+                                        text = if (promotedGranted) {
+                                            YuyuStrings.t("Allowed")
+                                        } else {
+                                            YuyuStrings.t("Off")
+                                        },
+                                        style = YuyuType.facts,
+                                        color = if (promotedGranted) colors.ink2 else colors.danger,
+                                    )
                                 },
                                 showExternal = true,
                                 onClick = { OemLiveUpdates.openFluidCloudSettings(activity, oemEnv) },
@@ -4458,7 +4469,10 @@ private fun NotificationsSettingsSubScreen(
                         oemEnv = oemEnv,
                         appIcon = ui.appIcon,
                         hideLockScreenContent = hideLockScreenContent,
-                        requireBiometricForAllow = requireBiometricForAllow,
+                        requireBiometricForAllow = NotificationReplySupport.blocksExternalAllow(
+                            appLockEnabled = appLockEnabled,
+                            requireBiometricForAllow = requireBiometricForAllow,
+                        ),
                     )
                 } else {
                     YuyuCard(
@@ -5375,7 +5389,13 @@ private fun SecuritySettingsSubScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { app.lock.setLockDelaySeconds(sec) }
+                                    .clickable(enabled = !chosen) {
+                                        verifyAndRun(
+                                            if (YuyuStrings.isChinese()) "确认安全设置变更" else "Confirm security change",
+                                        ) {
+                                            app.lock.setLockDelaySeconds(sec)
+                                        }
+                                    }
                                     .padding(horizontal = 16.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

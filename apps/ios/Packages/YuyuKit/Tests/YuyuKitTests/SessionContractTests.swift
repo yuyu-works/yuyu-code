@@ -44,8 +44,8 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
   }
 
   /// Sent by the host and missing from the app's types. Take one out once a type has it.
-  private let summaryGaps: Set = ["routine", "effort", "modelWait", "stillRunning"]
-  private let snapshotGaps: Set = ["hostNow"]
+  private let summaryGaps: Set = ["routine", "effort", "modelWait", "userTurnAt"]
+  private let snapshotGaps: Set = ["epoch"]
   private let viewGaps: Set = ["acpSessionId", "role", "modelWait"]
 
   @Test func listsSessions() async throws {
@@ -85,6 +85,20 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
     #expect(summary.turnStartedAt == nil)
     #expect(summary.cache == nil)
     #expect(summary.bot == nil)
+  }
+
+  @Test func onlyAnIncrementalSessionListNamesDeletedDrafts() throws {
+    let full = SessionListSync(
+      delta: SessionListDelta(revision: 10, full: true, changed: [], removed: ["missing"]),
+      sessions: [], runState: false)
+    let incremental = SessionListSync(
+      delta: SessionListDelta(revision: 11, full: false, changed: [], removed: ["deleted"]),
+      sessions: [], runState: false)
+    let legacy = SessionListSync(delta: nil, sessions: [], runState: false)
+
+    #expect(full.explicitlyRemovedSessionIds.isEmpty)
+    #expect(incremental.explicitlyRemovedSessionIds == ["deleted"])
+    #expect(legacy.explicitlyRemovedSessionIds.isEmpty)
   }
 
   @Test(arguments: [false, true]) func createsASession(older: Bool) async throws {

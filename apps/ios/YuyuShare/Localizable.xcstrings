@@ -41,16 +41,6 @@
         }
       }
     },
-    "Add to draft": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "加入草稿"
-          }
-        }
-      }
-    },
     "Cancel": {
       "localizations": {
         "zh-Hans": {
@@ -225,42 +215,6 @@
         }
       }
     },
-    "Start a new session": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新建会话"
-          }
-        }
-      }
-    },
-    "Or add it to a recent session": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "或者加到最近的会话"
-          }
-        }
-      }
-    },
-    "Kettu puts this in the session's draft; you send it from there.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Yuyu Code puts this in the session's draft; you send it from there."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "鱼鱼 Code 会把它放进会话的草稿，你在那里发送。"
-          }
-        }
-      }
-    },
     "%@ is offline, so it isn't listed.": {
       "localizations": {
         "zh-Hans": {
@@ -283,26 +237,6 @@
     },
     "%@ %@": {
       "shouldTranslate": false
-    },
-    "Computer": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "电脑"
-          }
-        }
-      }
-    },
-    "Project": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "项目"
-          }
-        }
-      }
     },
     "Agent": {
       "localizations": {
@@ -799,6 +733,88 @@
     },
     "CPU": {
       "shouldTranslate": false
+    },
+    "Add to Kettu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add to Yuyu Code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加到鱼鱼 Code"
+          }
+        }
+      }
+    },
+    "Add": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入"
+          }
+        }
+      }
+    },
+    "New session in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新会话开在"
+          }
+        }
+      }
+    },
+    "Or add to": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "或者加到"
+          }
+        }
+      }
+    },
+    "All projects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部项目"
+          }
+        }
+      }
+    },
+    "It waits in the draft there. You send it from Kettu.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It waits in the draft there. You send it from Yuyu Code."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容会放进那里的草稿，由你在鱼鱼 Code 里发送。"
+          }
+        }
+      }
+    },
+    "Loading": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

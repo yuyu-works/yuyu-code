@@ -3,6 +3,7 @@
 import { preserveEditorLineBreaks } from './editor-text'
 import type { MediaFile, MediaGrant } from './media'
 import type { Platform } from './platform'
+import type { ShownEncoding } from './text-encoding'
 
 /** Paths are relative to the project's root, with `/` between segments on every platform. */
 export interface FileList {
@@ -28,6 +29,10 @@ export interface FileList {
   externalSymlinks?: string[]
   /** The project holds more files than FILE_LIST_LIMIT; the list stops there. */
   truncated: boolean
+  /** Names what the list holds, to ask with next time. Absent from a host without it. */
+  digest?: string
+  /** The list the caller asked with is still right, so it is left out and `paths` is empty. */
+  unchanged?: true
 }
 
 /** A folder's own files and folders, by their paths from the project's root. */
@@ -83,13 +88,22 @@ export interface OutsidePathStat {
 }
 
 export type FileContent =
-  // `version` is the SHA-256 of the bytes; `editable` is false when they are not valid UTF-8, or
-  // the file is one an agent keeps for itself.
-  | { kind: 'text'; path: string; size: number; text: string; version: string; editable: boolean }
+  // `version` is the SHA-256 of the bytes; `editable` is false when they are not valid UTF-8 or are
+  // shown in another encoding, since saving writes UTF-8, or the file is one an agent keeps for
+  // itself. `encoding` is left out by an older host and where it cannot be chosen.
+  | {
+      kind: 'text'
+      path: string
+      size: number
+      text: string
+      version: string
+      editable: boolean
+      encoding?: ShownEncoding
+    }
   // Named as media or a document and its first bytes say which kind: not read, but granted on the
   // media scheme.
   | { kind: 'media'; path: string; grant: MediaGrant }
-  | { kind: 'binary'; path: string; size: number }
+  | { kind: 'binary'; path: string; size: number; encoding?: ShownEncoding }
   // Larger than `limit`, which is FILE_READ_LIMIT (or HTML_PREVIEW_LIMIT for HTML files); not read.
   | { kind: 'too-large'; path: string; size: number; limit: number }
 

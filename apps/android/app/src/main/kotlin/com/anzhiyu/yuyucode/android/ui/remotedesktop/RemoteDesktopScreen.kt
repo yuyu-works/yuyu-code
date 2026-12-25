@@ -7,10 +7,13 @@ import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SplineBasedFloatDecayAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -54,6 +57,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +79,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -154,6 +160,9 @@ private val AmberBannerAccent = Color(0xFFFBBF24)
 private const val HINT_MS = 4_000L
 private const val CHROME_ANIMATION_MS = 200
 
+/** How long the computer may still say where the pointer was before the finger went up. */
+private const val CURSOR_ECHO_MS = 400L
+
 /**
  * Full-screen native Remote Desktop viewer backed by binary Data Lane (`rd/control` + `rd/video`),
  * WebRTC ICE/DataChannel P2P NAT traversal, dedicated video relay fallback,
@@ -189,13 +198,14 @@ fun RemoteDesktopScreen(
     val prefs = remember(context, isTablet) { RemoteDesktopPrefs(context, isTablet) }
     var touchMode by remember(host.id) { mutableStateOf(prefs.touchMode) }
     var pointerSpeed by remember(host.id) { mutableFloatStateOf(prefs.pointerSpeed) }
-    var mouseKeysShown by remember(host.id) { mutableStateOf(prefs.mouseKeysShown) }
+    var mouseKeysShown by remember(host.id, touchMode) { mutableStateOf(prefs.mouseKeysShown(touchMode)) }
     var localTouchLocked by remember(host.id) { mutableStateOf(false) }
     var panelOpen by remember(host.id) { mutableStateOf(false) }
     var keyboardOpen by remember(host.id) { mutableStateOf(false) }
 
     var viewport by remember(host.id) { mutableStateOf(TrackpadViewportState()) }
     var isLocalDragging by remember(host.id) { mutableStateOf(false) }
+    var lastTouchEndMs by remember(host.id) { mutableLongStateOf(0L) }
     var stickyModifiers by remember(host.id) { mutableStateOf(StickyModifierState()) }
 
     val confirmNode = rememberRelayConsent(host.id)
@@ -204,7 +214,9 @@ fun RemoteDesktopScreen(
             host = host,
             scope = scope,
             onRemoteCursorUpdate = { cursor ->
-                if (!isLocalDragging) {
+                // What the computer says while a finger moves the pointer, and just after, is where it was.
+                val echo = SystemClock.uptimeMillis() - lastTouchEndMs < CURSOR_ECHO_MS
+                if (!isLocalDragging && !echo) {
                     viewport = viewport.withRemoteCursor(
                         x = cursor.x.toFloat(),
                         y = cursor.y.toFloat(),
@@ -214,6 +226,7 @@ fun RemoteDesktopScreen(
             },
             onToast = { message -> app.showToast(message) },
             confirmRdRelay = confirmNode,
+            phoneClipboard = AndroidPhoneClipboard(context.applicationContext),
         )
     }
     val session by controller.uiState.collectAsState()
@@ -226,10 +239,12 @@ fun RemoteDesktopScreen(
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
 
     val latestCanControl = rememberUpdatedState(canControl)
-    val latestDesktopSize = rememberUpdatedState(session.videoWidth to session.videoHeight)
+    val latestIsMac = rememberUpdatedState(isMacHost)
     val input = remember(controller) {
         RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendInput)
     }
+    // It slows down like the lists of this device. That goes by dp, so it takes no density.
+    val scroll = remember(controller) { RemoteDesktopScroll(SplineBasedFloatDecayAnimationSpec(Density(1f))) }
 
     LaunchedEffect(controller) {
         controller.start()
@@ -297,6 +312,7 @@ fun RemoteDesktopScreen(
     }
 
     fun sendKey(key: RemoteKey, withArmed: Boolean = true) {
+        scroll.stop()
         val armed = if (withArmed) stickyModifiers.activeModifiers() else emptyList()
         input.send(
             RemoteDesktopInputEvent.Key(code = key.code, modifiers = (armed + key.modifiers).distinct()),
@@ -356,7 +372,17 @@ fun RemoteDesktopScreen(
                 true
             }
             .focusRequester(screenFocus)
-            .focusable(),
+            .focusable()
+            // Any touch stops a page that goes on by itself. The picture hears of its own ones first, and
+            // takes none for a tap that did.
+            .pointerInput(scroll) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val touches = awaitPointerEvent(PointerEventPass.Final).changes
+                        if (touches.any { it.changedToDownIgnoreConsumed() }) scroll.stop()
+                    }
+                }
+            },
         // Everything here is placed from the left edge, whichever way the language reads.
         contentAlignment = AbsoluteAlignment.TopLeft,
     ) {
@@ -461,18 +487,23 @@ fun RemoteDesktopScreen(
                     detectRemoteDesktopGestures(
                         coroutineScope = scope,
                         input = input,
+                        scroll = scroll,
                         getTouchMode = { touchMode },
                         getCanControl = { latestCanControl.value },
                         getPointerSpeed = { pointerSpeed },
                         getViewport = { viewport },
                         setViewport = { viewport = it },
                         getVideoRect = { latestVideoRect.value },
-                        getDesktopSize = { latestDesktopSize.value },
+                        getDisplay = { controller.uiState.value.activeDisplay },
+                        isMac = { latestIsMac.value },
                         getActiveModifiers = { stickyModifiers.activeModifiers() },
                         onConsumeOneShotModifiers = {
                             stickyModifiers = stickyModifiers.consumeOneShot()
                         },
-                        onSetLocalDragging = { isLocalDragging = it },
+                        onSetLocalDragging = { dragging ->
+                            if (isLocalDragging && !dragging) lastTouchEndMs = SystemClock.uptimeMillis()
+                            isLocalDragging = dragging
+                        },
                         onHapticTick = { haptics.segmentTick() },
                         onReadOnlyTouchAttempt = {
                             if (localTouchLocked) {
@@ -634,9 +665,13 @@ fun RemoteDesktopScreen(
                     onMouseKeysShown = { shown ->
                         haptics.toggle(shown)
                         mouseKeysShown = shown
-                        prefs.mouseKeysShown = shown
+                        prefs.setMouseKeysShown(touchMode, shown)
                     },
-                    onShortcut = { sendKey(shortcutKey(it, isMacHost)) },
+                    onShortcut = { shortcut ->
+                        if (shortcut != RemoteDesktopShortcut.PASTE || !controller.pasteFromPhone()) {
+                            sendKey(shortcutKey(shortcut, isMacHost))
+                        }
+                    },
                     onQuality = { controller.setQuality(it) },
                     onLocalCursor = { enabled ->
                         haptics.toggle(enabled)
@@ -668,6 +703,7 @@ fun RemoteDesktopScreen(
                     onModifiersChange = { stickyModifiers = it },
                     onKey = { code, held -> sendKey(RemoteKey(code, held)) },
                     onText = { text ->
+                        scroll.stop()
                         val typed = typedInput(text, stickyModifiers.activeModifiers())
                         typed.forEach(input::send)
                         // Words go over without an armed modifier, which waits for a key.
@@ -762,8 +798,9 @@ private fun RemoteDesktopPicture(
 }
 
 /** How this device last used Remote Desktop. It is remembered here and nowhere else. */
-private class RemoteDesktopPrefs(context: Context, private val tablet: Boolean) {
-    private val prefs = context.applicationContext.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
+internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private val tablet: Boolean) {
+    constructor(context: Context, tablet: Boolean) :
+        this(context.applicationContext.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE), tablet)
 
     /** A tablet is large enough to point at things with a finger, so it starts out that way. */
     var touchMode: RemoteDesktopTouchMode
@@ -781,9 +818,15 @@ private class RemoteDesktopPrefs(context: Context, private val tablet: Boolean) 
         get() = prefs.getFloat("pointer-speed", 1f).takeIf { it in PointerSpeeds } ?: 1f
         set(value) = prefs.edit { putFloat("pointer-speed", value) }
 
-    var mouseKeysShown: Boolean
-        get() = prefs.getBoolean("mouse-keys", true)
-        set(value) = prefs.edit { putBoolean("mouse-keys", value) }
+    /** Touch mode has no pointer for the keys to act at unless one asks for them, so there they start out hidden. */
+    fun mouseKeysShown(mode: RemoteDesktopTouchMode): Boolean =
+        prefs.getBoolean(mouseKeys(mode), mode == RemoteDesktopTouchMode.TRACKPAD)
+
+    fun setMouseKeysShown(mode: RemoteDesktopTouchMode, shown: Boolean) =
+        prefs.edit { putBoolean(mouseKeys(mode), shown) }
+
+    private fun mouseKeys(mode: RemoteDesktopTouchMode): String =
+        if (mode == RemoteDesktopTouchMode.DIRECT) "touch-mouse-keys" else "mouse-keys"
 }
 
 /**
@@ -920,7 +963,8 @@ private fun AmberBanner(icon: YuyuIcon, text: String, onDismiss: (() -> Unit)? =
             text = text,
             style = YuyuType.facts,
             color = HudInk,
-            maxLines = 3,
+            // Enough for the longest notice in English at the largest text size.
+            maxLines = 6,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
@@ -1447,7 +1491,20 @@ internal sealed interface RemoteDesktopFailure {
     }
 }
 
-internal fun localizedNoticeMessage(code: String, rawMessage: String): String = when (code) {
+internal fun localizedNoticeMessage(code: String, hostName: String): String = when (code) {
+    "screen_saver_view_only" -> YuyuStrings.tf(
+        "The screen saver on %@ is on. This phone only watches, so Kettu leaves it on. The picture appears by itself when it ends.",
+        hostName,
+    )
+    "screen_saver_protected" -> YuyuStrings.tf(
+        "The screen saver on %@ is on and asks for a sign-in there, so Kettu can’t close it. The picture appears by itself once someone signs in.",
+        hostName,
+    )
+    "screen_saver_active" -> YuyuStrings.tf(
+        "The screen saver on %@ is on and Kettu couldn’t close it. The picture appears by itself when it ends.",
+        hostName,
+    )
+    "screen_locked" -> YuyuStrings.tf("%@ is locked. Unlock it at the computer itself.", hostName)
     "uipi_blocked" -> YuyuStrings.t(
         "Windows blocked input to an elevated administrator window. Interact with it on the computer directly.",
     )
@@ -1465,7 +1522,10 @@ internal fun localizedNoticeMessage(code: String, rawMessage: String): String = 
         "No active display is available on the host computer.",
         "电脑上没有可用的活动显示器。",
     )
-    else -> rawMessage.ifBlank { code }
+    "display_waiting" -> YuyuStrings.t("Waiting for this display's picture…")
+    else -> YuyuStrings.t(
+        "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.",
+    )
 }
 
 private fun localizedWithChineseFallback(key: String, zhFallback: String): String {

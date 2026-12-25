@@ -7,6 +7,7 @@ import type { BotGrantAsk, BotGrantRef } from './bots'
 export type BotSettingsPageId =
   | 'role'
   | 'agent'
+  | 'tools'
   | 'projects'
   | 'ssh'
   | 'space'
@@ -14,7 +15,6 @@ export type BotSettingsPageId =
   | 'webhooks'
   | 'routines'
   | 'bots'
-  | 'fences'
   | 'notifications'
   | 'limits'
   | 'computer'
@@ -22,9 +22,9 @@ export type BotSettingsPageId =
 
 /** The left list's groups, a hairline between each. */
 export const BOT_SETTINGS_PAGE_GROUPS: readonly (readonly BotSettingsPageId[])[] = [
-  ['role', 'agent'],
+  ['role', 'agent', 'tools'],
   ['projects', 'ssh', 'space'],
-  ['channels', 'webhooks', 'routines', 'bots', 'fences'],
+  ['channels', 'webhooks', 'routines', 'bots'],
   ['notifications', 'limits', 'computer', 'lifecycle'],
 ]
 
@@ -56,6 +56,7 @@ export function resolveBotSettingsPage(page: string | null | undefined): BotSett
     case 'triggers':
     case 'entries':
     case 'callers':
+    case 'fences':
       return 'channels'
     case 'collab':
       return 'bots'

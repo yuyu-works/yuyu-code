@@ -424,6 +424,25 @@ final class FakeRelays: Sendable {
   /// answer to the handshake, the welcome, then each pong.
   let paces = Mutex<[String: (usual: Duration, heldUp: [Duration])]>([:])
 
+  /// What the path clock shows, once `usePathClock()` was called.
+  private let pathClock = Mutex<ContinuousClock.Instant?>(nil)
+
+  /// Has what the host sends arrive at once, and a clock of its own go on by as long as each message
+  /// takes, so round trips timed by it are as `paces` says however busy the machine is.
+  func usePathClock() -> @Sendable () -> ContinuousClock.Instant {
+    let start = ContinuousClock.now
+    pathClock.withLock { $0 = start }
+    return { [self] in pathClock.withLock { $0 ?? start } }
+  }
+
+  /// Whether the path clock is used, which has then gone on by `trip`.
+  fileprivate func passes(_ trip: Duration) -> Bool {
+    pathClock.withLock { clock in
+      clock = clock.map { $0 + trip }
+      return clock != nil
+    }
+  }
+
   func pace(_ origin: String) -> Duration {
     let paced = paces.withLock { paces -> Duration? in
       guard let pace = paces[origin] else { return nil }
@@ -546,13 +565,16 @@ final class FakeRelaySocket: RelaySocket {
     deliver(.text(#"{"type":"joined"}"#))
     // A message takes as long as the path is when it goes, however many are on their way; none
     // overtakes another.
-    let (sent, line) = AsyncStream.makeStream(of: (data: Data, due: ContinuousClock.Instant).self)
+    let (sent, line) = AsyncStream.makeStream(of: (data: Data, trip: Duration, due: ContinuousClock.Instant).self)
     Task {
-      while let data = try? await peer.receive() { line.yield((data, .now + relays.pace(origin))) }
+      while let data = try? await peer.receive() {
+        let trip = relays.pace(origin)
+        line.yield((data, trip, .now + trip))
+      }
       line.finish()
     }
-    for await (data, due) in sent {
-      if due > .now { try? await Task.sleep(until: due) }
+    for await (data, trip, due) in sent {
+      if !relays.passes(trip), due > .now { try? await Task.sleep(until: due) }
       deliver(.data(data))
     }
     end(1000)
@@ -605,6 +627,40 @@ final class FakeRelaySocket: RelaySocket {
     }
     peer?.close()
     waiting?.resume(throwing: RelaySocketClosed(code: code))
+  }
+}
+
+/// Holds an answer back while it is shut, so a test decides how long one takes.
+final class Latch: Sendable {
+  private struct State {
+    var isShut = false
+    var waiting: [CheckedContinuation<Void, Never>] = []
+  }
+
+  private let state = Mutex(State())
+
+  /// How many wait for it to open.
+  var held: Int { state.withLock { $0.waiting.count } }
+
+  func shut() { state.withLock { $0.isShut = true } }
+
+  func open() {
+    let waiting = state.withLock { state in
+      defer { state = State() }
+      return state.waiting
+    }
+    for waiter in waiting { waiter.resume() }
+  }
+
+  /// Returns once it is open. A caller that is cancelled waits on, as for an answer others wait for too.
+  func pass() async {
+    await withCheckedContinuation { waiter in
+      let isShut = state.withLock { state in
+        if state.isShut { state.waiting.append(waiter) }
+        return state.isShut
+      }
+      if !isShut { waiter.resume() }
+    }
   }
 }
 
@@ -736,6 +792,8 @@ private final class RelaySetup: Sendable {
   let relays = FakeRelays()
   let tokens = Mutex<[String?]>(["token-a"])
   let refusedTokens = Mutex<[String?]>([])
+  /// The account service, which gives the tokens.
+  let service = Latch()
   let directUp = Mutex(true)
   /// Whether the relay is turned on on this device.
   let relayOn = Mutex(true)
@@ -754,6 +812,7 @@ private final class RelaySetup: Sendable {
       main: mainRelay,
       token: { [self] refused in
         refusedTokens.withLock { $0.append(refused) }
+        await service.pass()
         return tokens.withLock { list in
           if refused != nil && list.count > 1 { list.removeFirst() }
           return list.first ?? nil
@@ -1019,6 +1078,199 @@ private final class RelaySetup: Sendable {
   }
 }
 
+/// A device whose token for the relay ran out, as after a while away, while the account service
+/// takes long over the next one.
+@Suite struct RelayTokenWaits {
+  private static let relayed = HostReach.relay(origin: mainRelay, region: nil, own: false)
+
+  /// A round here is shorter than the wait for a token, and still long enough for a busy test run.
+  private var timing: RemoteChannel.Timing {
+    var timing = fastTiming
+    timing.attempt = .seconds(1)
+    timing.reconnecting = .seconds(1)
+    return timing
+  }
+
+  /// Waits longer than a round, and than a drop shows as reconnecting.
+  private func outlastARound() async throws { try await Task.sleep(for: timing.attempt * 1.3) }
+
+  @Test func connectsOnceItHasTheTokenAndShowsNoFailureMeanwhile() async throws {
+    let setup = await RelaySetup()
+    await setup.base.host.useRelay(setup.hostRelay)
+    setup.service.shut()
+    let channel = setup.channel(timing: timing, account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    try await waitFor { setup.service.held == 1 }
+    try await outlastARound()
+    #expect(recorder.states == [.connecting])
+    setup.service.open()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.states == [.connecting, .connected])
+
+    // The same after a drop, which only shows as unreachable once it lasted.
+    setup.service.shut()
+    await setup.base.host.drop()
+    try await waitFor { setup.service.held == 1 }
+    try await outlastARound()
+    #expect(recorder.states == [.connecting, .connected, .reconnecting])
+    setup.service.open()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.states == [.connecting, .connected, .reconnecting, .connected])
+    #expect(recorder.reaches == [Self.relayed, Self.relayed])
+    await channel.stop()
+  }
+
+  @Test func waitsAsLongForTheNextTokenWhenTheRelayRefusesTheFirst() async throws {
+    let setup = await RelaySetup()
+    setup.tokens.withLock { $0 = ["revoked", "token-a"] }
+    setup.service.shut()
+    let channel = setup.channel(timing: timing, account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    try await waitFor { setup.service.held == 1 }
+    setup.service.open()
+    setup.service.shut()
+    try await waitFor { setup.service.held == 1 }
+    #expect(setup.refusedTokens.withLock { $0 } == [nil, "revoked"])
+    try await outlastARound()
+    #expect(recorder.states == [.connecting])
+    setup.service.open()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.states == [.connecting, .connected])
+    #expect(setup.relays.connects.map(\.token) == ["revoked", "token-a"])
+    await channel.stop()
+  }
+
+  @Test func showsTheHostAsUnreachableOnceNoTokenIsToBeHad() async throws {
+    let setup = await RelaySetup()
+    await setup.base.host.useRelay(setup.hostRelay)
+    let channel = setup.channel(timing: timing, account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+
+    setup.tokens.withLock { $0 = [nil] }
+    setup.service.shut()
+    await setup.base.host.drop()
+    try await waitFor { setup.service.held == 1 }
+    try await outlastARound()
+    #expect(recorder.states.last == .reconnecting)
+    // The account service gives up, and takes as long over the next round's.
+    setup.service.open()
+    setup.service.shut()
+    try await recorder.until { $0.states.last == .unreachable }
+    // The account is signed in, so signing in would not help.
+    #expect(recorder.reaches.last == .missed(relay: .unreachable))
+
+    // Nor does a round after it show anything else until it has a token.
+    try await waitFor { setup.service.held == 1 }
+    try await outlastARound()
+    #expect(recorder.states == [.connecting, .connected, .reconnecting, .unreachable])
+    setup.tokens.withLock { $0 = ["token-a"] }
+    setup.service.open()
+    try await recorder.until { $0.states.last == .connected }
+    await channel.stop()
+  }
+
+  @Test func saysWhyTheRelayDidNotReachTheHostAfterTheWaitToo() async throws {
+    let setup = await RelaySetup()
+    setup.relays.offline(setup.hostRelay.id)
+    setup.service.shut()
+    let channel = setup.channel(timing: timing, account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    try await waitFor { setup.service.held == 1 }
+    try await outlastARound()
+    setup.service.open()
+    try await recorder.until { $0.states.last == .hostOffline(since: nil) }
+    #expect(recorder.states == [.connecting, .hostOffline(since: nil)])
+    #expect(recorder.reaches.first == .missed(relay: .hostOffline))
+    await channel.stop()
+  }
+
+  @Test func showsADropAsUnreachableOnceItLastedTheWaitAside() async throws {
+    let setup = await RelaySetup()
+    await setup.base.host.useRelay(setup.hostRelay)
+    var timing = self.timing
+    timing.attempt = .seconds(10)
+    let channel = setup.channel(timing: timing, account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    setup.relays.set(.silent, for: mainRelay)
+    setup.service.shut()
+    await setup.base.host.drop()
+    try await waitFor { setup.service.held == 1 }
+    try await Task.sleep(for: timing.reconnecting * 1.3)
+    #expect(recorder.states == [.connecting, .connected, .reconnecting])
+    setup.service.open()
+    // Long before the round ends, in which the relay says nothing.
+    try await waitFor(within: .seconds(5)) { recorder.states.last == .unreachable }
+    await channel.stop()
+  }
+
+  @Test func dialsNoRelayThatWasTurnedOffDuringTheWait() async throws {
+    let setup = await RelaySetup()
+    setup.service.shut()
+    let channel = setup.channel(timing: timing, account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    try await waitFor { setup.service.held == 1 }
+    setup.relayOn.withLock { $0 = false }
+    setup.service.open()
+    try await recorder.until { $0.states.last == .unreachable }
+    #expect(setup.relays.opened.isEmpty)
+    await channel.stop()
+  }
+
+  @Test func connectsDirectlyAtOnceWhileTheRelayWaits() async throws {
+    let loopback = DirectAddress(host: "127.0.0.1", port: 47123)
+    let setup = await RelaySetup(addresses: [loopback])
+    await setup.base.host.useRelay(setup.hostRelay)
+    setup.service.shut()
+    let channel = setup.channel(timing: timing, account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    try #require(recorder.reaches == [.direct(loopback)])
+
+    // Nor does another dial, as on another network, wait for what the one before asked for.
+    setup.directUp.withLock { $0 = false }
+    await setup.base.host.drop()
+    try await recorder.until { $0.states.last == .reconnecting }
+    setup.directUp.withLock { $0 = true }
+    await channel.networkChanged()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.states == [.connecting, .connected, .reconnecting, .connected])
+    #expect(setup.relays.opened.isEmpty)
+    setup.service.open()
+    await channel.stop()
+  }
+
+  @Test func givesAnAddressNoMoreTimeThanARoundHas() async throws {
+    let setup = await RelaySetup(addresses: [DirectAddress(host: "192.0.2.1", port: 47123)])
+    setup.service.shut()
+    var known = setup.base.known
+    known.relay = setup.hostRelay
+    let dialed = Mutex(0)
+    let givenUp = Mutex(0)
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [device = setup.base.device] in device }, store: setup.base.store, relay: setup.access,
+      account: { "account-a" }, timing: timing,
+      connect: { _ in
+        dialed.withLock { $0 += 1 }
+        defer { givenUp.withLock { $0 += 1 } }
+        // An address nobody answers at.
+        try await Task.sleep(for: .seconds(60))
+        throw TransportError.closed
+      })
+    let recorder = Recorder(channel.messages())
+    try await waitFor { dialed.withLock { $0 } == 1 && setup.service.held == 1 }
+    try await waitFor(within: .seconds(5)) { givenUp.withLock { $0 } == 1 }
+    #expect(recorder.states == [.connecting])
+    setup.service.open()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.states == [.connecting, .connected])
+    #expect(recorder.reaches == [Self.relayed])
+    await channel.stop()
+  }
+}
+
 /// A channel to a host on the relay that keeps device sessions, connected through the relay alone
 /// while the host's direct address does not answer. The relay is slower, as a path through one is.
 private struct MoveSetup: Sendable {
@@ -1036,7 +1288,8 @@ private struct MoveSetup: Sendable {
     listening: Bool = true, standby: Bool = false, timing: RemoteChannel.Timing = fastTiming
   ) async throws -> MoveSetup {
     let setup = await RelaySetup(addresses: [loopback])
-    setup.relays.latency.withLock { $0 = .milliseconds(100) }
+    // Slow enough that the direct path still wins when the machine stalls for over 100 ms.
+    setup.relays.latency.withLock { $0 = .milliseconds(200) }
     await setup.base.host.useRelay(setup.hostRelay)
     await setup.base.host.listen(at: listening ? [loopback] : [])
     await setup.base.host.speak(3)
@@ -1056,7 +1309,10 @@ private struct MoveSetup: Sendable {
 
 @Suite struct DirectMoves {
   @Test func movesTheSessionToADirectConnectionAndBackToTheRelayWhenItDrops() async throws {
-    let t = try await MoveSetup.onTheRelay()
+    var timing = fastTiming
+    // However long the way back to the relay takes, the host does not count as offline meanwhile.
+    timing.reconnecting = patience
+    let t = try await MoveSetup.onTheRelay(timing: timing)
     // A request the host read and answered, its answer still on its way when the device moves.
     await t.host.mute(true)
     let pending = Task { try await t.channel.request("echo", "kept") }
@@ -1389,23 +1645,27 @@ private struct MoveSetup: Sendable {
   }
 
   @Test func comparesForTwoSlowPingsInARowNotForOne() async throws {
-    // A ping is slow from 400 ms on, which leaves a busy machine 200 ms to be late by.
-    pace(regionRelay, .milliseconds(200))
-    pace(mainRelay, .milliseconds(600))
+    // So long that no limit the channel sets by a round trip runs out in real time. A ping is slow
+    // from two minutes on.
+    pace(regionRelay, .seconds(60))
+    pace(mainRelay, .seconds(3600))
     var timing = timing
-    // A ping goes every second.
+    timing.now = setup.relays.usePathClock()
+    // An idle connection pings this often, as each ping's answer is looked for only then.
     timing.quiet = .milliseconds(100)
-    timing.answer = .seconds(1)
+    timing.answer = .seconds(3)
     let (channel, recorder) = try await connect(timing)
     // The answer to the ping that the connection begins with comes before this.
     #expect(try await channel.request("echo", 0) == 0)
 
-    pace(regionRelay, .milliseconds(200), heldUp: [.milliseconds(700)])
-    try await waitFor(within: .seconds(8)) { waiting == 0 }
-    try await Task.sleep(for: .milliseconds(1200))
+    let pings = await setup.base.host.pings
+    pace(regionRelay, .seconds(60), heldUp: [.seconds(600)])
+    // The slow one and the one that checks it, whose answer comes before that to the request.
+    try await waitFor(within: .seconds(8)) { await setup.base.host.pings >= pings + 2 }
+    #expect(try await channel.request("echo", 1) == 1)
     #expect(tries == 0)
 
-    pace(regionRelay, .milliseconds(200), heldUp: [.milliseconds(700), .milliseconds(700)])
+    pace(regionRelay, .seconds(60), heldUp: [.seconds(600), .seconds(600)])
     try await waitFor(within: .seconds(8)) { waiting == 0 }
     try await waitFor(within: .seconds(8)) { tries == 1 }
     #expect(recorder.reaches == [Self.here])
@@ -1576,7 +1836,7 @@ private struct MoveSetup: Sendable {
     let asked = ContinuousClock.now
     #expect(try await channel.request("echo", "rescued") == "rescued")
     #expect(ContinuousClock.now - asked < .seconds(1))
-    #expect(recorder.reaches.last == Self.there)
+    try await recorder.until { $0.reaches.last == Self.there }
     #expect(recorder.states == [.connecting, .connected])
     await comparing.value
     await channel.stop()
@@ -1667,14 +1927,15 @@ extension RemoteChannel {
   }
 
   @Test func staysOnceTheDesktopClosedWhereNoOtherRelayIsFaster() async throws {
-    let (channel, recorder) = try await connect(beside: 250)
+    // One as long as `here` would win on a machine busy enough to hold up both times taken of that.
+    let (channel, recorder) = try await connect(beside: 500)
     let (desktop, _) = try await channel.openDesktop()
     let tried = tries
     await channel.comparePaths()
     await channel.releaseRD(desktop)
     // Once, and again as a relay never timed before may only have been held up.
-    try await waitFor { tries == tried + 2 }
-    try await Task.sleep(for: .milliseconds(500))
+    try await waitFor(within: .seconds(8)) { tries == tried + 2 }
+    try await Task.sleep(for: .seconds(1))
     #expect(tries == tried + 2)
     #expect(recorder.reaches == [Self.here])
     await channel.stop()
@@ -1802,6 +2063,24 @@ extension RemoteChannel {
       try await pairing(setup, code: code(setup, secret: secret)).pair()
     }
     #expect(setup.base.store.hosts.isEmpty)
+  }
+
+  @Test func countsTheWaitForATokenInTheTimePairingHas() async throws {
+    let setup = await RelaySetup()
+    let secret = Data(repeating: 9, count: 32)
+    await setup.base.host.open(code: secret)
+    setup.service.shut()
+    var timing = fastTiming
+    timing.pairing = .seconds(1)
+    let channel = pairing(setup, code: code(setup, secret: secret), timing: timing)
+    let ended = Mutex<PairingError?>(nil)
+    let waiting = Task {
+      do { _ = try await channel.pair() } catch { ended.withLock { $0 = error as? PairingError } }
+    }
+    try await waitFor(within: .seconds(5)) { ended.withLock { $0 } != nil }
+    #expect(ended.withLock { $0 } == .unreachable)
+    setup.service.open()
+    await waiting.value
   }
 
   @Test func reachesAHostOnItsOwnRelayWithNoTokenSignedOutAndWithTheKettuRelayOff() async throws {
@@ -1946,7 +2225,7 @@ extension RemoteChannel {
     #expect(timing.waitingAnswer == .seconds(3))
     #expect(timing.relayWaitingQuiet == .seconds(3))
     #expect(timing.relayWaitingEarlyCompare == .seconds(2))
-    #expect(timing.relayWaitingAnswer == .seconds(6))
+    #expect(timing.relayWaitingAnswer == .seconds(12))
   }
 
   @Test func triggersEarlyCompareOnStalledRelayRequestAndRescuesSessionWithoutDrop() async throws {
@@ -2048,6 +2327,35 @@ extension RemoteChannel {
     #expect(elapsed >= .milliseconds(240))
     #expect(elapsed < .seconds(2))
     pending.cancel()
+    await channel.stop()
+  }
+
+  /// The default waits on a relay, 20 times as fast.
+  private static var twentyfold: RemoteChannel.Timing {
+    let usual = RemoteChannel.Timing()
+    var timing = fastTiming
+    timing.quiet = usual.quiet / 20
+    timing.answer = usual.answer / 20
+    timing.relayWaitingQuiet = usual.relayWaitingQuiet / 20
+    timing.relayWaitingEarlyCompare = usual.relayWaitingEarlyCompare / 20
+    timing.relayWaitingAnswer = usual.relayWaitingAnswer / 20
+    return timing
+  }
+
+  /// A packet lost several times in a row holds up all behind it for 12 s, on the only relay there
+  /// is; then everything comes, in order. The line works, so nothing is to show.
+  @Test func showsNoDropWhenTheOnlyRelayStallsForTwelveSeconds() async throws {
+    let setup = await RelaySetup()
+    await setup.base.host.useRelay(setup.hostRelay)
+    await setup.base.host.speak(3)
+    let channel = setup.channel(timing: Self.twentyfold)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(try await channel.request("echo", "before") == "before")
+
+    setup.relays.paces.withLock { $0[mainRelay] = (usual: .zero, heldUp: [.milliseconds(600)]) }
+    #expect(try await channel.request("echo", "held up") == "held up")
+    #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
 

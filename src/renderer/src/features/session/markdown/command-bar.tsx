@@ -37,6 +37,7 @@ import {
   type ReplyRun,
 } from '@renderer/stores/reply-runs'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import {
   interruptTerminal,
   loadTerminals,
@@ -65,9 +66,11 @@ export function CommandBar({
   platform: Platform
 }) {
   const { t } = useTranslation('session')
-  const command = blockCommand(code, language)
+  const { copy, run: whole } = blockCommand(code, language)
+  const command = whole ?? ''
   const transcript = isTranscript(language)
   const projectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath)
+  const kept = useKeptPage(sessionId)
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId)
   const hostId = sessionHost(sessionId)
   const allowed = useTerminalAllowed(projectPath ?? '')
@@ -82,7 +85,7 @@ export function CommandBar({
   const agent = agentId !== undefined ? agentName(agentId, hostId) : ''
 
   const start = async (notify: boolean) => {
-    if (projectPath === undefined) return
+    if (pageIsKept(sessionId) || projectPath === undefined) return
     replyRunStarting(key, true)
     replyRunProblem(key, null)
     try {
@@ -125,12 +128,13 @@ export function CommandBar({
           />
         </div>
         <div className="command-bar-actions">
-          <BlockCopy text={command} label={t('block.copy')} />
+          <BlockCopy text={copy} label={t('block.copy')} />
           {runnable && !run && (
             <RunButton
               agent={agent}
               follows={follows}
               starting={starting}
+              disabled={kept}
               menuOpen={menuOpen}
               onMenuOpenChange={setMenuOpen}
               onRun={(notify) => void start(notify)}
@@ -142,13 +146,14 @@ export function CommandBar({
       {run && (
         <RunArea
           run={run}
-          canRun={runnable && !starting}
+          canRun={runnable && !starting && !kept}
           onRunAgain={() => void start(follows && run.notify)}
         />
       )}
       {problem && (
         <p className="command-bar-problem" role="alert">
           {problem}
+          {!run && <BlockCopy text={command} label={t('block.copy')} />}
         </p>
       )}
     </div>
@@ -163,6 +168,7 @@ function RunButton({
   agent,
   follows,
   starting,
+  disabled,
   menuOpen,
   onMenuOpenChange,
   onRun,
@@ -171,6 +177,7 @@ function RunButton({
   agent: string
   follows: boolean
   starting: boolean
+  disabled: boolean
   menuOpen: boolean
   onMenuOpenChange: (open: boolean) => void
   onRun: (notify: boolean) => void
@@ -182,7 +189,7 @@ function RunButton({
       <button
         type="button"
         className="command-run-button__go"
-        disabled={starting}
+        disabled={starting || disabled}
         onClick={() => onRun(follows)}
       >
         <HugeiconsIcon icon={PlayIcon} strokeWidth={1.9} aria-hidden />
@@ -195,7 +202,7 @@ function RunButton({
               type="button"
               className="command-run-button__more"
               aria-label={t('command.more')}
-              disabled={starting}
+              disabled={starting || disabled}
             />
           }
         >
@@ -209,12 +216,14 @@ function RunButton({
                 tone="run"
                 label={t('command.run')}
                 note={t('command.runNote', { agent })}
+                disabled={disabled}
                 onClick={() => onRun(true)}
               />
               <MenuEntry
                 icon={ComputerTerminal01Icon}
                 label={t('command.runOnly')}
                 note={t('command.runOnlyNote', { agent })}
+                disabled={disabled}
                 onClick={() => onRun(false)}
               />
               <DropdownMenuSeparator />
@@ -237,16 +246,18 @@ function MenuEntry({
   tone,
   label,
   note,
+  disabled = false,
   onClick,
 }: {
   icon: IconSvgElement
   tone?: 'run'
   label: string
   note: string
+  disabled?: boolean
   onClick: () => void
 }) {
   return (
-    <DropdownMenuItem onClick={onClick} className="items-start py-1.5">
+    <DropdownMenuItem disabled={disabled} onClick={onClick} className="items-start py-1.5">
       <HugeiconsIcon
         icon={icon}
         strokeWidth={1.9}
@@ -261,7 +272,7 @@ function MenuEntry({
   )
 }
 
-type RunState = 'running' | 'password' | 'ended' | 'gone'
+type RunState = 'running' | 'held' | 'password' | 'ended' | 'gone'
 
 /** Under the bar once it ran: one line of state with its actions, and the terminal's last lines. */
 function RunArea({
@@ -282,7 +293,9 @@ function RunArea({
         ? 'password'
         : run.endedAt !== null || terminal.exitCode !== null
           ? 'ended'
-          : 'running'
+          : terminal.commandHeld
+            ? 'held'
+            : 'running'
   const name = terminal ? (terminal.name ?? (terminal.title || terminal.shell)) : ''
   const exitCode = terminal?.exitCode ?? null
   const took = run.endedAt === null ? null : duration(run.endedAt - run.startedAt)
@@ -310,6 +323,17 @@ function RunArea({
           <RunAction icon={LinkSquare02Icon} label={t('command.openTerminal')} onClick={open} />
           <RunAction icon={StopCircleIcon} label={t('command.stop')} onClick={stop} danger />
         </>
+      )
+      break
+    case 'held':
+      line = (
+        <>
+          <HugeiconsIcon icon={KeyboardIcon} strokeWidth={1.9} aria-hidden />
+          <b>{t('command.state.held')}</b>
+        </>
+      )
+      actions = (
+        <RunAction icon={LinkSquare02Icon} label={t('command.openTerminal')} onClick={open} ask />
       )
       break
     case 'password':
@@ -359,7 +383,8 @@ function RunArea({
       actions = again
   }
 
-  const tail = (state === 'running' || state === 'password') && run.tail !== '' ? run.tail : null
+  const live = state === 'running' || state === 'held' || state === 'password'
+  const tail = live && run.tail !== '' ? run.tail : null
   return (
     <div
       className="command-run"

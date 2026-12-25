@@ -16,7 +16,6 @@ import {
   formatHookFailureMarkdown,
   formatHookFailureTitle,
 } from '@shared/hook-failure'
-import { canonicalClaudeModel } from '@shared/agents'
 import { yuyuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { agentEntryBefore } from '../artifacts/entries'
@@ -50,6 +49,7 @@ import {
   toLf,
   toolEffects,
   sanitizeModelRetryError,
+  taskNotification,
   toolEntryId,
   withoutAhead,
   type MapperContext,
@@ -58,6 +58,7 @@ import {
   type SubagentState,
 } from '../session-updates'
 import type {
+  ApiUsage,
   AssistantMessage,
   ContentBlock,
   MessageOrigin,
@@ -67,6 +68,7 @@ import type {
   StoredMessage,
   StreamEvent,
   SystemMessage,
+  ThinkingTokensMessage,
   ToolResultBlock,
   ToolUseBlock,
   ToolUseSummaryMessage,
@@ -75,7 +77,10 @@ import type {
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
+import { backgroundKind, readsOutput } from './background-kind'
 import type { ResolvedContextWindow } from './compact-window'
+import { claudeModelName } from './model-rows'
+import { ThinkingTokens } from './thinking-tokens'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
 
 /** When a main-thread request went out and started its output, and its output tokens. */
@@ -228,24 +233,6 @@ const TASK_TITLE_LIMIT = 300
 const TASK_SUMMARY_LIMIT = 1000
 const TASK_COMMAND_LIMIT = 2000
 
-/** 将 Claude Code 的任务类型映射到任务面板分类；原生子代理返回 null（走独立会话）。 */
-function backgroundKind(
-  taskType: unknown,
-  toolName?: string,
-  taskKind?: unknown,
-): BackgroundTaskView['kind'] | null {
-  const type = typeof taskType === 'string' ? taskType.toLowerCase() : ''
-  const explicitKind = typeof taskKind === 'string' ? taskKind.toLowerCase() : ''
-  if (type === 'local_agent' || type === 'subagent') return null
-  // 内置 Monitor 工具在线上发送 task_type: 'local_bash'，需结合工具名或 kind 映射为 monitor。
-  if (toolName === 'Monitor' || explicitKind === 'monitor' || type.includes('monitor')) {
-    return 'monitor'
-  }
-  if (type.includes('bash') || type.includes('shell')) return 'shell'
-  if (type.includes('workflow')) return 'workflow'
-  return 'other'
-}
-
 function clip(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1)}\u2026` : text
 }
@@ -293,15 +280,6 @@ interface StreamLane {
   messageId: string | null
   entryIds: Partial<Record<'agent' | 'thought', string>>
   streamed: Set<'agent' | 'thought'>
-}
-
-/** A model id as Anthropic writes the name, such as `Opus 5.6`; another id stays as it is. */
-function claudeModelName(id: string): string {
-  const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(canonicalClaudeModel(id))
-  if (!match) return id
-  const [, family, major, minor] = match
-  const version = minor === undefined ? major : `${major}.${minor}`
-  return `${family!.charAt(0).toUpperCase()}${family!.slice(1)} ${version}`
 }
 
 /** Why safeguards refused, in Kettu's words, then in the API's when it explains itself. */
@@ -399,6 +377,7 @@ export class ClaudeMapper {
   private readonly failedHooks = new Map<string, { entryId: string; count: number }>()
   /** A refusal no other model took over, until the message that says what to do about it. */
   private refusal: { entryId: string | null; reasons: string[] } | null = null
+  private readonly thinking: ThinkingTokens
 
   constructor(
     /** The session's own id, Claude Code's. */
@@ -411,7 +390,9 @@ export class ClaudeMapper {
     }),
     /** The folder Claude Code keeps its Plan mode plans in, outside the project; null if unknown. */
     private readonly plans: string | null = null,
-  ) {}
+  ) {
+    this.thinking = new ThinkingTokens(sessionId, (id) => this.running.has(id))
+  }
 
   /** The session a message belongs to: a subagent's, or this one. */
   private route(message: { agent_id?: string; parent_tool_use_id?: string | null }): string {
@@ -422,6 +403,16 @@ export class ClaudeMapper {
 
   /** What one live message adds to the sessions it belongs to; null for one Kettu does not know. */
   live(message: SdkMessage): Delivery[] | null {
+    const ended = this.thinking.follow(message, this.route(message as StreamEvent))
+    const deliveries = this.mapped(message)
+    return ended.length > 0 ? [...ended, ...(deliveries ?? [])] : deliveries
+  }
+
+  private thinkingTokens(message: ThinkingTokensMessage): Delivery[] {
+    return this.thinking.estimate(message, this.route(message))
+  }
+
+  private mapped(message: SdkMessage): Delivery[] | null {
     switch (message.type) {
       case 'stream_event':
         return this.streamEvent(message as StreamEvent)
@@ -576,9 +567,11 @@ export class ClaudeMapper {
         return [ended, this.artifactWrite(sessionId, write, 'done')]
       }
       case 'message_delta': {
-        const tokens = event.usage?.output_tokens
-        if (lane === '' && this.timing && typeof tokens === 'number') this.timing.tokens = tokens
-        return []
+        const { usage } = event
+        if (lane !== '' || !this.timing || !usage) return []
+        const tokens = usage.output_tokens
+        if (typeof tokens === 'number') this.timing.tokens = tokens
+        return [{ sessionId, map: (ctx) => this.requestCounts(ctx, usage) }]
       }
       case 'message_stop': {
         const timing = this.timing
@@ -652,7 +645,7 @@ export class ClaudeMapper {
     const used = counted === 0 && (previous?.used ?? 0) > 0 ? null : counted
     const counts = !ctx.cancelling
     if (used === null && !counts) return out
-    const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+    const size = window?.size ?? previous?.size ?? 0
     const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     out.patches.push({
       op: 'session.update',
@@ -855,7 +848,8 @@ export class ClaudeMapper {
     const out = output()
     const session = ctx.thread.session
     const sentAt = latestTime(timing.sentAt, session.turnStartedAt)
-    const sample = timeRequest(timing.tokens, sentAt, timing.startedAt, endedAt)
+    // message_start comes before any thinking, so nothing was written ahead of it.
+    const sample = timeRequest(timing.tokens, sentAt, timing.startedAt, endedAt, 0)
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     const last = session.lastRequest
     const lastRequest =
@@ -882,6 +876,29 @@ export class ClaudeMapper {
         },
       })
     }
+    return out
+  }
+
+  /**
+   * The latest request's input as its end counts it: a compatible gateway may start with an
+   * estimate. Counts it leaves out stay, and zero is a count. Only the request's own numbers
+   * change; the turn's totals come with its result.
+   */
+  private requestCounts(ctx: MapperContext, usage: ApiUsage): MapperOutput {
+    const out = output()
+    const last = ctx.thread.session.lastRequest
+    // One with its output has ended: this request was not noted as the latest.
+    if (ctx.replaying || !last || last.output !== null) return out
+    const input = usage.input_tokens ?? last.input
+    const cacheRead = usage.cache_read_input_tokens ?? last.cacheRead
+    const cacheWrite = usage.cache_creation_input_tokens ?? last.cacheWrite
+    if (last.input === input && last.cacheRead === cacheRead && last.cacheWrite === cacheWrite) {
+      return out
+    }
+    out.patches.push({
+      op: 'session.update',
+      changes: { lastRequest: { ...last, input, cacheRead, cacheWrite } },
+    })
     return out
   }
 
@@ -920,7 +937,7 @@ export class ClaudeMapper {
     // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
     if (counted === 0 && ((previous?.used ?? 0) > 0 || previous?.pending)) return out
     const used = counted + (usage.output_tokens ?? 0)
-    const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+    const size = window?.size ?? previous?.size ?? 0
     const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     if (
       previous?.used === used &&
@@ -1086,6 +1103,17 @@ export class ClaudeMapper {
             this.artifactWrite(sessionId, { call: block.tool_use_id, ...write }, 'failed'),
           )
         }
+      }
+    }
+    if (!message.parent_tool_use_id && !message.agent_id) {
+      const resumed = blocks.flatMap((block) =>
+        block.type === 'text' ? (taskNotification((block as { text: string }).text) ?? []) : [],
+      )
+      if (resumed.length > 0) {
+        deliveries.push({
+          sessionId: this.sessionId,
+          map: () => ({ patches: [], effects: resumed }),
+        })
       }
     }
     const uuid = nonEmptyString(message.uuid)
@@ -1466,6 +1494,8 @@ export class ClaudeMapper {
           },
         ]
       }
+      case 'thinking_tokens':
+        return this.thinkingTokens(message as ThinkingTokensMessage)
       case 'init':
         // A process that just started sends its first request now, not when the turn began.
         this.lastSentAt = Date.now()
@@ -2030,7 +2060,7 @@ export class ClaudeMapper {
       // 若 background_tasks_changed 先于 task_started 到达且未带 tool_use_id，需在此补齐 monitor 类型、标题与命令。
       const next = {
         ...known,
-        ...(kind === 'monitor' && known.kind !== 'monitor' ? { kind } : {}),
+        ...(kind === 'monitor' && known.kind !== 'monitor' ? { kind, outputReadable: true } : {}),
         ...(title !== '' ? { title } : {}),
         ...(command !== undefined ? { command } : {}),
       }
@@ -2054,7 +2084,7 @@ export class ClaudeMapper {
       endedAt: null,
       summary: null,
       stopCapability: 'native',
-      outputReadable: true,
+      outputReadable: readsOutput(kind),
     }
     if (message.is_backgrounded === false) {
       this.foreground.set(taskId, view)
@@ -2116,7 +2146,7 @@ export class ClaudeMapper {
       const existing = this.background.get(id)
       if (existing) {
         if (existing.status === 'running' && kind === 'monitor' && existing.kind !== 'monitor') {
-          this.background.set(id, { ...existing, kind })
+          this.background.set(id, { ...existing, kind, outputReadable: true })
           changed = true
         }
         continue
@@ -2137,7 +2167,7 @@ export class ClaudeMapper {
           endedAt: null,
           summary: null,
           stopCapability: 'native',
-          outputReadable: true,
+          outputReadable: readsOutput(kind),
         },
       )
       changed = true
@@ -2327,11 +2357,19 @@ export class ClaudeMapper {
     messages: readonly StoredMessage[],
     prompter: { parentId: string; messageId: string; rootId: string } | null = null,
   ): Delivery[] {
+    return [...this.replayBatches(messages, prompter)].flat()
+  }
+
+  /** What `replay` gives, message by message. */
+  *replayBatches(
+    messages: readonly StoredMessage[],
+    prompter: { parentId: string; messageId: string; rootId?: string } | null = null,
+  ): Generator<Delivery[]> {
     this.prompter = prompter
     this.coordinatorId = prompter?.rootId ?? null
-    const deliveries: Delivery[] = []
     for (const message of messages) {
       if (message.parent_tool_use_id && !prompter) continue
+      const deliveries: Delivery[] = []
       const common = {
         parent_tool_use_id: null,
         uuid: message.uuid,
@@ -2345,8 +2383,8 @@ export class ClaudeMapper {
         const { origin } = message
         deliveries.push(...this.user({ type: 'user', message: inner, origin, ...common }, true))
       }
+      yield deliveries.filter((delivery) => delivery.sessionId === this.sessionId)
     }
-    return deliveries.filter((delivery) => delivery.sessionId === this.sessionId)
   }
 }
 
@@ -2446,9 +2484,6 @@ function planning(ctx: MapperContext): boolean {
     (item) => item.id === MODE_OPTION_ID && item.value === 'plan',
   )
 }
-
-/** The context window Claude Code's models have unless it says otherwise. */
-export const DEFAULT_CONTEXT_WINDOW = 200_000
 
 function effectiveAutoCompact(
   window: ResolvedContextWindow | null,

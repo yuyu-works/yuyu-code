@@ -8,7 +8,7 @@ import type {
   ArtifactSummary,
   BackgroundTask,
   DiffFile,
-  DiffLine,
+  GitFileDiffView,
   MobileDeviceInfo,
   SessionBrowserTab,
   SessionSummary,
@@ -18,10 +18,11 @@ import {
   browserTabDisplayName,
   browserTabSubtitle,
   directSubagentsOf,
-  isSessionRunning,
+  isSessionAtWork,
   pullRequestIcon,
   pullRequestStateLabel,
   rawSessionIdOf,
+  resolveGitFileDiffView,
   sessionFolderOf,
   sessionNeedsAnswer,
 } from '@yuyu/kit';
@@ -55,45 +56,15 @@ import { YuyuIcon } from './YuyuIcon';
 import { prStateColor } from './SessionBarMenus';
 import type { SessionSheetPanelKind } from './SessionBarMenus';
 import { SiteIconBadge } from './SiteIconBadge';
-import { SwarmMemberMark, SwarmWorkingSpinner } from './SwarmMarks';
+import { SwarmMemberMark } from './SwarmMarks';
 import { UsageFormat } from './UsageFormat';
 import { ArtifactViewerPage } from '../pages/ArtifactViewerPage';
 import { DeviceViewerPage } from '../pages/DeviceViewerPage';
 import { SurfacesPage } from '../pages/SurfacesPage';
 import { TerminalPage } from '../pages/TerminalPage';
 import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
-import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-
-function buildUnifiedDiff(result: GitFileDiffResult): DiffFile {
-  const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
-  const newLines = result.newText !== undefined ? result.newText.split('\n') : [];
-  let prefix = 0;
-  let suffix = 0;
-  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
-  while (suffix < oldLines.length - prefix && suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) suffix++;
-  const removed = oldLines.length - prefix - suffix;
-  const added = newLines.length - prefix - suffix;
-  const lines: DiffLine[] = [];
-  for (let i = Math.max(0, prefix - 3); i < prefix; i++) {
-    lines.push({ kind: 'context', oldLine: i + 1, newLine: i + 1, text: oldLines[i] });
-  }
-  for (let i = prefix; i < prefix + removed; i++) {
-    lines.push({ kind: 'remove', oldLine: i + 1, text: oldLines[i] });
-  }
-  for (let i = prefix; i < prefix + added; i++) {
-    lines.push({ kind: 'add', newLine: i + 1, text: newLines[i] });
-  }
-  for (let i = 0; i < Math.min(suffix, 3); i++) {
-    lines.push({
-      kind: 'context',
-      oldLine: prefix + removed + 1 + i,
-      newLine: prefix + added + 1 + i,
-      text: newLines[prefix + added + i],
-    });
-  }
-  return { path: result.path, added, removed, lines };
-}
+import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { BackArrow } from './BackStep';
 
 @Component
 export struct SessionPanelSheet {
@@ -119,6 +90,7 @@ export struct SessionPanelSheet {
   // Changes state
   @State private changedFiles: GitChangedFile[] = [];
   @State private selectedDiff: GitFileDiffResult | undefined = undefined;
+  @State private selectedDiffView: GitFileDiffView | null = null;
   @State private diffBusy: boolean = false;
 
   // Artifacts state
@@ -263,7 +235,7 @@ export struct SessionPanelSheet {
     this.diffBusy = true;
     this.errorText = '';
     try {
-      this.selectedDiff = await this.store.gitFileDiff(this.hostId(), this.folder(), file.path, file.oldPath ?? null);
+      this.setSelectedDiff(await this.store.gitFileDiff(this.hostId(), this.folder(), file.path, file.oldPath ?? null));
     } catch (error) {
       this.errorText = error instanceof Error ? error.message : String(error);
     } finally {
@@ -365,7 +337,7 @@ export struct SessionPanelSheet {
 
   private closeSubView(): void {
     this.selectedFile = undefined;
-    this.selectedDiff = undefined;
+    this.setSelectedDiff(undefined);
     this.detailArtifact = undefined;
     this.taskOutputTitle = '';
     this.taskOutputText = '';
@@ -381,7 +353,7 @@ export struct SessionPanelSheet {
         Row({ space: 10 }) {
           if (this.hasSubView()) {
             Row() {
-              YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+              BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.closeSubView() });
             }
             .width(34)
             .height(34)
@@ -531,6 +503,7 @@ export struct SessionPanelSheet {
         .alignItems(HorizontalAlign.Start)
         .padding(16);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
     } else {
@@ -594,6 +567,28 @@ export struct SessionPanelSheet {
 
   // MARK: Changes
 
+  private setSelectedDiff(diff: GitFileDiffResult | undefined): void {
+    this.selectedDiff = diff;
+    this.selectedDiffView = diff !== undefined ? resolveGitFileDiffView(diff) : null;
+  }
+
+  private selectedDiffKind(): string {
+    return this.selectedDiffView !== null ? this.selectedDiffView.kind : '';
+  }
+
+  private selectedDiffFile(): DiffFile {
+    const view = this.selectedDiffView;
+    if (view !== null && (view.kind === 'patch' || view.kind === 'full')) {
+      return view.diff;
+    }
+    return { path: this.selectedDiff?.path ?? '', added: 0, removed: 0, lines: [] };
+  }
+
+  private selectedDiffNotice(): string {
+    const view = this.selectedDiffView;
+    return view !== null ? gitFileDiffNoticeText(view, this.strings.language) : '';
+  }
+
   @Builder
   private ChangesBody() {
     if (this.diffBusy) {
@@ -602,25 +597,33 @@ export struct SessionPanelSheet {
     } else if (this.selectedDiff !== undefined) {
       Scroll() {
         Column({ space: 10 }) {
-          if (this.selectedDiff.binary) {
-            Text(this.zh() ? '二进制文件差异' : 'Binary file diff')
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
-          } else if (this.selectedDiff.tooLarge) {
-            Text(this.zh() ? '差异过大，无法完整显示。' : 'Diff is too large to display.')
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
-          } else {
+          if (this.selectedDiffKind() === 'patch' || this.selectedDiffKind() === 'full') {
+            if (this.selectedDiffKind() === 'patch') {
+              Text(yuyuUiCopy(this.strings.language).diffPartialPatchNotice)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .width('100%')
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .borderRadius(8)
+                .backgroundColor(this.palette.subtle);
+            }
             DiffBlock({
-              diff: buildUnifiedDiff(this.selectedDiff),
+              diff: this.selectedDiffFile(),
               palette: this.palette,
               textSizeIndex: this.store.textSizeIndex,
+              language: this.strings.language,
             });
+          } else {
+            Text(this.selectedDiffNotice())
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%');
           }
         }
         .width('100%')
         .padding(16);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
     } else if (this.changedFiles.length === 0) {
@@ -861,6 +864,7 @@ export struct SessionPanelSheet {
         .width('100%')
         .padding(16);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
     } else {
@@ -892,11 +896,6 @@ export struct SessionPanelSheet {
                   });
                 } else {
                   YuyuIcon({ icon: 'subagent', iconSize: 17, tint: this.palette.iconInk });
-                  Circle()
-                    .width(8)
-                    .height(8)
-                    .fill(sessionNeedsAnswer(sub) ? this.palette.attDot :
-                      isSessionRunning(sub) ? this.palette.fox : this.palette.ok);
                 }
                 Column({ space: 2 }) {
                   Text(this.swarmMemberForSubagent(sub)?.name ?? sub.title)
@@ -913,18 +912,42 @@ export struct SessionPanelSheet {
                 .layoutWeight(1);
                 if (this.swarmMemberForSubagent(sub) !== undefined) {
                   if (this.swarmMemberForSubagent(sub)!.needsYou) {
-                    Column()
-                      .width(7)
-                      .height(7)
-                      .borderRadius(3.5)
-                      .backgroundColor(this.palette.attDot);
+                    Text(this.zh() ? '等你处理' : 'Needs you')
+                      .fontSize(scaledFont(11, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.att)
+                      .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                      .borderRadius(999)
+                      .backgroundColor(this.palette.attTint);
                   } else if (this.swarmMemberForSubagent(sub)!.working) {
-                    SwarmWorkingSpinner({
-                      spinnerSize: 13,
-                      color: this.palette.control,
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.palette.fox,
+                      dotGridSize: 13,
                       reduceMotion: this.store.reduceMotion,
                     });
                   }
+                } else {
+                  Text(sessionNeedsAnswer(sub)
+                    ? (this.zh() ? '等你处理' : 'Needs you')
+                    : sub.phase === 'background'
+                      ? (this.zh() ? '后台任务' : 'Background')
+                      : isSessionAtWork(sub)
+                        ? (this.zh() ? '运行中' : 'Running')
+                        : (this.zh() ? '已完成' : 'Done'))
+                    .fontSize(scaledFont(11, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(sessionNeedsAnswer(sub) ? this.palette.att
+                      : sub.phase === 'background' ? this.palette.ink2
+                      : isSessionAtWork(sub) ? this.palette.fox
+                      : this.palette.ok)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .borderRadius(999)
+                    .backgroundColor(sessionNeedsAnswer(sub) || isSessionAtWork(sub)
+                      ? this.palette.attTint
+                      : sub.phase === 'background'
+                        ? this.palette.card
+                        : this.palette.successTint);
                 }
                 YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
               }
@@ -990,6 +1013,7 @@ export struct SessionPanelSheet {
         .alignItems(HorizontalAlign.Start)
         .padding(16);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
     }
@@ -1141,6 +1165,7 @@ export struct SessionPanelSheet {
       .alignItems(HorizontalAlign.Start)
       .padding(16);
     }
+    .align(Alignment.Top)
     .layoutWeight(1)
     .width('100%');
   }

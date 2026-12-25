@@ -6,6 +6,7 @@ import type { ConfigSyncDomain, SyncConflictCopy } from '@shared/config-sync'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import { isSensitiveFieldName, isSensitiveProviderHeader, LEFT_OUT } from '@shared/left-out-values'
 import { keyOriginsOf } from '@shared/yuyu/key-origins'
+import { keyTargetList, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import { maskedSecret, providerNameMask, withoutKeys } from '@shared/yuyu/provider-secrets'
 import { computeSyncChecksum, type CollectionItemRecord } from './merge'
 
@@ -104,11 +105,16 @@ export interface BesideItem {
   editedModels?: string[]
   /** Where the sender's preset has the vendor, which an older preset here may not know yet. */
   presetOrigins?: string[]
+  /** What each value of an MCP server was given for, from everyone who gave it. */
+  keyTargets?: KeyTargets
 }
 
 /** What stands beside an item from the cloud. */
 export function besideItem(payload: object): BesideItem {
-  const { keyFollows, keyOrigins, editedModels, presetOrigins } = payload as Record<string, unknown>
+  const { keyFollows, keyOrigins, editedModels, presetOrigins, keyTargets } = payload as Record<
+    string,
+    unknown
+  >
   const texts = (value: unknown): string[] | undefined =>
     Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : undefined
   return {
@@ -116,7 +122,13 @@ export function besideItem(payload: object): BesideItem {
     ...(keyOrigins === undefined ? {} : { keyOrigins: texts(keyOrigins) ?? [] }),
     ...(texts(editedModels) ? { editedModels: texts(editedModels) } : {}),
     ...(texts(presetOrigins) ? { presetOrigins: texts(presetOrigins) } : {}),
+    ...(keyTargets === undefined ? {} : { keyTargets: targetsIn(keyTargets) }),
   }
+}
+
+function targetsIn(raw: unknown): KeyTargets {
+  if (typeof raw !== 'object' || raw === null) return {}
+  return Object.fromEntries(Object.entries(raw).map(([name, list]) => [name, keyTargetList(list)]))
 }
 
 /** The fields of a kept secret that say whose it is. */

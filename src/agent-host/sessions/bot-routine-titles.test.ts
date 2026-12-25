@@ -13,7 +13,9 @@ import { RoutinesManager } from '../routines/manager'
 import type { ScratchFolders } from '../scratch'
 import { titleMessageText } from '../session-titles'
 import { titleWithoutAhead } from '../session-updates'
-import { fallbackTitle, SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import { fallbackTitle } from './titles'
+import type { SessionEvents } from './deps'
 import { returnedFile, routinesFile, sessionsFile, type SessionRecord } from '../storage'
 
 const header = (routine: string): string =>
@@ -140,7 +142,12 @@ describe('titles of Bot routine sessions (#9266)', () => {
         cancel: (id) => sessions.cancel(id),
         delete: (id) => sessions.delete(id),
         has: (id) => sessions.has(id),
+        stop: async () => {},
         mustStay: async () => false,
+        keep: async () => {},
+        flush: async () => true,
+        runHold: () => null,
+        settledRunHold: async () => null,
         summary: (id) => (sessions.has(id) ? sessions.summary(id) : null),
       },
       agents: {

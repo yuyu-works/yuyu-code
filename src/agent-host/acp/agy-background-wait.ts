@@ -61,7 +61,7 @@ export interface AgyTranscriptTail {
 export type AgyTailReader = (sessionId: string) => Promise<AgyTranscriptTail | null>
 
 /** Why a session left waiting-on-background state. */
-export type AgyWaitingExitReason = 'activity' | 'steer' | 'card'
+export type AgyWaitingExitReason = 'activity' | 'steer' | 'card' | 'retry'
 
 export interface AgyBackgroundWaitOptions {
   /** Optional reader for agy's `transcript.jsonl` tail; `null` disables disk checks. */
@@ -275,8 +275,15 @@ export class AgyBackgroundWait {
     return this.states.get(sessionId)?.generation ?? 0
   }
 
-  /** Resets active-step state once a follow-up prompt is steered into the open turn. */
-  onSteered(sessionId: string, beforeGeneration?: number, options?: { compact?: boolean }): void {
+  /**
+   * Resets active-step state once a follow-up prompt is steered into the open turn; `retry` when
+   * Kettu only has the agent go on with it after an error.
+   */
+  onSteered(
+    sessionId: string,
+    beforeGeneration?: number,
+    options?: { compact?: boolean; retry?: boolean },
+  ): void {
     const state = this.states.get(sessionId)
     if (!state) return
     const compact = options?.compact === true
@@ -294,7 +301,7 @@ export class AgyBackgroundWait {
     }
     if (state.waiting) {
       state.waiting = false
-      this.onWaitingChange(sessionId, false, 'steer')
+      this.onWaitingChange(sessionId, false, options?.retry === true ? 'retry' : 'steer')
     }
     if (unchanged) this.refreshBaseline(sessionId, state)
   }

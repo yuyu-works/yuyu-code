@@ -38,9 +38,11 @@ import { botWorkExecutionLevel, findBotWorkRequest } from '@renderer/lib/bot-ui-
 import { basename } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
+import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { revealMessage } from '@renderer/stores/reveal'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { sessionTitle } from '@renderer/stores/sessions'
 import {
   formatBotWorkStatusTitle,
@@ -61,11 +63,14 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const { t, i18n } = useTranslation('bots')
   const botRef = summary.bot
   const knownBot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
-  const request = useBotsStore((s) => findBotWorkRequest(s.requestsById, summary))
+  const request = useBotWorkRequest(summary)
+  // Here before a button needs to know whether that chat is still open.
+  useBotChatOfSession(knownBot, request?.source.sessionId)
   const canShowInProject = useProjectsStore((s) =>
     Boolean(!summary.scratch && findProjectForSession(s.projects, summary)),
   )
   const session = useSessionView(summary.id)
+  const keptPage = useKeptPage(summary.id)
   const [stopping, setStopping] = useState(false)
   const [promoting, setPromoting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -83,6 +88,11 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   }
   const running = isWorkingSessionStatus(summary.status)
   const awaitingPermission = summary.status === 'awaiting_permission'
+  // A webhook's work asks here, in its own session, so no chat has the card to go to.
+  const asksInChat =
+    awaitingPermission &&
+    botId !== null &&
+    (request?.source.kind !== 'webhook' || request.escalatedSessionId !== null)
   const projectName = summary.scratch ? null : basename(summary.projectPath)
   const executionLevel = botWorkExecutionLevel(summary.agentId, request, session?.config)
 
@@ -124,8 +134,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     }
 
     const avatarWidth = outerWidth('avatar')
-    const attnWidth = awaitingPermission ? outerWidth('attn') : 0
-    const approvalWidth = awaitingPermission && botId ? outerWidth('approval') : 0
+    const approvalWidth = asksInChat ? outerWidth('approval') : 0
     const stopWidth = running ? outerWidth('stop') : 0
     const fullBadgeWidth = fullLevelLabel ? outerWidth('badge-full') : 0
     const shortBadgeWidth = levelName ? outerWidth('badge-short') : 0
@@ -137,10 +146,10 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     const next = resolveBotWorkBarMode({
       availableWidth,
       gap,
-      leadingWidth: avatarWidth + attnWidth,
-      leadingCount: 1 + (awaitingPermission ? 1 : 0),
+      leadingWidth: avatarWidth,
+      leadingCount: 1,
       primaryActionsWidth: approvalWidth + stopWidth,
-      primaryActionsCount: (awaitingPermission && botId ? 1 : 0) + (running ? 1 : 0),
+      primaryActionsCount: (asksInChat ? 1 : 0) + (running ? 1 : 0),
       fullBadgeWidth,
       shortBadgeWidth,
       secondaryActionsWidth: showInProjectWidth + tellBotWidth + copyWidth,
@@ -148,7 +157,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       moreButtonWidth,
     })
     setMode((prev) => (prev === next ? prev : next))
-  }, [awaitingPermission, botId, canShowInProject, fullLevelLabel, levelName, running])
+  }, [asksInChat, botId, canShowInProject, fullLevelLabel, levelName, running])
 
   useLayoutEffect(() => {
     measure()
@@ -178,6 +187,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   )
 
   const stop = async () => {
+    if (pageIsKept(summary.id)) return
     setStopping(true)
     setError(null)
     try {
@@ -190,6 +200,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   }
 
   const showInProject = async () => {
+    if (pageIsKept(summary.id)) return
     setPromoting(true)
     setError(null)
     try {
@@ -263,7 +274,6 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       >
         <div ref={probeRef} className="ks-bar w-max">
           <span data-measure="avatar" className="size-5 shrink-0" />
-          {awaitingPermission && <span data-measure="attn" className="ks-status__attn" />}
           {executionLevel && fullLevelLabel && (
             <span
               data-measure="badge-full"
@@ -284,7 +294,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
               {levelName}
             </span>
           )}
-          {awaitingPermission && botId && (
+          {asksInChat && (
             <span
               data-measure="approval"
               className={buttonVariants({ variant: 'default', size: 'dialog' })}
@@ -350,9 +360,6 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           size={20}
           className="shrink-0"
         />
-        {awaitingPermission && mode !== 'badge-in-menu' && (
-          <span className="ks-status__attn" aria-hidden />
-        )}
         <p className="min-w-0 flex-1 truncate" title={statusTitle}>
           <Trans
             t={t}
@@ -376,7 +383,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
             >
               {compactBadge ? levelName : fullLevelLabel}
             </TooltipTrigger>
-            <TooltipContent side="top" className="max-w-xs">
+            <TooltipContent side="top" className="max-w-[calc(20rem*var(--ui-scale))]">
               {compactBadge ? (
                 <div className="flex flex-col gap-0.5">
                   <div className="font-medium">{fullLevelLabel}</div>
@@ -388,7 +395,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
             </TooltipContent>
           </Tooltip>
         )}
-        {awaitingPermission && botId && (
+        {asksInChat && (
           <Button variant="default" size="dialog" onClick={reviewApproval}>
             {t('work.goToApproval')}
           </Button>
@@ -397,7 +404,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           <Button
             variant="destructive-tint"
             size="dialog"
-            disabled={stopping}
+            disabled={stopping || keptPage}
             onClick={() => void stop()}
           >
             {stopping ? (
@@ -436,7 +443,10 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
                 </>
               )}
               {canShowInProject && (
-                <DropdownMenuItem disabled={promoting} onClick={() => void showInProject()}>
+                <DropdownMenuItem
+                  disabled={keptPage || promoting}
+                  onClick={() => void showInProject()}
+                >
                   <Glyph icon={FolderOpenIcon} size={15} />
                   <span className="min-w-0 flex-1 truncate">{t('work.showInProject')}</span>
                 </DropdownMenuItem>
@@ -461,7 +471,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
               <Button
                 variant="outline"
                 size="dialog"
-                disabled={promoting}
+                disabled={keptPage || promoting}
                 onClick={() => void showInProject()}
               >
                 <Glyph icon={FolderOpenIcon} size={14} data-icon="inline-start" />

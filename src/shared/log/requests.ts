@@ -37,6 +37,7 @@ const READS = new Set([
   'changes',
   'check',
   'checkFolder',
+  'checkOpen',
   'collect',
   'comments',
   'complete',
@@ -53,6 +54,7 @@ const READS = new Set([
   'fileDiff',
   'get',
   'held',
+  'importableTitles',
   'incoming',
   'issue',
   'list',
@@ -60,6 +62,7 @@ const READS = new Set([
   'listArchived',
   'listSessions',
   'mcp',
+  'mergeOptions',
   'options',
   'outline',
   'outlineTitles',
@@ -70,6 +73,7 @@ const READS = new Set([
   'read',
   'readFirstOptions',
   'readOptions',
+  'refreshOptions',
   'replay',
   'repositories',
   'requests',
@@ -99,7 +103,7 @@ const READS = new Set([
 ])
 
 // Keystrokes and flow control: too many to log, and a terminal's input is never logged.
-const UNLOGGED = new Set(['terminals.input', 'terminals.ack'])
+const UNLOGGED = new Set(['terminals.input', 'terminals.ack', 'ssh.answerSignIn'])
 
 export function isReadMethod(method: string): boolean {
   const action = method.slice(method.lastIndexOf('.') + 1)

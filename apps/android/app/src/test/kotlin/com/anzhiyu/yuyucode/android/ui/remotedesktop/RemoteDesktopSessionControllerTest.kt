@@ -375,6 +375,37 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun `the display in the picture is the one the computer or this device last chose`() = runTest {
+        fun display(index: Int, width: Int) =
+            RemoteDesktopDisplay(id = index + 7, index = index, name = "", width = width, height = 1080, scaleFactor = 2.0)
+        val h = createHarness()
+        fun shown() = h.controller.uiState.value.activeDisplay?.width
+        try {
+            h.controller.start()
+            runCurrent()
+            assertNull(shown())
+            val session = h.transport!!.openedSessions[0]
+            val both = listOf(display(index = 1, width = 2560), display(index = 0, width = 3840))
+            bringToLive(
+                session, RemoteDesktopRouteKind.DIRECT,
+                ready = sampleSessionReady(session.viewerId).copy(displays = both, activeDisplayIndex = 0),
+            )
+            assertEquals(3840, shown())
+            h.controller.selectDisplay(1)
+            assertEquals(2560, shown())
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.DisplaysChanged(listOf(display(index = 1, width = 1920)), activeDisplayIndex = 1),
+                ),
+            )
+            runCurrent()
+            assertEquals(1920, shown())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `without a data lane it says so as the session opens`() = runTest {
         for (names in listOf(listOf("input.clicks"), emptyList())) {
             val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ ->
@@ -1202,6 +1233,102 @@ class RemoteDesktopSessionControllerTest {
                 ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.RATE_LIMITED, retryAfterMs = 10_000),
             ),
         )
+    }
+
+    // ==================== Host Notices ====================
+
+    private fun TestScope.notify(h: ControllerHarness, code: String, message: String = "") {
+        h.transport!!.openedSessions[0].emit(
+            RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.Notice(code = code, message = message)),
+        )
+        runCurrent()
+    }
+
+    @Test
+    fun `an unknown notice shows none of the sent text and leaves by itself`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.DIRECT)
+
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            val shown = h.controller.uiState.value.noticeMessage
+            assertFalse(shown.isNullOrBlank())
+            assertFalse(shown!!.contains("Sent by the program.") || shown.contains("from_a_newer_host"))
+
+            advanceTimeBy(9_999L)
+            runCurrent()
+            assertEquals("from_a_newer_host", h.controller.uiState.value.noticeCode)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertNull(h.controller.uiState.value.noticeCode)
+            assertNull(h.controller.uiState.value.noticeMessage)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `the end of an unknown notice leaves later notices alone`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.DIRECT)
+
+            // A known one takes its place and stays until it is ended.
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            notify(h, "display_waiting", "Sent by the program.")
+            advanceTimeBy(30_000L)
+            runCurrent()
+            assertEquals("display_waiting", h.controller.uiState.value.noticeCode)
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            assertEquals("display_waiting", h.controller.uiState.value.noticeCode)
+            notify(h, "display_ready")
+            assertNull(h.controller.uiState.value.noticeCode)
+
+            // Closed by hand and sent again, it has its whole time.
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            advanceTimeBy(6_000L)
+            h.controller.dismissNotice()
+            notify(h, "from_a_newer_host", "Sent by the program.")
+            advanceTimeBy(6_000L)
+            runCurrent()
+            assertEquals("from_a_newer_host", h.controller.uiState.value.noticeCode)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `a picture takes away the wait for it and nothing else`() {
+        val live = RemoteDesktopSessionUiState(hasRenderedVideo = true)
+        // The computer says no end of the wait, and the picture was there before it.
+        val shown = live.copy(noticeCode = "display_waiting", noticeMessage = "Waiting").withPicture()
+        assertNull(shown.noticeCode)
+        assertNull(shown.noticeMessage)
+        val locked = live.copy(noticeCode = "screen_locked", noticeMessage = "Locked")
+        assertEquals(locked, locked.withPicture())
+        // A computer that sends no notices: a picture changes nothing.
+        assertEquals(live, live.withPicture())
+        assertEquals(live, RemoteDesktopSessionUiState().withPicture())
+    }
+
+    @Test
+    fun `a computer that sends no notice of a wait shows none`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.DIRECT)
+            advanceTimeBy(30_000L)
+            runCurrent()
+            assertNull(h.controller.uiState.value.noticeCode)
+            assertNull(h.controller.uiState.value.noticeMessage)
+        } finally {
+            h.tearDown()
+        }
     }
 
     // ==================== Legacy RPC Lifecycle Parity ====================

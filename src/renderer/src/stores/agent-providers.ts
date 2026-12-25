@@ -30,7 +30,7 @@ import {
   type ProviderBalance,
   type ProviderProtocol,
 } from '@shared/providers'
-import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
+import { SETTINGS_SECTIONS } from '@shared/settings-places'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { errorCode, errorMessage, hostAt, type HostRequest } from '@renderer/lib/host'
 import { openProviderSettings, openSettings } from './view'
@@ -145,6 +145,7 @@ export function withOfficialDisabledAgents(
           limits: [],
           limitsError: undefined,
           limitsErrorAction: undefined,
+          limitsAwaitRun: undefined,
           resets: undefined,
           resetsError: undefined,
           balances: undefined,
@@ -431,7 +432,7 @@ export function clearedBoundProvidersFor(
 ): ModelProvider[] {
   return routableBoundProviders(agent, config, providers)
     .map(({ provider }) => provider)
-    .filter(providerModelsCleared)
+    .filter((provider) => !provider.disabled && providerModelsCleared(provider))
 }
 
 /** Toggles a single provider binding serially against the latest confirmed agent config. */
@@ -673,6 +674,23 @@ export async function refreshHostProviderModels(
   } catch {
     // Ignore errors from older remote hosts or transient offline gateways.
   }
+}
+
+/**
+ * Asks the host to read the balances that are due. The host limits how often and tells every client
+ * of a change, so nothing waits for this.
+ */
+export function refreshHostProviderBalances(
+  hostId: string | null,
+  providerIds?: readonly string[],
+): void {
+  hostAt(
+    hostId,
+    'providers.refreshBalances',
+    providerIds ? { providerIds: [...providerIds] } : undefined,
+  ).catch(() => {
+    // An older host does not know the request, and one that is away is asked at the next opening.
+  })
 }
 
 export async function reloadAgentProviderConfig(

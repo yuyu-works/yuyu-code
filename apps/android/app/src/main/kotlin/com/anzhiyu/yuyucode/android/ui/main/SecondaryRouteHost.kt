@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.main
+import com.anzhiyu.yuyucode.android.ui.common.ProvideThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.appcompat.app.AppCompatActivity
@@ -80,6 +81,8 @@ import com.anzhiyu.yuyucode.android.ui.instances.AddCompanyServerScreen
 import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerScreen
 import com.anzhiyu.yuyucode.android.ui.instances.ServersScreen
 import com.anzhiyu.yuyucode.android.ui.instances.VerifyServerCertificateScreen
+import com.anzhiyu.yuyucode.android.ui.teams.JoinTeamScreen
+import com.anzhiyu.yuyucode.android.ui.teams.TeamRoute
 import com.anzhiyu.yuyucode.android.ui.live.BrowserLiveScreen
 import com.anzhiyu.yuyucode.android.ui.live.ComputerLiveScreen
 import com.anzhiyu.yuyucode.android.ui.live.SurfaceInitialFocus
@@ -192,6 +195,7 @@ fun SecondaryRouteHost(
                         sessionRef = route.ref,
                         onBack = onBack,
                         initialFocus = SurfaceInitialFocus.Terminal,
+                        initialTerminalId = route.terminalId,
                     )
                     SessionPanelKind.Browser -> BrowserLiveScreen(
                         app = app,
@@ -425,8 +429,25 @@ fun SecondaryRouteHost(
             HostMissingFallback(onBack = onBack)
         }
 
+        is AppRoute.JoinTeam -> if (YuyuBrand.TEAM_INSTANCES) {
+            JoinTeamScreen(app = app, activity = activity, onBack = onBack, onNavigate = onNavigate)
+        } else {
+            HostMissingFallback(onBack = onBack)
+        }
+
         is AppRoute.VerifyServerCertificate -> if (YuyuBrand.TEAM_INSTANCES) {
             VerifyServerCertificateScreen(app = app, instanceKey = route.instanceKey, onBack = onBack)
+        } else {
+            HostMissingFallback(onBack = onBack)
+        }
+
+        is AppRoute.TeamProject,
+        is AppRoute.TeamMembers,
+        is AppRoute.TeamResources,
+        is AppRoute.TeamResource,
+        is AppRoute.TeamDevices,
+        -> if (YuyuBrand.TEAM_INSTANCES) {
+            TeamRoute(app = app, activity = activity, route = route, onBack = onBack, onNavigate = onNavigate)
         } else {
             HostMissingFallback(onBack = onBack)
         }
@@ -953,16 +974,18 @@ fun SecondaryRouteHost(
         is AppRoute.BotChat -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                BotChatScreen(
-                    app = app,
-                    host = host,
-                    botId = route.botId,
-                    chatId = route.chatId,
-                    draftQuote = route.draftQuote,
-                    focusRequestId = route.focusRequestId,
-                    onBack = onBack,
-                    onNavigate = onNavigate,
-                )
+                ProvideThreadRefs(app = app, host = host, onNavigate = onNavigate) {
+                    BotChatScreen(
+                        app = app,
+                        host = host,
+                        botId = route.botId,
+                        chatId = route.chatId,
+                        draftQuote = route.draftQuote,
+                        focusRequestId = route.focusRequestId,
+                        onBack = onBack,
+                        onNavigate = onNavigate,
+                    )
+                }
             } else {
                 HostMissingFallback(onBack = onBack)
             }

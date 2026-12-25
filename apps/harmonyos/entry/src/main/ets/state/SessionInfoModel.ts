@@ -5,6 +5,7 @@ import {
   formatSessionCost,
 } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { SessionTokenTotals, SessionUsage } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
+import { displayYuyuToolTitle } from '../../../../../yuyu_kit/src/main/ets/yuyu/YuyuBrand';
 import { usageLimitsPlanTier } from './UsageLimitsModel';
 import type { UsageLimitsAgent } from './UsageLimitsModel';
 import { UsageFormat } from '../components/UsageFormat';
@@ -74,6 +75,8 @@ export interface SessionMcpRunState {
   kind: SessionMcpRunStateKind;
   instances: number;
   reason: string;
+  /** Its saved keys were given for another address or command: the computer asks before it uses them. */
+  held?: boolean;
 }
 
 export interface SessionMcpServer {
@@ -249,6 +252,7 @@ export function parseSessionMcpServers(raw: Object | null | undefined): SessionM
       instances: asNumber(rawState?.instances) ?? 1,
       reason: asString(rawState?.reason),
     };
+    if (kind === 'error' && rawState?.held === true) state.held = true;
     const rawChanges = asRecord(row.changes);
     const project = row.project === true;
     const addedCount = rawChanges !== null && Array.isArray(rawChanges.added) ? (rawChanges.added as Array<Object>).length : 0;
@@ -316,6 +320,25 @@ export function contextBreakdownList(breakdown: ContextBreakdown, categoryName: 
   const target = categoryName.toLowerCase();
   const found = breakdown.lists.find((list: ContextList): boolean => list.name.toLowerCase() === target && list.items.length > 0);
   return found ?? null;
+}
+
+export interface ContextListItemDisplay {
+  name: string;
+  detail?: string;
+}
+
+/** Formats one context breakdown list row: built-in Yuyu Code tools show brand names without `kettu`. */
+export function formatContextListItem(
+  item: ContextListItem,
+  listName: string,
+  language: string,
+): ContextListItemDisplay {
+  const chinese = language.toLowerCase().startsWith('zh');
+  const name = displayYuyuToolTitle(item.name, chinese);
+  const isBuiltin = name !== item.name;
+  const hidesDetail = isBuiltin || listName.toLowerCase() === 'skills';
+  const detail = !hidesDetail && item.detail !== undefined && item.detail.trim().length > 0 ? item.detail : undefined;
+  return { name, detail };
 }
 
 export function contextSourceColor(name: string, isDark: boolean): string {

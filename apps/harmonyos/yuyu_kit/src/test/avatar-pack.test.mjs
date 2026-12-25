@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
 import { encodeBotChanges, parseBotAvatar } from '../../../entry/src/main/ets/state/BotProtocol.ts';
 import * as cache from '../../../entry/src/main/ets/state/BotAvatarImageCache.ts';
+import * as avatarSvg from '../../../entry/src/main/ets/state/AvatarSvg.ts';
 import { fitAvatarDecodeSize } from '../../../entry/src/main/ets/state/AccountAvatarCache.ts';
 import { controls, load, open } from './ets-page.mjs';
 
@@ -33,18 +34,25 @@ function store(files) {
   const asked = [];
   const sizes = [];
   const saved = [];
+  const decoded = [];
+  const written = [];
   const image = {
-    createImageSource: () => ({
-      getImageInfo: async () => ({ size: { width: 24, height: 24 }, mimeType: 'image/svg+xml' }),
-      createPixelMap: async (options) => { sizes.push(options?.desiredSize); return { release: async () => {}, n: sizes.length }; },
-      release: async () => {},
-    }),
+    createImageSource: (buf) => {
+      decoded.push(Buffer.from(buf));
+      return {
+        getImageInfo: async () => ({ size: { width: 24, height: 24 }, mimeType: 'image/svg+xml' }),
+        createPixelMap: async (options) => { sizes.push(options?.desiredSize); return { release: async () => {}, n: sizes.length }; },
+        release: async () => {},
+      };
+    },
   };
   const { botAvatarImageStore } = load('state/BotAvatarImageStore.ets', {
-    ...cache, fitAvatarDecodeSize, image, botAvatarCacheRoot: () => '/cache',
+    ...cache, ...avatarSvg, utf8Decode: kit.utf8Decode, utf8Encode: kit.utf8Encode,
+    fitAvatarDecodeSize, image, botAvatarCacheRoot: () => '/cache',
     AppStorage: { has: () => true, setOrCreate() {}, get() {} },
     fileIo: {
-      OpenMode: {}, access: async () => false, open: async () => ({ fd: 1 }), write: async () => {}, close: async () => {},
+      OpenMode: {}, access: async () => false, open: async () => ({ fd: 1 }), close: async () => {},
+      write: async (_fd, buf) => { written.push(Buffer.from(buf)); },
       rename: async (_from, to) => { saved.push(to); }, unlink: async () => {},
     }, util: { Base64Helper: class { async decode(text) { return new Uint8Array(Buffer.from(text, 'base64')); } } },
   });
@@ -52,7 +60,7 @@ function store(files) {
     asked.push(file);
     return files[file] === undefined ? { kind: 'missing' } : { kind: 'ok', dataUrl: files[file] };
   });
-  return { images: botAvatarImageStore, asked, sizes, saved };
+  return { images: botAvatarImageStore, asked, sizes, saved, decoded, written };
 }
 
 const svg = (text) => `data:image/svg+xml;base64,${Buffer.from(text).toString('base64')}`;
@@ -77,6 +85,38 @@ test('the main picture stands in while the state one loads and when it is missin
   assert.deepEqual(sizes[0], { width: 256, height: 256 });
 });
 
+// The system draws SVG with Skia, which paints a gradient on an `<ellipse>` black.
+test('an ellipse goes to the decoder as the path that draws the same, and to the disk as it came', async () => {
+  const pebble = '<svg><title>\u5375\u77f3</title><ellipse cx="64" cy="72" rx="40.5" ry="34" fill="url(#body)" opacity=".9"/><circle r="4"/></svg>';
+  const drawable = pebble.replace(/<ellipse.*?\/>/,
+    '<path fill="url(#body)" opacity=".9" d="M104.5 72A40.5 34 0 0 1 23.5 72A40.5 34 0 0 1 104.5 72z"/>');
+  const photo = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0x3c]);
+  const { images, decoded, written } = store({ 'main.svg': svg(pebble), 'photo.png': `data:image/png;base64,${photo.toString('base64')}` });
+  images.resolvePack('mac', 'bot', 'main.svg', 'main.svg', 1);
+  await settle();
+  assert.equal(decoded[0].toString(), drawable);
+  assert.equal(written[0].toString(), pebble);
+  images.resolve('mac', 'other', 'photo.png', 1);
+  await settle();
+  assert.deepEqual(decoded[1], photo);
+});
+
+test('only an ellipse of a known size in a picture with gradients is written as a path', () => {
+  const group = '<g fill="url(#a)">';
+  const inGradients = (shape) => avatarSvg.ellipsesAsPaths(group + shape).slice(group.length);
+  assert.equal(inGradients(`<ellipse id='e' rx = '2px' ry='1e1' d="M0 0"></ellipse>`),
+    `<path id='e' d="M2 0A2 10 0 0 1 -2 0A2 10 0 0 1 2 0z"/>`);
+  // A value that only looks like a size is part of a name.
+  assert.equal(inGradients('<ellipse aria-label="a > b rx=\'9\'" cx="-1" cy=".5" rx="1" ry="1"/>'),
+    '<path aria-label="a > b rx=\'9\'" d="M0 0.5A1 1 0 0 1 -2 0.5A1 1 0 0 1 0 0.5z"/>');
+  for (const kept of ['<ellipse rx="50%" ry="4"/>', '<ellipse rx="4"/>', '<ellipse rx="0" ry="4"/>', '<ellipse cx="1em" rx="4" ry="4"/>',
+    '<ellipse rx="4" ry="4"><title>x</title></ellipse>', '<ellipse rx=4 ry=4/>', '<circle r="4"/>']) {
+    assert.equal(inGradients(kept), kept);
+  }
+  const plain = '<svg><ellipse rx="4" ry="4" fill="red"/></svg>';
+  assert.equal(avatarSvg.ellipsesAsPaths(plain), plain);
+});
+
 test('editing a Bot sends its look only when a new one is picked', async () => {
   const sent = [];
   const { BotEditorSheet } = load('components/BotEditorSheet.ets', {
@@ -88,7 +128,7 @@ test('editing a Bot sends its look only when a new one is picked', async () => {
     const sheet = open(BotEditorSheet, { initialHostId: 'mac', editingBot: bot(avatar), onSaved() {}, onClose() {},
       palette: {}, lang: 'en',
       store: { hosts: [], hostAgentsByHost: {}, agentOptionsByHost: {}, hostById: () => undefined, isHostConnected: () => true,
-        agentNameForHost: () => 'Claude', refreshAgentOptions: async () => {}, hostSupportsOrigamiAvatars: () => true, updateBot: async (_host, _id, changes) => { sent.push(changes.avatar); return bot(avatar); } } });
+        agentNameForHost: () => 'Claude', formatModelChoiceLabel: (_host, agentId, model) => kit.formatModelChoiceLabel(agentId, model, [], []), selectableModelChoices: () => [], refreshAgentOptions: async () => {}, hostSupportsOrigamiAvatars: () => true, updateBot: async (_host, _id, changes) => { sent.push(changes.avatar); return bot(avatar); } } });
     change?.(sheet);
     await sheet.submit();
     assert.equal(sheet.errorMessage, '');

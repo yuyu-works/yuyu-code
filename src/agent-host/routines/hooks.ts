@@ -52,6 +52,8 @@ export interface RoutineSessionStart {
   /** The session's title; absent leaves it to the prompt and the agent. */
   title?: string
   routine: RoutineRef
+  /** A session that came through a channel made, changed or ran the routine. */
+  startedOutside?: boolean
   /** What the run may do without asking. */
   scope: PermissionScope
   /** 允许本次运行在项目目录外只读与搜索的额外文件夹路径。 */
@@ -79,15 +81,38 @@ export interface RoutineSessions {
   createRun(params: RoutineSessionStart): Promise<SessionSummary>
   cancel(sessionId: string, routineAccessRevoked?: boolean): Promise<void>
   addNotice?(sessionId: string, notice: { severity: 'warning'; title: string }): Promise<void>
-  delete(sessionId: string): Promise<void>
+  /**
+   * Deletes the session of a run. With `routineAccessRevoked`, what the run started and leaves
+   * behind loses the access it had from the routine.
+   */
+  delete(sessionId: string, routineAccessRevoked?: boolean): Promise<void>
+  /** Stops a run with all it started, and leaves what the user queued in it. */
+  stop?(sessionId: string): Promise<void>
   /**
    * Whether the user may still need the session of an older run: they pinned it or have it open,
    * someone wrote in it since, it works or waits for them, or its worktree holds changes. True when
    * it cannot tell.
    */
-  mustStay(sessionId: string): Promise<boolean>
+  mustStay?(sessionId: string): Promise<boolean>
+  /**
+   * Makes the session of a run one of the user's own, which it stays without the routine, and takes
+   * the access the routine gave from it and all it started. `name` is the routine's, for a session
+   * that has no title but that.
+   */
+  keep?(sessionId: string, name: string): Promise<void>
+  /** Resolves with false when what changed in the list of sessions could not be written to disk. */
+  flush?(): Promise<boolean>
+  /** Whether there is such a session and it is a run's, which one the user kept is no longer. */
   has(sessionId: string): boolean
   /** Whether a session that is not listed may be one whose record did not read. */
   mayBeDamaged?(sessionId: string): boolean
+  /** What is known right now to keep a run's session from being deleted by itself, or null. */
+  runHold?(sessionId: string): string | null
+  /** As `runHold`, after a look at its messages, its worktree and its terminals. */
+  settledRunHold?(sessionId: string): Promise<string | null>
+  /** Not in the session list, but perhaps one of its entries that did not read. */
+  isUnreadable?(sessionId: string): boolean
+  /** Whether a client shows the session now, so a run that ends there is seen as it ends. */
+  inFront?(sessionId: string): boolean
   summary(sessionId: string): SessionSummary | null
 }

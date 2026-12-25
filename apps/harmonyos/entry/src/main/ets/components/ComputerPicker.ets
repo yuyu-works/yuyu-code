@@ -38,6 +38,7 @@ import {
 } from '../yuyu/YuyuInstanceText';
 import { teamInFront } from '../yuyu/YuyuTeamPageText';
 import { TeamPickerRow, teamPickerRows, teamServerLook, teamTitle, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
+import { Scrim } from './Scrim';
 
 export function hostNeedsKettuUpdate(host: HostSummary): boolean {
   return host.connectionReason === 'update_host';
@@ -269,12 +270,13 @@ export struct ComputerScopeCapsule {
           .fontColor(this.palette.ink)
           .maxLines(1);
       } else {
+        // A theme change draws these again without checking the `if` first, so the computer may be gone.
         HostIcon({
-          platform: this.selectedHost()!.platform,
+          platform: this.selectedHost()?.platform ?? '',
           iconSize: 13,
           tint: this.palette.ink2,
         });
-        Text(this.selectedHost()!.name)
+        Text(this.selectedHost()?.name ?? '')
           .fontSize(scaledFont(13.5, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
@@ -702,11 +704,7 @@ export struct ComputerPickerSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 0 }) {
         Column()

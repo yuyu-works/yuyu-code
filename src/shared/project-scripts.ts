@@ -1,6 +1,7 @@
 // 项目级自定义一键脚本的数据结构、安全校验与容错解析逻辑，跨进程与各端共享。
 
 import type { TemplateParams } from './message-templates'
+import { randomId } from './random-id'
 import { replyCommandProblem, type ReplyCommandProblem } from './terminal-agent'
 
 /** 单个项目允许配置的最大自定义脚本数量。 */
@@ -250,5 +251,5 @@ export function parseProjectScripts(value: unknown): ProjectScript[] {
 
 /** 生成符合 `PROJECT_SCRIPT_ID_RE` 约束的新脚本唯一标识。 */
 export function createProjectScriptId(): string {
-  return `script_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+  return `script_${randomId().replace(/-/g, '').slice(0, 12)}`
 }

@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
+import { settingsBack } from '../main/ets/state/SettingsTrail.ts';
 import { has, hasNot, look, openTeam, press } from './team-pages.mjs';
 import { hexOf } from '../../../yuyu_kit/src/test/team-ids.mjs';
 import { readTeamInvitation } from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -39,7 +42,8 @@ async function mainPage({ server = OFFICIAL, screen = PHONE, before = () => {} }
     themeStore: { attachUIContext() {}, initialize() {} }, deviceCache: () => null, botAvatarImageStore: null,
     emptySecuritySnapshot: () => ({ locked: false }), stringsFor: (language) => ({ language }), $rawfile: () => '',
     resolvePalette: pages.parts.resolveProtectedPalette, resolveLanguage: () => pages.language,
-    appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', handleActiveCertVerifyBackPress: () => false,
+    appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
+    backSteps: new BackSteps(), settingsBack, SettingsScroll, handleActiveCertVerifyBackPress: () => false,
     artifactTitles: undefined, deviceInfo: { marketName: 'Test phone' },
   });
   Object.assign(pages.parts.instanceStore, { activePolicy: () => pages.instance.policy, prepareUpdateCheck() {} });

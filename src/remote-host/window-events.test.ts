@@ -258,6 +258,32 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     expect(toMain).toHaveBeenCalledWith({ type: 'progress', id: 3 })
   })
 
+  it('gives up a request only for the window that asked', () => {
+    const forwardRequest = vi.fn(() => true)
+    const cancelRequest = vi.fn()
+    const events = new DirectWindowEvents({ forwardRequest, cancelRequest })
+    events.setEnabled(true)
+    const [win, other] = [makeWindowPort(), makeWindowPort()]
+    events.connectWindow(1, win.channel)
+    events.connectWindow(2, other.channel)
+    const request = {
+      type: 'request',
+      id: 1,
+      method: 'sessions.snapshot',
+      params: { sessionId: 's1' },
+    }
+    win.emitFromWindow({ hostId: HOST_A, message: request })
+    expect(forwardRequest).toHaveBeenCalledTimes(1)
+
+    const cancel = { type: 'cancel', id: 1 }
+    other.emitFromWindow({ hostId: HOST_A, message: cancel })
+    win.emitFromWindow({ hostId: HOST_B, message: cancel })
+    expect(cancelRequest).not.toHaveBeenCalled()
+    win.emitFromWindow({ hostId: HOST_A, message: cancel })
+    win.emitFromWindow({ hostId: HOST_A, message: cancel })
+    expect(cancelRequest.mock.calls).toEqual([[HOST_A, DIRECT_REQUEST_ID_BASE]])
+  })
+
   it('rejects MAIN_ONLY_REMOTE_METHODS, unknown methods, and invalid hostIds without forwarding', () => {
     const forward = vi.fn(() => true)
     const events = new DirectWindowEvents({ forwardRequest: forward })
@@ -397,5 +423,17 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     })
     expect(win2.closed).toBe(true)
     expect(events.pendingRequestCount).toBe(0)
+  })
+
+  it("tells main and the windows of another computer's reminder, whose notification main closes", () => {
+    const events = new DirectWindowEvents()
+    events.setEnabled(true)
+    const window = makeWindowPort()
+    events.connectWindow(1, window.channel)
+    const toMain = vi.fn()
+    const message = { type: 'event', event: { type: 'reminder.changed', removedId: 'r1' } }
+    events.dispatch(HOST_A, message, toMain)
+    expect(toMain).toHaveBeenCalledTimes(1)
+    expect(window.sent).toContainEqual({ kind: 'message', hostId: HOST_A, message })
   })
 })

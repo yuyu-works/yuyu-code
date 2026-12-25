@@ -5,7 +5,6 @@ import {
   botActiveChannels,
   botManagedProjectsSummary,
   botSortTimestamp,
-  isPictureAvatar,
 } from '@yuyu/kit';
 import type { BotChannelView, BotStatus, BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
@@ -41,12 +40,6 @@ export struct BotCompactRow {
   onTogglePin: () => void = () => {};
   onTogglePersonal: () => void = () => {};
 
-  aboutToAppear(): void {
-    if (isPictureAvatar(this.bot.avatar) && (this.bot.avatar.file?.length ?? 0) > 0) {
-      this.store.loadBotAvatar(this.bot.hostId, this.bot.id);
-    }
-  }
-
   private hostName(): string {
     return this.store.hostById(this.bot.hostId)?.name ?? this.bot.hostId;
   }
@@ -68,7 +61,7 @@ export struct BotCompactRow {
   }
 
   private avatarUrl(): string {
-    return this.store.botAvatars[`${this.bot.hostId}/${this.bot.id}`] ?? '';
+    return this.store.botAvatarUrl(this.bot.hostId, this.bot.id);
   }
 
   @Builder

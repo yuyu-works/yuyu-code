@@ -2,8 +2,9 @@ import { useEffect } from 'react'
 import { Wifi01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
-import { isHosted, isMac, isWeb, isWindows } from '@renderer/lib/platform'
+import { isHosted, isWeb } from '@renderer/lib/platform'
 import { shouldShowSyncRelayPushRow, useConfigSyncStore } from '@renderer/stores/config-sync'
+import { useRemoteDesktopRows } from '@renderer/features/remote-desktop/settings-rows'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import {
@@ -13,10 +14,9 @@ import {
 } from '@renderer/stores/remote-data-services'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import type { GroupDef, RowDef, SectionDef } from './model'
+import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
 import { DevicePage } from './remote-device'
-import { RemoteDesktopManageRow } from './remote-desktop-row'
-import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
+import { DirectPortField, FoundAddresses, ListenPlaces, OwnAddresses } from './remote-direct'
 import {
   ActiveUserForwardsRow,
   InboxConfirmRow,
@@ -100,6 +100,9 @@ export function useRemoteSection(): SectionDef {
   const cloudOff = useCloudOffHere()
   const isLocalDesktop = !isWeb && hostId === null
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'remote')
+  const remoteDesktopRows = useRemoteDesktopRows(
+    isLocalDesktop && systemHas('remote.remote-desktop'),
+  )
   useEffect(() => {
     if (!active || !isLocalDesktop) return
     void loadHosts()
@@ -122,7 +125,7 @@ export function useRemoteSection(): SectionDef {
     enabled && discoverableReadOnly && hostKindKnown ? (
       <GroupNote>
         {t(
-          isWeb && isDaemon
+          isWeb && hostId === null && isDaemon
             ? hostName
               ? 'remote.cliGuide.discoverableWeb'
               : 'remote.cliGuide.discoverableWebGeneric'
@@ -144,7 +147,7 @@ export function useRemoteSection(): SectionDef {
     ),
   })
   const topologyGroup = group('topology', t('remote.topology.group'), {
-    description: t('remote.topology.description'),
+    description: t('remote.topology.description', onHost),
     actions: <ExpandTopology />,
     note: <GroupNote>{t('remote.topology.hint')}</GroupNote>,
     card: () => <TopologyCard />,
@@ -164,16 +167,6 @@ export function useRemoteSection(): SectionDef {
     layout: 'custom',
     render: () => <RemoteSwitchRow />,
   }
-  const remoteDesktopRow: RowDef | null =
-    !readOnly && !isDaemon && (isMac || isWindows)
-      ? {
-          id: 'remote-desktop',
-          setting: 'remote.remote-desktop',
-          group: state,
-          layout: 'custom',
-          render: () => <RemoteDesktopManageRow />,
-        }
-      : null
   const base = {
     id: 'remote' as const,
     title: t('sections.remote'),
@@ -263,9 +256,7 @@ export function useRemoteSection(): SectionDef {
   ]
   // When Remote access is off, hide inbound rows and devices; keep the outgoing relay section.
   if (!enabled) {
-    const topRows = remoteDesktopRow
-      ? [topologyRow, switchRow, remoteDesktopRow]
-      : [topologyRow, switchRow]
+    const topRows = [topologyRow, switchRow, ...remoteDesktopRows]
     return {
       ...base,
       rows: hasOutgoingRelay ? [...topRows, ...outgoingRelayRows] : topRows,
@@ -317,8 +308,8 @@ export function useRemoteSection(): SectionDef {
       group: state,
       render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
     } satisfies RowDef,
-    ...(remoteDesktopRow ? [remoteDesktopRow] : []),
     ...deviceRows,
+    ...remoteDesktopRows,
     {
       id: 'relay',
       setting: 'remote.relay',
@@ -383,6 +374,14 @@ export function useRemoteSection(): SectionDef {
             setting: 'remote.direct-port',
             group: direct,
             render: () => <DirectPortField label={t('remote.direct.port.name')} />,
+          },
+          {
+            id: 'direct-listen',
+            setting: 'remote.direct-listen',
+            params: onHost,
+            group: direct,
+            layout: 'block',
+            render: (text) => <ListenPlaces text={text} />,
           },
           {
             id: 'direct-found',

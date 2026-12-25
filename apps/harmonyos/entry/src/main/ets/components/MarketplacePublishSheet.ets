@@ -20,6 +20,7 @@ import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStri
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { formatFileCount } from '../yuyu/YuyuUiCopy';
 
 type PublishStep = 1 | 2 | 3;
 
@@ -312,6 +313,7 @@ export struct MarketplacePublishSheet {
             .width('100%')
             .padding({ left: 16, right: 16, top: 4, bottom: 16 });
           }
+          .align(Alignment.Top)
           .layoutWeight(1)
           .scrollBar(BarState.Off);
 
@@ -388,7 +390,7 @@ export struct MarketplacePublishSheet {
                     .fontSize(scaledFont(18, this.textSizeIndex))
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette.ink);
-                  Text(`${formatItemKindFull(this.plan.kind, this.strings.language)}${this.plan.version !== null ? ` · v${this.plan.version}` : ''} · ${this.plan.fileCount} files`)
+                  Text(`${formatItemKindFull(this.plan.kind, this.strings.language)}${this.plan.version !== null ? ` · v${this.plan.version}` : ''} · ${formatFileCount(this.plan.fileCount, this.strings.language)}`)
                     .fontSize(scaledFont(13, this.textSizeIndex))
                     .fontColor(this.palette.ink3);
                   if (this.plan.description.length > 0) {
@@ -542,6 +544,7 @@ export struct MarketplacePublishSheet {
             .width('100%')
             .padding({ left: 16, right: 16, top: 4, bottom: 16 });
           }
+          .align(Alignment.Top)
           .layoutWeight(1)
           .scrollBar(BarState.Off);
 

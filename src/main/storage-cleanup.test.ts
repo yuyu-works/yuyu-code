@@ -252,8 +252,9 @@ describe('storage-cleanup', () => {
     writeSized(cacheFile, 'C'.repeat(4096))
     const cookiesFile = path.join(userDataPath, 'Partitions', 'kettu-browser', 'Cookies')
     writeSized(cookiesFile, 'cookies-must-survive')
-    const staleWinInstaller = path.join(updaterCache, 'installer.exe')
-    writeSized(staleWinInstaller, 'I'.repeat(4096))
+    // The installed version's installer, which the next update is put together from
+    const winInstaller = path.join(updaterCache, 'installer.exe')
+    writeSized(winInstaller, 'I'.repeat(4096))
     const staleDmg = path.join(dmgFolder, 'Kettu-0.1.50-arm64.dmg')
     writeSized(staleDmg, 'D'.repeat(4096))
     const newerDmg = path.join(dmgFolder, 'Kettu-0.2.0-arm64.dmg')
@@ -279,16 +280,16 @@ describe('storage-cleanup', () => {
 
     expect(runtimeClearSpy).toHaveBeenCalledTimes(1)
     expect(result.items.every((item) => item.ok)).toBe(true)
-    expect(result.freedBytes).toBeGreaterThanOrEqual(obsoleteBytes + 4096 * 4)
+    expect(result.freedBytes).toBeGreaterThanOrEqual(obsoleteBytes + 4096 * 3)
 
     // Cleanable artifacts were removed
     expect(existsSync(rotatedPath)).toBe(false)
     expect(existsSync(cacheFile)).toBe(false)
-    expect(existsSync(staleWinInstaller)).toBe(false)
     expect(existsSync(staleDmg)).toBe(false)
     expect(existsSync(obsoleteSearchPath)).toBe(false)
 
-    // Active logs, cookies, and newer update installers remain intact
+    // Active logs, cookies, the installed version's installer, and newer ones remain intact
+    expect(readFileSync(winInstaller, 'utf8')).toBe('I'.repeat(4096))
     expect(readFileSync(path.join(logsDir, 'main.log'), 'utf8')).toBe('active-log')
     expect(readFileSync(cookiesFile, 'utf8')).toBe('cookies-must-survive')
     expect(readFileSync(newerDmg, 'utf8')).toBe('N'.repeat(2048))
@@ -467,69 +468,6 @@ describe('storage-cleanup', () => {
     expect(existsSync(oldInstall)).toBe(false)
     expect(existsSync(freshStage)).toBe(true)
     expect(readFileSync(newerPendingFile, 'utf8')).toBe('ready-to-install')
-  })
-
-  it('prunes expired archived bot_work via retention hook while keeping threads category protected and rejecting invalid retentionDays', async () => {
-    const root = makeTempDir()
-    const userDataPath = path.join(root, 'userData')
-    const threadsFile = path.join(userDataPath, 'state', 'threads.db')
-    const beforeSize = writeSized(threadsFile, 'T'.repeat(8192))
-
-    const pruneSpy = vi.fn(async (opts?: { retentionDays?: number }) => {
-      // Simulate SQLite incremental vacuum shrinking threads.db on disk.
-      writeSized(threadsFile, 'T'.repeat(2048))
-      return {
-        retentionDays: opts?.retentionDays ?? null,
-        prunedSessionIds: ['bw-1', 'bw-2'],
-        prunedThreadCount: 3,
-        reclaimedPages: 12,
-      }
-    })
-
-    const service = createStorageCleanupService({
-      userDataPath,
-      logsDir: () => null,
-      platform: 'darwin',
-      currentVersion: '0.1.85',
-      updaterCacheDir: null,
-      dmgFolder: null,
-      pruneArchivedBotWork: pruneSpy,
-      now: () => 1_750_000_000_000,
-    })
-
-    // threads category stays strictly protected and non-cleanable in scan() and clean().
-    const initialScan = await service.scan()
-    expect(initialScan.categories.find((c) => c.id === 'threads')).toMatchObject({
-      bytes: beforeSize,
-      protected: true,
-      cleanable: false,
-    })
-    await expect(service.clean(['threads'] as never)).rejects.toThrow(
-      /Invalid storage cleanup categories/,
-    )
-
-    // Invalid retentionDays overrides fail closed without invoking the host hook.
-    await expect(service.pruneArchivedBotWork!({ retentionDays: 0 })).rejects.toThrow(
-      /retentionDays/,
-    )
-    await expect(service.pruneArchivedBotWork!({ retentionDays: 400 })).rejects.toThrow(
-      /retentionDays/,
-    )
-    expect(pruneSpy).not.toHaveBeenCalled()
-
-    const result = await service.pruneArchivedBotWork!({ retentionDays: 30 })
-    expect(pruneSpy).toHaveBeenCalledWith({ retentionDays: 30 })
-    expect(result).toMatchObject({
-      prunedAt: 1_750_000_000_000,
-      retentionDays: 30,
-      prunedSessionIds: ['bw-1', 'bw-2'],
-      prunedThreadCount: 3,
-      reclaimedPages: 12,
-      beforeThreadsBytes: beforeSize,
-      afterThreadsBytes: 2048,
-      freedBytes: beforeSize - 2048,
-    })
-    expect(result.scan.protectedBytes).toBe(2048)
   })
 
   it('reports partial failures with accurate freed bytes when files are locked (EBUSY/EPERM)', async () => {

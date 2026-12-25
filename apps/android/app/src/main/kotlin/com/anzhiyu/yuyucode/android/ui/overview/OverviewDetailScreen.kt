@@ -77,15 +77,17 @@ import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
 
-/** Four-state work bucket used by Home greeting ready counts and [OverviewDetailScreen]. */
+/** Work bucket used by Home greeting ready counts and [OverviewDetailScreen]. */
 internal enum class OverviewBucket {
     NeedsYou,
     Ready,
     Running,
+    /** Replied, while background tasks go on: neither running nor ready. */
+    Background,
     Stopped,
 }
 
-/** Classifies a [HomeNode] into its four-state [OverviewBucket]. */
+/** Classifies a [HomeNode] into its [OverviewBucket]. */
 internal fun classifyOverviewBucket(
     node: HomeNode,
     outputs: SessionOutputs? = null,
@@ -93,6 +95,7 @@ internal fun classifyOverviewBucket(
 ): OverviewBucket {
     if (node.needsYou) return OverviewBucket.NeedsYou
     if (node.running || node.task?.status == TaskStatus.RUNNING) return OverviewBucket.Running
+    if (node.waitsOnBackground) return OverviewBucket.Background
 
     val task = node.task
     if (task != null) {
@@ -649,6 +652,8 @@ private fun OverviewDetailBucketBadge(bucket: OverviewBucket) {
         OverviewBucket.NeedsYou -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         OverviewBucket.Ready -> Triple(YuyuStrings.t("Ready to deliver"), colors.success, colors.successTint)
         OverviewBucket.Running -> Triple(YuyuStrings.t("Running"), colors.fox, colors.attTint)
+        OverviewBucket.Background ->
+            Triple(YuyuStrings.t("Still running in background"), colors.ink2, colors.subtle)
         OverviewBucket.Stopped -> Triple(YuyuStrings.t("Stopped"), colors.ink2, colors.subtle)
     }
     YuyuTag(text = label, color = fg, background = bg)

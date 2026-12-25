@@ -1441,6 +1441,7 @@ private fun ShareSheetScreen(
                                         projectPath = selectedProjectPath,
                                         agentId = if (agentUserSelected) selectedAgentId else null,
                                         draft = legacyText,
+                                        draftIsTyped = true,
                                         sharedFiles = files,
                                         noProject = selectedProjectPath == null,
                                     ),

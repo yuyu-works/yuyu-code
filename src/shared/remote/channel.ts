@@ -3,6 +3,7 @@
 // few sizes, so the relay learns only those. A message too long for one frame spans several.
 
 import { MAX_NOISE_MESSAGE, type TransportCiphers } from './noise'
+import { wholeJson } from '../whole-text'
 
 /** The longest message, joined from its frames or inflated. */
 export const MAX_MESSAGE = 32 * 1024 * 1024
@@ -14,6 +15,13 @@ const HEADER = 3
 const MAX_PAYLOAD = MAX_FRAME - HEADER
 const STREAM_ID = 4
 const COMPRESS_OVER = 1024
+
+/**
+ * The most a frame carries once `cutSmall` was called. A frame counts as heard only when all of it
+ * came, and a full one takes a slow line longer than the other side waits. The cost is that the
+ * relay sees a message's size to 8 KiB rather than 64 KiB, and that a fast line is slower.
+ */
+const SMALL_PAYLOAD = 8 * 1024 - HEADER
 
 /** The most bytes of a stream one frame carries, so a bytes message this long is one frame. */
 export const BYTES_PER_FRAME = MAX_PAYLOAD - STREAM_ID
@@ -107,7 +115,7 @@ function encode(message: ChannelMessage): { kind: number; body: Uint8Array } {
   if (message.kind === 'json') {
     const json = JSON.stringify(message.value) as string | undefined
     if (json === undefined) throw new TypeError('Channel message is not JSON')
-    const body = new TextEncoder().encode(json)
+    const body = new TextEncoder().encode(wholeJson(json))
     checkLength(body.length)
     return { kind: JSON_KIND, body }
   }
@@ -205,6 +213,7 @@ export class Channel {
   private flushing = false
   private receiving: Promise<void> = Promise.resolve()
   private error: Error | null = null
+  private maxPayload = MAX_PAYLOAD
   private sentOnKey = 0
   private keySince = Date.now()
   private partial: { kind: number; parts: Uint8Array[]; length: number } | null = null
@@ -214,6 +223,11 @@ export class Channel {
     this.handlers = handlers
     this.rekeyBytes = options.rekeyBytes ?? REKEY_BYTES
     this.rekeyInterval = options.rekeyInterval ?? REKEY_INTERVAL
+  }
+
+  /** Sends in frames of at most 8 KiB from now on, for a line that may be slow. */
+  cutSmall(): void {
+    this.maxPayload = SMALL_PAYLOAD
   }
 
   /**
@@ -275,9 +289,10 @@ export class Channel {
       body = await compression.deflate(body)
       kind = DEFLATED_JSON_KIND
     }
+    const { maxPayload } = this
     let offset = 0
     do {
-      const payload = body.subarray(offset, offset + MAX_PAYLOAD)
+      const payload = body.subarray(offset, offset + maxPayload)
       offset += payload.length
       await this.writeFrame(kind | (offset < body.length ? MORE : 0), payload)
     } while (offset < body.length)

@@ -39,7 +39,8 @@ import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BUILTIN_THEME_ID, parseThemeFile, THEME_FORMAT, type Theme } from '@shared/themes'
-import { BotManager, type BotSessionBridge } from '../../agent-host/bots/manager'
+import { BotManager } from '../../agent-host/bots/manager'
+import type { BotSessionBridge } from '../../agent-host/bots/manager-deps'
 import { CommandsService, USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import {
   MarketSkillsService,
@@ -67,10 +68,12 @@ import { SshVault, sshVaultFile } from '../ssh-vault'
 import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../themes'
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
+import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager, SyncRollbackError, type SyncApplyBatch } from './manager'
-import type { ExportedSyncItems } from './provider'
+import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
 import { ConfigSyncService } from './service'
+import { device, manager, removeDevices, type TestDevice } from './test-devices'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
 const MCP_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
@@ -425,13 +428,13 @@ async function getBotOrNull(bots: BotManager, botId: string) {
 
 const PRO_ACCOUNT: AccountStatus = {
   state: 'signed-in',
-  account: { id: 'acct-e2e-1', email: 'dev@kettu.sh', name: 'Maintainer', avatar: null },
+  account: { id: 'acct-e2e-1', email: 'dev@example.test', name: 'Maintainer', avatar: null },
   subscription: 'active',
   plan: { id: 'pro', name: 'Pro', maxDevices: 10, storageBytes: 20 * 1024 * 1024 * 1024 },
   usage: null,
   points: null,
-  manageUrl: 'https://www.kettu.sh/account/',
-  pointsUrl: 'https://www.kettu.sh/points/',
+  manageUrl: 'https://code.example.test/account/',
+  pointsUrl: 'https://code.example.test/points/',
   plainText: false,
 }
 
@@ -607,7 +610,12 @@ async function createDesktopDevice(params: {
       cancel: async () => {},
       delete: async () => {},
       has: () => false,
+      stop: async () => {},
       mustStay: async () => false,
+      keep: async () => {},
+      flush: async () => true,
+      runHold: () => null,
+      settledRunHold: async () => null,
       summary: () => null,
     },
     agents: {
@@ -6158,6 +6166,141 @@ const MEMORY_RANGES: HostSyncReadRanges = {
     },
   ],
 }
+
+describe('DesktopLocalSyncAdapter settings whose parts have a key of their own', () => {
+  afterEach(removeDevices)
+
+  it('uploads no part nobody chose, and takes one the other computer chose', async () => {
+    const gateway = new FakeSyncGateway()
+    const [a, b] = [await device(), await device()]
+    const enabledDomains: ConfigSyncDomain[] = ['settings', 'client-prefs']
+    const syncA = manager(a, gateway, 'dev-a', { enabledDomains })
+    await syncA.initializeNewKey()
+    await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    const syncB = manager(b, gateway, 'dev-b', { enabledDomains })
+    const partsOf = ({ settings }: TestDevice) => {
+      const { usage, idleSessions } = settings.get()
+      return { indicators: usage.indicators, compact: idleSessions.compact }
+    }
+    expect((await syncA.sync()).pushed).toBe(0)
+
+    const chosen = { indicators: ['context' as const, 'cacheHit' as const], compact: true }
+    a.settings.update({
+      usage: { indicators: chosen.indicators },
+      idleSessions: { compact: chosen.compact },
+    })
+    b.settings.update({ usage: { indicators: ['context', 'quota'] } })
+    for (const sync of [syncA, syncB]) expect((await sync.sync()).status).toBe('ok')
+    expect(partsOf(b)).toEqual(chosen)
+
+    b.settings.update({ usage: { indicators: ['context'] }, idleSessions: { compact: false } })
+    for (const sync of [syncB, syncA]) expect((await sync.sync()).status).toBe('ok')
+    expect(partsOf(a)).toEqual({ indicators: ['context'], compact: false })
+  })
+
+  it('chooses no default of the fields that did not come', async () => {
+    const { adapter, settings } = await device()
+    const take = (changes: Record<string, unknown>) =>
+      adapter.applyRemoteChanges({ settings: changes, upserts: [], deletes: [] })
+    const unset = () => settings.unsetKeys().filter((key) => key.startsWith('idleSessions.'))
+    await take({ idleSessions: { outOfView: 15 } })
+    expect(unset()).toContain('idleSessions.compact')
+    await take({ 'idleSessions.compact': true })
+    expect(settings.get().idleSessions).toMatchObject({ outOfView: 15, compact: true })
+    expect(unset().sort()).toEqual([
+      'idleSessions.inView',
+      'idleSessions.limit',
+      'idleSessions.release',
+    ])
+  })
+
+  it('takes an entry chosen elsewhere that a list from an earlier version lacks', async () => {
+    const gateway = new FakeSyncGateway()
+    const [a, b] = [await device(), await device()]
+    const enabledDomains: ConfigSyncDomain[] = ['settings', 'client-prefs']
+    const syncA = manager(a, gateway, 'dev-a', { enabledDomains })
+    await syncA.initializeNewKey()
+    await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    a.settings.update({ usage: { indicators: ['context', 'cacheHit'] } })
+    await syncA.sync()
+    const earlier = manager(b, gateway, 'dev-b', { enabledDomains })
+    await earlier.sync()
+    await earlier.dispose()
+    // What a version that does not know the entry leaves: the list without it, and this note.
+    b.settings.update({ usage: { indicators: ['context'] } })
+    const file = path.join(b.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+    await writeFile(file, JSON.stringify({ ...state, held: { 'usage.indicators.cacheHit': null } }))
+
+    const syncB = manager(b, gateway, 'dev-b', { enabledDomains })
+    const both = async () => {
+      for (const sync of [syncB, syncA]) expect((await sync.sync()).status).toBe('ok')
+      return [a, b].map(({ settings }) => settings.get().usage.indicators)
+    }
+    expect(await both()).toEqual([
+      ['context', 'cacheHit'],
+      ['context', 'cacheHit'],
+    ])
+    b.settings.update({ usage: { indicators: ['context'] } })
+    expect(await both()).toEqual([['context'], ['context']])
+  })
+})
+
+it("uploads the secret of a plugin once, not again as the key of the plugin's provider", () => {
+  const plugin = 'p0123456789ab'
+  const { secrets } = exportPortableWorkspace({
+    settings: {},
+    secretsVault: {
+      providerKeys: { relay: 'fake-own-key', [`${plugin}-relay`]: 'fake-plugin-key' },
+      pluginSecrets: { [plugin]: { key: 'fake-plugin-key' } },
+    },
+  })
+  expect(Object.keys(secrets).sort()).toEqual([`plugin-secret:${plugin}`, 'provider-key:relay'])
+})
+
+it('takes the host key the user chose for a bookmark that comes in two domains', async () => {
+  const dir = path.join(root, 'bookmark-chosen-host-key')
+  await mkdir(dir, { recursive: true })
+  const secrets = await SshSecretsStore.load({
+    file: path.join(dir, 'ssh-secrets.json'),
+    cipher: null,
+    changed: () => {},
+    log: testLogger,
+  })
+  const sshVault = await SshVault.load({
+    file: sshVaultFile(dir),
+    secrets,
+    changed: () => {},
+    log: testLogger,
+  })
+  const keyOf = (fingerprint: string) => ({ algorithm: 'ssh-ed25519', fingerprint })
+  const bookmark = {
+    alias: 'box',
+    host: '10.0.0.4',
+    port: 22,
+    username: 'ops',
+    groups: [],
+    tier: 'standard' as const,
+    note: '',
+  }
+  const { id } = await sshVault.upsertServer(bookmark, { hostKey: keyOf('SHA256:here') })
+  const settings = await SettingsStore.load(dir)
+  const adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings, sshVault })
+  const keyAfter = async (replaces: boolean) => {
+    const item = {
+      itemId: `ssh-bookmark:${id}`,
+      value: { kind: 'ssh_bookmark', id, ...bookmark, hostKey: keyOf('SHA256:chosen') },
+    }
+    const upserts = [
+      { domain: 'optional' as const, ...item },
+      { domain: 'hosts-network' as const, ...item, replaces },
+    ]
+    await adapter.applyRemoteChanges({ settings: {}, upserts, deletes: [] })
+    return sshVault.snapshot().servers[0]?.hostKey?.fingerprint
+  }
+  expect(await keyAfter(false)).toBe('SHA256:here')
+  expect(await keyAfter(true)).toBe('SHA256:chosen')
+})
 
 describe('DesktopLocalSyncAdapter restoreBackupState unavailableScopes protection (#7568)', () => {
   function emptyExportedState(overrides: Partial<ExportedSyncItems> = {}): ExportedSyncItems {

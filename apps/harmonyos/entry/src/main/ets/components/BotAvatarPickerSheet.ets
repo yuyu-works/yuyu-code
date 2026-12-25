@@ -1,5 +1,5 @@
 // Bot Avatar Picker Sheet:
-// 12 characters in a set (geometric monsters or plush blobs) x 8 palettes,
+// The built-in characters, one group per set, x 8 palettes,
 // 1-2 letter Monogram mode, and Photo upload with zoom/pan crop controls (uploading via
 // store.uploadBotAvatar when editing an existing Bot).
 
@@ -10,7 +10,6 @@ import {
   BOT_AVATAR_PRESETS,
   BOT_AVATAR_SETS,
   YUYU_AVATAR_PALETTE_LABEL,
-  YUYU_AVATAR_SET_LABEL,
   YUYU_AVATAR_TAB,
   botAvatarCharacterLabel,
   botAvatarDrawnOutfit,
@@ -19,6 +18,7 @@ import {
   botAvatarSetLabel,
   botAvatarSwatchColor,
   defaultBotPalette,
+  isPictureAvatar,
   resolveBotAvatarPreset,
   yuyuText,
 } from '@yuyu/kit';
@@ -41,6 +41,7 @@ import { BotAvatarView, BotFigureCanvas } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 type AvatarPickerTab = 'animal' | 'monogram' | 'photo';
 
@@ -59,13 +60,15 @@ export struct BotAvatarPickerSheet {
   @Prop isDark: boolean = false;
 
   @State activeTab: AvatarPickerTab = 'animal';
-  @State selectedPreset: BotAvatarPreset = 'fox';
+  // The character, set and outfit are kept as stored, ids only a newer app draws included and empty
+  // when none is named, until another character is picked. The outfit stays through that too: plush
+  // is drawn without it.
+  @State selectedPreset: string = 'fox';
   @State selectedPalette: BotAvatarPalette = 'fox';
-  // The set and outfit as stored, ids only a newer app draws included, so a pick keeps them.
-  @State selectedSet: string = 'geo';
-  @State selectedOutfit: string = 'none';
-  // The outfit put away while trying the plush set, which wears none.
-  @State wornOutfit: string = 'none';
+  @State selectedSet: string = '';
+  @State selectedOutfit: string = '';
+  // An avatar from a pack, which cannot be picked here, stays until something else is picked.
+  @State keepsPack: boolean = false;
   @State monogramText: string = '';
   @State photoMimeType: string = '';
   @State photoBase64: string = '';
@@ -92,6 +95,7 @@ export struct BotAvatarPickerSheet {
       this.monogramText = (init.text ?? '').slice(0, 2);
       this.selectedPalette = init.palette ?? 'fox';
     } else if (init.kind === 'image') {
+      // Shows the current picture until another one is chosen.
       this.activeTab = 'photo';
       this.photoPreviewDataUrl = this.currentCustomImageUrl;
       if (init.crop !== undefined) {
@@ -99,14 +103,17 @@ export struct BotAvatarPickerSheet {
         this.cropX = init.crop.x;
         this.cropY = init.crop.y;
       }
+    } else if (init.kind === 'pack') {
+      this.activeTab = this.botId.length > 0 ? 'photo' : 'animal';
+      this.keepsPack = true;
+      this.photoPreviewDataUrl = this.currentCustomImageUrl;
+      this.selectedPalette = init.palette ?? 'fox';
     } else {
       this.activeTab = 'animal';
-      const p = resolveBotAvatarPreset(init.preset);
-      this.selectedPreset = p;
-      this.selectedPalette = init.palette ?? defaultBotPalette(p);
-      this.selectedSet = init.set ?? 'geo';
-      this.selectedOutfit = init.outfit ?? 'none';
-      this.wornOutfit = this.selectedOutfit;
+      this.selectedPreset = init.preset ?? 'fox';
+      this.selectedPalette = init.palette ?? defaultBotPalette(this.selectedPreset);
+      this.selectedSet = init.set ?? '';
+      this.selectedOutfit = init.outfit ?? '';
     }
     if (this.monogramText.length === 0 && this.botName.trim().length > 0) {
       this.monogramText = this.botName.trim().slice(0, 2).toUpperCase();
@@ -114,6 +121,7 @@ export struct BotAvatarPickerSheet {
   }
 
   private previewAvatar(): BotAvatar {
+    if (this.initialAvatar.kind === 'pack' && this.showsStoredPicture()) return this.initialAvatar;
     if (this.activeTab === 'monogram') {
       return {
         kind: 'monogram',
@@ -125,42 +133,36 @@ export struct BotAvatarPickerSheet {
       const crop: BotAvatarCrop = { x: this.cropX, y: this.cropY, scale: this.cropScale };
       return { kind: 'image', file: this.initialAvatar.file, crop };
     }
-    return this.look(this.selectedPreset);
+    const look: BotAvatar = { kind: 'preset', preset: this.selectedPreset, palette: this.selectedPalette };
+    if (this.selectedSet.length > 0) look.set = this.selectedSet;
+    if (this.selectedOutfit.length > 0) look.outfit = this.selectedOutfit;
+    return look;
   }
 
-  private look(preset: BotAvatarPreset): BotAvatar {
-    return {
-      kind: 'preset',
-      preset,
-      palette: this.selectedPalette,
-      set: this.selectedSet,
-      outfit: this.selectedOutfit,
-    };
+  /** Whether the preview is the picture the Bot has on its computer. */
+  private showsStoredPicture(): boolean {
+    return this.keepsPack ||
+      (this.activeTab === 'photo' && this.photoBase64.length === 0 && isPictureAvatar(this.initialAvatar));
   }
 
   private chinese(): boolean {
     return this.lang === 'zh-CN';
   }
 
-  private drawnSet(): BotAvatarSet {
-    return botAvatarDrawnSet({ kind: 'preset', set: this.selectedSet });
+  private outfitIn(group: BotAvatarSet): BotAvatarOutfit {
+    return botAvatarDrawnOutfit({ kind: 'preset', set: group, outfit: this.selectedOutfit });
   }
 
-  private drawnOutfit(): BotAvatarOutfit {
-    return botAvatarDrawnOutfit({ kind: 'preset', set: this.selectedSet, outfit: this.selectedOutfit });
+  private isPicked(group: BotAvatarSet, preset: BotAvatarPreset): boolean {
+    return !this.keepsPack && resolveBotAvatarPreset(this.selectedPreset) === preset &&
+      botAvatarDrawnSet({ kind: 'preset', set: this.selectedSet }) === group;
   }
 
-  // Plush blobs wear nothing, so trying them puts the outfit away, and back with the monsters it
-  // goes on again.
-  private chooseSet(next: BotAvatarSet): void {
-    if (next === this.drawnSet()) return;
-    if (next === 'blob') {
-      this.wornOutfit = this.selectedOutfit;
-      this.selectedOutfit = 'none';
-    } else {
-      this.selectedOutfit = this.wornOutfit;
-    }
-    this.selectedSet = next;
+  private pick(group: BotAvatarSet, preset: BotAvatarPreset): void {
+    if (this.isPicked(group, preset)) return;
+    this.keepsPack = false;
+    this.selectedPreset = preset;
+    this.selectedSet = group;
   }
 
   private async pickPhoto(): Promise<void> {
@@ -174,6 +176,7 @@ export struct BotAvatarPickerSheet {
       this.photoMimeType = prep.mimeType;
       this.photoBase64 = b64;
       this.photoPreviewDataUrl = `data:${prep.mimeType};base64,${b64}`;
+      this.keepsPack = false;
       this.cropScale = 1;
       this.cropX = 0;
       this.cropY = 0;
@@ -213,7 +216,7 @@ export struct BotAvatarPickerSheet {
       }
       return;
     }
-    this.onPickAvatar(this.previewAvatar());
+    if (!this.keepsPack) this.onPickAvatar(this.previewAvatar());
     this.onDismiss();
   }
 
@@ -244,7 +247,10 @@ export struct BotAvatarPickerSheet {
     .accessibilityText(botAvatarPaletteLabel(pal, this.chinese()))
     .accessibilityDescription(yuyuText(YUYU_AVATAR_PALETTE_LABEL, this.chinese()))
     .accessibilitySelected(this.selectedPalette === pal)
-    .onClick((): void => { this.selectedPalette = pal; });
+    .onClick((): void => {
+      this.keepsPack = false;
+      this.selectedPalette = pal;
+    });
   }
 
   @Builder
@@ -268,45 +274,15 @@ export struct BotAvatarPickerSheet {
   }
 
   @Builder
-  private SetPicker() {
-    Row({ space: 4 }) {
-      ForEach(BOT_AVATAR_SETS, (item: BotAvatarSet) => {
-        Text(botAvatarSetLabel(item, this.chinese()))
-          .layoutWeight(1)
-          .textAlign(TextAlign.Center)
-          .fontSize(scaledFont(13, this.store.textSizeIndex))
-          .minFontSize(10)
-          .maxFontSize(scaledFont(13, this.store.textSizeIndex))
-          .fontWeight(this.drawnSet() === item ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.drawnSet() === item ? this.palette.ink : this.palette.ink3)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ left: 6, right: 6, top: 7, bottom: 7 })
-          .backgroundColor(this.drawnSet() === item ? this.palette.card : Color.Transparent)
-          .borderRadius(9)
-          .accessibilityDescription(yuyuText(YUYU_AVATAR_SET_LABEL, this.chinese()))
-          .accessibilitySelected(this.drawnSet() === item)
-          .onClick((): void => { this.chooseSet(item); });
-      }, (item: BotAvatarSet): string => item);
-    }
-    .width('100%')
-    .padding(3)
-    .backgroundColor(this.palette.subtle)
-    .borderRadius(12);
-  }
-
-  @Builder
   private Preview(size: number) {
     Stack() {
       BotAvatarView({
         avatar: this.previewAvatar(),
         avatarSize: size,
         fallbackName: this.botName || 'Bot',
-        botHostId: (this.activeTab === 'photo' && this.photoBase64.length === 0 && this.initialAvatar.kind === 'image')
-          ? this.hostId : '',
-        botId: (this.activeTab === 'photo' && this.photoBase64.length === 0 && this.initialAvatar.kind === 'image')
-          ? this.botId : '',
-        botUpdatedAt: (this.activeTab === 'photo' && this.photoBase64.length === 0 && this.initialAvatar.kind === 'image')
+        botHostId: this.showsStoredPicture() ? this.hostId : '',
+        botId: this.showsStoredPicture() ? this.botId : '',
+        botUpdatedAt: this.showsStoredPicture()
           ? (this.store.botById(this.hostId, this.botId)?.updatedAt ?? 0) : 0,
         customImageUrl: this.activeTab === 'photo' ? this.photoPreviewDataUrl : '',
         palette: this.palette,
@@ -342,6 +318,8 @@ export struct BotAvatarPickerSheet {
           .accessibilitySelected(this.activeTab === tab)
           .onClick((): void => {
             this.activeTab = tab;
+            // This tab always has letters to use.
+            if (tab === 'monogram') this.keepsPack = false;
             this.errorMsg = '';
           });
       }, (tab: AvatarPickerTab): string => tab);
@@ -394,16 +372,16 @@ export struct BotAvatarPickerSheet {
   }
 
   @Builder
-  private CharacterGrid() {
-    // The preset identifies the cell. Keep its canvases mounted as the palette and set change.
+  private CharacterGrid(group: BotAvatarSet) {
+    // The preset identifies the cell. Keep its canvases mounted as the palette changes.
     Grid() {
       ForEach(BOT_AVATAR_PRESETS, (preset: BotAvatarPreset) => {
         GridItem() {
           Column({ space: this.layout().sideBySide ? 2 : 3 }) {
             BotFigureCanvas({
               preset: preset,
-              figureSet: this.drawnSet(),
-              outfit: this.drawnOutfit(),
+              figureSet: group,
+              outfit: this.outfitIn(group),
               paletteKey: this.selectedPalette,
               avatarSize: this.layout().sideBySide ? 34 : 40,
               mutedInkColor: this.palette.ink3,
@@ -415,9 +393,9 @@ export struct BotAvatarPickerSheet {
               .borderRadius(this.layout().sideBySide ? 9 : 10.6)
               .clip(true)
               .border({ width: 0.5, color: this.palette.line });
-            Text(botAvatarCharacterLabel(this.drawnSet(), preset, this.chinese()))
+            Text(botAvatarCharacterLabel(group, preset, this.chinese()))
               .fontSize(scaledFont(10.5, this.store.textSizeIndex))
-              .fontColor(this.selectedPreset === preset ? this.palette.ink : this.palette.ink3)
+              .fontColor(this.isPicked(group, preset) ? this.palette.ink : this.palette.ink3)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
@@ -427,18 +405,16 @@ export struct BotAvatarPickerSheet {
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center)
           .borderRadius(14)
-          .backgroundColor(this.selectedPreset === preset ? this.palette.controlTint : this.palette.subtle)
+          .backgroundColor(this.isPicked(group, preset) ? this.palette.controlTint : this.palette.subtle)
           .border({
-            width: this.selectedPreset === preset ? 1.5 : 0.5,
-            color: this.selectedPreset === preset ? this.palette.control : this.palette.line,
+            width: this.isPicked(group, preset) ? 1.5 : 0.5,
+            color: this.isPicked(group, preset) ? this.palette.control : this.palette.line,
           })
           .accessibilityGroup(true)
-          .accessibilityText(botAvatarCharacterLabel(this.drawnSet(), preset, this.chinese()))
-          .accessibilityDescription(yuyuText(YUYU_AVATAR_TAB, this.chinese()))
-          .accessibilitySelected(this.selectedPreset === preset)
-          .onClick((): void => {
-            this.selectedPreset = preset;
-          });
+          .accessibilityText(botAvatarCharacterLabel(group, preset, this.chinese()))
+          .accessibilityDescription(botAvatarSetLabel(group, this.chinese()))
+          .accessibilitySelected(this.isPicked(group, preset))
+          .onClick((): void => { this.pick(group, preset); });
         }
       }, (preset: BotAvatarPreset): string => preset);
     }
@@ -450,42 +426,45 @@ export struct BotAvatarPickerSheet {
   }
 
   @Builder
+  private CharacterGroups() {
+    ForEach(BOT_AVATAR_SETS, (group: BotAvatarSet) => {
+      Column({ space: 8 }) {
+        this.SectionLabel(botAvatarSetLabel(group, this.chinese()));
+        this.CharacterGrid(group);
+      }
+      .width('100%');
+    }, (group: BotAvatarSet): string => group);
+  }
+
+  @Builder
   private WideCharacters() {
     Row({ space: 16 }) {
-      Column() {
-        this.CharacterGrid();
+      Column({ space: 12 }) {
+        this.CharacterGroups();
       }
       .layoutWeight(1);
 
-      Column({ space: 12 }) {
-        this.SetPicker();
-        Grid() {
-          ForEach(BOT_AVATAR_PALETTES, (pal: BotAvatarPalette) => {
-            GridItem() {
-              this.Swatch(pal);
-            }
-          }, (pal: BotAvatarPalette): string => pal);
-        }
-        .columnsTemplate('1fr 1fr 1fr 1fr')
-        .rowsTemplate('1fr 1fr')
-        .rowsGap(8)
-        .height(84)
-        .width('100%');
+      Grid() {
+        ForEach(BOT_AVATAR_PALETTES, (pal: BotAvatarPalette) => {
+          GridItem() {
+            this.Swatch(pal);
+          }
+        }, (pal: BotAvatarPalette): string => pal);
       }
-      .width('37%')
-      .alignItems(HorizontalAlign.Center);
+      .columnsTemplate('1fr 1fr 1fr 1fr')
+      .rowsTemplate('1fr 1fr')
+      .rowsGap(8)
+      .height(84)
+      .width('37%');
     }
-    .alignItems(VerticalAlign.Center)
+    // Beside the first group, not halfway down both.
+    .alignItems(VerticalAlign.Top)
     .width('100%');
   }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => { if (!this.uploading) this.onDismiss(); });
+      Scrim({ tint: '#55000000', onBack: (): void => { if (!this.uploading) this.onDismiss(); } });
 
       Column({ space: 12 }) {
         Column({ space: 12 }) {
@@ -526,10 +505,8 @@ export struct BotAvatarPickerSheet {
               if (this.layout().sideBySide) {
                 this.WideCharacters();
               } else {
-                this.SectionLabel(yuyuText(YUYU_AVATAR_SET_LABEL, this.chinese()));
-                this.SetPicker();
-                this.CharacterGrid();
                 this.PaletteStrip();
+                this.CharacterGroups();
               }
             } else if (this.activeTab === 'monogram') {
               TextInput({

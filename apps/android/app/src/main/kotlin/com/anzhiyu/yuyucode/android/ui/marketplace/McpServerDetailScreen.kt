@@ -23,7 +23,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -78,6 +79,7 @@ import com.anzhiyu.yuyucode.kit.client.editMarketServers
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketConnect
 import com.anzhiyu.yuyucode.kit.client.marketConnections
+import com.anzhiyu.yuyucode.kit.client.marketHeldKeys
 import com.anzhiyu.yuyucode.kit.client.marketKeys
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.mcpCalls
@@ -145,6 +147,8 @@ fun McpServerDetailScreen(
     var settings by remember(host.id) { mutableStateOf(MarketSettings()) }
     var connection by remember(host.id, serverId) { mutableStateOf<MarketConnection?>(null) }
     var keyNames by remember(host.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    // Saved keys the computer asks about before it uses them; not in keyNames.
+    var heldKeys by remember(host.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var check by remember(host.id, serverId) { mutableStateOf<McpCheck?>(null) }
     var insight by remember(host.id, serverId) { mutableStateOf<McpServerInsight?>(null) }
     var instances by remember(host.id, serverId) { mutableStateOf<List<McpInstanceInfo>>(emptyList()) }
@@ -173,6 +177,11 @@ fun McpServerDetailScreen(
 
     val server = remember(settings.mcp, serverId) { settings.mcp.firstOrNull { it.id == serverId } }
 
+    suspend fun reloadKeys() {
+        keyNames = runCatching { host.client.marketKeys() }.getOrDefault(keyNames)
+        heldKeys = runCatching { host.client.marketHeldKeys() }.getOrDefault(heldKeys)
+    }
+
     suspend fun reloadDetail() {
         loading = true
         error = null
@@ -180,7 +189,7 @@ fun McpServerDetailScreen(
             settings = runCatching { host.client.marketplace() }.getOrDefault(settings)
             val conns = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
             connection = conns[serverId]
-            keyNames = runCatching { host.client.marketKeys() }.getOrDefault(keyNames)
+            reloadKeys()
             check = runCatching { host.client.mcpChecks()[serverId] }.getOrNull()
             insight = runCatching { host.client.mcpInsight(serverId).firstOrNull() }.getOrNull()
             instances = runCatching { host.client.mcpInstances(serverId) }.getOrDefault(emptyList())
@@ -207,7 +216,9 @@ fun McpServerDetailScreen(
                 return@collect
             }
             McpCheckChange.fromEvent(obj)?.takeIf { it.serverId == serverId }?.let {
+                val keysChanged = (check is McpCheck.KeysHeld) != (it.check is McpCheck.KeysHeld)
                 check = it.check
+                if (keysChanged) reloadKeys()
                 if (it.check is McpCheck.Connected) {
                     insight = runCatching { host.client.mcpInsight(serverId).firstOrNull() }.getOrNull()
                 }
@@ -525,7 +536,9 @@ fun McpServerDetailScreen(
             val needsSignIn = server.on && hasOAuth && connection !is MarketConnection.Connected
             val changeCount = toolChanges?.count ?: 0
             val shownCheck = McpCheck.shown(check = check, oauth = hasOAuth, connection = connection)
-            val missingKeys = server.spec.inputs.filter { it.required && it.name !in keyNames[server.id].orEmpty() }
+            val savedKeys = keyNames[server.id].orEmpty() + heldKeys[server.id].orEmpty()
+            val missingKeys = server.spec.inputs.filter { it.required && it.name !in savedKeys }
+            val keysHeld = server.on && shownCheck is McpCheck.KeysHeld
 
             // 1. Hero + status pill + primary fix CTA (matching m-and-gh)
             item(key = "mcp_hero") {
@@ -578,13 +591,13 @@ fun McpServerDetailScreen(
                     // Status pill (real status only; no fabricated last-used timestamp)
                     val (pillText, pillTone) = when {
                         !server.on -> YuyuStrings.t("Off") to "muted"
+                        keysHeld -> YuyuStrings.t("Keys not confirmed") to "warn"
                         needsSignIn -> (
                             if (connection is MarketConnection.NeedsReconnect) YuyuStrings.t("Sign-in expired")
                             else YuyuStrings.t("Needs sign-in")
                         ) to "warn"
                         changeCount > 0 -> (
-                            if (changeCount == 1) YuyuStrings.t("1 tool changed")
-                            else YuyuStrings.tf("%lld tools changed", changeCount)
+                            YuyuStrings.tf("%lld tools changed", changeCount)
                         ) to "warn"
                         missingKeys.isNotEmpty() -> YuyuStrings.t("Needs keys") to "warn"
                         shownCheck is McpCheck.Error -> YuyuStrings.t("Could not reach") to "danger"
@@ -605,6 +618,14 @@ fun McpServerDetailScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+
+                    if (keysHeld) {
+                        Text(
+                            text = YuyuStrings.tf("Agents can use it once you confirm its saved keys on %@.", hostUi.name),
+                            style = YuyuType.facts.copy(fontSize = 13.5.sp),
+                            color = colors.ink2,
+                        )
                     }
 
                     // Conditional primary fix button
@@ -650,11 +671,7 @@ fun McpServerDetailScreen(
                         }
                         changeCount > 0 -> {
                             MarketPillButton(
-                                text = if (changeCount == 1) {
-                                    YuyuStrings.t("Review 1 tool change")
-                                } else {
-                                    YuyuStrings.tf("Review %lld tool changes", changeCount)
-                                },
+                                text = YuyuStrings.tf("Review %lld tool changes", changeCount),
                                 variant = MarketPillButtonVariant.Primary,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { showDiffSheet = true },
@@ -918,11 +935,7 @@ fun McpServerDetailScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     MarketWarningInline(
-                                        text = if (changeCount == 1) {
-                                            YuyuStrings.t("1 tool changed")
-                                        } else {
-                                            YuyuStrings.tf("%lld tools changed", changeCount)
-                                        },
+                                        text = YuyuStrings.tf("%lld tools changed", changeCount),
                                     )
                                     Text(
                                         text = YuyuStrings.t("Agents won't see them until you review"),
@@ -1404,12 +1417,16 @@ fun McpServerDetailScreen(
             host = host,
             server = server,
             setKeys = keyNames[server.id].orEmpty().toSet(),
+            heldKeys = heldKeys[server.id].orEmpty().toSet(),
             onDismiss = { showKeysSheet = false },
             onSaved = { updatedKeys ->
                 keyNames = updatedKeys
                 showKeysSheet = false
                 app.showToast(YuyuStrings.t("Keys saved"))
-                scope.launch { runCatching { host.client.checkMcp(server.id) } }
+                scope.launch {
+                    reloadKeys()
+                    runCatching { host.client.checkMcp(server.id) }
+                }
             },
         )
     }
@@ -1676,7 +1693,7 @@ private fun McpActivitySheet(
         loading = true
         error = null
         val since = System.currentTimeMillis() - days.toLong() * 86_400_000L
-        runCatching {
+        runCatchingActive {
             calls = host.client.mcpCalls(
                 serverId = serverId,
                 failed = failedOnly,

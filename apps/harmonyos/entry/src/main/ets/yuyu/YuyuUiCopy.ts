@@ -2,6 +2,8 @@
 // entry/src/main/ets/theme/*Strings.ets tables. Because sync-upstream.mjs replaces
 // upstream tables verbatim on every sync, Yuyu-only keys live here instead.
 
+import type { GitFileDiffView } from '../../../../../yuyu_kit/src/main/ets/model/UnifiedPatch';
+
 export interface YuyuUiCopy {
   // Artifacts
   versionNumber: string;
@@ -10,6 +12,8 @@ export interface YuyuUiCopy {
   scopePlaceholder: string;
   discardChangeTitle: string;
   discardChangeBody: string;
+  keepsHistoricalSessions: string;
+  deletesHistoricalSessions: string;
   // Git & session PR / token telemetry
   prChecksCompact: string;
   prChecksSummary: string;
@@ -40,6 +44,10 @@ export interface YuyuUiCopy {
   attentionNeedsSetup: string;
   attentionUpdateNeedsApproval: string;
   attentionNeedsApproval: string;
+  mcpKeysHeld: string;
+  mcpKeysHeldNote: string;
+  mcpKeysHeldWhere: string;
+  mcpKeyHeld: string;
   addGitHubUrlLabel: string;
   pluginCommandsCount: string;
   pluginRolesCount: string;
@@ -66,6 +74,16 @@ export interface YuyuUiCopy {
   pluginSubmit: string;
   thirdPartyNotices: string;
   noticeLoadFailed: string;
+  searchPresets: string;
+  // Large-file & unified diff notices
+  diffBinaryNotice: string;
+  diffSameNotice: string;
+  diffPartialPatchNotice: string;
+  diffTooLargeLegacyNotice: string;
+  diffTooLargeFileNotice: string;
+  diffTooLargeDiffNotice: string;
+  diffTooLargeLongLinesNotice: string;
+  diffShowMoreLines: string;
 }
 
 const EN: YuyuUiCopy = {
@@ -74,6 +92,8 @@ const EN: YuyuUiCopy = {
   scopePlaceholder: 'e.g. yuyu-works/yuyu-code',
   discardChangeTitle: 'Discard this change?',
   discardChangeBody: 'This deletes its worktree and local branch on the computer, with anything not committed or pushed. This can’t be undone.',
+  keepsHistoricalSessions: 'Keeps {n} historical sessions',
+  deletesHistoricalSessions: 'Deletes {n} historical sessions',
   prChecksCompact: '{passed} passed / {failed} failed',
   prChecksSummary: 'Checks: {passed} passed · {failed} failed · {pending} pending',
   tokensLabel: 'Tokens',
@@ -101,6 +121,10 @@ const EN: YuyuUiCopy = {
   attentionNeedsSetup: 'Needs setup',
   attentionUpdateNeedsApproval: 'Update needs approval',
   attentionNeedsApproval: 'Needs approval',
+  mcpKeysHeld: 'Keys not confirmed',
+  mcpKeysHeldNote: 'Agents can use it once you confirm its saved keys on {computer}.',
+  mcpKeysHeldWhere: 'Confirm them on {computer}',
+  mcpKeyHeld: 'Not confirmed',
   addGitHubUrlLabel: 'GitHub URL',
   pluginCommandsCount: 'Commands ({n})',
   pluginRolesCount: 'Roles ({n})',
@@ -126,6 +150,15 @@ const EN: YuyuUiCopy = {
   pluginSubmit: 'Submit',
   thirdPartyNotices: 'Third-party notices',
   noticeLoadFailed: 'Couldn’t load {name}',
+  searchPresets: 'Search presets',
+  diffBinaryNotice: 'A binary file’s change is not shown.',
+  diffSameNotice: 'Both sides of this file are the same now.',
+  diffPartialPatchNotice: 'File exceeds 1 MB — showing changed hunks only.',
+  diffTooLargeLegacyNotice: 'Diff is too large to display.',
+  diffTooLargeFileNotice: 'One side of this change is over 1 MB and no patch preview is available.',
+  diffTooLargeDiffNotice: 'The diff exceeds the 256 KB preview limit.',
+  diffTooLargeLongLinesNotice: 'This change includes lines over 4,000 characters, such as a minified file.',
+  diffShowMoreLines: 'Show more ({n} lines left)',
 };
 
 const ZH: YuyuUiCopy = {
@@ -134,6 +167,8 @@ const ZH: YuyuUiCopy = {
   scopePlaceholder: '例如：yuyu-works/yuyu-code',
   discardChangeTitle: '丢弃这次改动？',
   discardChangeBody: '电脑上的工作树和本地分支会被删掉，没提交、没推送的改动也一起删掉。无法恢复。',
+  keepsHistoricalSessions: '保留 {n} 个历史会话',
+  deletesHistoricalSessions: '删除 {n} 个历史会话',
   prChecksCompact: '{passed} 项通过 / {failed} 项失败',
   prChecksSummary: '检查：{passed} 项通过 · {failed} 项失败 · {pending} 项进行中',
   tokensLabel: 'Token 数',
@@ -161,6 +196,10 @@ const ZH: YuyuUiCopy = {
   attentionNeedsSetup: '需要配置',
   attentionUpdateNeedsApproval: '更新等待批准',
   attentionNeedsApproval: '等待批准',
+  mcpKeysHeld: '密钥待确认',
+  mcpKeysHeldNote: '在 {computer} 上确认已存的密钥后，智能体才能使用它。',
+  mcpKeysHeldWhere: '请在 {computer} 上确认',
+  mcpKeyHeld: '待确认',
   addGitHubUrlLabel: 'GitHub 链接',
   pluginCommandsCount: '命令（{n}）',
   pluginRolesCount: '角色（{n}）',
@@ -186,9 +225,40 @@ const ZH: YuyuUiCopy = {
   pluginSubmit: '提交',
   thirdPartyNotices: '第三方许可声明',
   noticeLoadFailed: '无法加载 {name}',
+  searchPresets: '搜索预设',
+  diffBinaryNotice: '不显示二进制文件的更改。',
+  diffSameNotice: '此文件两侧的内容现在相同。',
+  diffPartialPatchNotice: '文件超过 1 MB，仅展示变更片段。',
+  diffTooLargeLegacyNotice: '差异过大，无法完整显示。',
+  diffTooLargeFileNotice: '此更改有一侧超过 1 MB，且无法生成局部差异预览。',
+  diffTooLargeDiffNotice: '本次改动超过 256 KB 预览上限。',
+  diffTooLargeLongLinesNotice: '此更改包含超过 4,000 字符的超长单行（如压缩文件）。',
+  diffShowMoreLines: '显示更多（剩余 {n} 行）',
 };
 
 /** Returns Yuyu Code's own HarmonyOS UI copy for the given language code. */
 export function yuyuUiCopy(language: string): YuyuUiCopy {
   return language.toLowerCase().startsWith('zh') ? ZH : EN;
+}
+
+/** Returns the localized message for non-renderable `git.fileDiff` states. */
+export function gitFileDiffNoticeText(view: GitFileDiffView, language: string): string {
+  const copy = yuyuUiCopy(language);
+  if (view.kind === 'binary') return copy.diffBinaryNotice;
+  if (view.kind === 'same') return copy.diffSameNotice;
+  if (view.kind === 'too-large') {
+    if (view.legacy) return copy.diffTooLargeLegacyNotice;
+    if (view.reason === 'diff-too-large') return copy.diffTooLargeDiffNotice;
+    if (view.reason === 'long-lines') return copy.diffTooLargeLongLinesNotice;
+    return copy.diffTooLargeFileNotice;
+  }
+  return '';
+}
+
+/** Formats a file count with singular/plural English and unchanged Chinese. */
+export function formatFileCount(count: number, language: string): string {
+  if (language.toLowerCase().startsWith('zh')) {
+    return `${count} 个文件`;
+  }
+  return count === 1 ? '1 file' : `${count} files`;
 }

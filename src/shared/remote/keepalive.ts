@@ -43,10 +43,10 @@ export interface KeepaliveTimings {
 export const DIRECT_WAITING_QUIET_MS = 2_000
 export const DIRECT_WAITING_ANSWER_MS = 3_000
 
-/** Relay waiting-for-request-answer keepalive: 3s quiet -> ping -> +2s compare (5s) -> 6s answer (9s drop). */
+/** Relay waiting-for-request-answer keepalive: 3s quiet -> ping -> +2s compare (5s) -> 12s answer (15s drop). */
 export const RELAY_WAITING_QUIET_MS = 3_000
 export const RELAY_WAITING_EARLY_COMPARE_MS = 2_000
-export const RELAY_WAITING_ANSWER_MS = 6_000
+export const RELAY_WAITING_ANSWER_MS = 12_000
 
 /**
  * A device pings first, so on an idle connection one ping about every 10 s, and its answer, are all
@@ -232,7 +232,7 @@ export class Keepalive {
     return this.answeredAt + this.options.quietMs
   }
 
-  private sendPing(now: number): void {
+  private sendPing(now: number, reuseUnanswered = false): void {
     const answerMs =
       this.waiting && this.options.waitingAnswerMs !== undefined
         ? this.options.waitingAnswerMs
@@ -245,12 +245,14 @@ export class Keepalive {
       this.options.waitingEarlyCompareMs < answerMs
         ? this.options.waitingEarlyCompareMs
         : null
+    // The last steady ping does for this one too while it waits for its answer.
+    const isAsked = reuseUnanswered && this.answeredAt === null
     this.pingedAt = now
     this.answeredAt = null
     this.pingAnswerMs = answerMs
     this.pingEarlyCompareMs = earlyMs
     this.earlyCompared = false
-    this.options.ping()
+    if (!isAsked) this.options.ping()
     this.schedule(earlyMs ?? answerMs)
   }
 
@@ -288,7 +290,7 @@ export class Keepalive {
         return this.schedule(nextDue - now)
       }
     }
-    if (now >= this.nextPingAt()) return this.sendPing(now)
+    if (now >= this.nextPingAt()) return this.sendPing(now, true)
     if (now >= this.nextSteadyAt()) {
       // Nothing is due by it: the connection is given up only for a ping after a quiet spell.
       this.answeredAt = null

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -130,6 +131,37 @@ class BotTypesTest {
     }
 
     @Test
+    fun `a pack avatar and a kind only a newer app draws stay as received, and are not the fox`() {
+        val pack = """{"kind":"pack","packId":"origami","avatarId":"crane","mode":"tinted","palette":"sage",
+            "file":"avatar-idle.svg","stateFiles":{"idle":"avatar-idle.svg","running":"avatar-running.svg"},
+            "rigFile":"avatar-rig.svg","rigAssets":["wing.png"]}"""
+        val later = """{"kind":"hologram","file":"avatar.glb","palette":"sage"}"""
+        for (json in listOf(pack, later)) {
+            val avatar = ModelJson.decodeFromString<BotAvatar>(json)
+            assertFalse(avatar is BotAvatar.Preset, "decoded as a character: $avatar")
+            assertEquals(parseObj(json), parseObj(ModelJson.encodeToString(avatar)))
+        }
+    }
+
+    @Test
+    fun `an avatar names the picture to read from the computer and the tile behind a pack avatar`() {
+        fun pack(json: String) = ModelJson.decodeFromString<BotAvatar>(json) as BotAvatar.Pack
+
+        val tinted = pack("""{"kind":"pack","mode":"tinted","palette":"sage","file":"avatar-idle.svg"}""")
+        assertEquals("avatar-idle.svg", tinted.imageFile)
+        assertEquals(BotAvatarPalette.SAGE, tinted.tilePalette)
+        // One that fills the tile has no palette of its own, and an older host names only the states.
+        val full = pack("""{"kind":"pack","mode":"fullBleed","palette":"sage","stateFiles":{"idle":"avatar-idle.webp"}}""")
+        assertEquals("avatar-idle.webp", full.imageFile)
+        assertEquals(BotAvatarPalette.SLATE, full.tilePalette)
+
+        assertNull(pack("""{"kind":"pack","file":42,"stateFiles":[]}""").imageFile)
+        assertEquals("avatar.webp", BotAvatar.Image("avatar.webp").imageFile)
+        assertNull(BotAvatar.DEFAULT.imageFile)
+        assertNull(ModelJson.decodeFromString<BotAvatar>("""{"kind":"hologram","file":"avatar.glb"}""").imageFile)
+    }
+
+    @Test
     fun `an unknown set draws as a monster, and plush wears nothing`() {
         fun look(json: String): Pair<BotAvatarSet, BotAvatarOutfit> {
             val avatar = ModelJson.decodeFromString<BotAvatar>(json) as BotAvatar.Preset
@@ -140,6 +172,35 @@ class BotTypesTest {
         assertEquals(BotAvatarSet.GEO to BotAvatarOutfit.CROWN, look("""{$owl,"outfit":"crown"}"""))
         assertEquals(BotAvatarSet.BLOB to BotAvatarOutfit.NONE, look("""{$owl,"set":"blob","outfit":"crown"}"""))
         assertEquals(BotAvatarSet.GEO to BotAvatarOutfit.NONE, look("""{$owl,"set":"robot","outfit":"cape"}"""))
+    }
+
+    @Test
+    fun `a pack avatar names its still image and keeps every field`() {
+        val payload = """{"kind":"pack","packId":"linecraft","avatarId":"bot-head","mode":"tinted","palette":"sage",
+            "file":"idle-1a2b.svg","stateFiles":{"working":"working-3c4d.svg"},"rigFile":"rig.json","rigAssets":["eye.png"]}"""
+        val avatar = ModelJson.decodeFromString<BotAvatar>(payload)
+        assertEquals("idle-1a2b.svg", avatar.imageFile)
+        assertEquals(BotAvatarPalette.SAGE, (avatar as BotAvatar.Pack).tilePalette)
+        assertEquals(ModelJson.parseToJsonElement(payload), ModelJson.encodeToJsonElement<BotAvatar>(avatar))
+
+        val fullBleed = ModelJson.decodeFromString<BotAvatar>(
+            """{"kind":"pack","mode":"fullBleed","palette":"sage","file":"","stateFiles":{"idle":"still.png"}}""",
+        )
+        assertEquals("still.png", fullBleed.imageFile)
+        assertEquals(BotAvatarPalette.SLATE, (fullBleed as BotAvatar.Pack).tilePalette)
+        assertNull(ModelJson.decodeFromString<BotAvatar>("""{"kind":"pack"}""").imageFile)
+    }
+
+    @Test
+    fun `an avatar kind from a newer computer keeps the Bot and its fields`() {
+        val payload = """{"kind":"hologram","file":"beam.bin","depth":3}"""
+        val bot = ModelJson.decodeFromString<BotView>(
+            """{"id":"bot-1","name":"Scout","handle":"scout","avatar":$payload}""",
+        )
+        assertEquals("Scout", bot.name)
+        assertTrue(bot.avatar is BotAvatar.Unknown)
+        assertNull(bot.avatar.imageFile)
+        assertEquals(ModelJson.parseToJsonElement(payload), ModelJson.encodeToJsonElement(bot.avatar))
     }
 
     @Test
@@ -1273,5 +1334,434 @@ class BotTypesTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `decodes bot_change tool fields and flags unknown field diffs`() {
+        val withTools = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-tools",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "agentId": "claude-code",
+                    "ownTools": [{"kind": "mcp", "id": "srv-old", "name": "old-mcp", "title": "Old MCP", "source": "manual"}],
+                    "installedTools": true,
+                    "showWorkInProjects": false
+                  },
+                  "bot": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "agentId": "claude-code",
+                    "ownTools": [{"kind": "skill", "id": "sk-1", "name": "review", "title": "Code Review", "source": "catalog"}],
+                    "installedTools": false,
+                    "showWorkInProjects": true
+                  },
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+
+        assertEquals(1, withTools.entry.bot.ownTools?.size)
+        assertEquals(BotToolItem.Kind.SKILL, withTools.entry.bot.ownTools!![0].kind)
+        assertEquals("Code Review", withTools.entry.bot.ownTools!![0].displayLabel)
+        assertEquals(false, withTools.entry.bot.installedTools)
+        assertEquals(true, withTools.entry.bot.showWorkInProjects)
+        assertEquals(BotToolItem.Kind.MCP, withTools.entry.before!!.ownTools!![0].kind)
+        assertFalse(withTools.entry.hasUnknownFieldDiff)
+
+        val withUnknown = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-unknown",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {"name": "Dev", "handle": "dev", "futurePolicy": "strict"},
+                  "bot": {"name": "Dev", "handle": "dev", "futurePolicy": "relaxed"},
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertTrue(withUnknown.entry.hasUnknownFieldDiff)
+    }
+
+    @Test
+    fun `bot_change ignores host-derived legacy grant fields when grants are present on update and create`() {
+        // 1. Add a project grant: host updates grants + all 5 legacyCardFields together.
+        val addProject = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-add-proj",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "agentId": "claude-code",
+                    "grants": [],
+                    "authorizedHosts": [],
+                    "unassignedTargetPolicy": "ask",
+                    "targetMode": "selected",
+                    "targets": [],
+                    "scope": {"level": "read", "web": true},
+                    "limits": {"maxConcurrent": null, "maxDaily": null, "timeLimitMinutes": null, "maxUnattendedRounds": null}
+                  },
+                  "bot": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "agentId": "claude-code",
+                    "grants": [
+                      {"kind": "project", "hostId": null, "hostName": "MacBook", "path": "/work/app", "name": "app", "level": "commands"}
+                    ],
+                    "authorizedHosts": [
+                      {"hostId": null, "hostName": "MacBook", "projectMode": "selected_projects", "projects": [{"path": "/work/app", "name": "app"}]}
+                    ],
+                    "unassignedTargetPolicy": "ask",
+                    "targetMode": "selected",
+                    "targets": [
+                      {"hostId": null, "projectPath": "/work/app", "projectName": "app"}
+                    ],
+                    "scope": {"level": "commands", "web": true},
+                    "limits": {"maxConcurrent": null, "maxDaily": null, "timeLimitMinutes": null, "maxUnattendedRounds": null}
+                  },
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertFalse(addProject.entry.hasUnknownFieldDiff)
+
+        // 2. Folder grant promoted from read to full: extraFolders.access and scope change alongside grants.
+        val upgradeFolder = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-folder-full",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {
+                    "name": "Docs",
+                    "handle": "docs",
+                    "agentId": "claude-code",
+                    "grants": [
+                      {"kind": "folder", "hostId": null, "path": "/work/notes", "name": "notes", "level": "read"}
+                    ],
+                    "authorizedHosts": [
+                      {"hostId": null, "projectMode": "selected_projects", "projects": [], "extraFolders": [{"path": "/work/notes", "name": "notes", "access": "read"}]}
+                    ],
+                    "unassignedTargetPolicy": "ask",
+                    "targetMode": "selected",
+                    "targets": [],
+                    "scope": {"level": "read", "web": true},
+                    "limits": {"maxConcurrent": null, "maxDaily": null, "timeLimitMinutes": null, "maxUnattendedRounds": null}
+                  },
+                  "bot": {
+                    "name": "Docs",
+                    "handle": "docs",
+                    "agentId": "claude-code",
+                    "grants": [
+                      {"kind": "folder", "hostId": null, "path": "/work/notes", "name": "notes", "level": "full"}
+                    ],
+                    "authorizedHosts": [
+                      {"hostId": null, "projectMode": "selected_projects", "projects": [], "extraFolders": [{"path": "/work/notes", "name": "notes", "access": "write"}]}
+                    ],
+                    "unassignedTargetPolicy": "ask",
+                    "targetMode": "selected",
+                    "targets": [],
+                    "scope": {"level": "commands", "web": true},
+                    "limits": {"maxConcurrent": null, "maxDaily": null, "timeLimitMinutes": null, "maxUnattendedRounds": null}
+                  },
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertFalse(upgradeFolder.entry.hasUnknownFieldDiff)
+
+        // 3. Create a Bot with grants + host-derived authorizedHosts/targets/scope.
+        val createWithGrants = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-create-grants",
+                  "action": "create",
+                  "botId": null,
+                  "bot": {
+                    "name": "Builder",
+                    "handle": "builder",
+                    "agentId": "codex",
+                    "grants": [
+                      {"kind": "project", "hostId": null, "path": "/work/app", "name": "app", "level": "commands"}
+                    ],
+                    "authorizedHosts": [
+                      {"hostId": null, "projectMode": "selected_projects", "projects": [{"path": "/work/app", "name": "app"}]}
+                    ],
+                    "unassignedTargetPolicy": "ask",
+                    "targetMode": "selected",
+                    "targets": [
+                      {"hostId": null, "projectPath": "/work/app", "projectName": "app"}
+                    ],
+                    "scope": {"level": "commands", "web": true},
+                    "limits": {"maxConcurrent": null, "maxDaily": null, "timeLimitMinutes": null, "maxUnattendedRounds": null}
+                  },
+                  "before": null,
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertFalse(createWithGrants.entry.hasUnknownFieldDiff)
+    }
+
+    @Test
+    fun `bot_change still blocks legacy payloads without grants, unknown fields, unknown grants, and unknown limits`() {
+        // Legacy update with no grants on either side: changing legacy fields must block.
+        val legacyUpdate = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-legacy-only",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "authorizedHosts": [],
+                    "targets": [],
+                    "targetMode": "selected",
+                    "unassignedTargetPolicy": "ask",
+                    "scope": {"level": "read", "web": false}
+                  },
+                  "bot": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "authorizedHosts": [
+                      {"hostId": null, "projectMode": "selected_projects", "projects": [{"path": "/work/app"}]}
+                    ],
+                    "targets": [{"hostId": null, "projectPath": "/work/app"}],
+                    "targetMode": "selected",
+                    "unassignedTargetPolicy": "ask",
+                    "scope": {"level": "commands", "web": true}
+                  },
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertTrue(legacyUpdate.entry.hasUnknownFieldDiff)
+
+        // One side missing grants: legacy diff must still block.
+        val halfLegacyUpdate = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-half-legacy",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "targets": [],
+                    "scope": {"level": "read", "web": false}
+                  },
+                  "bot": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "grants": [{"kind": "project", "hostId": null, "path": "/work/app", "level": "commands"}],
+                    "targets": [{"hostId": null, "projectPath": "/work/app"}],
+                    "scope": {"level": "commands", "web": true}
+                  },
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertTrue(halfLegacyUpdate.entry.hasUnknownFieldDiff)
+
+        // Legacy create without grants but with targets/scope must block.
+        val legacyCreate = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-legacy-create",
+                  "action": "create",
+                  "bot": {
+                    "name": "Legacy",
+                    "handle": "legacy",
+                    "targets": [{"hostId": null, "projectPath": "/work/app"}],
+                    "scope": {"level": "commands", "web": true}
+                  },
+                  "before": null,
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertTrue(legacyCreate.entry.hasUnknownFieldDiff)
+
+        // Unknown top-level field still blocks even when both sides carry grants.
+        val unknownWithGrants = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-unknown-with-grants",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {"name": "Dev", "handle": "dev", "grants": [], "futureRule": "a"},
+                  "bot": {"name": "Dev", "handle": "dev", "grants": [], "futureRule": "b"},
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertTrue(unknownWithGrants.entry.hasUnknownFieldDiff)
+
+        // Unknown grant kind in grants array still blocks.
+        val unknownGrantKind = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-unknown-grant",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {"name": "Dev", "handle": "dev", "grants": []},
+                  "bot": {"name": "Dev", "handle": "dev", "grants": [{"kind": "cloud_bucket", "bucket": "prod", "level": "write"}]},
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertTrue(unknownGrantKind.entry.hasUnknownFieldDiff)
+
+        // Known inactivityLimitMinutes decodes onto BotLimits; unknown limits subfield still blocks.
+        val inactivityOnly = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-inactivity",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "grants": [],
+                    "limits": {"maxConcurrent": null, "maxDaily": null, "timeLimitMinutes": null, "maxUnattendedRounds": null}
+                  },
+                  "bot": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "grants": [],
+                    "limits": {"maxConcurrent": null, "maxDaily": null, "timeLimitMinutes": null, "maxUnattendedRounds": null, "inactivityLimitMinutes": 15}
+                  },
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertFalse(inactivityOnly.entry.hasUnknownFieldDiff)
+        assertNull(inactivityOnly.entry.before!!.limits.inactivityLimitMinutes)
+        assertEquals(15, inactivityOnly.entry.bot.limits.inactivityLimitMinutes)
+
+        val unknownLimitField = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-unknown-limit",
+                  "action": "update",
+                  "botId": "bot-1",
+                  "before": {"name": "Dev", "handle": "dev", "grants": [], "limits": {"maxConcurrent": null}},
+                  "bot": {"name": "Dev", "handle": "dev", "grants": [], "limits": {"maxConcurrent": null, "futureLimit": 9}},
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertTrue(unknownLimitField.entry.hasUnknownFieldDiff)
+    }
+
+    @Test
+    fun `bot_change blocks grants with missing or non-string level and grants carrying unknown fields`() {
+        fun decodeGrantUpdate(grantJson: String): BotChangeEntry =
+            (
+                ThreadEntry.fromJson(
+                    parseObj(
+                        """
+                        {
+                          "kind": "bot_change",
+                          "id": "e-chg-grant-guard",
+                          "action": "update",
+                          "botId": "bot-1",
+                          "before": {"name": "Dev", "handle": "dev", "grants": []},
+                          "bot": {"name": "Dev", "handle": "dev", "grants": [$grantJson]},
+                          "outcome": null
+                        }
+                        """.trimIndent(),
+                    ),
+                ) as ThreadEntry.BotChange
+                ).entry
+
+        // Missing level on place/computer/ssh grants must not silently render as Read.
+        assertTrue(decodeGrantUpdate("""{"kind":"computer","hostId":"h1"}""").hasUnknownFieldDiff)
+        assertTrue(decodeGrantUpdate("""{"kind":"project","hostId":null,"path":"/work/app"}""").hasUnknownFieldDiff)
+        assertTrue(decodeGrantUpdate("""{"kind":"ssh","serverId":"srv-1"}""").hasUnknownFieldDiff)
+
+        // Non-string level (number, boolean, object, null) must block.
+        assertTrue(decodeGrantUpdate("""{"kind":"computer","hostId":"h1","level":3}""").hasUnknownFieldDiff)
+        assertTrue(decodeGrantUpdate("""{"kind":"computer","hostId":"h1","level":null}""").hasUnknownFieldDiff)
+        assertTrue(decodeGrantUpdate("""{"kind":"folder","hostId":null,"path":"/tmp/x","level":{"tier":"admin"}}""").hasUnknownFieldDiff)
+        assertTrue(decodeGrantUpdate("""{"kind":"ssh","serverId":"srv-1","level":true}""").hasUnknownFieldDiff)
+
+        // Unknown fields on a grant object must block.
+        assertTrue(decodeGrantUpdate("""{"kind":"computer","hostId":"h1","level":"read","allowSudo":true}""").hasUnknownFieldDiff)
+        assertTrue(decodeGrantUpdate("""{"kind":"project","hostId":null,"path":"/work/app","level":"write","network":"all"}""").hasUnknownFieldDiff)
+        assertTrue(decodeGrantUpdate("""{"kind":"ssh","serverId":"srv-1","level":"read","extraFlag":false}""").hasUnknownFieldDiff)
+        assertTrue(decodeGrantUpdate("""{"kind":"mcp_tool","server":"s","tool":"t","scope":"global"}""").hasUnknownFieldDiff)
+
+        // Valid grants across all 5 known kinds pass cleanly.
+        val allValid = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_change",
+                  "id": "e-chg-grant-valid",
+                  "action": "create",
+                  "bot": {
+                    "name": "Dev",
+                    "handle": "dev",
+                    "grants": [
+                      {"kind":"project","hostId":null,"path":"/work/app","name":"app","level":"commands"},
+                      {"kind":"folder","hostId":"h2","hostName":"Box","path":"/tmp/docs","level":"read"},
+                      {"kind":"computer","hostId":"h2","level":"full"},
+                      {"kind":"ssh","serverId":"srv-1","name":"prod","level":"exec"},
+                      {"kind":"mcp_tool","server":"kettu","tool":"read_file","grantedAt":1700000000}
+                    ]
+                  },
+                  "before": null,
+                  "outcome": null
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotChange
+        assertFalse(allValid.entry.hasUnknownFieldDiff)
     }
 }

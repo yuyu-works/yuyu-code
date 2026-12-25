@@ -3,12 +3,12 @@
 
 import { desktopReason } from '@shared/message-templates'
 import { portError } from '@shared/hosts-text'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortError } from '@shared/port-rpc'
 import type { ChannelMessage } from '@shared/remote/channel'
 import type { PortDevice } from '@shared/remote/device'
 import {
+  REMOTE_DESKTOP_ID,
   isRemoteDesktopLocalMethod,
   isRemoteDesktopMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -288,10 +288,11 @@ export function bridgeRemoteDesktopDataLane(
     rdSessionId: string
     signal: AbortSignal
     active(): void
-    /** This computer began to end the viewer, and `release` follows within FAREWELL_MS. */
+    /** This computer began to end the viewer: `release` or `rejected` follows in FAREWELL_MS. */
     leaving(): void
     /** A stream ended, by the device or by this computer's own side of the viewer. */
     release(by: 'device' | 'here'): void
+    /** A stream was refused FAREWELL_MS ago. */
     rejected(): void
   },
 ): () => void {
@@ -308,6 +309,12 @@ export function bridgeRemoteDesktopDataLane(
     dedicated.leaving()
     setTimeout(() => dedicated.release('here'), FAREWELL_MS).unref?.()
   }
+  // A refusal needs the same time as a goodbye, or the device sees a lost line and tries again.
+  const refused = (): void => {
+    if (!dedicated) return
+    dedicated.leaving()
+    setTimeout(() => dedicated.rejected(), FAREWELL_MS).unref?.()
+  }
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
     const stage = `Data lane: ${request.acceptVia ?? request.via} ${channel}`
     if (dedicated) {
@@ -315,7 +322,7 @@ export function bridgeRemoteDesktopDataLane(
         request.acceptVia !== 'rd-relay' ||
         dedicated.signal.aborted ||
         request.target.kind !== 'plugin' ||
-        request.target.pluginId !== REMOTE_DESKTOP_PLUGIN_ID ||
+        request.target.pluginId !== REMOTE_DESKTOP_ID ||
         request.target.channel !== channel ||
         request.meta?.viewerId !== dedicated.viewerId ||
         channel !== expected
@@ -347,7 +354,7 @@ export function bridgeRemoteDesktopDataLane(
     if (!port) {
       log('info', `${stage} unavailable`)
       request.reject(unavailable())
-      dedicated?.rejected()
+      refused()
       return
     }
 
@@ -385,7 +392,7 @@ export function bridgeRemoteDesktopDataLane(
         if (settled) return
         settled = true
         dedicated?.signal.removeEventListener('abort', aborted)
-        if (!stream && !dedicated?.signal.aborted) dedicated?.rejected()
+        if (!stream && !dedicated?.signal.aborted) refused()
         resolve()
       }
       dedicated?.signal.addEventListener('abort', aborted, { once: true })
@@ -463,14 +470,12 @@ export function bridgeRemoteDesktopDataLane(
   }
 
   const offControl = router.registerPlugin(
-    REMOTE_DESKTOP_PLUGIN_ID,
+    REMOTE_DESKTOP_ID,
     REMOTE_DESKTOP_CONTROL_CHANNEL,
     (req) => handle(req, REMOTE_DESKTOP_CONTROL_CHANNEL),
   )
-  const offVideo = router.registerPlugin(
-    REMOTE_DESKTOP_PLUGIN_ID,
-    REMOTE_DESKTOP_VIDEO_CHANNEL,
-    (req) => handle(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
+  const offVideo = router.registerPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_VIDEO_CHANNEL, (req) =>
+    handle(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
   )
 
   return () => {

@@ -136,12 +136,14 @@ public enum McpCheck: Hashable, Sendable, Decodable {
   case connected(tools: Int, startMs: Double, initializeMs: Double, toolsMs: Double)
   case needsSignIn
   case projectOnly
+  /// Its saved keys were given for another address or command: the computer asks before it uses them.
+  case keysHeld
   /// `reason`: command-not-found, exited, timeout, http, cannot-connect or missing-variable;
   /// `step`: start, initialize or tools.
   case error(reason: String, step: String?, seconds: Double?, status: Int?, detail: String?)
 
   private enum Keys: String, CodingKey {
-    case state, tools, startMs, initializeMs, toolsMs, reason, step, seconds, status, detail
+    case state, tools, startMs, initializeMs, toolsMs, reason, step, seconds, status, detail, held
   }
 
   public init(from decoder: any Decoder) throws {
@@ -155,6 +157,7 @@ public enum McpCheck: Hashable, Sendable, Decodable {
         toolsMs: try c.decode(Double.self, forKey: .toolsMs))
     case "needs-sign-in": self = .needsSignIn
     case "project-only": self = .projectOnly
+    case "error" where try c.decodeIfPresent(Bool.self, forKey: .held) == true: self = .keysHeld
     default:
       self = .error(
         reason: try c.decodeIfPresent(String.self, forKey: .reason) ?? "exited",
@@ -173,6 +176,7 @@ public enum McpCheck: Hashable, Sendable, Decodable {
     if oauth, let connection {
       if case .connected = connection { return check }
       if case .error? = check { return check }
+      if check == .keysHeld { return check }
       return .needsSignIn
     }
     return check

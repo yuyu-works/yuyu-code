@@ -4,9 +4,11 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
-import { errorMessage, host } from '@renderer/lib/host'
+import { host, sessionHost } from '@renderer/lib/host'
+import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { cn } from '@renderer/lib/utils'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { canManualResumeUpdate } from './update-resume'
 
 /**
@@ -27,24 +29,31 @@ export function UpdateResumeBlockedNotice({
   className?: string
 }) {
   const { t } = useTranslation('session')
-  const resumable = useThreadsStore((s) =>
-    canManualResumeUpdate(s.replicas[sessionId]?.state, entryId),
-  )
+  const kept = useKeptPage(sessionId)
+  const resumable =
+    useThreadsStore((s) => canManualResumeUpdate(s.replicas[sessionId]?.state, entryId)) && !kept
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const resume = () => {
+    if (pageIsKept(sessionId)) return
     setSending(true)
     setError(null)
     // Kept disabled once a turn begins; cleared if the call fails or only queues a paused item.
-    host('sessions.queue', {
-      sessionId,
-      content: [{ type: 'text', text: t('thread.continuePrompt') }],
+    const text = t('thread.continuePrompt')
+    sendOnce({
+      place: `update-resume:${entryId}`,
+      hostId: sessionHost(sessionId),
+      scope: sessionId,
+      sent: text,
+      send: (requestId) =>
+        host('sessions.queue', { sessionId, content: [{ type: 'text', text }], requestId }),
+      onArrived: () => setError(null),
     })
       .then((result) => {
         if (result.itemId !== null) setSending(false)
       })
       .catch((e: unknown) => {
-        setError(errorMessage(e))
+        setError(sendErrorMessage(e))
         setSending(false)
       })
   }

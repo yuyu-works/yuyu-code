@@ -90,6 +90,7 @@ export const YUYU_STRINGS: Strings = {
       ...monsterLabels('en'),
       'avatar.subtitle': 'A character, a monogram, or your own square image',
       'avatar.tabPresets': 'Characters',
+      'avatar.browsePacks': 'Find more in Marketplace',
       'manage.webhookSignInHint':
         "Webhook calls reach this computer through Yuyu Code's servers or your self-hosted relay with webhooks on.",
       'manage.webhookRelayUpgradeHint':
@@ -135,11 +136,6 @@ export const YUYU_STRINGS: Strings = {
         'Live for your own computers. If you make it public, the review will look at these:',
       'redesign.publish.themeCheck.channelDirect':
         'Style only, reviewed like any other listing before it appears',
-      // macOS lists the app, which starts the helper, and not the helper.
-      'nativePlugins.remoteDesktop.permissionsCardDesc':
-        'In System Settings, turn on Yuyu Code under {{macScreen}} and under {{macControl}}, so your paired devices can see this screen and control it.',
-      'nativePlugins.remoteDesktop.stepScreenTitle': '1. {{macScreen}}',
-      'nativePlugins.remoteDesktop.stepAccessibilityTitle': '2. {{macControl}}',
       ...(!CLOUD_SYNC && {
         'builtin.marketTools.marketplace_delete':
           'Permanently deletes one of your private listings.',
@@ -162,7 +158,7 @@ export const YUYU_STRINGS: Strings = {
           'share.failures.taken_down':
             'This page was taken down for breaking the rules, so it can no longer be changed. If this is a mistake, write to yu@anzhiyu.com.',
           'share.selfHosted.published':
-            'Yuyu Code cloud is off on this computer. Turn it on in Settings › General to change or unpublish this page.',
+            'Yuyu Code cloud is off on this computer. Turn it on in Settings › Account to change or unpublish this page.',
           'history.publishedHere': 'Published: the page shows this version',
           'viewer.previewOnly.published':
             'This view shows its preview. The published page opens in a new tab.',
@@ -170,7 +166,6 @@ export const YUYU_STRINGS: Strings = {
             'This view shows its preview. Publish the artifact to open its page in a new tab.',
         }
       : {
-          'share.unpublished': 'Publish a public link with your Cloudflare account.',
           'history.publishedHere': 'Published on Cloudflare',
           'viewer.previewOnly.published': 'Open the page published on Cloudflare in a new tab.',
           'viewer.previewOnly.unpublished':
@@ -179,7 +174,7 @@ export const YUYU_STRINGS: Strings = {
     updates: {
       'browserExtension.dialog.sourceMetaMirror':
         'Downloads from yuyu-code-download.anzhiyu.com, checked with SHA-256.',
-      ...(!ACCOUNT_POINTS && {
+      ...(!(BETA_VERIFICATION && ACCOUNT_POINTS) && {
         'beta.signedOutDesc': 'Sign in to give feedback on this build.',
         'beta.attachLogsLabel': 'Attach diagnostic logs to the problem report',
         'beta.wellBlockedMetaPlain': 'Feedback received.',
@@ -191,8 +186,12 @@ export const YUYU_STRINGS: Strings = {
         'Lets Yuyu Code read apps’ windows and click and type in them. In System Settings: {{macControl}}.',
       'systemPermissions.accessibility.description':
         'Computer use: click and type in apps. In System Settings: {{macControl}}.',
-      'remote.remoteDesktop.status.permissionsRequired':
-        'Permissions required · Allow screen recording and control in Marketplace',
+      'remote.remoteDesktop.screenRecording.name': '{{macScreen}}',
+      'remote.remoteDesktop.screenRecording.description':
+        'Shows this screen on your devices. macOS asks for it for Yuyu Code. In System Settings: {{macScreen}}.',
+      'remote.remoteDesktop.accessibility.name': '{{macControl}}',
+      'remote.remoteDesktop.accessibility.description':
+        'Lets your devices move the pointer and type. macOS asks for it for Yuyu Code. In System Settings: {{macControl}}.',
       'remote.keywords':
         'remote access phone iphone ipad android harmonyos tablet device devices pair pairing qr code scan connect',
       // The workbenches Kettu names here have no row; see WORKBENCH_MIGRATION.
@@ -204,6 +203,8 @@ export const YUYU_STRINGS: Strings = {
         'Scan with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview).',
       'remote.pair.otherComputer':
         'Or enter the 8-character code or paste the link in the app or under Settings › Computers › Add computer.',
+      'remote.pair.otherComputerLocal':
+        'Or paste the link in the app or under Settings › Computers › Add computer.',
       'remote.relay.note.pinned':
         'The desktop, iPhone, iPad, Android and HarmonyOS (community preview) apps support pinned certificates. Browsers need a relay with a domain.',
       ...(!CLOUD_SYNC && {
@@ -315,12 +316,8 @@ export const YUYU_STRINGS: Strings = {
       'remote.topology.path.community': 'Official relay',
       'remote.topology.short.official': 'Dedicated',
       'remote.topology.short.community': 'Official',
-      'remote.topology.pool.official': 'Dedicated',
-      'remote.topology.pool.community': 'Official',
       'remote.topology.legend.official': 'Dedicated relay',
       'remote.topology.legend.community': 'Official relay',
-      'remote.topology.breakdown.official': 'Dedicated relay',
-      'remote.topology.breakdown.community': 'Official relay',
       'remote.topology.how.official':
         'Forwarded by the dedicated relay, which sees only ciphertext.',
       'remote.topology.how.community':
@@ -420,10 +417,6 @@ export const YUYU_STRINGS: Strings = {
         'builtin.marketTools.marketplace_delete': '永久删除你的一项私有作品。',
         'redesign.signedOut.card2Body': '私有作品仅你自己可见，登录账号后即可在其他电脑上使用。',
       }),
-      'nativePlugins.remoteDesktop.permissionsCardDesc':
-        '请在系统设置的“{{macScreen}}”和“{{macControl}}”里打开“鱼鱼 Code”，以便共享屏幕并接收键鼠操作。',
-      'nativePlugins.remoteDesktop.stepScreenTitle': '1. {{macScreen}}',
-      'nativePlugins.remoteDesktop.stepAccessibilityTitle': '2. {{macControl}}',
       'redesign.smartAdd.devHint': '修改代码后可在已安装页一键重载',
       'redesign.listing.visUnlistedDesc':
         '不在市场目录和搜索中展示。只有你和装过的人能打开、使用和更新。',
@@ -436,8 +429,9 @@ export const YUYU_STRINGS: Strings = {
       : { 'signIn.doneLead': '这台电脑已开启鱼鱼 Code 云服务，随时可以配对手机。' },
     bots: {
       ...monsterLabels('zh'),
-      'avatar.subtitle': '选择几何小怪或毛绒萌团、双色字标或自定义图片',
+      'avatar.subtitle': '角色、双色字标，或自己的方形图片',
       'avatar.tabPresets': '角色',
+      'avatar.browsePacks': '去市场找更多头像包',
       'manage.webhookSignInHint':
         'Webhook 调用经鱼鱼 Code 官方中继或开启了 Webhook 的自建中继转到本机。',
       'manage.webhookRelayUpgradeHint':
@@ -455,14 +449,13 @@ export const YUYU_STRINGS: Strings = {
           'share.failures.taken_down':
             '这个页面因违反规则被下架，不能再修改。如有疑问，请写信到 yu@anzhiyu.com 申诉。',
           'share.selfHosted.published':
-            '这台电脑关闭了鱼鱼 Code 云服务。在“设置 › 通用”里打开后，才能修改或取消发布这个页面。',
+            '这台电脑关闭了鱼鱼 Code 云服务。在“设置 › 账号”里打开后，才能修改或取消发布这个页面。',
           'history.publishedHere': '已发布：页面显示这一版',
           'viewer.previewOnly.published': '这里显示预览图。已发布的页面在新标签页中打开。',
           'viewer.previewOnly.unpublished':
             '这里显示预览图。发布这个产物后，可在新标签页中打开它的页面。',
         }
       : {
-          'share.unpublished': '用自己的 Cloudflare 账号发布公开链接。',
           'history.publishedHere': '此版本已发布到 Cloudflare',
           'viewer.previewOnly.published': '在新标签页中打开发布到 Cloudflare 的页面。',
           'viewer.previewOnly.unpublished': '将页面发布到 Cloudflare 后，即可在新标签页中打开。',
@@ -470,7 +463,7 @@ export const YUYU_STRINGS: Strings = {
     updates: {
       'browserExtension.dialog.sourceMetaMirror':
         '从 yuyu-code-download.anzhiyu.com 下载，保存前校验 SHA-256。',
-      ...(!ACCOUNT_POINTS && {
+      ...(!(BETA_VERIFICATION && ACCOUNT_POINTS) && {
         'beta.signedOutDesc': '登录后可反馈这个版本的使用情况。',
         'beta.attachLogsLabel': '在问题报告中附上诊断日志',
         'beta.wellBlockedMetaPlain': '已收到反馈。',
@@ -482,7 +475,12 @@ export const YUYU_STRINGS: Strings = {
         '让鱼鱼 Code 读取应用的窗口，并在里面点击和输入。系统设置里的名称：{{macControl}}。',
       'systemPermissions.accessibility.description':
         'Computer use：在应用中点击与输入。系统设置里的名称：{{macControl}}。',
-      'remote.remoteDesktop.status.permissionsRequired': '需要授权 · 前往市场允许录屏和控制电脑',
+      'remote.remoteDesktop.screenRecording.name': '{{macScreen}}',
+      'remote.remoteDesktop.screenRecording.description':
+        '让你的设备看到这台电脑的屏幕，由 macOS 授予鱼鱼 Code。系统设置里的名称：{{macScreen}}。',
+      'remote.remoteDesktop.accessibility.name': '{{macControl}}',
+      'remote.remoteDesktop.accessibility.description':
+        '让你的设备移动指针和输入文字，由 macOS 授予鱼鱼 Code。系统设置里的名称：{{macControl}}。',
       'remote.keywords':
         '远程 访问 手机 平板 安卓 鸿蒙 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android harmonyos',
       'migration.keywords': '导入 迁移 import migrate migration bot 角色 记忆 离线包 zip',
@@ -492,6 +490,8 @@ export const YUYU_STRINGS: Strings = {
       'remote.pair.scan': '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。',
       'remote.pair.otherComputer':
         '也可以在手机 App 或另一台电脑的「设置 › 电脑 › 添加电脑」中输入 8 位配对码或粘贴链接。',
+      'remote.pair.otherComputerLocal':
+        '也可以在手机 App 或另一台电脑的「设置 › 电脑 › 添加电脑」中粘贴链接。',
       'remote.relay.note.pinned':
         '桌面版、iPhone、iPad、Android 和鸿蒙版（社区预览）都能按指纹验证证书。浏览器需要使用有域名的中继。',
       ...(!CLOUD_SYNC && {
@@ -590,12 +590,8 @@ export const YUYU_STRINGS: Strings = {
       'remote.topology.path.community': '官方中继',
       'remote.topology.short.official': '专属',
       'remote.topology.short.community': '官方',
-      'remote.topology.pool.official': '专属',
-      'remote.topology.pool.community': '官方',
       'remote.topology.legend.official': '专属中继',
       'remote.topology.legend.community': '官方中继',
-      'remote.topology.breakdown.official': '专属中继',
-      'remote.topology.breakdown.community': '官方中继',
       'remote.topology.how.official': '经专属中继转发，中继只看得到密文。',
       'remote.topology.how.community': '经官方节点或赞助节点转发，中继只看得到密文。',
       'remote.topology.rule.official': '远程桌面可以走。',

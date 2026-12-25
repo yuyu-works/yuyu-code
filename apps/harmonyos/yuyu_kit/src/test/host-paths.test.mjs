@@ -1441,7 +1441,7 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
   const ownOrigin = 'https://own.example:7443';
   const ownPin = encodeBase64Url(new Uint8Array(32).fill(10));
 
-  async function openLink({ mode, relay, direct = false }) {
+  async function openLink({ mode, relay, direct = false, relayDelay = 0 }) {
     let officialAllowed = true;
     const rounds = [];
     const connected = [];
@@ -1460,6 +1460,7 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
         close() { round.closed = true; closeHandler?.(1000); },
         async send(frame) {
           if (!handshake.finished) {
+            if (path !== 'direct' && relayDelay > 0) await delay(relayDelay);
             await handshake.readMessage(frame);
             const reply = await handshake.writeMessage();
             channel = new EncryptedChannel(await handshake.split(), {
@@ -1467,6 +1468,7 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
               message(msg) {
                 if (msg.kind === 'json' && msg.value.type === 'hello') {
                   if (msg.value.standby === 'join') {
+                    round.standby = true;
                     void channel.send({ kind: 'json', value: { type: 'standby' } });
                     return;
                   }
@@ -1542,18 +1544,30 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
   await delay(20);
   assert.equal(own.rounds[0].closed, false);
 
-  // 3) Direct LAN stays connected while its official standby socket is severed immediately.
-  const lan = await openLink({ mode: 'lan', direct: true, relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] } });
-  // A dial attempt is not a joined standby. Wait for the welcome and standby replies.
-  await until(() => lan.link.standby?.isStandby);
+  // 3) Direct LAN stays connected while its official standby socket is severed immediately. The first
+  // dial races both paths and keeps the first to answer, so the relay answers late here.
+  const lanRelay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] };
+  const lan = await openLink({ mode: 'lan', direct: true, relayDelay: 100, relay: lanRelay });
   assert.equal(lan.connected[0].route, 'direct');
   const directRound = lan.rounds.find(r => r.path === 'direct');
-  const standbyRound = lan.rounds.find(r => r.path === cnOrigin);
+  await until(() => lan.rounds.some(r => r.path === cnOrigin && r.standby));
+  const standbyRound = lan.rounds.find(r => r.standby);
+  // A dial attempt is not a joined standby. Wait for the welcome and standby replies.
+  await until(() => lan.link.standby?.isStandby);
   assert.equal(directRound.closed, false);
   assert.equal(standbyRound.closed, false);
   lan.disableOfficial();
   assert.equal(directRound.closed, false);
   assert.equal(standbyRound.closed, true);
+
+  // 4) A standby still on its way when the official relay goes off is not kept either.
+  const joining = await openLink({ mode: 'lan', direct: true, relayDelay: 100, relay: lanRelay });
+  assert.equal(joining.connected[0].route, 'direct');
+  await until(() => joining.rounds.filter(r => r.path === cnOrigin).some(r => !r.closed));
+  joining.disableOfficial();
+  await delay(250);
+  assert.equal(joining.rounds.find(r => r.path === 'direct').closed, false);
+  assert.equal(joining.rounds.filter(r => r.path === cnOrigin && !r.closed).length, 0);
 });
 
 test('turning sponsor nodes off leaves the session and the standby through one at once, and no other path', async t => {
@@ -1655,14 +1669,14 @@ test('turning sponsor nodes off leaves the session and the standby through one a
   assert.equal(late.through(sponsor).length, 1);
 });
 
-test('default keepalive timings preserve direct 2s+3s, idle 10s+5s, and two-tier relay 3s/5s/9s', () => {
+test('default keepalive timings preserve direct 2s+3s, idle 10s+5s, and two-tier relay 3s/5s/15s', () => {
   assert.equal(IDLE_KEEPALIVE_QUIET_MS, 10000);
   assert.equal(IDLE_KEEPALIVE_ANSWER_MS, 5000);
   assert.equal(DIRECT_WAITING_QUIET_MS, 2000);
   assert.equal(DIRECT_WAITING_ANSWER_MS, 3000);
   assert.equal(RELAY_WAITING_QUIET_MS, 3000);
   assert.equal(RELAY_WAITING_EARLY_COMPARE_MS, 2000);
-  assert.equal(RELAY_WAITING_ANSWER_MS, 6000);
+  assert.equal(RELAY_WAITING_ANSWER_MS, 12000);
   assert.deepEqual(DEFAULT_HOST_KEEPALIVE_TIMINGS, {
     quietMs: 10000,
     answerMs: 5000,
@@ -1670,7 +1684,7 @@ test('default keepalive timings preserve direct 2s+3s, idle 10s+5s, and two-tier
     waitingAnswerMs: 3000,
     relayWaitingQuietMs: 3000,
     relayWaitingEarlyCompareMs: 2000,
-    relayWaitingAnswerMs: 6000,
+    relayWaitingAnswerMs: 12000,
   });
 });
 
@@ -1783,6 +1797,39 @@ test('traffic arriving between relay early compare and answer deadline cancels h
   assert.equal(f.states.includes('reconnecting'), false);
   await f.publish({ type: 'response', id: 1, result: 'ok' });
   await pending;
+});
+
+// A packet lost several times in a row holds up all behind it; then everything comes, in order.
+test('a stall of 12s on the only relay, 20 times as fast, shows no drop', async t => {
+  const usual = DEFAULT_HOST_KEEPALIVE_TIMINGS;
+  let stalled = null;
+  const f = await fixture(t, {
+    available: [RELAY_URL],
+    // Without holding up the send, or the ping would count as still going out.
+    onPing: async round => {
+      void Promise.resolve(stalled).then(() => round.closed ? undefined : round.send({ type: 'pong' }));
+    },
+    linkOptions: {
+      keepaliveTimings: {
+        quietMs: usual.quietMs / 20,
+        answerMs: usual.answerMs / 20,
+        relayWaitingQuietMs: usual.relayWaitingQuietMs / 20,
+        relayWaitingEarlyCompareMs: usual.relayWaitingEarlyCompareMs / 20,
+        relayWaitingAnswerMs: usual.relayWaitingAnswerMs / 20,
+      },
+    },
+  });
+  const first = f.current;
+  stalled = delay(600);
+  const pending = f.request(909);
+  await stalled;
+  await until(() => f.read.length === 1);
+  await f.publish({ type: 'response', id: f.read[0].id, result: 'held up' });
+  await pending;
+  assert.equal(f.received.at(-1).result, 'held up');
+  assert.equal(first.closed, false);
+  assert.equal(f.rounds.length, 1);
+  assert.equal(f.states.includes('reconnecting'), false);
 });
 
 test('stalled relay request hard disconnects after relayWaitingQuiet + relayWaitingAnswer and reports failure', async t => {

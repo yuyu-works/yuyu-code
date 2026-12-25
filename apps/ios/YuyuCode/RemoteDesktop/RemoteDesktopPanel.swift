@@ -10,6 +10,8 @@ struct RemoteDesktopPanel: View {
   @Binding var touchMode: RemoteDesktopTouchMode
   @Binding var pointerSpeed: Double
   @Binding var showsMouseKeys: Bool
+  @Binding var showsLatency: Bool
+  @Binding var showsDiagnostics: Bool
   /// Puts a zoomed picture back; nil while it is not zoomed.
   let onFit: (() -> Void)?
   let onRotate: () -> Void
@@ -17,7 +19,7 @@ struct RemoteDesktopPanel: View {
   let onDisconnect: () -> Void
   let onClose: () -> Void
 
-  @State private var showsDiagnostics = false
+  @State private var position = ScrollPosition(edge: .top)
   @State private var atTop = true
   @State private var tilesAtStart = true
   /// Where the pointer's speed is set, by a slide that goes the way of a pull to the side.
@@ -30,6 +32,7 @@ struct RemoteDesktopPanel: View {
   var body: some View {
     AsTallAsItsContent(limit: layout.panel.height, fills: sideways) {
       ScrollView { content }
+        .scrollPosition($position)
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
         .onScrollGeometryChange(for: Bool.self) {
@@ -37,6 +40,9 @@ struct RemoteDesktopPanel: View {
         } action: { _, next in
           atTop = next
         }
+    }
+    .onChange(of: showsDiagnostics) { _, shows in
+      if shows { position.scrollTo(edge: .top) }
     }
     .frame(width: layout.panel.width)
     .background(shape.fill(Color(white: 0.11)))
@@ -86,7 +92,8 @@ struct RemoteDesktopPanel: View {
           .init(value: .trackpad, name: Text("Pointer (remote desktop)", tableName: "Yuyu"), icon: .cursor),
         ])
       pointerSpeedRow
-      mouseKeysRow
+      toggleRow(Text("Show mouse buttons", tableName: "Yuyu"), isOn: $showsMouseKeys)
+      toggleRow(Text("Show latency", tableName: "Yuyu"), isOn: $showsLatency)
       shortcuts
       quality
     }
@@ -104,9 +111,6 @@ struct RemoteDesktopPanel: View {
           withAnimation(.snappy(duration: 0.22)) { showsDiagnostics.toggle() }
         } label: {
           HStack(spacing: 9) {
-            Circle()
-              .fill(statusColor)
-              .frame(width: 8, height: 8)
             statusText
               .font(.desktop(13.5, .medium))
               .foregroundStyle(.white.opacity(0.95))
@@ -134,7 +138,7 @@ struct RemoteDesktopPanel: View {
           .padding(.bottom, 12)
       }
     }
-    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .background(statusColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
   }
 
   /// Watching without having asked to: another device has control, or had it.
@@ -148,7 +152,7 @@ struct RemoteDesktopPanel: View {
     } label: {
       Group {
         if stream.isTakingOver {
-          ProgressView().tint(.white)
+          ProgressView().loadingInk(.white)
         } else if stream.controlledByAnotherDevice {
           Text("Take Over")
         } else {
@@ -178,7 +182,7 @@ struct RemoteDesktopPanel: View {
     if needsTakeOver { return Palette.paneYou }
     guard !stream.isWaitingForHost else { return Palette.limitWarn }
     return switch stream.phase {
-    case .live: Palette.online
+    case .live: stream.health == .good ? Palette.online : Palette.limitWarn
     case .connecting, .connectingP2p, .reconnecting, .paused, .restricted: Palette.limitWarn
     case .closed, .failed: Palette.dangerStrong
     }
@@ -310,7 +314,7 @@ struct RemoteDesktopPanel: View {
     return narrow
   }
 
-  // MARK: - Pointer Speed, Mouse Buttons, Shortcuts and Quality
+  // MARK: - Pointer Speed, Switches, Shortcuts and Quality
 
   private var pointerSpeedRow: some View {
     let works = touchMode == .trackpad
@@ -344,17 +348,17 @@ struct RemoteDesktopPanel: View {
     .opacity(works ? 1 : 0.38)
   }
 
-  private var mouseKeysRow: some View {
+  private func toggleRow(_ name: Text, isOn: Binding<Bool>) -> some View {
     Button {
-      showsMouseKeys.toggle()
+      isOn.wrappedValue.toggle()
     } label: {
       HStack {
-        Text("Show mouse buttons", tableName: "Yuyu")
+        name
           .font(.desktop(15))
           .foregroundStyle(.white)
           .multilineTextAlignment(.leading)
         Spacer(minLength: 8)
-        Toggle(isOn: .constant(showsMouseKeys)) { EmptyView() }
+        Toggle(isOn: .constant(isOn.wrappedValue)) { EmptyView() }
           .labelsHidden()
           .tint(Palette.switchOn)
           .allowsHitTesting(false)
@@ -366,7 +370,7 @@ struct RemoteDesktopPanel: View {
     }
     .buttonStyle(RemoteDesktopPressStyle())
     .accessibilityRepresentation {
-      Toggle(isOn: $showsMouseKeys) { Text("Show mouse buttons", tableName: "Yuyu") }
+      Toggle(isOn: isOn) { name }
     }
   }
 

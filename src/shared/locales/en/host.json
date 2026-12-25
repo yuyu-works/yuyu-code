@@ -72,17 +72,27 @@
     "topLevelOnly": "Only a top-level session can be pinned",
     "cannotArchive": "This session cannot be archived on its own",
     "archived": "This session is archived",
+    "botMoved": "This chat stayed here when its Bot moved to another computer, so it can only be read. It carries on once the Bot moves back.",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
+    "levelNotHeld": "The agent could not be set to ask you first, so this message was not run. Pick another agent for the Bot, or let this sender's messages run directly.",
+    "readNotHeld": "{{agent}} cannot be kept to reading only, so this work was not started. Pick one of these agents for the Bot instead: {{agents}}.",
+    "runNotHeld": "{{agent}} cannot be kept to reading only, so this run was not started. Pick one of these agents for the routine instead: {{agents}}.",
+    "messageDropped": {
+      "title": "A message was not run",
+      "description": "{{agent}} could not be set to ask first, so a message from {{from}} was not run here."
+    },
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
     "externalWorktreeProtected": "This session uses an external Git worktree that Kettu did not create, so it cannot be removed or modified automatically.",
     "importCwdMissing": "The original folder {{path}} no longer exists on disk. Choose a replacement folder or import as a transcript replica.",
+    "importTooLarge": "This session is too large to import: its compressed history expands to more than 1 GB.",
+    "importUnreadable": "The compressed history of this session is damaged and could not be read.",
     "unregisteredConfigDir": "This session belongs to an isolated {{agent}} configuration folder ({{path}}) that is not registered in Kettu. Register that folder as an independent agent or continue with another agent.",
     "importedResumableTitle": "Resumable session from {{agent}}",
     "importedResumableDescription": "Earlier messages are stored inside {{agent}}. Send a message to resume this conversation in place.",
     "importedReplicaTitle": "Imported transcript from {{agent}}",
     "importedReplicaDescription": "Earlier messages were imported as a read-only transcript replica. Send a message to continue with the selected agent.",
-    "importedOlderOmittedTitle": "Older messages were left out",
+    "importedOlderOmittedTitle": "Earlier content was not imported",
     "importedOlderOmittedDescription": "Only the latest {{count}} messages were imported. The full conversation is still in {{agent}}.",
     "untitled": "Untitled session",
     "title": {
@@ -242,15 +252,30 @@
         "answered": "This request was already answered",
         "notRelayable": "This request can only be answered in Kettu"
       }
+    },
+    "restart": {
+      "unsupported": "{{agent}} cannot close a session and resume it, so it cannot be restarted",
+      "subagent": "A subagent restarts with the session that started it",
+      "stillExiting": "{{agent}}'s old process has not exited yet. Try again in a moment."
     }
   },
   "notice": {
+    "pluginHeld": "{{plugin}} held your message",
+    "commitsSaved": {
+      "title_one": "Kept {{count}} commit of the deleted worktree",
+      "title_other": "Kept {{count}} commits of the deleted worktree",
+      "description": "No branch leads to them any more. They stay for {{days}} days as {{ref}} in {{repo}}. To get them back, run there: git branch recovered {{ref}}"
+    },
     "worktreeKept": {
       "title": "Worktree kept",
       "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
       "unpushed": "{{path}} has commits that are neither pushed nor merged, so Kettu did not clean it up.",
       "unknown": "Kettu could not check {{path}} for unsaved work, so it did not clean it up.",
       "turn": "This session went on after its work had ended, so Kettu did not clean up {{path}}."
+    },
+    "sessionGone": {
+      "title": "{{agent}} no longer has this conversation",
+      "description": "It goes on in a new {{agent}} session, which gets the conversation saved here."
     },
     "historyUnavailable": {
       "title": "Earlier history is not available",
@@ -278,6 +303,7 @@
       "compacting": "Context window reached its limit. Compacting context before continuing…"
     },
     "turnFailed": "The turn failed",
+    "providerKey": "The model provider refused the request. Check its API key.",
     "protocolConversionFailed": "Protocol conversion failed",
     "protocolBridgeDownloadFailed": "Couldn't download the protocol converter",
     "protocolBridgeUpstreamFailed": "Provider returned an error",
@@ -307,6 +333,15 @@
       "description": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry.\n{{detail}}",
       "descriptionNoDetail": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry."
     },
+    "providerChanged": {
+      "provider": "Now runs on {{provider}}",
+      "own": "Now runs on {{agent}}’s own sign-in"
+    },
+    "choiceRefused": {
+      "title": "Could not switch {{option}} to {{value}}",
+      "description": "{{reason}} The session goes on with {{current}}.",
+      "notOffered": "The agent does not offer it."
+    },
     "pendingModelSwitchFailed": {
       "title": "Could not switch to the queued model",
       "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."
@@ -324,6 +359,9 @@
     "reportsPaused": {
       "title": "Reports from started sessions are paused",
       "description": "{{count}} reports woke this session since your last message. Send a message to let them through again."
+    },
+    "channelMessageNotSent": {
+      "title": "A message from a channel was not delivered"
     },
     "botReportsPaused": {
       "title": "Automatic work reports are paused",
@@ -378,6 +416,21 @@
       "next": "You can change them in the composer.",
       "held": "Your message was not sent. It waits in the queue until you resume it."
     },
+    "mcp": {
+      "copy": {
+        "title": "{{agent}} also runs its own {{server}}",
+        "description": "What you set for {{server}} in the Marketplace, such as tools turned off, does not hold for the copy in {{agent}}’s own configuration ({{names}}), which Yuyu Code cannot turn off. Remove it there to use only Yuyu Code’s."
+      },
+      "missing": "{{server}} is not in this session",
+      "key": "A value it needs is not filled in. Fill it in on the server’s page in the Marketplace, then restart the session.",
+      "signIn": "It needs you to sign in. Sign in on the server’s page in the Marketplace, then restart the session.",
+      "failed": "{{server}} did not connect",
+      "held": {
+        "title_one": "{{server}}: {{count}} tool is held back",
+        "title_other": "{{server}}: {{count}} tools are held back",
+        "description": "The server changed or added {{names}} since you accepted its tools, so the agent does not get them yet. Look at the changes and accept them on the server’s page in the Marketplace."
+      }
+    },
     "computerStopped": {
       "title": "Stopped using the computer",
       "description": "Agents can use it again after your next message."
@@ -410,6 +463,20 @@
     "workflowApproved": {
       "title": "Approved workflow “{{name}}” {{version}}",
       "description": "This session is in Full access, so the version this agent brought in was approved without asking."
+    },
+    "backgroundEnded": "Background task ended",
+    "restarted": {
+      "title": "Session restarted",
+      "fewer_one": "{{count}} tool fewer",
+      "fewer_other": "{{count}} tools fewer",
+      "more_one": "{{count}} tool more",
+      "more_other": "{{count}} tools more",
+      "andMore_one": ", {{count}} new",
+      "andMore_other": ", {{count}} new"
+    },
+    "restartFailed": {
+      "title": "Could not restart the session",
+      "description": "{{reason}} Your conversation is safe: send a message to open the session again."
     }
   },
   "attention": {
@@ -441,6 +508,12 @@
       "refusal": "The agent refused"
     },
     "wantsToRun": "Wants to run {{command}}",
+    "wantsToRunUnsaid": "Wants to run a command. The agent says: {{title}}",
+    "wantsToRunUnknown": "Wants to run a command",
+    "moreLines_one": "{{line}} … and {{count}} more line",
+    "moreLines_other": "{{line}} … and {{count}} more lines",
+    "moreFiles_one": "{{file}} and {{count}} more file",
+    "moreFiles_other": "{{file}} and {{count}} more files",
     "wantsToEdit": "Wants to edit {{target}}",
     "wantsToDelete": "Wants to delete {{target}}",
     "wantsToMove": "Wants to move {{target}}",
@@ -476,6 +549,7 @@
     "botDelete": "Wants to delete the Bot {{name}}",
     "botRoleEdit": "Wants to update the role of Bot {{name}}",
     "botTargetAccess": "{{bot}} wants access to {{host}}",
+    "botHandoffAsk": "{{bot}} wants to hand work to {{to}}",
     "botSshAccess": "{{bot}} wants access to the server {{server}}"
   },
   "routines": {
@@ -487,17 +561,21 @@
     "ended": "Finished",
     "failed": "{{name}} failed",
     "timedOut": "The run reached its time limit",
+    "runAt": "Run of {{time}}",
+    "chatBlocked": "This channel cannot send a result to this chat. Choose another one.",
+    "chatGone": "This chat is no longer available to the Bot. Choose another one.",
+    "resultCut": "The rest was cut off here. Open the session in Yuyu Code to read all of it.",
     "needsApproval": "{{name}} needs approval",
     "noScopeMode": "{{agent}} offers no mode for this routine's permissions",
     "modeFailed": "{{agent}} would not set the mode for this routine's permissions",
-    "pausedTitle": "Routines paused for {{agent}}",
+    "pausedTitle": "{{agent}}’s routines are on hold",
     "pausedUsed": "{{limit}} limit {{percent}}% used · resets {{time}}",
     "pausedLeft": "{{limit}} limit {{percent}}% left · resets {{time}}",
     "pausedReached": "{{limit}} limit reached · resets {{time}}",
     "pausedUsedNoReset": "{{limit}} limit {{percent}}% used",
     "pausedLeftNoReset": "{{limit}} limit {{percent}}% left",
     "pausedReachedNoReset": "{{limit}} limit reached",
-    "pausesAt": "routines pause at {{percent}}%",
+    "pausesAt": "routines hold from {{percent}}%",
     "schedulePast": "Choose a time in the future for this one-time schedule",
     "scheduleNever": "This schedule has no upcoming run in the next five years",
     "scheduleFrequent": "Scheduled runs must be at least 5 minutes apart",
@@ -597,7 +675,7 @@
     "antigravityTokenRefreshFailed": "{{agent}}'s refresh token was rejected by Google ({{detail}}). It may have been issued by a different OAuth Client ID than agy or revoked — sign in again with Google in Kettu.",
     "antigravityLimitsFailed": "{{agent}} could not read its plan limits: {{error}}",
     "antigravityNoPlan": "{{agent}} named no Google plan, so it has no plan limits to read. If you use it with a Google account, sign in again.",
-    "antigravityRegionUnavailable": "{{agent}} is not available in your region.",
+    "antigravityRegionUnavailable": "The Google usage command for {{agent}} is not available in your region. If you can still chat, open a session with this account and refresh usage.",
     "antigravityMediaBudgetUpgradeVersion": "This session's accumulated images or media attachments exceeded {{agent}}'s {{limit}} per-request inline media limit (agy {{version}}). In this version, follow-up replies and /compact will keep failing on this session. Update agy to {{minVersion}} or newer in Settings › Harnesses (or run `agy update`), or start a new session.",
     "antigravityMediaBudgetUpgrade": "This session's accumulated images or media attachments exceeded {{agent}}'s {{limit}} per-request inline media limit. In agy versions before {{minVersion}}, follow-up replies and /compact will keep failing on this session. Update agy to {{minVersion}} or newer in Settings › Harnesses (or run `agy update`), or start a new session.",
     "antigravityMediaBudgetExceeded": "The images or media attachments in this request exceeded {{agent}}'s {{limit}} per-request inline media limit. Reduce the number or size of media files in a single turn, or start a new session.",
@@ -634,6 +712,7 @@
       "noNpm": "Updates are checked with npm, and npm was not found on PATH.",
       "checkFailed": "Could not check for updates. {{reason}}",
       "offline": "The npm registry could not be reached.",
+      "lookupFailed": "The newest version of {{name}} could not be looked up: {{reason}}",
       "timeout": "npm did not answer within {{seconds}} s.",
       "noVersion": "npm named no version of {{package}}.",
       "registryOffline": "The ACP Registry could not be reached.",
@@ -663,6 +742,7 @@
     "reportTimeout": "{{command}} did not finish in {{seconds}} s",
     "unreadableReport": "{{agent}}'s {{command}} gave no report Kettu can read",
     "removed": "This agent was deleted, so this session cannot continue.",
+    "pluginGone": "The plugin that added this agent is off or was removed. Turn it on again to continue, or switch this session to another agent.",
     "providerBusy": "A provider account is being changed",
     "noProviders": "This agent has no provider accounts",
     "disabled": "{{agent}} is turned off. Turn it on in Settings › Agents to use it.",
@@ -729,6 +809,8 @@
     "uvxNotInstalled": "{{agent}} is not installed. Install it in Settings › Harnesses.",
     "npmMissing": "Kettu installs {{agent}} with npm, and npm was not found on PATH. {{hint}}",
     "programUnusable": "The program chosen for {{agent}} ({{path}}) cannot be run.",
+    "programGone": "The program chosen before for {{agent}} is no longer there: {{path}}. Choose it again in Settings › Harnesses.",
+    "programGoneFound": "The program chosen before for {{agent}} is no longer there: {{path}}. {{found}} was found on PATH. Use it, or choose another in Settings › Harnesses.",
     "programDesktopApp": "The program chosen for {{agent}} ({{path}}) is a desktop app, not a command-line program.",
     "programDesktopAppCommand": "The program chosen for {{agent}} ({{path}}) is a desktop app. Choose the {{command}} command-line program instead.",
     "commandMissing": "{{command}} was not found on PATH. {{hint}}",
@@ -743,6 +825,7 @@
     "crowMacosMcpNoteTitle": "Known macOS issue with default crow-mcp server",
     "crowMacosMcpNoteBody": "crow-cli's macOS build ships a broken `crow-cli mcp` subcommand (`ModuleNotFoundError: No module named 'crow_cli.mcp.execute'`), causing sessions to fail with the default `crow-mcp` entry. Until crow-cli ships a fixed build, set `mcpServers: {}` in `~/.agents/crow/config.yaml` to start sessions without built-in tools.",
     "hint": {
+      "pluginAgent": "The plugin that added this agent starts it with this command: see its page for how to install it.",
       "node": "Install Node.js from nodejs.org, then reload the environment in Settings.",
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",
       "opencode": "Install OpenCode, or choose its binary in Settings › Harnesses.",
@@ -774,10 +857,12 @@
     "cliWindowsShimBoth": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it with `{{winget}}` or PowerShell (`{{script}}`), or select `{{exe}}` in Settings › Harnesses.",
     "cliWindowsShimWinget": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it with `{{winget}}`, or select `{{exe}}` in Settings › Harnesses.",
     "cliWindowsShimScript": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it via PowerShell (`{{script}}`), or select `{{exe}}` in Settings › Harnesses.",
+    "cliWindowsShimNpm": "{{detail}} This copy was installed with npm; updating it with `{{command}}` brings the native program.",
     "cliFailed": "{{agent}} could not read the version of its program: {{reason}}",
     "cliOutdated": "{{agent}} needs {{command}} {{required}} or later; {{installed}} is installed. Update it in Settings › Harnesses.",
     "notInstalledByKettu": "{{agent}} is not installed by Kettu.",
     "why": {
+      "chosenGone": "the program chosen before is no longer at {{path}}",
       "chosenUnusable": "{{path}} is missing or not executable",
       "desktopApp": "{{path}} is a desktop app, not a command-line program",
       "desktopAppCommand": "{{path}} is a desktop app; choose the {{command}} CLI instead",
@@ -791,6 +876,7 @@
     "inherited": "Reload environment to pick up changes to environment variables made after Kettu started.",
     "registryFailed": "Could not read the environment variables from Windows ({{error}}). The environment stays as it was.",
     "fallback": "Could not read the environment of {{shell}} ({{error}}). Agents use the environment Kettu started with.",
+    "fallbackLast": "Could not read the environment of {{shell}} ({{error}}). Agents use what was last read from it.",
     "shellTimeout": "the login shell did not answer within {{seconds}} s",
     "signal": "signal {{signal}}",
     "exitCode": "exit code {{code}}",
@@ -818,6 +904,9 @@
     "noRemote": "The repository has no remote to push to",
     "remoteExists": "The repository already has a remote",
     "pushTargetChanged": "Where this push goes has changed to {{target}}; look at the popover again",
+    "headChanged": "HEAD is no longer at {{commit}}, so no branch was created",
+    "headLocked": "Another Git command is running in this worktree, so no branch was created; try again",
+    "reftableNeedsGit": "This repository uses the reftable format, so creating a branch here needs Git 2.46 or newer; no branch was created",
     "notOnGithub": "Push the branch to a GitHub remote first",
     "sameBranch": "The branch and the base are the same branch",
     "localUpstream": "The branch tracks a branch of this repository, so there is no remote to push to",
@@ -837,6 +926,17 @@
     "draftPinnedUnavailable": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is turned off or unavailable, and no fallback agent is available. Turn it on or choose another model in Settings › General › Model for lightweight tasks.",
     "draftPinnedUnavailableReason": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is currently unavailable, and no fallback agent is available. Switch or fix it in Settings › General › Model for lightweight tasks: {{reason}}",
     "draftFailed": "{{agent}} could not write the draft: {{reason}}",
+    "merge": {
+      "stale": "The pull request changed since you opened this. Check it and merge again",
+      "newCommits": "New commits were pushed since you opened this, so nothing was merged. Check them and merge again",
+      "otherRequest": "The server answered with {{found}} instead of {{expected}}, so nothing was merged",
+      "blocked": "The pull request can't be merged right now",
+      "method": "This repository doesn't allow that way of merging",
+      "permission": "Your account isn't allowed to merge this: {{reason}}",
+      "unconfirmed": "No answer arrived, so the merge isn't confirmed. Check the pull request before trying again",
+      "running": "This pull request is already being merged",
+      "notUser": "Only you can merge a pull request, from a Yuyu Code window or a paired device"
+    },
     "failure": {
       "timeout": "timed out",
       "notFound": "command not found",
@@ -935,6 +1035,7 @@
     "commitsOnNoBranch": "{{path}} has commits that are on no branch. Create a branch for them before removing the worktree",
     "stoppedMidway": "{{path}} is in the middle of a rebase or bisect. Finish or abort it there, then retry",
     "checkoutUnknown": "Could not tell which commit {{path}} has checked out. Check the folder, then retry",
+    "unsavedCommits": "The worktree has commits on no branch or on another one, which removing it could lose. Look at it again, with a current version of Yuyu Code.",
     "notOfProject": "The folder is not a worktree of this project",
     "branchGone": "Branch {{branch}} no longer exists",
     "setupStopped": "stopped",
@@ -950,6 +1051,7 @@
     "outOfReach": "The folder worktrees are kept in, {{path}}, can't be found. If it is on a drive, connect the drive. If you deleted it, make the folder again, then retry",
     "notLinkedBack": "{{path}} could not be linked back to the project, and nothing in it was changed: {{reason}}",
     "branchElsewhere": "Branch {{branch}} is checked out in {{path}}",
+    "listedElsewhere": "Git lists it at {{path}}, on another branch, so that may be another worktree. If it is on a drive, connect the drive. If this folder used to be there, run `git worktree repair` in this folder. Then retry",
     "otherFiles": "It has files that branch {{branch}} does not, such as {{file}}. Move the folder away to have the worktree made again",
     "filesUnknown": "Could not tell whether {{path}} has uncommitted files. Check the folder, then retry",
     "includeProblem": {
@@ -963,6 +1065,7 @@
     }
   },
   "permission": {
+    "pluginAsks": "{{plugin}} wants you to confirm this first: {{reason}}",
     "allowOnce": "Allow once",
     "allowAlways": "Always allow {{changes}}",
     "addRules": "{{rules}} {{place}}",
@@ -1085,6 +1188,10 @@
     "mcpBlocked": {
       "title": "{{agent}} did not load MCP tools",
       "description": "Kettu passed its MCP servers to {{agent}}, but {{agent}} did not connect to any of them. If this account belongs to a Google Workspace organization, Admin Controls may have MCP servers disabled — enable MCP Servers in the Gemini Admin console (gemini.admin.google.com › Browser and MCP) and restart this session."
+    },
+    "agentsLinked": {
+      "title": "This project's own rules, plugins and skills do not apply in this worktree",
+      "description": "{{agent}} does not read an .agents folder that is a link. Yuyu Code copies .agents into a new worktree unless it holds more than 500 files or 10 MB, or is a link out of the project. Start a session in the project folder, or make .agents smaller and start one in a new worktree."
     }
   },
   "grok": {
@@ -1196,6 +1303,7 @@
     "turnFailed": "The turn failed",
     "noForkPoint": "Codex can't find this reply in its history",
     "heldElsewhere": "This session is still open in another Codex program, such as the Codex app, a terminal or an editor. Close it there and try again in a minute.",
+    "threadNotFound": "Codex could not find this session just now, though its record is still on this computer. Try again in a moment.",
     "option": {
       "mode": "Mode",
       "modeDescription": "Approval and sandboxing preset for the session",
@@ -1336,7 +1444,8 @@
     },
     "notice": {
       "rerouted": "Codex switched from {{from}} to {{to}}",
-      "configWarning": "Codex configuration warning"
+      "configWarning": "Codex configuration warning",
+      "contextWindow": "Codex uses a {{reported}} context window for this model, not the {{configured}} it is set to."
     },
     "command": {
       "plan": {
@@ -1523,14 +1632,7 @@
     "model": "Model",
     "effort": {
       "name": "Reasoning",
-      "default": "Default",
-      "off": "Off",
-      "minimal": "Minimal",
-      "low": "Low",
-      "medium": "Medium",
-      "high": "High",
-      "xhigh": "Extra high",
-      "max": "Max"
+      "default": "Default"
     },
     "noModel": "DeepSeek Harness has no model to run on",
     "initializeTimeout": "DeepSeek Harness started but did not finish initializing within {{seconds}} seconds",
@@ -1692,6 +1794,7 @@
       "script": "Run script"
     },
     "notice": {
+      "mcpServers": "MCP servers need attention",
       "extensionError": "An extension of Pi failed"
     },
     "auth": {
@@ -1796,6 +1899,7 @@
     "refused": "pi refused it"
   },
   "cline": {
+    "historyUnread": "Cline did not give the history of this session",
     "mode": {
       "name": "Mode",
       "plan": "Plan",
@@ -1877,6 +1981,7 @@
     "fileTooLarge": "The file is too large",
     "noArtifact": "No artifact {{id}}",
     "noVersion": "{{id}} has no version {{version}}",
+    "newerType": "{{id}} was made by a newer version of Yuyu Code. Update Yuyu Code to open it.",
     "notDeleted": "{{id}} is not in Recently deleted",
     "noThread": "{{id}} has no thread {{thread}}",
     "noComment": "Thread {{thread}} has no comment {{comment}}",
@@ -1885,6 +1990,10 @@
     "commentsFull": "{{thread}} holds {{count}} comments",
     "changedSince": "{{id}} is at version {{head}}, and {{changed}} changed since version {{base}}",
     "canvasInvalid": "{{file}} of {{id}} is not valid: {{reason}}",
+    "canvasUnsaved": "The user's latest changes to {{id}} could not be saved yet, so nothing was written over them. Yuyu Code keeps trying to save them; wait a moment, then try again.",
+    "canvasUnsavedRefused": "The user's latest changes to {{id}} cannot be saved, so nothing was written over them. The canvas in Yuyu Code says what the user can do; try again after that.",
+    "canvasUnsavedRead": "The user's latest changes to {{id}} could not be saved yet, so its latest version is without them. Yuyu Code keeps trying to save them; wait a moment, then read it again, or read version {{version}} to see it without them.",
+    "canvasUnsavedReadRefused": "The user's latest changes to {{id}} cannot be saved, so its latest version is without them. The canvas in Yuyu Code says what the user can do; read version {{version}} to see it without them.",
     "pptxNoBytes": "PowerPoint export gave no bytes",
     "importedFrom": "Imported from {{file}}",
     "importedPictures_one": "{{count}} element as a picture",
@@ -1894,6 +2003,7 @@
     "importedDropped_one": "{{count}} element left out",
     "importedDropped_other": "{{count}} elements left out",
     "officeUnreadable": "{{path}} could not be read; it may be damaged or protected",
+    "officeIncomplete": "Not all of {{path}} was read in, so it can’t be saved back; export it as a new file",
     "noQuestion": "No such question is open for this port"
   },
   "workflow": {
@@ -1931,6 +2041,9 @@
     "notFound": "No such task",
     "noStep": "No such step on this task",
     "cannotStep": "{{agent}} cannot do workflow steps",
+    "missingRole": "{{role}} ({{steps}})",
+    "missingRoleStepOn": "{{step}} on {{host}}",
+    "missingRoles": "Not started: these roles are missing: {{roles}}. Add them, or change the steps that use them.",
     "notReviewing": "This step waits for no review",
     "notPerson": "This step waits for no answer",
     "notCollab": "This step is not waiting for collaborative completion",
@@ -1949,6 +2062,7 @@
     "cannotPin": "This step has started, so it cannot be pinned now",
     "needsYou": "{{title}} needs you",
     "needsYouBody": "{{step}} · {{workflow}}",
+    "waitsBody": "{{step}} asks: {{question}}",
     "done": "{{title}} is done",
     "dropped": "{{title}} ended without being done",
     "cancelled": "{{title}} was cancelled",
@@ -1996,7 +2110,9 @@
       "check_failed": "The Kettu Marketplace’s check didn’t pass.",
       "conflict": "Something else changed it at the same time. Try again.",
       "script_not_allowed": "A plugin with a script can only be published by Kettu’s own publisher for now.",
-      "kind_closed": "Claude Code and Codex plugins take no new versions. Convert it to a Kettu plugin instead."
+      "kind_closed": "Claude Code and Codex plugins take no new versions. Convert it to a Kettu plugin instead.",
+      "draftGone": "This version isn’t waiting any more. It may have been published or put away on another computer.",
+      "privateDraft": "This computer can’t read a private repository, so its new version can’t be checked and published here yet."
     },
     "check": {
       "link": "It is a link. Replace it with the file itself, or remove it.",
@@ -2059,8 +2175,13 @@
       "pluginServer": "The MCP server {{name}} can’t be read, so installing would leave it out. Give it an explicit type (stdio, streamable-http or sse): for stdio one program or a file of the package, for a remote one an https address.",
       "scriptNotAllowed": "A plugin with a script can only be published by Kettu’s own publisher for now.",
       "pluginRead": "The package can’t be installed as it is: {{reason}}",
+      "nativePath": "Its program is named by path, a file in your folder. To publish it, name a file of a GitHub release with url, sha256 and size.",
       "themeAssetMissing": "theme.json names {{file}}, which isn’t in the package. Add the file or fix the path.",
       "themeAssetTooLarge": "{{file}} is larger than a theme package allows. Make it smaller.",
+      "themeEach": "<k-each> draws nothing itself, so “{{name}}” on it does nothing (line {{line}}). Put it on an element inside.",
+      "themeFilter": "It names an SVG filter by an id its file does not have (line {{line}}). Fix the id or add the filter.",
+      "themeKeyframes": "“{{name}}” is also a keyword of CSS animations, so the animation may not play (line {{line}}). Give it another name.",
+      "avatarStates": "The avatar {{name}} ({{id}}) is missing {{states}}. A listed avatar needs all five states, as images or drawn by its rig.",
       "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing.",
       "listingFile": {
         "json": ".kettu/listing.json isn’t valid JSON in UTF-8.",
@@ -2087,11 +2208,14 @@
         "nameWide": "The name ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
         "description": "The one-line description ({{language}}) is {{over}} characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
         "descriptionWide": "The one-line description ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it."
-      }
+      },
+      "versionNotRelease": "It says version {{version}}, but the release is {{tag}}. Make them the same."
     }
   },
   "marketCommunity": {
+    "timeout": "The Yuyu Code Marketplace did not answer in {{seconds}} s",
     "signedOut": "Sign in to a Kettu account, with Kettu’s services on, to install from the Kettu Marketplace.",
+    "reportSignedOut": "Sign in to a Yuyu Code account, with Yuyu Code’s services on, to send a report.",
     "takenDown": "This was taken down from the Kettu Marketplace.",
     "gone": "This is no longer in the Kettu Marketplace.",
     "withdrawn": "Its publisher withdrew this version. Try again to get the current one.",
@@ -2121,23 +2245,65 @@
     "noScript": "its script, {{path}}, isn’t in the package.",
     "viewKind": "its view {{id}} is a {{kind}}, which this Kettu doesn’t draw. It draws {{kinds}}.",
     "viewsNeedScript": "its view {{view}} has no script to give it data, so the package needs one.",
+    "viewEntry": "its view {{view}} has to name the HTML file of its page as entry, inside ./{{folder}}.",
+    "viewFallback": "its view {{view}} has to name another of the plugin’s views as fallback, one that Yuyu Code draws, for the apps that can’t show a page of the plugin’s own.",
+    "viewNoFile": "the page of its view {{view}}, {{path}}, isn’t in the package.",
+    "viewFiles": "the files in {{folder}} are larger than {{mb}} MB together.",
     "actionsNeedScript": "its action {{action}} has no script to run it, so the package needs one.",
+    "slotsNeedScript": "its entry {{entry}} has no script to answer it, so the package needs one.",
+    "slotView": "its entry {{entry}} in {{slot}} has to name one of the plugin’s views.",
+    "slotPageView": "its entry {{entry}} names the view {{view}}, which only shows on the plugin’s own page.",
+    "slotNeeds": "its entry {{entry}} in {{slot}} has to say what it is for, in {{names}}.",
+    "slotTool": "its entry {{entry}} names the tool {{tool}}, which isn’t one of the plugin’s.",
+    "slotPermission": "its entry {{entry}} is on sessions, so the package needs the permission {{permission}}.",
+    "slotNotice": "its entry {{entry}} is a kind of notification, so the package needs the permission {{permission}}.",
+    "slotOf": "its entry {{entry}} says it’s another way to {{other}}, which isn’t one of its entries.",
+    "slotReservedName": "its page name “{{name}}” matches a built-in Yuyu Code page, or contains the product name, “Settings”, “Preferences”, or reserved words such as login, account, password, or permission. Ask the plugin’s author to choose another name.",
+    "reservedPluginName": "its name “{{name}}” matches Yuyu Code or a built-in page, or contains the product name, “Settings”, “Preferences”, or reserved words such as login, account, password, or permission. Choose another name to install it.",
     "linkHost": "its link pattern {{pattern}} is on {{host}}, which the plugin has no network permission for.",
     "channelsNeedScript": "its channel {{channel}} has no script to tell its notices to, so the package needs one.",
     "syncBackendNeedsScript": "its sync backend {{id}} has no script to store encrypted items, so the package needs one.",
     "memoryBackendNeedsScript": "its memory backend {{id}} has no script to read or write memories, so the package needs one.",
     "quotaSourceNeedsScript": "its quota source {{id}} has no script to read quotas, so the package needs one.",
+    "nativePathAndUrl": "its plugin.json names both a file of the folder and one to download in {{field}}. Use path alone, or url, sha256 and size.",
+    "nativeUrl": "its {{field}} has to be a file of a release of its source: {{source}}/releases/download/<tag>/<file>, without a query.",
+    "nativeSize": "the program in {{field}} is larger than {{mb}} MB.",
+    "nativeRunMissing": "{{field}} is an archive, so it needs run: the path in it of what is started.",
+    "nativeRunExtra": "{{field}} is no .zip or .tar.gz, so it takes no run: the file itself is started.",
+    "nativeApp": "{{field}} is for macOS, where what is started has to be an app that is in no other app: name an .app inside the archive in run.",
+    "nativeSource": "its {{field}} has to be the public repository on GitHub its programs are built from: https://github.com/<owner>/<repo>.",
+    "nativeTwice": "it brings two programs for {{pair}}.",
+    "nativePermission": "it brings a program of its own and doesn’t ask for the permission native.",
+    "nativeMissing": "it asks for the permission native and names no program under native.programs.",
+    "zipNested": "Its plugin.json is in the folder {{folder}}. Zip that folder on its own, then choose the new .zip.",
+    "zipSeveral": "It holds {{total}} plugins: {{folders}}. Choose a .zip with one plugin.",
+    "zipEmpty": "This .zip holds nothing Yuyu Code can add. A plugin’s .zip has its plugin.json at the top, or in the one folder there.",
+    "nativePathPublished": "its program is named by path, a file in its author’s folder. A published plugin names a file of a release.",
     "unsafePath": "it names a path outside the package, {{path}}.",
     "link": "{{path}} is a link, and a plugin may hold none.",
     "tooLarge": "it holds more than {{files}} files or {{mb}} MB.",
     "noPlugin": "There’s no plugin.json in {{url}}",
     "noPlan": "That check of the plugin is no longer kept. Check the plugin again.",
+    "plainPage": "Update Yuyu Code on this device to see this page as it is drawn on your computer.",
     "notFound": "That plugin isn’t installed.",
     "notDevelopment": "Only a plugin added from a folder can be reloaded.",
     "noUpdate": "No update is waiting for this plugin.",
     "noPrevious": "There’s no earlier version of this plugin to go back to.",
+    "recalled": "Yuyu Code recalled this plugin: {{reason}}",
     "noRestore": "Nothing waits to be restored for this plugin.",
+    "notSaved": "The change couldn’t be saved, so the plugin is as it was before.",
     "noSetting": "This plugin has no setting {{key}} to set.",
+    "setting": {
+      "noFolder": "There’s no folder at {{path}}.",
+      "noFile": "There’s no file at {{path}}.",
+      "noAgent": "There’s no agent {{id}} here.",
+      "noProvider": "There’s no model provider {{id}} here."
+    },
+    "activity": {
+      "notification": "Showed a notification",
+      "clipboardRead": "Read the clipboard",
+      "clipboardWrite": "Put text on the clipboard"
+    },
     "channelTitle": {
       "permission": "A request needs your answer",
       "turnEnded": "A turn ended",
@@ -2155,7 +2321,32 @@
       "unreachable": "Could not reach {{host}} ({{detail}}). Check your network or configure a proxy in Settings › Advanced."
     },
     "updateChanged": "The update asks for more than it did when it was shown. Look at what it adds again.",
+    "program": {
+      "notFetched": "The plugin’s program could not be set up: {{reason}}",
+      "stalled": "The download stopped coming. Check your network and try again.",
+      "unreachable": "The download failed: {{reason}} Check your network or the proxy in Settings › Advanced.",
+      "missing": "There’s no file at {{url}} any more. Tell the plugin’s author.",
+      "status": "GitHub answered with {{status}}. Try again later.",
+      "moved": "Its repository was renamed or moved on GitHub, so the address in the plugin no longer counts. The author has to publish a version with the new address.",
+      "elsewhere": "GitHub sent the download on to {{host}}, where Yuyu Code takes no program from.",
+      "mismatch": "The file isn’t the one the plugin names: its size or SHA-256 differs. It was not kept.",
+      "notArchive": "The archive can’t be read.",
+      "unsafePath": "The archive holds {{path}}, which would land outside the plugin’s folder or is no plain file.",
+      "tooLarge": "Unpacked, it’s larger than {{mb}} MB or has too many files.",
+      "noFile": "There’s no {{path}} in the plugin’s folder.",
+      "noRun": "There’s no {{path}} to start in what was downloaded.",
+      "notWritten": "The files on the disk aren’t the ones that were checked. Another program may be changing them.",
+      "changed": "The program was changed after you agreed to it. Reload the plugin to use it as it is now.",
+      "endedAtOnce": "It ended right after it was started.",
+      "notOpened": "macOS didn’t open it: {{reason}}",
+      "macRefused": "macOS blocked it, since Apple hasn’t checked it. To allow it, open System Settings › Privacy & Security, choose Open Anyway next to its name, then start it again here.",
+      "macAsked": "macOS asked whether to open it and didn’t get a yes. Start it again and choose Open.",
+      "down": "It ended by itself three times in a minute, so Yuyu Code stopped starting it.",
+      "scriptFailed": "It starts with the plugin’s script, which didn’t load: {{reason}}"
+    },
     "fromPlugin": "This comes with the plugin {{plugin}} and is removed with it.",
+    "providerOfPlugin": "The plugin {{plugin}} added this provider. Its name, address and key are set in the plugin, and it leaves with it.",
+    "removed": "A removed plugin",
     "warn": {
       "unknownField": "plugin.json has a field the plugin format doesn’t define, {{field}}. It’s ignored.",
       "extensions": "plugin.json’s extensions isn’t an object. It’s ignored.",
@@ -2166,9 +2357,16 @@
       "settingField": "The setting {{setting}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "viewField": "The view {{view}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "viewIcon": "The view {{view}} names an icon this Kettu doesn’t have. It’s left out.",
+      "backgroundPermission": "The background part is left out: it needs the permission background, which the plugin doesn’t ask for.",
       "toolsPermission": "The tools are left out: they need the permission tools, which the plugin doesn’t ask for.",
       "actionField": "The action {{action}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "actionIcon": "The action {{action}} names an icon this Kettu doesn’t have. It’s left out.",
+      "slot": "{{entry}} is left out: this Yuyu Code has no place named {{slot}}.",
+      "slotField": "{{entry}} has a field that does nothing where it’s placed, {{field}}. It’s ignored.",
+      "slotWhen": "{{entry}} has a condition this Yuyu Code doesn’t know, {{name}}. It’s ignored.",
+      "slotOf": "{{entry}} is left out: it’s another way to {{other}}, which was left out.",
+      "slotIcon": "{{entry}} names an icon this Yuyu Code doesn’t have. It’s left out.",
+      "slotIconFile": "The icon {{path}} was left out: {{reason}}",
       "mentionsPermission": "The mention sources are left out: they need the permission prompt.attach, which the plugin doesn’t ask for.",
       "refField": "{{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "refIcon": "{{id}} names an icon this Kettu doesn’t have. It’s left out.",
@@ -2176,6 +2374,8 @@
       "syncBackendField": "The sync backend {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "memoryBackendField": "The memory backend {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "quotaSourceField": "The quota source {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
+      "nativeField": "native has a field this Yuyu Code doesn’t know, {{field}}. It’s ignored.",
+      "nativeNeverStarts": "The program never starts: native.start is demand, and the plugin has no script to start it. Set it to auto, or add a script.",
       "item": "{{path}} was left out: {{reason}}",
       "server": "The MCP server {{name}} was left out: {{reason}}",
       "cwd": "The MCP server {{name}} asks to start in {{cwd}}. Agents start it in the session’s folder instead.",
@@ -2191,7 +2391,20 @@
       "tooLarge": "it’s too large",
       "command": "its command must be one program’s name, or a path in the package starting with ./",
       "url": "its URL must be an https address, or http on this computer",
-      "unknownFolder": "Kettu doesn’t know this folder"
+      "unknownFolder": "Kettu doesn’t know this folder",
+      "secretUnknown": "it names a secret setting, {{key}}, that this plugin doesn’t declare. Add it to the plugin’s settings in plugin.json with the type secret",
+      "secretType": "it names the setting {{key}} as a secret, and its type is another. Give it the type secret in plugin.json",
+      "secretForm": "it names a secret in a form Yuyu Code doesn’t read. Write {{form}}, with the key of one of this plugin’s own secret settings",
+      "secretPlace": "a secret can only be named in a value of env or headers, as {{form}}",
+      "icon": {
+        "missing": "the package has no such file",
+        "tooLarge": "it’s larger than {{kb}} KB",
+        "notSvg": "it isn’t an SVG file Yuyu Code can read",
+        "notShapes": "it holds {{what}}, and an icon may hold only plain shapes",
+        "noSize": "it has no viewBox with a width and a height",
+        "colours": "it has more than one color",
+        "empty": "it draws nothing"
+      }
     },
     "convert": {
       "refused": "This plugin can’t be converted: {{reason}}",
@@ -2232,7 +2445,8 @@
         "nameTaken": "Another one is named {{name}}.",
         "nameTakenFile": "A Kettu plugin’s own files have this name."
       }
-    }
+    },
+    "consentNeedsUpdate": "This version can’t display all the permissions this plugin asks for. Update Kettu, or handle it on that computer."
   },
   "commands": {
     "missingArguments": "/{{command}} wasn’t sent. It needs a value for {{names}}, typed after it.",
@@ -2293,20 +2507,30 @@
     "changed": "The listing changed while the bundle was downloading. Click Install again.",
     "notHttps": "not https"
   },
+  "replaceFolder": {
+    "notPutBack": "Replacing {{name}} failed: {{error}} The version before could not be put back either: {{reason}}. It is kept at {{path}}."
+  },
   "marketSkills": {
+    "cancelled": "The download was cancelled. Nothing was installed.",
+    "noSpace": "Not enough free disk space for this skill: it needs {{needed}} and {{free}} is free. Nothing was installed.",
+    "diskFull": "The disk filled up during the download. Free some space and try again. Nothing was installed.",
     "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove that one first: an agent keeps only one of two skills with the same name.",
     "badName": "\"{{name}}\" is not a skill name: lowercase letters, digits and hyphens",
+    "needsName": "No skill name can be made from \"{{name}}\" or its folder. Add it in the Marketplace, where you can type one.",
     "noDescription": "The skill {{name}} has no description",
     "sameName": "{{path}} has its name, {{name}}",
     "notInCatalog": "{{id}} is not in the skills catalog",
     "noRestore": "The copy of this skill is gone, so it cannot be restored.",
-    "notPutBack": "Changing the skill {{name}} failed: {{error}} Its previous files could not be put back either: {{reason}}. Try again to put them back.",
+    "notPutBack": "Changing the skill {{name}} failed: {{error}} Its previous files could not be put back either: {{reason}}. They are kept at {{path}}. Try again to put them back.",
     "noSuchSkill": "The catalog has no skill {{name}}",
     "needsGithub": "Give a github.com repository, or a folder in one",
     "noSkillFile": "There is no {{file}} in {{url}}",
     "manySkills": "{{url}} holds {{count}} skills; give the folder of one of them",
+    "copyGone": "The unpacked copy of this .zip is gone. Choose the .zip again.",
     "notFolder": "{{folder}} is not a folder",
     "folderNoSkillFile": "{{folder}} has no {{file}}",
+    "sourceMissing": "The folder this skill was added from can’t be found: {{folder}}",
+    "sourceMoving": "The files in {{folder}} changed while they were being checked. Sync again once they are saved.",
     "folderChildSkills_one": "{{folder}} has no {{file}}, but contains 1 skill subfolder; choose a subfolder containing {{file}}",
     "folderChildSkills_other": "{{folder}} has no {{file}}, but contains {{count}} skill subfolders; choose a subfolder containing {{file}}",
     "noFile": "The skill has no {{file}}",
@@ -2322,6 +2546,9 @@
       "status": "GitHub answered {{status}}",
       "tooLarge": "The repository is larger than {{mb}} MB",
       "unpackedTooLarge": "The repository is larger than {{mb}} MB unpacked",
+      "limited": "GitHub’s hourly limit of requests from this network is used up. It resets within the hour.",
+      "treeTooLarge": "The repository holds more files than GitHub lists at once",
+      "unexpected": "GitHub sent something other than what was asked for: {{url}}",
       "notTarball": "The download is not a tarball: {{reason}}",
       "unsafePath": "The archive holds an unsafe path: {{path}}"
     }
@@ -2342,7 +2569,12 @@
     "draftFailed": "{{agent}} could not draft the description: {{reason}}"
   },
   "thought": {
-    "listingNoAgent": "No agent is available to translate this description. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "listingNoAgent": "No agent is available to translate this description. Turn on an agent, or choose another model for lightweight tasks in Settings.",
+    "listingSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot translate in the background. Turn on a supported agent, update {{agent}}, or choose another model for lightweight tasks in Settings.",
+    "listingNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Yuyu Code cannot translate in the background. Turn on a supported agent, or choose another model for lightweight tasks in Settings.",
+    "listingPinnedNoHidden": "The model for lightweight tasks is set to {{agent}}, which cannot clean up temporary sessions without leaving history, and no other agent can take over. Choose another model in Settings or update {{agent}}.",
+    "listingPinnedUnavailable": "The model for lightweight tasks is set to {{agent}}, which is turned off or unavailable, and no other agent can take over. Turn it on or choose another model in Settings.",
+    "listingPinnedUnavailableReason": "The model for lightweight tasks is set to {{agent}}, which is unavailable, and no other agent can take over. Fix it or choose another model in Settings: {{reason}}",
     "listingFailed": "{{agent}} could not translate this description: {{reason}}",
     "translateNoAgent": "No agent is available to translate this thinking summary. Enable an agent or check Settings › General › Model for lightweight tasks.",
     "translateSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot translate thinking summaries in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
@@ -2358,11 +2590,15 @@
     "noArtifactFile": "This version of the artifact has no file {{path}}",
     "showHere": "Show app works only on this computer.",
     "fileAccessHere": "macOS file access can only be granted on this Mac.",
+    "confirmKeyHere": "A saved key can only be confirmed for a new address on that computer. From here, enter the key again.",
+    "mcpKeysHeld": "Keys not confirmed for the address, headers or command it has now",
     "sessionReadTimeout": "Reading the session took too long. Try again.",
     "tooManyRequests": "This device has too many requests waiting",
     "agentStopping": "The agent is stopping",
     "noticeNotFound": "That notice no longer exists",
-    "noticeCannotDismiss": "Only recovered turn-failed notices can be dismissed"
+    "noticeCannotDismiss": "Only recovered turn-failed notices can be dismissed",
+    "mcpToolsChangedAgain": "The server changed them again. Look at them once more, then accept.",
+    "cardNeedsUpdate": "This request includes details this version can’t display. Update Kettu, or handle it on your computer."
   },
   "agentFile": {
     "foreign": "{{file}} is not one of the session's agent's files",
@@ -2590,6 +2826,11 @@
       "refused": "Kilo profile read returned {{status}}",
       "timedOut": "Kilo profile read timed out"
     },
+    "kiro": {
+      "notSignedIn": "No Kiro CLI sign-in was found. Run Kiro CLI once to sign in, then read again",
+      "expired": "Kiro CLI's sign-in has expired. Run Kiro CLI once to renew it, then read again",
+      "refused": "Kiro refused the sign-in. Run Kiro CLI once to renew it, then read again"
+    },
     "auggieFailed": "Auggie account status failed",
     "rpc": {
       "badFrame": "Invalid JSON-RPC frame",
@@ -2688,6 +2929,16 @@
     "primaryFolderRequired": "The primary source folder cannot be removed",
     "duplicateFolder": "{{path}} is already listed in this project",
     "folderInOtherProject": "{{path}} already belongs to {{name}}",
+    "folderChanging": "A project's folder is being changed. Work can start again once that is done or cancelled.",
+    "folderRefused": "The project cannot have that folder.",
+    "folderInterrupted": "The change was interrupted, and everything was put back as it was. You can try again.",
+    "folderFile": "This file could not be written: {{file}} ({{reason}}). Close the program that uses it, or unlock it if it is locked or read-only, then try again.",
+    "folderSpace": "The disk is {{size}} short. Yuyu Code keeps a copy of the files it replaces until the change is done, and its databases need some room to change.",
+    "folderStuck": "Changing a project's folder was interrupted, and this file could not be put back yet: {{file}} ({{reason}}). Close the program that uses it, or unlock it if it is locked or read-only, then try again. The old contents are kept, and Yuyu Code opens no data until they are back.",
+    "folderDiskFull": "The disk is full. Free up some space, then try again.",
+    "folderStuckFull": "Changing a project's folder is not finished, because the disk is full. Free up some space, then try again. Nothing is lost, and Yuyu Code opens no data until the change has ended.",
+    "folderHalf": "Changing a project's folder is not finished: this file could not be changed yet: {{file}} ({{reason}}). Close the program that uses it, or unlock it if it is locked or read-only, then try again. Other data already has the new folder, so Yuyu Code opens none until this file has it too.",
+    "folderDamaged": "Changing a project's folder was interrupted, and the record of how far it got cannot be read: {{file}}. Only part of the data may have the new folder, so Yuyu Code opens none. Please report this problem, and delete nothing beside this file: the old contents are kept there.",
     "conflictsWithDirectScratch": "{{path}} overlaps the folder currently used directly for no-project sessions. Change that folder or turn on per-session scratch-* subfolders in Settings > Storage first.",
     "nameTooLong": "Project name must be at most {{max}} characters",
     "repositoryOutsideProject": "Selected folder must be inside this project",
@@ -2726,12 +2977,14 @@
     "copyCount": "copy must be a list of at most {{max}} paths",
     "copyPaths": "copy must list paths",
     "copyEntry": "copy: {{entry}} {{reason}}",
-    "setupCommand": "setup must be null or a command of at most {{max}} characters"
+    "setupCommand": "setup must be null or a command of at most {{max}} characters",
+    "setupMinutes": "setupMinutes must be one of {{choices}}"
   },
   "migration": {
     "helperNotTrusted": "This version of Kettu carries no trusted checksum for the migration helper (kettu-migrate.mjs), so it does not download or run it. You can still import a migration folder or a Bot export (.zip).",
     "helperAddressNotHttps": "The migration helper can only be downloaded from an https address. Check KETTU_MIGRATE_BASE_URL.",
     "packageGone": "Kettu can no longer read the package you chose. Choose the file or folder again, then import it.",
+    "severalBots": "This package holds more than one Bot, in these folders: {{folders}}. Import each folder on its own.",
     "isolatedHistoryMissing": "Its history could not be read from {{path}}, a folder no agent in Kettu uses. Add that folder as an agent, then run the migration again.",
     "folderMissing": "Its folder no longer exists: {{path}}",
     "noAgent": "No agent is turned on in Kettu. Turn one on, then import it again.",
@@ -2745,6 +2998,15 @@
   },
   "bot": {
     "mainChat": "Main chat",
+    "handoff": {
+      "chatClosed": "{{name}}’s chat was closed before the message got there, so nothing was sent. Send it again."
+    },
+    "groups": {
+      "tooMany": "You can create at most {{max}} Bot groups on this computer",
+      "missing": "Bot group not found",
+      "newer": "These Bot groups were saved by a newer version of Yuyu Code. Update Yuyu Code on the computer they are on to change them.",
+      "notSaved": "The change couldn’t be saved, so the Bot groups are as they were before."
+    },
     "export": {
       "chat": "Chat",
       "you": "You",
@@ -2753,10 +3015,13 @@
       "tooLargeHere": "This Bot’s chats, memory and workspace come to more than {{mb}} MB, more than can be exported from another computer. Export it on its home computer."
     },
     "work": {
+      "resumeNeedsUpdate": "This work was not resumed. Update Yuyu Code on {{name}} to {{version}} or later, then run it again.",
       "startedTitle": "{{bot}} started waiting work",
       "startedBody": "{{host}} is back online, so “{{title}}” started.",
       "deliveryStuckTitle": "{{bot}}’s delivery needs you",
       "deliveryStuckBody": "“{{title}}” did not finish delivering; the change is still in its worktree.",
+      "stillRunning": "This session is still working, so its change was not discarded. The worktree and branch are untouched.",
+      "wentOn": "The work has gone on since this delivery, so this card no longer applies. The worktree and branch are untouched.",
       "expiredTitle": "{{bot}}’s work expired",
       "expiredBody": "{{host}} did not come back online within 24 hours, so “{{title}}” expired.",
       "approvalExpiredBody": "Nobody answered about “{{title}}” within 24 hours, so it expired.",
@@ -2767,6 +3032,21 @@
       "computerSetup": "Computer Use setup",
       "queueExpiredError": "Waited in line for 24 hours without its turn.",
       "startAsk": "Start “{{title}}”"
+    },
+    "webhook": {
+      "notTaken": "This address takes no calls right now.",
+      "removed": "This webhook was removed.",
+      "failedTitle": "“{{name}}” was not done",
+      "waitingTitle": "“{{name}}” needs you",
+      "changeWaits": "“{{title}}” made a change. Decide whether to merge it.",
+      "lost": {
+        "agent_unusable": "The agent chosen for it cannot be used right now.",
+        "start_failed": "It could not start.",
+        "grant_gone": "{{bot}} may no longer use {{project}}.",
+        "host_outdated": "Yuyu Code on the computer of its session is too old. Update it there.",
+        "expired": "A call waited 24 hours without its turn, so it was not worked on.",
+        "no_mode": "The session’s agent cannot ask you first, so a call was not worked on."
+      }
     },
     "channel": {
       "notInstalled": "This channel plugin is not installed or is turned off.",
@@ -2797,12 +3077,29 @@
         "paused": "{{name}} is paused.",
         "privateOnly": "{{name}} only takes private chats.",
         "unreachable": "Could not reach {{name}} right now. Look in Kettu.",
+        "unavailable": "{{name}} is not available right now. The owner has been told.",
+        "unansweredTitle": "Messages on {{channel}} go unanswered",
+        "hostOutdated": "Yuyu Code on the other computer is too old, so the message was not delivered.",
+        "hostOffline": "The other computer is offline.",
+        "grantGone": "This work may no longer go on where it was.",
+        "notHandled": "This could not be handled.",
+        "late": {
+          "offline": "The other computer is offline, so your message waits. It goes on once that computer is back.",
+          "unchecked": "Your message still waits: Yuyu Code could not check the work it belongs to. It keeps trying."
+        },
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",
+        "failedOutside": "This did not finish. The owner has been told.",
+        "interrupted": "This was not finished: Yuyu Code was restarted several times while working on it. Send a new message to start it again.",
+        "failedTitle": "An answer in {{chat}} did not finish",
         "done": "Done.",
+        "nothing": "The agent returned nothing.",
         "notSent": "Could not send it to the chat.",
         "answered": "This reply was already answered.",
+        "filesUnsent_one": "{{count}} file could not be sent.",
+        "filesUnsent_other": "{{count}} files could not be sent.",
+        "filesChanged": "Gone or changed since: {{names}}. Send again to send the reply without them.",
         "waitingTitle": "Reply waiting for you to send · {{chat}}",
         "statusTitle": "{{name}}’s status",
         "stopped": "{{name}} stopped what this chat was doing.",
@@ -2829,7 +3126,19 @@
     }
   },
   "modelProviders": {
+    "pluginGone": "The plugin that added this model provider is off or was removed. Turn it on again, or choose another model.",
     "addressChanged": "The addresses of this provider just changed. Check them and try again.",
     "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers."
+  },
+  "reminders": {
+    "title": "Time to look at “{{title}}”",
+    "body": "You asked to be reminded",
+    "late": "Meant for {{time}}",
+    "notFound": "This reminder is gone",
+    "handled": "This reminder was already handled",
+    "changed": "This reminder was changed on another device",
+    "past": "That time has passed",
+    "tooFar": "That time is too far away",
+    "archived": "Restore the session to set a reminder"
   }
 }

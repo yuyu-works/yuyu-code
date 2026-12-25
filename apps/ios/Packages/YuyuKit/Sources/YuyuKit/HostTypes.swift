@@ -84,6 +84,10 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var cache: PromptCache? = nil
   /// Lightweight Swarm summary for Coordinator sessions; nil on non-Swarm sessions and older hosts.
   public var swarm: SwarmBadgeSummary? = nil
+  /// The work it left running in the background; nil from older hosts, and all zero for none.
+  public var stillRunning: StillRunning? = nil
+  /// Set when a restart, an update or a crash cut its running turn off; nil once cleared.
+  public var interrupted: SessionInterruption? = nil
 
   /// The folder it works in: its worktree's when it has one, else its project's, which it stays
   /// grouped and named by.
@@ -108,14 +112,13 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
     return worktree.isUnreadable || isBotWork || origin == .subagent
   }
 
-  /// True when this non-archived session should appear under a registered project:
-  /// ordinary user sessions plus Bot work sessions (`bot_work`) immediately upon creation,
-  /// unless the owning Bot explicitly hides its work sessions (`showWorkInProjects == false`).
-  public func isProjectListed(hiddenBotIds: Set<String> = []) -> Bool {
+  /// True when this non-archived session should appear under a registered project: an ordinary
+  /// user session, or a Bot work session (`bot_work`) put in its project. A session that does not
+  /// say where it shows follows its Bot, which is in `shownBotIds` when it shows its work.
+  public func isProjectListed(shownBotIds: Set<String> = []) -> Bool {
     if origin == .user { return true }
-    guard origin == .botWork, !scratch else { return false }
-    if let botId = bot?.botId, hiddenBotIds.contains(botId) { return false }
-    return true
+    guard origin == .botWork, !scratch, let bot else { return false }
+    return bot.visibility.map { $0 == .project } ?? shownBotIds.contains(bot.botId)
   }
 
   /// True when this session belongs exclusively to a Bot conversation (`bot_main`)
@@ -193,6 +196,11 @@ public struct SessionWorktree: Codable, Hashable, Sendable {
   public var state: String
   /// Why its preparation stopped, with state `setup-failed`.
   public var failure: WorktreeFailure?
+  /// The repositories the last removal left on disk, and why; nil when it left none.
+  public var kept: [WorktreeKeptRepository]?
+  /// The commits its removal left no branch for, until the host restarts; nil when there are none
+  /// and from older hosts.
+  public var saved: [WorktreeSavedCommits]?
 
   /// Kettu made it and has not removed it, so it is on disk or should be.
   public var isLive: Bool { !path.isEmpty && state != "removed" && state != "gone" }
@@ -484,8 +492,23 @@ public struct PlanLimit: Codable, Hashable, Sendable {
   /// The models a group window counts, by the names the agent reports; nil for whole-plan windows
   /// or older hosts that do not send it.
   public var models: [String]?
-  /// The account goes on with extra usage once the window is used up, so it holds nothing back.
+  /// What the window counts when it is money, credits or requests rather than a share of the plan.
+  public var amount: Amount?
+  /// The window is used up and extra usage or credits let requests through.
   public var extraUsage: Bool?
+
+  public struct Amount: Codable, Hashable, Sendable {
+    public var used: Double
+    public var total: Double
+    /// A currency code, or what is counted, such as credits.
+    public var unit: String
+
+    public init(used: Double, total: Double, unit: String) {
+      self.used = used
+      self.total = total
+      self.unit = unit
+    }
+  }
 
   public init(
     window: String,
@@ -495,6 +518,7 @@ public struct PlanLimit: Codable, Hashable, Sendable {
     state: State,
     observedAt: Double,
     models: [String]? = nil,
+    amount: Amount? = nil,
     extraUsage: Bool? = nil
   ) {
     self.window = window
@@ -504,6 +528,7 @@ public struct PlanLimit: Codable, Hashable, Sendable {
     self.state = state
     self.observedAt = observedAt
     self.models = models
+    self.amount = amount
     self.extraUsage = extraUsage
   }
 }
@@ -513,6 +538,15 @@ public struct ProviderBalance: Codable, Hashable, Sendable {
   public var label: String
   public var amount: Double
   public var currency: String
+  /// Optional expiry timestamp in epoch milliseconds when expiring credits or funds run out.
+  public var expiresAt: Double?
+
+  public init(label: String, amount: Double, currency: String, expiresAt: Double? = nil) {
+    self.label = label
+    self.amount = amount
+    self.currency = currency
+    self.expiresAt = expiresAt
+  }
 }
 
 /// A provider a harness that signs in to each one itself lists models from, by its own id.
@@ -561,6 +595,9 @@ public struct AgentAccount: Codable, Hashable, Sendable {
   public var label: String
   public var email: String?
   public var tier: String?
+  /// The vendor's own id for the account as a hash, which tells workspaces of one email apart; nil
+  /// from older hosts. Only for comparing: never shown, logged or reported.
+  public var id: String?
 }
 
 /// The part of an agent's status the app shows.
@@ -641,12 +678,6 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
     public var created: Bool
   }
 
-  public struct AuthMethod: Codable, Hashable, Sendable {
-    public var id: String
-    public var type: String
-    public var delegated: Bool?
-  }
-
   public struct Capabilities: Codable, Hashable, Sendable {
     /// It reports plan limits from its own report, such as Claude Code's `/usage`.
     public var reports: Bool?
@@ -708,8 +739,6 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var disabled: Bool?
   /// `unknown`, `signed-in` or `required`.
   public var signIn: String?
-  public var authMethods: [AuthMethod]?
-  public var credentialExpired: Bool?
   public var canLogout: Bool?
   /// The program picked on the host, if any.
   public var binaryOverride: String?
@@ -755,6 +784,8 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var resets: PlanResets?
   /// Why the last read of the reset credits fell short: `sign-in-expired`, `details` or `failed`.
   public var resetsError: String?
+  /// Why the last read of the plan limits failed; the limits stay as they were last read.
+  public var limitsError: String?
   /// The harness's program as its page names it, and whether Kettu looks for the user's own on
   /// PATH first; nil for a harness that runs none of its own, and from hosts before 0.1.16.
   public var program: Program?
@@ -767,6 +798,43 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   /// How Kettu's own install follows the versions it is given; nil for the other harnesses and
   /// from hosts before 0.1.9.
   public var automatic: Automatic?
+  /// The ways the agent offers to sign in.
+  public var authMethods: [AuthMethod]?
+  /// The account's sign-in was refused and has to be made again.
+  public var credentialExpired: Bool?
+
+  public struct AuthMethod: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var description: String?
+    /// `agent` signs in by itself, `terminal` by a command, `env` by variables.
+    public var type: String?
+    public var command: String?
+    /// The sign-in page may open on another device than the host.
+    public var delegated: Bool?
+
+    public init(
+      id: String, name: String = "", description: String? = nil, type: String? = nil, command: String? = nil,
+      delegated: Bool? = nil
+    ) {
+      self.id = id
+      self.name = name
+      self.description = description
+      self.type = type
+      self.command = command
+      self.delegated = delegated
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      id = try c.decode(String.self, forKey: .id)
+      name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+      description = try c.decodeIfPresent(String.self, forKey: .description)
+      type = try c.decodeIfPresent(String.self, forKey: .type)
+      command = try c.decodeIfPresent(String.self, forKey: .command)
+      delegated = try c.decodeIfPresent(Bool.self, forKey: .delegated)
+    }
+  }
 
   public struct Program: Codable, Hashable, Sendable {
     public var command: String
@@ -936,11 +1004,26 @@ public struct SessionListSync: Hashable, Sendable {
   public var sessions: [SessionSummary]
   /// 主机摘要中是否包含运行态字段（如 `turnStartedAt`）。
   public var runState: Bool
+  /// The ids of the sessions whose summaries could not be read.
+  public var unread: [String]
+  /// Why the first of them did not fit; nil when all were read.
+  public var failure: ReplyFailure?
 
-  public init(delta: SessionListDelta?, sessions: [SessionSummary], runState: Bool) {
+  /// Sessions explicitly removed by an incremental response, never those merely absent from a full list.
+  public var explicitlyRemovedSessionIds: Set<String> {
+    guard let delta, !delta.full else { return [] }
+    return Set(delta.removed)
+  }
+
+  public init(
+    delta: SessionListDelta?, sessions: [SessionSummary], runState: Bool, unread: [String] = [],
+    failure: ReplyFailure? = nil
+  ) {
     self.delta = delta
     self.sessions = sessions
     self.runState = runState
+    self.unread = unread
+    self.failure = failure
   }
 }
 

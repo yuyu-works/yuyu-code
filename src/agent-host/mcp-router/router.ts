@@ -5,6 +5,7 @@
 // leaves the tools turned off, and those of an untrusted server that changed since the user
 // accepted them, out of lists and refuses calls to them, and records each call's metadata. Keys and tokens stay here: agents only ever hold the caller's token.
 
+import { append } from '@shared/append'
 import { createHash, randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import type http from 'node:http'
@@ -23,6 +24,7 @@ import {
   type McpServerLog,
 } from '@shared/mcp-insight'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { hostFetch } from '../network'
 import type { LogFn } from '../storage'
 import {
   allowsLocalMcpFetch,
@@ -58,6 +60,8 @@ import {
   type Id,
   type Message,
 } from './jsonrpc'
+import { SessionLine, SLOW_CALL_MS } from './session-line'
+import { absenceOf, type BridgeAsker } from './absent'
 import { toolGuard, type ToolChanges } from './tool-changes'
 import { LineTransport, StatelessTransport } from './transports'
 
@@ -71,6 +75,8 @@ export const BRIDGE_CWD_HEADER = 'kettu-cwd'
 export const BRIDGE_AGENT_HEADER = 'kettu-agent'
 /** Sent by a bridge started inside one of Kettu's own sessions from an entry in the agent's file. */
 export const BRIDGE_SESSION_HEADER = 'kettu-session'
+/** On the answer to an upgrade: why the server has no tools, which the bridge prints. */
+const BRIDGE_NOTE_HEADER = 'Kettu-Note'
 
 const BODY_BYTES = 16 * 1024 * 1024
 /** HTTP sessions one caller may hold open to one server; an older one closes for a new one. */
@@ -99,6 +105,11 @@ export interface RouterCaller {
   servers: ReadonlySet<string>
   /** For a token a folder's sessions share: those sessions, else absent. */
   sessions?: ReadonlySet<string>
+  /**
+   * The agent's process keeps the session open until it exits, with the bridges it started, and
+   * takes one that ends, or refuses to start again, for the end of the conversation.
+   */
+  kept?: true
   /** A bridge started from an agent's or app's own file, with no session behind it. */
   terminal?: { agentId: AgentId | null; app?: McpTerminalApp }
 }
@@ -122,16 +133,23 @@ export interface ServerCommand {
 
 export interface RouterDeps {
   servers(): readonly MarketServer[]
+  /** Waited for before each start of a command server, so it gets the environment of now. */
+  ready?(): Promise<void>
   /** The program a command server runs, or why it cannot, such as a key with no value. */
   command(server: MarketServer): ServerCommand | string
-  /** A remote server's fixed headers and filled inputs. */
-  headers(server: MarketServer): Record<string, string>
+  /** A remote server's fixed headers and filled inputs, or why no request may go to it. */
+  headers(server: MarketServer): Record<string, string> | string
+  /**
+   * Masks a server's keys as it has them now. What a process prints is masked with the keys it
+   * started with, since a changed key restarts it.
+   */
+  mask?(serverId: string): (text: string) => string
   /** Whether requests to it carry the user's sign-in, rather than none for an open server. */
   signsIn(server: MarketServer): boolean
-  /** A fresh token of a server that signs in, or null when it is not connected. */
-  token(serverId: string): Promise<string | null>
+  /** A fresh token for the address of a server that signs in, or null when it is not connected. */
+  token(server: MarketServer): Promise<string | null>
   /** The server refused `used`: a renewed token, or null. */
-  refused(serverId: string, used: string): Promise<string | null>
+  refused(server: MarketServer, used: string): Promise<string | null>
   answers: Answers
   /** The tools each server's user accepted, which changed ones are held back against. */
   tools?: ToolChanges
@@ -141,6 +159,8 @@ export interface RouterDeps {
   home: string
   log: LogFn
   fetch?: typeof fetch
+  /** Whether a server is at the address on this computer that its plugin declares. */
+  declaredLocal?(server: MarketServer): boolean
   /** Anti-DNS-rebinding public HTTPS fetch used for non-local remote servers. */
   publicFetch?: typeof fetch
   /** How command servers are started and stopped, their trees recorded with the agents'. */
@@ -226,6 +246,10 @@ interface Linked {
   link: Link
   caller: RouterCaller
   serverId: string
+  /** What it runs over, for a bridge of a session the agent's process keeps open. */
+  kept?: SessionLine
+  /** The server could not run when the bridge opened or the library last changed. */
+  waits?: boolean
 }
 
 /** The stderr of one instance, kept past its end until newer ones push it out. */
@@ -235,6 +259,7 @@ interface InstanceLog {
   sessionId: string | null
   folder: string
   text: string
+  mask?: (text: string) => string
   instance: Instance | null
 }
 
@@ -442,33 +467,55 @@ export class McpRouter {
   /**
    * The bridge's upgrade, its token already checked: lines of JSON-RPC from here on. A terminal's
    * bridge for a server its agent or folder does not get answers as a server with no tools, as an
-   * entry left in a file after its takeover was turned off does.
+   * entry left in a file after its takeover was turned off does, and as a kept session's does that
+   * starts again after the server was taken away.
    */
-  upgrade(socket: Duplex, head: Buffer, caller: RouterCaller, name: string): void {
+  upgrade(socket: Duplex, head: Buffer, caller: RouterCaller, name: string, kettu = false): void {
     if (this.closing) return refuseUpgrade(socket, 503, 'The router is closed')
     const server = this.deps.servers().find((item) => item.name === name && item.on)
-    if (!server && caller.terminal) return this.upgradeEmpty(socket, head, name)
+    const asker: BridgeAsker | undefined = caller.terminal && {
+      agent: caller.terminal.agentId ?? caller.terminal.app ?? null,
+      session: false,
+      kettu,
+    }
+    const quiet = asker !== undefined || caller.kept === true
+    if (!server && quiet) return this.upgradeEmpty(socket, head, name, asker)
     if (!server)
       return refuseUpgrade(socket, 404, `${PRODUCT_NAME} has no MCP server named ${name}`)
     if (!caller.servers.has(server.id)) {
-      if (caller.terminal) return this.upgradeEmpty(socket, head, name)
+      if (quiet) return this.upgradeEmpty(socket, head, name, asker)
       return refuseUpgrade(socket, 403, `${name} was not given to this session`)
     }
     if (caller.terminal) socket.once('close', () => this.forget(caller.key))
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${BRIDGE_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`,
     )
-    const transport = new LineTransport(socket)
+    const transport = caller.kept
+      ? new SessionLine(socket, {
+          reaches: () => caller.servers.has(server.id),
+          slowMs: SLOW_CALL_MS,
+        })
+      : new LineTransport(socket)
     this.link(server, caller, transport)
     void transport.start()
     transport.push(head)
   }
 
-  /** A server with no tools, resources or prompts, which never fails the client's start. */
-  upgradeEmpty(socket: Duplex, head: Buffer, name: string): void {
+  /**
+   * A server with no tools, resources or prompts, which never fails the client's start; the log and
+   * the bridge's stderr say why it has none. A command the user ran themselves, so one that names
+   * no agent and is in no session, is refused instead when the server is not there or is off.
+   */
+  upgradeEmpty(socket: Duplex, head: Buffer, name: string, asker?: BridgeAsker): void {
     if (this.closing) return refuseUpgrade(socket, 503, 'The router is closed')
+    const why = asker && absenceOf(name, this.deps.servers(), asker, this.deps.appVersion)
+    if (why?.refuse && !asker?.agent && !asker?.session) {
+      return refuseUpgrade(socket, why.refuse, why.text)
+    }
+    if (why) this.deps.log('warn', `An MCP client was answered with no tools: ${why.text}`)
+    const note = why ? `${BRIDGE_NOTE_HEADER}: ${encodeURIComponent(why.text)}\r\n` : ''
     socket.write(
-      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${BRIDGE_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`,
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${BRIDGE_UPGRADE}\r\nConnection: Upgrade\r\n${note}\r\n`,
     )
     this.empties.add(socket)
     socket.once('close', () => this.empties.delete(socket))
@@ -550,7 +597,12 @@ export class McpRouter {
     closed?: () => void,
   ): Link {
     const instance = this.instanceFor(server, caller)
-    const linked: Linked = { link: null as never, caller, serverId: server.id }
+    const linked: Linked = {
+      link: null as never,
+      caller,
+      serverId: server.id,
+      ...(down instanceof SessionLine ? { kept: down, waits: this.waits(server) } : {}),
+    }
     linked.link = new Link(
       instance,
       down,
@@ -573,6 +625,10 @@ export class McpRouter {
           .find((item) => item.id === serverId)
           ?.toolsOff?.includes(name) === true,
       serverOff: () => this.offFor(caller, serverId),
+      serverWaits: () => {
+        const server = caller.kept && this.deps.servers().find((item) => item.id === serverId)
+        return server ? this.waits(server) : false
+      },
       heldTool: (tool) =>
         this.holds(serverId) ? (this.deps.tools?.change(serverId, tool) ?? null) : null,
       heldCall: (name) =>
@@ -584,6 +640,16 @@ export class McpRouter {
           outcome,
           ...(caller.terminal ? { terminal: { ...caller.terminal, folder: caller.folder } } : {}),
         }),
+    }
+  }
+
+  /** Whether nothing may start or reach the server for now, as while its keys wait for the user. */
+  private waits(server: MarketServer): boolean {
+    const { command, headers } = this.deps
+    try {
+      return typeof (server.spec.type === 'stdio' ? command(server) : headers(server)) === 'string'
+    } catch {
+      return true
     }
   }
 
@@ -650,7 +716,8 @@ export class McpRouter {
         }
       },
       client: { name: 'kettu', version: this.deps.appVersion },
-      log: this.deps.log,
+      log: (level, message) => this.deps.log(level, log.mask?.(message) ?? message),
+      mask: (text) => log.mask?.(text) ?? text,
       status: (error) => {
         if (error === null) this.failures.delete(server.id)
         else this.failures.set(server.id, { reason: error, at: Date.now() })
@@ -689,15 +756,20 @@ export class McpRouter {
     if (this.closing || signal?.aborted) throw new Error('The server stopped')
     const sdk = await this.loadSdk()
     if (this.closing || signal?.aborted) throw new Error('The server stopped')
+    await this.deps.ready?.()
+    if (this.closing || signal?.aborted) throw new Error('The server stopped')
     const server = this.deps.servers().find((item) => item.id === serverId)
     if (!server) throw new Error('The server was removed')
     if (!server.on) throw new Error('The server stopped')
+    const mask = this.deps.mask?.(serverId)
+    log.mask = mask
     if (server.spec.type === 'stdio') {
       const command = this.deps.command(server)
       if (typeof command === 'string') throw new Error(command)
       const where = await stat(folder).catch(() => null)
       if (this.closing || signal?.aborted) throw new Error('The server stopped')
       if (!where?.isDirectory()) throw new Error(`The folder ${folder} does not exist`)
+      const maskText = mask ?? ((text: string) => text)
       let tail = ''
       if (!this.logs.includes(log)) this.logs.push(log)
       const transport = await startCommand(
@@ -707,11 +779,11 @@ export class McpRouter {
         { ...this.deps.processes, quitting: () => this.closing },
         (text) => {
           tail = (tail + text).slice(-MCP_STDERR_BYTES)
-          log.text = tail
+          log.text = maskText(tail)
         },
         signal,
       )
-      return { transport, stderr: () => tail }
+      return { transport, stderr: () => maskText(tail) }
     }
     const url = new URL(server.spec.url)
     const fetch = this.remoteFetch(server)
@@ -733,11 +805,11 @@ export class McpRouter {
       throw new McpEndpointError('Cannot build a remote fetch for a non-HTTP server.')
     }
     const address = new URL(server.spec.url)
-    const allowLocalFetch = allowsLocalMcpFetch(server)
+    const allowLocalFetch = allowsLocalMcpFetch(server, this.deps.declaredLocal?.(server))
     const base = allowLocalFetch
-      ? (this.deps.fetch ?? fetch)
+      ? (this.deps.fetch ?? hostFetch)
       : (this.deps.publicFetch ??
-        (this.deps.fetch && this.deps.fetch !== fetch ? this.deps.fetch : defaultPublicFetch))
+        (this.deps.fetch && this.deps.fetch !== hostFetch ? this.deps.fetch : defaultPublicFetch))
     const oauth = this.deps.signsIn(server)
     const sendOnce = async (
       input: Parameters<typeof fetch>[0],
@@ -774,25 +846,26 @@ export class McpRouter {
       if (init?.headers) {
         for (const [name, value] of new Headers(init.headers)) headers.set(name, value)
       }
-      for (const [name, value] of Object.entries(this.deps.headers(server)))
-        headers.set(name, value)
+      const own = this.deps.headers(server)
+      if (typeof own === 'string') throw new Error(own)
+      for (const [name, value] of Object.entries(own)) headers.set(name, value)
       routingHeaders(headers, init?.body)
       let token: string | null = null
       if (oauth) {
-        token = await this.deps.token(server.id)
+        token = await this.deps.token(server)
         if (token === null) throw new Error(signInNeeded(server.name))
         headers.set('Authorization', `Bearer ${token}`)
       }
       let answer = await sendOnce(url, init, headers)
       if (answer.status !== 401 || token === null) return answer
       void answer.body?.cancel()
-      const renewed = await this.deps.refused(server.id, token)
+      const renewed = await this.deps.refused(server, token)
       if (renewed === null) throw new Error(signInNeeded(server.name))
       headers.set('Authorization', `Bearer ${renewed}`)
       answer = await sendOnce(url, init, headers)
       if (answer.status === 401) {
         void answer.body?.cancel()
-        await this.deps.refused(server.id, renewed)
+        await this.deps.refused(server, renewed)
         throw new Error(signInNeeded(server.name))
       }
       return answer
@@ -856,7 +929,7 @@ export class McpRouter {
     let cursor: string | undefined
     do {
       const page = await client.listTools(cursor === undefined ? undefined : { cursor })
-      tools.push(...page.tools)
+      append(tools, page.tools)
       cursor = page.nextCursor
     } while (cursor !== undefined && tools.length < 2000)
     return tools
@@ -894,8 +967,33 @@ export class McpRouter {
   }
 
   /**
+   * The caller's session closed and may open again: what runs for it ends as when its token does,
+   * but its kept bridges stay, and refuse what they get while the token does not reach the server.
+   */
+  rest(callerKey: string): void {
+    for (const [key, entry] of [...this.clients]) {
+      if (entry.callerKey === callerKey) this.clients.delete(key)
+    }
+    for (const { caller, kept, link } of [...this.links]) {
+      if (caller.key !== callerKey) continue
+      if (kept) kept.cancel()
+      else link.close()
+      if (kept && own(link.instance)) void link.instance.stop('closed')
+    }
+  }
+
+  /** Cancels what the caller's kept bridges run; `left`: only what none waits for any more. */
+  cancelCalls(callerKey: string, left: boolean): void {
+    for (const { caller, kept } of this.links) {
+      if (caller.key === callerKey) kept?.cancel(left)
+    }
+  }
+
+  /**
    * The library changed: a server removed, or one whose command, keys or run settings changed,
-   * has its processes stopped and its connections closed, which agents open again.
+   * has its processes stopped and its connections closed, which agents open again. A kept bridge
+   * is refused instead, until its agent starts it again, unless the server waits for its user: the
+   * bridge goes on with that one once it may run.
    */
   serversChanged(changed: ReadonlySet<string> = new Set()): void {
     const servers = new Map(this.deps.servers().map((server) => [server.id, server]))
@@ -920,14 +1018,28 @@ export class McpRouter {
         specDigest(server.spec) === instance.options.spec &&
         sharingOf(server) === instance.sharing
       if (same) continue
-      for (const link of [...instance.links]) link.close()
-      void instance.stop('removed')
       this.instances.delete(key)
+      const next = server?.on ? server : null
+      const waits = next !== null && this.waits(next)
+      for (const linked of [...this.links]) {
+        const { caller, kept, link } = linked
+        if (link.instance !== instance) continue
+        if (!kept) link.close()
+        else if (next && (waits || linked.waits)) {
+          kept.cancel()
+          linked.waits = waits
+          link.move(this.instanceFor(next, caller))
+          if (!waits) link.notify({ jsonrpc: '2.0', method: LIST_CHANGED_TOOLS })
+        } else kept.end()
+      }
+      void instance.stop('removed')
     }
     for (const log of [...this.logs]) {
       if (!servers.has(log.serverId)) this.logs.splice(this.logs.indexOf(log), 1)
     }
-    for (const id of [...this.failures.keys()]) if (!servers.has(id)) this.failures.delete(id)
+    // What a changed server failed with is of what it was before.
+    for (const id of [...this.failures.keys()])
+      if (!servers.has(id) || changed.has(id)) this.failures.delete(id)
     for (const server of servers.values()) {
       const off = JSON.stringify(server.toolsOff ?? [])
       const seen = this.toolsOffSeen.get(server.id)
@@ -983,11 +1095,15 @@ export class McpRouter {
     for (const linked of [...this.links]) {
       if (linked.serverId !== serverId || !mine(linked.caller, sessionId)) continue
       const { instance } = linked.link
-      if (instance.sharing === 'session' || instance.sharing === 'link') stops.add(instance)
-      linked.link.close()
+      if (own(instance)) stops.add(instance)
+      if (linked.kept) linked.kept.cancel()
+      else linked.link.close()
     }
     this.failures.delete(serverId)
-    await Promise.all([...stops].map((instance) => instance.stop('removed')))
+    await Promise.all(
+      // The next request over a kept bridge starts it again.
+      [...stops].map((instance) => instance.stop(instance.links.size > 0 ? 'closed' : 'removed')),
+    )
   }
 
   /** Stops one instance by its id; its links stay and the next request starts it again. */
@@ -1033,7 +1149,7 @@ export class McpRouter {
     return out
   }
 
-  /** The stderr each instance of a server wrote, as it is: the caller masks it. */
+  /** The stderr each instance of a server wrote, its own keys masked: the caller masks the rest. */
   logsOf(serverId?: string): McpServerLog[] {
     return this.logs
       .filter((log) => serverId === undefined || log.serverId === serverId)
@@ -1043,7 +1159,7 @@ export class McpRouter {
         sessionId: log.sessionId,
         folder: log.folder,
         running: log.instance?.running === true,
-        text: log.text,
+        text: log.mask ? log.mask(log.text) : log.text,
       }))
   }
 
@@ -1081,6 +1197,11 @@ export class McpRouter {
  */
 function signInNeeded(name: string): string {
   return `${name} needs sign-in; sign in to it in ${PRODUCT_NAME}'s Marketplace`
+}
+
+/** Whether an instance runs for one session alone. */
+function own({ sharing }: Instance): boolean {
+  return sharing === 'session' || sharing === 'link'
 }
 
 /** Whether a caller is, or takes in, the session. */

@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
-import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import com.anzhiyu.yuyucode.android.app.DoneBlockingRecord
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
@@ -9,6 +8,7 @@ import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
@@ -35,11 +35,14 @@ import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroup
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroups
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionSource
+import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.Routine
+import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
@@ -59,7 +62,11 @@ import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.model.selectDoneAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectOpenAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectPendingBotWorktreeDeliveries
+import com.anzhiyu.yuyucode.kit.teams.HandledDevice
+import com.anzhiyu.yuyucode.kit.teams.TeamView
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
+import com.anzhiyu.yuyucode.kit.model.waitsForTasks
+import com.anzhiyu.yuyucode.kit.model.work
 
 internal const val OVERVIEW_OUTPUTS_PREFETCH_LIMIT = 24
 internal const val OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS = 24 * 3600_000L
@@ -221,7 +228,7 @@ internal fun needsOutputsForReadyClassification(
     nowMs: Long = System.currentTimeMillis(),
 ): Boolean {
     if (node.needsYou) return false
-    if (node.running || node.task?.status == TaskStatus.RUNNING) return false
+    if (node.running || node.waitsOnBackground || node.task?.status == TaskStatus.RUNNING) return false
     if (node.task != null) return false
     val session = node.session ?: return false
     if (session.isOverviewFailed()) return false
@@ -250,7 +257,7 @@ internal fun nextOverviewReadyExpiryMs(
 ): Long? {
     var earliest: Long? = null
     for (node in nodes) {
-        if (node.needsYou || node.running || node.task != null) continue
+        if (node.needsYou || node.running || node.waitsOnBackground || node.task != null) continue
         val session = node.session ?: continue
         if (session.endedReason != LastTurn.Reason.END_TURN) continue
         if (session.isOverviewFailed()) continue
@@ -273,6 +280,7 @@ internal fun nextOverviewReadyExpiryMs(
 /** Compact category filter pills shown above Needs Review when total items > 3. */
 internal enum class OverviewReviewFilter {
     All,
+    Team,
     Permission,
     Plan,
     Delivery,
@@ -285,9 +293,11 @@ internal data class OverviewReviewFilterCounts(
     val plan: Int,
     val delivery: Int,
     val failure: Int,
+    val team: Int = 0,
 ) {
     fun countFor(filter: OverviewReviewFilter): Int = when (filter) {
         OverviewReviewFilter.All -> all
+        OverviewReviewFilter.Team -> team
         OverviewReviewFilter.Permission -> permission
         OverviewReviewFilter.Plan -> plan
         OverviewReviewFilter.Delivery -> delivery
@@ -376,7 +386,7 @@ internal fun matchesOverviewReviewFilter(
                 item.entry.needItem.kind is NeedItem.Kind.Task
             OverviewReviewFilter.Delivery -> item.entry.request is ThreadRequest.BotDelivery ||
                 item.entry.request is ThreadRequest.MarketPublish
-            OverviewReviewFilter.Failure -> false
+            OverviewReviewFilter.Failure, OverviewReviewFilter.Team -> false
             OverviewReviewFilter.All -> true
         }
         is OverviewReviewItem.BotWorktreeDelivery -> filter == OverviewReviewFilter.Delivery
@@ -386,14 +396,17 @@ internal fun matchesOverviewReviewFilter(
                 (item.item.kind == AgentInboxKind.HAND_OFF && !item.item.options.isNullOrEmpty())
             OverviewReviewFilter.Delivery -> item.item.kind == AgentInboxKind.REPORT ||
                 (item.item.kind == AgentInboxKind.HAND_OFF && item.item.options.isNullOrEmpty())
-            OverviewReviewFilter.Permission -> false
+            OverviewReviewFilter.Permission, OverviewReviewFilter.Team -> false
             OverviewReviewFilter.All -> true
         }
     }
 }
 
-/** Computes counts for the compact Review filter pills. */
-internal fun countOverviewReviewFilters(items: List<OverviewReviewItem>): OverviewReviewFilterCounts {
+/** Computes counts for the compact Review filter pills, with the [teamItems] that teams bring along. */
+internal fun countOverviewReviewFilters(
+    items: List<OverviewReviewItem>,
+    teamItems: Int = 0,
+): OverviewReviewFilterCounts {
     var permission = 0
     var plan = 0
     var delivery = 0
@@ -405,7 +418,8 @@ internal fun countOverviewReviewFilters(items: List<OverviewReviewItem>): Overvi
         if (matchesOverviewReviewFilter(item, OverviewReviewFilter.Failure)) failure++
     }
     return OverviewReviewFilterCounts(
-        all = items.size,
+        all = items.size + teamItems,
+        team = teamItems,
         permission = permission,
         plan = plan,
         delivery = delivery,
@@ -506,7 +520,8 @@ internal fun buildOverviewReviewGroups(
 
 /**
  * Returns true when a blocking row can be checked in batch Select mode:
- * only safe permissions belonging to a non-Bot session that offer an allow action.
+ * only safe permissions belonging to a non-Bot session that offer an allow action, and whose row
+ * says all they would do. The others are opened and answered one by one.
  */
 internal fun isInboxEntryBatchEligible(entry: WaitingRequestEntry): Boolean {
     if (entry.sessionId == null) return false
@@ -514,8 +529,9 @@ internal fun isInboxEntryBatchEligible(entry: WaitingRequestEntry): Boolean {
     if ((entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.let { it.isBotWork || it.isBotMain } == true) return false
     val req = entry.request as? ThreadRequest.Permission ?: return false
     if (!isBatchSelectablePermission(req.permission, req.tool.toolKind) || req.tool.asksForAccess) return false
+    if (!buildPermissionRequestPresentation(req).fitsOneLine) return false
     val options = req.permission.options
-    return options.isEmpty() || options.any { it.kind.allows }
+    return options.isEmpty() || options.any { it.kind == PermissionKind.ALLOW_ONCE }
 }
 
 /** Extracts the first heading or non-blank line from a plan's Markdown for single-line Inbox rows. */
@@ -568,7 +584,7 @@ internal fun buildReviewRowPresentation(
         val projectPath = entry.needItem.folder
         OverviewReviewRowPresentation(
             key = item.key,
-            title = if (entry.request is ThreadRequest.Permission) firstLineOf(wholeTitle) else wholeTitle,
+            title = wholeTitle,
             isTitleMono = isMono,
             kindLabel = kindLabel,
             kindTone = kindTone,
@@ -647,32 +663,17 @@ internal fun buildReviewRowPresentation(
     }
 }
 
-/** The first line of [text], marked where more follows. */
-private fun firstLineOf(text: String): String {
-    val line = text.lineSequence().first().trim()
-    return if (line.length < text.length) "$line …" else line
-}
-
 /** All of what a permission's page shows as asked for: the input as sent, else the file or page it names. */
 internal fun permissionDetail(tool: ToolEntry): String? =
     tool.rawInput?.trim()?.takeIf { it.isNotEmpty() } ?: buildPermissionRequestPresentation(tool).targetText
 
-private fun resolveInboxRowTitle(
+internal fun resolveInboxRowTitle(
     entry: WaitingRequestEntry,
     snapshot: RequestStore.Snapshot,
 ): Pair<String, Boolean> {
     return when (val req = entry.request) {
         is ThreadRequest.Permission -> {
-            val tool = req.tool
-            if (tool.toolKind == ToolEntry.Kind.EXECUTE) {
-                val cmd = tool.rawInput?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: tool.displayTitle.trim().takeIf { it.isNotEmpty() }
-                    ?: requestHeadline(req, entry.hostState.name)
-                cmd to true
-            } else {
-                val presentation = buildPermissionRequestPresentation(tool)
-                (presentation.targetText ?: presentation.headline) to false
-            }
+            buildPermissionRequestPresentation(req).line to (req.tool.toolKind == ToolEntry.Kind.EXECUTE)
         }
         is ThreadRequest.Questions -> {
             val text = req.questions.firstOrNull()?.question?.trim()?.takeIf { it.isNotEmpty() }
@@ -747,7 +748,10 @@ internal enum class OverviewLiveJobKind {
 internal enum class OverviewLiveJobState {
     NeedsYou,
     Running,
+    /** Replied, while background tasks go on. */
+    Background,
     Paused,
+    Queued,
 }
 
 internal data class OverviewLiveJob(
@@ -755,6 +759,8 @@ internal data class OverviewLiveJob(
     val kind: OverviewLiveJobKind,
     val host: HostModel,
     val hostState: HostUiState,
+    val botHost: HostModel = host,
+    val botHostState: HostUiState = hostState,
     val targetId: String,
     val sessionId: String?,
     val runId: String?,
@@ -773,31 +779,69 @@ internal data class OverviewLiveJob(
     val taskBranch: String? = null,
 )
 
+/** The jobs at work now, without the ones that wait for an answer, wait on background tasks, are queued, or are paused. */
+internal fun runningLiveJobs(jobs: List<OverviewLiveJob>): List<OverviewLiveJob> =
+    jobs.filter { it.state == OverviewLiveJobState.Running }
+
 /** Projects all currently running / waiting / paused jobs across scoped hosts for Panorama & queue footer. */
 internal fun buildOverviewLiveJobs(
     scopedHosts: List<Pair<HostModel, HostUiState>>,
     routinesByHost: Map<String, List<Routine>>,
+    allHosts: List<Pair<HostModel, HostUiState>> = scopedHosts,
+    hostFilter: String? = null,
 ): List<OverviewLiveJob> {
     val out = mutableListOf<OverviewLiveJob>()
     val seenSessions = HashSet<String>()
+    val hostById = HashMap<String, Pair<HostModel, HostUiState>>(allHosts.size + scopedHosts.size)
+    for (pair in allHosts) hostById[pair.first.id] = pair
+    for (pair in scopedHosts) hostById[pair.first.id] = pair
+    val scopedHostIds = scopedHosts.mapTo(HashSet()) { it.first.id }
+    val requestSources = if (allHosts.isNotEmpty()) allHosts else scopedHosts
 
-    for ((host, state) in scopedHosts) {
-        // 1. Active Bot dispatches
-        for (req in state.botRequests) {
+    // 1. Active Bot dispatches across all hosts, scoped and deduplicated by target host.
+    for ((homeHost, homeState) in requestSources) {
+        for (req in homeState.botRequests) {
             if (req.archivedAt != null) continue
             val isLive = req.status == BotRequestStatus.Running ||
                 req.status == BotRequestStatus.Queued ||
                 req.status == BotRequestStatus.Received
             if (!isLive) continue
-            val bot = state.bot(req.botId)
-            val sid = req.sessionId
-            if (sid != null) seenSessions.add("${host.id}/$sid")
+            val targetHostId = req.targetHostId?.takeIf { it.isNotBlank() } ?: homeHost.id
+            if (hostFilter != null) {
+                if (targetHostId != hostFilter) continue
+            } else if (targetHostId !in scopedHostIds) {
+                continue
+            }
+            val targetPair = hostById[targetHostId]
+            val runHost = targetPair?.first ?: homeHost
+            val runState = targetPair?.second ?: homeState
+            val bot = homeState.bot(req.botId)
+            val sid = req.sessionId?.takeIf { it.isNotBlank() }
+            if (sid != null && !seenSessions.add("$targetHostId/$sid")) continue
+            val targetSession = sid?.let { runState.session(it) }
+            val waiting = targetSession != null && (
+                targetSession.permissionCount > 0 ||
+                    targetSession.attention == SessionAttention.PERMISSION ||
+                    targetSession.status == SessionStatus.AWAITING_PERMISSION
+                )
+            val jobState = when {
+                waiting -> OverviewLiveJobState.NeedsYou
+                req.status == BotRequestStatus.Queued -> OverviewLiveJobState.Queued
+                else -> OverviewLiveJobState.Running
+            }
+            val statusLine = when (jobState) {
+                OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
+                OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
+                else -> YuyuStrings.t("Working")
+            }
             out.add(
                 OverviewLiveJob(
-                    id = "botreq:${host.id}/${req.id}",
+                    id = "botreq:${homeHost.id}/${req.id}",
                     kind = OverviewLiveJobKind.Bot,
-                    host = host,
-                    hostState = state,
+                    host = runHost,
+                    hostState = runState,
+                    botHost = homeHost,
+                    botHostState = homeState,
                     targetId = req.id,
                     sessionId = sid,
                     runId = null,
@@ -805,17 +849,20 @@ internal fun buildOverviewLiveJobs(
                     agentId = req.agentId,
                     taskId = null,
                     projectPath = req.projectPath,
-                    projectLabel = req.projectName.ifBlank { state.projectName(req.projectPath) },
+                    projectLabel = req.projectName.ifBlank { runState.projectName(req.projectPath) },
                     title = req.title.ifBlank { bot?.name ?: YuyuStrings.t("Bot") },
                     stepBadge = bot?.name ?: YuyuStrings.t("Bot"),
-                    statusLine = YuyuStrings.t("Working"),
-                    startedAtMs = (req.startedAt ?: req.updatedAt).toLong(),
-                    state = OverviewLiveJobState.Running,
-                    canStop = sid != null,
+                    statusLine = statusLine,
+                    startedAtMs = homeState.phoneTime(req.startedAt ?: req.updatedAt).toLong(),
+                    state = jobState,
+                    canStop = sid != null && jobState == OverviewLiveJobState.Running,
                     canResume = false,
                 ),
             )
         }
+    }
+
+    for ((host, state) in scopedHosts) {
 
         // 2. Running workflow tasks
         for (task in state.tasks) {
@@ -823,14 +870,16 @@ internal fun buildOverviewLiveJobs(
             val done = task.steps.count { it.state == StepState.DONE }
             val total = task.steps.size
             val front = task.steps.firstOrNull {
-                it.state == StepState.NEEDS_YOU || it.state == StepState.RUNNING || it.state == StepState.ERROR
+                it.state == StepState.NEEDS_YOU || it.state == StepState.ERROR
+            } ?: task.steps.firstOrNull {
+                it.state == StepState.RUNNING
             } ?: task.steps.firstOrNull { it.state != StepState.DONE }
             for (s in task.steps) {
                 s.sessionId?.let { seenSessions.add("${host.id}/$it") }
             }
             val jobState = when {
-                task.error -> OverviewLiveJobState.Paused
                 task.needsYou -> OverviewLiveJobState.NeedsYou
+                task.error -> OverviewLiveJobState.Paused
                 else -> OverviewLiveJobState.Running
             }
             val stepProgress = if (total > 0) "$done/$total" else null
@@ -857,9 +906,10 @@ internal fun buildOverviewLiveJobs(
                     statusLine = front?.name?.takeIf { it.isNotBlank() } ?: when (jobState) {
                         OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
                         OverviewLiveJobState.Paused -> YuyuStrings.t("Paused")
-                        OverviewLiveJobState.Running -> YuyuStrings.t("Working")
+                        OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
+                        OverviewLiveJobState.Running, OverviewLiveJobState.Background -> YuyuStrings.t("Working")
                     },
-                    startedAtMs = task.createdAt.toLong().takeIf { it > 0L } ?: task.updatedAt.toLong(),
+                    startedAtMs = state.phoneTime(task.createdAt.takeIf { it > 0.0 } ?: task.updatedAt).toLong(),
                     state = jobState,
                     canStop = jobState == OverviewLiveJobState.Running,
                     canResume = false,
@@ -875,15 +925,20 @@ internal fun buildOverviewLiveJobs(
             val composite = "${host.id}/${summary.id}"
             if (composite in seenSessions) continue
             val waiting = summary.permissionCount > 0 || summary.status == SessionStatus.AWAITING_PERMISSION
-            val running = summary.status.isRunning
-            val paused = !waiting && !running && summary.isInterrupted
-            if (!waiting && !running && !paused) continue
+            val running = summary.work == SessionWork.Running
+            val background = !waiting && summary.waitsForTasks
+            val paused = !waiting && !running && !background && summary.isInterrupted
+            if (!waiting && !running && !background && !paused) continue
             seenSessions.add(composite)
             val isBot = summary.isBotMain || summary.isBotWork
-            val bot = summary.bot?.botId?.let { state.bot(it) }
+            val homePair = summary.bot?.homeHostId?.takeIf { it.isNotBlank() }?.let { hostById[it] }
+            val botHost = homePair?.first ?: host
+            val botHostState = homePair?.second ?: state
+            val bot = summary.bot?.botId?.let { botHostState.bot(it) }
             val jobState = when {
                 waiting -> OverviewLiveJobState.NeedsYou
                 running -> OverviewLiveJobState.Running
+                background -> OverviewLiveJobState.Background
                 else -> OverviewLiveJobState.Paused
             }
             out.add(
@@ -892,6 +947,8 @@ internal fun buildOverviewLiveJobs(
                     kind = if (isBot) OverviewLiveJobKind.Bot else OverviewLiveJobKind.Session,
                     host = host,
                     hostState = state,
+                    botHost = botHost,
+                    botHostState = botHostState,
                     targetId = summary.id,
                     sessionId = summary.id,
                     runId = null,
@@ -908,12 +965,14 @@ internal fun buildOverviewLiveJobs(
                     statusLine = when (jobState) {
                         OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
                         OverviewLiveJobState.Paused -> YuyuStrings.t("Paused")
+                        OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
+                        OverviewLiveJobState.Background -> BackgroundWords.of(summary).orEmpty()
                         OverviewLiveJobState.Running -> summary.plan?.current?.text?.takeIf { it.isNotBlank() }
                             ?: YuyuStrings.t("Working")
                     },
-                    startedAtMs = (summary.turnStartedAt ?: summary.updatedAt).toLong(),
+                    startedAtMs = state.phoneTime(summary.turnStartedAt ?: summary.updatedAt).toLong(),
                     state = jobState,
-                    canStop = running,
+                    canStop = summary.status.isRunning,
                     canResume = paused,
                 ),
             )
@@ -925,6 +984,11 @@ internal fun buildOverviewLiveJobs(
             if (!run.status.isActive) continue
             val sid = run.sessionId
             if (sid != null && "${host.id}/$sid" in seenSessions) continue
+            val routineState = when (run.status) {
+                com.anzhiyu.yuyucode.kit.model.RunStatus.Waiting -> OverviewLiveJobState.NeedsYou
+                com.anzhiyu.yuyucode.kit.model.RunStatus.Queued -> OverviewLiveJobState.Queued
+                else -> OverviewLiveJobState.Running
+            }
             out.add(
                 OverviewLiveJob(
                     id = "routine:${host.id}/${routine.id}:${run.id}",
@@ -942,9 +1006,14 @@ internal fun buildOverviewLiveJobs(
                         ?: YuyuStrings.t("No project"),
                     title = routine.name.ifBlank { YuyuStrings.t("Routine") },
                     stepBadge = YuyuStrings.t("Routine"),
-                    statusLine = YuyuStrings.t("Working"),
-                    startedAtMs = (run.startedAt ?: routine.updatedAt).toLong(),
-                    state = OverviewLiveJobState.Running,
+                    statusLine = when (routineState) {
+                        OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
+                        OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
+                        OverviewLiveJobState.Paused -> YuyuStrings.t("Paused")
+                        OverviewLiveJobState.Running, OverviewLiveJobState.Background -> YuyuStrings.t("Working")
+                    },
+                    startedAtMs = state.phoneTime(run.startedAt ?: routine.updatedAt).toLong(),
+                    state = routineState,
                     canStop = true,
                     canResume = false,
                 ),
@@ -956,7 +1025,9 @@ internal fun buildOverviewLiveJobs(
         when (it) {
             OverviewLiveJobState.NeedsYou -> 0
             OverviewLiveJobState.Running -> 1
-            OverviewLiveJobState.Paused -> 2
+            OverviewLiveJobState.Background -> 2
+            OverviewLiveJobState.Queued -> 3
+            OverviewLiveJobState.Paused -> 4
         }
     }
     return out.sortedWith(
@@ -1116,8 +1187,12 @@ internal fun buildRecentDeliveries24h(
 
 internal sealed interface OverviewResolvedEntry {
     val key: String
-    val hostId: String
     val atMs: Long
+
+    /** What an agent on one of the computers asked. */
+    sealed interface OnHost : OverviewResolvedEntry {
+        val hostId: String
+    }
 
     data class InboxMessage(
         override val key: String,
@@ -1126,7 +1201,7 @@ internal sealed interface OverviewResolvedEntry {
         val hostState: HostUiState,
         val item: AgentInboxItem,
         override val atMs: Long,
-    ) : OverviewResolvedEntry
+    ) : OnHost
 
     data class DoneBlocking(
         override val key: String,
@@ -1134,14 +1209,22 @@ internal sealed interface OverviewResolvedEntry {
         val hostState: HostUiState?,
         val record: DoneBlockingRecord,
         override val atMs: Long,
-    ) : OverviewResolvedEntry
+    ) : OnHost
+
+    /** A device that waited to be let into a team. */
+    data class Device(val team: TeamView, val device: HandledDevice) : OverviewResolvedEntry {
+        override val key get() = "device:${team.id}/${device.request}"
+        override val atMs get() = device.atMs
+    }
 }
 
+/** [teams] are on no computer, so [effectiveHostFilter] leaves out nothing of them. */
 internal fun buildOverviewResolvedEntries(
     scopedHosts: List<Pair<HostModel, HostUiState>>,
     inboxState: AgentInboxStoreState,
     recentDoneBlocking: List<DoneBlockingRecord>,
     effectiveHostFilter: String?,
+    teams: List<TeamView>,
 ): List<OverviewResolvedEntry> {
     val hostsById = scopedHosts.associate { it.first.id to it }
     val out = mutableListOf<OverviewResolvedEntry>()
@@ -1173,6 +1256,8 @@ internal fun buildOverviewResolvedEntries(
             ),
         )
     }
+
+    for (team in teams) team.handled.mapTo(out) { OverviewResolvedEntry.Device(team, it) }
 
     return out.sortedByDescending { it.atMs }
 }

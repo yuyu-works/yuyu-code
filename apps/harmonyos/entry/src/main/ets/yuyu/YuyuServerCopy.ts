@@ -2,6 +2,7 @@
 // server-originated notice titles, fixed permission option IDs, status/reason codes,
 // page sharing failures, bot routine schedules, and unified host RPC error messages.
 
+import { visibleText } from '../../../../../yuyu_kit/src/main/ets/model/PermissionTarget';
 import { HostCallError } from '../state/HostSessions';
 
 function isZh(language: string): boolean {
@@ -61,6 +62,20 @@ export function formatNoticeEntryText(
 // ---------------------------------------------------------------------------
 
 const BOT_MCP_OPTION_ID = '__kettu_allow_bot_mcp__';
+const GENERIC_ALLOW_ALWAYS_LABELS: ReadonlyArray<string> = [
+  'always allow',
+  'allow always',
+  'always',
+  '始终允许',
+  '总是允许',
+];
+const GENERIC_REJECT_ALWAYS_LABELS: ReadonlyArray<string> = [
+  'always deny',
+  'deny always',
+  'always reject',
+  'reject always',
+  '始终拒绝',
+];
 const SESSION_OPTION_IDS: ReadonlyArray<string> = [
   '__kettu_allow_session__',
   'allow_session',
@@ -120,23 +135,27 @@ export function resolvePermissionOptionLabel(
     return zh ? '允许一次' : 'Allow once';
   }
   if (kind === 'allow_always') {
-    if ((optionId === 'accept_execpolicy_amendment' ||
-      optionId.startsWith('apply_network_policy_amendment:') ||
-      optionId === 'allow-with-updates') && rawLabel.trim().length > 0) {
-      return rawLabel;
-    }
+    const shown = visibleText(rawLabel);
+    const trimmed = rawLabel.trim();
+    const generic = trimmed.length === 0 || (
+      shown === rawLabel && GENERIC_ALLOW_ALWAYS_LABELS.includes(trimmed.toLowerCase())
+    );
+    if (!generic) return shown;
     return zh ? '始终允许' : 'Always allow';
   }
   if (kind === 'reject_once') {
     return zh ? '拒绝' : 'Deny';
   }
   if (kind === 'reject_always') {
-    if (optionId.startsWith('apply_network_policy_amendment:') && rawLabel.trim().length > 0) {
-      return rawLabel;
-    }
+    const shown = visibleText(rawLabel);
+    const trimmed = rawLabel.trim();
+    const generic = trimmed.length === 0 || (
+      shown === rawLabel && GENERIC_REJECT_ALWAYS_LABELS.includes(trimmed.toLowerCase())
+    );
+    if (!generic) return shown;
     return zh ? '始终拒绝' : 'Always deny';
   }
-  return rawLabel;
+  return visibleText(rawLabel);
 }
 
 /** Localizes known exit-plan mode IDs; preserves raw host labels for any other plan option. */
@@ -336,6 +355,32 @@ function extractErrorField(error: unknown, key: string): string | undefined {
   return typeof val === 'string' && val.length > 0 ? val : undefined;
 }
 
+const GENERIC_UNAVAILABLE_MESSAGES: ReadonlyArray<string> = [
+  '',
+  'unavailable',
+  'host request failed',
+  'the agent host did not answer.',
+  'the agent host did not answer',
+  'the host did not answer.',
+  'the host did not answer',
+];
+
+function isGenericUnavailableMessage(message: string | undefined): boolean {
+  return GENERIC_UNAVAILABLE_MESSAGES.includes((message ?? '').trim().toLowerCase());
+}
+
+function mapSharingCode(
+  code: string | undefined,
+  message: string | undefined,
+  language: string,
+): string | null {
+  if (code === undefined || code.length === 0) return null;
+  if (code === 'unavailable' && !isGenericUnavailableMessage(message)) {
+    return null;
+  }
+  return sharingFailureCodeText(code, language);
+}
+
 /** Formats an error caught from a Page Sharing RPC call. */
 export function sharingErrorWords(
   error: unknown,
@@ -346,7 +391,7 @@ export function sharingErrorWords(
   if (error instanceof HostCallError) {
     const byReason = error.reason !== undefined ? sharingFailureCodeText(error.reason, language) : null;
     if (byReason !== null) return byReason;
-    const byCode = sharingFailureCodeText(error.code, language);
+    const byCode = mapSharingCode(error.code, error.textIn(language), language);
     if (byCode !== null) return byCode;
     const byMsg = sharingFailureCodeText(error.message.trim(), language);
     if (byMsg !== null) return byMsg;
@@ -358,8 +403,9 @@ export function sharingErrorWords(
     if (byReason !== null) return byReason;
   }
   const objCode = extractErrorField(error, 'code');
+  const objMsg = error instanceof Error ? error.message : extractErrorField(error, 'message');
   if (objCode !== undefined) {
-    const byCode = sharingFailureCodeText(objCode, language);
+    const byCode = mapSharingCode(objCode, objMsg, language);
     if (byCode !== null) return byCode;
   }
   if (error instanceof Error) {
@@ -452,17 +498,14 @@ export function formatRpcFailure(
     return zh ? '当前连接不允许此操作。' : 'This action is not allowed on this connection.';
   }
 
-  const messageIsSnakeReason = cleanReason.length > 0 &&
-    lowerMessage === cleanReason &&
-    /^[a-z][a-z0-9_]*$/.test(cleanReason);
+  const messageIsSnakeReason =
+    (cleanReason.length > 0 && lowerMessage === cleanReason && /^[a-z][a-z0-9_]*$/.test(cleanReason)) ||
+    (cleanCode.length > 0 && lowerMessage === cleanCode && /^[a-z][a-z0-9_]*$/.test(cleanCode));
   if (cleanMessage.length > 0 && cleanMessage !== DEFAULT_WIRE_ERROR_MESSAGE && !messageIsSnakeReason) {
     return cleanMessage;
   }
   if (fallback !== undefined && fallback.length > 0) {
     return fallback;
-  }
-  if (cleanMessage.length > 0 && cleanMessage !== DEFAULT_WIRE_ERROR_MESSAGE) {
-    return cleanMessage;
   }
   return zh ? '请求失败，请重试。' : 'Request failed. Try again.';
 }
@@ -498,6 +541,145 @@ export function rpcFailureWords(
     fallback,
     computerName,
   );
+}
+
+export type HostSettingsLoadArea =
+  | 'plugins'
+  | 'pagePermissions'
+  | 'allowedDevices'
+  | 'notifications'
+  | 'sharing'
+  | 'sshServers'
+  | 'providers';
+
+/** Localized title stating which computer settings list could not be loaded. */
+export function hostSettingsLoadFailedTitle(area: HostSettingsLoadArea, language: string): string {
+  const zh = isZh(language);
+  switch (area) {
+    case 'plugins':
+      return zh ? '未能读取插件列表' : 'Couldn’t load plugins';
+    case 'pagePermissions':
+      return zh ? '未能读取页面权限' : 'Couldn’t load page permissions';
+    case 'allowedDevices':
+      return zh ? '未能读取已允许的设备' : 'Couldn’t load allowed devices';
+    case 'notifications':
+      return zh ? '未能读取通知设置' : 'Couldn’t load notification settings';
+    case 'sharing':
+      return zh ? '未能读取分享设置' : 'Couldn’t load sharing settings';
+    case 'sshServers':
+      return zh ? '未能读取 SSH 服务器' : 'Couldn’t load SSH servers';
+    case 'providers':
+      return zh ? '未能读取模型服务商' : 'Couldn’t load model providers';
+  }
+}
+
+export interface HostLoadFailure {
+  kind: 'older' | 'failed';
+  code: string;
+  reason: string;
+  message: string;
+  callError: HostCallError | null;
+}
+
+/** Whether a host RPC error says the computer does not know this method, checked by error code only. */
+export function isUnknownMethodError(error: unknown): boolean {
+  const code = error instanceof HostCallError
+    ? error.code
+    : (extractErrorField(error, 'code') ?? '');
+  const clean = code.trim().toLowerCase();
+  return clean === 'unknown_method' || clean === 'method_not_found';
+}
+
+/** Classifies a computer settings load error into older-host (unsupported RPC code) vs general failure. */
+export function classifyHostLoadFailure(error: unknown): HostLoadFailure {
+  if (isUnknownMethodError(error)) {
+    return {
+      kind: 'older',
+      code: error instanceof HostCallError ? error.code : (extractErrorField(error, 'code') ?? 'unknown_method'),
+      reason: '',
+      message: '',
+      callError: error instanceof HostCallError ? error : null,
+    };
+  }
+  if (error instanceof HostCallError) {
+    return {
+      kind: 'failed',
+      code: error.code,
+      reason: error.reason ?? '',
+      message: error.hostText,
+      callError: error,
+    };
+  }
+  if (error instanceof Error) {
+    return {
+      kind: 'failed',
+      code: extractErrorField(error, 'code') ?? '',
+      reason: extractErrorField(error, 'reason') ?? '',
+      message: error.message,
+      callError: null,
+    };
+  }
+  if (typeof error === 'string') {
+    return {
+      kind: 'failed',
+      code: '',
+      reason: '',
+      message: error,
+      callError: null,
+    };
+  }
+  return {
+    kind: 'failed',
+    code: extractErrorField(error, 'code') ?? '',
+    reason: extractErrorField(error, 'reason') ?? '',
+    message: extractErrorField(error, 'message') ?? '',
+    callError: null,
+  };
+}
+
+/** Formats the user-facing reason for a classified computer settings load failure in the active language. */
+export function hostLoadFailureReason(
+  failure: HostLoadFailure,
+  language: string,
+  fallback?: string,
+  computerName?: string,
+): string {
+  if (failure.callError !== null) {
+    return rpcFailureWords(failure.callError, language, fallback, computerName);
+  }
+  return formatRpcFailure(
+    failure.code.length > 0 ? failure.code : undefined,
+    failure.reason.length > 0 ? failure.reason : undefined,
+    failure.message.length > 0 ? failure.message : undefined,
+    language,
+    fallback,
+    computerName,
+  );
+}
+
+/** Formats the user-facing reason for a classified sharing load failure in the active language. */
+export function sharingLoadFailureReason(
+  failure: HostLoadFailure,
+  language: string,
+  fallback?: string,
+  computerName?: string,
+): string {
+  if (failure.callError !== null) {
+    return sharingErrorWords(failure.callError, language, fallback, computerName);
+  }
+  if (failure.reason.length > 0) {
+    const byReason = sharingFailureCodeText(failure.reason, language);
+    if (byReason !== null) return byReason;
+  }
+  if (failure.code.length > 0) {
+    const byCode = mapSharingCode(failure.code, failure.message, language);
+    if (byCode !== null) return byCode;
+  }
+  if (failure.message.trim().length > 0) {
+    const byMsg = sharingFailureCodeText(failure.message.trim(), language);
+    if (byMsg !== null) return byMsg;
+  }
+  return hostLoadFailureReason(failure, language, fallback, computerName);
 }
 
 // ---------------------------------------------------------------------------

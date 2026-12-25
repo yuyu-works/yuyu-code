@@ -106,6 +106,24 @@ final class AppLock {
     return false
   }
 
+  /// Whether an action that allows a request and/or grants Full access may proceed, asking at most
+  /// once when both settings apply.
+  static func mayAuthorize(allows: Bool, choosesFullAccess: Bool) async -> Bool {
+    switch AppLockState.requiredApprovalGate(
+      allows: allows,
+      choosesFullAccess: choosesFullAccess,
+      requireBeforeAllowing: UserDefaults.standard.bool(forKey: allowKey),
+      requireBeforeFullAccess: UserDefaults.standard.bool(forKey: fullAccessKey)
+    ) {
+    case .none:
+      return true
+    case .allow:
+      return await mayAllow()
+    case .fullAccess:
+      return await mayChooseFullAccess()
+    }
+  }
+
   /// Whether a lock setting may be turned off: only once Face ID or the passcode has confirmed it.
   static func mayTurnOff(reason: String) async -> Bool {
     if case .confirmed = await confirm(reason: reason) { return true }
@@ -200,20 +218,11 @@ final class AppLock {
     }
   }
 
-  static var fullAccessRequiredHint: LocalizedStringKey {
-    switch biometry {
-    case .faceID: "Face ID is required before switching to Full access."
-    case .touchID: "Touch ID is required before switching to Full access."
-    default: "Passcode is required before switching to Full access."
-    }
-  }
-
-  static var fullAccessChoosingNote: String {
-    switch biometry {
-    case .faceID: String(localized: "Choosing Full access asks for Face ID.")
-    case .touchID: String(localized: "Choosing Full access asks for Touch ID.")
-    default: String(localized: "Choosing Full access asks for your passcode.")
-    }
+  /// Whether the phone has a lock at all, which giving away a team's keys takes.
+  static var hasPasscode: Bool {
+    var problem: NSError?
+    return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem)
+      || problem?.code != LAError.passcodeNotSet.rawValue
   }
 
   static func confirm(reason: String) async -> Outcome {

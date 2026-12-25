@@ -284,6 +284,166 @@ private enum WorkflowFixtureError: Error { case missingRound }
     let next: CheckNext = try JSONValue.object(["kind": "start", "steps": ["build", "test"]]).decode()
     #expect(next == .start(steps: ["build", "test"]))
   }
+
+  @Test func localizesOutcomeNamesAndFallsBackToRawName() throws {
+    let flowJson: JSONValue = [
+      "format": 1, "name": "Frontend + Backend", "description": "Split and verify.",
+      "locales": [
+        "zh-CN": [
+          "name": "前端 + 后端",
+          "steps": ["integration": "集成测试", "review": "代码审查"],
+          "outcomes": [
+            "integration": ["Done": "完成", "Frontend problem": "前端有问题", "Empty": ""],
+            "review": ["Changes needed": "需要修改"],
+          ],
+        ]
+      ],
+      "sendBackLimit": 3,
+      "steps": [
+        [
+          "id": "integration", "name": "Integration test", "prompt": "Test it.", "by": "agent", "handIn": "outcome",
+          "outcomes": [
+            ["name": "Done", "to": ["review"], "end": nil, "limit": nil],
+            ["name": "Frontend problem", "to": ["integration"], "end": nil, "limit": 2],
+            ["name": "Backend problem", "to": ["integration"], "end": nil, "limit": 2],
+          ],
+          "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ],
+        [
+          "id": "review", "name": "Code review", "prompt": "Review it.", "by": "agent", "handIn": "outcome",
+          "outcomes": [
+            ["name": "Approved", "to": [], "end": "done", "limit": nil],
+            ["name": "Changes needed", "to": ["integration"], "end": nil, "limit": 2],
+          ],
+          "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ],
+      ],
+    ]
+    let flow: Workflow = try flowJson.decode()
+    #expect(flow.outcomeName("integration", "Done", locale: "zh-CN") == "完成")
+    #expect(flow.outcomeName("integration", "Frontend problem", locale: "zh-CN") == "前端有问题")
+    #expect(flow.outcomeName("review", "Changes needed", locale: "zh-CN") == "需要修改")
+    // Missing outcome translation, missing step, missing language, nil locale and blank text fall back to raw.
+    #expect(flow.outcomeName("integration", "Backend problem", locale: "zh-CN") == "Backend problem")
+    #expect(flow.outcomeName("missing", "Done", locale: "zh-CN") == "Done")
+    #expect(flow.outcomeName("integration", "Done", locale: "fr") == "Done")
+    #expect(flow.outcomeName("integration", "Done") == "Done")
+    #expect(flow.outcomeName("integration", "Empty", locale: "zh-CN") == "Empty")
+    // Stored step outcomes keep their original names.
+    #expect(flow.steps[0].outcomes.map(\.name) == ["Done", "Frontend problem", "Backend problem"])
+  }
+
+  @Test func answerStepSendsRawOutcomeNameEvenWhenLocalized() async throws {
+    let channel = RecordingChannel(["tasks.answer": taskView()])
+    let client = HostClient(channel: channel)
+    let flowJson: JSONValue = [
+      "format": 1, "name": "Decide flow", "description": "Choose what to do.",
+      "locales": [
+        "zh-CN": [
+          "outcomes": ["decide": ["Fix them now": "现在修复"]]
+        ]
+      ],
+      "sendBackLimit": 3,
+      "steps": [
+        [
+          "id": "decide", "name": "Decide", "prompt": "Pick one.", "by": "you", "handIn": "outcome",
+          "outcomes": [["name": "Fix them now", "to": [], "end": "done", "limit": nil]],
+          "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    let flow: Workflow = try flowJson.decode()
+    let rawOutcome = try #require(flow.steps.first?.outcomes.first?.name)
+    #expect(flow.outcomeName("decide", rawOutcome, locale: "zh-CN") == "现在修复")
+    _ = try await client.answerStep(taskId: "t-1", roundId: "r-1", outcome: rawOutcome, note: nil)
+    let sent = try #require(channel.requests.first)
+    #expect(sent.method == "tasks.answer")
+    #expect(sent.params["outcome"] == .string("Fix them now"))
+  }
+
+  @Test func resolvesLocaleKeysLikeDesktopFallbackOrder() throws {
+    func decodeFlow(_ locales: [String: JSONValue]) throws -> Workflow {
+      let json: JSONValue = [
+        "format": 1, "name": "Own Flow", "description": "Own description.",
+        "locales": .object(locales), "sendBackLimit": 3,
+        "steps": [
+          [
+            "id": "check", "name": "Own Step", "prompt": "Check.", "by": "agent", "handIn": "outcome",
+            "outcomes": [["name": "Own Outcome", "to": [], "end": "done", "limit": nil]],
+            "youReview": false, "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+          ]
+        ],
+      ]
+      return try json.decode()
+    }
+
+    // Matches zh, zh-Hans, zh_CN, and mixed-case variants for workflow, step and outcome names.
+    for (key, prefix) in [("zh", "通用"), ("zh-Hans", "简体"), ("zh_CN", "下划线"), ("ZH_cn", "大小写")] {
+      let flow = try decodeFlow([
+        key: [
+          "name": .string("\(prefix)流"),
+          "steps": ["check": .string("\(prefix)步")],
+          "outcomes": ["check": ["Own Outcome": .string("\(prefix)结果")]],
+        ]
+      ])
+      #expect(flow.text(locale: "zh-CN").name == "\(prefix)流")
+      #expect(flow.stepName("check", locale: "zh-CN") == "\(prefix)步")
+      #expect(flow.outcomeName("check", "Own Outcome", locale: "zh-CN") == "\(prefix)结果")
+    }
+
+    // Traditional Chinese (zh-TW / zh-Hant) never outranks Simplified Chinese for zh-CN.
+    for simplifiedKey in ["zh", "zh-Hans", "zh_CN", "zh-SG"] {
+      let flow = try decodeFlow([
+        "zh-TW": [
+          "name": "繁體流",
+          "steps": ["check": "繁體步"],
+          "outcomes": ["check": ["Own Outcome": "繁體結果"]],
+        ],
+        "zh-Hant": [
+          "name": "繁體字流",
+          "steps": ["check": "繁體字步"],
+          "outcomes": ["check": ["Own Outcome": "繁體字結果"]],
+        ],
+        simplifiedKey: [
+          "name": "简体流",
+          "steps": ["check": "简体步"],
+          "outcomes": ["check": ["Own Outcome": "简体结果"]],
+        ],
+      ])
+      #expect(flow.text(locale: "zh-CN").name == "简体流")
+      #expect(flow.stepName("check", locale: "zh-CN") == "简体步")
+      #expect(flow.outcomeName("check", "Own Outcome", locale: "zh-CN") == "简体结果")
+    }
+
+    // Without Chinese, falls back to English.
+    let englishOnly = try decodeFlow([
+      "fr": [
+        "name": "Flux FR",
+        "steps": ["check": "Étape FR"],
+        "outcomes": ["check": ["Own Outcome": "Résultat FR"]],
+      ],
+      "en": [
+        "name": "English Flow",
+        "steps": ["check": "English Step"],
+        "outcomes": ["check": ["Own Outcome": "English Outcome"]],
+      ],
+    ])
+    #expect(englishOnly.text(locale: "zh-CN").name == "English Flow")
+    #expect(englishOnly.stepName("check", locale: "zh-CN") == "English Step")
+    #expect(englishOnly.outcomeName("check", "Own Outcome", locale: "zh-CN") == "English Outcome")
+
+    // Without Chinese or English, falls back to the workflow's own names.
+    let frenchOnly = try decodeFlow([
+      "fr": [
+        "name": "Flux FR",
+        "steps": ["check": "Étape FR"],
+        "outcomes": ["check": ["Own Outcome": "Résultat FR"]],
+      ]
+    ])
+    #expect(frenchOnly.text(locale: "zh-CN").name == "Own Flow")
+    #expect(frenchOnly.stepName("check", locale: "zh-CN") == "Own Step")
+    #expect(frenchOnly.outcomeName("check", "Own Outcome", locale: "zh-CN") == "Own Outcome")
+  }
 }
 
 @Suite struct TaskList {
@@ -379,6 +539,29 @@ private enum WorkflowFixtureError: Error { case missingRound }
     view["rounds"] = .array(rounds)
     view["needs"] = [["kind": "review", "stepId": "build", "roundId": "r2"]]
     return try JSONValue.object(view).decode()
+  }
+
+  @Test func readsTheWorktreesAnEndedTaskKept() throws {
+    guard case .object(var fields) = taskView() else { return }
+    #expect(try JSONValue.object(fields).decode(as: TaskView.self).keptWorktrees == nil)
+    let holds: JSONValue = [
+      ["repo": "/p", "path": "/w/2", "why": "uncommitted", "count": 3],
+      ["repo": "/q", "path": "/w/2/q", "why": "failed", "message": "locked"],
+    ]
+    fields["keptWorktrees"] = [
+      ["lane": "l2", "path": "/w/2", "branch": "kettu/x-2", "holds": holds],
+      [
+        "lane": "l3", "path": "/w/3", "branch": "kettu/x-3", "holds": [["repo": "/p", "path": "/w/3", "why": "later"]],
+      ],
+      ["lane": "l4"],
+    ]
+    let kept = try JSONValue.object(fields).decode(as: TaskView.self).keptWorktrees
+    // One it cannot read is left out rather than failing the page, and a reason it does not know
+    // counts as one that could not be checked.
+    #expect(kept?.map(\.lane) == ["l2", "l3"])
+    #expect(kept?.first?.holds.map(\.why) == [.uncommitted, .failed])
+    #expect(kept?.first?.holds.first?.count == 3 && kept?.first?.isUnchecked == false)
+    #expect(kept?.last?.isUnchecked == true)
   }
 
   @Test func readsANoteOnlyRoundWaitingForReview() throws {

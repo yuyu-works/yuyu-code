@@ -29,6 +29,9 @@ private val promptTags by lazy {
 
 private val hiddenInTitle = Regex("""[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]""")
 
+/** What a run's header has in place of the name of its Routine, which is the session's title. */
+private val routineId = Regex("r-[0-9a-f]{12}")
+
 private fun String?.cleanName(): String? = this?.replace(hiddenInTitle, "")?.trim()?.ifEmpty { null }
 
 /** A missing firstEntryId means the thread still has older pages. Never infer authorship from text. */
@@ -72,7 +75,8 @@ fun UserEntry.botPrompt(firstEntryId: String?, origin: SessionOrigin?, bot: BotS
             ?: (from?.bot?.name ?: bot.botHandle ?: bot.botId).cleanName()
         val body = text.substring(end.range.last + 1)
         val prompt = rule.suffix?.replaceFirst(body, "") ?: body
-        return BotPrompt(if (name == null) title else "$name · $title", prompt)
+        val isId = origin == SessionOrigin.ROUTINE && routineId.matches(title)
+        return BotPrompt(if (name == null) title else if (isId) name else "$name · $title", prompt)
     }
     return legacy
 }

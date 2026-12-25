@@ -118,3 +118,62 @@ export function isForbiddenOwnRelayHost(hostname: string): boolean {
   }
   return false;
 }
+
+const KETTU_SERVER: string = 'kettu';
+const CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
+const COLON_KETTU_RE: RegExp = /^kettu\s*[:：]\s*([a-z0-9_]+)$/;
+const JOINED_KETTU_RE: RegExp = /^kettu([_./])([a-z0-9_]+)$/;
+const WRAPPED_KETTU_RE: RegExp = /^mcp__?kettu_/;
+
+interface ParsedMcpCall {
+  server: string;
+  tool: string;
+}
+
+export function builtinYuyuToolName(name: string): string {
+  if (name === 'read_kettu_guide') return 'read_guide';
+  if (name === 'call_kettu_tool') return 'call_tool';
+  return name;
+}
+
+export function builtinYuyuToolTitle(tool: string, chinese: boolean): string {
+  return `${yuyuShownName(chinese)}${chinese ? '：' : ': '}${builtinYuyuToolName(tool)}`;
+}
+
+function parseMcpCall(raw: string): ParsedMcpCall | null {
+  const name = raw.trim();
+  if (name.length === 0) return null;
+  const claude = CLAUDE_MCP_RE.exec(name);
+  if (claude !== null) {
+    return { server: claude[1], tool: claude[2] };
+  }
+  const colon = COLON_KETTU_RE.exec(name);
+  if (colon !== null) {
+    return { server: KETTU_SERVER, tool: colon[1] };
+  }
+  const joined = JOINED_KETTU_RE.exec(name);
+  if (joined !== null) {
+    return { server: KETTU_SERVER, tool: joined[2] };
+  }
+  return null;
+}
+
+/** Display-only title for built-in Yuyu Code tools; other MCP tools stay unchanged. */
+export function displayYuyuToolTitle(title: string, chinese: boolean): string {
+  if (!title.includes(KETTU_SERVER)) return title;
+  const parts = title.split(',');
+  const names: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const name = parts[i].trim();
+    const direct = parseMcpCall(name);
+    const call = direct ?? (WRAPPED_KETTU_RE.test(name) ? parseMcpCall(name.replace(WRAPPED_KETTU_RE, 'kettu: ')) : null);
+    if (call !== null && call.server === KETTU_SERVER) {
+      names.push(builtinYuyuToolTitle(call.tool, chinese));
+    } else if (call !== null || builtinYuyuToolName(name) !== name) {
+      names.push(builtinYuyuToolName(name));
+    } else {
+      return title;
+    }
+  }
+  return names.join(', ');
+}

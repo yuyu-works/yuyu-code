@@ -27,12 +27,14 @@ export function SwitchConfirm({
   work,
   agentName,
   currentName,
+  disabled = false,
   onAnswer,
 }: {
   /** What stops or whether the check failed; null while nothing is asked. */
   work: SwitchWorkCheck | null
   agentName: string
   currentName: string
+  disabled?: boolean
   onAnswer: (go: boolean) => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
@@ -59,7 +61,7 @@ export function SwitchConfirm({
         {items.length > 0 && <RunningWorkList items={items} />}
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction onClick={() => onAnswer(true)}>
+          <AlertDialogAction disabled={disabled} onClick={() => onAnswer(true)}>
             {unknownOnly ? t('switchAgent.stopUnknownConfirm') : t('switchAgent.stopConfirm')}
           </AlertDialogAction>
         </AlertDialogFooter>

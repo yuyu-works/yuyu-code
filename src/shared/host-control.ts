@@ -1,8 +1,11 @@
+import type { AttentionReminder } from './attention'
+import type { AttentionParts } from './attention-parts'
 import type { MessageTemplate } from './message-templates'
 import type { McpInstallEntry } from './mcp-discovery'
 // Messages between main and the hosts: over `utilityProcess` messaging in the desktop app, or the
 // IPC of `child_process.fork` when a host runs under Node.js.
 
+import type { ProjectFolderMove } from './project-move'
 import type { DeviceCall, DeviceCallAnswer } from './device-agent'
 import type { RuntimeAnswer } from './artifact-capabilities'
 import type { ArtifactImportResult } from './artifacts'
@@ -34,8 +37,10 @@ import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
 import type { RemoteDesktopBinaryViewerOpenParams } from './remote-desktop'
 import type { PlanLimitNoticeLevel } from './plan-limits'
+import type { PluginSystemAnswer, PluginSystemCall, PluginSystemEvent } from './plugin-system'
 import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
+import type { KeyTargets } from './yuyu/mcp-key-targets'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { ComputerLiveReason } from './remote/computer-live'
 import type { ComputerLiveBinding } from './remote/computer-live-port'
@@ -43,6 +48,7 @@ import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type { DeviceSessionReport } from './remote/sessions'
 import type {
   DiscoveredHosts,
+  DiscoveryApprover,
   DiscoveryRequestEvent,
   PairGroup,
   ReverseGrant,
@@ -68,6 +74,7 @@ import type {
   HostSyncApplyResult,
   HostSyncSnapshot,
 } from './config-sync-bridge'
+import type { PluginRecallList } from './plugin-recalls'
 import type { PluginRemoteAnswer, PluginRemoteCall } from './plugin-remote'
 import type {
   PluginSyncBackendAnswer,
@@ -93,7 +100,6 @@ import type {
   SettingsPatch,
   TerminalSettings,
 } from './settings'
-import type { ArchivedBotWorkPruneOptions, ArchivedBotWorkPruneSummary } from './storage-cleanup'
 import type { ThemeGithubSource, ThemeInstallResult, ThemeMarketplaceInstallResult } from './themes'
 import type { LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
@@ -218,11 +224,12 @@ export type MainToHost =
   | { type: 'host:settings'; settings: HostSettings }
   // The values of the Marketplace servers' inputs, by server id and input name, all of them each
   // time: right after host:init at every start, and whenever they change.
-  // The key store, whole: input values by server id, then input name; and each OAuth server's
-  // sign-in, an opaque JSON text only the agent host reads, by server id.
+  // The key store, whole: input values by server id, then input name, and what each was given for;
+  // and each OAuth server's sign-in, an opaque JSON text only the agent host reads, by server id.
   | {
       type: 'host:market-keys'
       values: Record<string, Record<string, string>>
+      keyTargets?: Record<string, KeyTargets>
       oauth?: Record<string, string>
       agentEnv?: Record<string, Record<string, string>>
       // The secrets the plugins declare, by plugin id then key; read by the plugin's own script only.
@@ -328,10 +335,16 @@ export type MainToHost =
   | { type: 'reveal-path-result'; callId: number; ok: boolean }
   // `host:open-browser` 的应答：主进程是否成功在宿主机系统默认浏览器中打开链接。
   | { type: 'open-browser-result'; callId: number; ok: boolean }
+  // The answer to a host:plugin-system: what a plugin asked of the system, done or why not.
+  | { type: 'plugin-system-result'; callId: number; answer: PluginSystemAnswer }
+  // The user clicked a plugin's notification, or pressed a combination a plugin holds.
+  | { type: 'plugin-system-event'; event: PluginSystemEvent }
   // The answer to a host:resolve-proxy: PAC proxy string from the OS/Chromium proxy stack, or null.
   | { type: 'proxy-result'; callId: number; proxy: string | null }
   // How far the download a host:protocol-bridge started has come, 0 to 100.
   | { type: 'protocol-bridge-progress'; callId: number; percent: number }
+  // The bridge was recalled: the running one ends, and the next use asks for it again.
+  | { type: 'protocol-bridge-stop' }
   // The answer to a host:protocol-bridge: the installed binary, or why it could not be installed.
   | {
       type: 'protocol-bridge-result'
@@ -449,6 +462,8 @@ export type MainToHost =
   | { type: 'host:sync-snapshot-request'; requestId: number }
   // 主进程下发 5 个配置同步域的远端增量落盘与内存态刷新请求，由 host:sync-apply 应答。
   | { type: 'host:sync-apply-request'; requestId: number; request: HostSyncApplyRequest }
+  // Before a quit: a synced change the host still holds back is told now, then host:sync-changes.
+  | { type: 'host:sync-changes-request'; requestId: number }
   // 主进程调用 agent-host 执行已启用第三方同步后端插件的 `sync.*` 事件，由 host:sync-backend-result 应答。
   | { type: 'host:sync-backend-call'; requestId: number; call: PluginSyncBackendCall }
   // 主进程向 agent-host 返回插件远程数据原语调用结果。
@@ -478,12 +493,6 @@ export type MainToHost =
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
   | { type: 'host:storage-rebuild-search-request'; requestId: number }
-  // Ask agent-host to prune expired archived bot_work sessions beyond the retention window.
-  | {
-      type: 'host:storage-prune-bot-work-request'
-      requestId: number
-      options?: ArchivedBotWorkPruneOptions
-    }
   | { type: 'host:shutdown' }
 
 /**
@@ -503,7 +512,8 @@ export interface SettingsSnapshot {
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
   | { kind: 'read' }
-  | { kind: 'change'; patch: SettingsPatch; plugins?: true }
+  // `plugins` and `copies` are for the plugin and skill services' own patches.
+  | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }
   | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
 
 /** The snapshot after the call, or why the owner refused the change, which changed nothing. */
@@ -657,6 +667,8 @@ export interface HostActivityRunning {
   activityKind?: string
   plan?: { done: number; total: number; current?: string; lastCompleted?: string }
   parentId?: string | null
+  /** The turn is only held open for background work: a device that can say so does not count it. */
+  waitsOnBackground?: true
 }
 
 export interface HostActivityRecent {
@@ -674,6 +686,14 @@ export interface HostActivityRecent {
   changedFiles?: number
   /** Exit code for a failed turn when available. */
   exitCode?: number
+}
+
+/** A session whose reply is in while background tasks it started still run. */
+export interface HostActivityBackground extends HostActivityRecent {
+  /** How many, without scheduled wake-ups; absent when the agent names none. */
+  backgroundTasks?: number
+  /** The agent holds its turn open meanwhile, so the session has not ended a turn yet. */
+  turnOpen?: true
 }
 
 export interface HostActivityLimit {
@@ -697,6 +717,7 @@ export interface HostActivitySnapshot {
   running: HostActivityRunning[]
   error: HostActivityRecent[]
   ended: HostActivityRecent[]
+  background?: HostActivityBackground[]
   limit: HostActivityLimit | null
   waitingMeta: Record<string, HostActivityWaitingMeta>
 }
@@ -720,6 +741,8 @@ export type HostToMain =
   // The harnesses whose user program the host's first start found, in the order to add them: the
   // settings' owner adds their default agents and records the first start as done.
   | { type: 'host:first-start'; harnesses: HarnessId[] }
+  // The user started a session with this agent, or switched one to it.
+  | { type: 'host:agent-used'; agentId: AgentId }
   | { type: 'host:agent-processes'; processes: AgentProcess[] }
   | { type: 'host:projects'; paths: string[] }
   /** An artifact was made, changed, deleted or restored. */
@@ -747,8 +770,12 @@ export type HostToMain =
       requestId?: string
       deliverableCount?: number
       primaryDeliverable?: PushPrimaryDeliverable
+      /** A reminder came due, sent as a turn that ended since older clients know that kind. */
+      reminder?: AttentionReminder
       title: string
       body: string
+      /** What the title and body are made of, for a device that writes them in its own language. */
+      parts?: AttentionParts
       // A request the notification may allow once itself, without opening the session.
       allowOnce?: { requestId: string; optionId: string }
       request?: AttentionRequest
@@ -808,6 +835,16 @@ export type HostToMain =
   // Bot work runs on this host, which keeps the computer from idle sleep.
   | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
+  // It ends itself and wants to be started again at once, which is no crash.
+  | { type: 'host:renewing' }
+  // It moves stored files before it can be ready, which may take longer than a start does.
+  | { type: 'host:slow-start' }
+  // Every change of a project's folder made here, oldest first, sent at each start: what is stored
+  // by the old folder outside the host follows. Whoever takes them makes each once, by its id.
+  | { type: 'host:project-moves'; moves: ProjectFolderMove[] }
+  // A changed folder's files can be put neither way, so it ends, as every start will until the file
+  // the text names can be written.
+  | { type: 'host:stuck'; message: string }
   // 回传对外开放 Kettu MCP 的最新实时状态给 daemon CLI。
   | { type: 'host:external-mcp-status'; requestId: number; status: ExternalMcpStatus }
   | { type: 'host:update-resume'; requestId: number; sessions: UpdateResumeSession[] }
@@ -879,6 +916,9 @@ export type HostToMain =
   | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
   // 请求主进程在宿主机系统默认浏览器中打开受信任的 http(s) 登录链接；由 open-browser-result 应答。
   | { type: 'host:open-browser'; callId: number; url: string }
+  // What a plugin's script asks of the system, which only main reaches; answered by
+  // plugin-system-result.
+  | { type: 'host:plugin-system'; callId: number; call: PluginSystemCall }
   // Ask main to bring the desktop window back to the foreground after a browser OAuth callback settles.
   | { type: 'host:focus-window' }
   // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
@@ -934,6 +974,8 @@ export type HostToMain =
   | { type: 'host:plugin-host'; run: boolean }
   // The index of the themes plugins bring changed, so the themes are read again.
   | { type: 'host:plugin-themes' }
+  // The recalls of malicious plugins as last read, for the native ones, which main or the daemon runs.
+  | { type: 'host:plugin-recalls'; list: PluginRecallList }
   // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
   // Persist Managed SSH probe results (status, remote OS, known_hosts metadata) into ssh-servers.json.
@@ -1021,6 +1063,9 @@ export type HostToMain =
       result: HostSyncApplyResult | null
       error?: string
     }
+  // Something cloud sync covers may have changed in the agent host's stores.
+  | { type: 'host:sync-local-changed' }
+  | { type: 'host:sync-changes'; requestId: number }
   // agent-host 推送当前已启用插件的同步后端列表与权限快照（插件启停/增删或语言变化时触发）。
   | {
       type: 'host:plugin-state'
@@ -1032,14 +1077,6 @@ export type HostToMain =
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
   // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
   | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
-  // Answer to host:storage-prune-bot-work-request after agent-host finishes pruning expired archived bot_work history.
-  | {
-      type: 'host:storage-prune-bot-work'
-      requestId: number
-      ok: boolean
-      summary?: ArchivedBotWorkPruneSummary
-      error?: string
-    }
   // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
@@ -1093,6 +1130,7 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:proxy'; proxy: ProxySettings }
   | { type: 'terminal-host:locale'; locale: Locale }
   | { type: 'terminal-host:projects'; paths: string[] }
+  | { type: 'terminal-host:project-moves'; moves: ProjectFolderMove[] }
   | { type: 'terminal-host:sessions-ended'; sessionIds: string[] }
   | { type: 'terminal-host:auth-commands'; commands: string[] }
   | { type: 'terminal-host:busy-request'; requestId: number; excludePids?: number[] }
@@ -1278,6 +1316,8 @@ export type MainToRemoteHost =
       reverseHosts?: boolean
       /** Only a desktop with a local owner prompt can negotiate mutual access. */
       twoWay?: boolean
+      /** The hosts the user disconnected, which stay so when the process restarts. */
+      disconnectedHosts?: string[]
       /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
       clientPaceMs?: number
       /** 启用桌面窗口直连事件 MessagePort（高频事件直接从 remote-host 发往窗口，不再经主进程中转）。 */
@@ -1344,6 +1384,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:add-device'; device: NewDevice; via?: Exclude<PairedVia, 'account'> }
   // Forgets the device and closes its sessions at once.
   | { type: 'remote-host:remove-device'; id: string; requestId: number }
+  /** Ends a device's connections; it stays paired and may connect again a little later. */
+  | { type: 'remote-host:disconnect-device'; id: string }
   // The direct connections' settings changed.
   | { type: 'remote-host:direct'; direct: DirectSettings }
   // Remote access turned on while the host runs for other hosts, with what `remote-host:init`
@@ -1372,15 +1414,16 @@ export type MainToRemoteHost =
   // Whether devices of the account find this host on the relay; off ends the open request.
   | { type: 'remote-host:discoverable'; enabled: boolean }
   // An answer to the discovery request `discoveryId`, with the name to add the device under and
-  // the paired device's name that gave it, null for the host's own; answered by
-  // remote-host:discovery-answer under the same id, which says whether it was the first.
+  // the paired device that gave it, null for the host's own; a no from the one whose yes counted
+  // takes that back until the device is stored; answered by
+  // remote-host:discovery-answer under the same id, which says whether it counted.
   | {
       type: 'remote-host:discovery-answer'
       requestId: number
       discoveryId: number
       add: boolean
       name: string
-      by: string | null
+      by: DiscoveryApprover | null
     }
   // Lists the account's hosts this computer may pair with; answered by remote-host:discovered.
   | { type: 'remote-host:discover'; requestId: number }
@@ -1458,6 +1501,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:host-relay-route'; id: string; route: HostRelayRoute }
   // Forget the host and its linked grant. A delayed peer revocation only applies to a removed host.
   | { type: 'remote-host:remove-host'; id: string; ifRemoved?: true }
+  /** Disconnects from a host until the user reconnects it, without forgetting it. */
+  | { type: 'remote-host:disconnect-host'; id: string }
   // An action of the page of a host added over SSH, run there over SSH; answered by
   // remote-host:ssh-managed under the same id.
   | { type: 'remote-host:manage-ssh'; requestId: number; id: string; action: SshManageAction }
@@ -1728,10 +1773,33 @@ export interface OwnRelayStatus {
 /** Direct connections, as the remote host runs them. */
 export type DirectStatus =
   | { state: 'off' }
-  /** `port` is open on every interface; `addresses` are what devices are told, the owner's first. */
-  | { state: 'listening'; port: number; addresses: DirectAddress[] }
-  /** The port could not be opened; it is tried again only when the settings change. */
-  | { state: 'failed'; port: number; reason: 'port_in_use' | 'not_permitted' | 'other' }
+  /**
+   * `port` is open on every interface, or on the addresses in `on` alone when the owner picked
+   * where to listen; `addresses` are what devices are told, the owner's first. `unavailable` says
+   * which of the picked ones it is not open on now.
+   */
+  | {
+      state: 'listening'
+      port: number
+      addresses: DirectAddress[]
+      on?: string[]
+      unavailable?: DirectUnavailable[]
+    }
+  /** The port is open nowhere. Picked interfaces and addresses are tried again by themselves. */
+  | {
+      state: 'failed'
+      port: number
+      reason: DirectUnavailable['reason']
+      unavailable?: DirectUnavailable[]
+    }
+
+/** A picked interface or address direct connections do not listen on, and why. */
+export interface DirectUnavailable {
+  /** As the owner types it: an address, or an interface's name. */
+  target: string
+  /** `address_missing`: the computer does not have it now. */
+  reason: 'port_in_use' | 'not_permitted' | 'address_missing' | 'other'
+}
 
 /** 跨进程 JSON 安全的配置同步在线热推变更条目载荷。 */
 export interface RemoteSyncPeerChangeWire {

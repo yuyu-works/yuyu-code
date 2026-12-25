@@ -32,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -130,6 +129,16 @@ internal fun taskNeedKey(need: TaskNeed): String = when (need) {
     TaskNeed.Unknown -> "unknown"
 }
 
+/**
+ * The need the dock shows: the one with [shownKey] while it still waits, otherwise the first one.
+ */
+internal fun shownTaskNeed(needs: List<TaskNeed>, shownKey: String?): TaskNeed? =
+    needs.firstOrNull { taskNeedKey(it) == shownKey } ?: needs.firstOrNull()
+
+/** True when the round under review handed in a document that can be opened. */
+internal fun taskReviewHasDocument(need: TaskNeed.Review, rounds: List<RoundView>): Boolean =
+    rounds.any { it.id == need.roundId && it.document != null }
+
 internal fun taskAgentName(
     round: RoundView?,
     agents: List<AgentStatus>,
@@ -225,6 +234,8 @@ internal fun TaskReviewDock(
     agents: List<AgentStatus>,
     localeKey: String,
     busy: Boolean,
+    shownKey: String?,
+    onShownKeyChange: (String) -> Unit,
     onFold: (() -> Unit)? = null,
     onOpenDocument: (roundId: String) -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
@@ -235,12 +246,12 @@ internal fun TaskReviewDock(
     modifier: Modifier = Modifier,
 ) {
     val needs = remember(view.status, view.needs) { activeTaskNeeds(view) }
-    if (needs.isEmpty()) return
-
-    var index by remember(view.id) { mutableIntStateOf(0) }
-    val safeIndex = index.coerceIn(0, needs.lastIndex)
-    val need = needs[safeIndex]
+    val need = shownTaskNeed(needs, shownKey) ?: return
+    val shownIndex = needs.indexOf(need)
     val needKey = remember(need) { taskNeedKey(need) }
+
+    // Keep the step on screen by its key, so a list that changes elsewhere never swaps it.
+    LaunchedEffect(needKey) { onShownKeyChange(needKey) }
 
     var note by remember(needKey) { mutableStateOf("") }
     var chosenOutcome by remember(needKey) { mutableStateOf<String?>(null) }
@@ -361,13 +372,15 @@ internal fun TaskReviewDock(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .clip(CircleShape)
-                                    .clickable { index = (safeIndex - 1 + needs.size) % needs.size },
+                                    .clickable {
+                                        onShownKeyChange(taskNeedKey(needs[(shownIndex - 1 + needs.size) % needs.size]))
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 YuyuIconView(icon = YuyuIcon.ChevronLeft, size = 13.dp, tint = colors.ink2)
                             }
                             Text(
-                                text = "${safeIndex + 1}/${needs.size}",
+                                text = "${shownIndex + 1}/${needs.size}",
                                 style = YuyuType.tag.tabular,
                                 color = colors.ink3,
                             )
@@ -375,7 +388,9 @@ internal fun TaskReviewDock(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .clip(CircleShape)
-                                    .clickable { index = (safeIndex + 1) % needs.size },
+                                    .clickable {
+                                        onShownKeyChange(taskNeedKey(needs[(shownIndex + 1) % needs.size]))
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink2)
@@ -400,7 +415,9 @@ internal fun TaskReviewDock(
                             val r = round
                             if (r != null) {
                                 val agentName = if (r.by != null) taskAgentName(r, agents) else YuyuStrings.t("You")
-                                val outcomeName = r.outcome?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Done")
+                                val outcomeName = r.outcome?.takeIf { it.isNotBlank() }
+                                    ?.let { view.workflow.outcomeName(r.stepId, it, localeKey) }
+                                    ?: YuyuStrings.t("Done")
                                 val said = r.note?.trim()?.takeIf { it.isNotEmpty() }
                                 Text(
                                     text = buildAnnotatedString {
@@ -518,7 +535,7 @@ internal fun TaskReviewDock(
                                                 }
                                             }
                                             Text(
-                                                text = outcome.name,
+                                                text = view.workflow.outcomeName(step.id, outcome.name, localeKey),
                                                 style = YuyuType.body.copy(fontSize = 15.sp),
                                                 color = colors.ink,
                                                 maxLines = 1,
@@ -618,14 +635,10 @@ internal fun TaskReviewDock(
                         }
 
                         is TaskNeed.EndMerge -> {
-                            val msg = need.shownError?.takeIf { it.isNotBlank() } ?: if (need.conflicts.size == 1) {
-                                YuyuStrings.t("1 file conflicts. Resolve it in the task's worktree, then retry.")
-                            } else {
-                                YuyuStrings.tf(
-                                    "%lld files conflict. Resolve them in the task's worktree, then retry.",
-                                    need.conflicts.size,
-                                )
-                            }
+                            val msg = need.shownError?.takeIf { it.isNotBlank() } ?: YuyuStrings.tf(
+                                "%lld files conflict. Resolve them in the task's worktree, then retry.",
+                                need.conflicts.size,
+                            )
                             Text(
                                 text = msg,
                                 style = YuyuType.facts.copy(fontSize = 14.sp),
@@ -705,7 +718,8 @@ internal fun TaskReviewDock(
                         if (step != null) {
                             val picked = chosenOutcome
                             YuyuButton(
-                                text = picked ?: YuyuStrings.t("Choose an outcome"),
+                                text = picked?.let { view.workflow.outcomeName(step.id, it, localeKey) }
+                                    ?: YuyuStrings.t("Choose an outcome"),
                                 icon = if (picked != null) YuyuIcon.Check else null,
                                 style = YuyuButtonStyle.Primary,
                                 enabled = !busy && picked != null,
@@ -1373,11 +1387,7 @@ internal fun TaskCommentsModalSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = if (pendingThreads.size == 1) {
-                        YuyuStrings.t("Send 1 open comment to")
-                    } else {
-                        YuyuStrings.tf("Send %lld open comments to", pendingThreads.size)
-                    },
+                    text = YuyuStrings.tf("Send %lld open comments to", pendingThreads.size),
                     style = YuyuType.tag,
                     color = colors.ink3,
                 )
@@ -1455,16 +1465,34 @@ internal fun TaskCommentsModalSheet(
                                         version = document.version,
                                         threads = pendingThreads,
                                     )
-                                    host.client.queue(targetSession.id, listOf(UserContent.Text(prompt)))
-                                    host.client.markSent(
-                                        document.artifactId,
-                                        pendingThreads.map { it.id },
-                                        targetSession.id,
-                                    )
-                                    refreshComments()
+                                    val sentThreadIds = pendingThreads.map { it.id }
+                                    suspend fun arrived() {
+                                        host.client.markSent(document.artifactId, sentThreadIds, targetSession.id)
+                                        refreshComments()
+                                    }
+                                    host.sendOnce.send(
+                                        place = "comments",
+                                        to = targetSession.id,
+                                        sent = listOf(
+                                            ArtifactComments.sent(
+                                                document.artifactId,
+                                                document.title,
+                                                document.version,
+                                                pendingThreads,
+                                            ),
+                                        ),
+                                        arrived = { runCatching { arrived() } },
+                                    ) { requestId ->
+                                        host.client.queue(
+                                            targetSession.id,
+                                            listOf(UserContent.Text(prompt)),
+                                            requestId = requestId,
+                                        )
+                                    }
+                                    arrived()
                                     onToast(YuyuStrings.t("Sent to the agent"))
                                 }.onFailure { err ->
-                                    onToast(err.message ?: YuyuStrings.t("Something went wrong"))
+                                    onToast(host.sendFailureWords(err) ?: YuyuStrings.t("Something went wrong"))
                                 }
                                 busy = false
                             }

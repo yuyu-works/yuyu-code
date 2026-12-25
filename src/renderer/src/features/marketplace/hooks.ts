@@ -1,8 +1,10 @@
+import { useInstalledText } from './use-item-text'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
   mcpFingerprint,
+  type HeldMarketKeys,
   type MarketConnection,
   type MarketServer,
   type McpSpec,
@@ -274,6 +276,12 @@ export function useBusy(key: string): boolean {
   return useMarketplaceStore((s) => s.busy.includes(key))
 }
 
+/** How far the files of a skill being installed are read; null until the host says. */
+export function useSkillProgress(id: string): { done: number; total: number } | null {
+  const { useMarketplaceStore } = useHostScope()
+  return useMarketplaceStore((s) => s.skillProgress[busyKey('skill', id)] ?? null)
+}
+
 /** "12.3K installs" as the marketplace counts them. */
 export function useInstallsLabel(): (installs: number | null) => string | null {
   const { t } = useTranslation('marketplace')
@@ -349,8 +357,17 @@ export function useKeptServers(query: string): { server: MarketServer; listing: 
   const kept = useSettingsStore((s) => s.settings.marketplace.mcp)
   // The catalog gives a kept server its mark, badge and line once it has answered.
   useMarketplaceStore((s) => s.catalog)
+  const texts = useInstalledText()
   const needle = query.trim().toLocaleLowerCase()
-  return kept
+  const named = useMemo(
+    () =>
+      kept.map((server) => {
+        const title = texts.server(server).name
+        return title === server.title ? server : { ...server, title }
+      }),
+    [kept, texts],
+  )
+  return named
     .map((server) => ({ server, listing: listingOf(scope, server) }))
     .filter(({ listing, server }) => matchesQuery(listing, query) || server.name.includes(needle))
 }
@@ -358,6 +375,13 @@ export function useKeptServers(query: string): { server: MarketServer; listing: 
 function listingOf(scope: HostScope, server: MarketServer): Listing {
   const entry = server.source === 'registry' ? catalogEntry(scope, server.id) : null
   return entry ? { ...fromCatalog(entry), title: server.title } : fromKept(server)
+}
+
+/** The saved keys of a kept server that wait to be confirmed, while the server is on. */
+export function useHeldKeys(server: MarketServer): HeldMarketKeys | null {
+  const { useMarketplaceStore } = useHostScope()
+  const held = useMarketplaceStore((s) => s.heldKeys[server.id])
+  return (server.on && held) || null
 }
 
 /** `unsetInput` for a kept server, reading the keys again for one that arrived after them. */

@@ -13,6 +13,7 @@ import type {
 } from '@shared/agent-host'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostToMain } from '@shared/host-control'
+import type { PluginRecall } from '@shared/plugin-recalls'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
@@ -30,15 +31,15 @@ import {
 } from '@shared/thread'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
-import type { AgentLauncher, AgentTimings } from '../agents'
+import type { AgentLauncher, AgentTimings } from '../agent-manager/deps'
 import { detectAgent, fakeAgent } from '../catalog'
 import type { Env } from '../find-command'
-import type { GitServiceApi } from '../git/api'
 import { electronNodeRuntime } from '@shared/node-runtime'
-import { AgentHost, type HostOptions } from '../host'
+import { AgentHost } from '../host'
+import type { HostOptions } from '../host/options'
 import type { ProcessControl } from '../process-tree'
 import type { CacheTtlReader } from '../prompt-cache'
-import type { SessionTimings } from '../sessions'
+import type { SessionTimings } from '../sessions/deps'
 import type { RoutineTimings } from '../routines/manager'
 import type { RoutineClock } from '../routines/scheduler'
 import type { LogReader } from '../usage/model'
@@ -287,7 +288,7 @@ export interface TestHostOptions {
   userDataPath?: string
   agentEnv?: Env
   settings?: HostSettings
-  git?: GitServiceApi | null
+  git?: HostOptions['git']
   agentTimings?: Partial<AgentTimings>
   sessionTimings?: Partial<SessionTimings>
   routineTimings?: Partial<RoutineTimings>
@@ -300,8 +301,12 @@ export interface TestHostOptions {
   teamAdapter?: HostOptions['teamAdapter']
   /** What shows a folder in the file manager. */
   revealPath?: HostOptions['revealPath']
+  /** yuyu: State-folder watcher override for tests. */
+  watchState?: HostOptions['watchState']
   projectDir?: string
   resolveEnv?: HostOptions['resolveEnv']
+  /** The program that stands in for the MCP bridge; without it the host has none. */
+  mcpBridgePath?: string
   /** Log readers for Usage on this computer, read by both the manager and the worker. */
   usageReaders?: readonly LogReader[]
   cacheTtl?: CacheTtlReader
@@ -343,13 +348,21 @@ export interface TestHostOptions {
   hostBridge?: HostOptions['hostBridge']
   /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
   personalAgentV1?: boolean
+  /** Overrides the host's `PLUGIN_RECALLS` gate (defaults to true when `recalls` is given). */
+  pluginRecalls?: boolean
+  /** The same for what a Bot asks of its computers. */
+  botRemote?: (call: BotRemoteCall) => Promise<BotRemoteAnswer>
   /** 可选终端控制通道回调，用于验证 `host:terminal-call`（如项目脚本或回复代码块运行）。 */
   onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
   /** Answers for the other computers a Bot reaches; without it there are none. */
   onBotRemoteCall?: (call: BotRemoteCall) => BotRemoteAnswer | Promise<BotRemoteAnswer>
   /** When the first pass over archived Bot work runs, and how often after, the real times unless given. */
-  botWorkRetentionStartupDelayMs?: number
-  botWorkRetentionIntervalMs?: number
+  /** Called when the host ends itself for its parent to start another. */
+  onExit?: () => void
+  /** Hears every message to the main process, also of a host whose start fails. */
+  onSent?: (message: HostToMain) => void
+  /** The recalls the Marketplace lists, read at each request; none unless given. */
+  recalls?: () => PluginRecall[]
 }
 
 export interface TestHost {
@@ -386,7 +399,10 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
   }
   let started: AgentHost | null = null
   const pluginSecrets: Record<string, Record<string, string>> = {}
+  const channelSecrets: Record<string, Record<string, string>> = {}
   const initialSettings: HostSettings = options.settings ?? {
+    // A test that runs the clock ahead would come to a timed check, which asks the real registry.
+    checkAgentUpdates: false,
     locale: 'en',
     agents: Object.fromEntries(
       [
@@ -439,8 +455,6 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     userDataPath: dir,
     appVersion: options.appVersion ?? '0.0.0-test',
     isDesktopApp: options.isDesktopApp ?? false,
-    botWorkRetentionStartupDelayMs: options.botWorkRetentionStartupDelayMs,
-    botWorkRetentionIntervalMs: options.botWorkRetentionIntervalMs,
     platform: process.platform,
     nodeRuntime: electronNodeRuntime(),
     fakeAgentPath: FAKE_AGENT_MAIN,
@@ -455,6 +469,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       : {}),
     send: (message) => {
       sent.push(structuredClone(message))
+      options.onSent?.(message)
       if (message.type === 'host:plugin-host') plugins?.want(message.run)
       // The key store main keeps the secrets of plugins in, as it answers the host.
       if (message.type === 'host:plugin-secret') {
@@ -466,6 +481,17 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
           started?.setMarketKeys({}, {}, {}, structuredClone(pluginSecrets))
           started?.pluginSecretResult(callId, null)
         })
+      }
+      if (message.type === 'host:bot-channel-secret') {
+        const { callId, connectionId, values } = message
+        if (values) channelSecrets[connectionId] = values
+        else delete channelSecrets[connectionId]
+        queueMicrotask(() => started?.botChannelSecretResult(callId, null))
+      }
+      // Main keeps a provider's key and says so.
+      if (message.type === 'host:provider-key') {
+        const { callId } = message
+        queueMicrotask(() => started?.providerKeyResult(callId, null))
       }
       // The settings a plugin install reads are the defaults; also supports registering isolated config dirs.
       if (message.type === 'host:settings-call') {
@@ -523,10 +549,21 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         })
       }
       // Single-host tests have no paired remote computers unless a test injects a bridge.
-      if (message.type === 'host:bot-remote-call' && options.onBotRemoteCall) {
+      const botRemote =
+        options.botRemote ??
+        (options.onBotRemoteCall
+          ? (call: BotRemoteCall) =>
+              Promise.resolve(options.onBotRemoteCall!(structuredClone(call)))
+          : undefined)
+      if (message.type === 'host:bot-remote-call' && botRemote) {
         const { callId, call } = message
-        void Promise.resolve(options.onBotRemoteCall(structuredClone(call))).then((answer) => {
-          started?.botRemoteResult(callId, answer)
+        void botRemote(call).then((result) => {
+          // The first calls come while the host still starts, as the Marketplace's below.
+          const answer = () => {
+            if (started) started.botRemoteResult(callId, result)
+            else setTimeout(answer, 1).unref()
+          }
+          answer()
         })
       } else if (message.type === 'host:bot-remote-call' && message.call.kind === 'list_targets') {
         const { callId } = message
@@ -536,6 +573,16 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         const { callId } = message
         queueMicrotask(() => started?.hostBridgeResult(callId, { ok: true, data: [] }))
       }
+      if (message.type === 'host:market-call' && message.call.kind === 'recalls') {
+        const { callId } = message
+        const list = { version: 1, updatedAt: 0, recalls: options.recalls?.() ?? [] }
+        // The first call comes while the host still starts; the answer waits for it, as main's does.
+        const answer = () => {
+          if (started) started.marketResult(callId, { result: { changed: true, etag: null, list } })
+          else setTimeout(answer, 1).unref()
+        }
+        queueMicrotask(answer)
+      }
       if (message.type === 'host:terminal-call' && options.onTerminalCall) {
         const { callId, call } = message
         void Promise.resolve(options.onTerminalCall(call)).then((answer) => {
@@ -543,10 +590,12 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         })
       }
     },
+    ...(options.onExit ? { exit: options.onExit } : {}),
     git: options.git ?? null,
     launcher,
     teamAdapter: options.teamAdapter,
     revealPath: options.revealPath,
+    ...(options.watchState ? { watchState: options.watchState } : {}),
     resolveEnv:
       options.resolveEnv ??
       (async ({ baseEnv }) => ({
@@ -557,6 +606,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         warning: null,
       })),
     sessionRouterPath: SESSION_ROUTER,
+    ...(options.mcpBridgePath ? { mcpBridgePath: options.mcpBridgePath } : {}),
     // No Node.js is found, so only the fake agent is available.
     probeNode: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
     detect: async (def, ctx) => {
@@ -620,6 +670,9 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     ...(options.cacheTtl ? { cacheTtl: options.cacheTtl } : {}),
     ...(options.hostBridge ? { hostBridge: options.hostBridge } : {}),
     ...(options.personalAgentV1 !== undefined ? { personalAgentV1: options.personalAgentV1 } : {}),
+    ...(options.pluginRecalls !== undefined || options.recalls !== undefined
+      ? { pluginRecalls: options.pluginRecalls ?? true }
+      : {}),
     homeDir: dir,
   })
   started = host

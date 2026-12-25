@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWorkspaceFileContent
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceList
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.UserContent
+import com.anzhiyu.yuyucode.kit.model.WorktreeInspection
 
 // ============================================================================
 // HostClient RPC extensions for Kettu Bots v2, multi-chat, space, webhooks,
@@ -234,7 +235,8 @@ suspend fun HostClient.sendBotChat(
     text: String,
     content: List<UserContent>? = null,
     start: BotChatStart? = null,
-): BotSendMainResult = call(
+    requestId: String? = null,
+): BotSendMainResult = call<BotSendMainResult>(
     "bots.sendChat",
     buildJsonObject {
         put("botId", botId)
@@ -242,8 +244,9 @@ suspend fun HostClient.sendBotChat(
         put("text", text)
         if (content != null) put("content", ModelJson.encodeToJsonElement(content))
         if (start != null) put("start", start.toJsonObject())
+        if (requestId != null) put("requestId", requestId)
     },
-)
+).also { sent(content, it.sessionId) }
 
 /** Sends a message to a Bot's isolated main conversation, creating the main session lazily if needed (`bots.sendMain`). */
 suspend fun HostClient.sendBotMain(
@@ -253,7 +256,7 @@ suspend fun HostClient.sendBotMain(
     sourceSessionId: String? = null,
     sourceHostId: String? = null,
     start: BotChatStart? = null,
-): BotSendMainResult = call(
+): BotSendMainResult = call<BotSendMainResult>(
     "bots.sendMain",
     buildJsonObject {
         put("botId", botId)
@@ -263,7 +266,7 @@ suspend fun HostClient.sendBotMain(
         if (sourceHostId != null) put("sourceHostId", sourceHostId)
         if (start != null) put("start", start.toJsonObject())
     },
-)
+).also { sent(content, it.sessionId) }
 
 /** Hands off a prompt from a regular session to a Bot (`bots.handoff`). */
 suspend fun HostClient.handoffToBot(
@@ -271,6 +274,7 @@ suspend fun HostClient.handoffToBot(
     sessionId: String,
     text: String,
     contextSummary: String? = null,
+    requestId: String? = null,
 ): BotHandoffResult = call(
     "bots.handoff",
     buildJsonObject {
@@ -278,6 +282,7 @@ suspend fun HostClient.handoffToBot(
         put("sessionId", sessionId)
         put("text", text)
         if (!contextSummary.isNullOrBlank()) put("contextSummary", contextSummary)
+        if (requestId != null) put("requestId", requestId)
     },
 )
 
@@ -416,12 +421,21 @@ suspend fun HostClient.cancelBotRequest(requestId: String): BotRequest = call(
     buildJsonObject { put("requestId", requestId) },
 )
 
-/** Executes a user delivery action (`push_pr`, `merge`, `discard`, `hold`, `continue`) (`bots.deliveryAction`). */
-suspend fun HostClient.botDeliveryAction(requestId: String, action: BotDeliveryAction): BotRequest = call(
+/**
+ * Executes a user delivery action (`push_pr`, `merge`, `discard`, `hold`, `continue`) (`bots.deliveryAction`).
+ * [inspected] is what the user was shown before a discard that loses work: refused with `conflict`
+ * when it changed since. Without it, a host that knows of such work keeps the worktree.
+ */
+suspend fun HostClient.botDeliveryAction(
+    requestId: String,
+    action: BotDeliveryAction,
+    inspected: WorktreeInspection? = null,
+): BotRequest = call(
     "bots.deliveryAction",
     buildJsonObject {
         put("requestId", requestId)
         put("action", action.rawValue)
+        if (inspected != null) put("expected", inspected.expectedJson())
     },
 )
 
@@ -476,10 +490,20 @@ suspend fun HostClient.unarchiveBotRequests(requestIds: List<String>): List<BotR
 }
 
 /** Copies a Bot work session into a regular user-owned project session (`bots.copyAsMySession`). */
-suspend fun HostClient.copyBotWorkAsMySession(sessionId: String): BotCopiedSessionResult = call(
-    "bots.copyAsMySession",
-    buildJsonObject { put("sessionId", sessionId) },
-)
+suspend fun HostClient.copyBotWorkAsMySession(sessionId: String): BotCopiedSessionResult {
+    pictures.beginSessionUse(sessionId)
+    try {
+        return call<BotCopiedSessionResult>(
+            "bots.copyAsMySession",
+            buildJsonObject { put("sessionId", sessionId) },
+        ).also {
+            // With a host id the copy is on another computer, whose pictures are kept apart from this one's.
+            if (it.hostId == null) pictures.copied(sessionId, to = it.session.id)
+        }
+    } finally {
+        pictures.finishSessionUse(sessionId)
+    }
+}
 
 /** Detaches a single Bot work session and promotes it into a regular user project session (`bots.detachSession`). */
 suspend fun HostClient.detachBotSession(sessionId: String): Boolean {
@@ -506,6 +530,9 @@ suspend fun HostClient.answerBotChange(
             put("decision", decision.rawValue)
             if (keepSessions != null) put("keepSessions", keepSessions)
             if (createdBotId != null) put("createdBotId", createdBotId)
+            if (decision == BotChangeEntry.Decision.CONFIRM) {
+                put("shown", JsonArray(listOf(JsonPrimitive("tools"))))
+            }
         },
     )
 }
@@ -782,6 +809,9 @@ suspend fun HostClient.answerBotChannelReply(
         put("replyId", replyId)
         put("action", if (sendToChannel) "send" else "keep")
         if (text != null) put("text", text)
+        if (sendToChannel) {
+            put("shown", JsonArray(listOf(JsonPrimitive("files"))))
+        }
     },
 )
 

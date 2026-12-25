@@ -899,7 +899,7 @@ internal fun mcpCheckTone(check: McpCheck?, on: Boolean): String {
     if (!on) return "idle"
     return when (check) {
         is McpCheck.Connected -> "ok"
-        is McpCheck.NeedsSignIn -> "warn"
+        is McpCheck.NeedsSignIn, is McpCheck.KeysHeld -> "warn"
         is McpCheck.Error -> "danger"
         is McpCheck.ProjectOnly, is McpCheck.Checking, null -> "idle"
     }
@@ -912,6 +912,7 @@ internal fun mcpCheckSummary(check: McpCheck?, on: Boolean): String {
         is McpCheck.Connected -> YuyuStrings.tf("%lld tools", check.tools)
         is McpCheck.NeedsSignIn -> YuyuStrings.t("Needs sign-in")
         is McpCheck.ProjectOnly -> YuyuStrings.t("Project folder only")
+        is McpCheck.KeysHeld -> YuyuStrings.t("Keys not confirmed")
         is McpCheck.Error -> when (check.reason) {
             "command-not-found" -> YuyuStrings.t("Command not found")
             "timeout" -> YuyuStrings.t("Timed out")
@@ -1345,7 +1346,7 @@ internal fun MarketWarningInline(text: String) {
     }
 }
 
-/** Compact dot-prefixed status pill ("warn", "ok", "info", "danger", "muted"). */
+/** Compact tinted status pill ("warn", "ok", "info", "danger", "muted"). */
 @Composable
 internal fun MarketStatusPill(
     text: String,
@@ -1373,14 +1374,7 @@ internal fun MarketStatusPill(
             .background(bg)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(fg),
-        )
         Text(
             text = text,
             style = YuyuType.tag.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),

@@ -38,7 +38,8 @@ import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import type { RunningPhase } from '@renderer/features/session/turn-dot-patterns'
 import { replicaTurnPhase } from '@renderer/features/session/turn-phase'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import {
@@ -54,6 +55,7 @@ import {
 } from '@renderer/stores/preview-chat'
 import { followMessage } from '@renderer/stores/sent-messages'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { focusSession, useLiveSessionViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
@@ -114,6 +116,12 @@ function hasBlockingInnerOverlay(target: EventTarget | null): boolean {
   return candidates.some((el) => !el.closest('[inert]') && isElementVisible(el))
 }
 
+/** The reply's latest line, on its own so a streamed frame re-renders this text and not the chat. */
+function LiveLine({ sessionId, fallback }: { sessionId: string; fallback: string }) {
+  const line = useThreadsStore((s) => latestAgentSummary(s.replicas[sessionId]?.state))
+  return line ?? fallback
+}
+
 export interface PreviewFloatingChatProps {
   panel: string
   sessionId: string
@@ -127,6 +135,7 @@ export interface PreviewFloatingChatProps {
  */
 export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloatingChatProps) {
   const { t, i18n } = useTranslation(['files', 'session', 'common', 'composer', 'yuyu'])
+  const keptPage = useKeptPage(sessionId)
   const mode = usePreviewChatStore((s) => s.modeByPanel[panel] ?? 'collapsed')
   const panelHeight = usePreviewChatStore(
     (s) => s.heightByPanel[panel] ?? DEFAULT_PREVIEW_CHAT_HEIGHT,
@@ -136,7 +145,12 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   const focusTick = usePreviewChatStore((s) => s.focusTickBySession[sessionId] ?? 0)
 
   const summary = useSessionsStore((s) => s.byId[sessionId])
-  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
+  const loaded = useThreadsStore((s) => Boolean(s.replicas[sessionId]?.state))
+  const sessionView = useThreadsStore((s) => s.replicas[sessionId]?.state?.session ?? null)
+  // The thread changes on every streamed frame, so only the open panel follows all of it.
+  const threadState = useThreadsStore((s) =>
+    mode === 'expanded' ? (s.replicas[sessionId]?.state ?? null) : null,
+  )
   const phaseInfo = useThreadsStore(useShallow((s) => replicaTurnPhase(s.replicas[sessionId])))
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const availability = useNoteSendAvailability(sessionId)
@@ -156,7 +170,6 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   const prevItemCountRef = useRef(0)
 
   const hostId = summary ? hostOfSession(summary) : null
-  const sessionView = threadState?.session ?? null
   const status = sessionView?.status ?? summary?.status ?? 'ready'
   const waitingBackground =
     status === 'running' &&
@@ -188,16 +201,12 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     phaseInfo.phase === 'waiting_background'
       ? 'working'
       : phaseInfo.phase
-  const liveSummary = useMemo(() => {
-    if (!running) return null
-    return latestAgentSummary(threadState) ?? phaseLabel
-  }, [running, threadState, phaseLabel])
 
   // Ensure the session thread replica is loaded and stays frame-eligible while visible.
   useLiveSessionViewer(mode !== 'hidden' ? sessionId : null)
   useEffect(() => {
-    if (!threadState) void focusSession(sessionId)
-  }, [sessionId, threadState])
+    if (!loaded) void focusSession(sessionId)
+  }, [sessionId, loaded])
 
   // Auto-focus the floating chat textarea when requested (e.g. Ask Agent or Quote to chat).
   useEffect(() => {
@@ -243,20 +252,39 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     setError(null)
     const content: UserContent[] = [{ type: 'text', text }]
     const optimistic = availability.canSend && availability.mode === 'send'
-    const message = followMessage(sessionId, content, { shown: optimistic })
     const sent = () => {
       setPreviewChatDraft(sessionId, '')
       clearPreviewChatContexts(sessionId)
       setPreviewChatMode(panel, 'expanded')
     }
-    void host('sessions.queue', { sessionId, content })
+    let message: ReturnType<typeof followMessage> | null = null
+    void sendOnce({
+      place: 'preview-chat',
+      hostId: sessionHost(sessionId),
+      scope: sessionId,
+      sent: text,
+      send: (requestId, again) => {
+        // One sent again may be in the thread already.
+        message = followMessage(sessionId, content, { shown: optimistic && !again })
+        return host('sessions.queue', { sessionId, content, requestId })
+      },
+      onArrived: () => {
+        setError(null)
+        const now = usePreviewChatStore.getState()
+        const left = now.draftBySession[sessionId] ?? ''
+        const chips = now.contextsBySession[sessionId] ?? EMPTY_CONTEXTS
+        if (left !== draft || chips !== contexts) return
+        setPreviewChatDraft(sessionId, '')
+        clearPreviewChatContexts(sessionId)
+      },
+    })
       .then(({ itemId }) => {
-        message.answered(Boolean(itemId))
+        message?.answered(Boolean(itemId))
         if (itemId) toast(t('files:floatingChat.queuedToast'))
         sent()
       })
       .catch((reason: unknown) => {
-        if (message.failed(reason)) setError(errorMessage(reason))
+        if (message?.failed(reason) ?? true) setError(sendErrorMessage(reason))
         else sent()
       })
       .finally(() => {
@@ -265,6 +293,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   }, [availability, canSubmit, contexts, draft, panel, sessionId, t])
 
   const stop = useCallback(() => {
+    if (pageIsKept(sessionId)) return
     setError(null)
     void host('sessions.cancel', { sessionId }).catch((reason: unknown) => {
       setError(errorMessage(reason))
@@ -404,6 +433,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
             className="kfc-stop"
             aria-label={t('composer:prompt.stop')}
             data-preview-chat-stop=""
+            disabled={keptPage}
             onClick={stop}
           />
         }
@@ -447,7 +477,11 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
           <div className="kfc-capsule__status" data-preview-chat-status="">
             {running ? <TurnDots phase={dotPhase} /> : <BackgroundDots />}
             <span className="kfc-capsule__summary">
-              {liveSummary ?? t('session:thread.phase.waiting_background')}
+              {running ? (
+                <LiveLine sessionId={sessionId} fallback={phaseLabel} />
+              ) : (
+                t('session:thread.phase.waiting_background')
+              )}
             </span>
             <button
               type="button"

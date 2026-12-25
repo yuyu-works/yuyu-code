@@ -124,6 +124,7 @@ import {
 } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
+import { BackArrow } from '../components/BackStep';
 
 interface MarketplaceRefreshParams {
   refresh?: boolean;
@@ -1030,7 +1031,7 @@ export struct SearchMarketplace {
   private attentionActionLabel(item: MarketplaceInstalledItem): string {
     const ms = this.ms();
     if (item.status === 'needs_sign_in') return ms.installedActionSignIn;
-    if (item.status === 'needs_review') return ms.installedActionReview;
+    if (item.status === 'needs_review' || item.attentionKind === 'keys_held') return ms.installedActionReview;
     if (item.kind === 'plugin' && item.status === 'update_available') return ms.installedActionReview;
     if (item.status === 'needs_setup') return ms.installedActionConfigure;
     return ms.installedActionFix;
@@ -1244,6 +1245,7 @@ export struct SearchMarketplace {
     const ms = this.ms();
     if (item.status === 'ready') return ms.installedStatusReady;
     if (item.status === 'running') return ms.installedStatusRunning;
+    if (item.attentionKind === 'keys_held') return yuyuUiCopy(this.strings.language).mcpKeysHeld;
     if (item.status === 'needs_setup') return ms.installedStatusNeedsSetup;
     if (item.status === 'needs_sign_in') return ms.installedStatusNeedsSignIn;
     if (item.status === 'needs_review') return ms.installedStatusNeedsReview;
@@ -1313,7 +1315,7 @@ export struct SearchMarketplace {
   private TopBar() {
     Row({ space: 8 }) {
       Button({ type: ButtonType.Circle }) {
-        YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+        BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
       }
       .width(40)
       .height(40)
@@ -1934,6 +1936,7 @@ export struct SearchMarketplace {
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 32 + this.bottomInset });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .scrollBar(BarState.Off);
       }
@@ -1958,6 +1961,7 @@ export struct SearchMarketplace {
       case 'found_elsewhere': return yc.attentionFoundElsewhere;
       case 'script_disabled': return yc.attentionScriptDisabled;
       case 'needs_setup': return yc.attentionNeedsSetup;
+      case 'keys_held': return yc.mcpKeysHeld;
       case 'update_needs_approval': return yc.attentionUpdateNeedsApproval;
       case 'needs_approval': return yc.attentionNeedsApproval;
       default: break;
@@ -2158,6 +2162,7 @@ export struct SearchMarketplace {
           .width('100%')
           .padding({ left: 16, right: 16, top: 2, bottom: 32 + this.bottomInset });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .scrollBar(BarState.Off);
       } else if (this.installedLoading && this.installedSummary.items.length === 0) {
@@ -2516,6 +2521,7 @@ export struct SearchMarketplace {
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 32 + this.bottomInset });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .scrollBar(BarState.Off);
       }
@@ -2531,7 +2537,7 @@ export struct SearchMarketplace {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+          BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => { this.expandedSectionId = null; } });
         }
         .width(40)
         .height(40)
@@ -2574,6 +2580,7 @@ export struct SearchMarketplace {
         .clip(true)
         .margin({ left: 16, right: 16, top: 6, bottom: 32 + this.bottomInset });
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
     }
@@ -3021,6 +3028,7 @@ export struct SearchMarketplace {
               .width('100%')
               .padding({ left: 16, right: 16, top: 8, bottom: 32 + this.bottomInset });
             }
+            .align(Alignment.Top)
             .layoutWeight(1)
             .scrollBar(BarState.Off);
           } else {

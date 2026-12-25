@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { backSteps } from '../main/ets/state/BackSteps.ts';
 import * as instanceText from '../main/ets/yuyu/YuyuInstanceText.ts';
 import * as pageText from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import * as teamText from '../main/ets/yuyu/YuyuTeamViewText.ts';
@@ -45,7 +46,8 @@ export class Pages {
     const stop = (timer) => this.timers.delete(timer);
     this.parts = {
       ...kit, ...instanceText, ...teamText, ...pageText, TeamFlows, TeamInviteFlow, TeamJoinFlow, TeamLetInFlow,
-      TeamRevokeFlow, teamJoinCard, teamStepText, TEAM_INSTANCES: true, takeTeamInvite: () => null, canScanQr: () => false, scaledFont: (size) => size, $r: (name) => name,
+      TeamRevokeFlow, teamJoinCard, teamStepText, takeTeamInvite: () => null, canScanQr: () => false, backSteps,
+      TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
       setTimeout: after, setInterval: (run, ms) => after(run, ms, ms), clearTimeout: stop, clearInterval: stop,
       Date: class extends Date { static now = () => app?.now ?? Date.now(); },
       getAppVersionName: () => '1.2.0', accountMessage: ({ error }) => `error ${error}`, teamDesk: () => app?.desk ?? null,

@@ -1,0 +1,128 @@
+package com.anzhiyu.yuyucode.kit.teams
+
+import com.anzhiyu.yuyucode.kit.teamcrypto.ChainDevice
+import com.anzhiyu.yuyucode.kit.teamcrypto.ChainState
+import com.anzhiyu.yuyucode.kit.teamcrypto.DeviceKeys
+import com.anzhiyu.yuyucode.kit.teamcrypto.EnvelopeContext
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamChain
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamEnvelope
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
+import com.anzhiyu.yuyucode.kit.teams.SavedTeam.Companion.WHOLE_TEAM
+import com.anzhiyu.yuyucode.kit.teams.SavedTeam.Companion.handedName
+
+/**
+ * Does what follows from letting somebody in: hands their device the keys from before it came that they
+ * may have, and wraps the keys to what is there already again for people who are new. What cannot be done
+ * now is done another time.
+ */
+internal class TeamUpkeep(
+    private val account: String,
+    private val session: TeamSession,
+    private val api: TeamApi,
+    private val store: TeamStore,
+    private val sync: TeamSync,
+) {
+    private val team = session.id
+
+    /** The devices that this phone let in and that are still in. No other one gives them the keys that no record brought. */
+    val letIn: Map<String, ChainDevice>
+        get() = session.ledger!!.state!!.devices.filterValues {
+            !it.revoked && it.kind <= TeamLedger.MAX_PERSONAL_KIND && isByThisPhone(it.added)
+        }
+
+    suspend fun run() {
+        handOver { project, id, device -> if (!isStopped(project)) orLater { handOver(project, id, device) } }
+        wrapAgain()
+    }
+
+    /** Hands over all there is before this phone leaves the team. What keeps it from that is thrown. */
+    suspend fun finish() = handOver { project, id, device -> handOver(project, id, device) }
+
+    private suspend fun handOver(toEach: suspend (project: String?, id: String, device: ChainDevice) -> Unit) {
+        for ((id, device) in letIn) {
+            for (project in listOf(null) + session.projects.keys) toEach(project, TeamIds.textOfHex(id), device)
+        }
+    }
+
+    private fun isStopped(project: String?): Boolean = session.saved.stops.any { it.project == project }
+
+    private fun isByThisPhone(seq: Long): Boolean =
+        session.ledger!!.entries[seq.toInt()].verified.commit.signer.contentEquals(session.deviceId)
+
+    private suspend fun handOver(project: String?, id: String, device: ChainDevice) {
+        val name = handedName(project, id)
+        val sealed = earlierKeys(session, device.account, project, session.ledger!!.state!!, id, device.keys(), device.added)
+        if (sealed.isNotEmpty() && isStopped(project)) throw TeamTroubleException(TeamTrouble.STOPPED)
+        for (part in sealed.chunked(MAX_KEYS)) {
+            api.handOver(TeamPlace(team, project), TeamIds.text(session.deviceId!!), part)
+            val handed = session.saved.handed[name].orEmpty() + part.map { it.epoch!! }
+            session.saved = session.saved.copy(handed = session.saved.handed + (name to handed))
+            session.saveState(store, account)
+        }
+    }
+
+    private suspend fun wrapAgain() {
+        val me = TeamIds.hex(account)
+        val teamState = session.ledger!!.state!!
+        for (place in session.saved.unwrapped) {
+            val project = place.takeIf { it != WHOLE_TEAM }
+            if (isStopped(project)) continue
+            val state = session.ledgerOf(project)?.state ?: continue
+            // Only who may write there can do this.
+            val isAllowed = if (project == null) TeamChain.manager(state, me) else TeamChain.lead(state, teamState, me)
+            if (isAllowed && !orLater { wrapAgain(project) }) continue
+            session.saved = session.saved.copy(unwrapped = session.saved.unwrapped - place)
+            session.saveState(store, account)
+        }
+    }
+
+    private suspend fun wrapAgain(project: String?): Boolean {
+        val wraps = sync.wrapAgain(project) ?: return false
+        for (part in wraps.chunked(MAX_WRAPS)) api.wrap(TeamPlace(team, project), part)
+        return true
+    }
+
+    /** Runs [block], and leaves it for another time when the service or the records are not ready for it. */
+    private suspend fun orLater(block: suspend () -> Any): Boolean = try {
+        block() != false
+    } catch (_: TeamCallException.Refused) {
+        false
+    } catch (_: TeamStopException) {
+        // Reading the team finds the same, and says so.
+        false
+    }
+
+    companion object {
+        /** How many the service takes at once. */
+        const val MAX_KEYS = 500
+        const val MAX_WRAPS = 100
+
+        /**
+         * The keys from before [device] of [person] came, as far as this phone has them and has not handed
+         * them over, the newest first. The team's records say number [added] let it in, and [state] is what
+         * they say then.
+         */
+        fun earlierKeys(
+            session: TeamSession,
+            person: String,
+            project: String?,
+            state: ChainState,
+            device: String,
+            keys: DeviceKeys,
+            added: Long,
+        ): List<SealedKey> {
+            val ledger = session.ledgerOf(project) ?: return emptyList()
+            val scopeState = ledger.state ?: return emptyList()
+            if (!TeamChain.active(scopeState, state, person)) return emptyList()
+            val since = scopeState.members.getValue(person).epoch
+            val handed = session.saved.handed[handedName(project, device)].orEmpty()
+            return (since..ledger.epochBefore(added)).reversed().filter { it !in handed }.mapNotNull { epoch ->
+                val key = session.keys.of(project)[epoch] ?: return@mapNotNull null
+                val check = TeamSuite.keyCheck(ledger.scope, epoch, key)
+                if (!check.contentEquals(ledger.checkOf(epoch))) return@mapNotNull null
+                val context = EnvelopeContext(ledger.scope, epoch, TeamIds.bytes(device), check)
+                SealedKey(device, TeamEnvelope.sealEnvelope(context, keys.kem, key), epoch)
+            }
+        }
+    }
+}

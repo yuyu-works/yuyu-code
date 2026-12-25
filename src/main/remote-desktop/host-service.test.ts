@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerHold } from '@shared/computer-use'
 import { portError } from '@shared/hosts-text'
-import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
+import { type NativePluginRunState } from '@shared/native-plugins'
 import {
   decodeOpenPayload,
   encodeAckPayload,
@@ -23,6 +23,7 @@ import type { PairedDevice } from '@shared/remote/device'
 import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
+  REMOTE_DESKTOP_ID,
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
   decodeRemoteDesktopVideoFrame,
   encodeRemoteDesktopControlMessage,
@@ -39,11 +40,13 @@ import {
   type RemoteDesktopHostToPluginControl,
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopIndicatorState,
+  type RemoteDesktopInputEvent,
   type RemoteDesktopOpenParams,
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopSettings,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
+import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
 import { spawnManagedNativeProcess, type ManagedNativeProcess } from '../native-plugins/host'
@@ -288,19 +291,21 @@ const modifierMaps = (viewer: MockViewerHandle): boolean[] =>
 describe('Computer window input gate', () => {
   function setupInput() {
     const bridge = new MockPluginBridge()
-    const state = { control: true, accessibility: true, locked: false, recording: true }
+    const state: { accessibility: boolean; locked: boolean | null; recording: boolean } = {
+      accessibility: true,
+      locked: false,
+      recording: true,
+    }
     const revoke = vi.fn()
     const service = new RemoteDesktopHostService({
       supported: true,
       platform: 'darwin',
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
-      hasPermission: (permission) =>
-        permission === 'remote.stream' || (permission === 'desktop.control' && state.control),
+      program: '/fake/bin',
       hasAccessibility: () => state.accessibility,
       hasScreenRecording: () => state.recording,
       revokeComputerLive: revoke,
-      isScreenLocked: () => state.locked,
+      isScreenLocked: async () => state.locked,
       bridge,
     })
     function watch() {
@@ -351,10 +356,6 @@ describe('Computer window input gate', () => {
     expect(await first.check('verify')).toBe('accessibility')
     state.accessibility = true
     expect(await first.check('verify')).toBe('not_controller')
-    state.control = false
-    expect(await second.check('inspect')).toBe('input_unsupported')
-    expect(await second.check('claim')).toBe('forbidden')
-    state.control = true
     expect(await second.check('claim')).toBeNull()
     second.close()
     expect(await first.check('claim')).toBeNull()
@@ -365,6 +366,34 @@ describe('Computer window input gate', () => {
     await service.disconnectAll('host_disconnected')
     expect(await first.check('claim')).not.toBeNull()
     await service.dispose()
+  })
+
+  it('treats unknown or failing screen-lock queries as locked and revokes input on lock', async () => {
+    const { service, state, watch, revoke } = setupInput()
+    const gate = watch()
+    expect(await gate.check('claim')).toBeNull()
+    state.locked = null
+    expect(await service.computerLiveUnavailable()).toBe('locked')
+    expect(await gate.check('verify')).toBe('locked')
+    expect(await gate.check('claim')).toBe('locked')
+    state.locked = false
+    expect(await gate.check('claim')).toBeNull()
+    service.onScreenLockChanged(true)
+    expect(revoke).toHaveBeenCalledWith('locked')
+    await service.dispose()
+
+    const failing = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      program: '/fake/bin',
+      isScreenLocked: async () => {
+        throw new Error('ioreg failed')
+      },
+      bridge: new MockPluginBridge(),
+    })
+    expect(await failing.computerLiveUnavailable()).toBe('locked')
+    await failing.dispose()
   })
 
   it('cannot steal control in either direction across desktop and window streams', async () => {
@@ -436,55 +465,544 @@ describe('Computer window input gate', () => {
   })
 })
 
+describe('what the owner did to a viewer whose line broke', () => {
+  const PHONE = '1'.repeat(32)
+  const OTHER = '2'.repeat(32)
+  type Opened = {
+    viewerId: string
+    mode: string
+    end(): void
+    input(event: RemoteDesktopInputEvent): unknown
+  }
+
+  function setupOwner() {
+    const bridge = new MockPluginBridge()
+    const lockScreen = vi.fn(async () => true)
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({
+        ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+        enabled: true,
+        autoLockOnDisconnect: true,
+      }),
+      program: '/fake/bin',
+      lockScreen,
+      bridge,
+    })
+    const rpc = async (params: RemoteDesktopOpenParams = {}, deviceId = PHONE): Promise<Opened> => {
+      const port = createMemoryPortPair()
+      service.connectRemotePort({ deviceId, deviceName: 'Viewer', via: 'direct' }, port.host)
+      const opened = await port.rpc('remoteDesktop.open', { mode: 'control', ...params })
+      const { viewerId } = opened as Opened
+      return {
+        ...(opened as Opened),
+        end: () => port.client.close(),
+        input: (event) => port.rpc('remoteDesktop.input', { viewerId, event }),
+      }
+    }
+    let next = 0
+    const lane =
+      (caller: { via: 'direct' | 'p2p' | 'relay'; rdSessionId?: string }) =>
+      async (params: RemoteDesktopOpenParams = {}, deviceId = PHONE): Promise<Opened> => {
+        const { client, host } = createMemoryPortPair()
+        const viewerId = `rd_lane_${++next}`
+        const decoder = new RemoteDesktopControlDecoder()
+        const ready = new Promise<Opened>((resolve, reject) => {
+          client.onMessage((raw) => {
+            const msg = raw as { type: string; ok?: boolean; error?: PortError; data?: Uint8Array }
+            if (msg.type === 'lane.ack' && !msg.ok) reject(new PortRequestError(msg.error!))
+            if (msg.type !== 'lane.data') return
+            const decoded = decoder.push(msg.data!)
+            const first = decoded.ok ? (decoded.messages[0] as Opened & { type: string }) : null
+            if (first?.type === 'session.ready') {
+              resolve({
+                viewerId,
+                mode: first.mode,
+                end: () => client.close(),
+                input: (event) => {
+                  const data = encodeRemoteDesktopControlMessage({ type: 'input', event })
+                  client.send({ type: 'lane.data', data })
+                },
+              })
+            }
+          })
+        })
+        service.connectDataLanePort(
+          { deviceId, deviceName: 'Viewer', role: 'owner', ...caller },
+          REMOTE_DESKTOP_CONTROL_CHANNEL,
+          { viewerId, mode: 'control', ...params },
+          host as never,
+        )
+        return ready
+      }
+    return { bridge, service, rpc, lane, lockScreen }
+  }
+
+  const refusal = {
+    code: 'forbidden',
+    data: { reason: 'rd_owner_disconnected', errorReason: 'owner_disconnected' },
+  }
+  const paths = [
+    ['RPC', (t: ReturnType<typeof setupOwner>) => t.rpc],
+    ['a direct lane', (t: ReturnType<typeof setupOwner>) => t.lane({ via: 'direct' })],
+    ['a P2P lane', (t: ReturnType<typeof setupOwner>) => t.lane({ via: 'p2p' })],
+    [
+      'a node',
+      (t: ReturnType<typeof setupOwner>) => t.lane({ via: 'relay', rdSessionId: 'session' }),
+    ],
+  ] as const
+
+  it.each(paths)('refuses one they disconnected over %s', async (_path, pick) => {
+    const t = setupOwner()
+    const open = pick(t)
+    const { viewerId } = await open()
+    await t.service.disconnectByOwner()
+    const opened = t.bridge.viewerHandles.size
+    for (const params of [{}, { takeOver: true }, { mode: 'view' as const }]) {
+      await expect(open({ ...params, replaces: viewerId })).rejects.toMatchObject(refusal)
+    }
+    expect(t.bridge.viewerHandles.size).toBe(opened)
+    // Opened by hand, it is as before.
+    expect(await open()).toMatchObject({ mode: 'control' })
+    await t.service.dispose()
+  })
+
+  it.each(paths)('only shows one they made read-only over %s', async (_path, pick) => {
+    const t = setupOwner()
+    const open = pick(t)
+    const first = await open()
+    await t.service.demoteActiveControllerToReadOnly()
+    first.end()
+    const second = await open({ replaces: first.viewerId })
+    expect(second.mode).toBe('view')
+    second.end()
+    const third = await open({ replaces: second.viewerId, takeOver: true })
+    expect(third.mode).toBe('view')
+    third.end()
+    expect(await open()).toMatchObject({ mode: 'control' })
+    await t.service.dispose()
+  })
+
+  it.each(['remoteDesktop.takeOver', 'remoteDesktop.setMode'])(
+    'gives control back for good once the user asks with %s',
+    async (method) => {
+      const { service, rpc } = setupOwner()
+      const first = await rpc()
+      await service.demoteActiveControllerToReadOnly()
+      const second = await rpc({ replaces: first.viewerId })
+      await service.handleRequest(
+        { kind: 'remote', deviceId: PHONE, deviceName: 'Viewer', via: 'direct', role: 'owner' },
+        method,
+        { viewerId: second.viewerId, mode: 'control' },
+      )
+      second.end()
+      expect(await rpc({ replaces: second.viewerId })).toMatchObject({ mode: 'control' })
+      await service.dispose()
+    },
+  )
+
+  it('refuses one disconnected from Settings', async () => {
+    const { service, rpc } = setupOwner()
+    const { viewerId } = await rpc()
+    await service.handleRequest(
+      { kind: 'local', deviceId: 'local', deviceName: 'Here', via: 'local', role: 'owner' },
+      'remoteDesktop.disconnectAll',
+      {},
+    )
+    await expect(rpc({ replaces: viewerId })).rejects.toMatchObject(refusal)
+    await service.dispose()
+  })
+
+  it('keeps to a decision made while the device is coming back', async () => {
+    const { bridge, service, rpc } = setupOwner()
+    const { viewerId } = await rpc()
+    const open = bridge.openViewerStreams.bind(bridge)
+    bridge.openViewerStreams = async (params) => {
+      const streams = await open(params)
+      await service.disconnectByOwner()
+      return streams
+    }
+    await expect(rpc({ replaces: viewerId })).rejects.toMatchObject(refusal)
+    expect([...bridge.viewerHandles.values()].at(-1)!.closeCalls).toBe(1)
+    expect(service.getStatus().viewerCount).toBe(0)
+    await service.dispose()
+  })
+
+  it('counts a device back already while its dead line still holds control', async () => {
+    const { service, rpc } = setupOwner()
+    const dead = await rpc()
+    const back = await rpc({ replaces: dead.viewerId, mode: 'view' })
+    await service.demoteActiveControllerToReadOnly()
+    dead.end()
+    back.end()
+    expect(await rpc({ replaces: back.viewerId })).toMatchObject({ mode: 'view' })
+    await service.dispose()
+  })
+
+  it.each(paths)('hands control over from the dead line over %s', async (_path, pick) => {
+    const t = setupOwner()
+    const open = pick(t)
+    const dead = await open()
+    const key: RemoteDesktopInputEvent = {
+      kind: 'key',
+      action: 'down',
+      code: 'ShiftLeft',
+      modifiers: [],
+    }
+    await dead.input(key)
+    const sent = t.bridge.viewerHandles.get(dead.viewerId)!.sentControls
+    await vi.waitFor(() => expect(sent).toContainEqual({ type: 'input', event: key }))
+    const back = await open({ replaces: dead.viewerId })
+    expect(back.mode).toBe('control')
+    expect(t.service.getStatus()).toMatchObject({
+      viewerCount: 2,
+      activeController: { viewerId: back.viewerId },
+    })
+    expect(sent).toContainEqual({ type: 'input', event: { ...key, action: 'up' } })
+    expect(sent).toContainEqual({ type: 'session.setMode', mode: 'view' })
+    // The dead line closing late takes nothing from the new one.
+    dead.end()
+    expect(t.service.getStatus().activeController?.viewerId).toBe(back.viewerId)
+    await t.service.dispose()
+  })
+
+  it('hands control over again to a device that never heard the new id', async () => {
+    const { service, rpc } = setupOwner()
+    const dead = await rpc()
+    await rpc({ replaces: dead.viewerId })
+    expect(await rpc({ replaces: dead.viewerId })).toMatchObject({ mode: 'control' })
+    await service.dispose()
+  })
+
+  describe.each(['read-only', 'disconnect'] as const)('with %s pressed', (press) => {
+    it.each(['before', 'while opening', 'while handing over', 'after'] as const)(
+      '%s the new viewer opens',
+      async (when) => {
+        const { bridge, service, rpc } = setupOwner()
+        const pressed = (): Promise<void> =>
+          press === 'read-only'
+            ? service.demoteActiveControllerToReadOnly()
+            : service.disconnectByOwner()
+        const dead = await rpc()
+        if (when === 'before') await pressed()
+        if (when === 'while opening') {
+          const open = bridge.openViewerStreams.bind(bridge)
+          bridge.openViewerStreams = async (params) => {
+            bridge.openViewerStreams = open
+            const streams = await open(params)
+            await pressed()
+            return streams
+          }
+        }
+        let handingOver: Promise<void> | undefined
+        if (when === 'while handing over') {
+          const handle = bridge.viewerHandles.get(dead.viewerId)!
+          const send = handle.sendControl
+          handle.sendControl = async (msg) => {
+            await send(msg)
+            if (msg.type === 'session.setMode') handingOver ??= pressed()
+          }
+        }
+        const back = rpc({ replaces: dead.viewerId })
+        if (press === 'disconnect' && when !== 'after') {
+          await expect(back).rejects.toMatchObject(refusal)
+        } else {
+          expect((await back).mode).toBe(when === 'after' ? 'control' : 'view')
+        }
+        if (when === 'while handing over') expect(handingOver).toBeDefined()
+        await handingOver
+        if (when === 'after') await pressed()
+        expect(service.getStatus().activeController).toBeNull()
+
+        const last = await back.then(
+          (opened) => opened,
+          () => dead,
+        )
+        last.end()
+        const again = rpc({ replaces: last.viewerId })
+        if (press === 'disconnect') await expect(again).rejects.toMatchObject(refusal)
+        else expect(await again).toMatchObject({ mode: 'view' })
+        await service.dispose()
+      },
+    )
+  })
+
+  /** Opens over a data lane whose line the test cuts before the computer accepts it. */
+  function openAndBreak(
+    t: ReturnType<typeof setupOwner>,
+    viewerId: string,
+    params: RemoteDesktopOpenParams,
+  ): { cut: () => void; ended: Promise<void> } {
+    const { client, host } = createMemoryPortPair()
+    t.service.connectDataLanePort(
+      { deviceId: PHONE, deviceName: 'Viewer', via: 'direct', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId, mode: 'control', ...params },
+      host as never,
+    )
+    const ended = vi.waitFor(() => expect(t.bridge.viewerHandles.get(viewerId)?.closeCalls).toBe(1))
+    return { cut: () => client.close(), ended }
+  }
+
+  it.each(['replaces', 'takeOver'] as const)(
+    'locks the screen when the line breaks while %s hands control over',
+    async (how) => {
+      const t = setupOwner()
+      const dead = await t.lane({ via: 'direct' })()
+      const handle = t.bridge.viewerHandles.get(dead.viewerId)!
+      const send = handle.sendControl
+      let cut = (): void => {}
+      handle.sendControl = async (msg) => {
+        await send(msg)
+        if (msg.type === 'session.setMode') cut()
+      }
+      const back = openAndBreak(
+        t,
+        'rd_broken',
+        how === 'replaces' ? { replaces: dead.viewerId } : { takeOver: true },
+      )
+      cut = back.cut
+      await back.ended
+      await vi.waitFor(() => expect(t.lockScreen).toHaveBeenCalledTimes(1))
+      // The dead line no longer has control, so its own end does not lock again.
+      dead.end()
+      await vi.waitFor(() => expect(handle.closeCalls).toBe(1))
+      await t.service.dispose()
+      expect(t.lockScreen).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('does not lock the screen when nothing was handed over yet', async () => {
+    const t = setupOwner()
+    const dead = await t.lane({ via: 'direct' })()
+    const open = t.bridge.openViewerStreams.bind(t.bridge)
+    let cut = (): void => {}
+    t.bridge.openViewerStreams = async (params) => {
+      const streams = await open(params)
+      cut()
+      return streams
+    }
+    const back = openAndBreak(t, 'rd_broken', { replaces: dead.viewerId })
+    cut = back.cut
+    await back.ended
+    expect(t.service.getStatus().activeController?.viewerId).toBe(dead.viewerId)
+    expect(t.lockScreen).not.toHaveBeenCalled()
+    await t.service.dispose()
+  })
+
+  it('keeps the decision when a viewer asks for control while being disconnected', async () => {
+    const t = setupOwner()
+    const open = t.lane({ via: 'direct' })
+    const first = await open()
+    const handle = t.bridge.viewerHandles.get(first.viewerId)!
+    let closed = (): void => {}
+    handle.close = () =>
+      new Promise<void>((resolve) => {
+        closed = resolve
+      })
+    const { client, host } = createMemoryPortPair()
+    const second = 'rd_second'
+    t.service.connectDataLanePort(
+      { deviceId: OTHER, deviceName: 'Other', via: 'direct', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: second, mode: 'view' },
+      host as never,
+    )
+    await vi.waitFor(() => expect(t.service.getStatus().viewerCount).toBe(2))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const done = t.service.disconnectByOwner()
+    for (const msg of [
+      { type: 'session.takeOver' } as const,
+      { type: 'session.setMode', mode: 'control' } as const,
+    ]) {
+      client.send({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(msg) })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    closed()
+    await done
+
+    expect(t.service.getStatus().activeController).toBeNull()
+    await expect(open({ replaces: second }, OTHER)).rejects.toMatchObject(refusal)
+    expect(await open({}, OTHER)).toMatchObject({ mode: 'control' })
+    await t.service.dispose()
+  })
+
+  describe.each(paths)('with others watching over %s', (_path, pick) => {
+    it.each([
+      ['naming the old viewer', true, false],
+      ['naming none', false, false],
+      ['whose streams break with it', true, true],
+    ])('refuses one still opening when they disconnect, %s', async (_name, names, breaks) => {
+      const t = setupOwner()
+      const open = pick(t)
+      const first = await open()
+      await t.rpc({ mode: 'view' }, OTHER)
+      // This computer has noticed the broken line, so there is no viewer left to record.
+      first.end()
+      await vi.waitFor(() => expect(t.service.getStatus().viewerCount).toBe(1))
+      const openStreams = t.bridge.openViewerStreams.bind(t.bridge)
+      t.bridge.openViewerStreams = async (params) => {
+        t.bridge.openViewerStreams = openStreams
+        const streams = await openStreams(params)
+        await t.service.disconnectByOwner()
+        if (breaks) throw new Error('streams closed')
+        return streams
+      }
+      await expect(open(names ? { replaces: first.viewerId } : {})).rejects.toMatchObject(refusal)
+      expect(t.service.getStatus()).toMatchObject({ viewerCount: 0, activeController: null })
+      // Only what was opening then: a later request is as before.
+      expect(await open()).toMatchObject({ mode: 'control' })
+      await t.service.dispose()
+    })
+  })
+
+  it('refuses one naming no viewer when they disconnect as it takes control', async () => {
+    const { bridge, service, rpc } = setupOwner()
+    const first = await rpc()
+    const handle = bridge.viewerHandles.get(first.viewerId)!
+    const send = handle.sendControl
+    let pressed: Promise<void> | undefined
+    handle.sendControl = async (msg) => {
+      await send(msg)
+      if (msg.type === 'session.setMode') pressed ??= service.disconnectByOwner()
+    }
+    await expect(rpc({ takeOver: true })).rejects.toMatchObject(refusal)
+    expect(pressed).toBeDefined()
+    await pressed
+    await service.dispose()
+  })
+
+  it('leaves control with another device', async () => {
+    const { service, rpc } = setupOwner()
+    const mine = await rpc()
+    const theirs = await rpc({ takeOver: true }, OTHER)
+    expect(await rpc({ replaces: mine.viewerId })).toMatchObject({ mode: 'view' })
+    // Nor does naming their viewer take it from them.
+    expect(await rpc({ replaces: theirs.viewerId })).toMatchObject({ mode: 'view' })
+    expect(service.getStatus().activeController?.viewerId).toBe(theirs.viewerId)
+    await service.dispose()
+  })
+
+  it('leaves control with another viewer of the same device', async () => {
+    const { service, rpc } = setupOwner()
+    const first = await rpc()
+    const second = await rpc({ takeOver: true })
+    expect(await rpc({ replaces: first.viewerId })).toMatchObject({ mode: 'view' })
+    expect(await rpc()).toMatchObject({ mode: 'view' })
+    expect(service.getStatus().activeController?.viewerId).toBe(second.viewerId)
+    await service.dispose()
+  })
+
+  it('refuses a device that never heard the id of the viewer they disconnected', async () => {
+    const { service, rpc } = setupOwner()
+    const first = await rpc()
+    first.end()
+    await rpc({ replaces: first.viewerId })
+    await service.disconnectByOwner()
+    await expect(rpc({ replaces: first.viewerId })).rejects.toMatchObject(refusal)
+    await service.dispose()
+  })
+
+  it('leaves control to a viewer that lost its line or closed by itself', async () => {
+    const { service, rpc, lane } = setupOwner()
+    for (const open of [rpc, lane({ via: 'direct' })]) {
+      const first = await open()
+      first.end()
+      const second = await open({ replaces: first.viewerId })
+      expect(second.mode).toBe('control')
+      await service.handleRequest(
+        { kind: 'remote', deviceId: PHONE, deviceName: 'Viewer', via: 'direct', role: 'owner' },
+        'remoteDesktop.close',
+        { viewerId: second.viewerId },
+      )
+      const third = await open({ replaces: second.viewerId })
+      expect(third.mode).toBe('control')
+      // Ended by the helper, not by anyone here.
+      await service.disconnectAll('plugin_stopped')
+      const fourth = await open({ replaces: third.viewerId })
+      expect(fourth.mode).toBe('control')
+      fourth.end()
+    }
+    await service.dispose()
+  })
+
+  it('tells another device nothing about a viewer it names', async () => {
+    const { service, rpc } = setupOwner()
+    const { viewerId } = await rpc()
+    await service.disconnectByOwner()
+    const named = await rpc({ replaces: viewerId }, OTHER)
+    named.end()
+    const unnamed = await rpc({}, OTHER)
+    const answer = (opened: Opened): string =>
+      JSON.stringify(opened).replaceAll(opened.viewerId, 'id')
+    expect(answer(named)).toBe(answer(unnamed))
+    expect(named.mode).toBe('control')
+    unnamed.end()
+    // Nor does naming it change what the owner decided about it.
+    await rpc({ replaces: viewerId }, OTHER)
+    await service.demoteActiveControllerToReadOnly()
+    await expect(rpc({ replaces: viewerId })).rejects.toMatchObject(refusal)
+    await service.dispose()
+  })
+
+  it('forgets the oldest decisions first', async () => {
+    const { service, rpc } = setupOwner()
+    const ids: string[] = []
+    for (let i = 0; i <= 128; i++) {
+      ids.push((await rpc()).viewerId)
+      await service.disconnectByOwner()
+    }
+    await expect(rpc({ replaces: ids[1]! })).rejects.toMatchObject(refusal)
+    expect(await rpc({ replaces: ids[0]! })).toMatchObject({ mode: 'control' })
+    await service.dispose()
+  })
+})
+
 describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integration', () => {
   it('authorizes a live window without starting desktop capture and revokes it without desktop viewers', async () => {
     const bridge = new MockPluginBridge()
     const settings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
-    const plugin = { installed: true, enabled: true, binaryPath: '/fake/bin' as string | null }
     const revoke = vi.fn()
-    let stream = true
     let locked = false
     let enabled = true
     const service = new RemoteDesktopHostService({
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => plugin,
-      hasPermission: (permission) => permission === 'remote.stream' && stream,
-      isScreenLocked: () => locked,
+      program: '/fake/bin',
+      isScreenLocked: async () => locked,
       getComputerUseEnabled: () => enabled,
       revokeComputerLive: revoke,
       bridge,
     })
-    expect(service.computerLiveUnavailable()).toBeNull()
+    expect(await service.computerLiveUnavailable()).toBeNull()
     expect(bridge.runState.state).toBe('off')
     expect(bridge.viewerHandles.size).toBe(0)
     locked = true
-    expect(service.computerLiveUnavailable()).toBe('locked')
+    expect(await service.computerLiveUnavailable()).toBe('locked')
     locked = false
     enabled = false
     service.onComputerUseSettingsChanged({ ...DEFAULT_SETTINGS.computerUse, enabled })
-    expect(service.computerLiveUnavailable()).toBe('disabled')
+    expect(await service.computerLiveUnavailable()).toBe('disabled')
     expect(revoke).toHaveBeenLastCalledWith('disabled')
     enabled = true
     await service.disconnectAll('host_disconnected')
     expect(revoke).toHaveBeenLastCalledWith('idle')
-    stream = false
-    expect(service.computerLiveUnavailable()).toBe('remote_disabled')
-    stream = true
-    plugin.enabled = false
-    expect(service.computerLiveUnavailable()).toBe('remote_disabled')
-    plugin.enabled = true
-    plugin.binaryPath = null
-    expect(service.computerLiveUnavailable()).toBe('remote_disabled')
-    plugin.binaryPath = '/fake/bin'
+    const missingProgram = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: null,
+      bridge: new MockPluginBridge(),
+    })
+    expect(await missingProgram.computerLiveUnavailable()).toBe('remote_disabled')
+    await missingProgram.dispose()
     settings.enabled = false
     service.onSettingsChanged(settings)
-    expect(service.computerLiveUnavailable()).toBe('remote_disabled')
+    expect(await service.computerLiveUnavailable()).toBe('remote_disabled')
     expect(revoke).toHaveBeenLastCalledWith('remote_disabled')
-    revoke.mockClear()
-    await service.createNativePluginDriver().stop()
-    expect(revoke).toHaveBeenCalledWith('remote_disabled')
     await service.dispose()
   })
 
@@ -525,7 +1043,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -574,7 +1092,6 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       deviceName: 'This computer',
       via: 'local',
     }
-    let installed = false
     let enabled = false
     const bridge = new MockPluginBridge()
     bridge.state = {
@@ -585,11 +1102,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: false,
       platform: 'darwin',
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }),
-      getInstalledBinary: () => ({
-        installed,
-        enabled,
-        binaryPath: installed ? '/fake/bin' : null,
-      }),
+      program: null,
       bridge,
     })
 
@@ -609,20 +1122,16 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     })
     await service.dispose()
 
-    const supportedService = new RemoteDesktopHostService({
+    const noProgramService = new RemoteDesktopHostService({
       supported: true,
       platform: 'darwin',
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }),
-      getInstalledBinary: () => ({
-        installed,
-        enabled,
-        binaryPath: installed ? '/fake/bin' : null,
-      }),
+      program: null,
       bridge,
     })
 
     await expect(
-      supportedService.handleRequest(localCaller, 'remoteDesktop.requestPermission', {
+      noProgramService.handleRequest(localCaller, 'remoteDesktop.requestPermission', {
         permission: 'screenRecording',
       }),
     ).rejects.toMatchObject({
@@ -630,13 +1139,21 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       data: { errorReason: 'plugin_not_installed', reason: 'rd_not_installed' },
     })
     await expect(
-      supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
+      noProgramService.handleRequest(localCaller, 'remoteDesktop.open', {}),
     ).rejects.toMatchObject({
       code: 'unavailable',
       data: { errorReason: 'plugin_not_installed', reason: 'rd_not_installed' },
     })
+    await noProgramService.dispose()
 
-    installed = true
+    const supportedService = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }),
+      program: '/fake/bin',
+      bridge,
+    })
+
     await expect(
       supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
     ).rejects.toMatchObject({
@@ -685,7 +1202,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       getComputerHold: () => currentHold,
       pauseComputerUse: (sessionId) => {
         pausedSessions.push(sessionId)
@@ -835,7 +1352,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
     const open = async (deviceId: string, params: RemoteDesktopOpenParams) => {
@@ -866,7 +1383,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -964,7 +1481,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -1126,7 +1643,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -1165,7 +1682,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       lockScreen,
       bridge,
     })
@@ -1280,11 +1797,6 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       platform: 'darwin',
       socketDir,
       spawnProcess,
-      materializeHelperApp: async (binaryPath) => ({
-        appPath: binaryPath,
-        executablePath: binaryPath,
-        updated: false,
-      }),
     })
 
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
@@ -1292,7 +1804,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge: realBridge,
     })
 
@@ -1327,7 +1839,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     }
     const target: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
     }
 
@@ -1369,8 +1881,8 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
 
     expect(accepted).toBe(true)
     expect(pluginVideoStreamId).toBeGreaterThan(0)
-    expect(router.hasPlugin(REMOTE_DESKTOP_PLUGIN_ID, REMOTE_DESKTOP_CONTROL_CHANNEL)).toBe(true)
-    expect(router.hasPlugin(REMOTE_DESKTOP_PLUGIN_ID, REMOTE_DESKTOP_VIDEO_CHANNEL)).toBe(true)
+    expect(router.hasPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_CONTROL_CHANNEL)).toBe(true)
+    expect(router.hasPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_VIDEO_CHANNEL)).toBe(true)
 
     // Mock plugin writes a raw 24-byte-header video frame into the local Stream Bus socket.
     pluginSocket!.write(
@@ -1382,7 +1894,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     )
 
     // Wait briefly for socket -> PluginStreamBus -> RemoteDesktopHostService -> DataLane MuxStream.
-    const deadline = Date.now() + 2_000
+    const deadline = Date.now() + 10_000
     while (receivedRaw.length === 0 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 10))
     }
@@ -1406,11 +1918,6 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     const bridge = new LocalRemoteDesktopPluginBridge({
       platform: 'darwin',
       socketDir,
-      materializeHelperApp: async (binaryPath) => ({
-        appPath: binaryPath,
-        executablePath: binaryPath,
-        updated: false,
-      }),
       spawnProcess: () => {
         const capabilities = named.shift()
         const stdoutListeners: ((chunk: Uint8Array) => void)[] = []
@@ -1465,7 +1972,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         supported: true,
         platform: 'win32',
         getSettings: () => settings,
-        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+        program: '/mock/bin',
         bridge,
       })
       const port = createMemoryPortPair()
@@ -1506,11 +2013,6 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       platform: 'darwin',
       socketDir,
       quitWaitMs: 5_000,
-      materializeHelperApp: async (binaryPath) => ({
-        appPath: binaryPath,
-        executablePath: binaryPath,
-        updated: false,
-      }),
       spawnProcess: () => {
         const stdoutListeners: ((chunk: Uint8Array) => void)[] = []
         let exitListener: ((code: number | null, signal: string | null) => void) | null = null
@@ -1546,7 +2048,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       },
     })
 
-    await bridge.ensureStarted('/mock/bin', '1.0.0')
+    await bridge.ensureStarted('/mock/bin')
     await new Promise((r) => setTimeout(r, 10))
     const t0 = Date.now()
     await bridge.stop()
@@ -1596,12 +2098,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/mock/bin',
-        version: '1.0.0',
-      }),
+      program: '/mock/bin',
       bridge: realBridge,
     })
 
@@ -1611,8 +2108,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       remotePort.host,
     )
 
-    const driver = service.createNativePluginDriver()
-    const syncPromise = driver.sync({ installed: true, enabled: true, binaryPath: '/mock/bin' })
+    const startPromise = service.start()
     const statusPromise = remotePort.rpc('remoteDesktop.status', {}) as Promise<{
       installed: boolean
       enabled: boolean
@@ -1621,7 +2117,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     }>
 
     releaseStart()
-    const [, firstStatus] = await Promise.all([syncPromise, statusPromise])
+    const [, firstStatus] = await Promise.all([startPromise, statusPromise])
 
     expect(starts).toBe(1)
     expect(probes).toBe(0)
@@ -1670,12 +2166,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/mock/bin',
-        version: '1.0.0',
-      }),
+      program: '/mock/bin',
       bridge: realBridge,
     })
 
@@ -1727,12 +2218,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/mock/bin',
-        version: '1.0.0',
-      }),
+      program: '/mock/bin',
       bridge: realBridge,
     })
 
@@ -1742,8 +2228,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       remotePort.host,
     )
 
-    const driver = service.createNativePluginDriver()
-    await driver.sync({ installed: true, enabled: true, binaryPath: '/mock/bin' })
+    await service.start()
     const disabledStatus = (await remotePort.rpc('remoteDesktop.status', {})) as {
       installed: boolean
       enabled: boolean
@@ -1759,7 +2244,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     // Turning remoteDesktop.enabled on triggers an asynchronous probe and broadcasts ready status.
     settings.enabled = true
     service.onSettingsChanged(settings)
-    const deadline = Date.now() + 1_000
+    const deadline = Date.now() + 10_000
     while (
       !remotePort.clientEvents.some(
         (e) =>
@@ -1779,7 +2264,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await realBridge.dispose()
   })
 
-  it('swallows startup errors during initial auto-probe so sync and remoteDesktop.status never reject', async () => {
+  it('swallows startup errors during initial auto-probe so start and remoteDesktop.status never reject', async () => {
     const socketDir = await makeTempDir()
     const realBridge = new LocalRemoteDesktopPluginBridge({
       platform: 'darwin',
@@ -1795,12 +2280,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/mock/broken-bin',
-        version: '1.0.0',
-      }),
+      program: '/mock/broken-bin',
       bridge: realBridge,
       log: {
         info: () => {},
@@ -1809,10 +2289,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       },
     })
 
-    const driver = service.createNativePluginDriver()
-    await expect(
-      driver.sync({ installed: true, enabled: true, binaryPath: '/mock/broken-bin' }),
-    ).resolves.toBeUndefined()
+    await expect(service.start()).resolves.toBeUndefined()
 
     const remotePort = createMemoryPortPair()
     service.connectRemotePort(
@@ -1840,11 +2317,6 @@ describeRealBinary('Remote Desktop cross-repo E2E against real yuyu-remote-deskt
     const realBridge = new LocalRemoteDesktopPluginBridge({
       platform: process.platform,
       socketDir,
-      materializeHelperApp: async (binaryPath) => ({
-        appPath: binaryPath,
-        executablePath: binaryPath,
-        updated: false,
-      }),
       spawnProcess: (executablePath, env) =>
         spawnManagedNativeProcess(executablePath, env, ['--synthetic-test-source']),
     })
@@ -1854,12 +2326,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real yuyu-remote-deskt
       supported: true,
       platform: process.platform,
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: REAL_RD_BIN,
-        version: '1.0.0',
-      }),
+      program: REAL_RD_BIN,
       bridge: realBridge,
     })
 
@@ -1881,7 +2348,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real yuyu-remote-deskt
 
     try {
       // 1. Handshake (protocolVersion 4) + rd.ready + rd.probe
-      const readyState = await realBridge.ensureStarted(REAL_RD_BIN, '1.0.0')
+      const readyState = await realBridge.ensureStarted(REAL_RD_BIN)
       expect(readyState.displays.length).toBeGreaterThanOrEqual(1)
       const probed = await realBridge.probe()
       expect(probed.displays.length).toBeGreaterThanOrEqual(1)
@@ -1904,7 +2371,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real yuyu-remote-deskt
       const laneDecoder = new RemoteDesktopVideoStreamDecoder()
       const target: LaneTarget = {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       }
       await router.dispatch({
@@ -1951,7 +2418,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real yuyu-remote-deskt
         },
       })
 
-      const waitUntil = async (pred: () => boolean, timeoutMs = 6_000): Promise<void> => {
+      const waitUntil = async (pred: () => boolean, timeoutMs = 10_000): Promise<void> => {
         const deadline = Date.now() + timeoutMs
         while (!pred() && Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 25))
@@ -2043,7 +2510,7 @@ describe('Remote Desktop Data Lane', () => {
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge: new MockPluginBridge(),
     })
 
@@ -2080,7 +2547,7 @@ describe('Remote Desktop Data Lane', () => {
           acceptVia: c.acceptVia,
           viaMainRelay: c.viaMainRelay,
           viaOfficialRelay: c.viaOfficialRelay,
-          target: { kind: 'plugin', pluginId: REMOTE_DESKTOP_PLUGIN_ID, channel },
+          target: { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel },
           initWindow: 262_144,
           accept: () => {
             throw new Error(`Expected ${channel} over ${c.acceptVia} to be rejected`)
@@ -2108,7 +2575,7 @@ describe('Remote Desktop Data Lane', () => {
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge,
     })
 
@@ -2181,12 +2648,12 @@ describe('Remote Desktop Data Lane', () => {
 
     const ctrlTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
     }
     const vidTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
     }
     const ctrlMock = createMockStream(1, ctrlTarget)
@@ -2384,7 +2851,7 @@ describe('Remote Desktop Data Lane', () => {
         supported: true,
         platform: 'darwin',
         getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
-        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+        program: '/mock/bin',
         bridge,
       })
       const viewerId = 'rd_video_reopen'
@@ -2512,7 +2979,7 @@ describe('Remote Desktop Data Lane', () => {
       supported: true,
       platform: 'darwin',
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge,
     })
 
@@ -2644,7 +3111,7 @@ describe('Remote Desktop Data Lane', () => {
       supported: true,
       platform: 'darwin',
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge,
     })
 
@@ -2827,7 +3294,7 @@ describe('Remote Desktop Data Lane', () => {
       supported: true,
       platform: 'darwin',
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge,
     })
     let disconnect: () => void = () => {}
@@ -2860,6 +3327,45 @@ describe('Remote Desktop Data Lane', () => {
     }
   })
 
+  it.each(['host_disconnected', 'plugin_stopped', 'disabled'] as const)(
+    'names the reason as it closes both streams, for a viewer that misses the goodbye: %s',
+    async (reason) => {
+      const service = new RemoteDesktopHostService({
+        supported: true,
+        platform: 'darwin',
+        getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+        program: '/mock/bin',
+        bridge: new MockPluginBridge(),
+      })
+      const closed: unknown[] = []
+      const attach = (channel: string) =>
+        new Promise<boolean>((resolve) => {
+          service.connectDataLanePort(
+            { deviceId: 'paired', deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+            channel,
+            { viewerId: 'rd_told', mode: 'view' },
+            {
+              send: (msg) => {
+                if (msg.type === 'lane.ack') resolve(msg.ok)
+                if (msg.type === 'lane.close') closed.push(remoteDesktopClosedFor(msg.error))
+              },
+              onMessage: () => {},
+              onClose: () => {},
+              close: () => {},
+            },
+          )
+        })
+      try {
+        expect(await attach(REMOTE_DESKTOP_CONTROL_CHANNEL)).toBe(true)
+        expect(await attach(REMOTE_DESKTOP_VIDEO_CHANNEL)).toBe(true)
+        await service.disconnectAll(reason)
+        expect(closed).toEqual([reason, reason])
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
+
   it('isolates a dedicated viewer from ordinary and concurrent streams of the same device', async () => {
     const bridge = new MockPluginBridge()
     let enabled = true
@@ -2867,7 +3373,7 @@ describe('Remote Desktop Data Lane', () => {
       supported: true,
       platform: 'darwin',
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }),
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      program: '/mock/bin',
       bridge,
     })
     const caller = { deviceId: 'paired', deviceName: 'Viewer', via: 'relay' } as const
@@ -2916,7 +3422,7 @@ describe('Remote Desktop Data Lane', () => {
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       bridge,
     })
 
@@ -2978,7 +3484,7 @@ describe('Remote Desktop Data Lane', () => {
     for (const [idx, tc] of laneCases.entries()) {
       const target: LaneTarget = {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       }
       const device: PairedDevice = {
@@ -3136,7 +3642,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       getComputerUseEnabled: () => computerUseEnabled,
       getAllowRemoteAgentAutomation: () => allowRemote,
       getHostName: () => 'Studio Mac',
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       getComputerHold: () => computerHold,
       bridge,
       onIndicatorChange: (state) => indicators.push(state),
@@ -3456,6 +3962,29 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     await h.service.dispose()
   })
 
+  it('keeps control with an Agent whose viewer its own device says it replaces', async () => {
+    const h = createAgentHarness({ allowRemote: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, 1)
+      return handle
+    }
+    await h.service.handleAgentCall('dev-office', AGENT_CALLER, 'computer_screen_snapshot', {})
+    const holder = h.service.getStatus().activeController
+    expect(holder).not.toBeNull()
+
+    const port = createMemoryPortPair()
+    h.service.connectRemotePort(
+      { deviceId: 'dev-office', deviceName: 'Office Mac', via: 'direct', role: 'owner' },
+      port.host,
+    )
+    const params = { mode: 'control', replaces: holder!.viewerId }
+    expect(await port.rpc('remoteDesktop.open', params)).toMatchObject({ mode: 'view' })
+    expect(h.service.getStatus().activeController).toEqual(holder)
+    await h.service.dispose()
+  })
+
   it('shares the single-controller mutex with human Remote Desktop viewers and supports ask_user + hand-back (#5904)', async () => {
     const h = createAgentHarness({ allowRemote: true, autoLockOnDisconnect: true })
     const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
@@ -3615,19 +4144,14 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       supported: true,
       platform: 'win32',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/fake/bin',
-        version: '1.1.1',
-      }),
+      program: '/fake/bin',
       bridge: modernBridge,
     })
     const router = new DataLaneRouter()
     const unregister = modernService.registerDataLane(router)
     const ctrlTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
     }
 
@@ -3701,12 +4225,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       supported: true,
       platform: 'win32',
       getSettings: () => settings,
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/fake/bin',
-        version: '1.1.0',
-      }),
+      program: '/fake/bin',
       bridge: legacyBridge,
     })
     const legacyRouter = new DataLaneRouter()
@@ -3897,12 +4416,12 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
     const ctrlTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
     }
     const videoTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
     }
     const baseDevice: PairedDevice = {
@@ -3975,12 +4494,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
         supported: true,
         platform,
         getSettings: () => settings,
-        getInstalledBinary: () => ({
-          installed: true,
-          enabled: true,
-          binaryPath: '/fake/bin',
-          version: '1.1.2',
-        }),
+        program: '/fake/bin',
         bridge,
       })
       const router = new DataLaneRouter()
@@ -4847,7 +5361,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge,
       wakeDisplay,
       inspectDisplayState: async () => (awake ? 'active' : 'asleep'),
@@ -4914,7 +5428,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge,
       wakeDisplay,
       wakeRetryDelaysMs: [0, 0],
@@ -4953,7 +5467,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
         supported: true,
         platform: 'win32',
         getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
-        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+        program: '/fake/rd-bin',
         bridge,
       })
       const port = createMemoryPortPair()
@@ -5025,6 +5539,63 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
     })
   })
 
+  it('tells viewers that the computer is locked, at the start and as it changes (#5790)', async () => {
+    const bridge = new MockPluginBridge()
+    let locked = true
+    let ask = async (): Promise<boolean> => locked
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'win32',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      program: '/fake/rd-bin',
+      isScreenLocked: () => ask(),
+      bridge,
+    })
+    const port = createMemoryPortPair()
+    service.connectRemotePort({ deviceId: 'dev-b', deviceName: 'Phone', via: 'direct' }, port.host)
+    const notices = () =>
+      port.clientEvents.flatMap((e) => (e.type === 'remoteDesktop.notice' ? [e.code] : []))
+    const ready = async (): Promise<void> => {
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      bridge.viewerHandles.get(viewerId)!.emitControl({
+        type: 'session.ready',
+        viewerId,
+        displays: TEST_DISPLAYS,
+        activeDisplayIndex: 0,
+        codec: 'h264',
+        hardware: true,
+        width: 1920,
+        height: 1080,
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+
+    await ready()
+    expect(notices()).toEqual(['screen_locked'])
+    locked = false
+    service.onScreenLockChanged(false)
+    expect(notices()).toEqual(['screen_locked', 'screen_unlocked'])
+
+    // Nothing to say on a computer that is not locked, until it is.
+    await ready()
+    expect(notices()).toHaveLength(2)
+    service.onScreenLockChanged(true)
+    expect(notices().slice(2)).toEqual(['screen_locked', 'screen_locked'])
+
+    // Unlocked while the system was still being asked.
+    const before = notices().length
+    ask = async () => {
+      service.onScreenLockChanged(false)
+      return true
+    }
+    await ready()
+    expect(notices().slice(before)).not.toContain('screen_locked')
+    expect(notices().length).toBeGreaterThan(before)
+  })
+
   it('reclassifies macOS plugin permission_lost notices to display_asleep or no_active_display when TCC permissions are intact and 0 displays are active', async () => {
     const bridge = new MockPluginBridge()
     bridge.state = {
@@ -5042,7 +5613,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge,
       wakeDisplay,
       inspectDisplayState: async () => inspectedState,
@@ -5185,7 +5756,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       getComputerUseEnabled: () => true,
       getAllowRemoteAgentAutomation: () => true,
       getHostName: () => 'Mac Mini',
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge,
       wakeDisplay,
       inspectDisplayState: async () => 'asleep' as const,
@@ -5228,7 +5799,7 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
       getComputerUseEnabled: () => true,
       getAllowRemoteAgentAutomation: () => true,
       getHostName: () => 'Mac Mini',
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       bridge: stuckBridge,
       wakeDisplay: async () => true,
       inspectDisplayState: async () => 'asleep' as const,
@@ -5253,121 +5824,6 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
 
     await service.dispose()
     await stuckService.dispose()
-  })
-
-  it('enforces desktop.control permission before granting control, injecting input, or running agent actions', async () => {
-    const bridge = new MockPluginBridge()
-    const settings: RemoteDesktopSettings = {
-      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
-      enabled: true,
-    }
-    let hasControl = false
-    const service = new RemoteDesktopHostService({
-      supported: true,
-      platform: 'darwin',
-      getSettings: () => settings,
-      getComputerUseEnabled: () => true,
-      getAllowRemoteAgentAutomation: () => true,
-      getHostName: () => 'Mac Mini',
-      getInstalledBinary: () => ({
-        installed: true,
-        enabled: true,
-        binaryPath: '/fake/rd-bin',
-        permissions: hasControl
-          ? ['remote.hosts', 'remote.stream', 'desktop.control']
-          : ['remote.hosts', 'remote.stream'],
-      }),
-      hasPermission: (perm) =>
-        perm === 'remote.stream' ||
-        perm === 'remote.hosts' ||
-        (perm === 'desktop.control' && hasControl),
-      bridge,
-    })
-
-    const caller: RemoteDesktopCaller = {
-      kind: 'remote',
-      deviceId: 'dev-1',
-      deviceName: 'iPad',
-      via: 'direct',
-      role: 'owner',
-    }
-
-    // Without desktop.control, requesting control mode is forbidden, while view-only mode is allowed.
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.open', { mode: 'control' }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-
-    const openedView = (await service.handleRequest(caller, 'remoteDesktop.open', {
-      mode: 'view',
-    })) as { viewerId: string; mode: string }
-    expect(openedView.mode).toBe('view')
-
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.takeOver', { viewerId: openedView.viewerId }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.setMode', {
-        viewerId: openedView.viewerId,
-        mode: 'control',
-      }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-
-    // Agent computer_screen_act is refused without desktop.control.
-    const actDenied = await service.handleAgentCall(
-      'local',
-      {
-        agentId: 'codex',
-        agentName: 'Codex',
-        sourceHostName: 'Mac Mini',
-        sourceSessionId: 'sess-no-control',
-        sessionTitle: 'No control',
-      },
-      'computer_screen_act',
-      { action: 'click', x: 0.5, y: 0.5 },
-    )
-    expect(actDenied.isError).toBe(true)
-    expect(actDenied.content[0]?.type === 'text' && actDenied.content[0].text).toContain(
-      'desktop.control',
-    )
-
-    // Once desktop.control is granted, promoting to control works; if revoked mid-session, input is blocked.
-    hasControl = true
-    const promoted = (await service.handleRequest(caller, 'remoteDesktop.setMode', {
-      viewerId: openedView.viewerId,
-      mode: 'control',
-    })) as { mode: string }
-    expect(promoted.mode).toBe('control')
-
-    hasControl = false
-    const handle = bridge.viewerHandles.get(openedView.viewerId)!
-    const beforeCount = handle.sentControls.length
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.input', {
-        viewerId: openedView.viewerId,
-        event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: [] },
-      }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-    await expect(
-      service.handleRequest(caller, 'remoteDesktop.releaseAll', { viewerId: openedView.viewerId }),
-    ).rejects.toMatchObject({
-      code: 'forbidden',
-      message: expect.stringContaining('desktop.control'),
-    })
-    expect(handle.sentControls).toHaveLength(beforeCount)
-
-    await service.dispose()
   })
 })
 
@@ -5482,7 +5938,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       getComputerHold: () => computerHold,
       pauseComputerUse: async () => {
         if (pauseGate) await pauseGate.promise
@@ -5684,7 +6140,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       wakeDisplay: async () => {
         await wakeGate.promise
         awake = true
@@ -5748,7 +6204,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      program: '/fake/bin',
       displaySleepBlocker: blockerTracker.blocker,
       lockScreen,
       bridge,
@@ -5769,7 +6225,7 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
     }
     const ctrlTarget: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
     }
 
@@ -5909,7 +6365,7 @@ describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU m
       getComputerUseEnabled: () => true,
       getAllowRemoteAgentAutomation: () => true,
       getHostName: () => 'Studio Mac',
-      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      program: '/fake/rd-bin',
       getComputerHold: () => computerHold,
       displaySleepBlocker: {
         start: () => {

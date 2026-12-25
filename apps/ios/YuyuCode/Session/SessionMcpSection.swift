@@ -29,7 +29,6 @@ struct SessionMcpSection: View {
     VStack(spacing: 0) {
       if !changed.isEmpty || !(servers ?? []).isEmpty {
         ContextSection(
-          icon: AnyView(Image(icon: .mcp)),
           title: Text(
             "\(Text("MCP servers")) \(Text(verbatim: servers.map { String($0.count) } ?? "").fontWeight(.regular).foregroundStyle(Palette.ink3))"
           ),
@@ -71,7 +70,7 @@ struct SessionMcpSection: View {
     .sheet(item: $reviewing) { server in
       McpToolReviewSheet(host: host, serverId: server.serverId, title: server.title, changes: server.changes)
     }
-    .sheet(item: $signingIn) { server in
+    .drawer(item: $signingIn) { server in
       SessionMcpSignIn(host: host, server: server)
     }
   }
@@ -92,13 +91,12 @@ struct SessionMcpSection: View {
         Task { await apply() }
       } label: {
         if applying {
-          ProgressView().controlSize(.small)
+          ProgressView().controlSize(.small).loadingInk(Palette.primaryInk)
         } else {
           Text("Use now").foregroundStyle(Palette.primaryInk)
         }
       }
       .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
-      .tint(Palette.primaryInk)
       .foregroundStyle(Palette.primaryInk)
       .disabled(applying || !idle || !host.state.isConnected)
     }
@@ -238,7 +236,6 @@ private struct SessionMcpRow: View {
     } else {
       HStack(spacing: 5) {
         if let state {
-          Circle().fill(state.dot).frame(width: 7, height: 7)
           Text(verbatim: state.text).foregroundStyle(state.ink).layoutPriority(1)
         }
         Text(verbatim: rest).foregroundStyle(Palette.ink3)
@@ -249,14 +246,15 @@ private struct SessionMcpRow: View {
   }
 
   /// The state in a few words, the reason itself for one that failed.
-  private var state: (text: String, ink: Color, dot: Color)? {
+  private var state: (text: String, ink: Color)? {
     switch server.state {
-    case .running: (String(localized: "Connected"), Palette.success, Palette.ok)
-    case .idle: (String(localized: "Idle"), Palette.ink3, Palette.faint)
-    case .starting: (String(localized: "Starting…"), Palette.primaryInk, Palette.control)
-    case .needsSignIn: (String(localized: "Needs sign-in"), Palette.warning, Palette.limitWarn)
-    case .byAgent: (String(localized: "Run by the agent"), Palette.ink3, Palette.faint)
-    case .error(let reason): (reason, Palette.danger, Palette.limitBad)
+    case .running: (String(localized: "Connected"), Palette.success)
+    case .idle: (String(localized: "Idle"), Palette.ink3)
+    case .starting: (String(localized: "Starting…"), Palette.primaryInk)
+    case .needsSignIn: (String(localized: "Needs sign-in"), Palette.warning)
+    case .byAgent: (String(localized: "Run by the agent"), Palette.ink3)
+    case .error(let reason): (reason, Palette.danger)
+    case .keysHeld: (McpWords.keysHeld, Palette.warning)
     case .other: nil
     }
   }
@@ -266,6 +264,9 @@ private struct SessionMcpRow: View {
     var parts: [String] = []
     if server.state == .needsSignIn && !signsInHere && !server.project {
       parts.append(String(localized: "Sign in on \(computer)"))
+    }
+    if server.state == .keysHeld {
+      parts.append(String(localized: "Confirm them on \(computer)", table: "Yuyu"))
     }
     if let tools = server.tools { parts.append(String(localized: "\(tools) tools")) }
     if let tokens = server.tokens {
@@ -287,34 +288,23 @@ private struct SessionMcpRow: View {
     } else if server.state == .needsSignIn && signsInHere && !server.project {
       button(Text("Sign in")) { act(.signIn) }
     } else {
-      Menu {
-        Button {
-          act(.reconnect)
-        } label: {
-          Label("Reconnect", image: .refresh)
-        }
-        .disabled(!server.routed)
-        Button {
-          act(.turnOff)
-        } label: {
-          Label("Turn off for this session", image: .power)
-        }
-        .disabled(!server.routed)
-        if !server.project {
-          Button {
-            act(.open)
-          } label: {
-            Label("Open server page", image: .external)
-          }
-        }
-      } label: {
+      PopButton(items: {
+        [
+          .row(String(localized: "Reconnect"), icon: .refresh, disabled: !server.routed) { act(.reconnect) },
+          .row(String(localized: "Turn off for this session"), icon: .power, disabled: !server.routed) {
+            act(.turnOff)
+          },
+        ]
+          + (server.project
+            ? [] : [.row(String(localized: "Open server page"), icon: .external) { act(.open) }])
+      }) {
         Image(icon: .more)
           .font(Typography.icon(18))
           .foregroundStyle(Palette.ink3)
           .frame(width: 30, height: 30)
           .contentShape(Rectangle())
       }
-      .menuOrder(.fixed)
+      .buttonStyle(.plain)
       .accessibilityLabel(Text("More for \(server.name)"))
     }
   }
@@ -344,7 +334,7 @@ private struct McpServerTile: View {
   private var art: MarketTileArt {
     if let mark = BrandMark.named(server.name) { return .mark(mark) }
     if let url = siteURL, let icon = SiteIcons.shared.icon(for: url) { return .site(icon) }
-    return .tinted(MarketTileArt.server, MarketHue.of(server.serverId))
+    return .glyph(MarketTileArt.server)
   }
 }
 
@@ -358,7 +348,7 @@ private struct SessionMcpSignIn: View {
   init(host: HostModel, server: MarketServer) {
     self.host = host
     self.server = server
-    _model = State(initialValue: MarketplaceModel(host: host))
+    _model = State(initialValue: MarketplaceModel.of(host))
   }
 
   var body: some View {

@@ -13,11 +13,13 @@ struct RemoteDesktopView: View {
   @AppStorage("remoteDesktop.touchMode") private var touchMode = RemoteDesktopTouchMode.platformDefault
   @AppStorage("remoteDesktop.pointerSpeed") private var pointerSpeed = 1.0
   @AppStorage("remoteDesktop.mouseButtons") private var showsMouseKeys = true
+  @AppStorage("remoteDesktop.latency") private var showsLatency = true
   @State private var stream: RemoteDesktopStream
   @State private var viewport = RemoteDesktopViewport()
   /// Until the window tells, both sides stay clear of a camera cutout.
   @State private var cutoutOnRight = true
   @State private var panelOpen = false
+  @State private var showsDiagnostics = false
   @State private var typing = false
   @State private var keyboardTop: CGFloat?
   @State private var dictating = false
@@ -39,7 +41,7 @@ struct RemoteDesktopView: View {
 
   var body: some View {
     ZStack {
-      Color.black.ignoresSafeArea()
+      Color(red: 0.043, green: 0.047, blue: 0.055).ignoresSafeArea()
 
       GeometryReader { proxy in
         let layout = layout(in: proxy)
@@ -73,6 +75,9 @@ struct RemoteDesktopView: View {
       if next == .inactive { stream.releaseInput() }
       stream.setSceneActive(next != .background)
     }
+    .onChange(of: host.app?.networkChanges) { _, _ in
+      stream.networkChanged()
+    }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.pendingNodeName != nil { disconnectAndClose() }
     }
@@ -100,7 +105,8 @@ struct RemoteDesktopView: View {
       size: CGSize(
         width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom),
       safe: .init(top: safe.top, left: safe.leading, bottom: safe.bottom, right: safe.trailing),
-      video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight)
+      video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight,
+      showsLatency: showsLatency)
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
@@ -117,6 +123,7 @@ struct RemoteDesktopView: View {
         cursor: stream.cursor,
         cursorIncluded: stream.cursorIncluded,
         canControl: stream.canControl,
+        countsClicks: stream.countsClicks,
         hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
         showsMouseKeys: showsMouseKeys,
         keyboardTop: keyboardTop,
@@ -133,6 +140,16 @@ struct RemoteDesktopView: View {
 
       if panelOpen { panelCloser }
 
+      if showsLatency, !showsRouteCard {
+        RemoteDesktopLatencyLabel(
+          stream: stream, layout: layout, picture: pictureUnderLatency(layout), onTap: toggleDiagnostics
+        )
+        .disabled(dictating)
+        .offset(x: layout.latency.minX, y: layout.latency.minY)
+        // Sideways it is on the toolbar's ground.
+        .zIndex(sideways ? 1 : 0)
+      }
+
       if !typing, !dictating {
         RemoteDesktopToolbar(
           layout: layout, overPicture: layout.toolbarCoversPicture(in: viewport), canControl: stream.canControl,
@@ -145,8 +162,9 @@ struct RemoteDesktopView: View {
         if panelOpen {
           RemoteDesktopPanel(
             host: host, layout: layout, stream: stream, touchMode: $touchMode, pointerSpeed: $pointerSpeed,
-            showsMouseKeys: $showsMouseKeys, onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil,
-            onRotate: rotate, onVoice: dictate, onDisconnect: disconnectAndClose, onClose: closePanel
+            showsMouseKeys: $showsMouseKeys, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
+            onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil, onRotate: rotate, onVoice: dictate,
+            onDisconnect: disconnectAndClose, onClose: closePanel
           )
           .transition(reduceMotion ? .opacity : .move(edge: layout.form == .upright ? .bottom : .trailing))
         }
@@ -162,6 +180,18 @@ struct RemoteDesktopView: View {
     .animation(motion, value: stream.canControl)
   }
 
+  /// Where a finger around the delay is the computer's, from where the delay stands: nowhere while it is
+  /// in the toolbar.
+  private func pictureUnderLatency(_ layout: RemoteDesktopLayout) -> CGRect? {
+    var picture = layout.picture(in: viewport)
+    if layout.form == .sideways {
+      guard typing || dictating else { return nil }
+      // The keyboard lifts it to the top of the screen.
+      picture = picture.union(CGRect(x: picture.minX, y: 0, width: picture.width, height: 0))
+    }
+    return picture.offsetBy(dx: -layout.latency.minX, dy: -layout.latency.minY)
+  }
+
   /// The computer's picture closes the panel over it, by a tap or a slide, and hears nothing of it.
   private var panelCloser: some View {
     Color.clear
@@ -175,6 +205,7 @@ struct RemoteDesktopView: View {
 
   private func tap(_ item: RemoteDesktopToolbar.Item) {
     guard item == .controls || stream.canControl else { return explain() }
+    if item == .controls, !panelOpen { showsDiagnostics = false }
     withAnimation(motion) {
       panelOpen = item == .controls && !panelOpen
       typing = item == .keyboard
@@ -183,6 +214,15 @@ struct RemoteDesktopView: View {
     case .allWindows: stream.sendMacro(.allWindows)
     case .desktop: stream.sendMacro(.desktop)
     case .keyboard, .controls: break
+    }
+  }
+
+  /// Opens the panel at how the stream does. A second tap closes it, as one on the picture does.
+  private func toggleDiagnostics() {
+    withAnimation(motion) {
+      typing = false
+      panelOpen = !(panelOpen && showsDiagnostics)
+      showsDiagnostics = true
     }
   }
 
@@ -230,6 +270,12 @@ struct RemoteDesktopView: View {
   private func notices(_ layout: RemoteDesktopLayout) -> some View {
     let room = layout.free
     let width = panelOpen && layout.form != .upright ? layout.panel.minX - room.minX : room.width
+    let widest = min(480, width - 24)
+    let column = CGRect(x: room.minX + (width - widest) / 2, y: room.minY, width: widest, height: room.height)
+    let latency = CGRect(
+      origin: layout.latency.origin, size: CGSize(width: Font.desktopSpace(164), height: RemoteDesktopLayout.touch))
+    // Under the delay unless it stands beside them.
+    let top = showsLatency && latency.intersects(column) ? latency.maxY : room.minY
     return VStack(spacing: 6) {
       if let hint {
         Text(verbatim: hint.text)
@@ -255,7 +301,7 @@ struct RemoteDesktopView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
       }
 
-      if let sent = stream.notice {
+      if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd {
         notice(Text(verbatim: noticeText(sent)), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
           .transition(.move(edge: .top).combined(with: .opacity))
       }
@@ -274,7 +320,7 @@ struct RemoteDesktopView: View {
     .padding(.horizontal, 12)
     .padding(.top, 8)
     .frame(width: max(0, width), alignment: .top)
-    .offset(x: room.minX, y: room.minY)
+    .offset(x: room.minX, y: top)
     .animation(motion, value: stream.agentOperator?.sessionId)
     .animation(motion, value: stream.notice?.id)
     .animation(motion, value: rotationRefused)
@@ -384,7 +430,7 @@ struct RemoteDesktopView: View {
   }
 
   @ViewBuilder private func progress(_ text: Text) -> some View {
-    ProgressView().tint(.white)
+    ProgressView().loadingInk(.white)
     stateText(text)
   }
 
@@ -406,7 +452,7 @@ struct RemoteDesktopView: View {
         .multilineTextAlignment(.center)
       VStack(alignment: .leading, spacing: 8) {
         Text(
-          "Direct and P2P are unavailable. This sponsored node can forward your end-to-end encrypted video. It sees connection addresses, times and traffic volume, but cannot see your screen.",
+          "When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.",
           tableName: "Yuyu")
         Text(
           "To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.", tableName: "Yuyu")
@@ -415,7 +461,7 @@ struct RemoteDesktopView: View {
       .foregroundStyle(.white.opacity(0.85))
       .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 12) {
-        cardButton(Text("Cancel"), action: disconnectAndClose)
+        cardButton(Text("Don’t use")) { stream.declineNode() }
         cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) { stream.resolveNodeApproval(true) }
       }
     }
@@ -555,7 +601,29 @@ struct RemoteDesktopView: View {
       return RemoteDesktopText.string("The display on \(host.displayName) is asleep and could not be woken.")
     case .noActiveDisplay:
       return RemoteDesktopText.string("No active display is available on \(host.displayName).")
-    case .unknown:
+    case .screenSaverViewOnly:
+      return String(
+        localized:
+          "The screen saver on \(host.displayName) is on. This device only watches, so Kettu leaves it on. Turn off Only watch to close it, or wait: the picture appears by itself when it ends."
+      )
+    case .screenSaverProtected:
+      return String(
+        localized:
+          "The screen saver on \(host.displayName) is on and asks for a sign-in there, so Kettu can’t close it. The picture appears by itself once someone signs in."
+      )
+    case .screenSaverActive:
+      return String(
+        localized:
+          "The screen saver on \(host.displayName) is on and Kettu couldn’t close it. The picture appears by itself when it ends."
+      )
+    case .screenLocked:
+      return String(localized: "\(host.displayName) is locked. Unlock it at the computer itself.")
+    case .displayWaiting:
+      return String(localized: "Waiting for this display's picture…")
+    case .unknown where !notice.isOwn:
+      return String(
+        localized: "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.")
+    case .uipiCleared, .screenSaverCleared, .screenUnlocked, .displayReady, .unknown:
       return notice.message.isEmpty ? notice.rawCode : notice.message
     }
   }
@@ -563,15 +631,15 @@ struct RemoteDesktopView: View {
   private func closeReasonText(_ reason: RemoteDesktopCloseReason) -> String {
     switch reason {
     case .hostDisconnected:
-      String(localized: "Disconnected from \(host.displayName).")
+      HostMessage("rd_owner_disconnected").text ?? String(localized: "Disconnected from \(host.displayName).")
     case .kickedByOwner:
-      String(localized: "Session was ended on \(host.displayName).")
+      String(localized: "It was ended on \(host.displayName).")
     case .pluginStopped:
-      String(localized: "Remote desktop stopped on \(host.displayName).")
+      String(localized: "Its screen stopped being shared on \(host.displayName).")
     case .disabled:
-      String(localized: "Remote desktop was turned off on \(host.displayName).")
+      String(localized: "Remote Desktop was turned off on \(host.displayName).")
     case .unknown:
-      String(localized: "Remote desktop session ended.")
+      String(localized: "The connection ended.")
     }
   }
 }

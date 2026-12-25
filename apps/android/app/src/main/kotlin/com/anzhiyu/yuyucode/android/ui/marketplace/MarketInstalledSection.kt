@@ -626,11 +626,7 @@ private fun UpdatesSummaryRow(
     onUpdateAll: () -> Unit,
 ) {
     val colors = Palette.colors
-    val title = if (updates.size == 1) {
-        YuyuStrings.t("1 update")
-    } else {
-        YuyuStrings.tf("%lld updates", updates.size)
-    }
+    val title = YuyuStrings.tf("%lld updates", updates.size)
     val names = updates.map { it.name }.take(4).joinToString(", ")
     Row(
         modifier = Modifier
@@ -885,16 +881,13 @@ private fun InstalledMcpCardRow(
     val changeCount = toolChanges?.count ?: 0
     val shownCheck = McpCheck.shown(check = check, oauth = server.spec.oauthFlow != null, connection = connection)
     val warningText = when {
+        server.on && shownCheck is McpCheck.KeysHeld -> YuyuStrings.t("Keys not confirmed")
         needsSignIn -> if (connection is MarketConnection.NeedsReconnect) {
             YuyuStrings.t("Sign-in expired")
         } else {
             YuyuStrings.t("Needs sign-in")
         }
-        changeCount > 0 -> if (changeCount == 1) {
-            YuyuStrings.t("1 tool changed")
-        } else {
-            YuyuStrings.tf("%lld tools changed", changeCount)
-        }
+        changeCount > 0 -> YuyuStrings.tf("%lld tools changed", changeCount)
         else -> null
     }
     val subText = when {

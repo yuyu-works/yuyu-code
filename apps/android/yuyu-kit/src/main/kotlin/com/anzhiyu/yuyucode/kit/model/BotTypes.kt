@@ -221,7 +221,7 @@ enum class BotAvatarOutfit(val rawValue: String) {
     }
 }
 
-/** Bot avatar descriptor: bundled origami preset, monogram tile, or custom uploaded image. */
+/** Bot avatar descriptor: bundled origami preset, monogram tile, uploaded image, or an avatar from an installed pack. */
 @Serializable(with = BotAvatarSerializer::class)
 sealed class BotAvatar {
     @Serializable
@@ -259,6 +259,36 @@ sealed class BotAvatar {
         val crop: Crop? = null,
     ) : BotAvatar()
 
+    /**
+     * An avatar from an avatar pack on the computer. [json] is kept as received, so the moving
+     * parts this app does not draw survive when the avatar is sent back.
+     */
+    data class Pack(val json: JsonObject) : BotAvatar() {
+        /** The still idle image. The host names it after its content, so a changed avatar has a new name. */
+        val file: String
+            get() = json.str("file")?.takeIf { it.isNotBlank() }
+                ?: (json["stateFiles"] as? JsonObject)?.str("idle").orEmpty()
+
+        /** Tile behind the image: the chosen palette for a tinted avatar, neutral for one that fills the tile. */
+        val tilePalette: BotAvatarPalette
+            get() = if (json.str("mode") == "tinted") {
+                BotAvatarPalette.fromRaw(json.str("palette"))
+            } else {
+                BotAvatarPalette.SLATE
+            }
+    }
+
+    /** An avatar kind this app does not know yet: drawn as the Bot's initials and kept as received. */
+    data class Unknown(val json: JsonObject) : BotAvatar()
+
+    /** Name of the image to read from the computer, or null for an avatar that is drawn here. */
+    val imageFile: String?
+        get() = when (this) {
+            is Image -> file
+            is Pack -> file
+            is Preset, is Monogram, is Unknown -> null
+        }?.trim()?.takeIf { it.isNotEmpty() }
+
     companion object {
         /** Computed on access to avoid initializing `BotAvatar.Preset` during `BotAvatar.<clinit>`. */
         val DEFAULT: BotAvatar
@@ -290,6 +320,8 @@ private object BotAvatarSerializer : KSerializer<BotAvatar> {
                 put("file", value.file)
                 value.crop?.let { put("crop", ModelJson.encodeToJsonElement(it)) }
             }
+            is BotAvatar.Pack -> value.json
+            is BotAvatar.Unknown -> value.json
         }
         jsonEncoder.encodeJsonElement(obj)
     }
@@ -299,7 +331,7 @@ private object BotAvatarSerializer : KSerializer<BotAvatar> {
             ?: throw SerializationException("BotAvatar supports JSON decoding only")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject
             ?: return BotAvatar.DEFAULT
-        return when (obj.str("kind")) {
+        return when (obj.str("kind")?.trim().orEmpty()) {
             "monogram" -> BotAvatar.Monogram(
                 text = obj.str("text")?.takeIf { it.isNotBlank() } ?: "B",
                 palette = BotAvatarPalette.fromRaw(obj.str("palette")),
@@ -310,13 +342,15 @@ private object BotAvatarSerializer : KSerializer<BotAvatar> {
                     runCatching { ModelJson.decodeFromJsonElement<BotAvatar.Crop>(it) }.getOrNull()
                 },
             )
-            else -> BotAvatar.Preset(
+            "pack" -> BotAvatar.Pack(obj)
+            "preset", "" -> BotAvatar.Preset(
                 preset = BotAvatarPreset.fromRaw(obj.str("preset")),
                 palette = BotAvatarPalette.fromRaw(obj.str("palette")),
                 // One that is not an id is dropped, as the host drops it, rather than the avatar.
                 set = obj.str("set")?.takeIf(::isAvatarLookId),
                 outfit = obj.str("outfit")?.takeIf(::isAvatarLookId),
             )
+            else -> BotAvatar.Unknown(obj)
         }
     }
 
@@ -980,20 +1014,23 @@ data class BotLimits(
     val timeLimitMinutes: Int? = null,
     /** 无人值守来回唤醒次数上限；null 表示无限制。 */
     val maxUnattendedRounds: Int? = null,
+    /** 无活动自动停止上限（分钟）；null 或缺省表示无限制。 */
+    val inactivityLimitMinutes: Int? = null,
 ) {
     /**
      * 显式编码四个限额字段（null 编码为 JsonNull），避免 `YuyuJson` / `ModelJson` 的
      * `explicitNulls = false` 在用户从有限值改回「无限制（null）」时丢弃该字段。
      */
-    fun toJsonObject(): JsonObject = jsonObjNullable(
-        "maxConcurrent" to maxConcurrent,
-        "maxDaily" to maxDaily,
-        "timeLimitMinutes" to timeLimitMinutes,
-        "maxUnattendedRounds" to maxUnattendedRounds,
-    )
+    fun toJsonObject(): JsonObject = buildJsonObject {
+        if (maxConcurrent == null) put("maxConcurrent", JsonNull) else put("maxConcurrent", maxConcurrent)
+        if (maxDaily == null) put("maxDaily", JsonNull) else put("maxDaily", maxDaily)
+        if (timeLimitMinutes == null) put("timeLimitMinutes", JsonNull) else put("timeLimitMinutes", timeLimitMinutes)
+        if (maxUnattendedRounds == null) put("maxUnattendedRounds", JsonNull) else put("maxUnattendedRounds", maxUnattendedRounds)
+        if (inactivityLimitMinutes != null) put("inactivityLimitMinutes", inactivityLimitMinutes)
+    }
 
     companion object {
-        /** 默认配置：四项限额全部无限制（null）。 */
+        /** 默认配置：各项限额全部无限制（null）。 */
         val STANDARD: BotLimits = BotLimits()
     }
 }
@@ -1910,6 +1947,45 @@ private object BotHandoffStatusSerializer : KSerializer<BotHandoffEntry.Status> 
         BotHandoffEntry.Status.fromRaw(decoder.decodeString())
 }
 
+/** A skill or MCP server carried by a Bot in its own list (`ownTools`). */
+@Serializable
+data class BotToolItem(
+    val kind: Kind = Kind.SKILL,
+    val id: String = "",
+    val name: String = "",
+    val title: String? = null,
+    val source: String = "",
+    val via: String? = null,
+) {
+    val displayLabel: String
+        get() = title?.takeIf { it.isNotBlank() } ?: name.ifBlank { id }
+
+    val identityKey: String
+        get() = "${kind.rawValue}:$id"
+
+    @Serializable(with = BotToolKindSerializer::class)
+    enum class Kind(val rawValue: String) {
+        SKILL("skill"),
+        MCP("mcp");
+
+        companion object {
+            fun fromRaw(raw: String?): Kind =
+                entries.firstOrNull { it.rawValue == raw } ?: SKILL
+        }
+    }
+}
+
+private object BotToolKindSerializer : KSerializer<BotToolItem.Kind> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("BotToolKind", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: BotToolItem.Kind) =
+        encoder.encodeString(value.rawValue)
+
+    override fun deserialize(decoder: Decoder): BotToolItem.Kind =
+        BotToolItem.Kind.fromRaw(decoder.decodeString())
+}
+
 /** Confirmation card proposed by an agent to create, update, or delete a Bot or edit ROLE.md. */
 @Serializable
 data class BotChangeEntry(
@@ -1924,6 +2000,8 @@ data class BotChangeEntry(
     val outcome: Outcome? = null,
     val device: FromDevice? = null,
     val after: String? = null,
+    @kotlinx.serialization.Transient
+    val hasUnknownFieldDiff: Boolean = false,
 ) {
     @Serializable(with = BotChangeActionSerializer::class)
     enum class Action(val rawValue: String) {
@@ -1958,6 +2036,9 @@ data class BotChangeEntry(
         val targets: List<BotTargetRef> = emptyList(),
         val scope: PermissionScope = PermissionScope.STANDARD,
         val limits: BotLimits = BotLimits.STANDARD,
+        val showWorkInProjects: Boolean? = null,
+        val ownTools: List<BotToolItem>? = null,
+        val installedTools: Boolean? = null,
         val roleMarkdown: String? = null,
         val keepSessions: Boolean? = null,
     )

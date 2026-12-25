@@ -368,20 +368,8 @@ fun BotQuickDispatchSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     YuyuIconView(icon = YuyuIcon.Shield, size = 15.dp, tint = colors.ink3)
-                    // 仅在用户主动设置限额时展示 `/ max` 与单次时限，默认无限制只展示权限级别与今日计数
-                    val capSummary = buildList {
-                        add(YuyuStrings.t(capInfo.canonicalLevelTitle))
-                        val dailyCap = capInfo.maxDaily
-                        if (dailyCap != null) {
-                            add(YuyuStrings.tf("%lld/%lld today", capInfo.todayCount.toLong(), dailyCap.toLong()))
-                        } else {
-                            add(YuyuStrings.tf("Today %lld", capInfo.todayCount.toLong()))
-                        }
-                        val timeCap = capInfo.timeLimitMinutes
-                        if (timeCap != null) {
-                            add(YuyuStrings.tf("%lldm limit", timeCap.toLong()))
-                        }
-                    }.joinToString(" · ")
+                    // Only show daily usage when a daily limit is configured (matching iOS & HarmonyOS).
+                    val capSummary = formatQuickDispatchCapSummary(capInfo)
                     Text(
                         text = capSummary,
                         style = YuyuType.tag,
@@ -429,3 +417,15 @@ fun BotQuickDispatchSheet(
         }
     }
 }
+
+internal fun formatQuickDispatchCapSummary(capInfo: BotPermissionCapInfo): String = buildList {
+    add(YuyuStrings.t(capInfo.canonicalLevelTitle))
+    val dailyCap = capInfo.maxDaily
+    if (dailyCap != null) {
+        add(YuyuStrings.tf("%lld/%lld today", capInfo.todayCount.toLong(), dailyCap.toLong()))
+    }
+    val timeCap = capInfo.timeLimitMinutes
+    if (timeCap != null) {
+        add(YuyuStrings.tf("%lldm limit", timeCap.toLong()))
+    }
+}.joinToString(" · ")

@@ -55,6 +55,7 @@ struct HostFolderBrowser: View {
           next?(folder.path) { dismiss() }
         }
     }
+    .progressViewStyle(.dots)
     .presentationDetents([.large])
     .task(id: platform) {
       await probeDrivesIfNeeded()
@@ -636,7 +637,7 @@ private struct HostFolderPage: View {
         open()
       } label: {
         HStack(spacing: 8) {
-          if opening { ProgressView().tint(Palette.primaryInk) }
+          if opening { ProgressView() }
           Text(action.shown)
         }
       }

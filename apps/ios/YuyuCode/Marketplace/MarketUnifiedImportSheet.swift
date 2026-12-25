@@ -264,10 +264,10 @@ struct MarketUnifiedImportSheet: View {
     }
 
     if importedCount > 0 && !failed {
-      model.show(String(localized: "Imported ^[\(importedCount) item](inflect: true) into Kettu."))
+      model.show(String(counted: "Imported ^[\(importedCount) item](inflect: true) into Kettu."))
       dismiss()
     } else if importedCount > 0 {
-      model.show(String(localized: "Imported ^[\(importedCount) item](inflect: true)."))
+      model.show(String(counted: "Imported ^[\(importedCount) item](inflect: true)."))
     }
   }
 

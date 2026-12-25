@@ -6,7 +6,7 @@ import {
   encodeSyncItemId,
   isValidSyncItemId,
 } from '@shared/config-sync'
-import type { MarketServer } from '@shared/marketplace'
+import type { MarketServer, McpSpec, McpValue } from '@shared/marketplace'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
 import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
@@ -137,6 +137,7 @@ describe('sync provider whitelist & sanitization', () => {
         theme: 'dark',
         colorTheme: 'nord',
         trayIconStyle: 'brand',
+        backgroundMotion: true,
         trayIconColor: '#3C85E9',
         textSize: 'large',
         codeSize: 'default',
@@ -144,6 +145,7 @@ describe('sync provider whitelist & sanitization', () => {
         codeBlockWrap: true,
         codeBlockExpand: false,
         zoom: 1.1,
+        uiSize: 16,
         sidebarStyle: 'activity',
         sidebarArrangement: 'flat',
         sidebarActivityTime: false,
@@ -206,6 +208,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.theme']).toBe('dark')
     expect(portable['appearance.colorTheme']).toBe('nord')
     expect(portable['appearance.zoom']).toBe(1.1)
+    expect(portable['appearance.uiSize']).toBeUndefined()
     expect(portable['appearance.sidebarStyle']).toBe('activity')
     expect(portable['appearance.sidebarArrangement']).toBe('flat')
     expect(portable['appearance.sidebarActivityTime']).toBe(false)
@@ -223,11 +226,17 @@ describe('sync provider whitelist & sanitization', () => {
     // 严禁泄漏本机字段与随机添加 Agent ID
     expect(portable['updates.channel']).toBeUndefined()
     expect(portable['general.defaultAgent']).toBeUndefined()
+    expect(
+      extractPortableSettings({
+        general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: 'codex' },
+      }),
+    ).toEqual({ 'general.defaultAgent': null, 'general.defaultAgentUnset': 'last' })
     expect(portable['general.lightModel']).toBeUndefined()
     expect(portable['general.openAtLogin']).toBeUndefined()
     expect(portable['general.agentPasswords']).toBeUndefined()
     expect(portable['appearance.trayIconStyle']).toBeUndefined()
     expect(portable['appearance.trayIconColor']).toBeUndefined()
+    expect(portable['appearance.backgroundMotion']).toBeUndefined()
     expect(portable['general.scratchRoot']).toBeUndefined()
     expect(portable['general.scratchSessionSubdirs']).toBeUndefined()
     expect(portable['terminal.shellPath']).toBeUndefined()
@@ -394,6 +403,73 @@ describe('sync provider whitelist & sanitization', () => {
     expect(json).not.toContain('hunter2')
     expect(json).not.toContain('/Users/alice')
     expect(json).not.toContain('eyJhbGci')
+  })
+
+  it('sends a server as versions up to 0.2.9 read it, whose keys are marked as a whole', () => {
+    const KEY = 'fixture-key-0001'
+    const LEFT_OUT = '<REDACTED>'
+    const sent = (spec: McpSpec): McpSpec => {
+      const server: MarketServer = {
+        id: 'manual:notes',
+        name: 'notes',
+        title: 'Notes',
+        source: 'manual',
+        version: null,
+        spec,
+        agents: 'all',
+        on: true,
+      }
+      const item = exportPortableWorkspace({ mcp: { servers: [server] } }).mcp[
+        'server:manual:notes'
+      ]
+      return (item as Extract<typeof item, { kind: 'server' }>).spec
+    }
+    const run = (args: string[], env: McpValue[] = []): McpSpec => ({
+      type: 'stdio',
+      command: 'notes',
+      args,
+      env,
+    })
+    for (const [args, out] of [
+      [
+        ['--api-key', KEY],
+        ['--api-key', LEFT_OUT],
+      ],
+      [[`--auth-token=${KEY}`], [`--auth-token=${LEFT_OUT}`]],
+      [[`sk-${'a'.repeat(20)}`], [LEFT_OUT]],
+      [['--notes-key', KEY]],
+      [[`--pat=${KEY}`]],
+      [['--header', `Authorization: Bearer ${KEY}`]],
+      [['-H', `X-Api-Key: ${KEY}`]],
+      [['-e', `NOTES_TOKEN=${KEY}`]],
+      [[`--env=NOTES_KEY=${KEY}`]],
+      [['-c', `NOTES_KEY=${KEY} notes`]],
+      [[`https://me:${KEY}@one.example/mcp?token=${KEY}`]],
+    ] as [string[], string[]?][]) {
+      expect(sent(run(args))).toEqual(run(out ?? args))
+    }
+    const values = (...names: string[]): McpValue[] => names.map((name) => ({ name, value: KEY }))
+    const input = (name: string): McpValue => ({ name, input: true, secret: true, required: true })
+    expect(sent(run([], values('NOTES_TOKEN', 'NOTES_KEY', 'PGHOST')))).toEqual(
+      run([], [input('NOTES_TOKEN'), ...values('NOTES_KEY', 'PGHOST')]),
+    )
+    const at = (url: string, headers: McpValue[]): McpSpec => ({
+      type: 'http',
+      transport: 'streamable-http',
+      url,
+      headers,
+    })
+    const own = ['X-Notes-Key', 'X-Notes', 'Host']
+    expect(
+      sent(
+        at(
+          `https://me:${KEY}@one.example/mcp?token=${KEY}&notes_key=${KEY}`,
+          values('Authorization', ...own),
+        ),
+      ),
+    ).toEqual(
+      at(`https://one.example/mcp?notes_key=${KEY}`, [input('Authorization'), ...values(...own)]),
+    )
   })
 
   it('rejects symlinks, path traversal, binary files, oversized skills, invalid themes, and local dev plugins', () => {
@@ -1465,5 +1541,14 @@ describe('sync provider whitelist & sanitization', () => {
     const sanitizedPlain = sanitizePluginItem(plain)
     expect(sanitizedPlain).not.toBeNull()
     expect(sanitizedPlain?.hasNativeBinary).toBeUndefined()
+  })
+
+  it('takes a plugin whose contents list no settings, and still no secret of it', () => {
+    const { contents } = makeSamplePlugin()
+    const item = sanitizePluginItem(
+      makeSamplePlugin({ contents: { ...contents, settings: undefined as never } }),
+    )
+    expect(item?.values).toEqual({ endpoint: 'https://example.com/hook' })
+    expect(item?.needsCredentials).toBe(true)
   })
 })

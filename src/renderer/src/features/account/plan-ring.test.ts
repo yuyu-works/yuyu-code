@@ -259,6 +259,7 @@ describe('the plan ring in a session on a custom API', () => {
 
     // Sending puts the starting session in the composer's place, which takes its pick with it.
     const starting = addPendingSession({
+      messageId: 'msg-1',
       paneId: FOCUSED_PANE,
       agentId: 'codex',
       hostId: null,

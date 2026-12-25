@@ -688,7 +688,7 @@ struct SetupInputButtons: View {
 }
 
 /// The system's own button, so nobody is asked whether Yuyu Code may paste.
-private struct SetupPasteButton: View {
+struct SetupPasteButton: View {
   let paste: (String) -> Void
 
   var body: some View {

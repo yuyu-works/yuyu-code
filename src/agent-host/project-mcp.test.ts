@@ -336,4 +336,76 @@ describe("a folder's own MCP servers", () => {
     const onDisk = JSON.parse(await readFile(path.join(dir, 'state', 'project-mcp.json'), 'utf8'))
     expect(onDisk).toEqual(afterLoad)
   })
+
+  it('migrates a legacy allow only to the first matching server while applying a legacy skip to all', async () => {
+    await mkdir(path.join(dir, 'state'))
+    const envSpec = {
+      type: 'stdio' as const,
+      command: 'npx',
+      args: ['api-server'],
+      env: [{ name: 'TOKEN', input: true as const, secret: true, required: true }],
+    }
+    const skipEnvSpec = {
+      type: 'stdio' as const,
+      command: 'npx',
+      args: ['mail-server'],
+      env: [{ name: 'TOKEN', input: true as const, secret: true, required: true }],
+    }
+    await writeFile(
+      path.join(dir, 'state', 'project-mcp.json'),
+      JSON.stringify({
+        version: 3,
+        folders: {
+          '/named': {
+            servers: {},
+            named: { use: ['db'], skip: ['web'] },
+          },
+          '/earlier': {
+            servers: {},
+            earlier: {
+              [namesDigest(envSpec)]: true,
+              [namesDigest(skipEnvSpec)]: false,
+            },
+          },
+        },
+      }),
+    )
+
+    const store = await answers()
+    const dbFirst = command('db', ['db-one'])
+    const dbSecond = command('db', ['db-two'])
+    const webFirst = command('web', ['web-one'])
+    const webSecond = command('web', ['web-two'])
+    store.migrateLegacy('/named', [dbFirst, dbSecond, webFirst, webSecond])
+    expect(store.allowed('/named', dbFirst)).toBe(true)
+    expect(store.allowed('/named', dbSecond)).toBeNull()
+    expect(store.allowed('/named', webFirst)).toBe(false)
+    expect(store.allowed('/named', webSecond)).toBe(false)
+
+    const apiFirst = {
+      name: 'api',
+      digest: serverDigest(envSpec, { TOKEN: 'a' }),
+      namesDigest: namesDigest(envSpec),
+    }
+    const apiSecond = {
+      name: 'api',
+      digest: serverDigest(envSpec, { TOKEN: 'b' }),
+      namesDigest: namesDigest(envSpec),
+    }
+    const mailFirst = {
+      name: 'mail',
+      digest: serverDigest(skipEnvSpec, { TOKEN: 'a' }),
+      namesDigest: namesDigest(skipEnvSpec),
+    }
+    const mailSecond = {
+      name: 'mail',
+      digest: serverDigest(skipEnvSpec, { TOKEN: 'b' }),
+      namesDigest: namesDigest(skipEnvSpec),
+    }
+    store.migrateLegacy('/earlier', [apiFirst, apiSecond, mailFirst, mailSecond])
+    expect(store.allowed('/earlier', apiFirst)).toBe(true)
+    expect(store.allowed('/earlier', apiSecond)).toBeNull()
+    expect(store.allowed('/earlier', mailFirst)).toBe(false)
+    expect(store.allowed('/earlier', mailSecond)).toBe(false)
+  })
 })

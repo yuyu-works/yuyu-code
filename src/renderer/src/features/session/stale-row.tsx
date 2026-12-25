@@ -1,7 +1,7 @@
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { StateRow, TrayButton } from './tray-state'
+import { StateRow } from './tray-state'
 
 /** The thread could not be refreshed: what it shows is from before, until Retry reads it again. */
 export function StaleRow({
@@ -19,6 +19,7 @@ export function StaleRow({
   const note = reason ?? t('yuyu:connection.refreshing')
   return (
     <StateRow
+      kind="stale"
       tone="amber"
       data-state="stale"
       mark={<Glyph icon={AlertCircleIcon} size={15} />}
@@ -26,11 +27,16 @@ export function StaleRow({
       note={note}
       error={error}
       hint={`${title} · ${error ?? note}`}
-      actions={
-        <TrayButton variant="amber" disabled={reason === null} onClick={onRetry}>
-          {t('common:actions.retry')}
-        </TrayButton>
-      }
+      actions={[
+        {
+          id: 'retry',
+          label: t('common:actions.retry'),
+          variant: 'amber',
+          main: true,
+          disabled: reason === null,
+          onPress: onRetry,
+        },
+      ]}
     />
   )
 }

@@ -1,0 +1,912 @@
+// What a worktree has in it that `git status` there does not show: a cleanup nobody asked for keeps
+// the worktree while any of that is saved nowhere else, and takes the rest along. With real git.
+
+import { execFileSync } from 'node:child_process'
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Platform } from '@shared/platform'
+import { createExec } from '../git/exec'
+import type { Exec } from '../git/exec'
+import type { WorktreeRecord } from '../storage'
+import { worktreeUnsettled, type WorktreeGit, type WorktreeUnsettled } from './api'
+import { createWorktreeGit } from './git'
+
+const PLATFORM = process.platform as Platform
+const ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 't',
+  GIT_AUTHOR_EMAIL: 't@t',
+  GIT_COMMITTER_NAME: 't',
+  GIT_COMMITTER_EMAIL: 't@t',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  // Submodules and clones here come from folders.
+  GIT_CONFIG_COUNT: '1',
+  GIT_CONFIG_KEY_0: 'protocol.file.allow',
+  GIT_CONFIG_VALUE_0: 'always',
+}
+/** Windows has no such rights, and they do not stop root. */
+const NO_RIGHTS = PLATFORM === 'win32' || process.getuid?.() === 0
+
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync('git', args, { cwd, env: ENV, encoding: 'utf8', stdio: 'pipe' }).trim()
+
+/** Runs git with a clock from before everything else here. */
+const gitLongAgo = (cwd: string, ...args: string[]): string => {
+  const env = { ...ENV, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' }
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' }).trim()
+}
+
+/** Whether the repository with that `.git` folder still has the commit. */
+const hasCommit = (gitDir: string, oid: string): boolean => {
+  try {
+    return git(gitDir, '--git-dir=.', '--work-tree=.', 'cat-file', '-t', oid) === 'commit'
+  } catch {
+    return false
+  }
+}
+
+/** The commit that a repository is at, or null when git does not have it or cannot tell. */
+const commitAt = (folder: string): string | null => {
+  try {
+    return git(folder, 'rev-parse', '--verify', '-q', 'HEAD^{commit}')
+  } catch {
+    return null
+  }
+}
+
+async function commit(cwd: string, file: string, text = `${file}\n`): Promise<void> {
+  await writeFile(path.join(cwd, file), text)
+  git(cwd, 'add', file)
+  git(cwd, 'commit', '-q', '-m', `edit ${file}`)
+}
+
+const isThere = (target: string): Promise<boolean> =>
+  stat(target).then(
+    () => true,
+    () => false,
+  )
+
+let dir: string
+let worktrees: WorktreeGit
+let made = 0
+
+beforeAll(async () => {
+  dir = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-inside-')))
+  worktrees = createWorktreeGit({
+    exec: createExec(() => ENV).exec,
+    platform: PLATFORM,
+    homeDir: path.join(dir, 'home'),
+  })
+})
+
+afterAll(async () => {
+  await rm(dir, { recursive: true, force: true })
+})
+
+/** A repository on `main` that ignores `.inside/`, and its remote beside it. */
+async function makeRepo(repo: string): Promise<void> {
+  await mkdir(path.join(repo, 'docs'), { recursive: true })
+  git(repo, 'init', '-q', '-b', 'main')
+  await writeFile(path.join(repo, '.gitignore'), '.inside/\n')
+  await writeFile(path.join(repo, 'docs', 'guide.txt'), 'guide\n')
+  await commit(repo, 'a.txt')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-q', '-m', 'the rest')
+  git(dir, 'init', '-q', '--bare', '-b', 'main', `${repo}.git`)
+  git(repo, 'remote', 'add', 'origin', `${repo}.git`)
+  git(repo, 'push', '-q', '-u', 'origin', 'main')
+}
+
+interface Work {
+  project: string
+  record: WorktreeRecord
+  /** The worktree of each repository, in the order they are removed. */
+  folders: string[]
+  /** The one that goes last, which a test puts something in, and its remote. */
+  at: string
+  origin: string
+  /** Where git does not look for changes. */
+  inside: string
+  manager: WorktreeGit
+}
+
+/** A worktree that has nothing to lose, by all that `git status` shows. */
+async function makeWork(names: readonly string[], manager = worktrees): Promise<Work> {
+  const folder = path.join(dir, `project-${++made}`)
+  const repos = names.map((name) => path.join(folder, name))
+  for (const repo of repos) await makeRepo(repo)
+  const several = repos.length > 1
+  const project = several ? folder : repos[0]!
+  const record = await manager.create({
+    projectPath: project,
+    root: null,
+    base: 'main',
+    template: 'kettu/{slug}',
+    text: 'some work',
+    ...(several ? { repositories: repos } : {}),
+  })
+  const folders = record.repositories?.map((entry) => entry.path) ?? [record.path]
+  const at = folders.at(-1)!
+  const inside = path.join(at, '.inside')
+  await mkdir(inside)
+  return { project, record, folders, at, origin: `${repos.at(-1)!}.git`, inside, manager }
+}
+
+const REPOSITORIES: [string, readonly string[]][] = [
+  ['one repository', ['app']],
+  ['two repositories', ['api', 'web']],
+]
+
+/** Removes it as a cleanup that nobody asked for does. */
+async function cleanUp({ project, record }: Work) {
+  const expected = await worktrees.inspect(project, record)
+  expect(worktreeUnsettled(expected)).toBeNull()
+  return worktrees.remove(project, record, { branch: 'delete', onlySettled: true, expected })
+}
+
+/** Removes it with the parent state confirmed and the nested-work check enabled. */
+async function cleanUpHidden({ project, record, manager }: Work) {
+  const expected = await manager.inspect(project, record)
+  return manager.remove(project, record, {
+    branch: 'delete',
+    expected,
+    confirmed: true,
+    checkHiddenWork: true,
+  })
+}
+
+function createLateFileWorktrees(): { manager: WorktreeGit; arm: (folder: string) => void } {
+  const base = createExec(() => ENV).exec
+  let armed = false
+  let written = false
+  let target = ''
+  const exec: Exec = async (file, args, options) => {
+    if (
+      armed &&
+      !written &&
+      options.cwd === target &&
+      file === 'git' &&
+      args.includes('ls-files') &&
+      args.includes('-v')
+    ) {
+      written = true
+      await writeFile(path.join(options.cwd, 'late-arrival.txt'), 'keep me\n')
+    }
+    return base(file, args, options)
+  }
+  return {
+    manager: createWorktreeGit({ exec, platform: PLATFORM, homeDir: path.join(dir, 'home') }),
+    arm: (folder) => {
+      target = folder
+      armed = true
+    },
+  }
+}
+
+const clone = (work: Work, name: string, ...options: string[]): string => {
+  git(work.inside, 'clone', '-q', ...options, work.origin, name)
+  return path.join(work.inside, name)
+}
+
+/** Adds a submodule `part` to `folder`, with a commit on a branch of its own that is not pushed. */
+async function addPart(folder: string, origin: string): Promise<string> {
+  git(folder, 'submodule', '--quiet', 'add', origin, 'part')
+  git(folder, 'commit', '-q', '-m', 'add part')
+  const part = path.join(folder, 'part')
+  git(part, 'switch', '-q', '-c', 'topic')
+  await commit(part, 'new.txt')
+  git(folder, 'commit', '-q', '-a', '-m', 'move part')
+  return part
+}
+
+/** Where a worktree has the repository of its submodule, also once the submodule's folder is gone. */
+const partGitDir = (folder: string): string =>
+  path.join(git(folder, 'rev-parse', '--absolute-git-dir'), 'modules', 'part')
+
+/** Ways a submodule loses its folder that leave the worktree without a change. */
+const DROP_PART: [string, (at: string) => Promise<void> | void][] = [
+  [
+    'removed',
+    (at) => {
+      git(at, 'rm', '-q', 'part')
+      git(at, 'commit', '-q', '-m', 'drop part')
+    },
+  ],
+  [
+    // A tracked `part/HEAD` is also what tells a repository that the project keeps as a fixture.
+    'replaced by plain files',
+    async (at) => {
+      git(at, 'rm', '-q', 'part')
+      await mkdir(path.join(at, 'part'))
+      await commit(at, path.join('part', 'HEAD'))
+    },
+  ],
+  ['deinitialized', (at) => git(at, 'submodule', '--quiet', 'deinit', 'part')],
+  [
+    'left on another branch',
+    (at) => git(at, '-c', 'submodule.recurse=true', 'switch', '-q', '-c', 'without', 'HEAD~2'),
+  ],
+]
+
+/** Pushes a commit from a clone outside of the worktree. */
+async function pushFromElsewhere(work: Work, to: string): Promise<void> {
+  const folder = path.join(dir, `beside-${made}`)
+  git(dir, 'clone', '-q', work.origin, folder)
+  await commit(folder, 'new.txt')
+  git(folder, 'push', '-q', to, 'main')
+}
+
+/** A commit that the remote has on none of its branches. */
+function commitOffBranch(origin: string): string {
+  const tree = git(origin, 'rev-parse', 'main^{tree}')
+  return gitLongAgo(origin, 'commit-tree', tree, '-p', 'main', '-m', 'release')
+}
+
+/** A tag that is on none of the remote's branches, as releases have them. */
+function tagOffBranch(origin: string): void {
+  git(origin, 'tag', 'v1', commitOffBranch(origin))
+}
+
+/** Has a clone fetch such a commit by its id, as git does when a submodule is pinned to one. */
+function goOffBranch(folder: string, origin: string): string {
+  const oid = commitOffBranch(origin)
+  git(folder, 'fetch', '-q', 'origin', oid)
+  git(folder, 'checkout', '-q', oid)
+  return folder
+}
+
+/** Puts something in the worktree, and tells the folder it is in. */
+type Put = (work: Work) => Promise<string> | string
+
+/** A clone with a submodule that has a commit which is on a branch of its own, and not pushed. */
+async function cloneWithPart(work: Work): Promise<string> {
+  const folder = clone(work, 'copy')
+  await addPart(folder, work.origin)
+  // The clone has nothing to lose, and even names that commit in what it pushed.
+  git(folder, 'push', '-q', 'origin', 'HEAD:refs/heads/with-part')
+  return folder
+}
+
+/** A clone with a commit that only a tag has, kept as a clone keeps the tags it came with. */
+async function cloneWithTag(work: Work): Promise<string> {
+  const folder = clone(work, 'copy')
+  await commit(folder, 'new.txt')
+  git(folder, 'tag', 'before-cleanup')
+  git(folder, 'reset', '-q', '--hard', 'origin/main')
+  git(folder, 'pack-refs', '--all')
+  return folder
+}
+
+/** A clone with a stash that only a tag has. */
+async function cloneWithStash(work: Work): Promise<string> {
+  const folder = clone(work, 'copy')
+  await appendFile(path.join(folder, 'a.txt'), 'only here\n')
+  git(folder, 'tag', 'before-cleanup', git(folder, 'stash', 'create'))
+  git(folder, 'checkout', '-q', '--', 'a.txt')
+  return folder
+}
+
+/** What is nowhere else, and why the worktree stays for it. */
+const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
+  [
+    'a worktree with a file that is not committed',
+    'uncommitted',
+    async ({ at, inside }) => {
+      const part = path.join(inside, 'part')
+      git(at, 'worktree', 'add', '-q', '-b', 'part', part)
+      await writeFile(path.join(part, 'new.txt'), 'only here\n')
+      return part
+    },
+  ],
+  [
+    'a worktree with a commit on no branch',
+    'unpushed',
+    async ({ at, inside }) => {
+      const part = path.join(inside, 'part')
+      git(at, 'worktree', 'add', '-q', '--detach', part)
+      await commit(part, 'new.txt')
+      return part
+    },
+  ],
+  [
+    'a worktree that is locked',
+    'unknown',
+    ({ at, inside }) => {
+      const part = path.join(inside, 'part')
+      git(at, 'worktree', 'add', '-q', '-b', 'part', '--lock', part)
+      return part
+    },
+  ],
+  [
+    'a clone with a file that is not committed',
+    'uncommitted',
+    async (work) => {
+      const folder = clone(work, 'copy')
+      await writeFile(path.join(folder, 'new.txt'), 'only here\n')
+      return folder
+    },
+  ],
+  [
+    'a clone with a change it was told to pass over',
+    'uncommitted',
+    async (work) => {
+      const folder = clone(work, 'copy')
+      await appendFile(path.join(folder, 'a.txt'), 'only here\n')
+      git(folder, 'update-index', '--skip-worktree', 'a.txt')
+      return folder
+    },
+  ],
+  [
+    'a clone with a commit that is not pushed',
+    'unpushed',
+    async (work) => {
+      const folder = clone(work, 'copy')
+      await commit(folder, 'new.txt')
+      return folder
+    },
+  ],
+  ['a clone with a commit that only a tag of its own has', 'unpushed', cloneWithTag],
+  [
+    'such a clone whose log no longer goes back to that',
+    'unpushed',
+    async (work) => {
+      const folder = await cloneWithTag(work)
+      const log = path.join(folder, '.git', 'logs', 'HEAD')
+      const moves = (await readFile(log, 'utf8')).trimEnd().split('\n')
+      await writeFile(log, `${moves.at(-1)}\n`)
+      return folder
+    },
+  ],
+  [
+    'a clone with a stash',
+    'unpushed',
+    async (work) => {
+      const folder = clone(work, 'copy')
+      await appendFile(path.join(folder, 'a.txt'), 'only here\n')
+      git(folder, 'stash', '-q')
+      return folder
+    },
+  ],
+  ['a clone with a stash that only a tag has', 'unpushed', cloneWithStash],
+  [
+    'such a clone in which git packed the tag',
+    'unpushed',
+    async (work) => {
+      const folder = await cloneWithStash(work)
+      git(folder, 'pack-refs', '--all')
+      // Later than the second in which the clone was made.
+      const later = Date.now() / 1000 + 2
+      await utimes(path.join(folder, '.git', 'packed-refs'), later, later)
+      return folder
+    },
+  ],
+  [
+    'a clone at an old commit pulled from a folder that is gone',
+    'unpushed',
+    async (work) => {
+      const folder = clone(work, 'copy')
+      const beside = path.join(dir, `beside-${made}`)
+      git(dir, 'clone', '-q', work.origin, beside)
+      gitLongAgo(beside, 'commit', '-q', '--allow-empty', '-m', 'only here')
+      git(folder, 'pull', '-q', beside, 'main')
+      await rm(beside, { recursive: true })
+      return folder
+    },
+  ],
+  [
+    // That git fetched it from there counts for a submodule of the worktree itself alone.
+    'a clone at a commit that no branch there has',
+    'unpushed',
+    (work) => goOffBranch(clone(work, 'copy'), work.origin),
+  ],
+  [
+    'a worktree whose submodule is at such a commit',
+    'unpushed',
+    ({ at, inside, origin }) => {
+      const nested = path.join(inside, 'nested')
+      git(at, 'worktree', 'add', '-q', '-b', 'nested', nested)
+      git(nested, 'submodule', '--quiet', 'add', origin, 'part')
+      const part = goOffBranch(path.join(nested, 'part'), origin)
+      git(nested, 'commit', '-q', '-a', '-m', 'add part')
+      return part
+    },
+  ],
+  [
+    'a clone whose submodule has a commit that is not pushed',
+    'unpushed',
+    async (work) => path.join(await cloneWithPart(work), '.git', 'modules', 'part'),
+  ],
+  [
+    'a clone that no longer uses such a submodule',
+    'unpushed',
+    async (work) => {
+      const folder = await cloneWithPart(work)
+      git(folder, 'submodule', '--quiet', 'deinit', '-f', 'part')
+      return path.join(folder, '.git', 'modules', 'part')
+    },
+  ],
+  [
+    'a bare clone and a worktree of that',
+    'unpushed',
+    async (work) => {
+      const bare = clone(work, 'copy.git', '--bare')
+      git(bare, 'worktree', 'add', '-q', '-b', 'part', path.join(work.inside, 'part'))
+      await commit(path.join(work.inside, 'part'), 'new.txt')
+      return bare
+    },
+  ],
+  [
+    'a bare repository that others push to',
+    'unpushed',
+    async (work) => {
+      const bare = path.join(work.inside, 'shared.git')
+      git(work.inside, 'init', '-q', '--bare', bare)
+      await pushFromElsewhere(work, bare)
+      git(bare, 'pack-refs', '--all')
+      git(bare, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+      return bare
+    },
+  ],
+  [
+    'a mirror that others push to',
+    'unpushed',
+    async (work) => {
+      const mirror = clone(work, 'copy.git', '--mirror')
+      await pushFromElsewhere(work, mirror)
+      return mirror
+    },
+  ],
+  [
+    'such a mirror that git packed since',
+    'unpushed',
+    async (work) => {
+      const mirror = clone(work, 'copy.git', '--mirror')
+      await pushFromElsewhere(work, mirror)
+      git(mirror, 'pack-refs', '--all')
+      return mirror
+    },
+  ],
+  [
+    'a mirror with a worktree that has a commit',
+    'unpushed',
+    async (work) => {
+      const mirror = clone(work, 'copy.git', '--mirror')
+      const part = path.join(work.inside, 'part')
+      git(mirror, 'worktree', 'add', '-q', '--detach', part)
+      await commit(part, 'new.txt')
+      return mirror
+    },
+  ],
+  [
+    'a clone whose .git folder is damaged',
+    'unknown',
+    async (work) => {
+      const folder = clone(work, 'copy')
+      await commit(folder, 'new.txt')
+      await rm(path.join(folder, '.git', 'HEAD'))
+      return folder
+    },
+  ],
+  [
+    'a folder whose .git file leads nowhere',
+    'unknown',
+    async ({ inside }) => {
+      const part = path.join(inside, 'part')
+      await mkdir(part)
+      await writeFile(path.join(part, '.git'), 'gitdir: /nowhere/at/all\n')
+      await writeFile(path.join(part, 'new.txt'), 'only here\n')
+      return part
+    },
+  ],
+]
+
+/** What loses nothing when it goes. */
+const ELSEWHERE_TOO: [string, Put][] = [
+  [
+    'a repository without a commit',
+    ({ inside }) => {
+      git(inside, 'init', '-q', 'empty')
+      return path.join(inside, 'empty')
+    },
+  ],
+  [
+    'a clone as it came, with a tag on no branch',
+    (work) => {
+      tagOffBranch(work.origin)
+      return clone(work, 'copy')
+    },
+  ],
+  [
+    'a clone of no more than such a tag',
+    (work) => {
+      tagOffBranch(work.origin)
+      const from = `file://${work.origin}`
+      git(work.inside, 'clone', '-q', '--depth', '1', '--branch', 'v1', from, 'copy')
+      return path.join(work.inside, 'copy')
+    },
+  ],
+  [
+    // So is the commit in its submodule, which is not pushed.
+    'a clone whose .git folder is elsewhere',
+    async (work) => {
+      const folder = clone(work, 'copy', '--separate-git-dir', path.join(dir, `beside-${made}`))
+      await addPart(folder, work.origin)
+      return folder
+    },
+  ],
+  [
+    'a clone whose commit is pushed',
+    async (work) => {
+      const folder = clone(work, 'copy')
+      await commit(folder, 'new.txt')
+      git(folder, 'push', '-q', 'origin', 'HEAD:refs/heads/part')
+      return folder
+    },
+  ],
+  [
+    'a worktree whose commit is on a branch',
+    async ({ at, inside }) => {
+      git(at, 'worktree', 'add', '-q', '-b', 'part', path.join(inside, 'part'))
+      await commit(path.join(inside, 'part'), 'new.txt')
+      return path.join(inside, 'part')
+    },
+  ],
+  [
+    // How Swift keeps the packages of a project, in `.build`.
+    'a mirror and a clone of that',
+    (work) => {
+      tagOffBranch(work.origin)
+      const mirror = clone(work, 'copy.git', '--mirror')
+      git(work.inside, 'clone', '-q', '--shared', '--no-checkout', mirror, 'copy')
+      git(path.join(work.inside, 'copy'), 'checkout', '-q', 'v1')
+      return mirror
+    },
+  ],
+]
+
+describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_name, names) => {
+  /** Nothing of it is gone, nor of what is beside it, nor its branch in any repository. */
+  const expectWhole = async (work: Work) => {
+    for (const folder of work.folders) {
+      expect(await readFile(path.join(folder, 'a.txt'), 'utf8')).toMatch(/^a\.txt\n/)
+      expect(git(folder, 'branch', '--show-current')).toBe(work.record.branch)
+    }
+  }
+
+  it.each(ONLY_HERE)('stays with %s inside', async (_what, reason, put) => {
+    const work = await makeWork(names)
+    const folder = await put(work)
+    const head = commitAt(folder)
+    const found = { path: folder, reason }
+    await expect(cleanUp(work)).rejects.toMatchObject({ code: 'conflict', found })
+    expect(await isThere(folder)).toBe(true)
+    expect(commitAt(folder)).toBe(head)
+    await expectWhole(work)
+  })
+
+  it.each(ONLY_HERE)(
+    'stays with %s inside when only nested work is checked',
+    async (_what, reason, put) => {
+      const work = await makeWork(names)
+      const folder = await put(work)
+      const head = commitAt(folder)
+      const found = { path: folder, reason }
+      await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'conflict', found })
+      expect(await isThere(folder)).toBe(true)
+      expect(commitAt(folder)).toBe(head)
+      await expectWhole(work)
+    },
+  )
+
+  it.each(['--skip-worktree', '--assume-unchanged'])(
+    'stays with a change that %s hides',
+    async (how) => {
+      const work = await makeWork(names)
+      await appendFile(path.join(work.at, 'a.txt'), 'only here\n')
+      git(work.at, 'update-index', how, 'a.txt')
+      const found = { path: work.at, reason: 'uncommitted' }
+      await expect(cleanUp(work)).rejects.toMatchObject({ code: 'conflict', found })
+      expect(await readFile(path.join(work.at, 'a.txt'), 'utf8')).toBe('a.txt\nonly here\n')
+      await expectWhole(work)
+    },
+  )
+
+  it.skipIf(NO_RIGHTS)('stays with a folder inside that cannot be read', async () => {
+    const work = await makeWork(names)
+    const folder = path.join(work.inside, 'closed')
+    await mkdir(folder)
+    await chmod(folder, 0)
+    try {
+      const found = { path: folder, reason: 'unknown' }
+      await expect(cleanUp(work)).rejects.toMatchObject({ code: 'conflict', found })
+      await expectWhole(work)
+    } finally {
+      await chmod(folder, 0o700).catch(() => {})
+    }
+  })
+
+  it.each(ELSEWHERE_TOO)('goes with %s inside', async (_what, put) => {
+    const work = await makeWork(names)
+    expect(await isThere(await put(work))).toBe(true)
+    expect(await cleanUp(work)).toEqual({ branchDeleted: true })
+    expect(await isThere(work.record.path)).toBe(false)
+  })
+
+  it.each(ELSEWHERE_TOO)(
+    'goes with %s inside when only nested work is checked',
+    async (_what, put) => {
+      const work = await makeWork(names)
+      expect(await isThere(await put(work))).toBe(true)
+      expect(await cleanUpHidden(work)).toEqual({ branchDeleted: true })
+      expect(await isThere(work.record.path)).toBe(false)
+    },
+    15_000,
+  )
+
+  it('checks nested work independently of the parent worktree state', async () => {
+    const work = await makeWork(names)
+    const folder = clone(work, 'copy')
+    await writeFile(path.join(folder, 'new.txt'), 'only here\n')
+    if (!work.record.repositories) {
+      await writeFile(path.join(work.at, 'parent-dirty.txt'), 'also present\n')
+    }
+    const expected = await worktrees.inspect(work.project, work.record)
+
+    await expect(
+      worktrees.remove(work.project, work.record, {
+        branch: 'keep',
+        expected,
+        confirmed: true,
+        checkHiddenWork: true,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict', found: { path: folder, reason: 'uncommitted' } })
+    expect(await readFile(path.join(folder, 'new.txt'), 'utf8')).toBe('only here\n')
+    await expectWhole(work)
+  })
+
+  /** The clean-up stops for `found`, and the submodule's repository keeps its commit. */
+  const expectCommitStays = async (work: Work, gitDir: string, only: string, found: object) => {
+    const removal = cleanUpHidden(work)
+    await removal.catch(() => {})
+    // Git drops what it has of a worktree some time after its folder is gone.
+    git(work.record.repositories?.at(-1)?.repo ?? work.project, 'worktree', 'prune')
+    expect(hasCommit(gitDir, only)).toBe(true)
+    await expect(removal).rejects.toMatchObject({ code: 'conflict', found })
+    for (const folder of work.folders) expect(await isThere(path.join(folder, 'a.txt'))).toBe(true)
+  }
+
+  it('keeps an unpushed submodule commit with only the nested-work check', async () => {
+    const work = await makeWork(names)
+    const part = await addPart(work.at, work.origin)
+    // Git removes one with changes of its own by force, and what it has of submodules along.
+    await writeFile(path.join(work.at, 'more.txt'), 'more\n')
+    const found = { path: part, reason: 'unpushed' }
+    await expectCommitStays(work, partGitDir(work.at), git(part, 'rev-parse', 'HEAD'), found)
+  })
+
+  it.each(DROP_PART)('keeps such a commit after the submodule was %s', async (_how, drop) => {
+    const work = await makeWork(names)
+    const part = await addPart(work.at, work.origin)
+    const only = git(part, 'rev-parse', 'HEAD')
+    const gitDir = partGitDir(work.at)
+    await drop(work.at)
+    expect(await isThere(path.join(part, '.git'))).toBe(false)
+    const found = { path: gitDir, reason: 'unpushed' }
+    const more = path.join(work.at, 'more.txt')
+    await writeFile(more, 'more\n')
+    await expectCommitStays(work, gitDir, only, found)
+    await rm(more)
+    await expectCommitStays(work, gitDir, only, found)
+  })
+
+  it('keeps such a commit in a submodule of a worktree inside', async () => {
+    const work = await makeWork(names)
+    const nested = path.join(work.inside, 'nested')
+    git(work.at, 'worktree', 'add', '-q', '-b', 'nested', nested)
+    const part = await addPart(nested, work.origin)
+    const found = { path: part, reason: 'unpushed' }
+    await expectCommitStays(work, partGitDir(nested), git(part, 'rev-parse', 'HEAD'), found)
+  })
+
+  it.each([
+    ['came with it', false],
+    ['is pushed', true],
+  ])('stays when all in its submodule %s, since git refuses', async (_what, moved) => {
+    const work = await makeWork(names)
+    const part = path.join(work.at, 'part')
+    if (moved) {
+      await addPart(work.at, work.origin)
+      git(part, 'push', '-q', 'origin', 'topic')
+    } else {
+      git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+      git(work.at, 'commit', '-q', '-m', 'add part')
+    }
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'git_error' })
+    expect(await isThere(path.join(part, 'a.txt'))).toBe(true)
+    expect(git(work.at, 'branch', '--show-current')).toBe(work.record.branch)
+  })
+
+  it('keeps a file written during inspection', async () => {
+    const { manager, arm } = createLateFileWorktrees()
+    const work = await makeWork(names, manager)
+    arm(work.at)
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'git_error' })
+    expect(await readFile(path.join(work.at, 'late-arrival.txt'), 'utf8')).toBe('keep me\n')
+  })
+
+  it('goes when it is a sparse checkout', async () => {
+    const work = await makeWork(names)
+    git(work.at, 'sparse-checkout', 'set', '--no-cone', '/*', '!/docs/')
+    expect(await isThere(path.join(work.at, 'docs'))).toBe(false)
+    expect(await cleanUp(work)).toEqual({ branchDeleted: true })
+    expect(await isThere(work.record.path)).toBe(false)
+  })
+
+  it.skipIf(names.length > 1)(
+    'goes when a sparse checkout has an ordinary uncommitted change',
+    async () => {
+      const work = await makeWork(names)
+      git(work.at, 'sparse-checkout', 'set', '--no-cone', '/*', '!/docs/')
+      await appendFile(path.join(work.at, 'a.txt'), 'ordinary change\n')
+      expect(await cleanUpHidden(work)).toEqual({ branchDeleted: true })
+      expect(await isThere(work.record.path)).toBe(false)
+    },
+  )
+
+  it.skipIf(names.length > 1)(
+    'keeps a sparse checkout when an assume-unchanged file is changed',
+    async () => {
+      const work = await makeWork(names)
+      git(work.at, 'sparse-checkout', 'set', '--no-cone', '/*', '!/docs/')
+      await appendFile(path.join(work.at, 'a.txt'), 'hidden change\n')
+      git(work.at, 'update-index', '--assume-unchanged', 'a.txt')
+      expect(git(work.at, 'ls-files', '-v', 'a.txt')).toBe('h a.txt')
+      const expected = await worktrees.inspect(work.project, work.record)
+      await expect(
+        worktrees.remove(work.project, work.record, {
+          branch: 'delete',
+          expected,
+          checkHiddenWork: true,
+        }),
+      ).rejects.toMatchObject({ code: 'conflict', found: { path: work.at, reason: 'uncommitted' } })
+      expect(await isThere(work.record.path)).toBe(true)
+    },
+  )
+
+  it.skipIf(PLATFORM === 'win32')('takes a link and leaves what it leads to', async () => {
+    const work = await makeWork(names)
+    const folder = path.join(dir, `beside-${made}`)
+    git(dir, 'clone', '-q', work.origin, folder)
+    await commit(folder, 'new.txt')
+    await symlink(folder, path.join(work.inside, 'link'))
+    expect(await cleanUp(work)).toEqual({ branchDeleted: true })
+    expect(await isThere(work.record.path)).toBe(false)
+    expect(await isThere(path.join(folder, 'new.txt'))).toBe(true)
+  })
+
+  it('goes with all that is in it when the user asks for that', async () => {
+    const work = await makeWork(names)
+    const folder = clone(work, 'copy')
+    await commit(folder, 'new.txt')
+    const { project, record } = work
+    const expected = await worktrees.inspect(project, record)
+    await expect(
+      worktrees.remove(project, record, { branch: 'delete', expected }),
+    ).rejects.toThrow()
+    await worktrees.remove(project, record, { branch: 'delete', expected, confirmed: true })
+    expect(await isThere(record.path)).toBe(false)
+  })
+})
+
+// An agent in a sandbox can write such a repository, while the app that cleans up is in none.
+describe('a repository inside whose configuration names a program', () => {
+  /** Has git run a program for `a.txt`, whose time no longer matches; tells what that writes. */
+  const trap = async (folder: string, gitDir: string): Promise<string> => {
+    const ran = path.join(dir, `ran-${made}`)
+    git(folder, 'config', 'filter.x.clean', `touch '${ran}'; cat`)
+    await writeFile(path.join(gitDir, 'info', 'attributes'), 'a.txt filter=x\n')
+    await utimes(path.join(folder, 'a.txt'), 1, 1)
+    return ran
+  }
+
+  it('is kept without running that', async () => {
+    const work = await makeWork(['app'])
+    const folder = clone(work, 'copy')
+    const ran = await trap(folder, path.join(folder, '.git'))
+    const found = { path: folder, reason: 'unknown' }
+    await expect(cleanUp(work)).rejects.toMatchObject({ code: 'conflict', found })
+    expect(await isThere(ran)).toBe(false)
+    git(folder, 'status')
+    expect(await isThere(ran)).toBe(true)
+  })
+
+  it('is kept without running that for a submodule either', async () => {
+    const work = await makeWork(['app'])
+    const folder = clone(work, 'copy')
+    git(folder, 'submodule', '--quiet', 'add', work.origin, 'part')
+    git(folder, 'commit', '-q', '-m', 'add part')
+    git(folder, 'push', '-q', 'origin', 'HEAD:refs/heads/with-part')
+    const part = path.join(folder, 'part')
+    const ran = await trap(part, path.join(folder, '.git', 'modules', 'part'))
+    const found = { path: part, reason: 'unknown' }
+    await expect(cleanUp(work)).rejects.toMatchObject({ code: 'conflict', found })
+    expect(await isThere(ran)).toBe(false)
+    git(folder, 'status')
+    expect(await isThere(ran)).toBe(true)
+  })
+
+  it('is kept when its configuration names a git-lfs extension', async () => {
+    const work = await makeWork(['app'])
+    const folder = clone(work, 'copy')
+    git(folder, 'config', 'lfs.extension.x.clean', 'custom-clean')
+    const found = { path: folder, reason: 'unknown' }
+
+    await expect(cleanUp(work)).rejects.toMatchObject({ code: 'conflict', found })
+  })
+
+  it('is no reason to keep one when the project itself has it', async () => {
+    const work = await makeWork(['app'])
+    git(work.project, 'config', 'filter.x.clean', 'cat')
+    expect(await cleanUp(work)).toEqual({ branchDeleted: true })
+    expect(await isThere(work.record.path)).toBe(false)
+  })
+
+  it('is asked for no more than it has', async () => {
+    const work = await makeWork(['app'])
+    git(work.origin, 'config', 'uploadpack.allowFilter', 'true')
+    const from = `file://${work.origin}`
+    const folder = path.join(work.inside, 'copy')
+    git(work.inside, 'clone', '-q', '--filter=tree:0', '--no-checkout', from, folder)
+    const ran = path.join(dir, `ran-${made}`)
+    git(folder, 'config', 'remote.origin.uploadpack', `touch '${ran}'; git-upload-pack`)
+    const found = { path: folder, reason: 'unknown' }
+    await expect(cleanUp(work)).rejects.toMatchObject({ code: 'conflict', found })
+    expect(await isThere(ran)).toBe(false)
+    git(folder, 'status')
+    expect(await isThere(ran)).toBe(true)
+  })
+})
+
+it('keeps a task folder whole when git would refuse to remove a later part of it', async () => {
+  const work = await makeWork(['api', 'web'])
+  const { project, record, at, origin } = work
+  const repo = record.repositories!.at(-1)!.repo
+  git(repo, 'submodule', '--quiet', 'add', origin, 'part')
+  git(repo, 'commit', '-q', '-m', 'add part')
+  git(at, 'merge', '-q', '--ff-only', 'main')
+  git(at, 'submodule', '--quiet', 'update', '--init')
+  const expected = await worktrees.inspect(project, record)
+  expect(worktreeUnsettled(expected)).toBeNull()
+  await expect(
+    worktrees.remove(project, record, { branch: 'delete', onlySettled: true, expected }),
+  ).rejects.toMatchObject({ code: 'git_error' })
+  for (const folder of work.folders) expect(await isThere(path.join(folder, 'a.txt'))).toBe(true)
+})
+
+it('takes no fixture that the project keeps for a repository of its own', async () => {
+  const work = await makeWork(['app'])
+  const { project, record, at, origin } = work
+  git(at, 'clone', '-q', '--bare', origin, 'fixture.git')
+  // A folder without files is not in a commit, while git wants this one there.
+  await writeFile(path.join(at, 'fixture.git', 'refs', 'keep'), '')
+  git(at, 'add', '-f', 'fixture.git')
+  git(at, 'commit', '-q', '-m', 'add a fixture')
+  git(project, 'merge', '-q', '--ff-only', record.branch)
+  expect(await cleanUp(work)).toEqual({ branchDeleted: true })
+  expect(await isThere(record.path)).toBe(false)
+})

@@ -20,7 +20,7 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
   connections. A connection that uses less than its part, as for small messages, no longer waits
   behind file transfers.
 - A connection whose answer to a ping is late because the relay has yet to read the messages before
-  it is no longer dropped.
+  it is no longer dropped, nor is one whose ping waits for a long message on a slow line to go out.
 - A node whose heartbeat got no answer sends it again after about 10 seconds, three times at most,
   instead of a minute later, and gives up on one after 10 seconds instead of 30.
 - Nodes update themselves. `install-node.sh` puts a small program beside the relay,
@@ -34,6 +34,13 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
   sharing of a node that updates itself, within bounds built into the node.
 - `Relay.SetLimits` changes limits while the relay runs, and `Relay.EndIdleRD` ends the lease for
   Remote Desktop when nobody watches.
+
+## [0.1.9] - 2026-12-23
+
+- Serves `/_kettu/frame-plugin`, the address a plugin's own page is shown at, with
+  `Connection-Allowlist: ()`, so the browser refuses the page every connection and host name
+  lookup. The web client of Kettu 0.1.98 and later shows such pages only behind this header, and the
+  plugin's plain view otherwise (#58).
 
 ## [0.1.8] - 2026-12-13
 

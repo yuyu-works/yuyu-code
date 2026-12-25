@@ -15,8 +15,10 @@ import {
   boundProvidersFor,
   branchNameProblem,
   isOfficialDisabledFor,
+  matchesHarnessSearch,
   shortGitOid,
   shouldBlockNewSessionSignIn,
+  waitingOnBackgroundText,
 } from '@yuyu/kit';
 import type {
   AgentProvidersConfig,
@@ -47,6 +49,7 @@ import { ProjectIconMark, ProjectTile } from './ProjectIconMark';
 import { TurnDots } from './TurnDots';
 import type { WorktreeDraftChoice, WorktreeMode } from './WorktreeSheet';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 function shortPathLabel(rawPath: string): string {
   const clean = rawPath.replace(/[\\/]+$/, '');
@@ -223,6 +226,7 @@ export struct NewSessionPickUpBlock {
     const hs = homeNewSessionStrings(this.lang);
     if (s.phase === 'needs_you' || s.pendingRequestCount > 0) return hs.statusWaiting;
     if (s.phase === 'running') return hs.statusWorking;
+    if (s.phase === 'background') return waitingOnBackgroundText(this.lang);
     if (s.status === 'auth_required') return hs.statusSignIn;
     if (s.phase === 'error' || s.status === 'failed') return hs.statusError;
     return relativeTimeCompact(s.updatedAt, this.lang);
@@ -559,11 +563,7 @@ export struct NewSessionComputerSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 0 }) {
         Column()
@@ -925,11 +925,7 @@ export struct NewSessionProjectSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 0 }) {
         Column()
@@ -1226,11 +1222,7 @@ export struct NewSessionWorktreeBlockSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => this.onClose());
+      Scrim({ tint: this.palette.scrim, onBack: (): void => this.onClose() });
 
       Column({ space: 14 }) {
         Row() {
@@ -1645,7 +1637,7 @@ export struct NewSessionAgentSheet {
   private matches(row: AgentDisplayRow): boolean {
     const q = this.query.trim().toLowerCase();
     if (q.length === 0) return true;
-    return row.name.toLowerCase().includes(q) || row.id.toLowerCase().includes(q) || row.subtitle.toLowerCase().includes(q);
+    return matchesHarnessSearch(row.id, row.name, q) || row.subtitle.toLowerCase().includes(q);
   }
 
   private readyRows(): AgentDisplayRow[] {
@@ -1687,11 +1679,7 @@ export struct NewSessionAgentSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 0 }) {
         Column()

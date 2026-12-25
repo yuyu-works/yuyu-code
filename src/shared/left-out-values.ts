@@ -289,7 +289,8 @@ function keepValueSecrets(incoming: readonly McpValue[], local: readonly McpValu
 
 /**
  * A synced server's spec with the keys of the local one. `missing` says that its address or
- * arguments still lack a key, which `leftOut` tells for an address.
+ * arguments still lack a key, which `leftOut` tells for an address. A key in the address itself
+ * goes to the same origin only, since there is no place to keep it for later.
  */
 export function keepSpecSecrets(
   incoming: McpSpec,
@@ -298,7 +299,8 @@ export function keepSpecSecrets(
 ): { spec: McpSpec; missing: boolean } {
   if (incoming.type === 'http') {
     const own = local?.type === 'http' ? local : undefined
-    const url = keepUrlSecrets(incoming.url, own?.url)
+    const isSameOrigin = own && URL.parse(own.url)?.origin === URL.parse(incoming.url)?.origin
+    const url = keepUrlSecrets(incoming.url, isSameOrigin ? own.url : undefined)
     return {
       spec: { ...incoming, url, headers: keepValueSecrets(incoming.headers, own?.headers ?? []) },
       missing: leftOut && !sanitizeUrlSecrets(url).stripped,

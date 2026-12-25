@@ -151,6 +151,11 @@ extension Workflow {
   /// A step's name in the interface's language.
   func shownName(_ stepId: String) -> String { stepName(stepId, locale: WorkflowLocale.code) }
 
+  /// An outcome's name in the interface's language.
+  func shownOutcome(_ stepId: String, _ outcome: String) -> String {
+    outcomeName(stepId, outcome, locale: WorkflowLocale.code)
+  }
+
   /// The steps in order as one line, those an outcome starts at once joined: "Split → Frontend,
   /// Backend → Integration test".
   var stepChain: String {

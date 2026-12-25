@@ -2,6 +2,7 @@
 // show them, the requests that wait with the options the island may answer, the summary, and
 // every word in the current language. The helper sorts, counts and words nothing itself.
 
+import { createHash } from 'node:crypto'
 import { basename, isAbsolute, relative } from 'node:path'
 import {
   showsFailure,
@@ -11,11 +12,13 @@ import {
   type SessionActivity,
   type SessionSummary,
 } from '@shared/agent-host'
+import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
+import type { PlacedEntry } from '@shared/plugin-placed'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
 import {
   activeSubagentCount,
@@ -26,8 +29,10 @@ import {
   reachedLimit,
   runningSubagentCounts,
   sessionModel,
+  waitsForBackground,
 } from '@shared/session-groups'
 import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
@@ -36,6 +41,7 @@ import { templateText } from '@shared/template-text'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale } from '../i18n'
+import { fitsCard } from './card-text'
 import { buildNotices, type NoticeAction } from './notices'
 import { limitLabel, limitPhrase } from './windows'
 import type {
@@ -59,6 +65,9 @@ const IDLE_ROWS = 6
 const IDLE_WITHIN_MS = 24 * 60 * 60_000
 const MAX_REQUEST_LINES = 6
 const MAX_LINE_CHARS = 300
+/** The longest text a request is sent whole with, and what all of a view's requests share. */
+const MAX_WHOLE_CHARS = 20_000
+const MAX_WHOLE_TOTAL_CHARS = 200_000
 
 /** What one host reports, as the bridge keeps it. */
 export interface HostState {
@@ -75,7 +84,7 @@ export interface HostState {
   /** 该宿主上每个 Bot 的最新名称（按 botId 索引），用于实时渲染 Bot 会话标题。 */
   botNames: ReadonlyMap<string, string>
   /** The ids of the work requests its Bots made, which tell whose Bot a work session is. */
-  botRequests: ReadonlySet<string>
+  botRequests?: ReadonlySet<string>
 }
 
 /** What the island keeps of a task. */
@@ -116,6 +125,12 @@ export interface SentRequest {
   sessionId: string
   entryId: string
   answers: ReadonlyMap<string, HostAnswer>
+  /** What paths are shown relative to. */
+  projectPath: string
+  /** The text it was sent with, which an answer that allows it is about. */
+  lines: readonly string[]
+  /** The `whole` it was sent with; null for a request that was not sent whole. */
+  whole: string | null
 }
 
 export interface BuiltView {
@@ -155,6 +170,8 @@ const TOOL_KEY = {
 } as const satisfies Record<ToolKind, string>
 
 const FILE_KINDS = new Set<ToolKind>(['read', 'edit', 'delete', 'move'])
+/** The kinds that change files, which a request must name. */
+const CHANGE_KINDS = new Set<ToolKind>(['edit', 'delete', 'move'])
 
 const OPTION_STYLE: Record<PermissionKind, IslandOptionStyle> = {
   allow_once: 'allow_once',
@@ -204,6 +221,24 @@ const CARD_ORDER: Record<IslandOptionStyle, number> = {
 function clip(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS - 1)}…` : line
+}
+
+/** A command's lines as they are written, without the empty ones; a very long one is cut. */
+function shortLines(command: string): string[] {
+  return command
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) =>
+      line.length > MAX_LINE_CHARS ? `${cutText(line, MAX_LINE_CHARS - 1)}…` : line.trimEnd(),
+    )
+}
+
+/** A text's lines just as they are, but for the empty ones around it. */
+function wholeLines(text: string): string[] {
+  return text
+    .replace(/^(?:[^\S\n]*\n)+/, '')
+    .trimEnd()
+    .split('\n')
 }
 
 /** A file as the project names it, or as it is when it lies outside. */
@@ -265,6 +300,12 @@ function toolLine(
 }
 
 function pendingToolLine(tool: PendingTool, projectPath: string): string {
+  if (tool.toolKind === 'execute' && !mcpName(tool.title)) {
+    const lines = shortLines(commandOf(tool.rawInput) ?? '')
+    if (lines.length === 0) return islandT('line.runUnsaid')
+    const command = clip(lines[0]!)
+    return islandT('line.run', { command: lines.length > 1 ? `${command} …` : command })
+  }
   const detail =
     tool.toolKind === 'execute'
       ? (tool.rawInput?.split('\n').find((l) => l.trim()) ?? null)
@@ -290,18 +331,57 @@ function plain(name: string): string {
   return name.replace(/`/g, '')
 }
 
+/** Whether an answer allows a permission. */
+function allows(
+  options: readonly { id: string; kind: PermissionKind }[],
+  answer: HostAnswer,
+): boolean {
+  if (answer.method !== 'permissions.respond') return false
+  const kind = options.find((option) => option.id === answer.params.optionId)?.kind
+  return kind === 'allow_once' || kind === 'allow_always'
+}
+
+/**
+ * Whether an answer to a request as it was sent may still allow what waits now: the request may
+ * have changed since the island drew it, and one sent whole is allowed only with word that all of
+ * it was on screen. An answer that allows nothing always may.
+ */
+export function mayStillAnswer(
+  sent: SentRequest,
+  optionId: string,
+  pending: PendingRequest,
+  seen?: string,
+): boolean {
+  const answer = sent.answers.get(optionId)
+  if (!answer) return false
+  if (pending.kind !== 'tool' || pending.permission.plan) return true
+  if (!allows(pending.permission.options, answer)) return true
+  if (sent.whole !== null && seen !== sent.whole) return false
+  const room = sent.whole === null ? 0 : MAX_WHOLE_CHARS
+  const now = buildRequest(pending, sent.sessionId, '', sent.projectPath, null, room)
+  return (
+    now.answers.has(optionId) &&
+    now.request.lines.length === sent.lines.length &&
+    now.request.lines.every((line, i) => line === sent.lines[i])
+  )
+}
+
 interface BuiltRequest {
   request: IslandRequest
   answers: Map<string, HostAnswer>
 }
 
-/** A request as the island shows it, with the calls its options make. */
+/**
+ * A request as the island shows it, with the calls its options make. `room` is how long a text may
+ * be to go whole, 0 for a helper that draws only a few lines.
+ */
 function buildRequest(
   pending: PendingRequest,
   sessionId: string,
   rowKey: string,
   projectPath: string,
   askedAt: number | null,
+  room: number,
 ): BuiltRequest {
   const key = `${rowKey}#${pending.entryId}`
   const answers = new Map<string, HostAnswer>()
@@ -381,27 +461,59 @@ function buildRequest(
       }
       const kind = forAccess ? 'kettu' : 'permission'
       options.sort((a, b) => CARD_ORDER[a.style] - CARD_ORDER[b.style])
+      // The same rule as a notification's Allow once, for what this card draws: without all of
+      // the request to read, only its denial stays, beside the card's link to open it in Kettu.
+      const permit = (
+        title: string,
+        text: string | null,
+        lines: string[],
+        code: boolean,
+      ): BuiltRequest => {
+        if (text !== null && text.length <= room && howShown(text, true) === 'whole') {
+          const built = make(kind, title, [], code, options)
+          const all = wholeLines(text)
+          const whole = createHash('sha256').update(all.join('\n')).digest('hex').slice(0, 32)
+          return { ...built, request: { ...built.request, lines: all, whole } }
+        }
+        const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, code)
+        const shown = howShown(text, fits)
+        if (shown === 'whole') return make(kind, title, lines, code, options)
+        for (const [key, answer] of answers) {
+          if (allows(permission.options, answer)) answers.delete(key)
+        }
+        return make(
+          kind,
+          islandT(`request.notWhole.${shown}`, { title }),
+          lines,
+          code,
+          options.filter((option) => answers.has(option.id)),
+        )
+      }
+      /** A request that does not say what it is about: the title is the agent's own words. */
+      const unsaid = (title: string): BuiltRequest => {
+        const words = clip(titleOf(tool))
+        const lines = words ? [islandT('request.agentSays', { words })] : []
+        return permit(title, null, lines, false)
+      }
       const mcp = mcpName(tool.title)
       if (mcp) {
         const command = mcpCommand(tool.rawInput)
-        const lines = command
-          ? command
-              .split('\n')
-              .filter((l) => l.trim())
-              .map(clip)
-          : []
-        return make(kind, mcp, lines, command !== null, options)
+        if (command === null) return make(kind, mcp, [], false, options)
+        return permit(mcp, command, shortLines(command), true)
       }
       const title = islandT(`request.tool.${TOOL_KEY[tool.toolKind]}`)
       if (tool.toolKind === 'execute') {
-        const command = tool.rawInput ?? titleOf(tool).replace(/^run\s+/i, '')
-        const lines = command.split('\n').filter((l) => l.trim())
-        return make(kind, title, lines.map(clip), true, options)
+        const command = commandOf(tool.rawInput)
+        return command === null ? unsaid(title) : permit(title, command, shortLines(command), true)
       }
-      const files = FILE_KINDS.has(tool.toolKind)
-        ? tool.locations.map((l) => shownPath(l.path, projectPath))
-        : []
-      return make(kind, title, files.length ? files : [clip(titleOf(tool))], false, options)
+      const files = FILE_KINDS.has(tool.toolKind) ? filesOf(tool) : []
+      if (files.length === 0) {
+        return CHANGE_KINDS.has(tool.toolKind)
+          ? unsaid(title)
+          : permit(title, titleOf(tool), [clip(titleOf(tool))], false)
+      }
+      const paths = files.map((file) => shownPath(file, projectPath))
+      return permit(title, paths.join('\n'), paths, false)
     }
     case 'origin': {
       const options = ORIGIN_DECISIONS.map((decision) => {
@@ -584,7 +696,7 @@ function liveBotName(
   const home =
     homes.byId.get(homes.hostOfDevice(bot.homeHostId) ?? bot.homeHostId) ??
     (requestId !== undefined
-      ? homes.states.find((host) => host.botRequests.has(requestId))
+      ? homes.states.find((host) => host.botRequests?.has(requestId))
       : undefined)
   return home?.botNames.get(bot.botId)
 }
@@ -599,8 +711,13 @@ function buildRow(
 ): IslandRow {
   const agent = state.agents.get(summary.agentId)
   const options = state.options.get(summary.agentId)
-  const limit = reachedLimit(agent, sessionModel(options, summary.model), now)
+  // A used-up window that let the last turn finish does not hold the session back.
+  const limit =
+    summary.lastTurn && summary.lastTurn.reason !== 'limit'
+      ? null
+      : reachedLimit(agent, sessionModel(options, summary.model), now)
   const waiting = needsYou(summary)
+  const background = !state.host?.offline && waitsForBackground(summary, runningSubagentCount)
   const status: IslandStatus = waiting
     ? 'waiting'
     : isGroupRunning(summary, runningSubagentCount)
@@ -613,7 +730,7 @@ function buildRow(
             ? 'failed'
             : limit
               ? 'limited'
-              : summary.attention === 'unread'
+              : summary.attention === 'unread' && !background
                 ? 'unread'
                 : 'idle'
   const asked = requests ? Object.values(requests.askedAt) : []
@@ -648,6 +765,9 @@ function buildRow(
     case 'starting':
       line = islandT('line.starting')
       break
+    case 'idle':
+      line = islandT(background ? 'line.waitingBackground' : 'line.idle')
+      break
     default:
       line = islandT(`line.${status}`)
   }
@@ -669,9 +789,11 @@ function buildRow(
         }
       : null
   const turnRuns = status === 'running'
-  const expiry = turnRuns
-    ? null
-    : knownExpiry(expiryOf(summary.agentId, summary.cache, summary.model, agent?.account ?? null))
+  // The helper shows an idle row's cache in place of its line, which says what it waits for.
+  const expiry =
+    turnRuns || (background && status === 'idle')
+      ? null
+      : knownExpiry(expiryOf(summary.agentId, summary.cache, summary.model, agent?.account ?? null))
   const phase = turnRuns ? phaseOf(summary) : null
   return {
     key: rowKey(state, summary.id),
@@ -773,13 +895,34 @@ function taskRequests(state: HostState): { request: IslandRequest; taskId: strin
 export function buildView(
   hosts: readonly HostState[],
   now: number,
+  update?: UpdateStatus | null,
+  limitView?: LimitView,
+  lines?: readonly PlacedEntry[],
+  wholeText?: boolean,
+  hostOfDevice?: (deviceId: string) => string | null,
+): BuiltView
+export function buildView(
+  hosts: readonly HostState[],
+  now: number,
+  update: UpdateStatus | null | undefined,
+  limitView: LimitView | undefined,
+  hostOfDevice?: (deviceId: string) => string | null,
+): BuiltView
+export function buildView(
+  hosts: readonly HostState[],
+  now: number,
   update: UpdateStatus | null = null,
   limitView: LimitView = 'used',
+  linesOrHostOfDevice: readonly PlacedEntry[] | ((deviceId: string) => string | null) = [],
+  wholeText = false,
   hostOfDevice: (deviceId: string) => string | null = () => null,
 ): BuiltView {
+  const lines = typeof linesOrHostOfDevice === 'function' ? [] : linesOrHostOfDevice
+  const resolveHostOfDevice =
+    typeof linesOrHostOfDevice === 'function' ? linesOrHostOfDevice : hostOfDevice
   const owners = new Map<SessionSummary, HostState>()
   const hostsById = new Map<string, HostState>()
-  const homes: BotHomes = { states: hosts, byId: hostsById, hostOfDevice }
+  const homes: BotHomes = { states: hosts, byId: hostsById, hostOfDevice: resolveHostOfDevice }
   const subagentCountsByHost = new Map<HostState, Map<string, number>>()
   for (const state of hosts) {
     if (state.host) hostsById.set(state.host.id, state)
@@ -800,8 +943,9 @@ export function buildView(
     finished: FINISHED_ROWS,
     recent: 0,
     subagentCount: subagentCountOf,
+    current: (summary) => !owners.get(summary)?.host?.offline,
   })
-  const shown = [...groups.needsYou, ...groups.running, ...groups.finished]
+  const shown = [...groups.needsYou, ...groups.running, ...groups.background, ...groups.finished]
   const taken = new Set(shown)
   const idle = all
     .filter((s) => listed(s) && !taken.has(s) && s.parentId === null)
@@ -812,6 +956,7 @@ export function buildView(
   const rowMap = new Map<string, { hostKey: string; sessionId: string }>()
   const requests: IslandRequest[] = []
   const sent = new Map<string, SentRequest>()
+  let room = wholeText ? MAX_WHOLE_TOTAL_CHARS : 0
   const requestOwners = new Map<string, RequestOwner>()
   const listedIn = new Map<SessionSummary, IslandGroup>()
   for (const s of groups.needsYou) listedIn.set(s, 'needs_you')
@@ -843,13 +988,20 @@ export function buildView(
         row.key,
         requestProject,
         waiting.askedAt[pending.entryId] ?? null,
+        Math.min(room, MAX_WHOLE_CHARS),
       )
+      if (built.request.whole) {
+        room -= built.request.lines.reduce((sum, line) => sum + line.length + 1, 0)
+      }
       requests.push(built.request)
       sent.set(built.request.key, {
         hostKey: state.key,
         sessionId: summary.id,
         entryId: pending.entryId,
         answers: built.answers,
+        projectPath: requestProject,
+        lines: built.request.lines,
+        whole: built.request.whole ?? null,
       })
       requestOwners.set(built.request.key, {
         hostKey: state.key,
@@ -867,7 +1019,7 @@ export function buildView(
   }
   // The oldest request first, as the island answers them in turn.
   requests.sort((a, b) => (a.askedAt ?? Infinity) - (b.askedAt ?? Infinity))
-  const notices = buildNotices(update, hosts, now, limitView)
+  const notices = buildNotices(update, hosts, now, limitView, lines)
   return {
     view: {
       rows,
@@ -978,6 +1130,7 @@ function sameRequest(a: IslandRequest, b: IslandRequest): boolean {
     a.kind !== b.kind ||
     a.title !== b.title ||
     a.code !== b.code ||
+    a.whole !== b.whole ||
     a.askedAt !== b.askedAt ||
     a.lines.length !== b.lines.length ||
     a.options.length !== b.options.length

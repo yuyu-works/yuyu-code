@@ -1,12 +1,18 @@
 package com.anzhiyu.yuyucode.android.system
 
+import android.app.Activity
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.window.SplashScreen
+import androidx.annotation.StyleRes
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -23,6 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.BuildConfig
+import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.account.SignInSecrets
 import com.anzhiyu.yuyucode.kit.instance.InstanceSecretStoreFactory
@@ -52,6 +59,8 @@ class AndroidSecureStore(
     private val context: Context,
     private val alias: String = DEFAULT_ALIAS,
     private val vaultName: String = VAULT_NAME,
+    /** Whether a write may clear a vault whose key is broken for good. Otherwise the write fails. */
+    private val startsAnewWhenBroken: Boolean = true,
 ) {
     private val prefs = context.getSharedPreferences(vaultName, Context.MODE_PRIVATE)
     private val lock = Any()
@@ -99,7 +108,7 @@ class AndroidSecureStore(
             if (recreateIfPermanentlyBroken) {
                 resetBrokenMasterKey(ks)
             } else {
-                throw IllegalStateException("AndroidKeyStore alias $alias exists but returned null key")
+                throw IllegalStateException("AndroidKeyStore alias $alias exists but returned null key") // not a count: a name
             }
         }
         return generateMasterKey()
@@ -142,7 +151,7 @@ class AndroidSecureStore(
         var lastError: Throwable? = null
         for (attempt in 0 until 2) {
             try {
-                val keyObj = masterKey(recreateIfPermanentlyBroken = attempt > 0)
+                val keyObj = masterKey(recreateIfPermanentlyBroken = startsAnewWhenBroken && attempt > 0)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.ENCRYPT_MODE, keyObj)
                 val iv = cipher.iv
@@ -160,7 +169,7 @@ class AndroidSecureStore(
             } catch (e: Throwable) {
                 lastError = e
                 if (attempt == 0) {
-                    if (isPermanentKeyCorruption(e)) {
+                    if (startsAnewWhenBroken && isPermanentKeyCorruption(e)) {
                         runCatching {
                             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
                             resetBrokenMasterKey(ks)
@@ -255,10 +264,10 @@ open class AndroidInstanceSecretStoreFactory(
     private val context: Context,
 ) : InstanceSecretStoreFactory {
     private val lock = Any()
-    private val stores = HashMap<String, AndroidSecureStore>()
+    private val vaults = HashMap<String, AndroidSecureStore>()
 
     fun androidStoreFor(layout: InstanceStorageLayout): AndroidSecureStore = synchronized(lock) {
-        stores.getOrPut(layout.instanceKey) {
+        vaults.getOrPut(layout.secureVaultName) {
             AndroidSecureStore(
                 context = context,
                 alias = layout.keystoreAlias,
@@ -267,38 +276,50 @@ open class AndroidInstanceSecretStoreFactory(
         }
     }
 
-    override fun secretStoreFor(layout: InstanceStorageLayout): SecretStore {
-        val vault = androidStoreFor(layout)
-        return object : SecretStore {
-            private val opLock = Any()
-            override fun read(account: String): ByteArray? = synchronized(opLock) { vault.getBytes(account) }
-            override fun add(secret: ByteArray, account: String): ByteArray = synchronized(opLock) {
-                val existing = vault.getBytes(account)
-                if (existing != null) return existing
-                vault.putBytes(account, secret)
-                secret.copyOf()
-            }
-            override fun write(secret: ByteArray, account: String) = synchronized(opLock) { vault.putBytes(account, secret) }
-            override fun delete(account: String) = synchronized(opLock) { vault.remove(account) }
+    /** The sign-in can be had again when its key breaks, while these may be the only keys to a team. */
+    private fun teamVaultFor(layout: InstanceStorageLayout): AndroidSecureStore = synchronized(lock) {
+        vaults.getOrPut(layout.teamVaultName) {
+            AndroidSecureStore(
+                context = context,
+                alias = layout.teamKeystoreAlias,
+                vaultName = layout.teamVaultName,
+                startsAnewWhenBroken = false,
+            )
         }
     }
 
+    override fun secretStoreFor(layout: InstanceStorageLayout): SecretStore = storeOver(androidStoreFor(layout))
+
     /** The store of [secretStoreFor], where deleting throws when the entry could not be removed. */
-    open fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore {
-        val vault = androidStoreFor(layout)
-        return object : SecretStore by secretStoreFor(layout) {
-            override fun delete(account: String) = vault.checkedRemove(account)
+    open fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore = checkedStoreOver(androidStoreFor(layout))
+
+    /** Where the keys to a server's teams are. Deleting throws when the entry could not be removed. */
+    open fun teamStoreFor(layout: InstanceStorageLayout): SecretStore = checkedStoreOver(teamVaultFor(layout))
+
+    private fun checkedStoreOver(vault: AndroidSecureStore): SecretStore = object : SecretStore by storeOver(vault) {
+        override fun delete(account: String) = vault.checkedRemove(account)
+    }
+
+    private fun storeOver(vault: AndroidSecureStore): SecretStore = object : SecretStore {
+        private val opLock = Any()
+        override fun read(account: String): ByteArray? = synchronized(opLock) { vault.getBytes(account) }
+        override fun add(secret: ByteArray, account: String): ByteArray = synchronized(opLock) {
+            val existing = vault.getBytes(account)
+            if (existing != null) return existing
+            vault.putBytes(account, secret)
+            secret.copyOf()
         }
+        override fun write(secret: ByteArray, account: String) = synchronized(opLock) { vault.putBytes(account, secret) }
+        override fun delete(account: String) = synchronized(opLock) { vault.remove(account) }
     }
 
     override fun destroyVault(layout: InstanceStorageLayout) {
-        val store = synchronized(lock) { stores.remove(layout.instanceKey) }
-            ?: AndroidSecureStore(
-                context = context,
-                alias = layout.keystoreAlias,
-                vaultName = layout.secureVaultName,
-            )
-        store.destroyIsolatedVault()
+        val destroyed = synchronized(lock) {
+            listOf(androidStoreFor(layout), teamVaultFor(layout)).also {
+                vaults -= setOf(layout.secureVaultName, layout.teamVaultName)
+            }
+        }
+        destroyed.forEach { it.destroyIsolatedVault() }
     }
 }
 
@@ -410,11 +431,136 @@ object AppIconSwitcher {
     }
 }
 
+/** The splash theme that draws this launcher icon. */
+@StyleRes
+internal fun YuyuAppIcon.splashThemeRes(): Int = when (this) {
+    YuyuAppIcon.Default -> R.style.Theme_Yuyu_Splash
+    YuyuAppIcon.Ink -> R.style.Theme_Yuyu_Splash_Ink
+    YuyuAppIcon.Paper -> R.style.Theme_Yuyu_Splash_Paper
+    YuyuAppIcon.OrangeFlat -> R.style.Theme_Yuyu_Splash_OrangeFlat
+    YuyuAppIcon.InkSheets -> R.style.Theme_Yuyu_Splash_InkSheets
+    YuyuAppIcon.PaperSheets -> R.style.Theme_Yuyu_Splash_PaperSheets
+    YuyuAppIcon.OrigamiYuyu -> R.style.Theme_Yuyu_Splash_OrigamiYuyu
+    YuyuAppIcon.OrigamiWarm -> R.style.Theme_Yuyu_Splash_OrigamiWarm
+    YuyuAppIcon.OrigamiOrange -> R.style.Theme_Yuyu_Splash_OrigamiOrange
+    YuyuAppIcon.OrigamiInk -> R.style.Theme_Yuyu_Splash_OrigamiInk
+    YuyuAppIcon.OrigamiPaper -> R.style.Theme_Yuyu_Splash_OrigamiPaper
+    YuyuAppIcon.OrigamiNight -> R.style.Theme_Yuyu_Splash_OrigamiNight
+    YuyuAppIcon.OrigamiSage -> R.style.Theme_Yuyu_Splash_OrigamiSage
+    YuyuAppIcon.OrigamiIndigo -> R.style.Theme_Yuyu_Splash_OrigamiIndigo
+    YuyuAppIcon.OrigamiRose -> R.style.Theme_Yuyu_Splash_OrigamiRose
+}
+
+/**
+ * Keeps the system splash screen on the chosen launcher icon.
+ *
+ * The system reads the splash theme from the activity an alias targets, never from the alias, so
+ * the chosen theme is handed to the platform, which keeps it for every later cold start of the app:
+ * from the launcher, a notification, a shortcut, a widget or a link. It is not used for a task that
+ * outlived its process; `Theme.Yuyu.Splash.Launch` covers that. Android 11 and earlier have no such
+ * call and keep the manifest theme.
+ */
+object SplashThemeSync {
+    private const val PREFS = "kettu_splash_prefs"
+    private const val KEY_APPLIED_THEME = "appliedTheme"
+
+    fun sync(activity: Activity, icon: YuyuAppIcon) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val theme = icon.splashThemeRes()
+        // By name, as the platform stores it: resource ids change between builds.
+        val name = activity.resources.getResourceEntryName(theme)
+        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_APPLIED_THEME, null) == name) return
+        activity.splashScreen.setSplashScreenTheme(theme)
+        prefs.edit().putString(KEY_APPLIED_THEME, name).apply()
+    }
+}
+
+/**
+ * Opens the app from a notification.
+ *
+ * System UI asks for a splash screen without an icon when a notification is tapped, whatever the
+ * theme says. The style set here by the intent's creator takes its place, so a cold start shows the
+ * chosen icon as a start from the launcher does.
+ */
+internal fun openAppPendingIntent(context: Context, requestCode: Int, intent: Intent): PendingIntent {
+    val options = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ActivityOptions.makeBasic().setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_ICON).toBundle()
+    } else {
+        null
+    }
+    return PendingIntent.getActivity(
+        context,
+        requestCode,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        options,
+    )
+}
+
 /** Visual privacy cover state matching iOS `AppLock.Cover`. */
 enum class AppLockCover {
     CLEAR,
     BLURRED,
     LOCKED,
+}
+
+/**
+ * Which biometric/credential gate applies when an action allows a request and/or grants Full
+ * access, collapsing both settings into a single prompt when both apply.
+ */
+enum class ApprovalGate {
+    NONE,
+    ALLOW,
+    FULL_ACCESS,
+}
+
+/**
+ * Pure decision rule matching iOS `AppLockState.requiredApprovalGate`:
+ * - When granting Full access and "verify before Full access" is enabled, only the Full access gate applies.
+ * - Otherwise when allowing and "verify before allowing" is enabled, only the Allow gate applies.
+ * - Otherwise no prompt is required.
+ */
+fun requiredApprovalGate(
+    allows: Boolean,
+    grantsFullAccess: Boolean,
+    confirmApprovals: Boolean,
+    confirmFullAccess: Boolean,
+): ApprovalGate = when {
+    grantsFullAccess && confirmFullAccess -> ApprovalGate.FULL_ACCESS
+    allows && confirmApprovals -> ApprovalGate.ALLOW
+    else -> ApprovalGate.NONE
+}
+
+/** Localized biometric prompt title for [gate], or null when no prompt is needed. */
+internal fun approvalGatePromptTitle(gate: ApprovalGate): String? = when (gate) {
+    ApprovalGate.NONE -> null
+    ApprovalGate.ALLOW -> YuyuStrings.t("Allow the agent's request")
+    ApprovalGate.FULL_ACCESS -> YuyuStrings.t("Choose Full access")
+}
+
+/**
+ * Evaluates [requiredApprovalGate] and prompts at most once for the selected gate.
+ * Shared by [AppLockController.mayAuthorize] and unit tests without an Android Context.
+ */
+internal suspend fun authorizeApprovalGate(
+    allows: Boolean,
+    grantsFullAccess: Boolean,
+    confirmApprovals: Boolean,
+    confirmFullAccess: Boolean,
+    verify: suspend (title: String) -> Boolean,
+    verifyFullAccess: suspend (title: String) -> Boolean = verify,
+): Boolean = when (
+    val gate = requiredApprovalGate(
+        allows = allows,
+        grantsFullAccess = grantsFullAccess,
+        confirmApprovals = confirmApprovals,
+        confirmFullAccess = confirmFullAccess,
+    )
+) {
+    ApprovalGate.NONE -> true
+    ApprovalGate.ALLOW -> verify(approvalGatePromptTitle(gate)!!)
+    ApprovalGate.FULL_ACCESS -> verifyFullAccess(approvalGatePromptTitle(gate)!!)
 }
 
 /**
@@ -424,7 +570,21 @@ enum class AppLockCover {
  * - 离开终端超过 5 分钟再回来需要重新解锁
  */
 class AppLockController(context: Context) {
-    private val prefs = context.getSharedPreferences("kettu_lock_prefs", Context.MODE_PRIVATE)
+    companion object {
+        internal const val PREFS_NAME = "kettu_lock_prefs"
+        internal const val KEY_LOCK_APP = "lockApp"
+        internal const val KEY_CONFIRM_APPROVALS = "confirmApprovals"
+
+        fun isAppLockEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_LOCK_APP, false)
+
+        fun isConfirmApprovalsEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_CONFIRM_APPROVALS, false)
+    }
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _lockApp = MutableStateFlow(prefs.getBoolean("lockApp", false))
     val lockApp: StateFlow<Boolean> = _lockApp.asStateFlow()
@@ -539,13 +699,27 @@ class AppLockController(context: Context) {
 
     /** Whether an answer that allows a request may go: at once, unless the user asked to verify first. */
     suspend fun mayAllow(): Boolean =
-        !_confirmApprovals.value || verify(YuyuStrings.t("Allow the agent's request"))
+        !_confirmApprovals.value || verify(approvalGatePromptTitle(ApprovalGate.ALLOW)!!)
 
-    private val fullAccessPrompt = SharedPrompt { verify(YuyuStrings.t("Choose Full access")) }
+    private val fullAccessPrompt = SharedPrompt { verify(approvalGatePromptTitle(ApprovalGate.FULL_ACCESS)!!) }
 
     /** Whether Full access may be chosen: at once, unless the user asked to verify first. */
     suspend fun mayChooseFullAccess(requireAppLock: Boolean = false): Boolean =
         (!_confirmFullAccess.value && !(requireAppLock && _lockApp.value)) || fullAccessPrompt.answer()
+
+    /**
+     * Whether an action that allows a request and/or grants Full access may proceed, asking at most
+     * once when both settings apply.
+     */
+    suspend fun mayAuthorize(allows: Boolean, grantsFullAccess: Boolean = false): Boolean =
+        authorizeApprovalGate(
+            allows = allows,
+            grantsFullAccess = grantsFullAccess,
+            confirmApprovals = _confirmApprovals.value,
+            confirmFullAccess = _confirmFullAccess.value,
+            verify = { title -> verify(title) },
+            verifyFullAccess = { fullAccessPrompt.answer() },
+        )
 
     private suspend fun verify(title: String): Boolean = withContext(Dispatchers.Main.immediate) {
         verifying.withLock {
@@ -678,7 +852,7 @@ internal fun packDiagnosticBundle(
         .take(MAX_REPORT_SCREENSHOTS)
     for (shot in validScreenshots) {
         require(shot.bytes.size <= MAX_REPORT_SCREENSHOT_BYTES) {
-            "Screenshot attachment exceeds $MAX_REPORT_SCREENSHOT_BYTES bytes (${shot.bytes.size})"
+            "Screenshot attachment exceeds $MAX_REPORT_SCREENSHOT_BYTES bytes (${shot.bytes.size})" // not a count: a limit
         }
     }
 

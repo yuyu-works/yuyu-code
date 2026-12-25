@@ -46,6 +46,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -57,6 +58,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -67,7 +69,9 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLEncoder
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -88,20 +92,45 @@ class InstanceManagerTest {
     /** Stands in for the Keystore: one secret store per vault name, kept across restarts. */
     private class Vaults(context: Context) : AndroidInstanceSecretStoreFactory(context) {
         val byName = HashMap<String, MemorySecretStore>()
+        var decorate: ((InstanceStorageLayout, SecretStore) -> SecretStore)? = null
 
-        override fun secretStoreFor(layout: InstanceStorageLayout): SecretStore =
-            byName.getOrPut(layout.secureVaultName) { MemorySecretStore() }
+        private fun store(layout: InstanceStorageLayout, name: String): SecretStore {
+            val store = byName.getOrPut(name) { MemorySecretStore() }
+            return decorate?.invoke(layout, store) ?: store
+        }
 
-        override fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore = secretStoreFor(layout)
+        override fun secretStoreFor(layout: InstanceStorageLayout): SecretStore = store(layout, layout.secureVaultName)
+
+        override fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore = store(layout, layout.secureVaultName)
+
+        override fun teamStoreFor(layout: InstanceStorageLayout): SecretStore = store(layout, layout.teamVaultName)
 
         override fun destroyVault(layout: InstanceStorageLayout) {
-            byName.remove(layout.secureVaultName)
+            byName -= setOf(layout.secureVaultName, layout.teamVaultName)
         }
+    }
+
+    private class SaveGateSecretStore(
+        private val delegate: SecretStore,
+        private val saved: CountDownLatch,
+        private val release: CountDownLatch,
+    ) : SecretStore {
+        override fun read(account: String): ByteArray? = delegate.read(account)
+        override fun add(secret: ByteArray, account: String): ByteArray = delegate.add(secret, account)
+        override fun write(secret: ByteArray, account: String) {
+            delegate.write(secret, account)
+            if (account == AccountStore.ITEM_KEY) {
+                saved.countDown()
+                check(release.await(30, TimeUnit.SECONDS)) { "Timed out waiting to release account save" }
+            }
+        }
+        override fun delete(account: String) = delegate.delete(account)
     }
 
     private fun startApp(
         context: Context,
         vaults: Vaults,
+        hasTeams: Boolean = false,
         managedPolicy: () -> ManagedInstancePolicy? = { null },
     ) = InstanceManager(
         context = context,
@@ -114,6 +143,7 @@ class InstanceManagerTest {
         managedPolicyProvider = managedPolicy,
         clientVersionProvider = { "0.10.0" },
         vaultFactory = vaults,
+        hasTeams = hasTeams,
     )
 
     @Test
@@ -403,6 +433,8 @@ class InstanceManagerTest {
             vault.write(renewedSignIn(server), AccountStore.ITEM_KEY)
             vault.write("{}".toByteArray(), AccountStore.PENDING_KEY)
         }
+        val teamKeys = vaults.teamStoreFor(manager.layoutFor(servers.last().key))
+        teamKeys.write(byteArrayOf(1), "team")
         manager.registry.select(servers.first().key)
 
         // Which one is in use cannot be told from a list that is damaged there.
@@ -418,6 +450,8 @@ class InstanceManagerTest {
         assertNull(left.read(AccountStore.ITEM_KEY))
         // Its browser may still be open, for a sign-in that makes this server the one in use.
         assertNotNull(left.read(AccountStore.PENDING_KEY))
+        // Signing in again does not bring these back.
+        assertNotNull(teamKeys.read("team"))
     }
 
     @Test
@@ -491,20 +525,34 @@ class InstanceManagerTest {
 
     /** The user is back in the app then, and sees that it goes on. */
     @Test
-    fun `a sign-in that goes on after a restart can be cancelled`(@TempDir root: File) = runBlocking {
-        val cases = listOf("exchanging", "to begin again", "saved", "never")
-        for (cancelled in cases) ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
-            val context = DeviceContext(File(root, cancelled))
+    fun `a sign-in that goes on after a restart can be cancelled`(@TempDir root: File) =
+        runBlocking { resumeSignInAndCancel(root, "saved") }
+
+    @Test
+    fun `sign-ins cancelled before saving keep their expected outcomes`(@TempDir root: File) = runBlocking {
+        for (cancelled in listOf("exchanging", "to begin again", "never")) {
+            resumeSignInAndCancel(root, cancelled)
+        }
+    }
+
+    private suspend fun resumeSignInAndCancel(root: File, cancelled: String) {
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            val context = DeviceContext(File(root, java.util.UUID.randomUUID().toString()))
             val vaults = Vaults(context)
             val manager = startApp(context, vaults)
             val origin = "http://127.0.0.1:${server.localPort}"
             val began = manager.save(company(InstancePolicyDocument(), origin))
             val isExchanging = CompletableDeferred<Unit>()
             val goOn = CompletableDeferred<Unit>()
+            val requests = CopyOnWriteArrayList<String>()
+            val accountSaved = CountDownLatch(1)
+            val releaseSave = CountDownLatch(1)
+            if (cancelled == "saved") vaults.decorate = { _, store -> SaveGateSecretStore(store, accountSaved, releaseSave) }
             thread(isDaemon = true) {
                 try {
                     while (true) server.accept().use { socket ->
                         socket.answer { request ->
+                            requests += request.substringBeforeLast(' ')
                             when (request.substringBeforeLast(' ')) {
                                 "GET /api/v1/instance" -> discovery(origin, session = null)
                                 "POST /api/oauth/token" -> {
@@ -534,10 +582,25 @@ class InstanceManagerTest {
                 signIns.resume(target, callback) { shown++ }
                 if (cancelled == "exchanging" || cancelled == "to begin again") signIns.cancel()
                 if (cancelled == "to begin again") signIns.start(target) {}
-                goOn.complete(Unit)
                 if (cancelled == "saved") {
-                    target.account.status.first { it is AccountStatus.SignedIn }
-                    signIns.cancel()
+                    goOn.complete(Unit)
+                    try {
+                        val savedInTime = withContext(Dispatchers.IO) {
+                            accountSaved.await(5, TimeUnit.SECONDS)
+                        }
+                        assertTrue(
+                            savedInTime,
+                            "the sign-in was not stored, status=${target.account.status.value}, " +
+                                "stored=${vaults.secretStoreFor(target.layout).read(AccountStore.ITEM_KEY) != null}, " +
+                                "requests=$requests",
+                        )
+                        assertNotNull(vaults.secretStoreFor(target.layout).read(AccountStore.ITEM_KEY))
+                        signIns.cancel()
+                    } finally {
+                        releaseSave.countDown()
+                    }
+                } else {
+                    goOn.complete(Unit)
                 }
                 resuming.join()
                 if (cancelled == "to begin again") {
@@ -600,17 +663,81 @@ class InstanceManagerTest {
         val manager = DeviceContext(root).let { startApp(it, Vaults(it)) }
         val removed = manager.createScope(manager.save(company(InstancePolicyDocument())))
         removed.drafts.save("h1", "s1", SessionDraft(text = "Before"))
+        removed.newSessionDrafts.store.edit("d1") { it.copy(text = "Before") }
         removed.deviceCache.save(CachedLists(savedAt = 1L), "h1")
 
         manager.registry.remove(removed.instance.key)
         manager.destroyCompanyInstanceStorage(removed.instance.key)
         // A page that is still closing saves once more.
         removed.drafts.save("h1", "s2", SessionDraft(text = "After"))
+        removed.newSessionDrafts.store.edit("d2") { it.copy(text = "After") }
         removed.deviceCache.save(CachedLists(savedAt = 2L), "h2")
         removed.drafts.flushNow()
+        removed.newSessionDrafts.store.flushNow()
         removed.deviceCache.flushNow()
 
         assertEquals(emptyList<File>(), foldersOf(removed.layout).filter { it.exists() })
+    }
+
+    @Test
+    fun `each server keeps its own new session drafts`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val manager = startApp(context, Vaults(context))
+        val company = company(InstancePolicyDocument())
+        val official = manager.createScope(ServerInstance.official()).newSessionDrafts
+        val atWork = manager.createScope(company).newSessionDrafts
+        official.store.edit("draft-1") { it.copy(text = "personal note") }
+        atWork.store.edit("draft-1") { it.copy(text = "company note") }
+        official.store.flushNow()
+        atWork.store.flushNow()
+
+        val restarted = startApp(context, Vaults(context))
+        assertEquals("personal note", restarted.createScope(ServerInstance.official()).newSessionDrafts.store.read("draft-1")?.text)
+        assertEquals("company note", restarted.createScope(company).newSessionDrafts.store.read("draft-1")?.text)
+    }
+
+    @Test
+    fun `nothing about teams is asked or kept while the app has none`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val servers = listOf(ServerInstance.official(), company(InstancePolicyDocument()))
+        val without = startApp(context, vaults)
+        for (server in servers) {
+            assertNull(without.createScope(server).teams)
+            assertNull(without.teamsOf(server))
+        }
+        val with = startApp(context, vaults, hasTeams = true)
+        for (server in servers) {
+            val teams = checkNotNull(with.createScope(server).teams)
+            // A new connection to a server goes on with the same ones.
+            assertSame(teams, with.createScope(server).teams)
+            assertSame(teams, with.teamsOf(server))
+        }
+        assertNull(with.teamsOf(ServerInstance.recoveryBlocked()))
+    }
+
+    @Test
+    fun `teams bring nothing of a removed server back`(@TempDir root: File) = runBlocking {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults, hasTeams = true)
+        val (kept, removed) = listOf(1, 2).map { port ->
+            val server = manager.save(company(InstancePolicyDocument(), "http://127.0.0.1:$port"))
+            vaults.secretStoreFor(manager.layoutFor(server.key)).write(signIn(server, MEMBER_ID), AccountStore.ITEM_KEY)
+            manager.createScope(server)
+        }
+        manager.registry.remove(removed.instance.key)
+        manager.destroyCompanyInstanceStorage(removed.instance.key)
+
+        for (server in listOf(kept, removed)) {
+            val following = scope.launch { server.followTeams() }
+            withTimeout(10_000) { server.teams!!.directory.first { it != null } }
+            following.cancelAndJoin()
+        }
+
+        assertTrue(kept.layout.teamsDir.exists())
+        assertEquals(emptyList<File>(), foldersOf(removed.layout).filter { it.exists() })
+        assertFalse(removed.layout.teamVaultName in vaults.byName)
     }
 
     @Test
@@ -660,11 +787,11 @@ class InstanceManagerTest {
         relays = listOf(Relay.MAIN),
     )
 
-    private fun signIn(server: ServerInstance): ByteArray {
+    private fun signIn(server: ServerInstance, account: String = "user-1"): ByteArray {
         val expiresAt = System.currentTimeMillis() + 600_000L
-        val profile = """{"id":"user-1","email":"me@corp.example"}"""
-        val account = """{"profile":$profile,"subscription":"none","instanceId":"${server.instanceId}"}"""
-        return """{"account":$account,"accessToken":"access-1","accessExpiresAtMs":$expiresAt}""".toByteArray()
+        val profile = """{"id":"$account","email":"me@corp.example"}"""
+        val saved = """{"profile":$profile,"subscription":"none","instanceId":"${server.instanceId}"}"""
+        return """{"account":$saved,"accessToken":"access-1","accessExpiresAtMs":$expiresAt}""".toByteArray()
     }
 
     /** One that its server renews, without access left. */
@@ -755,5 +882,6 @@ class InstanceManagerTest {
 
     private companion object {
         const val COMPANY_ID = "00000000-0000-4000-8000-000000000001"
+        const val MEMBER_ID = "00000000-0000-4000-8000-000000000002"
     }
 }

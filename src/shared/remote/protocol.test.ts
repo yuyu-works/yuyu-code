@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { parsePortDevice } from './device'
 import { hello } from './link'
 import {
+  COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   parseClosing,
   parseHello,
   parseWelcome,
+  PLUGIN_AGENTS_FEATURE,
   STRUCTURED_DIFF_FEATURE,
 } from './protocol'
 
@@ -45,6 +47,15 @@ describe("a welcome's account", () => {
     expect(parseWelcome({ ...WELCOME, account: 'acc_01J9' })?.account).toBe('acc_01J9')
     expect(parseWelcome(WELCOME)).not.toHaveProperty('account')
     expect(parseWelcome({ ...WELCOME, account: 'a\u0007b' })).not.toHaveProperty('account')
+  })
+
+  it('keeps the device id the host connects as, ignoring one that is none', () => {
+    const named = (deviceId: unknown) =>
+      parseWelcome({ ...WELCOME, host: { ...WELCOME.host, deviceId } })?.host
+    expect(named('ab'.repeat(16))).toHaveProperty('deviceId', 'ab'.repeat(16))
+    for (const bad of [undefined, null, 7, 'not an id']) {
+      expect(named(bad)).toEqual(WELCOME.host)
+    }
   })
 
   it('keeps optional clientId and host.systemName when valid, ignoring invalid ones', () => {
@@ -102,11 +113,43 @@ describe('structured-diff feature negotiation', () => {
   })
 })
 
+describe('command-reference feature negotiation', () => {
+  it('preserves command references in hello, web link hello, and PortDevice parsing', () => {
+    const parsedHello = parseHello({ ...HELLO, features: [COMMAND_REFS_FEATURE] })
+    expect(parsedHello?.features).toEqual([COMMAND_REFS_FEATURE])
+
+    const webHello = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
+    expect(webHello.features).toContain(COMMAND_REFS_FEATURE)
+
+    const id = '0123456789abcdef0123456789abcdef'
+    expect(parsePortDevice({ id, name: 'Web', commandRefs: true })).toEqual({
+      id,
+      name: 'Web',
+      commandRefs: true,
+    })
+    expect(parsePortDevice({ id, name: 'Legacy', commandRefs: 'yes' })).toEqual({
+      id,
+      name: 'Legacy',
+    })
+  })
+})
+
 it('takes the computer a port device is only as a host id', () => {
   const id = '0123456789abcdef0123456789abcdef'
   const hostId = 'a'.repeat(32)
   expect(parsePortDevice({ id, name: 'Studio', hostId })).toEqual({ id, name: 'Studio', hostId })
   expect(parsePortDevice({ id, name: 'Studio', hostId: 'Studio' })).toEqual({ id, name: 'Studio' })
+})
+
+describe('plugin-agents feature negotiation', () => {
+  it('is in the hello of this version, and names a port only when it is true', () => {
+    const own = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
+    expect(own.features).toContain(PLUGIN_AGENTS_FEATURE)
+    const device = { id: '0123456789abcdef0123456789abcdef', name: 'Web' }
+    const parsed = { ...device, pluginAgents: true }
+    expect(parsePortDevice(parsed)).toEqual(parsed)
+    expect(parsePortDevice({ ...device, pluginAgents: 'yes' })).toEqual(device)
+  })
 })
 
 describe('device-list-watch feature negotiation', () => {

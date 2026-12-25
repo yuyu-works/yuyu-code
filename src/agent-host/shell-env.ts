@@ -3,6 +3,7 @@
 
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { EnvironmentInfo } from '@shared/agent-host'
@@ -14,7 +15,7 @@ import {
   type AgentProxySettings,
   type ProxySettings,
 } from '@shared/settings'
-import type { AgentId } from '@shared/thread'
+import { harnessOf, type AgentId } from '@shared/agents'
 import { programFailure, runProgram } from './adapter-install' // yuyu: bound the whole node probe.
 import {
   deleteEnv,
@@ -24,7 +25,7 @@ import {
   pathEntries,
   type Env,
 } from './find-command'
-import { t, translate, type HostMessage } from './i18n'
+import { t, translate, translateEnglish, type HostMessage } from './i18n'
 import { runTool } from './process-tree'
 import {
   withPosixToolchainPaths,
@@ -32,6 +33,8 @@ import {
   type PosixToolchainFs,
 } from './posix-toolchain-path'
 import { quotePosix } from './quote'
+import { writeFileAtomic, type LogFn } from './storage'
+import type { SystemProxyEnv } from './system-proxy-env'
 import { withWindowsGitBashEnv, type WindowsGitBashFs } from './windows-git-bash'
 import { withWindowsToolchainPaths, type WindowsToolchainFs } from './windows-toolchain-path'
 
@@ -40,6 +43,15 @@ export const SHELL_ENV_TIMEOUT_MS = 10_000
 const RETRY_MS = 5_000
 const MAX_RETRY_MS = 5 * 60_000
 const MAX_PROBE_OUTPUT = 8 * 1024 * 1024
+/** yuyu: How long a shell that is given up has to end by itself before it is killed. */
+const PROBE_GRACE_MS = 1_000
+/**
+ * yuyu: Has `pyenv init` in a profile pass over its rehash, which waits up to a minute for the lock
+ * of another. A pyenv killed at work, as with an agent's command when the app quits for an update,
+ * leaves its lock for two minutes, and no login shell would answer in time after the restart. Below
+ * 0, since at 0 each `pyenv init` still tries for up to a second.
+ */
+const NO_REHASH = '-1'
 
 function isUsableShell(shell: string | null | undefined): shell is string {
   return (
@@ -109,6 +121,12 @@ export function parseProbeOutput(stdout: string, mark: string): Env | null {
     return null
   }
 }
+
+/**
+ * Agents known to connect through a SOCKS address in their variables. Claude Code refuses to
+ * connect at all with one, so the others go on without the system's when it is a SOCKS proxy.
+ */
+const SOCKS_HARNESSES = new Set<string>(['codex'])
 
 /** Removes Electron's variables, which would make an agent's Node.js behave like Electron. */
 export function withoutElectronVars(env: Env, platform: Platform): Env {
@@ -401,6 +419,8 @@ export interface ResolveOptions {
   gitBashFs?: WindowsGitBashFs
   /** Called when a configured Windows Git Bash path is invalid or missing. */
   onGitBashWarning?: (warning: string) => void
+  /** yuyu: What the login shell gave last, asked for when it does not answer. */
+  last?: () => Promise<Env | null>
 }
 
 /** A value of the user's or the system's environment as the registry keeps it, unexpanded. */
@@ -575,7 +595,11 @@ function runProbe(shell: string, options: ResolveOptions, timeoutMs: number): Pr
   const args = shellProbeArgs(shell, options.nodeRuntime.command, mark)
   return new Promise((resolve, reject) => {
     // yuyu: Shell profiles may run shims before the shell prints its environment.
-    const env = { ...options.baseEnv, ...options.nodeRuntime.env }
+    const env: Env = {
+      ...options.baseEnv,
+      ...options.nodeRuntime.env,
+      PYENV_REHASH_TIMEOUT: NO_REHASH,
+    }
     delete env._VOLTA_TOOL_RECURSION
     const child = spawn(shell, args, {
       // No controlling terminal, so an interactive profile cannot stop the probe for input.
@@ -594,12 +618,18 @@ function runProbe(shell: string, options: ResolveOptions, timeoutMs: number): Pr
       if (error) reject(error)
       else resolve(env!)
     }
-    const timer = setTimeout(() => {
+    const signalGroup = (name: NodeJS.Signals): void => {
       try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL')
+        if (child.pid) process.kill(-child.pid, name)
       } catch {
-        child.kill('SIGKILL')
+        child.kill(name)
       }
+    }
+    const timer = setTimeout(() => {
+      // yuyu: Hung up first, as by a terminal that closes: what the profile runs then releases its
+      // locks, which would hold up the next shell. An interactive shell ignores SIGTERM.
+      signalGroup('SIGHUP')
+      setTimeout(() => signalGroup('SIGKILL'), PROBE_GRACE_MS).unref()
       finish(new Error(t('environment.shellTimeout', { seconds: timeoutMs / 1000 })))
     }, timeoutMs)
     child.stdout.setEncoding('utf8').on('data', (data: string) => {
@@ -611,7 +641,13 @@ function runProbe(shell: string, options: ResolveOptions, timeoutMs: number): Pr
     child.on('error', (error) => finish(error))
     child.on('close', (code, signal) => {
       const env = parseProbeOutput(stdout, mark)
-      if (env) return finish(null, env)
+      if (env) {
+        // Only for the read: agents get the value from before it, or the one the profile sets.
+        if (env.PYENV_REHASH_TIMEOUT === NO_REHASH) {
+          env.PYENV_REHASH_TIMEOUT = options.baseEnv.PYENV_REHASH_TIMEOUT
+        }
+        return finish(null, env)
+      }
       const reason = signal
         ? t('environment.signal', { signal })
         : t('environment.exitCode', { code: String(code) })
@@ -698,16 +734,33 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
       warning: null,
     }
   } catch (error) {
+    // yuyu: No answer says nothing about the environment, so what the shell gave last holds. Without
+    // its PATH, the programs of agents that are on the computer would pass for not installed.
+    const last = await options.last?.()
+    let env = baseEnv
+    if (last) {
+      const entries = [last, baseEnv].flatMap((from) => pathEntries(from, platform))
+      env = { ...baseEnv, ...last, PATH: [...new Set(entries)].join(':') }
+    }
     return {
-      env: await withPosixToolchainPaths(withoutElectronVars(baseEnv, platform), posixToolchain),
+      env: await withPosixToolchainPaths(withoutElectronVars(env, platform), posixToolchain),
       source: 'fallback',
       shell,
       durationMs: Date.now() - started,
       warning: {
-        key: 'environment.fallback',
+        key: last ? 'environment.fallbackLast' : 'environment.fallback',
         params: { shell, error: (error as Error).message },
       },
     }
+  }
+}
+
+async function readLastPath(file: string): Promise<string | null> {
+  try {
+    const { path: value } = JSON.parse(await readFile(file, 'utf8')) as { path?: unknown }
+    return typeof value === 'string' && value !== '' ? value : null
+  } catch {
+    return null
   }
 }
 
@@ -773,6 +826,9 @@ export interface EnvironmentServiceDeps {
   readNpmGlobalPrefix?: NpmGlobalPrefixReader | null
   /** Called when a configured Windows Git Bash path is invalid or missing. */
   onGitBashWarning?: (warning: string) => void
+  /** yuyu: Where the PATH of the login shell is kept for a start at which it does not answer. */
+  lastPathFile?: string
+  log?: LogFn
   /** The registry's environment values; read through PowerShell on Windows when not given. */
   readRegistry?: ResolveOptions['readRegistry']
   resolve?: (options: ResolveOptions) => Promise<ShellEnvironment>
@@ -782,10 +838,15 @@ export interface EnvironmentServiceDeps {
 /**
  * Resolves the environment once, in the background, and caches it for the life of the
  * host. Agents wait for it; `reload` resolves it again. A read that fell back is tried again in
- * the background until the login shell answers, since one at a busy start can time out.
+ * the background until the login shell answers, since one at a busy start can time out. yuyu: Until
+ * then agents get what it gave last, of which a new start knows the PATH.
  */
 export class EnvironmentService {
   private resolved: ShellEnvironment | null = null
+  /** yuyu: What the login shell gave last in this run. */
+  private last: Env | null = null
+  /** The writes of its PATH, one at a time. */
+  private writing: Promise<void> = Promise.resolve()
   private node: NodeProbe = { nodeVersion: null, npmPath: null, nodePath: null }
   private current: Promise<void> | null = null
   private proxy: ProxySettings = { mode: 'environment' }
@@ -802,21 +863,48 @@ export class EnvironmentService {
   private registryBaseline: RegistryEnvironment | null = null
   private baselineTimer: ReturnType<typeof setTimeout> | null = null
   private baselineRead: Promise<void> | null = null
+  private system: SystemProxyEnv | null = null
+  private systemListeners = new Set<() => void>()
 
   constructor(private readonly deps: EnvironmentServiceDeps) {
     this.terminalShellPath = deps.terminalShellPath ?? null
   }
 
-  /** Starts resolving if nothing has yet; returns when the environment is known. */
-  ready(): Promise<void> {
-    if (this.current) return this.current
-    const run = this.run()
-    this.current = run
-    // yuyu: a read that failed is not kept, or all that waits for it would fail until a restart.
-    run.catch(() => {
-      if (this.current === run) this.current = null
+  /** Puts the system's proxy into the environments below, for the settings that follow it. */
+  followSystem(system: SystemProxyEnv): void {
+    this.system = system
+    system.onChange(() => {
+      for (const listener of this.systemListeners) listener()
     })
-    return run
+  }
+
+  /** The system's proxy changed, and with it what `agentEnv` gives. */
+  onSystemProxy(listener: () => void): () => void {
+    this.systemListeners.add(listener)
+    return () => this.systemListeners.delete(listener)
+  }
+
+  /**
+   * Starts resolving if nothing has yet; returns when the environment is known, with the system's
+   * proxy as it is now. Wait for it before each start of a program, not once.
+   */
+  ready(): Promise<void> {
+    if (!this.current) {
+      const run = this.run()
+      this.current = run
+      // yuyu: a read that failed is not kept, or all that waits for it would fail until a restart.
+      run.catch(() => {
+        if (this.current === run) this.current = null
+      })
+    }
+    if (!this.system || !this.systemWanted()) return this.current
+    return Promise.all([this.current, this.system.refresh()]).then(() => {})
+  }
+
+  /** Whether any agent, or what runs for none, follows the system's proxy. */
+  private systemWanted(): boolean {
+    const own = Object.keys(this.agentProxies) as AgentId[]
+    return this.followsSystemProxy() || own.some((agentId) => this.followsSystemProxy(agentId))
   }
 
   reload(): Promise<void> {
@@ -844,7 +932,9 @@ export class EnvironmentService {
         ? { readNpmGlobalPrefix: this.deps.readNpmGlobalPrefix }
         : {}),
       ...(this.deps.onGitBashWarning ? { onGitBashWarning: this.deps.onGitBashWarning } : {}),
+      last: () => this.recall(),
     })
+    this.noteRead(this.resolved)
     if (this.resolved.registry) {
       this.registry = this.resolved.registry
       this.registryBaseline ??= this.resolved.registry
@@ -855,6 +945,38 @@ export class EnvironmentService {
     const info = this.info()
     for (const listener of this.listeners) listener(info)
     this.retryLater()
+  }
+
+  /** yuyu: What the login shell gave last, of which an earlier run left only the PATH. */
+  private async recall(): Promise<Env | null> {
+    const { lastPathFile } = this.deps
+    const kept = !this.last && lastPathFile ? await readLastPath(lastPathFile) : null
+    return this.last ?? (kept ? { PATH: kept } : null)
+  }
+
+  /** yuyu: Logs a read, and keeps what the login shell gave for one that it does not answer. */
+  private noteRead({ env, source, shell, durationMs, warning }: ShellEnvironment): void {
+    const { lastPathFile, log } = this.deps
+    if (source === 'fallback' && warning) log?.('warn', translateEnglish(warning))
+    if (source !== 'login-shell') return
+    log?.('info', `Read the environment of ${shell} in ${durationMs} ms`)
+    this.last = env
+    const value = env.PATH
+    if (!lastPathFile || !value) return
+    // Only the PATH goes to the disk, since the other variables can hold keys.
+    this.writing = this.writing
+      .then(async () => {
+        if ((await readLastPath(lastPathFile)) === value) return
+        await writeFileAtomic(lastPathFile, `${JSON.stringify({ path: value })}\n`)
+      })
+      .catch((error: unknown) =>
+        log?.('warn', `Could not keep the PATH of the login shell: ${(error as Error).message}`),
+      )
+  }
+
+  /** yuyu: Resolves once the PATH the login shell gave is on the disk, which a quit waits for. */
+  flush(): Promise<void> {
+    return this.writing
   }
 
   private scheduleBaseline(): void {
@@ -936,13 +1058,44 @@ export class EnvironmentService {
   }
 
   /**
-   * The environment for agents and git: resolved, without Electron's variables, with the proxy.
-   * An agent's own adds its per-agent proxy override and configuration folder; git, commands,
-   * harness installs/updates and the terminal use only the global proxy.
+   * The environment for agents, MCP servers, git and every other program the host starts:
+   * resolved, without Electron's variables, with the proxy, the system's among them. An agent's
+   * own adds its per-agent proxy override and configuration folder; the rest use the global proxy.
    */
   agentEnv(agentId?: AgentId): Env {
+    const socks = agentId === undefined || SOCKS_HARNESSES.has(harnessOf(agentId))
+    return this.withFolder(this.childEnv(agentId, socks), agentId)
+  }
+
+  /** The environment that installs or updates an agent: its proxy, without its own folder. */
+  toolEnv(agentId?: AgentId): Env {
+    return this.childEnv(agentId, true)
+  }
+
+  /**
+   * The environment without the system's proxy, for the host's own requests, which ask the system
+   * about each address instead. Never for a program: it would go past the proxy.
+   */
+  ownEnv(agentId?: AgentId): Env {
+    return this.withFolder(this.withProxy(this.baseEnv(), agentId), agentId)
+  }
+
+  private childEnv(agentId: AgentId | undefined, socks: boolean): Env {
+    const base = this.baseEnv()
+    const follows = this.system !== null && this.followsSystemProxy(agentId)
+    return this.withProxy(follows ? this.system!.apply(base, { socks }) : base, agentId)
+  }
+
+  private baseEnv(): Env {
+    return this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, this.deps.platform)
+  }
+
+  private withFolder(env: Env, agentId: AgentId | undefined): Env {
+    return agentId ? applyConfigFolder(env, this.configFolders[agentId], this.deps.platform) : env
+  }
+
+  private withProxy(base: Env, agentId: AgentId | undefined): Env {
     const { platform } = this.deps
-    const base = this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, platform)
     const proxyOptions =
       this.ownRelayUrls.length > 0
         ? { ownRelayUrl: this.ownRelayUrls[0], ownRelayUrls: this.ownRelayUrls }
@@ -951,8 +1104,13 @@ export class EnvironmentService {
       ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
       : applyProxy(base, this.proxy, platform, proxyOptions)
     // Worktrees sit a level deeper than their projects, which passes MAX_PATH sooner on Windows.
-    const env = withLongPaths(applied, platform)
-    return agentId ? applyConfigFolder(env, this.configFolders[agentId], platform) : env
+    return withLongPaths(applied, platform)
+  }
+
+  /** Whether the system's proxy applies where no variable names one: not with a custom or none. */
+  followsSystemProxy(agentId?: AgentId): boolean {
+    const own = agentId ? this.agentProxies[agentId] : undefined
+    return resolveEffectiveAgentProxy(this.proxy, own).kind === 'environment'
   }
 
   nodeProbe(): NodeProbe {
@@ -967,6 +1125,8 @@ export class EnvironmentService {
       resolvedAt: this.resolvedAt,
       durationMs: resolved?.durationMs ?? null,
       warning: resolved?.warning ? translate(resolved.warning) : null,
+      readFailed:
+        resolved?.source === 'fallback' || resolved?.warning?.key === 'environment.registryFailed',
       nodeVersion: this.node.nodeVersion,
       npmPath: this.node.npmPath,
     }

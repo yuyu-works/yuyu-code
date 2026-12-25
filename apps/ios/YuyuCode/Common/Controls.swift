@@ -9,7 +9,9 @@ import YuyuKit
 /// `.danger` red on its tint for Stop and destructive confirms; `.ghost` and `.quiet` for the
 /// least; `.ink` only for the composer's Stop and the first run's Continue.
 struct YuyuButtonStyle: ButtonStyle {
-  enum Kind { case primary, secondary, danger, destructiveOutline, ghost, quiet, ink }
+  /// `allow` and `deny` answer a request: green lets it happen and red stops it. `allowOutline`
+  /// allows something destructive.
+  enum Kind { case primary, secondary, danger, destructiveOutline, ghost, quiet, ink, allow, allowOutline, deny }
   /// `.sm` 30 points high, the default 36, `.lg` 48.
   enum Size { case small, regular, large }
 
@@ -24,6 +26,7 @@ struct YuyuButtonStyle: ButtonStyle {
   /// An answer on a request card (`.nq-acts`): 42 points high, radius 13.
   var card = false
   @Environment(\.isEnabled) private var isEnabled
+  @Environment(\.yuyuProtectedSurface) private var protectedSurface
 
   func makeBody(configuration: Configuration) -> some View {
     let shape = RoundedRectangle(cornerRadius: pill ? height / 2 : radius, style: .continuous)
@@ -32,6 +35,7 @@ struct YuyuButtonStyle: ButtonStyle {
       .lineLimit(1)
       .labelStyle(ButtonLabelStyle(gap: size == .small ? 5 : 6))
       .foregroundStyle(ink)
+      .loadingInk(ink)
       .padding(.horizontal, padding)
       .frame(maxWidth: fill ? .infinity : nil, minHeight: height)
       .background { ground(shape, pressed: configuration.isPressed) }
@@ -54,6 +58,9 @@ struct YuyuButtonStyle: ButtonStyle {
     case .ghost: Color.clear
     case .quiet: shape.fill(Palette.subtle)
     case .ink: shape.fill(Palette.inkFill)
+    case .allow: shape.fill(Palette.allowFill)
+    case .allowOutline: shape.strokeBorder(Palette.allowEdge, lineWidth: 1.2)
+    case .deny: shape.fill(Palette.denyFill)
     }
   }
 
@@ -64,6 +71,8 @@ struct YuyuButtonStyle: ButtonStyle {
     case .danger, .destructiveOutline: Palette.danger
     case .ghost: Palette.ink2
     case .ink: Palette.onFill
+    case .allow, .allowOutline: Palette.allowInk
+    case .deny: Palette.denyInk
     }
   }
 
@@ -99,12 +108,12 @@ struct YuyuButtonStyle: ButtonStyle {
   }
 
   private var font: Font {
-    if dock { return Typography.body.weight(.medium) }
-    if card { return Typography.scaled(15.5, .medium, relativeTo: .subheadline) }
+    if dock { return Typography.Role.bodyMedium.font(protected: protectedSurface) }
+    if card { return Typography.scaled(15.5, .medium, relativeTo: .subheadline, protected: protectedSurface) }
     return switch size {
-    case .small: Typography.buttonSmall
-    case .regular: Typography.button
-    case .large: Typography.buttonLarge
+    case .small: Typography.Role.buttonSmall.font(protected: protectedSurface)
+    case .regular: Typography.Role.button.font(protected: protectedSurface)
+    case .large: Typography.Role.buttonLarge.font(protected: protectedSurface)
     }
   }
 }
@@ -318,13 +327,13 @@ struct SendFace: View {
         switch face {
         case .stop:
           AskingIcon { RoundedRectangle(cornerRadius: 3, style: .continuous).frame(width: 11, height: 11) }
-            .tint(Palette.onFill)
         case .queue: Image(icon: .queue).font(Typography.icon(16, .semibold))
         case .send, .idle: AskingIcon { Image(icon: .send).font(Typography.icon(17, .semibold)) }
         case .sending: ProgressView().controlSize(.small)
         }
       }
       .foregroundStyle(ink)
+      .loadingInk(face == .idle || face == .sending ? nil : ink)
       .id(face == .stop)
       .transition(reduceMotion ? .opacity : .scale(scale: 0.8).combined(with: .opacity))
     }

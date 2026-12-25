@@ -1,0 +1,22 @@
+/** Common path parameter keys across ACP, built-in, and MCP file tools. */
+export const TOOL_PATH_INPUT_KEYS = [
+  'Path',
+  'TargetFile',
+  'AbsolutePath',
+  'DirectoryPath',
+  'SearchPath',
+  'SearchDirectory',
+  'path',
+  'file_path',
+  'filePath',
+  'notebook_path',
+  'notebookPath',
+  'target_file',
+  'targetFile',
+  'filename',
+  'fileName',
+  'file_name',
+  'file',
+  'directory',
+  'dir',
+] as const

@@ -1,7 +1,9 @@
 // Unified Swarm panel: member lanes timeline on top, shared collaboration board below,
 // sharing one focused member between both sections.
 
+import { AnswerNotShown, SecondTap } from '@yuyu/kit';
 import type {
+  AnswerCheck,
   SwarmBoardMessage,
   SwarmLaneTask,
   SwarmLanesResult,
@@ -19,12 +21,15 @@ import {
 } from '../state/SwarmProtocol';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { overviewStrings } from '../theme/OverviewStrings';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { SwarmBoardView } from '../components/SwarmBoardView';
 import { SwarmLanesView } from '../components/SwarmLanesView';
 import { TurnDots } from '../components/TurnDots';
+import { BackArrow } from '../components/BackStep';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 const DONE_FREEZE_GRACE_MS: number = 2 * 60_000;
 const LIVE_TICK_MS: number = 1_000;
@@ -52,8 +57,10 @@ export struct SwarmPanelPage {
   @State private decidingTaskId: string = '';
   @State private clockMs: number = Date.now();
   @State private panelWidthVp: number = 360;
+  @State private tapSyncRev: number = 0;
   private tickTimer: number = -1;
   private unsub: HostEventUnsubscribe | null = null;
+  private secondTap: SecondTap = new SecondTap();
 
   aboutToAppear(): void {
     this.unsub = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
@@ -68,6 +75,7 @@ export struct SwarmPanelPage {
         this.clockMs = Date.now();
       }
     });
+    this.consumePendingApprovalOpen();
     void this.reloadSwarm();
     this.syncLiveTicker();
   }
@@ -202,6 +210,12 @@ export struct SwarmPanelPage {
     const matched = this.resolveRequestedApprovalTaskId(snap, lanes);
     if (matched !== null) {
       this.openedTaskId = matched;
+      const shown = this.findTaskById(lanes, matched);
+      const tapId = this.approvalIdentityOf(shown);
+      if (tapId.length > 0) {
+        this.secondTap.appear(tapId, Date.now());
+        this.tapSyncRev++;
+      }
     }
     this.store.clearOpenSwarmApproval();
   }
@@ -225,6 +239,47 @@ export struct SwarmPanelPage {
     this.store.setSwarmFocus(this.swarmKey(snap), agentId);
   }
 
+  private findTaskById(lanes: SwarmLanesResult, taskId: string | null): SwarmLaneTask | null {
+    if (taskId === null || taskId.length === 0) return null;
+    for (let i = 0; i < lanes.tasks.length; i++) {
+      if (lanes.tasks[i].id === taskId) return lanes.tasks[i];
+    }
+    return null;
+  }
+
+  private approvalIdentityOf(task: SwarmLaneTask | null): string {
+    const approval = task?.approval;
+    if (task === null || approval === undefined) return '';
+    return `${task.id}\u0001${approval.sessionId}\u0001${approval.entryId}\u0001${approval.requestId ?? ''}`;
+  }
+
+  private currentOpenedTask(): SwarmLaneTask | null {
+    const snap = this.snapshot();
+    if (snap === null) return null;
+    const lanes = this.derivedLanes(snap, this.approvals());
+    return this.findTaskById(lanes, this.effectiveOpenedTaskId(snap, lanes));
+  }
+
+  private checkFor(task: SwarmLaneTask, approve: boolean): AnswerCheck {
+    const expectedId = this.approvalIdentityOf(task);
+    const expectedRequestId = task.approval?.requestId ?? '';
+    return (sentTo: string): void => {
+      const shown = this.currentOpenedTask();
+      if (shown !== null &&
+        this.approvalIdentityOf(shown) === expectedId &&
+        expectedRequestId.length > 0 &&
+        sentTo === expectedRequestId) {
+        if (approve && this.secondTap.drops(expectedId, Date.now())) {
+          throw new AnswerNotShown('');
+        }
+        return;
+      }
+      const text = overviewStrings(this.language).detailItemChanged;
+      this.store.showToast(text, '', undefined, 'alert');
+      throw new AnswerNotShown(text);
+    };
+  }
+
   private async handleDecide(task: SwarmLaneTask, approve: boolean): Promise<void> {
     const approval = task.approval;
     if (approval === undefined) return;
@@ -241,9 +296,11 @@ export struct SwarmPanelPage {
         approval.sessionId,
         approval.requestId,
         optionId,
+        undefined,
+        this.checkFor(task, approve),
       );
       if (err !== undefined && err.length > 0) {
-        this.store.showToast(err);
+        this.store.showToast(pendingErrorMessage(new Error(err), false, this.language));
       } else {
         this.openedTaskId = null;
         this.store.clearOpenSwarmApproval();
@@ -252,6 +309,8 @@ export struct SwarmPanelPage {
         this.clockMs = Date.now();
         this.syncLiveTicker();
       }
+    } catch (err) {
+      if (!(err instanceof AnswerNotShown)) throw err as Error;
     } finally {
       this.decidingTaskId = '';
     }
@@ -263,7 +322,7 @@ export struct SwarmPanelPage {
       if (!this.embedded) {
         Row({ space: 10 }) {
           if (this.onClose !== undefined) {
-            Row() { YuyuIcon({ icon: 'back', iconSize: 17, tint: this.palette.ink }); }
+            Row() { BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => { this.onClose?.(); } }); }
               .width(34)
               .height(34)
               .borderRadius(17)
@@ -363,6 +422,8 @@ export struct SwarmPanelPage {
         openedTaskId: this.snapshot() !== null
           ? this.effectiveOpenedTaskId(this.snapshot()!, this.liveLanes())
           : null,
+        tapSyncRev: this.tapSyncRev,
+        secondTap: this.secondTap,
         decidingTaskId: this.decidingTaskId,
         palette: this.palette,
         language: this.language,
@@ -370,6 +431,12 @@ export struct SwarmPanelPage {
         onSelectTask: (taskId: string | null): void => {
           this.store.clearOpenSwarmApproval();
           this.openedTaskId = taskId;
+          const picked = this.findTaskById(this.liveLanes(), taskId);
+          const tapId = this.approvalIdentityOf(picked);
+          if (tapId.length > 0) {
+            this.secondTap.choose(tapId);
+            this.tapSyncRev++;
+          }
         },
         onShowMessages: (agentId: string): void => {
           this.store.clearOpenSwarmApproval();

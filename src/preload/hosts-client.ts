@@ -21,9 +21,19 @@ export interface HostsTransport {
   limitMs?(method: string): number | null
 }
 
-interface Pending {
+interface Settle {
   resolve(value: unknown): void
   reject(error: PortRejection): void
+}
+
+export interface CancellableRequest {
+  answer: Promise<unknown>
+  cancel(): void
+}
+
+interface Pending extends Settle {
+  /** The caller's own callbacks, which tell its request from the others. */
+  settle: Settle
   /** The answer keeps coming, in parts. */
   progress?(): void
 }
@@ -56,21 +66,48 @@ export class HostsClient {
     transport.onEventPort?.((port) => this.attachEventPort(port))
   }
 
+  /**
+   * A request its caller may give up. `cancel` fails it at once, and a host reached over the
+   * direct port stops sending the answer when it comes in parts.
+   */
+  cancellable(hostId: string, method: string, params: unknown): CancellableRequest {
+    let cancel = (): void => {}
+    const answer = new Promise<unknown>((resolve, reject) => {
+      const settle = { resolve, reject }
+      cancel = () => {
+        for (const [id, entry] of this.inFlight) {
+          if (entry.settle !== settle) continue
+          this.inFlight.delete(id)
+          if (entry.via === 'direct') {
+            this.eventPort?.postMessage({ hostId, message: { type: 'cancel', id } })
+          }
+        }
+        this.queued = this.queued.filter((entry) => entry.settle !== settle)
+        reject(portError('unavailable', 'The request was given up'))
+      }
+      this.start(hostId, method, params, settle)
+    })
+    return { answer, cancel: () => cancel() }
+  }
+
   request(hostId: string, method: string, params: unknown): Promise<unknown> {
+    return new Promise((resolve, reject) => this.start(hostId, method, params, { resolve, reject }))
+  }
+
+  private start(hostId: string, method: string, params: unknown, settle: Settle): void {
     if (!isOtherHostMethod(method)) {
-      return Promise.reject(portError('unknown_method', `Unknown method "${String(method)}"`))
+      settle.reject(portError('unknown_method', `Unknown method "${String(method)}"`))
+      return
     }
     this.connect()
-    return new Promise((resolve, reject) => {
-      const pending = this.limited(method, { resolve, reject })
-      if (this.eventPort && this.openHosts.has(hostId) && isDirectRemoteMethod(method)) {
-        this.post(this.eventPort, 'direct', hostId, method, params, pending)
-      } else if (this.port) {
-        this.post(this.port, 'main', hostId, method, params, pending)
-      } else {
-        this.queued.push({ hostId, method, params, ...pending })
-      }
-    })
+    const pending = this.limited(method, { ...settle, settle })
+    if (this.eventPort && this.openHosts.has(hostId) && isDirectRemoteMethod(method)) {
+      this.post(this.eventPort, 'direct', hostId, method, params, pending)
+    } else if (this.port) {
+      this.post(this.port, 'main', hostId, method, params, pending)
+    } else {
+      this.queued.push({ hostId, method, params, ...pending })
+    }
   }
 
   /**
@@ -95,6 +132,7 @@ export class HostsClient {
     }
     let timer = setTimeout(expire, limitMs)
     const limited: Pending = {
+      settle: pending.settle,
       resolve: (value) => {
         if (settled) return
         settled = true

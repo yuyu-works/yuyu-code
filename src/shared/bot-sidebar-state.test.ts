@@ -119,6 +119,32 @@ describe('bot sidebar live working state & workflow attribution (#3981)', () => 
     expect(live.effectiveStatus).toBe('running')
   })
 
+  it('counts a chat as running while work its turn left behind goes on (#10150)', () => {
+    const bot = makeBot()
+    const live = (changes: Partial<SessionSummary>) =>
+      resolveBotLiveSidebarState({
+        bot,
+        openChats: bot.chats!,
+        chatSummaries: { 'main-s1': makeSummary('main-s1', changes) },
+        workSummaries: [],
+        hasPendingSend: false,
+        away: false,
+      })
+    const agents = live({ stillRunning: { commands: 0, subagents: 2, reportsBack: true } })
+    expect([agents.isLiveWorking, agents.liveWorkingCount, agents.liveForegroundCount]).toEqual([
+      true,
+      1,
+      0,
+    ])
+    expect(live({ workPending: true }).effectiveStatus).toBe('running')
+    expect(live({ status: 'running' }).liveForegroundCount).toBe(1)
+    // A timer set for later keeps no Bot busy.
+    const timer = live({
+      stillRunning: { commands: 0, subagents: 0, scheduled: 1, reportsBack: true },
+    })
+    expect(timer.isLiveWorking).toBe(false)
+  })
+
   it('flips to working immediately when an open Bot chat session is running or starting', () => {
     const bot = makeBot({ status: 'idle' })
     const openChats: BotChat[] = bot.chats!
@@ -592,7 +618,6 @@ describe('bot right-panel status & empty-card consistency (#5879)', () => {
       expect(locale.work.openSession).toBe(locale.tasks.openSession)
       expect(locale.delivery.openSession).toBe(locale.tasks.openSession)
       expect(locale.tasks.detailShort.trim().length).toBeGreaterThan(0)
-      expect(locale.tasks.stopShort.trim().length).toBeGreaterThan(0)
       expect(locale.tasks.removeShort.trim().length).toBeGreaterThan(0)
       expect(locale.tasks.removeFromList.trim().length).toBeGreaterThan(0)
       expect(locale.tasks.queuedAt).toContain('{{position}}')

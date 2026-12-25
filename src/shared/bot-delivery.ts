@@ -1,3 +1,4 @@
+import { cutText } from './whole-text'
 // How a Bot's code change is delivered: what its work session reports once it checked its change,
 // the steps its role file asks for, and what the user chose when the role file says nothing.
 
@@ -32,6 +33,9 @@ export type BotDeliveryChoice = 'discard' | 'push_pr' | 'merge'
 
 /** What the user may do from a delivery card. */
 export type BotDeliveryAction = BotDeliveryChoice | 'hold' | 'continue'
+
+/** Why a discard was refused: the session runs, or already went on after the delivery. */
+export type BotDeliveryGoesOn = 'running' | 'reworked'
 
 export interface BotDelivery {
   /** What was done, one line. */
@@ -100,7 +104,7 @@ const count = (value: unknown): number | null =>
 const text = (value: unknown, max: number): string | null => {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
-  return trimmed ? trimmed.slice(0, max) : null
+  return trimmed ? cutText(trimmed, max) : null
 }
 
 export function parseBotDeliveryStep(raw: unknown): BotDeliveryStep | null {
@@ -230,6 +234,11 @@ export function botDeliveryWaits(delivery: BotDelivery | null | undefined): bool
 /** The pull request a delivery opened, from its `pr` step. */
 export function botDeliveryPr(delivery: BotDelivery | null | undefined): number | null {
   return delivery?.steps.find((step) => step.kind === 'pr')?.pr ?? null
+}
+
+/** The branch a delivery says its change merges into, in its work session's own words. */
+export function botDeliveryInto(delivery: BotDelivery | null | undefined): string | undefined {
+  return delivery?.steps.find((step) => step.kind === 'merge')?.into
 }
 
 /** Whether a delivery is behind the work: its change was thrown away, or merged and cleaned up. */

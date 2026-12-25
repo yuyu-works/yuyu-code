@@ -19,6 +19,7 @@ struct PublishCard: View {
   /// 当前登录账号已有的发布者 `@handle`（若有，确认卡片默认展示）。
   private let publisherHandle: String?
   private let send: Send
+  private let isStillOpen: () -> Bool
   /// The quiet answer's name where it keeps no draft, such as Cancel for a folder just checked.
   private var laterTitle: String?
   /// Drawn as the dock's answer: who sees it, the notes, the publisher, Not now and Publish.
@@ -31,7 +32,10 @@ struct PublishCard: View {
   private let drafts = PublishDrafts.shared
 
   init(entry: MarketPublishEntry, model: SessionModel, dock: Bool = false) {
-    self.init(entry: entry, host: model.host, agentName: model.agentName) { decision, visibility, notes, handle in
+    self.init(
+      entry: entry, host: model.host, agentName: model.agentName,
+      isStillOpen: { model.isOpenEntry(entry.id) }
+    ) { decision, visibility, notes, handle in
       try await model.host.client.answerPublish(
         model.id, entryId: entry.id, decision: decision, visibility: visibility, notes: notes, handle: handle)
     }
@@ -41,13 +45,14 @@ struct PublishCard: View {
 
   init(
     entry: MarketPublishEntry, host: HostModel, agentName: String?, publisherHandle: String? = nil,
-    laterTitle: String? = nil, send: @escaping Send
+    laterTitle: String? = nil, isStillOpen: @escaping () -> Bool = { true }, send: @escaping Send
   ) {
     self.entry = entry
     self.host = host
     self.agentName = agentName
     self.publisherHandle = publisherHandle
     self.laterTitle = laterTitle
+    self.isStillOpen = isStillOpen
     self.send = send
   }
 
@@ -137,7 +142,7 @@ struct PublishCard: View {
               Image(icon: .keyboard).font(Typography.icon(16))
               Text("Reply instead")
             }
-            .font(Typography.scaled(13, relativeTo: .footnote))
+            .yuyuFont(.scaled(13, relativeTo: .footnote))
             .foregroundStyle(Palette.ink3)
             .frame(minHeight: 32)
             .contentShape(Rectangle())
@@ -214,7 +219,8 @@ struct PublishCard: View {
       return Text("It leaves the Marketplace. People who have it keep it and its updates.")
     }
     if entry.action == .delete {
-      return Text("This private listing and its uploaded files will be permanently deleted, freeing your cloud storage.")
+      return Text(
+        "This private listing and its uploaded files will be permanently deleted, freeing your cloud storage.")
     }
     if entry.isNewVersion, entry.installs > 0 {
       return Text(
@@ -276,7 +282,7 @@ struct PublishCard: View {
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
       }
-      .font(Typography.mono(13.5, relativeTo: .footnote))
+      .yuyuFont(.mono(13.5, relativeTo: .footnote))
       .publishBox(invalid: problem != nil)
       Text("Your first publish: this name goes on everything you publish. Change it later in Published.")
         .threadFont(12.5, relativeTo: .caption).foregroundStyle(.secondary)
@@ -290,7 +296,7 @@ struct PublishCard: View {
     PublishFacts {
       if let handle = publisherHandle, !handle.isEmpty, entry.suggestedPublisher == nil {
         PublishFact(label: Text("Publisher")) {
-          Text(verbatim: "@\(handle)").font(Typography.mono(13.5, relativeTo: .footnote))
+          Text(verbatim: "@\(handle)").yuyuFont(.mono(13.5, relativeTo: .footnote))
         }
       }
       if !entry.isNewListing {
@@ -306,7 +312,7 @@ struct PublishCard: View {
         PublishFact(label: Text("Adds")) {
           ForEach(entry.adds, id: \.label) { group in
             Text(
-              "\(Text(verbatim: group.title(workflow: entry.item.kind == "workflow"))) \(Text(verbatim: group.items.joined(separator: group.label == "steps" ? " → " : ", ")).font(Typography.mono(12.5, relativeTo: .footnote)).foregroundStyle(.secondary))"
+              "\(Text(verbatim: group.title(workflow: entry.item.kind == "workflow"))) \(Text(verbatim: group.items.joined(separator: group.label == "steps" ? " → " : ", ")).font(Typography.mono(12.5, relativeTo: .footnote, protected: true)).foregroundStyle(.secondary))"
             )
           }
         }
@@ -320,7 +326,7 @@ struct PublishCard: View {
       if !entry.runs.isEmpty {
         PublishFact(label: Text("Runs")) {
           ForEach(entry.runs, id: \.self) { line in
-            Text(verbatim: line).font(Typography.mono(12.5, relativeTo: .footnote)).lineLimit(2)
+            Text(verbatim: line).yuyuFont(.mono(12.5, relativeTo: .footnote)).lineLimit(2)
           }
         }
       }
@@ -374,7 +380,7 @@ struct PublishCard: View {
 
   private var files: some View {
     VStack(alignment: .leading, spacing: 3) {
-      Text("From \(entry.folder)").font(Typography.mono(12.5, relativeTo: .footnote)).foregroundStyle(.tertiary)
+      Text("From \(entry.folder)").yuyuFont(.mono(12.5, relativeTo: .footnote)).foregroundStyle(.tertiary)
         .lineLimit(1).truncationMode(.head)
       if let changes = entry.changes {
         ForEach(changes, id: \.path) { change in
@@ -387,12 +393,12 @@ struct PublishCard: View {
             if change.status == "added" { Text("new").foregroundStyle(.tertiary) }
             if change.status == "removed" { Text("removed").foregroundStyle(.tertiary) }
           }
-          .font(Typography.mono(12.5, relativeTo: .footnote))
+          .yuyuFont(.mono(12.5, relativeTo: .footnote))
         }
       } else {
         ForEach(entry.files, id: \.path) { file in
           HStack {
-            Text(verbatim: file.path).font(Typography.mono(12.5, relativeTo: .footnote)).lineLimit(1)
+            Text(verbatim: file.path).yuyuFont(.mono(12.5, relativeTo: .footnote)).lineLimit(1)
               .truncationMode(.middle)
             Spacer(minLength: 6)
             Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file)))
@@ -426,6 +432,9 @@ struct PublishCard: View {
     edit { $0.problem = nil }
     Task {
       defer { busy = nil }
+      if decision == .confirm {
+        guard await AppLock.mayAllow(), isStillOpen() else { return }
+      }
       do {
         try await send(decision, visibility, notes, handle)
         drafts.items[entry.id] = nil
@@ -663,7 +672,7 @@ struct PublishLine: View {
             ForEach(Array(problems.enumerated()), id: \.offset) { _, problem in
               VStack(alignment: .leading, spacing: 2) {
                 if let path = problem.path {
-                  Text(verbatim: path).font(Typography.mono(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
+                  Text(verbatim: path).font(Typography.mono(12.5, relativeTo: .footnote, protected: true)).foregroundStyle(Palette.ink2)
                 }
                 Text(verbatim: problem.message).threadFont(14, relativeTo: .subheadline).foregroundStyle(Palette.ink)
               }

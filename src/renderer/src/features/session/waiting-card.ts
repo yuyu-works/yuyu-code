@@ -1,20 +1,25 @@
+import type { ThreadEntry } from '@shared/thread'
+import type { PermissionConfirmKey } from '@renderer/components/affect/permission-request'
+import type { AnswerPause } from '@renderer/lib/answer-pause'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSuggestion } from './entries/workflow-tools'
 
-/** The first card in the thread that waits for the user's answer. */
-export function firstWaiting(sessionId: string): string | null {
+/** The entries that wait for the user's answer, in the order the keys take them. */
+function* waiting(sessionId: string): Generator<ThreadEntry> {
   const state = useThreadsStore.getState().replicas[sessionId]?.state
-  if (!state) return null
+  if (!state) return
   for (const id of state.order) {
     const entry = state.byId[id]
-    const waiting =
+    const waits =
       (entry?.kind === 'tool' && !!entry.permission) ||
       (entry?.kind === 'bot_work_request' && !!entry.permission) ||
       (entry?.kind === 'browser_origin' && entry.decision === null) ||
       (entry?.kind === 'device_access' && entry.decision === null) ||
       (entry?.kind === 'surface_access' && entry.decision === null) ||
       (entry?.kind === 'computer_app' && entry.decision === null) ||
+      (entry?.kind === 'project_mcp' && !entry.notice && entry.decision === null) ||
+      (entry?.kind === 'project_hooks' && entry.decision === null) ||
       (entry?.kind === 'computer_setup' && entry.outcome === null) ||
       (entry?.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) ||
       (entry?.kind === 'control_ask' && entry.outcome === null) ||
@@ -32,15 +37,36 @@ export function firstWaiting(sessionId: string): string | null {
       (entry?.kind === 'genui' && entry.status === 'waiting') ||
       (entry?.kind === 'decision' && entry.status === 'waiting') ||
       (entry?.kind === 'bot_channel_reply' && entry.state === 'waiting')
-    if (waiting) return id
+    if (entry && waits) yield entry
   }
   // A suggestion to start a task waits below the work, so the requests above go first.
-  return openSuggestion(state)
+  const suggestion = openSuggestion(state)
+  if (suggestion) yield state.byId[suggestion]!
+}
+
+export const waitingEntries = (sessionId: string): ThreadEntry[] => [...waiting(sessionId)]
+
+/** The first card in the thread that waits for the user's answer. */
+export function firstWaiting(sessionId: string): string | null {
+  for (const entry of waiting(sessionId)) return entry.id
+  return null
+}
+
+const keyPauses = new Map<string, Set<AnswerPause>>()
+
+/** Has the session's card keys follow `pause` until the returned function is called. */
+export function pauseCardKeys(sessionId: string, pause: AnswerPause): () => void {
+  const pauses = keyPauses.get(sessionId) ?? new Set()
+  keyPauses.set(sessionId, pauses.add(pause))
+  return () => {
+    pauses.delete(pause)
+    if (pauses.size === 0) keyPauses.delete(sessionId)
+  }
 }
 
 /** What an answered card keeps when what it asked for went ahead. */
 const AGREED =
-  /^(allow|session|project|always|granted|copied|ready|done|changed|publish|unlist|delet|submitted|answered|sent)/
+  /^(allow|all$|use$|session|project|always|granted|copied|ready|done|changed|publish|unlist|delet|submitted|answered|sent)/
 
 /** Whether a card that waited went ahead: its request was allowed, or its question answered. */
 export function wentAhead(sessionId: string, entryId: string): boolean {
@@ -69,14 +95,30 @@ export function wentAhead(sessionId: string, entryId: string): boolean {
 /** Esc, Enter, Mod+Enter, or a number key 1 to 9. */
 export type CardKey = 'escape' | 'enter' | 'confirm' | number
 
+/** Whether a waiting card accepts bare Enter or requires Cmd/Ctrl+Enter to confirm. */
+export function waitingCardConfirmKey(
+  kind: ThreadEntry['kind'] | null | undefined,
+): PermissionConfirmKey {
+  return kind === 'project_mcp' || kind === 'project_hooks' ? 'mod-enter' : 'enter'
+}
+
 /**
  * Answers the first waiting card with a key, through the card's own control so a failure shows
  * where the answer was given: Esc denies, Enter allows a request or takes the highlighted option,
- * Mod+Enter confirms any card, and a number picks that row. False when no card shows the key.
+ * Mod+Enter confirms any card, and a number picks that row. False when no card shows the key. Right
+ * after another card became the first by itself, the key is taken and answers nothing.
  */
-export function pressWaitingCard(sessionId: string, key: CardKey): boolean {
+export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolean): boolean {
   const id = firstWaiting(sessionId)
   if (!id) return false
+  const dropped = [...(keyPauses.get(sessionId) ?? [])].filter((pause) =>
+    pause.dropsKey(String(key), repeat),
+  )
+  if (dropped.length > 0) return true
+  const entry = useThreadsStore.getState().replicas[sessionId]?.state?.byId[id]
+  if (key === 'enter' && waitingCardConfirmKey(entry?.kind) === 'mod-enter') {
+    return false
+  }
   const scope = `[data-entry-id="${CSS.escape(id)}"]`
   const controlSelector =
     key === 'escape'

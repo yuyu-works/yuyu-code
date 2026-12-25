@@ -12,14 +12,16 @@ import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { BrowserForward } from '@shared/browser'
 import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
 import { portError } from '@shared/hosts-text'
-import { RD_RELAY_FEATURE, type RdRelayGrant } from '@shared/remote/rd-relay'
 import {
-  REMOTE_DESKTOP_CONTROL_CHANNEL,
-  type RemoteDesktopViewerError,
-} from '@shared/remote-desktop'
+  RD_RELAY_FEATURE,
+  type RdRelayBinding,
+  type RdRelayGrant,
+  type RdRelayReason,
+} from '@shared/remote/rd-relay'
+import { REMOTE_DESKTOP_ID, type RemoteDesktopViewerError } from '@shared/remote-desktop'
+import { READS_REPLACES_FEATURE } from '@shared/remote-desktop-comeback'
 import { RdRelayControl } from './rd-relay-control'
-import { RdRelayFailure, type RdRelay } from './rd-relay'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
+import { isHostGone, RdRelayFailure, type RdRelay } from './rd-relay'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
 import { Acknowledger } from '@shared/remote/acks'
@@ -154,7 +156,11 @@ import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
   ACCOUNT_ATTACH_FEATURE,
   BROWSER_FEATURE,
+  COMMAND_REFS_FEATURE,
   IMAGE_REFS_FEATURE,
+  PLUGIN_AGENTS_FEATURE,
+  PLUGIN_FRAMES_FEATURE,
+  PLUGIN_PAGES_FEATURE,
   MAX_PACE_MS,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -186,11 +192,13 @@ import type { LogFn } from '../agent-host/storage'
 import { compareVersions } from '../agent-host/versions'
 import { updaterUserAgent } from '../main/update-sources'
 import { ClientForwards } from './client-forwards'
+import { MainPort } from './client-main-port'
 import {
   ClientDataLanePool,
   resolveDataLaneRelayPolicy,
   stricterRelayPolicy,
   ClientDataLane,
+  type DataLaneLeg,
   type DataLaneRelayPolicy,
   type DataLaneRouteKind,
   type DialDataLaneOptions,
@@ -299,8 +307,25 @@ const ACCOUNT_ATTACH_TIMEOUT_MS = 20_000
 const PAIRING_ROLLBACK = 'pairing-rollback-v2'
 const PAIRING_ROLLBACK_TIMEOUT_MS = 5_000
 
-/** Host protocol messages kept for main's port while it is on its way; more are dropped. */
+/** Messages kept while a new pairing's session has no link yet; more are dropped. */
 const MAX_QUEUED = 1000
+/** How many messages wait for the session's next connection: a punch says a few dozen at most. */
+const MAX_UNSENT = 64
+/** How long a way to the host waits for the session it has to be asked over. */
+const SESSION_WAIT_MS = 10_000
+/** How long the host has to come to a relay, and this computer to meet it there. */
+const RD_RELAY_JOIN_MS = 30_000
+/**
+ * How long the host then has to answer there. TCP waits twice as long after each loss, so on a bad
+ * line a new connection is through sooner than an answer this late.
+ */
+const RD_RELAY_ANSWER_MS = 8_000
+/** How long a host has to answer its session, once it is gone from such a relay. */
+const RD_HOST_ANSWER_MS = 3_000
+/** By then a relay has found out that a connection's line broke, and freed its place. */
+const RELAY_NOTICES_MS = 60_000
+/** How long to wait before asking a relay again that still counts such a connection. */
+const RELAY_PLACE_WAITS_MS = [1_000, 2_000, 5_000]
 
 /** How long a try through SSH has, which may log in through jump hosts first. */
 const SSH_TIMEOUT_MS = 45_000
@@ -471,7 +496,7 @@ export interface HostClientOptions {
    * none. Hosts of another account are folded away and not connected.
    */
   account?(): string | null
-  /** A port to main for a welcomed host's session, or null when there is none. */
+  /** A port to main for a welcomed host's session; null when there is none yet, and asked again. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
   /** 可选直连事件路由钩子：高频事件直发渲染窗口，主进程仅保留控制面和轻量元数据。 */
   dispatchToMain?(hostId: string, message: unknown, toMain: (msg: unknown) => void): void
@@ -534,6 +559,8 @@ export interface HostClientOptions {
    * the checksums of its packages as verified against the release key. Rejects when none could be.
    */
   installScript?: (version: string, signal: AbortSignal) => Promise<string>
+  /** The hosts the user disconnected before this process restarted, which stay so. */
+  disconnected?: readonly string[]
   /**
    * Optional override for the local-download + SSH-pipe fallback used when remote `install.sh`
    * cannot reach download sources directly.
@@ -557,10 +584,14 @@ export interface HostClientOptions {
   networkCheckMs?: number | null
   /** Optional network interface reader override, for deterministic tests. */
   networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>
+  /** How long a host has to answer about a Remote Desktop, unless a test shortens it. */
+  rdAnswerMs?: number
   /** Delay before comparing alternate paths after a relay or address update. */
   compareAfterMs?: number
   /** When paths left in doubt are tried again, COMPARE_AGAIN_MS unless a test shortens it. */
   compareAgainMs?: number
+  /** How long a known host has to welcome this computer; 15 s when absent. */
+  welcomeTimeoutMs?: number
   /** Anti-flap cooldown (ms) before failing back to a recovered higher-priority relay tier; defaults to 60s. */
   failbackCooldownMs?: number
   /** Minimum interval (ms) between automatic background relay-discovery heals; null disables it. */
@@ -622,6 +653,8 @@ class HostSession {
   /** 交接给 HostLink 前已在本会话内消费掉的 outbox 消息数，供交接后精确对齐 ack 序号。 */
   private preConsumed = 0
   private returnCommit: { id: string; resolve(saved: boolean): void } | null = null
+  /** Whoever waits for the host's next answer to a ping. */
+  private readonly asking = new Set<(answered: boolean) => void>()
 
   constructor(
     readonly channel: DeviceChannel,
@@ -680,7 +713,10 @@ class HostSession {
     this.takenOver = takenOver
     if (welcomeTimeoutMs !== null) {
       this.timer = setTimeout(() => {
-        if (!this.welcome) this.channel.close()
+        if (this.welcome) return
+        // Ended now, as when a host goes silent later: a stopped one never finishes the close.
+        this.channel.close()
+        this.end()
       }, welcomeTimeoutMs)
     }
     this.channel.onMessage((value) => this.receive(value))
@@ -773,6 +809,26 @@ class HostSession {
     this.keepalive?.pingNow()
   }
 
+  /** Whether the host answers here `within` so many milliseconds. */
+  answers(within: number): Promise<boolean> {
+    if (!this.open || !this.keepalive) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const done = (answered: boolean): void => {
+        clearTimeout(timer)
+        this.asking.delete(done)
+        resolve(answered)
+      }
+      const timer = setTimeout(() => done(false), within)
+      this.asking.add(done)
+      if (this.pings) this.pings.ping()
+      else this.ping()
+    })
+  }
+
+  private answered(answered: boolean): void {
+    for (const done of [...this.asking]) done(answered)
+  }
+
   /**
    * Gives the connection up without ending it, as a move does with the one it leaves: nothing more
    * is read or handled here, and its end is not the session's.
@@ -783,6 +839,7 @@ class HostSession {
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.pings?.stop()
+    this.answered(false)
     this.waiting.length = 0
     this.handlers = IGNORED
     return this.channel
@@ -800,6 +857,7 @@ class HostSession {
       if (own === 'pong') {
         this.pings?.pong()
         this.timed?.()
+        this.answered(true)
       }
       if (own) return
     }
@@ -897,6 +955,7 @@ class HostSession {
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.pings?.stop()
+    this.answered(false)
     this.waiting.length = 0
     this.returnCommit?.resolve(false)
     this.returnCommit = null
@@ -938,17 +997,13 @@ class HostLink {
   private failures = 0
   private closed = false
   /** Main's port for the host's session, kept while the host keeps the session. */
-  private port: PortChannel | null = null
-  /** What came for main before its port did. */
-  private readonly queued: unknown[] = []
+  private readonly mainPort: MainPort
   /** Main's requests not answered yet, sent again when the host did not read them. */
   private readonly requests: LinkRequests
   /** The token of the last welcome, while the host keeps the session for this link to resume. */
   private resumeToken: string | null = null
   private keptTimer: ReturnType<typeof setTimeout> | null = null
   private keptUntil = 0
-  /** Counts the host's sessions, so a port for one that went is closed when it comes. */
-  private sessions = 0
   /** A host reached over SSH was asked for its port since it was last online. */
   private askedPort = false
   private readonly acks = new Acknowledger((ack) => this.session?.send(ack))
@@ -984,8 +1039,16 @@ class HostLink {
   /** Somebody picked a relay here, and no comparison has looked at it yet. */
   private asked = false
   private pickTimer: ReturnType<typeof setTimeout> | null = null
-  /** The remote desktops open on relays of their own, which end with the session's connection. */
+  /** The remote desktops open on relays of their own, which a move ends on hosts up to 0.2.9. */
   private desktops = 0
+  /** When the last of them ended, or null: the relay may not have noticed yet. */
+  private desktopEndedAt: number | null = null
+  /** Aborted once the host's session is gone, and with it what runs beside its connections. */
+  private hostSession = new AbortController()
+  /** What waits for the session's next connection. */
+  private readonly unsent: unknown[] = []
+  /** Told of the next welcome. */
+  private readonly awaiting = new Set<() => void>()
   /** A comparison waits until nothing in use would end with a move, and when to look again. */
   private putOff = false
   private useTimer: ReturnType<typeof setTimeout> | null = null
@@ -1003,12 +1066,16 @@ class HostLink {
   private activePeer: PeerOffer | null = null
   /** Exponential backoff after failed P2P punches (reset on network wake or explicit retry). */
   private readonly p2pBackoff: P2pBackoff
+  /** The last punch came to nothing, on the network this computer is still on. */
+  private punchFailed = false
   /** Active keepalive / non-systemd daemon supervisor for a local WSL 2 host. */
   private wslKeepalive: WslKeepalive | null = null
   /** Previously stopped keepalive instances that still have exiting child processes. */
   private readonly stoppingWslKeepalives = new Set<WslKeepalive>()
   /** Non-null when a local WSL 2 host is intentionally idle, manually disconnected, or tripped. */
   private wslPause: WslPauseReason | null = null
+  /** The user disconnected the host: nothing but the user connects it again. */
+  private paused = false
   /** Active maintenance tokens (update/uninstall); non-empty suspends auto-reconnect and keepalive respawn. */
   private readonly wslMaintenance = new Set<symbol>()
 
@@ -1029,6 +1096,13 @@ class HostLink {
         ? { isPortReserved: client.options.isForwardPortReserved }
         : {}),
       released: () => this.useEnded(),
+      log: client.options.log,
+    })
+    this.mainPort = new MainPort({
+      hostId: id,
+      open: client.options.openMainPort,
+      retryDelay: (failures) => client.retryDelay(failures),
+      received: (data) => this.fromMain(data),
       log: client.options.log,
     })
     this.requests = new LinkRequests({
@@ -1112,7 +1186,7 @@ class HostLink {
    * connected, and one of this account is tried again.
    */
   accountChanged(): void {
-    if (this.closed || this.host?.removed) return
+    if (this.closed || this.host?.removed || this.paused) return
     if (this.folded()) {
       if (this.stoppedFor('other_account')) return
       this.cancel()
@@ -1141,6 +1215,7 @@ class HostLink {
    */
   wake(): void {
     this.p2pBackoff.reset()
+    this.punchFailed = false
     if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     const session = this.session
     if (this.closed || !session?.open) return this.retry()
@@ -1150,7 +1225,7 @@ class HostLink {
 
   /** Tries now, as after the computer woke, unless the host said not to. */
   retry(): void {
-    if (this.closed || this.session || this.trying) return
+    if (this.closed || this.session || this.trying || this.paused) return
     if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     this.failures = 0
@@ -1168,11 +1243,44 @@ class HostLink {
     if (this.host?.wsl) {
       return this.wakeWslNow()
     }
-    if (this.closed || this.session) return
+    if (this.closed || this.session || this.paused) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     this.failures = 0
     this.cancel()
     await this.connect()
+  }
+
+  /** The user asked for the host again, which also ends their own disconnect. */
+  async reconnectByUser(): Promise<void> {
+    if (this.paused) {
+      this.paused = false
+      this.set({ state: 'connecting' })
+    }
+    await this.reconnectNow()
+  }
+
+  /** Whether the user disconnected the host and did not ask for it again. */
+  get disconnected(): boolean {
+    return this.paused || this.wslPause === 'disconnected'
+  }
+
+  /**
+   * The user disconnects this computer from the host, which stays known: its session ends and it
+   * is not tried again until they reconnect it. False for a host that is not connected to anyway.
+   */
+  disconnect(): boolean {
+    const host = this.host
+    if (this.closed || !host || host.removed || this.folded()) return false
+    if (host.wsl) {
+      this.disconnectWslNow()
+      return true
+    }
+    this.paused = true
+    this.cancel()
+    this.drop()
+    this.lose()
+    this.set({ state: 'offline', disconnected: true })
+    return true
   }
 
   /**
@@ -1333,6 +1441,7 @@ class HostLink {
     this.cancel()
     this.drop()
     this.wslPause = null
+    this.paused = false
     if (this.host?.wsl) {
       this.ensureWslKeepalive(this.host.wsl, wslKeepalive)
     } else if (wslKeepalive) {
@@ -1402,13 +1511,18 @@ class HostLink {
     return true
   }
 
+  /** Gives up a request `sendDirectRequest` took. */
+  cancelDirectRequest(id: number): void {
+    this.requests.cancel(id)
+  }
+
   /** A port on this computer that reaches `forward` on the host; null without its session. */
   forward(
     sessionId: string,
     forward: BrowserForward,
     reservedPorts?: readonly number[],
   ): Promise<number | null> {
-    if (!this.port) return Promise.resolve(null)
+    if (!this.mainPort.opened) return Promise.resolve(null)
     return this.forwards.listen(sessionId, forward, reservedPorts)
   }
 
@@ -1496,7 +1610,7 @@ class HostLink {
 
   private async connect(): Promise<void> {
     const host = this.host
-    if (this.closed || this.session || this.trying || !host || host.removed) return
+    if (this.closed || this.session || this.trying || !host || host.removed || this.paused) return
     if (host.wsl && this.wslMaintaining) return
     if (host.wsl && this.wslPause !== null) {
       this.set({ state: 'offline', wslPaused: this.wslPause })
@@ -1556,7 +1670,7 @@ class HostLink {
     const session = this.newSession(result.channel, result.via)
     session.daemonEpoch = epoch ?? undefined
     this.session = session
-    session.start(this.handlersFor(session, resume !== null), WELCOME_TIMEOUT_MS)
+    session.start(this.handlersFor(session, resume !== null), this.client.welcomeTimeoutMs)
   }
 
   /** A connection past its handshake, whose pings time its path. */
@@ -1620,7 +1734,7 @@ class HostLink {
     if (!this.closed) this.compares.soon(delay)
   }
 
-  /** A remote desktop runs on a relay of its own until `ended`, bound to this session. */
+  /** A remote desktop runs on a relay of its own until `ended`. */
   useDesktop(ended: AbortSignal): void {
     if (ended.aborted) return
     this.desktops++
@@ -2168,7 +2282,7 @@ class HostLink {
     session.skipDaemonBackfill = from?.skipDaemonBackfill ?? false
     this.session = session
     this.taking = session
-    session.start(this.handlersFor(session, true), WELCOME_TIMEOUT_MS)
+    session.start(this.handlersFor(session, true), this.client.welcomeTimeoutMs)
     session.send({
       ...this.client.hello(),
       resume: { token, received: this.acks.received },
@@ -2436,6 +2550,7 @@ class HostLink {
     hosts.update(this.id, {
       name: welcome.host.name,
       ...(systemName !== undefined ? { systemName } : {}),
+      ...(welcome.host.deviceId ? { deviceId: welcome.host.deviceId } : {}),
       ...(clearDisplayName ? { displayName: undefined } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
@@ -2465,7 +2580,9 @@ class HostLink {
     this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
-    if (!resumed) void this.openPort(session, ++this.sessions)
+    for (const message of this.unsent.splice(0)) session.send(message)
+    for (const done of [...this.awaiting]) done()
+    if (!resumed) this.mainPort.open()
     this.sendPreference()
     this.resumable = welcome.protocol >= RESUME_VERSION
     this.standbys = welcome.features.includes(STANDBY_FEATURE)
@@ -2634,15 +2751,6 @@ class HostLink {
     if (sponsors) session.send(sponsors)
   }
 
-  private async openPort(session: HostSession, sessions: number): Promise<void> {
-    const port = (await this.client.options.openMainPort?.(this.id).catch(() => null)) ?? null
-    if (!port) return
-    if (this.sessions !== sessions || this.port || !session.welcome) return port.close()
-    this.port = port
-    port.onMessage((data) => this.fromMain(data))
-    for (const value of this.queued.splice(0)) port.send(value)
-  }
-
   /** A request from main goes now, or once the host is back; it is kept until answered. */
   private fromMain(data: unknown): void {
     const { type, id } = (data ?? {}) as { type?: unknown; id?: unknown }
@@ -2761,10 +2869,7 @@ class HostLink {
   }
 
   private toMain(message: unknown): void {
-    const sendMain = (payload: unknown): void => {
-      if (this.port) this.port.send(payload)
-      else if (this.queued.length < MAX_QUEUED) this.queued.push(payload)
-    }
+    const sendMain = (payload: unknown): void => this.mainPort.send(payload)
     const dispatch = this.client.options.dispatchToMain
     if (dispatch) dispatch(this.id, message, sendMain)
     else sendMain(message)
@@ -2786,7 +2891,7 @@ class HostLink {
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
     this.client.options.twoWay?.disconnected(session)
     this.forwards.dropConnections()
-    if (this.closed) return
+    if (this.closed || this.paused) return
     this.acks.pause()
     this.requests.detach()
     // A move or a promotion that failed before its welcome leaves the session the host kept.
@@ -2859,8 +2964,54 @@ class HostLink {
     this.schedule(this.client.retryDelay(1))
   }
 
-  rdSession(): HostSession | null {
-    return this.session?.open && !this.session.rd.signal.aborted ? this.session : null
+  /**
+   * The host's session on a connection that is up, waiting a while for the next one: a way to the
+   * host that needs it asked over is often wanted just as the network changed under both.
+   */
+  async connected(signal: AbortSignal): Promise<HostSession | null> {
+    const current = (): HostSession | null =>
+      this.session?.open && !this.session.rd.signal.aborted ? this.session : null
+    if (current() || this.closed || signal.aborted) return current()
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        this.awaiting.delete(done)
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, SESSION_WAIT_MS)
+      this.awaiting.add(done)
+      signal.addEventListener('abort', done, { once: true })
+    })
+    return signal.aborted ? null : current()
+  }
+
+  /** Whether the host still answers on `session`, and the link has not left that connection. */
+  async answersOn(session: HostSession, within: number): Promise<boolean> {
+    return this.session === session && (await session.answers(within)) && this.session === session
+  }
+
+  /** Lasts as long as the host's session, however many connections that takes. */
+  get sessionSignal(): AbortSignal {
+    return this.hostSession.signal
+  }
+
+  /** Says it on the session's connection, or its next one while the host keeps the session. */
+  tell(message: unknown): void {
+    if (this.session?.open) return this.session.send(message)
+    if (this.resumeToken !== null && this.unsent.length < MAX_UNSENT) this.unsent.push(message)
+  }
+
+  /** A remote desktop on a relay of its own ended here. */
+  desktopLeft(): void {
+    this.desktopEndedAt = performance.now()
+  }
+
+  /** Whether the relay may not have noticed yet, as after the line broke. */
+  get desktopEndedLately(): boolean {
+    return (
+      this.desktopEndedAt !== null && performance.now() - this.desktopEndedAt < RELAY_NOTICES_MS
+    )
   }
 
   /** Returns live capability & route metadata for this host's Control Lane session. */
@@ -2893,6 +3044,8 @@ class HostLink {
       onOfficialRelay: onCloudRelay,
       onBlockedRdRelay,
       routeKind,
+      punchFailed: this.punchFailed,
+      readsReplaces: features.includes(READS_REPLACES_FEATURE),
     }
   }
 
@@ -2903,7 +3056,7 @@ class HostLink {
    */
   async openP2pDataTransport(
     signal: AbortSignal,
-    options?: { bypassBackoff?: boolean },
+    options?: { bypassBackoff?: boolean; newPeer?: boolean },
   ): Promise<{ transport: Transport; retryAfterMs?: number }> {
     const session = this.session
     if (this.closed || !session?.open || !session.welcome) {
@@ -2924,7 +3077,7 @@ class HostLink {
     }
 
     // Single RTCPeerConnection dual-channel fast path: reuse open PC with 0 extra ICE!
-    if (this.activePeer?.isReusable) {
+    if (this.activePeer?.isReusable && !options?.newPeer) {
       try {
         const transport = await this.activePeer.openChannel(P2P_DATA_LABEL)
         if (signal.aborted) {
@@ -2952,11 +3105,8 @@ class HostLink {
     const offer = new PeerOffer({
       system,
       label: P2P_DATA_LABEL,
-      send: (message) => {
-        if (this.session === session && session.open) {
-          session.send(message)
-        }
-      },
+      log: (line) => this.client.options.log('info', `Host ${this.id}: P2P ${line}`),
+      send: (message) => this.tell(message),
     })
     this.p2pOffers.set(offer.id, offer)
     const onAbort = (): void => {
@@ -2974,6 +3124,7 @@ class HostLink {
       }
       this.activePeer = offer
       this.p2pBackoff.recordSuccess()
+      this.punchFailed = false
       this.client.options.punched?.(true)
       return { transport }
     } catch (error) {
@@ -2984,6 +3135,7 @@ class HostLink {
       }
       const reason: P2pFailureReason = error instanceof P2pPunchError ? error.reason : 'ice_failed'
       this.p2pBackoff.recordFailure(reason)
+      this.punchFailed = true
       this.client.options.punched?.(false, reason)
       throw error instanceof P2pPunchError ? error : new P2pPunchError(reason)
     } finally {
@@ -3003,17 +3155,16 @@ class HostLink {
     this.clearFailbackTimer()
     this.closeAsides()
     this.closeP2pOffers()
-    this.sessions++
+    this.hostSession.abort()
+    this.hostSession = new AbortController()
+    this.unsent.length = 0
     if (this.keptTimer) clearTimeout(this.keptTimer)
     this.keptTimer = null
     this.resumeToken = null
     this.acks.reset()
     this.requests.lose()
-    this.queued.length = 0
     this.forwards.closeAll()
-    const port = this.port
-    this.port = null
-    port?.close()
+    this.mainPort.close()
     this.client.options.hostPortClosed?.(this.id)
   }
 
@@ -3063,7 +3214,7 @@ class HostLink {
   }
 
   private schedule(delay: number): void {
-    if (this.closed) return
+    if (this.closed || this.paused) return
     if (this.host?.wsl && this.wslMaintaining) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
@@ -3583,6 +3734,7 @@ async function keepHost(
     host = await client.options.hosts.updatePairing(existing.id, {
       name: welcome.host.name,
       ...(systemName !== undefined ? { systemName } : {}),
+      ...(welcome.host.deviceId ? { deviceId: welcome.host.deviceId } : {}),
       ...(clearDisplayName ? { displayName: undefined } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
@@ -3602,6 +3754,7 @@ async function keepHost(
       publicKey,
       name: welcome.host.name,
       ...(welcome.host.systemName ? { systemName: welcome.host.systemName } : {}),
+      ...(welcome.host.deviceId ? { deviceId: welcome.host.deviceId } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       addresses,
@@ -4065,6 +4218,7 @@ class SshAdding {
       publicKey: info.publicKey,
       name: effectiveWelcome.host.name,
       ...(effectiveWelcome.host.systemName ? { systemName: effectiveWelcome.host.systemName } : {}),
+      ...(effectiveWelcome.host.deviceId ? { deviceId: effectiveWelcome.host.deviceId } : {}),
       ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
       platform: effectiveWelcome.host.platform,
       version: effectiveWelcome.host.version,
@@ -4600,6 +4754,7 @@ class WslAdding {
       publicKey: info.publicKey,
       name: effectiveWelcome.host.name,
       ...(effectiveWelcome.host.systemName ? { systemName: effectiveWelcome.host.systemName } : {}),
+      ...(effectiveWelcome.host.deviceId ? { deviceId: effectiveWelcome.host.deviceId } : {}),
       ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
       platform: effectiveWelcome.host.platform,
       version: effectiveWelcome.host.version,
@@ -4848,6 +5003,7 @@ function permittedRelayGroups(groups?: RelayGroup[]): RelayGroup[] | undefined {
 export class HostClient {
   readonly connect: Connect
   readonly timeoutMs: number
+  readonly welcomeTimeoutMs: number
   readonly sshTimeoutMs: number
   readonly wslTimeoutMs: number
   readonly wslKeepaliveStopTimeoutMs: number
@@ -4902,6 +5058,7 @@ export class HostClient {
   constructor(readonly options: HostClientOptions) {
     this.connect = options.connect ?? connectTransport
     this.timeoutMs = options.timeoutMs ?? PAIR_HOST_TIMEOUT_MS
+    this.welcomeTimeoutMs = options.welcomeTimeoutMs ?? WELCOME_TIMEOUT_MS
     this.sshTimeoutMs = options.sshTimeoutMs ?? SSH_TIMEOUT_MS
     this.wslTimeoutMs = options.wslTimeoutMs ?? SSH_TIMEOUT_MS
     this.wslKeepaliveStopTimeoutMs =
@@ -6202,7 +6359,10 @@ export class HostClient {
 
   /** Starts a connection to each known host, and watches the network for a change. */
   start(): void {
-    for (const host of this.options.hosts.list()) this.linkFor(host.id).start()
+    for (const host of this.options.hosts.list()) {
+      const link = this.linkFor(host.id)
+      if (!this.options.disconnected?.includes(host.id) || !link.disconnect()) link.start()
+    }
     const ownRelays = this.knownOwnRelays()
     if (ownRelays.length > 0) {
       void this.options.relay?.regions?.measureOwnRelays?.(ownRelays)
@@ -6385,10 +6545,14 @@ export class HostClient {
         ...(this.options.twoWay && canPairTwoWay(this.options.client) ? [TWO_WAY_FEATURE] : []),
         ...(this.options.browser !== false ? [BROWSER_FEATURE] : []),
         IMAGE_REFS_FEATURE,
+        COMMAND_REFS_FEATURE,
         TOOL_DIGESTS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         RESPONSE_STREAM_FEATURE,
+        PLUGIN_PAGES_FEATURE,
+        PLUGIN_FRAMES_FEATURE,
+        PLUGIN_AGENTS_FEATURE,
         ...(this.options.relay?.regions ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(SPONSOR_NODES && this.options.relay?.regions?.hostSponsors
           ? [SPONSORS_CHANNEL_FEATURE]
@@ -7133,9 +7297,17 @@ export class HostClient {
     this.links.get(id)?.wslStartupChanged(startup)
   }
 
-  /** Tries a host not connected at once; settles once the try did. */
+  /** Tries a host not connected at once, as the user asked; settles once the try did. */
   reconnect(id: string): Promise<void> {
-    return this.links.get(id)?.reconnectNow() ?? Promise.resolve()
+    return this.links.get(id)?.reconnectByUser() ?? Promise.resolve()
+  }
+
+  /** Disconnects from a host until the user reconnects it; it stays known and is told nothing. */
+  disconnect(id: string): boolean {
+    const link = this.links.get(id)
+    if (!link?.disconnect()) return false
+    this.dataLanes.closeHost(id)
+    return true
   }
 
   online(id: string): boolean {
@@ -7178,6 +7350,11 @@ export class HostClient {
   ): boolean {
     if (this.stopped) return false
     return this.links.get(hostId)?.sendDirectRequest(message) ?? false
+  }
+
+  /** Gives up a request `sendDirectRequest` took, whose window no longer waits for it. */
+  cancelDirectRequest(hostId: string, id: number): void {
+    this.links.get(hostId)?.cancelDirectRequest(id)
   }
 
   /** A port on this computer that reaches a dev server on a host; null when none can. */
@@ -7223,144 +7400,188 @@ export class HostClient {
   }
 
   /**
-   * The ordinary pool has already tried direct, P2P and the user's own relays.
-   * A paired viewer alone can prepare a single-purpose socket outside that pool.
+   * A connection to a host through a relay marked for Remote Desktop, outside the pool and for one
+   * viewer alone. It ends with `signal`, and with the host's session rather than the connection of
+   * it that it was asked for on.
    */
-  async openRdRelay(
-    hostId: string,
-    meta: Record<string, unknown> & { viewerId: string },
-    fallback: unknown,
-    signal: AbortSignal,
-    consent: (name: string, signal: AbortSignal) => Promise<boolean>,
-    lost: (error: RemoteDesktopViewerError) => void,
-  ): Promise<OpenedDataStream & { nodeName: string }> {
+  async openRdRelay(hostId: string, options: OpenRdRelayOptions): Promise<RdRelayPath> {
+    const { viewerId, signal, allowed, comesBack, reached } = options
     const relay = this.options.rdRelay
     const host = this.options.hosts.get(hostId)
     const link = this.links.get(hostId)
-    const session = link?.rdSession()
+    const hostKey = host && publicKeyBytes(host.publicKey)
+    const groups = this.ownRelays.get(hostId)?.groups ?? host?.relay?.groups
     if (
-      !(fallback instanceof PortRequestError) ||
-      !(
-        (fallback.code === 'restricted' &&
-          (fallback.data as { officialRelayRestricted?: unknown } | null)
-            ?.officialRelayRestricted === true) ||
-        fallback.code === 'host_offline'
-      ) ||
       !relay ||
       this.stopped ||
+      !link ||
       !host?.relay ||
+      !hostKey ||
       host.ssh ||
       host.removed ||
       foldedHost(host, this.account()) ||
       !this.account() ||
-      !session ||
-      !session.welcome ||
       this.isOwnRelay(host.relay) ||
-      signal.aborted
+      (groups && !groups.includes('community'))
     )
-      throw fallback
-    const groups = this.ownRelays.get(hostId)?.groups ?? host.relay.groups
-    if (groups && !groups.includes('community')) throw fallback
-    const hostKey = publicKeyBytes(host.publicKey)
-    if (!hostKey) throw fallback
-    const grant = await relay.catalog.rdGrant().catch(() => null)
-    if (!grant || signal.aborted || link?.rdSession() !== session) throw fallback
+      throw new RdRelayFailure('unavailable')
+    const [session, grant] = await Promise.all([
+      link.connected(signal),
+      relay.pick(comesBack).catch(() => null),
+    ])
+    if (!session?.welcome || !grant || signal.aborted) throw new RdRelayFailure('unavailable')
+    reached('listed')
     const nodeName = this.options.rdNodeName?.(grant) ?? grant.name
-    const prior = fallback.data as { p2pReason?: string } | undefined
+    const { message } = portError('restricted', 'remoteDesktop.officialRelayRestricted')
     const diagnostic = (
       relayReason: NonNullable<RemoteDesktopViewerError['relayReason']>,
     ): RemoteDesktopViewerError => ({
       code: 'restricted',
-      message: fallback.message,
+      message,
       officialRelayRestricted: true,
       directReason: host.addresses.length ? 'failed' : 'unavailable',
-      p2pReason: prior?.p2pReason ?? 'unsupported',
       relayReason,
       nodeName,
       maxStreams: grant.maxStreams,
     })
     const failure = (
       reason: NonNullable<RemoteDesktopViewerError['relayReason']>,
+      lineBroke = false,
     ): PortRequestError =>
       new PortRequestError({
         ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
-        data: diagnostic(reason),
+        data: { ...diagnostic(reason), lineBroke },
       })
     if (!session.welcome.features.includes(RD_RELAY_FEATURE)) throw failure('unsupported')
     const lifetime = new AbortController()
-    const active = AbortSignal.any([signal, lifetime.signal, session.rd.signal])
-    const binding = { viewerId: meta.viewerId, regionId: grant.id, generation: grant.generation }
-    link?.useDesktop(active)
-    let streamOpened = false
-    let dropped: 'busy' | 'account-limit' | 'failed' | 'forbidden' | undefined
+    const active = AbortSignal.any([signal, lifetime.signal, link.sessionSignal])
     relay.watch(grant, () => lifetime.abort(), active)
     try {
-      if (active.aborted || !(await consent(nodeName, active)) || active.aborted) throw fallback
-      await session.rd.prepare(binding, active, (msg) => session.send(msg))
-      if (link?.rdSession() !== session) throw fallback
-      const transport = await relay.connect(host.relay.id, grant, active, (reason) => {
-        if (reason === 'busy' || reason === 'account-limit' || reason === 'forbidden') {
-          dropped = reason
-          if (streamOpened) lost(diagnostic(reason))
-        }
-        lifetime.abort()
-      })
-      const timeout = setTimeout(() => lifetime.abort(), WELCOME_TIMEOUT_MS)
-      let lane: ClientDataLane
-      try {
-        active.throwIfAborted()
-        const { opened } = await startDeviceChannel({
-          transport,
-          hostKey,
-          key: this.options.key,
-          hello: { ...this.hello(), role: 'data', rd: binding } satisfies Hello,
-        })
-        const channel = await opened
-        const welcome = await waitDataLaneWelcome(channel, WELCOME_TIMEOUT_MS, active)
-        if (
-          !welcome.features.includes(DATA_LANE_FEATURE) ||
-          !welcome.features.includes(RD_RELAY_FEATURE)
-        ) {
-          throw new RdRelayFailure('failed')
-        }
-        active.throwIfAborted()
-        lane = new ClientDataLane({
-          channel,
-          welcome,
-          hostId,
-          via: { relay: grant.url, own: false },
-          routeKind: 'rd-relay',
-          viaCommunityRelay: true,
-          rateLimited: false,
-          rateLimiter: null,
-          log: this.options.log,
-          onEnded: () => lifetime.abort(),
-        })
-        active.addEventListener('abort', () => lane.close(), { once: true })
-      } finally {
-        clearTimeout(timeout)
+      if (active.aborted || !(await allowed(nodeName, active)) || active.aborted) {
+        throw new RdRelayFailure('unavailable')
       }
-      const stream = await lane.openStream(
-        {
-          kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
-          channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
-        },
-        meta,
-        { signal: active, initWindow: 262_144 },
-      )
-      streamOpened = true
-      return { lane, stream, nodeName }
+      const binding = { viewerId, regionId: grant.id, generation: grant.generation }
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const join = { hostKey, relay, grant, binding, active, reached }
+          const joined = await this.joinRdRelay(link, join)
+          // Without one the session moved to another connection, and is asked again there.
+          if (!joined && attempt < 2) continue
+          if (!joined) throw new RdRelayFailure('failed')
+          return {
+            lane: joined.lane,
+            nodeName,
+            problem: () => {
+              const { why } = joined.left
+              return why === 'busy' || why === 'account-limit' || why === 'forbidden'
+                ? diagnostic(why)
+                : null
+            },
+            hostLeft: async () => {
+              const { left, session: opened } = joined
+              const within = this.options.rdAnswerMs ?? RD_HOST_ANSWER_MS
+              return left.hostGone && link.answersOn(opened, within)
+            },
+          }
+        } catch (error) {
+          // The relay still counts this link's last picture, whose line broke without a goodbye.
+          const full = error instanceof RdRelayFailure && error.reason === 'account-limit'
+          if (active.aborted || !full || !link.desktopEndedLately) throw error
+          await pause(RELAY_PLACE_WAITS_MS[attempt] ?? RELAY_PLACE_WAITS_MS.at(-1)!, active)
+        }
+      }
     } catch (error) {
       lifetime.abort()
-      if (error === fallback || signal.aborted) throw fallback
-      if (dropped) throw failure(dropped)
       if (error instanceof PortRequestError && error.code === 'forbidden') throw error
       const reason = error instanceof RdRelayFailure ? error.reason : 'failed'
-      if (reason === 'unavailable') throw fallback
+      if (signal.aborted || reason === 'unavailable') throw new RdRelayFailure('unavailable')
       if (reason === 'signed-out') throw failure('host-signed-out')
       if (reason === 'policy') throw failure('host-disabled')
-      throw failure(reason)
+      throw failure(reason, !(error instanceof RdRelayFailure) || error.lineBroke)
+    }
+  }
+
+  /** Has the host wait at the relay, meets it there and opens the encrypted connection. */
+  private async joinRdRelay(
+    link: HostLink,
+    options: {
+      hostKey: Uint8Array
+      relay: RdRelay
+      grant: RdRelayGrant
+      binding: RdRelayBinding
+      active: AbortSignal
+      reached(step: string): void
+    },
+  ): Promise<JoinedRdRelay | null> {
+    const { hostKey, relay, grant, binding, active, reached } = options
+    const session = await link.connected(active)
+    const relayId = this.options.hosts.get(link.id)?.relay?.id
+    if (!session || !relayId) throw new RdRelayFailure('failed')
+    const ended = new AbortController()
+    const end = (): void => ended.abort()
+    active.addEventListener('abort', end, { once: true })
+    // What the host only reserved goes with the connection it was asked for on.
+    session.rd.signal.addEventListener('abort', end, { once: true, signal: ended.signal })
+    link.useDesktop(ended.signal)
+    const left: JoinedRdRelay['left'] = { why: null, hostGone: false }
+    let timeout = setTimeout(end, RD_RELAY_JOIN_MS)
+    try {
+      active.throwIfAborted()
+      const there = session.rd
+        .prepare(binding, ended.signal, (msg) => session.send(msg))
+        .then(() => {
+          reached('host there')
+          const cancel = (): void => link.tell({ type: 'rd.cancel', ...binding })
+          ended.signal.addEventListener('abort', cancel, { once: true })
+        })
+      there.catch(() => {})
+      const lost = (reason: RdRelayReason, code?: number): void => {
+        left.why = reason
+        left.hostGone = isHostGone(code)
+        end()
+      }
+      const transport = await relay.connect(relayId, grant, ended.signal, lost, there)
+      reached('met')
+      ended.signal.addEventListener('abort', () => link.desktopLeft(), { once: true })
+      clearTimeout(timeout)
+      timeout = setTimeout(end, this.options.rdAnswerMs ?? RD_RELAY_ANSWER_MS)
+      const { opened } = await startDeviceChannel({
+        transport,
+        hostKey,
+        key: this.options.key,
+        hello: { ...this.hello(), role: 'data', rd: binding } satisfies Hello,
+      })
+      const channel = await Promise.race([opened, aborted(ended.signal)])
+      const welcome = await waitDataLaneWelcome(channel, WELCOME_TIMEOUT_MS, ended.signal)
+      if (
+        !welcome.features.includes(DATA_LANE_FEATURE) ||
+        !welcome.features.includes(RD_RELAY_FEATURE)
+      ) {
+        throw new RdRelayFailure('failed')
+      }
+      ended.signal.throwIfAborted()
+      const lane = new ClientDataLane({
+        channel,
+        welcome,
+        hostId: link.id,
+        via: { relay: grant.url, own: false },
+        routeKind: 'rd-relay',
+        viaCommunityRelay: true,
+        rateLimited: false,
+        rateLimiter: null,
+        log: this.options.log,
+        onEnded: end,
+      })
+      // From here on the host keeps it beside the session, whatever becomes of that connection.
+      session.rd.signal.removeEventListener('abort', end)
+      ended.signal.addEventListener('abort', () => lane.close(), { once: true })
+      return { lane, left, session }
+    } catch (error) {
+      end()
+      if (session.rd.signal.aborted && !active.aborted) return null
+      throw left.why ? new RdRelayFailure(left.why) : error
+    } finally {
+      clearTimeout(timeout)
     }
   }
 
@@ -7377,6 +7598,24 @@ export class HostClient {
     return this.dataLanes.openDataStreamWithLane(hostId, target, meta, {
       ...options,
       relayPolicy,
+    })
+  }
+
+  /**
+   * One way to a host as a connection, for Remote Desktop: it tries several ways at once and opens
+   * its streams on the one it picks. Its relays are the user's own and the official ones.
+   */
+  connectDataLane(
+    hostId: string,
+    leg: DataLaneLeg,
+    signal: AbortSignal,
+    bypassP2pBackoff = false,
+  ): Promise<ClientDataLane> {
+    return this.dataLanes.connect(hostId, {
+      leg,
+      signal,
+      relayPolicy: 'no-community',
+      bypassP2pBackoff,
     })
   }
 
@@ -7769,6 +8008,12 @@ export class HostClient {
         message: `Host ${hostId} belongs to another account`,
       })
     }
+    if (this.links.get(hostId)?.disconnected) {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: `The user disconnected host ${hostId}`,
+      })
+    }
     const hostKey = publicKeyBytes(host.publicKey)
     if (!hostKey) {
       throw new PortRequestError({ code: 'invalid_params', message: 'Invalid host public key' })
@@ -7784,8 +8029,15 @@ export class HostClient {
 
     const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
     const hello: Hello = { ...this.hello(), role: 'data' }
+    const { leg } = dialOptions ?? {}
     const route = host.ssh ?? null
     const wslRoute = !route ? (host.wsl ?? null) : null
+    if (leg && leg !== 'direct' && (route || wslRoute)) {
+      throw new PortRequestError({
+        code: 'host_offline',
+        message: `Host ${hostId} is reached through its tunnel alone`,
+      })
+    }
     const forward = route ? new SshForward(this.ssh, route) : null
     const wslForward = wslRoute
       ? new WslForward(this.wsl, wslRoute.distro, this.options.onWslPid)
@@ -7798,10 +8050,11 @@ export class HostClient {
       ? [{ host: SSH_LOOPBACK, port: route.port }]
       : wslRoute
         ? [{ host: SSH_LOOPBACK, port: wslRoute.port }]
-        : dialOptions?.relayOnly
+        : dialOptions?.relayOnly || (leg && leg !== 'direct')
           ? []
           : host.addresses
     const link = this.links.get(hostId) ?? null
+    if (leg === 'p2p') await link?.connected(signal)
     const linkInfo = link?.routeInfo() ?? null
     const isRemoteDesktopOrdered = relayPolicy === 'no-community' || relayPolicy === 'no-official'
     const canTryP2p =
@@ -7899,6 +8152,7 @@ export class HostClient {
       try {
         ;({ transport } = await link.openP2pDataTransport(signal, {
           bypassBackoff: dialOptions?.bypassP2pBackoff,
+          newPeer: dialOptions?.newPeer,
         }))
       } catch (error) {
         if (signal.aborted) {
@@ -7961,11 +8215,13 @@ export class HostClient {
 
     // Remote Desktop strict staged order:
     // 1. Direct / SSH -> 2. P2P NAT Traversal -> 3. Allowed relays (own & official ONLY, in chain order).
+    // A handshake that ends is no refusal there. The host takes this key for its session, while ssh
+    // that does not get through ends one, and so does a proxy here that takes every connection.
     if (isRemoteDesktopOrdered && !route && !wslRoute) {
       // Stage 1: Direct LAN / WAN addresses first.
       if (addresses.length > 0) {
         const directTimeoutMs =
-          canTryP2p || relayFn !== null ? Math.min(this.timeoutMs, 1_500) : this.timeoutMs
+          !leg && (canTryP2p || relayFn !== null) ? Math.min(this.timeoutMs, 1_500) : this.timeoutMs
         const directResult = await dial({
           addresses,
           connect: connectFn,
@@ -7981,18 +8237,20 @@ export class HostClient {
           error.name = 'AbortError'
           throw error
         }
-        if (directResult.kind === 'dropped') {
-          throw new PortRequestError({
-            code: 'forbidden',
-            message: `Host ${hostId} refused the data lane handshake`,
-          })
-        }
         if (directResult.kind === 'open') {
           return finishLane(directResult.channel, directResult.via)
         }
       }
 
+      if (leg === 'direct') {
+        throw new PortRequestError({
+          code: 'host_offline',
+          message: `Host ${hostId} answers at no address of its own`,
+        })
+      }
+
       // Stage 2: WebRTC P2P NAT Traversal.
+      if (leg === 'p2p') return tryP2pDataLane()
       let p2pError: unknown = null
       if (canTryP2p) {
         try {
@@ -8025,16 +8283,10 @@ export class HostClient {
           error.name = 'AbortError'
           throw error
         }
-        if (relayResult.kind === 'dropped') {
-          throw new PortRequestError({
-            code: 'forbidden',
-            message: `Host ${hostId} refused the data lane handshake`,
-          })
-        }
         if (relayResult.kind === 'open') {
           return finishLane(relayResult.channel, relayResult.via)
         }
-        const problem = relayResult.relay
+        const problem = relayResult.kind === 'unreachable' ? relayResult.relay : undefined
         if (problem === 'wrong_account')
           throw new PortRequestError({ code: 'forbidden', message: 'Relay refused the account' })
         if (p2pError) throw p2pError
@@ -8118,7 +8370,7 @@ export class HostClient {
       error.name = 'AbortError'
       throw error
     }
-    if (result.kind === 'dropped') {
+    if (result.kind === 'dropped' && !isRemoteDesktopOrdered) {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Host ${hostId} refused the data lane handshake`,
@@ -8128,7 +8380,8 @@ export class HostClient {
       if (rawRelay === 'main_relay_restricted') {
         throw new PortRequestError(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
       }
-      const problem = result.relay ?? (typeof rawRelay === 'string' ? rawRelay : undefined)
+      const missed = result.kind === 'unreachable' ? result.relay : undefined
+      const problem = missed ?? (typeof rawRelay === 'string' ? rawRelay : undefined)
       throw new PortRequestError({
         code: problem === 'wrong_account' ? 'forbidden' : 'host_offline',
         message: problem
@@ -8197,6 +8450,19 @@ function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
   if (accountId !== null && !isAccountId(accountId)) return null
   if (clientId !== null && !isClientId(clientId)) return null
   return { status, accountId, clientId }
+}
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return waitHeadStart(ms, new Promise<void>(() => {}), signal)
+}
+
+/** Rejects once `signal` is aborted, beside something that does not end with it by itself. */
+function aborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    const end = (): void => reject(new Error('Aborted'))
+    if (signal.aborted) end()
+    else signal.addEventListener('abort', end, { once: true })
+  })
 }
 
 /** 等待直连优先窗口：直连全部失败或窗口超时后立即放行中继拨号；取消信号中止时立即拒绝。 */
@@ -8332,7 +8598,7 @@ function waitDataLaneWelcome(
  * allowing `lan-direct`, `direct`, `ssh`, `p2p`, `own-relay`, and paid `official-relay`.
  */
 export function dataLaneRelayPolicy(target: LaneTarget): DataLaneRelayPolicy {
-  if (target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_PLUGIN_ID) {
+  if (target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_ID) {
     return 'no-community'
   }
   return 'any'
@@ -8346,6 +8612,38 @@ export function disallowsMainOfficialRelay(target: LaneTarget): boolean {
   return dataLaneRelayPolicy(target) !== 'any'
 }
 
+export interface OpenRdRelayOptions {
+  viewerId: string
+  signal: AbortSignal
+  /** Nothing reaches the relay before this says yes. */
+  allowed(nodeName: string, signal: AbortSignal): Promise<boolean>
+  /** The picture ran through a relay until now, and goes on through that one. */
+  comesBack: boolean
+  /** Notes for the log how far it got by now. */
+  reached(step: string): void
+}
+
+interface JoinedRdRelay {
+  lane: ClientDataLane
+  /** What the relay said as it ended the connection. */
+  left: { why: RdRelayReason | null; hostGone: boolean }
+  /** The connection the host was asked over. */
+  session: HostSession
+}
+
+/** A connection to a host through a relay marked for Remote Desktop. */
+export interface RdRelayPath {
+  lane: ClientDataLane
+  nodeName: string
+  /** Why the relay ended it, where it said so. */
+  problem(): RemoteDesktopViewerError | null
+  /**
+   * Whether it ended because the host left the relay by itself: it still answers on the connection
+   * it was asked over. On a later one it may be an older host, whose pictures end with the first.
+   */
+  hostLeft(): Promise<boolean>
+}
+
 /** Live Control Lane capability and route metadata for a known host. */
 export interface HostRouteInfo {
   online: boolean
@@ -8354,6 +8652,10 @@ export interface HostRouteInfo {
   onOfficialRelay: boolean
   onBlockedRdRelay: boolean
   routeKind: DataLaneRouteKind | null
+  /** The last punch to it came to nothing, on the network this computer is still on. */
+  punchFailed?: boolean
+  /** It gives a viewer that comes back what its owner allows, which may be nothing. */
+  readsReplaces?: boolean
 }
 
 /** Classifies an established Control or Data Lane transport path into a `DataLaneRouteKind`. */

@@ -60,6 +60,8 @@ const inbox = async (host: TestHost) =>
     .sort()
 
 const told = (host: TestHost) => host.connect().request('host.takeDamagedRecords', undefined)
+const unreadable = (host: TestHost, seen?: string[]) =>
+  host.connect().request('sessions.unreadable', seen ? { seen } : {})
 
 it('lists the sessions beside a damaged one and cleans nothing of it up', async () => {
   const { dir, file, ids } = await threeSessions()
@@ -80,7 +82,15 @@ it('lists the sessions beside a damaged one and cleans nothing of it up', async 
   const [copy] = await copiesIn(dir)
   const backup = path.join(dir, 'state', copy!)
   expect(await readFile(backup, 'utf8')).toBe(text)
-  expect(await told(host)).toEqual([{ kind: 'sessions', count: 1, backup }])
+  expect(await told(host)).toEqual([])
+  const notices = await unreadable(host)
+  expect(notices).toMatchObject([{ kind: 'sessions', entries: 1, copy: backup }])
+  expect(
+    await unreadable(
+      host,
+      notices.map(({ id }) => id),
+    ),
+  ).toEqual([])
   expect(await inbox(host)).toEqual([...ids].sort())
   // Whoever goes on to it from there is told why it does not open, not that it is gone.
   const window = host.connect()
@@ -105,6 +115,7 @@ it('lists the sessions beside a damaged one and cleans nothing of it up', async 
   const next = await start(dir)
   expect(await listed(next)).toEqual([first, last].sort())
   expect(await told(next)).toEqual([])
+  expect(await unreadable(next)).toEqual([])
   expect(await copiesIn(dir)).toEqual([copy])
   expect(await inbox(next)).toEqual([...ids].sort())
   expect(await readFile(prefix, 'utf8')).toBe('{}')
@@ -130,7 +141,8 @@ it('keeps what belongs to every session when the list is not valid JSON', async 
   const [copy] = await copiesIn(dir)
   const backup = path.join(dir, 'state', copy!)
   expect(await readFile(backup, 'utf8')).toBe(text)
-  expect(await told(host)).toEqual([{ kind: 'sessions', count: null, backup }])
+  expect(await told(host)).toEqual([])
+  expect(await unreadable(host)).toMatchObject([{ kind: 'sessions', entries: null, copy: backup }])
   expect(await inbox(host)).toEqual([...ids].sort())
 })
 
@@ -142,9 +154,11 @@ it('keeps a dispatch ledger that did not all read before it is written again', a
   await writeFile(file, text)
 
   const host = await start(dir)
+  await host.connect().request('bots.list', undefined)
   const [copy] = await copiesIn(dir)
   const backup = path.join(dir, 'state', copy!)
-  expect(await told(host)).toEqual([{ kind: 'bot-requests', count: 1, backup }])
+  expect(await told(host)).toEqual([])
+  expect(await unreadable(host)).toMatchObject([{ kind: 'botRequests', entries: 1, copy: backup }])
   await host.stop()
   expect(await readFile(backup, 'utf8')).toBe(text)
 })

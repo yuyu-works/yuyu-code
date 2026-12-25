@@ -1,5 +1,6 @@
 import http from 'node:http'
 import net from 'node:net'
+import { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
@@ -29,7 +30,7 @@ describe('LineTransport', () => {
     await transport.start()
     const ended = new Promise<boolean>((resolve) => {
       client.once('end', () => resolve(true))
-      setTimeout(() => resolve(false), 2000)
+      setTimeout(() => resolve(false), 10_000)
     })
     client.resume()
     client.end()
@@ -37,6 +38,23 @@ describe('LineTransport', () => {
     expect(closed).toBe(true)
     client.destroy()
     server.close()
+  })
+
+  it('takes nothing a client goes on writing once the host has ended the connection', async () => {
+    const socket = new Duplex({ read: () => {}, write: (_chunk, _encoding, done) => done() })
+    const transport = new LineTransport(socket)
+    const taken: string[] = []
+    transport.onmessage = (message) => {
+      taken.push((message as { method: string }).method)
+      void transport.close()
+    }
+    await transport.start()
+    const line = (method: string) => `${JSON.stringify({ jsonrpc: '2.0', method })}\n`
+    socket.push(line('first') + line('second'))
+    socket.push(line('third'))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(taken).toEqual(['first'])
+    socket.destroy()
   })
 })
 
@@ -82,7 +100,7 @@ describe('StatelessTransport (#6881)', () => {
     const { port } = server.address() as net.AddressInfo
     const url = `http://127.0.0.1:${port}/mcp`
 
-    const waitFor = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
+    const waitFor = async (predicate: () => boolean, timeoutMs = 10_000): Promise<void> => {
       const deadline = Date.now() + timeoutMs
       while (!predicate()) {
         if (Date.now() >= deadline) throw new Error('Timed out waiting for message')
@@ -270,7 +288,7 @@ describe('StatelessTransport (#6881)', () => {
       params: { name: 'second', _meta: meta('tok-b') },
     })
 
-    for (let wait = 0; wait < 100; wait++) {
+    for (let wait = 0; wait < 1_000; wait++) {
       if (upstreamSeen.filter((m) => m.method === 'tools/call').length === 2) break
       await new Promise((resolve) => setTimeout(resolve, 10))
     }

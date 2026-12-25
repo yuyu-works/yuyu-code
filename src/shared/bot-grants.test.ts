@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BOT_WORKSPACE_LEVEL,
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
   botGrantRowDisplay,
+  botRoutineLevel,
   botRoutinePermissionAllowed,
   botTargetAccessMigrationLevel,
   botTurnLevel,
@@ -15,6 +17,7 @@ import {
   entryCeiling,
   grantLevelForTarget,
   grantLevelOfModeRank,
+  grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   grantNotHeldBy,
   grantsFromAuthorizedHosts,
@@ -27,18 +30,22 @@ import {
   removeBotMcpToolGrant,
   requestedModeGrantLevel,
   resolveBotHandoffWorkspaceLevel,
+  scopeLevelOf,
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
   workflowPermissionOfGrantLevel,
+  workLevelNow,
 } from './bot-grants'
 import {
+  BOT_GRANT_LEVELS,
   isBotGrant,
   resolveAuthorizedTarget,
   type BotAuthorizedHost,
   type BotGrant,
   type BotHostTarget,
 } from './bots'
+import { WORKFLOW_PERMISSION_MODES } from './permission-modes'
 import type { ConfigOption } from './thread'
 
 describe('Bot grant levels', () => {
@@ -835,6 +842,47 @@ describe('requestedModeGrantLevel and botWorkExecutionLevel (#7424)', () => {
   })
 })
 
+describe('the level a piece of work can do now', () => {
+  it.each([
+    // The mode its level is held in, and one below it.
+    ['claude-code', 'commands', 'default', 'commands'],
+    ['claude-code', 'write', 'plan', 'write'],
+    ['codex', 'commands', 'workspace-write', 'commands'],
+    ['opencode', 'write', 'build', 'write'],
+    ['claude-code', 'full', 'plan', 'full'],
+    // A mode picked since that does more.
+    ['claude-code', 'read', 'acceptEdits', 'write'],
+    ['claude-code', 'write', 'bypassPermissions', 'full'],
+    ['codex', 'read', 'workspace-write', 'write'],
+    ['antigravity~max-2', 'write', 'auto', 'commands'],
+    ['opencode', 'read', 'yolo', 'full'],
+    // An agent without modes has only the level it was given.
+    ['pi', 'write', null, 'write'],
+    // Neither a mode without a known level nor a missing answer is a low one.
+    ['opencode', 'read', 'build', 'full'],
+    ['cursor', 'write', 'architect', 'full'],
+    ['claude-code', 'write', undefined, 'full'],
+    ['claude-code', null, 'default', 'full'],
+    ['claude-code', undefined, null, 'full'],
+  ] as const)('%s given %s in mode %s: %s', (agentId, given, mode, level) => {
+    expect(workLevelNow(agentId, given, mode)).toBe(level)
+  })
+
+  it('takes the mode of the agent’s own as the one its level is held in, unless Kettu sets one', () => {
+    expect(workLevelNow('cursor', 'write', 'agent')).toBe('commands')
+    expect(workLevelNow('cursor', 'write', 'agent', 'agent')).toBe('write')
+    expect(workLevelNow('cursor', 'read', 'agent', 'agent')).toBe('read')
+    // Reading is held in Cline's plan mode, so work found in its other one can do more.
+    expect(workLevelNow('cline', 'read', 'plan', 'act')).toBe('read')
+    expect(workLevelNow('cline', 'read', 'act', 'act')).toBe('full')
+    expect(workLevelNow('cline', 'read', 'act', 'plan')).toBe('full')
+    // One that asks for nothing is Full access, whoever set it.
+    expect(workLevelNow('cursor', 'write', 'yolo', 'yolo')).toBe('full')
+    expect(workLevelNow('claude-code', 'write', 'auto', 'auto')).toBe('commands')
+    expect(workLevelNow('opencode', 'read', 'build', 'build')).toBe('full')
+  })
+})
+
 describe('Authorized project subdirectory inheritance (#7777)', () => {
   const localHost: BotHostTarget = {
     hostId: null,
@@ -1132,6 +1180,37 @@ describe('Bot routine permissionMode capping (#6948)', () => {
     expect(capBotRoutinePermissionMode('auto', 'read')).toBe('ask')
     expect(capBotRoutinePermissionMode('accept-edits', 'read')).toBe('ask')
     expect(capBotRoutinePermissionMode('ask', 'read')).toBe('ask')
+  })
+
+  it('runs a Bot routine at its capped mode, or without one at its scope capped to the grant', () => {
+    for (const grantLevel of BOT_GRANT_LEVELS) {
+      for (const requested of [null, ...WORKFLOW_PERMISSION_MODES]) {
+        for (const scopeLevel of ['read', 'edit', 'commands'] as const) {
+          for (const workspace of [true, false]) {
+            const permissionMode = capBotRoutinePermissionMode(requested, grantLevel)
+            const level =
+              permissionMode !== null
+                ? grantLevelOfWorkflowPermission(permissionMode)
+                : minGrantLevel(
+                    workspace ? BOT_WORKSPACE_LEVEL : grantLevel,
+                    grantLevelOfScope(scopeLevel),
+                  )
+            expect(
+              botRoutineLevel({
+                permissionMode: requested,
+                scope: { level: scopeLevel, web: false },
+                grantLevel,
+                workspace,
+              }),
+            ).toEqual({
+              permissionMode,
+              level,
+              scope: { level: scopeLevelOf(level === 'full' ? 'commands' : level), web: false },
+            })
+          }
+        }
+      }
+    }
   })
 
   it('checks whether a permissionMode fits within a Bot grant ceiling', () => {

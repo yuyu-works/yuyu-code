@@ -323,7 +323,7 @@ struct PhoneReportPage: View {
             send(bundle)
           } label: {
             HStack(spacing: 8) {
-              if sending { ProgressView().controlSize(.small).tint(Palette.primaryInk) }
+              if sending { ProgressView().controlSize(.small) }
               Text("Send to Kettu")
             }
             .frame(maxWidth: .infinity)

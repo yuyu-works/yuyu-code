@@ -5,14 +5,8 @@ import {
   resolveAgentSourceStatus,
   type AgentProviderOverlay,
 } from '@shared/agent-availability'
-import {
-  isActivelyRunning,
-  type AgentStatus,
-  type Project,
-  type SessionSummary,
-} from '@shared/agent-host'
+import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
-import { turnHasFailed } from '@shared/turn-phase' // yuyu: keep read failures visible
 import { harnessProblem, programCopy, shortLabel } from '@renderer/features/agents/harness-problem'
 import { limitPhrase } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
@@ -142,15 +136,4 @@ export function pickupSessions(
     .slice(0, count)
 }
 
-export type PickupState = 'waiting' | 'working' | 'failed' | 'signIn' | 'finished'
-
-/** What a session to pick up is doing, as its row says it. */
-export function pickupState(
-  session: Pick<SessionSummary, 'status' | 'phase' | 'attention' | 'permissionCount' | 'lastTurn'>,
-): PickupState {
-  if (session.status === 'awaiting_permission' || session.permissionCount > 0) return 'waiting'
-  if (isActivelyRunning(session) || session.status === 'starting') return 'working'
-  if (session.status === 'auth_required') return 'signIn'
-  if (turnHasFailed(session)) return 'failed'
-  return 'finished'
-}
+export { pickupState, pickupStatusAt, type PickupState } from '@shared/turn-phase'

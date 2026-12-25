@@ -225,6 +225,19 @@ export function startedCeiling(
 }
 
 /**
+ * The ceiling of a session's start: a plugin's is the mode the user allowed it, or else the one
+ * the user's own new session of the agent starts in; any other starter's is `startedCeiling`.
+ */
+export function heldCeiling(
+  hold: { starter: ModeRank | null; scope: StartedScope; byPlugin?: true },
+  harness: RankedHarness,
+  agentMode: string,
+): ModeRank {
+  if (hold.byPlugin) return hold.starter ?? modeRank(harness, agentMode) ?? 1
+  return startedCeiling(hold.starter, harness, agentMode, hold.scope)
+}
+
+/**
  * The modes a started session may be given under `ceiling`, narrow to wide; never a plan mode.
  * Set `allowFullAccess: false` when the host environment cannot offer Full access for `harness`.
  */
@@ -293,6 +306,27 @@ export function defaultMode(harness: RankedHarness): string {
     case 'claude-code':
       return 'default'
   }
+}
+
+/** The rank a session the user starts has: that of `own`, or of its harness's default mode. */
+export function ownRank(harness: HarnessId, own: string | null | undefined): ModeRank {
+  if (isRanked(harness)) return modeRank(harness, own ?? defaultMode(harness)) ?? 1
+  return own != null && isUnrankedFullAccessMode(own) ? FULL_ACCESS_RANK : STARTED_MAX
+}
+
+/** `mode` as it is up to `limit`, and otherwise the widest one the harness has under that. */
+export function narrowedMode(
+  harness: HarnessId,
+  mode: string,
+  limit: ModeRank,
+  choices: ConfigOption['choices'] = [],
+): string {
+  if (isRanked(harness)) {
+    const rank = modeRank(harness, mode)
+    return rank !== null && rank > limit ? startedMode(harness, mode, limit) : mode
+  }
+  if (limit >= FULL_ACCESS_RANK || !isUnrankedFullAccessMode(mode)) return mode
+  return safeUnrankedModeFrom(choices.map((choice) => choice.value)) ?? mode
 }
 
 export interface ModeLabel {

@@ -12,6 +12,7 @@ import {
   MAX_STEP_DELIVERABLES,
   PICK_REASON_CHARS,
   REPORT_NOTE_CHARS,
+  QUESTION_CHARS,
   WORKFLOW_FILE_BYTES,
   TASK_TEXT_CHARS,
   TASK_TITLE_CHARS,
@@ -37,6 +38,7 @@ import {
 } from '@shared/workflow'
 import { kettuId, listingIdOf } from '@shared/market-community'
 import type { Platform } from '@shared/platform'
+import { pluginOfCaller } from '@shared/plugin-caller'
 import type { AgentId, ApprovedWorkflowNotice } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
@@ -55,6 +57,7 @@ import {
 import type { WorkflowLibrary } from './library'
 import type { PickInput } from './picks'
 import { SuggestionRefused, type WorkflowSuggestions } from './suggestions'
+import { questionOf, WAIT_FIELD } from './ask-user'
 import { PICK_TOOL, REPORT_TOOL } from './prompts'
 
 export const LIST_WORKFLOWS_TOOL = 'list_workflows'
@@ -209,10 +212,9 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: SUGGEST_WORKFLOW_TOOL,
     title: 'Suggest a workflow',
     description:
-      'Suggests running a requirement via a workflow (from list_workflows or create_workflow). ' +
-      'Shows an approval card with its flowchart; nothing runs until the user clicks Start. A ' +
-      'new suggestion invalidates prior unstarted cards in this session. Use only for multi-step ' +
-      'work, and do not execute the work while the card waits.',
+      'Suggests a workflow (from list_workflows or create_workflow) for multi-step work. ' +
+      'Shows a flowchart approval card; nothing runs until the user clicks Start. A new ' +
+      'suggestion replaces prior unstarted cards here. Do not execute the work while it waits.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -310,7 +312,8 @@ export const WORKFLOW_TOOLS: Tool[] = [
     description:
       'Reports that your workflow step is done, with one of its outcomes and what it hands in. Kettu ' +
       'checks the report and refuses it with what to fix; when it is accepted, Kettu moves the ' +
-      'task. When the result asks you to pick who does the next steps, call pick_step_agents.',
+      'task. When the result asks you to pick who does the next steps, call pick_step_agents. When ' +
+      'you cannot go on without the user, pass only waiting_for_user and end your turn.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -318,6 +321,13 @@ export const WORKFLOW_TOOLS: Tool[] = [
           type: 'string',
           maxLength: OUTCOME_CHARS,
           description: "One of the step's outcomes, as your first message lists them.",
+        },
+        [WAIT_FIELD]: {
+          type: 'string',
+          maxLength: QUESTION_CHARS,
+          description:
+            'In place of a report: what you ask the user, such as to approve an action. The step ' +
+            'stays open until they reply in this session.',
         },
         note: { type: 'string', maxLength: REPORT_NOTE_CHARS },
         artifact_id: {
@@ -485,6 +495,8 @@ export interface WorkflowToolsDeps {
   pick(sessionId: string, picks: PickInput[]): Promise<PickResult>
   /** The session works for a workflow step. */
   isStep(sessionId: string): boolean
+  /** The step's session hands in its result as text, so it is not offered the step's tools. */
+  reportsAsText?(sessionId: string): boolean
   /** The agent of a session Kettu has. */
   agentOf(sessionId: string): AgentId | null
   /** Host platform for path comparisons; defaults to `process.platform`. */
@@ -659,7 +671,8 @@ function formatStepPin(pin: StepPick | undefined) {
     agent: pin.agentId,
     model: pin.model,
     effort: pin.effort,
-    ...(pin.fast !== undefined ? { fast: pin.fast } : {}),
+    ...(pin.fast !== undefined && !pin.serviceTier ? { fast: pin.fast } : {}),
+    ...(pin.serviceTier ? { service_tier: pin.serviceTier } : {}),
     ...(pin.permissionMode !== undefined ? { permission_mode: pin.permissionMode } : {}),
     ...(pin.host !== undefined ? { host: pin.host } : {}),
     ...(pin.project !== undefined ? { project: pin.project } : {}),
@@ -764,11 +777,16 @@ function formatPersonClause(steps: readonly string[]): string {
 }
 
 function formatAcceptedNext(
-  prefix: 'Report accepted.' | 'Picked.',
+  prefix: 'Report accepted.' | 'Picked.' | 'Asked.',
   next: CheckNext,
   facts: ReportResult['facts'] = null,
 ): string {
   switch (next.kind) {
+    case 'user':
+      return (
+        `${prefix} ${PRODUCT_NAME} shows the user your question. End your turn now: this step stays open, ` +
+        'and their reply comes here as your next message.'
+      )
     case 'pick':
       return prefix === 'Picked.'
         ? `Picked. Still to pick: ${next.steps.join(', ')}.`
@@ -937,6 +955,7 @@ export class WorkflowTools {
   /** The tools the session sees: a step's own two, or the others. */
   listed(sessionId: string | null): Tool[] {
     if (sessionId !== null && this.deps.isStep(sessionId)) {
+      if (this.deps.reportsAsText?.(sessionId)) return []
       return WORKFLOW_TOOLS.filter((tool) => STEP_TOOL_NAMES.includes(tool.name))
     }
     if (!this.enabled) return []
@@ -1574,7 +1593,7 @@ export class WorkflowTools {
       ? `${taskDetail.permission.effective} (${taskDetail.permission.source})`
       : 'inherit'
     const lines = [
-      `Task "${view.title}" (id: ${view.id}, workflow: ${view.workflowName} [${view.workflowId}], status: ${view.status}, permission: ${permLabel})`,
+      `Task "${view.title}" (id: ${view.id}, workflow: ${view.workflowName} [${view.workflowId}], status: ${view.status}${view.needsYou && !view.running ? ', stopped until the user acts' : ''}, permission: ${permLabel})`,
       'Steps:',
       ...steps.map((step) => {
         const meta = [
@@ -1712,8 +1731,10 @@ export class WorkflowTools {
         if (saved && 'problems' in saved) return refused(saved.problems)
         if (saved) {
           return result(
-            `Saved "${saved.name}" to the user's library and approved it, as this session's mode ` +
-              'lets it. The thread shows it with Undo.',
+            `Saved "${saved.name}" to the user's library and approved it` +
+              (pluginOfCaller(sessionId) === null
+                ? ", as this session's mode lets it. The thread shows it with Undo."
+                : '.'),
             { saved: true, workflow_id: saved.id, name: saved.name },
           )
         }
@@ -1747,12 +1768,20 @@ export class WorkflowTools {
         'report_step was cancelled before execution started.',
       )
     }
-    const o = objectOf(input ?? {}, ['outcome', 'note', 'artifact_id', 'deliverables'])
+    const o = objectOf(input ?? {}, ['outcome', 'note', 'artifact_id', 'deliverables', WAIT_FIELD])
+    const question = questionOf(text(o, WAIT_FIELD, QUESTION_CHARS, false))
+    if (question !== null && Object.keys(o).some((key) => key !== WAIT_FIELD && o[key] != null)) {
+      throw new WorkflowToolError(
+        'invalid',
+        `Pass ${WAIT_FIELD} alone: a step that waits for the user is not reported yet.`,
+      )
+    }
     const report: ReportInput = {
       outcome: text(o, 'outcome', OUTCOME_CHARS, false),
       note: text(o, 'note', REPORT_NOTE_CHARS, false),
       artifactId: text(o, 'artifact_id', ID_CHARS, false),
       deliverables: deliverablesOf(o.deliverables),
+      ...(question === null ? {} : { question }),
     }
     const reportOptions: ReportOptions = {
       ...(options?.signal ? { signal: options.signal } : {}),
@@ -1780,7 +1809,14 @@ export class WorkflowTools {
         true,
       )
     }
-    return result(formatAcceptedNext('Report accepted.', answer.next, answer.facts), structured)
+    return result(
+      formatAcceptedNext(
+        question === null ? 'Report accepted.' : 'Asked.',
+        answer.next,
+        answer.facts,
+      ),
+      structured,
+    )
   }
 
   private async pick(sessionId: string, input: unknown): Promise<CallToolResult> {

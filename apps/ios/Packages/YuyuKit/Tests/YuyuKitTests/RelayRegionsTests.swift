@@ -436,29 +436,42 @@ private final class FakeRegionRelays: Sendable {
   let state: Mutex<State>
   let clock = Mutex(Date(timeIntervalSince1970: 1_763_200_000))
   let file: RegionVectors
+  /// The main relay and the account service, whose exchange can be held back by itself.
+  let (main, account, exchange) = (Latch(), Latch(), Latch())
 
   init(_ file: RegionVectors) {
     self.file = file
     state = Mutex(State(list: file.regions.signed))
   }
 
+  /// - Parameter signedIn: a sign-in the tokens are of, whose own access token it gives.
   func service(
-    access: String? = "access", timing: RelayRegionService.Timing = RelayRegionService.Timing(), file url: URL? = nil
+    access: String? = "access", timing: RelayRegionService.Timing = RelayRegionService.Timing(), file url: URL? = nil,
+    signedIn: YuyuAccount? = nil
   ) -> RelayRegionService {
-    let main = file.regions.main
+    let origin = file.regions.main
     return RelayRegionService(
-      main: main, keys: file.keys, file: url,
-      accessToken: { _ in access },
+      main: origin, keys: file.keys, file: url,
+      accessToken: { [self] refused in
+        await account.pass()
+        return if let signedIn { await signedIn.accessToken(refused: refused) } else { access }
+      },
       exchange: { [self] in
-        try state.withLock { state in
+        let number = state.withLock { state in
           state.exchanges += 1
+          return state.exchanges
+        }
+        await account.pass()
+        await exchange.pass()
+        return try state.withLock { state in
           if state.exchangeFails { throw URLError(.notConnectedToInternet) }
           return RelayToken(
-            token: "kr1.\(state.exchanges)", expiresAt: clock.withLock { $0 }.addingTimeInterval(state.relayTokenLife),
+            token: "kr1.\(number)", expiresAt: clock.withLock { $0 }.addingTimeInterval(state.relayTokenLife),
             nodeTokens: nodeTokens(state.nodes, at: clock.withLock { $0 }))
         }
       },
       fetch: { [self] request in
+        await main.pass()
         let url = request.url!
         let answer = { (status: Int, body: JSONValue?, headers: [String: String]) in
           (
@@ -488,10 +501,25 @@ private final class FakeRegionRelays: Sendable {
         }
       },
       ping: { [self] endpoint in state.withLock { $0.pings[endpoint.origin] } },
-      timing: timing, now: { [self] in clock.withLock { $0 } })
+      timing: timing, now: { [self] in clock.withLock { $0 } }, rdAccount: signedIn)
   }
 
   func origin(_ id: String) -> String { file.regions.list.regions.first { $0.id == id }!.url }
+  var exchanges: Int { state.withLock { $0.exchanges } }
+}
+
+/// A dial that asks for a token, and what it got, once it has.
+private final class TokenAsk: Sendable {
+  private let answer = Mutex<String??>(nil)
+  var isAnswered: Bool { answer.withLock { $0 != nil } }
+  var token: String? { answer.withLock { $0 ?? nil } }
+
+  init(_ service: RelayRegionService, refused: String? = nil) {
+    Task {
+      let token = await service.token(refused: refused)
+      answer.withLock { $0 = .some(token) }
+    }
+  }
 }
 
 @Suite struct RegionService {
@@ -586,9 +614,10 @@ private final class FakeRegionRelays: Sendable {
     #expect(await service.preferMessage() == nil)
     #expect(await service.token(refused: nil) == "kr1.1")
     #expect(await service.allowed([file.regions.main, "https://hk-1.relay.kettu.sh"]).count == 2)
-    // Under ten minutes left, a new one.
+    // Under ten minutes left, a new one for the dials to come.
     relays.clock.withLock { $0 += 51 * 60 }
-    #expect(await service.token(refused: nil) == "kr1.2")
+    #expect(await service.token(refused: nil) == "kr1.1")
+    try await waitFor { await service.token(refused: nil) == "kr1.2" }
     // One a relay refused is replaced once.
     #expect(await service.token(refused: "kr1.2") == "kr1.3")
     // Without one to be had, the access token, which only the main relay gets.
@@ -597,6 +626,143 @@ private final class FakeRegionRelays: Sendable {
     #expect(await service.token(refused: nil) == "access")
     #expect(await service.allowed([file.regions.main, "https://hk-1.relay.kettu.sh"]) == [file.regions.main])
     #expect(await service.preferMessage() == nil)
+  }
+
+  /// As once the app is back after most of an hour: the main relay and the account service may each
+  /// take seconds, and every computer is dialed.
+  @Test func givesTheTokenInHandWithoutWaitingAndAsksOnceForTheNext() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = relays.service()
+    await service.setActive(true)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    relays.clock.withLock { $0 += 55 * 60 }
+    relays.account.shut()
+    relays.main.shut()
+    let asks = (0..<3).map { _ in TokenAsk(service) }
+    try await waitFor { asks.allSatisfy { $0.token == "kr1.1" } }
+    try await waitFor { relays.exchanges == 2 && relays.main.held == 1 }
+    #expect(relays.account.held == 1)
+    relays.account.open()
+    relays.main.open()
+    try await waitFor { await service.token(refused: nil) == "kr1.2" }
+
+    // One about to lapse is not given: it would not last until a relay reads it. The next one takes
+    // as long as the account service does, whatever the main relay takes.
+    relays.clock.withLock { $0 += 60 * 60 - 20 }
+    relays.account.shut()
+    relays.main.shut()
+    let ask = TokenAsk(service)
+    try await waitFor { relays.account.held == 1 }
+    #expect(!ask.isAnswered)
+    relays.account.open()
+    try await waitFor { ask.token == "kr1.3" }
+    #expect(relays.main.held == 1 && relays.exchanges == 3)
+    relays.main.open()
+  }
+
+  @Test func givesATokenARelayRefusedToNoOneAgain() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = relays.service()
+    await service.setActive(true)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    relays.account.shut()
+    let refused = TokenAsk(service, refused: "kr1.1")
+    try await waitFor { relays.account.held == 1 }
+    let other = TokenAsk(service)
+    try await waitFor { relays.account.held == 2 }
+    #expect(!refused.isAnswered && !other.isAnswered)
+    relays.account.open()
+    try await waitFor { refused.token == "kr1.2" && other.token == "kr1.2" }
+    #expect(relays.exchanges == 2)
+    // Nor when no other is to be had.
+    relays.state.withLock { $0.exchangeFails = true }
+    #expect(await service.token(refused: "kr1.2") == "access")
+    #expect(await service.token(refused: nil) == "access")
+  }
+
+  @Test func givesNoTokenOfASignInThatEnded() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let login = FakeAccountService()
+    let account = YuyuAccount(
+      service: login.service, store: AccountStore(store: MemorySecrets()),
+      client: AccountClientInfo(name: "Phone", os: "iOS", arch: "arm64", version: "1.0"), language: { "en" })
+    _ = await account.signIn { login.approve($0) }
+    let service = relays.service(signedIn: account)
+    await service.setActive(true)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    relays.clock.withLock { $0 += 55 * 60 }
+    relays.account.shut()
+    let signedIn = TokenAsk(service)
+    try await waitFor { signedIn.token == "kr1.1" && relays.account.held == 1 }
+
+    // From the moment it ends, before anybody told the service.
+    await account.signOut()
+    let signedOut = TokenAsk(service)
+    try await waitFor { relays.account.held == 2 }
+    #expect(!signedOut.isAnswered)
+    // Another account signs in, and waits for its own token, not for the first one's next.
+    login.state.withLock { $0.id = "account-b" }
+    _ = await account.signIn { login.approve($0) }
+    relays.exchange.shut()
+    relays.account.open()
+    let next = TokenAsk(service)
+    try await waitFor { relays.exchanges == 3 && relays.exchange.held == 2 }
+    relays.exchange.open()
+    try await waitFor { signedOut.isAnswered && next.isAnswered }
+    #expect(signedOut.token == nil)
+    #expect(next.token == "kr1.3")
+    #expect(await service.token(refused: nil) == "kr1.3")
+    #expect(relays.exchanges == 3)
+  }
+
+  @Test func givesNoAccessTokenOfASignInThatEndedWhileTheServiceTookLong() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let login = FakeAccountService()
+    let account = YuyuAccount(
+      service: login.service, store: AccountStore(store: MemorySecrets()),
+      client: AccountClientInfo(name: "Phone", os: "iOS", arch: "arm64", version: "1.0"), language: { "en" })
+    _ = await account.signIn { login.approve($0) }
+    let service = relays.service(signedIn: account)
+    await service.setActive(true)
+    // It holds the account's access token, and waits for what the main relay takes.
+    relays.main.shut()
+    let ask = TokenAsk(service)
+    try await waitFor { relays.main.held == 1 }
+    relays.state.withLock { $0.features = ["hosts"] }
+    await account.signOut()
+    relays.main.open()
+    try await waitFor { ask.isAnswered }
+    #expect(ask.token == nil)
+  }
+
+  @Test func dropsTheTokenOnceTheMainRelayTakesNone() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = relays.service()
+    await service.setActive(true)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    // What it said last holds until it says otherwise, while the next token is on its way.
+    relays.clock.withLock { $0 += 55 * 60 }
+    relays.state.withLock { $0.features = ["hosts"] }
+    relays.account.shut()
+    relays.main.shut()
+    let ask = TokenAsk(service)
+    try await waitFor { ask.token == "kr1.1" && relays.account.held == 1 && relays.main.held == 1 }
+    // From then on nobody gets it, nor the next one once it comes.
+    relays.main.open()
+    try await waitFor {
+      _ = TokenAsk(service)
+      return relays.account.held > 1
+    }
+    relays.account.open()
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await service.token(refused: nil) == "access")
+    #expect(await service.allowed([file.regions.main, "https://hk-1.relay.kettu.sh"]).count == 2)
+    #expect(relays.exchanges == 2)
   }
 
   @Test func givesTheAccessTokenWhereTheRelaysTakeNoOther() async throws {
@@ -1307,7 +1473,8 @@ private final class FakeRegionRelays: Sendable {
       recorder.reaches.compactMap { if case .relay(let origin, _, _, _) = $0 { origin } else { nil } }
     }
     try await waitFor { await setup.host.prefers.last?["regions"] == ["hk-1", "main"] }
-    #expect(origins() == [hkOrigin])
+    // The host may have the names before the recorder has the reach.
+    try await waitFor { origins() == [hkOrigin] }
 
     // The host is told of the fastest that do not keep failing, and again once the network is another.
     await service.failed(origin: main)
@@ -1334,6 +1501,52 @@ private final class FakeRegionRelays: Sendable {
     try await waitFor { origins().count == 3 }
     #expect(await !service.isCoolingDown(hkOrigin))
     #expect(origins() == [hkOrigin, hkOrigin, hkOrigin])
+    await channel.stop()
+  }
+
+  /// The app is back after a while: the relay token has five minutes left, the access token none,
+  /// and neither the main relay nor the account service answers yet.
+  @Test func dialsTheNodesAtOnceWhileTheMainRelayAndTheAccountServiceAreSilent() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    let (main, hkOrigin) = (file.regions.main, regions.origin("hk-1"))
+    regions.state.withLock { $0.pings = [main: 20, hkOrigin: 10, regions.origin("sh-1"): 30] }
+    let service = regions.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 3 }
+    await service.setForeground(false)
+    #expect(await service.token(refused: nil) == "kr1.1")
+
+    let setup = await Setup(addresses: [])
+    let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 6, count: 32)), urls: [hkOrigin, main])
+    let relays = FakeRelays()
+    relays.online(hostRelay.id, host: setup.host)
+    relays.set(.silent, for: main)
+    await setup.host.useRelay(hostRelay)
+    var known = setup.known
+    known.relay = hostRelay
+    var access = RemoteChannel.RelayAccess(
+      main: main, token: { await service.token(refused: $0) }, regions: service, open: relays.open)
+    access.stagger = .milliseconds(50)
+    regions.clock.withLock { $0 += 55 * 60 }
+    regions.account.shut()
+    regions.main.shut()
+    await service.setForeground(true)
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { [setup] in setup.device },
+      store: setup.store, relay: access, timing: fastTiming, connect: { _ in throw TransportError.closed })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.states == [.connecting, .connected])
+    #expect(recorder.reaches == [.relay(origin: hkOrigin, region: "Hong Kong", own: false)])
+    // The node got the token made for it, which has not changed since.
+    #expect(relays.connects.first?.origin == hkOrigin)
+    #expect(relays.connects.first?.token == nodeToken("hk-1"))
+    #expect(regions.exchanges == 2)
+    regions.account.open()
+    regions.main.open()
+    try await waitFor { await service.token(refused: nil) == "kr1.2" }
     await channel.stop()
   }
 
@@ -1563,7 +1776,7 @@ private final class FakeRegionRelays: Sendable {
     let relays = FakeRelays()
     // Give the initial main relay connection higher RTT so hk-1 is clearly faster once compared
     // under the 150ms sweet-spot compression and 25ms composite gain hysteresis.
-    relays.latency.withLock { $0 = .milliseconds(220) }
+    relays.latency.withLock { $0 = .milliseconds(400) }
     relays.online(hostRelay.id, host: setup.host)
     relays.accept("kr1.1")
     await setup.host.useRelay(hostRelay)
@@ -1600,19 +1813,15 @@ private final class FakeRegionRelays: Sendable {
     try await waitFor { await service.ranked(setup.known.id)?.first?.id == "hk-1" }
     await service.setPreference(.own(origin: "https://unrelated-host-own.example.com"))
 
-    // Lower relay latency to 100ms so hk-1 beats main (220ms) by >25 composite score while still
-    // leaving >=25 composite gain for direct LAN (~1ms) to take over next.
-    relays.latency.withLock { $0 = .milliseconds(100) }
-    await channel.comparePaths()
-    try await recorder.until { $0.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong", own: false) }
+    // Lower relay latency to 200ms so hk-1 beats main (400ms) by >25 composite score while still
+    // leaving >=25 composite gain for direct LAN (~1ms) to take over next, each with over 100ms to
+    // spare for a machine that stalls.
+    relays.latency.withLock { $0 = .milliseconds(200) }
+    try await channel.comparePaths(until: .relay(origin: hkOrigin, region: "Hong Kong", own: false), recorder)
 
     // Move to direct LAN so hk-1 becomes standby.
     directUp.withLock { $0 = true }
-    // The comparison the preference asked for may still run, which turns another one down.
-    try await waitFor {
-      await channel.comparePaths()
-      return recorder.reaches.last == .direct(loopback)
-    }
+    try await channel.comparePaths(until: .direct(loopback), recorder)
     try await waitFor { await channel.hasStandby }
     let socketsBefore = relays.sockets.count
 
@@ -1930,7 +2139,7 @@ private final class FakeRegionRelays: Sendable {
       message: ["type": "relay.regions", "list": list10, "regions": [["id": "sh-1", "rtt": 5]]])
 
     let relays = FakeRelays()
-    relays.latency.withLock { $0 = .milliseconds(100) }
+    relays.latency.withLock { $0 = .milliseconds(200) }
     relays.online(relayId, host: setup.host)
     relays.accept("kr1.1")
     relays.set(.down, for: main)
@@ -1970,8 +2179,7 @@ private final class FakeRegionRelays: Sendable {
 
     // Move to direct LAN so sh-1 becomes the standby, then update to list12 and drop direct.
     directUp.withLock { $0 = true }
-    await channel.comparePaths()
-    try await recorder.until { $0.reaches.last == .direct(loopback) }
+    try await channel.comparePaths(until: .direct(loopback), recorder)
     try await waitFor { await channel.hasStandby }
 
     servedList.withLock { $0 = list12 }

@@ -11,6 +11,7 @@ extension View {
       clipShape(shape)
       .background(Palette.card, in: shape)
       .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+      .yuyuProtectedSurface()
   }
 }
 
@@ -158,9 +159,9 @@ struct QuietRequestLine: View {
   }
 }
 
-/// The answers a request takes on its card: Deny with a red cross, Always allow with a green
-/// double check and Allow once on the blue tint, side by side while they fit and stacked when they do not. A quiet
-/// answer, such as Edit… or Not now, has its icon in gray.
+/// The answers a request takes on its card: Deny in red, Allow once in green, outlined for
+/// something destructive, and Always allow with a green double check, side by side while they fit
+/// and stacked when they do not. A quiet answer, such as Edit… or Not now, has its icon in gray.
 struct AnswerButtons: View {
   struct Answer: Identifiable {
     enum Look { case deny, allow, destructiveAllow, always, quiet }
@@ -191,20 +192,25 @@ struct AnswerButtons: View {
       } label: {
         Group {
           switch item.look {
-          case .deny: AnswerLabel(title: Text(item.title), icon: item.icon ?? .close, color: Palette.dangerStrong)
+          case .deny: AnswerLabel(title: Text(item.title), icon: item.icon ?? .close)
           case .always:
             AnswerLabel(title: Text(item.title), icon: item.icon ?? .checkDouble, color: Palette.ok)
-          case .allow: AnswerLabel(title: Text(item.title), icon: item.icon ?? .check)
-          case .destructiveAllow: AnswerLabel(title: Text(item.title), icon: item.icon ?? .check, color: Palette.danger)
+          case .allow, .destructiveAllow: AnswerLabel(title: Text(item.title), icon: item.icon ?? .check)
           case .quiet: AnswerLabel(title: Text(item.title), icon: item.icon ?? .more, color: .secondary)
           }
         }
         .transformEnvironment(\.isAsking) { if item.id == busy { $0 = true } }
       }
-      .buttonStyle(
-        RequestButtonStyle(
-          kind: item.look == .allow ? .primary : item.look == .destructiveAllow ? .destructiveOutline : .secondary,
-          fill: true))
+      .buttonStyle(RequestButtonStyle(kind: kind(item.look), fill: true))
+    }
+  }
+
+  private func kind(_ look: Answer.Look) -> YuyuButtonStyle.Kind {
+    switch look {
+    case .deny: .deny
+    case .allow: .allow
+    case .destructiveAllow: .allowOutline
+    case .always, .quiet: .secondary
     }
   }
 }
@@ -217,13 +223,17 @@ struct RequestSubject: View {
   var mono = false
   /// The computer the subject is on, as "on MacBook Pro".
   var on: String?
+  @Environment(\.yuyuProtectedSurface) private var protectedSurface
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 7) {
       Image(icon: icon).font(Typography.icon(15)).foregroundStyle(.secondary)
         .accessibilityHidden(true)
       Text(verbatim: text)
-        .font(mono ? Typography.mono(13.5, relativeTo: .footnote).weight(.medium) : .system(size: 14, weight: .medium))
+        .font(
+          mono
+            ? Typography.mono(13.5, relativeTo: .footnote, protected: protectedSurface).weight(.medium)
+            : .system(size: 14, weight: .medium))
         .foregroundStyle(Palette.ink)
         .lineLimit(3)
       if let on {
@@ -340,11 +350,14 @@ struct DoneLine<End: View>: View {
   /// What it was about when part of it is code, in place of `subject`.
   var subjectText: Text?
   @ViewBuilder var end: End
+  @Environment(\.yuyuProtectedSurface) private var protectedSurface
 
   private var about: Text? {
     if let subjectText { return subjectText }
     guard let subject, !subject.isEmpty else { return nil }
-    return mono ? Text(verbatim: subject).font(Typography.mono(12.5, relativeTo: .footnote)) : Text(verbatim: subject)
+    return mono
+      ? Text(verbatim: subject).font(Typography.mono(12.5, relativeTo: .footnote, protected: protectedSurface))
+      : Text(verbatim: subject)
   }
 
   var body: some View {
@@ -485,6 +498,7 @@ struct LineButton: View {
       }
       .showsAsking()
       .foregroundStyle(Palette.ink)
+      .loadingInk(Palette.ink)
       .padding(.horizontal, 10)
       .frame(height: 26)
       .background(Palette.subtle, in: Capsule())

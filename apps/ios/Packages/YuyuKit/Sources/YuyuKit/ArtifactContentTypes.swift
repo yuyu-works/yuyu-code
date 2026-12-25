@@ -51,7 +51,7 @@ public struct SlideDeck: Decodable, Hashable, Sendable {
     slides = try c.decode([Slide].self, forKey: .slides)
   }
 
-  public static func parse(_ data: Data) throws -> SlideDeck { try JSONDecoder().decode(SlideDeck.self, from: data) }
+  public static func parse(_ data: Data) throws -> SlideDeck { try JSONValue(parsing: data).decode() }
 
   /// A slide's size in CSS pixels, which it is laid out at and scaled from.
   public var size: (width: Double, height: Double) { aspect == "4:3" ? (960, 720) : (1280, 720) }

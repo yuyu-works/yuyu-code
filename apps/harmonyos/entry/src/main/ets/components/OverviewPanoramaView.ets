@@ -6,7 +6,7 @@
 // 3. Recent Deliveries (last 24h read-only: PR / completed delivery list + horizontal Artifact strip)
 // 4. Bots Status & Upcoming Routines (with one-tap Run now; auto-hidden when unconfigured)
 
-import { hostMemoryPercent, nextScheduleRuns, parseArtifactLink } from '@yuyu/kit';
+import { botFaceKey, hostMemoryPercent, nextScheduleRuns, parseArtifactLink } from '@yuyu/kit';
 import type {
   ArtifactSummary,
   BotView,
@@ -28,6 +28,7 @@ import {
   buildPanoramaDeliveries,
   buildPanoramaLiveJobs,
   buildPanoramaRecentArtifacts,
+  runningPanoramaLiveJobs,
 } from './OverviewReviewTypes';
 import type {
   PanoramaDeliveryRow,
@@ -121,7 +122,7 @@ export struct OverviewPanoramaView {
     if (this.tickTimer !== -1) return;
     this.tickTimer = setInterval((): void => {
       const jobs = buildPanoramaLiveJobs(this.store, this.hostScope, this.lang);
-      if (jobs.length > 0) {
+      if (jobs.some((j: PanoramaLiveJob): boolean => j.state !== 'paused')) {
         this.tickNow = Date.now();
       }
     }, 1000);
@@ -252,13 +253,14 @@ export struct OverviewPanoramaView {
 
   private liveBreakdownSummary(jobs: PanoramaLiveJob[]): string {
     const s = overviewStrings(this.lang);
-    if (jobs.length === 0) return s.pulseLiveIdle;
+    const atWork = runningPanoramaLiveJobs(jobs);
+    if (atWork.length === 0) return s.pulseLiveIdle;
     let wf = 0;
     let bot = 0;
     let sess = 0;
     let rt = 0;
-    for (let i = 0; i < jobs.length; i++) {
-      const k = jobs[i].kind;
+    for (let i = 0; i < atWork.length; i++) {
+      const k = atWork[i].kind;
       if (k === 'workflow') wf++;
       else if (k === 'bot') bot++;
       else if (k === 'session') sess++;
@@ -331,6 +333,7 @@ export struct OverviewPanoramaView {
       .width('100%')
       .alignItems(HorizontalAlign.Center);
     }
+    .align(Alignment.Top)
     .width('100%')
     .layoutWeight(1)
     .scrollBar(BarState.Off)
@@ -373,21 +376,11 @@ export struct OverviewPanoramaView {
   @Builder
   private PulseReviewCard() {
     Column({ space: 6 }) {
-      Row({ space: 6 }) {
-        Column()
-          .width(7)
-          .height(7)
-          .borderRadius(3.5)
-          .backgroundColor(this.reviewCounts.blocking > 0
-            ? this.palette.attDot
-            : (this.reviewCounts.total > 0 ? this.palette.info : this.palette.ok));
-        Text(overviewStrings(this.lang).pulseReview)
-          .fontSize(scaledFont(12, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink3)
-          .maxLines(1);
-      }
-      .alignItems(VerticalAlign.Center);
+      Text(overviewStrings(this.lang).pulseReview)
+        .fontSize(scaledFont(12, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink3)
+        .maxLines(1);
 
       Row({ space: 4 }) {
         Text(`${this.reviewCounts.total}`)
@@ -427,15 +420,13 @@ export struct OverviewPanoramaView {
   private PulseLiveCard(jobs: PanoramaLiveJob[]) {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
-        if (jobs.length > 0) {
+        if (runningPanoramaLiveJobs(jobs).length > 0) {
           TurnDots({
             phase: 'chase',
             color: this.palette.fox,
             dotGridSize: 10,
             reduceMotion: this.store.reduceMotion,
           });
-        } else {
-          Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.faint);
         }
         Text(overviewStrings(this.lang).pulseLive)
           .fontSize(scaledFont(12, this.textSizeIndex))
@@ -446,7 +437,7 @@ export struct OverviewPanoramaView {
       .alignItems(VerticalAlign.Center);
 
       Row({ space: 4 }) {
-        Text(`${jobs.length}`)
+        Text(`${runningPanoramaLiveJobs(jobs).length}`)
           .fontSize(scaledFont(24, this.textSizeIndex))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink);
@@ -476,19 +467,11 @@ export struct OverviewPanoramaView {
   @Builder
   private PulseHostsCard(cluster: HostClusterMetrics) {
     Column({ space: 6 }) {
-      Row({ space: 6 }) {
-        Column()
-          .width(7)
-          .height(7)
-          .borderRadius(3.5)
-          .backgroundColor(cluster.online > 0 ? this.palette.online : this.palette.faint);
-        Text(overviewStrings(this.lang).pulseHosts)
-          .fontSize(scaledFont(12, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink3)
-          .maxLines(1);
-      }
-      .alignItems(VerticalAlign.Center);
+      Text(overviewStrings(this.lang).pulseHosts)
+        .fontSize(scaledFont(12, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink3)
+        .maxLines(1);
 
       Row({ space: 4 }) {
         Text(`${cluster.online}/${cluster.total}`)
@@ -660,7 +643,6 @@ export struct OverviewPanoramaView {
       if (jobs.length === 0) {
         // Idle collapses cleanly into a single calm line
         Row({ space: 8 }) {
-          Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.faint);
           Text(overviewStrings(this.lang).liveEmpty)
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.ink3)
@@ -698,7 +680,7 @@ export struct OverviewPanoramaView {
               }
               .width('100%');
             },
-            (job: PanoramaLiveJob): string => `${job.id}:${job.state}:${job.doneSteps}`,
+            (job: PanoramaLiveJob): string => `${job.id}:${job.state}:${job.doneSteps}:${job.title}:${job.stepText}`,
           );
         }
         .width('100%')
@@ -779,12 +761,6 @@ export struct OverviewPanoramaView {
               dotGridSize: 10,
               reduceMotion: this.store.reduceMotion,
             });
-          } else {
-            Column()
-              .width(6)
-              .height(6)
-              .borderRadius(3)
-              .backgroundColor(job.state === 'needs-you' ? this.palette.attDot : this.palette.warning);
           }
 
           Text(
@@ -793,7 +769,7 @@ export struct OverviewPanoramaView {
               : (job.projectName.length > 0 ? `${job.stepText} · ${job.projectName}` : job.stepText)
           )
             .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontColor(job.state === 'needs-you' ? this.palette.attDot : this.palette.ink3)
+            .fontColor(job.state === 'needs-you' ? this.palette.att : (job.state === 'paused' ? this.palette.warning : this.palette.ink3))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
@@ -825,7 +801,7 @@ export struct OverviewPanoramaView {
       } else if (job.sessionId !== undefined) {
         this.onOpenSession(job.sessionId);
       } else if (job.botId.length > 0) {
-        this.onOpenBot(job.hostId, job.botId);
+        this.onOpenBot(job.botHostId ?? job.hostId, job.botId);
       }
     });
   }
@@ -875,7 +851,7 @@ export struct OverviewPanoramaView {
                 }
                 .width('100%');
               },
-              (row: PanoramaDeliveryRow): string => row.key,
+              (row: PanoramaDeliveryRow): string => JSON.stringify(row),
             );
           }
           .width('100%')
@@ -1061,7 +1037,7 @@ export struct OverviewPanoramaView {
                 }
                 .width('100%');
               },
-              (bot: BotView): string => `${bot.hostId}/${bot.id}:${bot.status}:${bot.activeCount}`,
+              (bot: BotView): string => `${bot.hostId}/${bot.id}:${bot.status}:${bot.activeCount}:${botFaceKey(bot)}`,
             );
           }
           .width('100%')
@@ -1104,7 +1080,7 @@ export struct OverviewPanoramaView {
                 }
                 .width('100%');
               },
-              (entry: UpcomingRoutineRow): string => `${entry.routine.hostId}/${entry.routine.id}:${entry.nextAt}`,
+              (entry: UpcomingRoutineRow): string => `${entry.routine.hostId}/${entry.routine.id}:${entry.nextAt}:${entry.routine.name}`,
             );
           }
           .width('100%')
@@ -1125,6 +1101,7 @@ export struct OverviewPanoramaView {
     Row({ space: 10 }) {
       BotAvatarView({
         avatar: bot.avatar,
+        customImageUrl: this.store.botAvatarUrl(bot.hostId, bot.id),
         avatarSize: 32,
         status: bot.status,
         fallbackName: bot.name,

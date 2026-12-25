@@ -13,9 +13,12 @@ let shown;
 
 // Where in its layout that is, and what the builders there were given the last time and this time.
 const given = new WeakMap();
+const mounted = new WeakMap();
 let where = '';
 let before = new Map();
 let now = new Map();
+let prevChildren = new Map();
+let nextChildren = new Map();
 // Whether it was not on screen the last time.
 let fresh = false;
 
@@ -26,8 +29,10 @@ function add(name, args) {
   const chain = new Proxy({}, {
     get: (_, key) => key === 'set' ? node.set : (...values) => {
       if (key === '$') fill(node, values[0]);
-      else if (key !== 'bindSheet') node.set[key] = values;
-      else if (values[0]) fill(node, () => values[1].call(shown));
+      else {
+        node.set[key] = values;
+        if (key === 'bindSheet' && values[0]) fill(node, () => values[1].call(shown));
+      }
       return chain;
     },
   });
@@ -85,8 +90,21 @@ const component = (stored) => (name, struct, watches, links) => Object.assign((p
   const place = `${name}:${holder.children.length}`;
   const taken = Object.fromEntries(links.filter((link) => link in stored).map((link) => [link, stored[link]]));
   const { getUIContext } = shown;
-  return add(name, [props]).$(() => within(place, () =>
-    Object.assign(new struct(), { getUIContext }, taken, props).build()));
+  return add(name, [props]).$(() => within(place, () => {
+    const existing = prevChildren.get(where);
+    let inst;
+    if (existing !== undefined && existing.constructor === struct) {
+      inst = existing;
+      Object.assign(inst, { getUIContext }, taken, props);
+      tell(inst);
+    } else {
+      inst = Object.assign(new struct(), { getUIContext }, taken, props);
+      inst.aboutToAppear?.();
+      tell(inst);
+    }
+    nextChildren.set(where, inst);
+    inst.build();
+  }));
 }, { struct: Object.assign(struct, { watches }) });
 
 /** ArkTS as TypeScript: `Row(args) { ... }` becomes `Row(args).$(() => { ... })`, and a struct a class. */
@@ -136,7 +154,7 @@ function plain(source) {
  */
 export function load(path, parts = {}, stored = {}) {
   const code = stripTypeScriptTypes(plain(readFileSync(new URL(path, ets), 'utf8')));
-  const declared = [...code.matchAll(/^(?:const|let|function|class) (\w+)/gm)].map(([, name]) => name);
+  const declared = [...code.matchAll(/^(?:const|let|(?:async\s+)?function|class) (\w+)/gm)].map(([, name]) => name);
   const missing = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))]
     .filter((name) => !declared.includes(name) && !(name in parts) && !(name in globalThis));
   const scope = { ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
@@ -171,7 +189,15 @@ function draw(page) {
   before = given.get(page) ?? new Map();
   now = new Map();
   given.set(page, now);
+  const oldChildren = mounted.get(page) ?? new Map();
+  const curChildren = new Map();
+  prevChildren = oldChildren;
+  nextChildren = curChildren;
+  mounted.set(page, curChildren);
   const root = fill({ args: [], children: [] }, () => page.build());
+  for (const [key, inst] of oldChildren) {
+    if (curChildren.get(key) !== inst) inst.aboutToDisappear?.();
+  }
   const appeared = nodes(root).filter((node) => node.fresh && node.set.onAppear);
   if (appeared.length === 0) return root;
   // What appears may change the page.
@@ -190,12 +216,18 @@ export const all = (page, name) => nodes(draw(page)).filter((node) => node.name 
 /** A menu drawn by a builder. It is built each time it opens, so it keeps nothing from the last time. */
 function menu(page, build) {
   const drawn = now;
+  const savedPrev = prevChildren;
+  const savedNext = nextChildren;
   before = new Map();
   now = new Map();
+  prevChildren = new Map();
+  nextChildren = new Map();
   try {
     return fill({ args: [], children: [] }, () => build.call(page));
   } finally {
     now = drawn;
+    prevChildren = savedPrev;
+    nextChildren = savedNext;
   }
 }
 

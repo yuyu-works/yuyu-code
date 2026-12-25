@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -49,6 +50,11 @@ class HostClient(
     internal val cloudSharing: Boolean = YuyuBrand.CLOUD_SHARING,
     /** Whether the policies in force let content go online from this phone. */
     internal val maySharePublicly: () -> Boolean = { true },
+    /** The pictures this device sent to the host or fetched from it. */
+    val pictures: PictureCache = PictureCache(),
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    /** Told of every session snapshot read, with when it was asked for by [nowMs]. */
+    private val onSnapshot: (snapshot: SessionSnapshot, sentAtMs: Long) -> Unit = { _, _ -> },
 ) {
     /** Sends an RPC request and decodes the strongly typed result; throws if empty/null. */
     internal suspend inline fun <reified T> call(
@@ -187,7 +193,7 @@ class HostClient(
             if (role != null) put("role", role)
             if (provider != null) put("provider", provider.toJsonElement())
         }
-        return call("sessions.create", params)
+        return call<SessionSummary>("sessions.create", params).also { sent(prompt, it.id) }
     }
 
     /** Opens this connection's prepared session to fetch live model-specific config options. */
@@ -215,11 +221,18 @@ class HostClient(
         send("sessions.discard", buildJsonObject { put("sessionId", sessionId) })
     }
 
-    suspend fun open(sessionId: String): SessionSnapshot =
+    suspend fun open(sessionId: String): SessionSnapshot = readingClock {
         call("sessions.open", buildJsonObject { put("sessionId", sessionId) })
+    }
+
+    private inline fun readingClock(read: () -> SessionSnapshot): SessionSnapshot {
+        val sentAtMs = nowMs()
+        return read().also { onSnapshot(it, sentAtMs) }
+    }
 
     /** 在同一往返内先订阅 `sessions.watch` 再紧跟 `sessions.open`，避免漏掉快照后的首条补丁。 */
     suspend fun watchAndOpen(sessionId: String): SessionSnapshot = coroutineScope {
+        val sentAtMs = nowMs()
         val params = buildJsonObject { put("sessionId", sessionId) }
         val watchJob = async(start = CoroutineStart.UNDISPATCHED) {
             channel.request("sessions.watch", params)
@@ -234,10 +247,10 @@ class HostClient(
                 "Host returned an empty response for sessions.open",
                 reason = HostRpcException.REASON_MALFORMED_RESPONSE,
             )
-        ModelJson.decodeFromJsonElement(raw)
+        ModelJson.decodeFromJsonElement<SessionSnapshot>(raw).also { onSnapshot(it, sentAtMs) }
     }
 
-    suspend fun snapshot(sessionId: String, from: Int? = null): SessionSnapshot =
+    suspend fun snapshot(sessionId: String, from: Int? = null): SessionSnapshot = readingClock {
         call(
             "sessions.snapshot",
             buildJsonObject {
@@ -245,6 +258,7 @@ class HostClient(
                 if (from != null) put("from", from)
             },
         )
+    }
 
     /** 读取单条完整条目 JSON（用于展开摘要化的工具调用内容）。 */
     suspend fun entry(sessionId: String, entryId: String): JsonObject =
@@ -297,11 +311,19 @@ class HostClient(
         }
     }
 
-    suspend fun prompt(sessionId: String, content: List<UserContent>) {
-        send("sessions.prompt", buildJsonObject {
-            put("sessionId", sessionId)
-            put("content", ModelJson.encodeToJsonElement(content))
-        })
+    /** Sends a message. The host runs each [requestId] once, however often it comes. */
+    suspend fun prompt(sessionId: String, content: List<UserContent>, requestId: String? = null) {
+        pictures.beginSessionUse(sessionId)
+        try {
+            send("sessions.prompt", buildJsonObject {
+                put("sessionId", sessionId)
+                put("content", ModelJson.encodeToJsonElement(content))
+                if (requestId != null) put("requestId", requestId)
+            })
+            sent(content, sessionId)
+        } finally {
+            pictures.finishSessionUse(sessionId)
+        }
     }
 
     /** 将消息排入运行中轮次的队列；若主机直接发送则返回 null，否则返回队列项 ID。 */
@@ -309,14 +331,34 @@ class HostClient(
         sessionId: String,
         content: List<UserContent>,
         comments: QueuedComments? = null,
+        requestId: String? = null,
     ): String? {
-        val params = buildJsonObject {
-            put("sessionId", sessionId)
-            put("content", ModelJson.encodeToJsonElement(content))
-            if (comments != null) put("comments", ModelJson.encodeToJsonElement(comments))
+        pictures.beginSessionUse(sessionId)
+        try {
+            val params = buildJsonObject {
+                put("sessionId", sessionId)
+                put("content", ModelJson.encodeToJsonElement(content))
+                if (comments != null) put("comments", ModelJson.encodeToJsonElement(comments))
+                if (requestId != null) put("requestId", requestId)
+            }
+            val result = channel.request("sessions.queue", params) as? JsonObject
+            sent(content, sessionId)
+            return result?.str("itemId")
+        } finally {
+            pictures.finishSessionUse(sessionId)
         }
-        val result = channel.request("sessions.queue", params) as? JsonObject
-        return result?.str("itemId")
+    }
+
+    /**
+     * Whether a message sent with [requestId] to [scope], a session or a Bot, has arrived
+     * (`sessions.checkSend`). Older hosts answer `unknown_method`.
+     */
+    suspend fun checkSend(scope: String, requestId: String): Boolean {
+        val result = channel.request("sessions.checkSend", buildJsonObject {
+            put("scope", scope)
+            put("requestId", requestId)
+        }) as? JsonObject
+        return (result?.get("sent") as? JsonPrimitive)?.booleanOrNull == true
     }
 
     suspend fun unqueue(sessionId: String, itemId: String) {
@@ -439,10 +481,7 @@ class HostClient(
     }
 
     suspend fun fork(sessionId: String, entryId: String? = null): SessionSummary =
-        call("sessions.fork", buildJsonObject {
-            put("sessionId", sessionId)
-            if (entryId != null) put("entryId", entryId)
-        })
+        forkSession(sessionId, entryId)
 
     /**
      * Rewinds the session to before [entryId], setting aside turns from it onward until the next
@@ -522,15 +561,23 @@ class HostClient(
         options: Map<String, ConfigValue> = emptyMap(),
         summarize: Boolean = false,
         provider: SessionProviderArg? = null,
+        requestId: String? = null,
     ) {
-        send("sessions.switchAgent", buildJsonObject {
-            put("sessionId", sessionId)
-            put("agentId", agentId)
-            put("content", ModelJson.encodeToJsonElement(content))
-            if (options.isNotEmpty()) put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
-            if (summarize) put("summarize", true)
-            if (provider != null) put("provider", provider.toJsonElement())
-        })
+        pictures.beginSessionUse(sessionId)
+        try {
+            send("sessions.switchAgent", buildJsonObject {
+                put("sessionId", sessionId)
+                put("agentId", agentId)
+                put("content", ModelJson.encodeToJsonElement(content))
+                if (options.isNotEmpty()) put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
+                if (summarize) put("summarize", true)
+                if (provider != null) put("provider", provider.toJsonElement())
+                if (requestId != null) put("requestId", requestId)
+            })
+            sent(content, sessionId)
+        } finally {
+            pictures.finishSessionUse(sessionId)
+        }
     }
 
     suspend fun answerDeviceAccess(
@@ -554,6 +601,9 @@ class HostClient(
             put("sessionId", sessionId)
             put("entryId", entryId)
             put("decision", choice.rawValue)
+            if (choice != ProjectMcpEntry.Choice.SKIP) {
+                put("shown", JsonArray(listOf(JsonPrimitive("folderTrust"))))
+            }
         })
     }
 }

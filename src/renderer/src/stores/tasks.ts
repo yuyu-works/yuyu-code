@@ -24,8 +24,11 @@ import {
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import { buildWorkflowStepRows, type WorkflowStepRow } from '@shared/workflow-step-rows'
-import { errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
+import { errorCode, errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
+import { sendOnce } from '@renderer/lib/send-once'
+import { TASK_START_SCOPE } from '@shared/pending-send'
 import { i18n } from '@renderer/lib/i18n'
+import { tooOldForTask } from '@renderer/lib/older-host'
 import { useSessionsStore } from './sessions'
 
 export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
@@ -43,9 +46,14 @@ interface TasksStore {
   loaded: boolean
   /** Paired remote hosts whose task list load settled (succeeded or failed) since open. */
   remoteSettled: Record<string, true>
+  /** Why this computer's list could not be read, until it is. */
   error: string | null
+  /** The same for each paired host. */
+  remoteErrors: Record<string, string>
   /** Reads the tasks of the host named, null being this computer. */
   load(hostId?: string | null): Promise<void>
+  /** Reads a list that failed once more; it counts as not read until that settles. */
+  reload(hostId: string | null): Promise<void>
   /** Reads one task in full, for its page. */
   read(taskId: string): Promise<TaskView>
   /**
@@ -56,8 +64,15 @@ interface TasksStore {
   /** Takes a view the host pushed; a request's answer goes through `request`. */
   receive(view: TaskView, hostId: string | null): void
   removed(taskId: string): void
-  /** Starts a task on the host of its project. */
-  start(params: HostParams<'tasks.start'>, hostId: string | null): Promise<TaskView>
+  /**
+   * Starts a task on the host of its project. `onArrived` hears of a start that failed for want of
+   * an answer and had arrived.
+   */
+  start(
+    params: HostParams<'tasks.start'>,
+    hostId: string | null,
+    onArrived?: () => void,
+  ): Promise<TaskView>
   setStepDraftText(taskId: string, stepId: string, text: string): void
   setStepDraftAttachments(
     taskId: string,
@@ -138,6 +153,14 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
   return true
 }
 
+/** The record without the host, the same one when it has none. */
+function without<T>(record: Record<string, T>, hostId: string): Record<string, T> {
+  if (!(hostId in record)) return record
+  const rest = { ...record }
+  delete rest[hostId]
+  return rest
+}
+
 let nextStepDraftTextVersion = 1
 
 interface PendingRequest {
@@ -149,6 +172,9 @@ interface PendingRequest {
   /** The connection to its host ended since. */
   closed: boolean
 }
+
+/** The last read of each host's list: one an answer of an older read must not mark as failed. */
+const latestLoads = new Map<string | null, PendingRequest>()
 
 /** Requests in flight, so one that answers after a task was removed does not bring it back. */
 const pendingRequests = new Set<PendingRequest>()
@@ -179,8 +205,10 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   loaded: false,
   remoteSettled: {},
   error: null,
+  remoteErrors: {},
   async load(hostId = null) {
     const pending = trackRequest(hostId)
+    latestLoads.set(hostId, pending)
     try {
       const list = await hostAt(hostId, 'tasks.list', undefined)
       if (pending.closed) return
@@ -220,21 +248,37 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
               remoteSettled: state.remoteSettled[hostId]
                 ? state.remoteSettled
                 : { ...state.remoteSettled, [hostId]: true },
+              remoteErrors: without(state.remoteErrors, hostId),
             }
       })
     } catch (error) {
+      // The connection ended, or a later read says how the list is.
+      if (pending.closed || latestLoads.get(hostId) !== pending) return
       if (hostId === null) {
         set({ loaded: true, error: errorMessage(error) })
       } else {
-        set((state) =>
-          state.remoteSettled[hostId]
-            ? state
-            : { remoteSettled: { ...state.remoteSettled, [hostId]: true } },
-        )
+        // A Kettu too old to know tasks has none.
+        const failed = errorCode(error) !== 'unknown_method'
+        set((state) => ({
+          remoteSettled: { ...state.remoteSettled, [hostId]: true },
+          remoteErrors: failed
+            ? { ...state.remoteErrors, [hostId]: errorMessage(error) }
+            : without(state.remoteErrors, hostId),
+        }))
       }
     } finally {
       pendingRequests.delete(pending)
     }
+  },
+  async reload(hostId) {
+    if (hostId === null) set({ loaded: false, error: null })
+    else {
+      set((state) => ({
+        remoteSettled: without(state.remoteSettled, hostId),
+        remoteErrors: without(state.remoteErrors, hostId),
+      }))
+    }
+    await get().load(hostId)
   },
   async read(taskId) {
     const hostId = taskHost(taskId)
@@ -251,6 +295,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
       get().receive(view, hostId)
       return view
+    } catch (error) {
+      throw tooOldForTask(error)
     } finally {
       pendingRequests.delete(pending)
     }
@@ -281,11 +327,18 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       return { summaries, views, hosts, stepDrafts, stepDraftVersions }
     })
   },
-  async start(params, hostId) {
+  async start(params, hostId, onArrived) {
     const language = params.language ?? (i18n.language || undefined)
-    return get().request(hostId, () =>
-      hostAt(hostId, 'tasks.start', language ? { ...params, language } : params),
-    )
+    const sent = language ? { ...params, language } : params
+    return sendOnce({
+      place: 'task-start',
+      hostId,
+      scope: TASK_START_SCOPE,
+      sent: [hostId, sent],
+      send: (requestId) =>
+        get().request(hostId, () => hostAt(hostId, 'tasks.start', { ...sent, requestId })),
+      onArrived,
+    })
   },
   setStepDraftText(taskId, stepId, text) {
     set((state) => {
@@ -387,10 +440,13 @@ export function tasksHostClosed(hostId: string): void {
       delete views[id]
       delete hosts[id]
     }
-    if (!(hostId in state.remoteSettled)) return { summaries, views, hosts }
-    const remoteSettled = { ...state.remoteSettled }
-    delete remoteSettled[hostId]
-    return { summaries, views, hosts, remoteSettled }
+    return {
+      summaries,
+      views,
+      hosts,
+      remoteSettled: without(state.remoteSettled, hostId),
+      remoteErrors: without(state.remoteErrors, hostId),
+    }
   })
 }
 

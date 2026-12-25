@@ -815,4 +815,124 @@ class BotTypesV2Test {
         )
         assertFalse("registerProject" in (channel.lastRequest?.params ?: emptyMap()))
     }
+
+    @Test
+    fun `BotTaskSections todayCount leaves cancelled and repeated work out, matching the Tasks list`() {
+        val zone = java.time.ZoneOffset.UTC
+        val now = java.time.ZonedDateTime.of(2026, 12, 23, 15, 0, 0, 0, zone).toInstant().toEpochMilli().toDouble()
+        val yesterday = now - 24.0 * 60.0 * 60.0 * 1000.0
+
+        // Desktop #1237 example: one running, one delivered, one cancelled -> 2.
+        val desktopExample = listOf(
+            BotRequest(id = "works", botId = "b1", title = "Works", status = BotRequestStatus.Running, createdAt = now - 60_000.0, updatedAt = now, startedAt = now - 50_000.0),
+            BotRequest(id = "done", botId = "b1", title = "Done", status = BotRequestStatus.Delivered, createdAt = now - 60_000.0, updatedAt = now, endedAt = now),
+            BotRequest(id = "cancelled", botId = "b1", title = "Cancelled", status = BotRequestStatus.Cancelled, createdAt = now - 60_000.0, updatedAt = now, endedAt = now),
+        )
+        assertEquals(2, BotTaskSections.build(desktopExample, nowMs = now, zoneId = zone).todayCount(nowMs = now, zoneId = zone))
+
+        // Two delivered and one cancelled today -> Today is 2, matching the two listed below.
+        val twoDoneOneCancelled = listOf(
+            BotRequest(id = "d1", botId = "b1", title = "Done 1", status = BotRequestStatus.Delivered, createdAt = now - 120_000.0, updatedAt = now - 60_000.0, endedAt = now - 60_000.0),
+            BotRequest(id = "d2", botId = "b1", title = "Done 2", status = BotRequestStatus.Delivered, createdAt = now - 90_000.0, updatedAt = now - 30_000.0, endedAt = now - 30_000.0),
+            BotRequest(id = "c1", botId = "b1", title = "Cancelled", status = BotRequestStatus.Cancelled, createdAt = now - 80_000.0, updatedAt = now - 10_000.0, endedAt = now - 10_000.0),
+        )
+        val sections = BotTaskSections.build(twoDoneOneCancelled, nowMs = now, zoneId = zone)
+        assertEquals(2, sections.todayDone.size)
+        assertEquals(2, sections.todayCount(nowMs = now, zoneId = zone))
+        assertEquals(2, BotTaskSections.doneTodayCount(twoDoneOneCancelled, nowMs = now, zoneId = zone))
+
+        // Yesterday's running work is excluded; yesterday's work delivered today counts; retries collapse;
+        // archived delivered work leaves Tasks' Today count but stays in doneTodayCount.
+        val mixed = listOf(
+            BotRequest(id = "old-run", botId = "b1", title = "Old run", status = BotRequestStatus.Running, createdAt = yesterday, updatedAt = now, startedAt = yesterday),
+            BotRequest(id = "old-done", botId = "b1", title = "Old done", status = BotRequestStatus.Delivered, createdAt = yesterday, updatedAt = now - 5_000.0, endedAt = now - 5_000.0),
+            BotRequest(id = "retry-1", botId = "b1", title = "Retry 1", status = BotRequestStatus.Failed, createdAt = now - 40_000.0, updatedAt = now - 35_000.0, endedAt = now - 35_000.0, taskId = "t-retry", attempt = 1, supersededBy = "retry-2"),
+            BotRequest(id = "retry-2", botId = "b1", title = "Retry 2", status = BotRequestStatus.Delivered, createdAt = now - 30_000.0, updatedAt = now - 20_000.0, endedAt = now - 20_000.0, taskId = "t-retry", attempt = 2),
+            BotRequest(id = "archived", botId = "b1", title = "Archived", status = BotRequestStatus.Delivered, createdAt = now - 50_000.0, updatedAt = now - 45_000.0, endedAt = now - 45_000.0, archivedAt = now - 1_000.0),
+        )
+        assertEquals(2, BotTaskSections.build(mixed, nowMs = now, zoneId = zone).todayCount(nowMs = now, zoneId = zone))
+        assertEquals(3, BotTaskSections.doneTodayCount(mixed, nowMs = now, zoneId = zone))
+    }
+
+    @Test
+    fun `a delivery its session went back to work on asks for nothing`() {
+        val push = BotDeliveryStep(kind = BotDeliveryStepKind.PUSH, state = BotDeliveryStepState.TODO)
+        val waiting = listOf(
+            BotDelivery(summary = "Ready", reportedAt = 1.0),
+            BotDelivery(summary = "Checks only", rule = "Run the checks", reportedAt = 1.0),
+            BotDelivery(summary = "Stopped", rule = "Push", steps = listOf(push), stoppedAt = 2.0, reportedAt = 1.0),
+            BotDelivery(
+                summary = "Failed",
+                rule = "Push",
+                steps = listOf(push.copy(state = BotDeliveryStepState.FAILED)),
+                reportedAt = 1.0,
+            ),
+        )
+        fun asks(delivery: BotDelivery) = ThreadEntry.BotDelivery(
+            BotDeliveryEntry(id = "d", botId = "b", requestId = "r", delivery = delivery),
+        ).toPendingRequest() != null
+
+        for (delivery in waiting) {
+            assertTrue(delivery.waits && delivery.isPendingDecision && asks(delivery), delivery.summary)
+            val passed = delivery.copy(passedAt = 3.0)
+            assertTrue(passed.isPassed, delivery.summary)
+            assertFalse(passed.waits || passed.isPendingDecision || passed.canHold || asks(passed), delivery.summary)
+            // What the session reports next is a delivery of its own again.
+            assertTrue(delivery.copy(reportedAt = 4.0).waits, delivery.summary)
+        }
+        val held = BotDelivery(rule = "Merge", steps = listOf(push), held = true, reportedAt = 1.0)
+        assertTrue(held.isHeld && held.isPendingDecision)
+        assertFalse(held.copy(passedAt = 3.0).run { isHeld || isPendingDecision })
+        // Steps under way deliver it by themselves.
+        assertFalse(BotDelivery(steps = listOf(push), reportedAt = 1.0).waits)
+    }
+
+    @Test
+    fun `decodes bot_channel_reply attached files with kind, size, and problem`() {
+        val entry = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_channel_reply","id":"e-files","botId":"b1","replyId":"r9","channelKey":"plugin:feishu:chat","channelTitle":"Feishu","chatTitle":"Release Group","sendAs":"Release Bot","ask":{"senderLabel":"Alice","text":"Send the build artifacts"},"body":"Here are the files.","files":[{"name":".env","size":128,"kind":"file"},{"name":"chart.png","size":20480,"kind":"image"},{"name":"missing.zip","size":4096,"kind":"file","problem":"missing"},{"name":"report.pdf","size":1024,"kind":"file","problem":"unsupported"},{"name":"diff.patch","size":512,"kind":"file","problem":"changed"}],"state":"waiting","after":null}""",
+            ),
+        ) as ThreadEntry.BotChannelReply
+
+        val files = entry.entry.files
+        assertNotNull(files)
+        assertEquals(5, files!!.size)
+        assertEquals(".env", files[0].name)
+        assertEquals(128L, files[0].size)
+        assertEquals(BotChannelReplyEntry.FileKind.FILE, files[0].kind)
+        assertNull(files[0].problem)
+        assertTrue(files[0].canSend)
+
+        assertEquals("chart.png", files[1].name)
+        assertEquals(20480L, files[1].size)
+        assertEquals(BotChannelReplyEntry.FileKind.IMAGE, files[1].kind)
+        assertTrue(files[1].canSend)
+
+        assertEquals(BotChannelReplyEntry.ReplyFile.Problem.MISSING, files[2].problem)
+        assertFalse(files[2].canSend)
+        assertEquals(BotChannelReplyEntry.ReplyFile.Problem.UNSUPPORTED, files[3].problem)
+        assertEquals(BotChannelReplyEntry.ReplyFile.Problem.CHANGED, files[4].problem)
+        assertEquals("Alice", entry.entry.ask?.senderLabel)
+        assertEquals("Send the build artifacts", entry.entry.ask?.text)
+    }
+
+    @Test
+    fun `decodes bot_target_access handoff payload cleanly`() {
+        val longPrompt = "Please audit the billing migration and check every table. ".repeat(20)
+        val entry = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_target_access","id":"e-ho","botId":"b1","botName":"Lead","botHandle":"lead","hostId":null,"hostName":"Mac","platform":"darwin","online":true,"alreadyAuthorizedHost":false,"requestedProjectPath":null,"requestedProjectName":null,"availableProjects":[],"existingProjects":[],"reason":"","level":"read","handoff":{"botId":"b2","name":"Security Bot","handle":"sec","text":"$longPrompt"},"expiresAt":999,"outcome":null,"after":null}""",
+            ),
+        ) as ThreadEntry.BotTargetAccess
+
+        val ho = entry.entry.handoff
+        assertNotNull(ho)
+        assertEquals("b2", ho!!.botId)
+        assertEquals("Security Bot", ho.name)
+        assertEquals("sec", ho.handle)
+        assertEquals(longPrompt, ho.text)
+        assertEquals("Security Bot (@sec)", ho.targetLabel)
+        assertTrue(entry.toPendingRequest() is ThreadRequest.BotTargetAccess)
+    }
 }

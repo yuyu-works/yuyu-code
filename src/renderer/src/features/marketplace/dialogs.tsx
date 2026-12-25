@@ -4,9 +4,10 @@
 import { Key01Icon } from '@hugeicons/core-free-icons'
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { displayTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
+import { skillTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import { groupMcpInputs } from '@shared/marketplace-item'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
+import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { TextField } from '@renderer/components/affect/text-field'
 import {
   AlertDialog,
@@ -31,6 +32,7 @@ import {
   SettingsField,
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
+import { useHostContext } from '@renderer/lib/host-features'
 import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { resolveHostLabel } from '@renderer/stores/hosts'
@@ -44,6 +46,7 @@ import {
 } from './actions'
 import { AgentPicker, InputLabel, MoreOptions } from './install'
 import { setPluginToolAgents } from './plugin-actions'
+import { useBotRow } from './bots-here'
 import { RemovesList, type RemovedRow } from './uninstall-parts'
 
 /** New values for a server's inputs: one typed replaces its value, Clear removes it. */
@@ -71,13 +74,19 @@ function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void
   const { main, more } = groupMcpInputs(server.id, server.spec)
   const { useMarketplaceStore } = useHostScope()
   const set = useMarketplaceStore((s) => s.keys?.[server.id] ?? null)
+  const held = useMarketplaceStore((s) => s.heldKeys[server.id]?.names)
+  const isHere = useHostContext().context === undefined
   const [values, setValues] = useState<Record<string, string | null>>({})
+  // The server can change below the dialog: a key is for what it was when its user typed it.
+  const [typed, setTyped] = useState<{ target: string; typedAt: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const changes = Object.fromEntries(
     Object.entries(values).filter(([, value]) => value === null || value.trim() !== ''),
   )
-  const isSet = (name: string) => set?.includes(name) === true && values[name] !== null
+  const isHeld = (name: string) => held?.includes(name) === true
+  const isSet = (name: string) =>
+    (set?.includes(name) === true || isHeld(name)) && values[name] !== null
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (Object.keys(changes).length === 0) return onDone()
@@ -90,7 +99,11 @@ function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void
           value === null ? null : value.trim(),
         ]),
       )
-      await useMarketplaceStore.getState().setKeys({ serverId: server.id, values: trimmed })
+      await useMarketplaceStore.getState().setKeys({
+        serverId: server.id,
+        values: trimmed,
+        ...(isHere ? typed : null),
+      })
       toast(t('toast.keysSaved', { name: server.title }), undefined, { tone: 'success' })
       onDone()
     } catch (e) {
@@ -121,12 +134,17 @@ function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void
       placeholder={
         values[input.name] === null
           ? t('dialogs.keys.cleared')
-          : isSet(input.name)
-            ? t('dialogs.keys.replace')
-            : t('dialogs.keys.notSet')
+          : isHeld(input.name)
+            ? t('dialogs.keys.held')
+            : isSet(input.name)
+              ? t('dialogs.keys.replace')
+              : t('dialogs.keys.notSet')
       }
       value={values[input.name] ?? ''}
-      onChange={(event) => setValues((v) => ({ ...v, [input.name]: event.target.value }))}
+      onChange={(event) => {
+        setValues((v) => ({ ...v, [input.name]: event.target.value }))
+        setTyped((first) => first ?? { target: mcpTargetOf(server), typedAt: Date.now() })
+      }}
       suffix={
         isSet(input.name) && !values[input.name] ? (
           <button
@@ -208,7 +226,7 @@ export function SkillAgentsDialog({
   const scope = useHostScope()
   return (
     <ChooseAgentsDialog
-      name={displayTitle(skill.name)}
+      name={skillTitle(skill)}
       value={skill.agents}
       open={open}
       onOpenChange={onOpenChange}
@@ -358,6 +376,7 @@ export function UninstallDialog({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const botRow = useBotRow('mcp', server)
   const rows: RemovedRow[] = [
     ...(oauth
       ? [
@@ -379,6 +398,7 @@ export function UninstallDialog({
           },
         ]
       : []),
+    ...botRow,
   ]
   return (
     <ConfirmDialog

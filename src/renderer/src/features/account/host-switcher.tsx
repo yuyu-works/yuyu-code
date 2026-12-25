@@ -29,6 +29,7 @@ import {
 import { mediumAgo } from '@renderer/lib/format'
 import { hostPlatform, isHosted, isWeb } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import {
   selectActiveCompanyInstance,
   switchActiveInstance,
@@ -65,13 +66,15 @@ function useComputerOffline(): boolean {
 
 /**
  * The top of the sidebar. With company servers it switches between this computer and them, on the
- * desktop and on the web; without them it is the hosted web client's read-only mark: the computer
- * it reaches, its system and whether it is connected. The desktop app picks computers in the bar
- * at the sidebar's foot instead, and the direct web client names its host in the account row.
+ * desktop and on the web; without them it is the hosted web client's read-only mark while it knows
+ * one computer alone: its name, its system and whether it is connected. Several computers are
+ * picked in the bar at the sidebar's foot instead, as in the desktop app, and the direct web client
+ * names its host in the account row.
  */
 export function HostSwitcher() {
   const hasInstancesApi = TEAM_INSTANCES && Boolean(window.kettu?.instances)
-  const mode = resolveHostSwitcherMode({ isWeb, isHosted, otherHostCount: 0 })
+  const otherHostCount = useOtherHosts().length
+  const mode = resolveHostSwitcherMode({ isWeb, isHosted, otherHostCount })
   if (hasInstancesApi) return <SpaceSwitcher />
   if (mode !== 'hosted-readonly') return null
   return <HostedHostBadge />

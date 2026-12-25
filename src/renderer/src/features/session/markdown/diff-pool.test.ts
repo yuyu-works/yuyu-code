@@ -120,6 +120,7 @@ vi.mock('@pierre/diffs/worker/worker-portable.js?worker', () => ({
 
 vi.mock('@renderer/lib/platform', () => ({
   isWeb: false,
+  TITLE_ROW: 44,
 }))
 
 vi.mock('@renderer/stores/themes', () => ({

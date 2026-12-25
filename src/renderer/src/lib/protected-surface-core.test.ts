@@ -32,6 +32,8 @@ import {
   shouldBringModalToFront,
   shouldSuppressElevatedPlaceholder,
   SUPPRESSION_OBSERVED_ATTRS,
+  resolveToastTier,
+  toastAreaUnder,
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
 import {
@@ -146,6 +148,19 @@ describe('isTrustedBuiltinStylesheet', () => {
         filePage,
       ),
     ).toBe(true)
+  })
+
+  it('allows linked sheets of the app scheme on its own page alone', () => {
+    const link = (href: string) => ({ tagName: 'LINK', rel: 'stylesheet', href })
+    const appPage = 'kettu-app://app/index.html'
+    expect(isTrustedBuiltinStylesheet(link('kettu-app://app/assets/index.css'), appPage)).toBe(true)
+    expect(isTrustedBuiltinStylesheet(link('kettu-app://other/index.css'), appPage)).toBe(false)
+    expect(isTrustedBuiltinStylesheet(link('kettu-app://app/assets/index.css'), devPage)).toBe(
+      false,
+    )
+    expect(isTrustedBuiltinStylesheet(link('kettu-theme://a/assets/theme.css'), appPage)).toBe(
+      false,
+    )
   })
 
   it('rejects external, blob, data, theme-scheme, and out-of-tree file stylesheet links', () => {
@@ -556,6 +571,43 @@ describe('createTopLayerCoordinator', () => {
     ])
   })
 
+  it('keeps toasts above every dialog, in the built-in look over a trust surface (#9436)', () => {
+    expect(resolveToastTier(new Set())).toBe('toast')
+    expect(resolveToastTier(new Set(['toast', 'elevated-inline', 'popover']))).toBe('toast')
+    expect(resolveToastTier(new Set(['toast', 'modal', 'popover']))).toBe('modal-toast')
+    expect(resolveToastTier(new Set(['modal', 'elevated-inline']))).toBe('protected-toast')
+    expect(resolveToastTier(new Set(['modal-toast', 'protected-modal']))).toBe('protected-toast')
+    // A themed toast can cover a themed dialog, never a protected one.
+    expect(TOP_LAYER_TIER_RANK['modal-toast']).toBeGreaterThan(TOP_LAYER_TIER_RANK.modal)
+    expect(TOP_LAYER_TIER_RANK['modal-toast']).toBeLessThan(TOP_LAYER_TIER_RANK['protected-modal'])
+
+    const env = createFakeBrowserTopLayer()
+    const toast = { name: 'toast', connected: true }
+    const isolatedToast = { name: 'isolated-toast', connected: true }
+    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'modal-toast' })
+    env.coordinator.activate({
+      id: 'settings',
+      handle: { name: 'settings', connected: true },
+      tier: 'modal',
+    })
+    env.coordinator.activate({
+      id: 'select',
+      handle: { name: 'select', connected: true },
+      tier: 'popover',
+      ownerId: 'settings',
+    })
+    expect(env.stackNames()).toEqual(['settings', 'select', 'toast'])
+
+    env.coordinator.activate({
+      id: 'confirm',
+      handle: { name: 'confirm', connected: true },
+      tier: 'protected-modal',
+    })
+    expect(env.stackNames()).toEqual(['settings', 'select', 'toast', 'confirm'])
+    env.coordinator.activate({ id: 'toast', handle: isolatedToast, tier: 'protected-toast' })
+    expect(env.stackNames()).toEqual(['settings', 'select', 'confirm', 'isolated-toast'])
+  })
+
   it('re-promotes only displaced upper tiers and keeps elevated trust cards above newly opened toasts', () => {
     const env = createFakeBrowserTopLayer()
     const toast = { name: 'toast', connected: true }
@@ -893,6 +945,21 @@ describe('resolveToastAnchorLayout', () => {
       ceilingRects: [clear],
     })
     expect(kept.anchorTop).toBe(88)
+  })
+})
+
+describe('toastAreaUnder', () => {
+  const area = { left: 260, top: 48, right: 900, bottom: 800, width: 640, height: 752 }
+
+  it('centers toasts in the window over any dialog, at the height they had, and back after it', () => {
+    const over = { ...area, left: 0, right: 1440, width: 1440 }
+    expect(toastAreaUnder(area, 'modal-toast', 'center', 1440)).toEqual(over)
+    expect(toastAreaUnder(area, 'protected-toast', 'center', 1440)).toEqual(over)
+    expect(toastAreaUnder(area, 'toast', 'center', 1440)).toEqual(area)
+  })
+
+  it('leaves toasts a theme puts at a side of the area where they are', () => {
+    expect(toastAreaUnder(area, 'modal-toast', 'right', 1440)).toEqual(area)
   })
 })
 

@@ -3,10 +3,21 @@
 
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
+import {
+  parseClipboardPart,
+  type RemoteDesktopClipboardPart,
+  type RemoteDesktopOwnClipboard,
+} from './remote-desktop-clipboard'
+import { wholeJson } from './whole-text'
 
 /**
- * Tier 3 native plugin IPC protocol version used in the signed channel manifest
- * (`minProtocolVersion` / `maxProtocolVersion`) and the initial `kettu.handshake` stdio frame.
+ * What its channels between computers, and its program's handshake, go by. It was a plugin once, and
+ * older apps and phones still ask for it by that plugin's id.
+ */
+export const REMOTE_DESKTOP_ID = 'sh.kettu.remote-desktop' as const
+
+/**
+ * The version of the protocol with its program, in the initial `kettu.handshake` stdio frame.
  * Distinct from `PLUGIN_STREAM_BUS_PROTOCOL_VERSION` (1) and `REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION` (1).
  */
 export const REMOTE_DESKTOP_IPC_PROTOCOL_VERSION = 4
@@ -89,6 +100,13 @@ export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
  * here before the host has answered with it. Never rename or drop an entry.
  */
 export const REMOTE_DESKTOP_CAPABILITIES = [REMOTE_DESKTOP_CLICKS_CAPABILITY] as const
+/**
+ * A host names this in `welcome.features` when it reads `replaces` on an open request, over RPC and
+ * in the meta of `rd/control` alike. Older hosts ignore the field. A viewer that reconnects by
+ * itself to a host naming this never sends `takeOver` or `setMode` for control: the host has given
+ * back what it may, and either one would undo the owner's "Read-only". They are for the user asking.
+ */
+export const REMOTE_DESKTOP_REPLACES_FEATURE = 'remote-desktop-replaces'
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number]
 
 export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const
@@ -115,6 +133,8 @@ export const REMOTE_DESKTOP_NOTICE_CODES = [
   'screen_saver_protected',
   'screen_saver_active',
   'screen_saver_cleared',
+  'screen_locked',
+  'screen_unlocked',
 ] as const
 export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
 
@@ -124,11 +144,12 @@ const REMOTE_DESKTOP_NOTICE_ENDS: Partial<
 > = {
   uipi_cleared: ['uipi_blocked'],
   screen_saver_cleared: ['screen_saver_view_only', 'screen_saver_protected', 'screen_saver_active'],
+  screen_unlocked: ['screen_locked'],
 }
 
 /**
  * The notice a viewer shows after `next` arrives. A code this version does not know, from a newer
- * plugin or host, leaves the shown one alone.
+ * host, leaves the shown one alone.
  */
 export function remoteDesktopNoticeAfter<T extends { code: RemoteDesktopNoticeCode }>(
   shown: T | null,
@@ -161,6 +182,8 @@ export interface RemoteDesktopSettings {
   defaultQuality: RemoteDesktopQuality
   autoLockOnDisconnect: boolean
   smartModifierMap: boolean
+  /** Whether text copied on either side can be pasted on the other. */
+  shareClipboard: boolean
 }
 
 export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
@@ -168,6 +191,7 @@ export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   defaultQuality: 'auto',
   autoLockOnDisconnect: false,
   smartModifierMap: true,
+  shareClipboard: true,
 }
 
 export interface RemoteDesktopPermissions {
@@ -226,6 +250,7 @@ export interface RemoteDesktopIndicatorState {
 
 export interface RemoteDesktopHostStatus {
   supported: boolean
+  /** Whether it has the program. An older host has it only with the Remote Desktop plugin. */
   installed: boolean
   enabled: boolean
   permissions: RemoteDesktopPermissions
@@ -246,6 +271,16 @@ export interface RemoteDesktopOpenParams {
   mapPrimaryModifier?: boolean
   /** Request local cursor rendering (`cursorIncluded === false` on video frames); defaults to `true`. */
   localCursor?: boolean
+  /**
+   * The id of the viewer whose line broke, when this one takes its place without the user asking.
+   * The host then keeps to what its owner did to that viewer: one they disconnected is refused with
+   * `rd_owner_disconnected`, one they made read-only gets `view`. One that still holds control, its
+   * lost line not noticed yet, hands it to this viewer when `mode` is `control`; so do not follow up
+   * with `takeOver` or `setMode`, and open without `takeOver`. Left out when the user opens it.
+   */
+  replaces?: string
+  /** The viewer can take part in sharing the clipboard. */
+  clipboard?: boolean
 }
 
 export interface RemoteDesktopIdrReasons {
@@ -262,7 +297,7 @@ export interface RemoteDesktopFrameTiming {
   sendMs: number
 }
 
-/** Periodic (~1 Hz) encoder and transport diagnostics emitted by the native Remote Desktop plugin. */
+/** Periodic (~1 Hz) encoder and transport diagnostics emitted by the Remote Desktop program. */
 export interface RemoteDesktopSessionStats {
   fps: number
   bitrateBps: number
@@ -338,7 +373,7 @@ export interface RemoteDesktopVideoPacket {
   payload: Uint8Array
 }
 
-/** Control messages sent from host to the native Remote Desktop plugin over `rd/control`. */
+/** Control messages sent from host to the Remote Desktop program over `rd/control`. */
 export type RemoteDesktopHostToPluginControl =
   | {
       type: 'session.start'
@@ -390,6 +425,7 @@ export type RemoteDesktopViewerToHostControl =
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'session.takeOver' }
   | { type: 'session.ping'; id: number; sentAtMs: number }
+  | RemoteDesktopClipboardPart
 
 /** Control messages sent from host to viewer over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopHostToViewerControl =
@@ -407,6 +443,8 @@ export type RemoteDesktopHostToViewerControl =
       agentOperator?: RemoteDesktopAgentOperator | null
       /** As in `RemoteDesktopOpenResult`. */
       capabilities?: string[]
+      /** The computer shares its clipboard with the device that controls it. */
+      clipboard?: boolean
     }
   | {
       type: 'displays.changed'
@@ -443,8 +481,11 @@ export type RemoteDesktopHostToViewerControl =
       sentAtMs: number
       hostTimeMs: number
     }
+  | RemoteDesktopClipboardPart
+  /** Something was copied there that is too long to be carried over. */
+  | { type: 'clipboard.long' }
 
-/** Control messages sent from the native Remote Desktop plugin to host over `rd/control`. */
+/** Control messages sent from the Remote Desktop program to host over `rd/control`. */
 export type RemoteDesktopPluginToHostControl =
   | {
       type: 'session.ready'
@@ -661,6 +702,7 @@ export const REMOTE_DESKTOP_ERROR_REASONS = [
   'bot_forbidden',
   'viewer_not_active',
   'viewer_not_owned',
+  'owner_disconnected',
   'helper_not_running',
   'helper_start_timeout',
   'helper_stream_timeout',
@@ -705,6 +747,14 @@ export interface RemoteDesktopViewerError {
 /** Parameters passed when opening a binary Data Lane Remote Desktop viewer session. */
 export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenParams {
   bypassP2pBackoff?: boolean
+  /** The route the window's picture last ran over for long, tried without waiting for another. */
+  lastRoute?: RemoteDesktopRouteKind
+  /** P2P took over from a relay and dropped soon after: a relay carries the picture for a while. */
+  avoidP2p?: boolean
+  /** The window's viewer at the host whose line broke, which may still hold the control there. */
+  replaces?: string
+  /** The user already refused a sponsor's relay while this window was open. */
+  nodeDeclined?: boolean
 }
 
 /** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
@@ -715,6 +765,9 @@ export type RemoteDesktopViewerInbound =
       phase: 'connecting' | 'p2p' | 'live'
       nodeName?: string
       routeKind?: RemoteDesktopRouteKind
+      /** With `live`: the viewer the host has for the window from now on, and what to reopen with. */
+      viewerId?: string
+      nodeDeclined?: boolean
     }
   | { type: 'control'; message: RemoteDesktopHostToViewerControl }
   | { type: 'video'; packet: RemoteDesktopVideoPacket }
@@ -757,6 +810,8 @@ export interface RemoteDesktopApi {
     hostId: string | null,
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
+  /** This device's clipboard, which a page in a browser may not read by itself. */
+  clipboard?: RemoteDesktopOwnClipboard
 }
 
 const textEncoder = new TextEncoder()
@@ -766,14 +821,14 @@ const KEY_CODE_RE = /^[A-Za-z][A-Za-z0-9]{0,31}$/
 const PLUGIN_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]{1,64}))?$/
 
 /**
- * Last `sh.kettu.remote-desktop` plugin version that did not recognize `input.releaseAll`.
+ * Last version of the program that did not recognize `input.releaseAll`.
  * Binaries at or below this version reject unknown control variants and cancel `rd/control`.
  */
 const INPUT_RELEASE_ALL_UNSUPPORTED_MAX_VERSION = '1.1.0'
 
 /**
- * Returns true when the running `sh.kettu.remote-desktop` native plugin binary supports the
- * `input.releaseAll` control message (> 1.1.0).
+ * Returns true when the running program supports the `input.releaseAll` control message
+ * (> 1.1.0).
  */
 export function pluginSupportsRemoteDesktopInputReleaseAll(
   version: string | null | undefined,
@@ -1058,6 +1113,8 @@ export function parseRemoteDesktopViewerControl(
         Number.isFinite(value.sentAtMs)
         ? { type: 'session.ping', id: value.id, sentAtMs: value.sentAtMs }
         : null
+    case 'clipboard':
+      return parseClipboardPart(value)
     default:
       return null
   }
@@ -1291,7 +1348,7 @@ export function encodeRemoteDesktopControlMessage(message: unknown): Uint8Array 
       message: 'Remote desktop control message cannot be undefined',
     })
   }
-  const body = textEncoder.encode(json)
+  const body = textEncoder.encode(wholeJson(json))
   if (body.byteLength === 0 || body.byteLength > REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES) {
     throw new PortRequestError({
       code: 'invalid_params',

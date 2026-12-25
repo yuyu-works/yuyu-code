@@ -13,7 +13,7 @@ import { sendCommand, sendEvent } from './events'
 import { appName, t } from './i18n'
 import { liveContents } from './live-contents'
 import { appUpdatesDisabled } from './yuyu/update-policy'
-import { currentWindow, isDevToolsWindow, isHiddenOnClose } from './window'
+import { currentWindow, isDevToolsWindow, isHiddenOnClose, isScreenWindow } from './window'
 
 export interface MenuDeps {
   checkForUpdates(): void
@@ -80,6 +80,9 @@ export function requestQuitByShortcut(options?: QuitByShortcutOptions): void {
 
 /** Sends a command to the current window only; without one there is nothing to act on. */
 function toCurrentWindow(command: AppCommand): void {
+  const focused = BrowserWindow.getFocusedWindow()
+  // The main window does not act on a shortcut pressed in front of another computer's screen.
+  if (focused && isScreenWindow(focused)) return
   const window = currentWindow()
   // A window closing hid acts on nothing, as one that was gone did not.
   if (window && !isHiddenOnClose(window)) sendEvent(liveContents(window), 'app:command', command)
@@ -202,7 +205,7 @@ export function installMenu(deps: MenuDeps): void {
           label: t('menu.close'),
           accelerator: 'Cmd+W',
           click: (_item, win) => {
-            if (win && isDevToolsWindow(win)) {
+            if (win && (isDevToolsWindow(win) || isScreenWindow(win))) {
               win.close()
               return
             }

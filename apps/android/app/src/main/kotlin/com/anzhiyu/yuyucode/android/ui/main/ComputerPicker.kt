@@ -76,6 +76,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -97,8 +98,8 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.yuyuShadow
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.home.hostHomeDerivedCache
-import com.anzhiyu.yuyucode.android.ui.instances.conditionOf
-import com.anzhiyu.yuyucode.android.ui.instances.rowStatus
+import com.anzhiyu.yuyucode.android.ui.teams.HomePlace
+import com.anzhiyu.yuyucode.android.ui.teams.homePlace
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -288,6 +289,7 @@ fun ComputerScopeCapsule(
     val companyServer by app.state.collectSliceAsState {
         it.activeInstance.takeIf { server -> YuyuBrand.TEAM_INSTANCES && server.isSelfHosted }
     }
+    val openTeam = app.homePlace() as? HomePlace.Team
 
     var sheetOpen by remember { mutableStateOf(false) }
     var quickMenuOpen by remember { mutableStateOf(false) }
@@ -318,7 +320,9 @@ fun ComputerScopeCapsule(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (pickedHost == null) {
+                if (openTeam != null) {
+                    TeamCapsuleContent(openTeam)
+                } else if (pickedHost == null) {
                     val server = companyServer
                     YuyuIconView(
                         icon = if (server == null) YuyuIcon.Layers else YuyuIcon.ServerStack,
@@ -349,6 +353,7 @@ fun ComputerScopeCapsule(
             ComputerQuickMenuHost(
                 app = app,
                 hosts = hosts,
+                isOnComputers = openTeam == null,
                 pickedId = pickedId,
                 expanded = quickMenuOpen,
                 onDismiss = { quickMenuOpen = false },
@@ -361,6 +366,7 @@ fun ComputerScopeCapsule(
         ComputerPickerSheetHost(
             app = app,
             hosts = hosts,
+            isOnComputers = openTeam == null,
             pickedId = pickedId,
             onDismiss = { sheetOpen = false },
             onNavigate = { route ->
@@ -393,6 +399,7 @@ private fun PickedComputerCapsuleContent(host: HostModel) {
 private fun ComputerQuickMenuHost(
     app: AppModel,
     hosts: List<HostModel>,
+    isOnComputers: Boolean,
     pickedId: String?,
     expanded: Boolean,
     onDismiss: () -> Unit,
@@ -445,7 +452,7 @@ private fun ComputerQuickMenuHost(
                     }
                 },
                 leadingIcon = { YuyuIconView(icon = YuyuIcon.Layers, size = 16.dp, tint = colors.ink) },
-                trailingIcon = if (pickedId == null) {
+                trailingIcon = if (isOnComputers && pickedId == null) {
                     { YuyuIconView(icon = YuyuIcon.Check, size = 16.dp, tint = colors.control) }
                 } else null,
                 onClick = {
@@ -482,7 +489,7 @@ private fun ComputerQuickMenuHost(
                         }
                     },
                     leadingIcon = { HostSystemIcon(system = st.platform, size = 16.dp, tint = colors.ink) },
-                    trailingIcon = if (pickedId == host.id) {
+                    trailingIcon = if (isOnComputers && pickedId == host.id) {
                         { YuyuIconView(icon = YuyuIcon.Check, size = 16.dp, tint = colors.control) }
                     } else null,
                     onClick = {
@@ -551,6 +558,7 @@ private fun ComputerQuickMenuHost(
 private fun ComputerPickerSheetHost(
     app: AppModel,
     hosts: List<HostModel>,
+    isOnComputers: Boolean,
     pickedId: String?,
     onDismiss: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
@@ -569,6 +577,7 @@ private fun ComputerPickerSheetHost(
         hosts = hosts,
         hostStates = hostStates,
         countsByHost = countsByHost,
+        isOnComputers = isOnComputers,
         pickedId = pickedId,
         regionSnapshot = regionSnapshot,
         onDismiss = onDismiss,
@@ -594,11 +603,11 @@ internal fun computeHostHomeCounts(host: HostModel, st: HostUiState): HostHomeCo
 internal fun shouldShowInlineAddComputerAction(hostCount: Int): Boolean = hostCount < 2
 
 /** 电脑选择弹窗统一分组卡片圆角、图标槽宽与缩进分割线起点（14 + 22 + 11 = 47dp）。 */
-private val PickerCardRadius = 16.dp
+internal val PickerCardRadius = 16.dp
 private val PickerRowHorizontalPadding = 14.dp
 private val PickerLeadingSlotWidth = 22.dp
 private val PickerLeadingGap = 11.dp
-private val PickerDividerStartIndent = PickerRowHorizontalPadding + PickerLeadingSlotWidth + PickerLeadingGap
+internal val PickerDividerStartIndent = PickerRowHorizontalPadding + PickerLeadingSlotWidth + PickerLeadingGap
 
 /**
  * 原生紧凑双组电脑选择弹窗（方案 A）：
@@ -612,6 +621,8 @@ internal fun ComputerPickerSheet(
     hosts: List<HostModel>,
     hostStates: Map<String, HostUiState>,
     countsByHost: Map<String, HostHomeCounts>,
+    /** False while a team is open instead of the computers. */
+    isOnComputers: Boolean,
     pickedId: String?,
     regionSnapshot: RelayRegionService.Snapshot,
     onDismiss: () -> Unit,
@@ -676,7 +687,11 @@ internal fun ComputerPickerSheet(
                     modifier = Modifier.align(Alignment.CenterStart),
                 )
                 Text(
-                    text = YuyuStrings.t("Computers"),
+                    text = if (YuyuBrand.TEAM_INSTANCES) {
+                        YuyuTeamStrings.t("Computers & teams")
+                    } else {
+                        YuyuStrings.t("Computers")
+                    },
                     style = YuyuType.navTitle.copy(fontSize = 16.sp, lineHeight = 22.sp),
                     color = colors.ink,
                     textAlign = TextAlign.Center,
@@ -709,6 +724,7 @@ internal fun ComputerPickerSheet(
 
                     // 范围选择合并卡：「全部」与所有电脑项收在同一分组卡内，1 台电脑也不再切碎。
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (YuyuBrand.TEAM_INSTANCES) PickerGroupTitle(YuyuTeamStrings.t("Computers"))
                         YuyuCard(
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = PickerCardRadius,
@@ -716,7 +732,7 @@ internal fun ComputerPickerSheet(
                             padding = PaddingValues(0.dp),
                         ) {
                             PickerChoiceRow(
-                                selected = pickedId == null,
+                                selected = isOnComputers && pickedId == null,
                                 needs = totalNeeds,
                                 onClick = {
                                     onDismiss()
@@ -912,7 +928,7 @@ internal fun ComputerPickerSheet(
                                         ),
                                 ) {
                                     PickerChoiceRow(
-                                        selected = pickedId == host.id,
+                                        selected = isOnComputers && pickedId == host.id,
                                         needs = c.needs,
                                         modifier = Modifier.alpha(if (visual == HostLinkVisual.Offline && !isDragging) 0.52f else 1f),
                                         onClick = {
@@ -932,19 +948,13 @@ internal fun ComputerPickerSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
-                                        ) {
-                                            ComputerDot(hostState = st, size = 6.5.dp)
-                                            Text(
-                                                text = subtitle,
-                                                style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
-                                                color = if (st.needsYuyuUpdate) colors.warning else colors.ink3,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
+                                        Text(
+                                            text = subtitle,
+                                            style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                                            color = if (st.needsYuyuUpdate) colors.warning else colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                             }
@@ -965,163 +975,7 @@ internal fun ComputerPickerSheet(
 
                 // Teams & company servers section (gated behind default-off TEAM_INSTANCES flag)
                 if (YuyuBrand.TEAM_INSTANCES) {
-                    val appState by app.state.collectAsState()
-                    val accountStatus by app.account.status.collectAsState()
-                    val renewal by app.account.renewal.collectAsState()
-                    val serverWatch by app.companyServerWatch.collectAsState()
-                    val activeServer = appState.activeInstance
-                    val companyServers = remember(appState.instances) {
-                        appState.instances.filterNot { it.isOfficial }
-                    }
-                    // When viewing a company server, list personal computers with one-tap switch back.
-                    if (!activeServer.isOfficial && appState.instancePolicy.allowPersonalOfficialInstance) {
-                        val personalNames = remember(activeServer.key) {
-                            app.instanceManager.peekPersonalComputerNames()
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = YuyuInstanceStrings.t("My computers"),
-                                style = YuyuType.section,
-                                color = colors.ink3,
-                                modifier = Modifier.padding(horizontal = 6.dp),
-                            )
-                            YuyuCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = PickerCardRadius,
-                                borderColor = colors.lineSubtle,
-                                padding = PaddingValues(0.dp),
-                            ) {
-                                val rows = personalNames.ifEmpty { listOf(YuyuInstanceStrings.t("Official service")) }
-                                rows.forEachIndexed { idx, name ->
-                                    if (idx > 0) {
-                                        HorizontalDivider(
-                                            thickness = 0.5.dp,
-                                            color = colors.lineSubtle,
-                                            modifier = Modifier.padding(start = PickerDividerStartIndent),
-                                        )
-                                    }
-                                    PickerChoiceRow(
-                                        selected = false,
-                                        needs = 0,
-                                        onClick = {
-                                            app.switchInstance(com.anzhiyu.yuyucode.kit.instance.ServerInstance.OFFICIAL_KEY)
-                                            onDismiss()
-                                        },
-                                        leadingIcon = {
-                                            YuyuIconView(
-                                                icon = if (personalNames.isEmpty()) YuyuIcon.Globe else YuyuIcon.Computer,
-                                                size = 18.dp,
-                                                tint = colors.ink,
-                                            )
-                                        },
-                                    ) {
-                                        Text(
-                                            text = name,
-                                            style = YuyuType.rowTitle.copy(fontSize = 15.sp, lineHeight = 20.sp),
-                                            color = colors.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = YuyuInstanceStrings.t("Switch back to use it"),
-                                            style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
-                                            color = colors.ink3,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = YuyuInstanceStrings.t("Teams"),
-                            style = YuyuType.section,
-                            color = colors.ink3,
-                            modifier = Modifier.padding(horizontal = 6.dp),
-                        )
-                        YuyuCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = PickerCardRadius,
-                            borderColor = colors.lineSubtle,
-                            padding = PaddingValues(0.dp),
-                        ) {
-                            companyServers.forEachIndexed { idx, inst ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        thickness = 0.5.dp,
-                                        color = colors.lineSubtle,
-                                        modifier = Modifier.padding(start = PickerDividerStartIndent),
-                                    )
-                                }
-                                val isActive = activeServer.key == inst.key
-                                val (statusText, isErr) = appState
-                                    .conditionOf(inst, app.instanceManager, serverWatch, accountStatus, renewal)
-                                    .rowStatus(inst)
-                                PickerChoiceRow(
-                                    selected = isActive,
-                                    needs = 0,
-                                    onClick = {
-                                        // One in trouble is switched to as well: its home says what is wrong.
-                                        if (app.switchInstance(inst.key)) onDismiss() else onNavigate(AppRoute.Servers)
-                                    },
-                                    leadingIcon = {
-                                        YuyuIconView(
-                                            icon = YuyuIcon.ServerStack,
-                                            size = 18.dp,
-                                            tint = if (isErr) colors.danger else colors.ink,
-                                        )
-                                    },
-                                ) {
-                                    Text(
-                                        text = inst.name,
-                                        style = YuyuType.rowTitle.copy(fontSize = 15.sp, lineHeight = 20.sp),
-                                        color = colors.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = statusText,
-                                        style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
-                                        color = if (isErr) colors.danger else colors.ink3,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            if (companyServers.isNotEmpty()) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = colors.lineSubtle,
-                                    modifier = Modifier.padding(start = PickerDividerStartIndent),
-                                )
-                            }
-                            PickerActionRow(
-                                icon = YuyuIcon.Plus,
-                                iconTint = colors.primaryInk,
-                                title = YuyuInstanceStrings.t("Add company server…"),
-                                titleColor = colors.primaryInk,
-                                showChevron = false,
-                                onClick = { onNavigate(AppRoute.AddServer()) },
-                            )
-                            if (companyServers.isNotEmpty() || !activeServer.isOfficial) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = colors.lineSubtle,
-                                    modifier = Modifier.padding(start = PickerDividerStartIndent),
-                                )
-                                PickerActionRow(
-                                    icon = YuyuIcon.ServerStack,
-                                    iconTint = colors.iconInk,
-                                    title = YuyuInstanceStrings.t("Manage servers…"),
-                                    titleColor = colors.ink,
-                                    showChevron = true,
-                                    onClick = { onNavigate(AppRoute.Servers) },
-                                )
-                            }
-                        }
-                    }
+                    PickerTeams(app = app, hasComputers = hosts.isNotEmpty(), onDismiss = onDismiss, onNavigate = onNavigate)
                 }
 
                 // 底部紧凑操作卡：有电脑时只留单行“管理电脑”（添加由顶栏 + 承担）；零电脑空态补充蓝色“添加电脑”。
@@ -1206,9 +1060,20 @@ private fun PickerHeaderCircleButton(
     }
 }
 
+/** 弹窗内分组卡片上方的小标题。 */
+@Composable
+internal fun PickerGroupTitle(text: String) {
+    Text(
+        text = text,
+        style = YuyuType.section,
+        color = Palette.colors.ink3,
+        modifier = Modifier.padding(horizontal = 6.dp),
+    )
+}
+
 /** 电脑选择弹窗内的紧凑选项行（52dp 最小高、22dp 等宽图标槽、完整贴边按压态）。 */
 @Composable
-private fun PickerChoiceRow(
+internal fun PickerChoiceRow(
     selected: Boolean,
     needs: Int,
     onClick: () -> Unit,
@@ -1263,7 +1128,7 @@ private fun PickerChoiceRow(
 
 /** 电脑选择弹窗底部紧凑操作行（44dp 最小高、与上方选项行严格共用 22dp 图标槽与左右边距）。 */
 @Composable
-private fun PickerActionRow(
+internal fun PickerActionRow(
     icon: YuyuIcon,
     iconTint: Color,
     title: String,

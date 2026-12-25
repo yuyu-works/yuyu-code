@@ -2,6 +2,7 @@
 // settings and the host's actions in Settings, with the checks the window's calls have. Main and
 // the daemon each hand it what they run, so it never imports Electron.
 
+import type { ThemeComponentSource } from '@shared/theme-components/files'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ComputerUseStatus } from '@shared/computer-use'
@@ -22,6 +23,7 @@ import {
 } from '@shared/remote/device'
 import {
   parseReverseHost,
+  type DiscoveryApprover,
   type DiscoveryRequestEvent,
   type ReverseGrant,
   type ReverseHost,
@@ -61,10 +63,7 @@ import {
 } from '@shared/config-sync'
 import { parseBotTakeoverFallback, parseTakeoverBotId } from './sync/ipc'
 import {
-  parseArchivedBotWorkRetentionDays,
   parseCleanableCategories,
-  type ArchivedBotWorkPruneOptions,
-  type ArchivedBotWorkPruneResult,
   type CleanableStorageCategoryId,
   type StorageCleanResult,
   type StorageScanResult,
@@ -95,7 +94,7 @@ import {
   type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
 import { isRetiredHarness } from '@shared/agents'
-import { isHarnessId } from '@shared/thread'
+import { isHarnessId, type HarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
   SshBatchImportOptions,
@@ -107,6 +106,7 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import {
+  skipTarget,
   isReleaseHighlightLang,
   isReleaseHighlightTheme,
   isUpdateConfirmationAction,
@@ -126,6 +126,7 @@ import type { AgentFolders } from './agent-folders'
 import type { Avatars } from './avatars'
 import { isExecutableFile, type ExecutableFileOptions } from './executable'
 import { t } from './i18n'
+import type { AgentStatus } from '@shared/agent-host'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import { SshSecretsError } from './ssh-secrets'
@@ -218,6 +219,15 @@ export async function runnableProgram(
   return file
 }
 
+/** The program the agent host found on PATH for a harness whose picked one is gone, if any. */
+export function foundProgram(
+  statuses: readonly Pick<AgentStatus, 'harnessId' | 'reason'>[],
+  harnessId: HarnessId,
+): string | null {
+  const reason = statuses.find((status) => status.harnessId === harnessId)?.reason
+  return (reason?.kind === 'cannot-run' && reason.missing?.found) || null
+}
+
 /** An absolute path on the host as a device typed it, normalized. */
 function typedPath(value: unknown, key: string, platform: Platform): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > PATH_CHARS) {
@@ -252,7 +262,12 @@ export interface AdminRemote {
   /** The request of a device of the account that waits now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null
   /** An answer to it from the paired device named `by`: true when it was the first and counted. */
-  answerDiscovery(requestId: number, add: boolean, name: string, by: string): Promise<boolean>
+  answerDiscovery(
+    requestId: number,
+    add: boolean,
+    name: string,
+    by: DiscoveryApprover,
+  ): Promise<boolean>
   /**
    * Keeps the calling device's own host as a host of this computer's client; `unsupported` where
    * there is none, as under the daemon, and null when it could not be kept.
@@ -301,6 +316,8 @@ export interface AdminSharing {
   openLink(id: unknown): Promise<SharingOpenResult>
   visitors(id: unknown): Promise<number | null>
   unpublish(id: unknown): Promise<SharingResult>
+  openPage(ref: unknown): Promise<SharingOpenResult>
+  stopPage(ref: unknown): Promise<SharingResult>
   setAuto(enabled: unknown): SharingResult
 }
 
@@ -319,6 +336,7 @@ export interface AdminThemes {
     select: ThemeSelect,
   ): Promise<ThemeMarketplaceInstallResult>
   readPackageCss?(id: string): Promise<string | null>
+  readComponents?(id: string): Promise<ThemeComponentSource[]>
   readTweakCss?(id: string): Promise<string>
   readPackageAssetBytes?(
     id: string,
@@ -357,6 +375,8 @@ export interface AdminUpdates {
   ): UpdateStatus
   revokeRemoteDevice?(deviceId: string): void
   dismiss(): void
+  /** Skips a version on this computer, or with null stops skipping. */
+  skip?(version: string | null): UpdateStatus
   releaseNotes?(version: unknown, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
   releaseNotesRange?(
     version: unknown,
@@ -385,7 +405,6 @@ export interface AdminDiagnostics {
 export interface AdminStorage {
   scan(): Promise<StorageScanResult>
   clean(categories: readonly CleanableStorageCategoryId[]): Promise<StorageCleanResult>
-  pruneArchivedBotWork?(options?: ArchivedBotWorkPruneOptions): Promise<ArchivedBotWorkPruneResult>
 }
 
 export interface HostAdminDeps {
@@ -416,7 +435,9 @@ export interface HostAdminDeps {
   themes: AdminThemes
   /** The Marketplace's keys, which check an untrusted patch themselves. */
   marketKeys: {
-    set(patch: unknown): Promise<MarketKeyState>
+    set(patch: unknown, from: string): Promise<MarketKeyState>
+    /** Makes a change of the settings for a device, which then knows where servers went by it. */
+    editedBy<T>(from: string, edit: () => T): T
     setAgentEnv(agentId: string, variable: string, value: string | null): Promise<void>
   }
   /** Host-local Managed SSH Servers vault; optional for hosts or tests without it. */
@@ -689,7 +710,14 @@ export class HostAdmin {
         sessionId: message.sessionId,
         title,
         body,
+        ...(message.parts ? { parts: message.parts } : {}),
+        ...(message.agentId !== undefined ? { agentId: message.agentId } : {}),
+        ...(message.changedFiles !== undefined ? { changedFiles: message.changedFiles } : {}),
+        ...(message.backgroundTasks !== undefined
+          ? { backgroundTasks: message.backgroundTasks }
+          : {}),
         ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
+        ...(message.reminder ? { reminder: message.reminder, soundScenario: 'approval' } : {}),
       }
     }
     if (message.titleTemplate) attention.titleTemplate = message.titleTemplate
@@ -819,6 +847,9 @@ export class HostAdmin {
 
   private async run(deviceId: string, method: HostAdminMethod, params: unknown): Promise<unknown> {
     const { settings, agentFolders, platform, remote } = this.deps
+    if (settings.unread && method.startsWith('settings.') && method !== 'settings.get') {
+      throw new AdminError('unavailable', t('hostAdmin.settingsUnread'))
+    }
     switch (method) {
       case 'settings.get':
         return this.hostPart()
@@ -854,7 +885,7 @@ export class HostAdmin {
         await assertSafeScratchSettingsOnDisk(merged, validated, {
           userDataPath: settings.dataPath,
         })
-        settings.update(record)
+        this.deps.marketKeys.editedBy(deviceId, () => settings.update(record))
         return this.hostPart()
       }
       case 'settings.addAgent': {
@@ -903,7 +934,7 @@ export class HostAdmin {
         return this.hostPart()
       }
       case 'marketplace.setKeys':
-        return this.deps.marketKeys.set(fields(params).patch)
+        return this.deps.marketKeys.set(fields(params).patch, deviceId)
       case 'marketplace.setAgentEnv': {
         const { agentId, variable, value } = fields(params)
         if (
@@ -969,7 +1000,7 @@ export class HostAdmin {
         }
         const { requestId, add, name } = fields(params)
         if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
-        const by = this.deviceNamed(deviceId)
+        const by = { id: deviceId, name: this.deviceNamed(deviceId) }
         const counted = await remote.answerDiscovery(
           pairingCode(requestId),
           add,
@@ -1000,6 +1031,8 @@ export class HostAdmin {
         }
         return (await remote.removeDevice(targetId)) ? null : 'not_removed'
       }
+      case 'remote.disconnectDevice':
+        throw new AdminError('forbidden', t('hostAdmin.disconnectHostOnly'))
       case 'remote.activity':
         return remote.activity(deviceIdArg(fields(params).id))
       case 'remote.reset':
@@ -1129,6 +1162,10 @@ export class HostAdmin {
         return this.sharing().visitors(fields(params).id)
       case 'sharing.unpublish':
         return this.sharing().unpublish(fields(params).id)
+      case 'sharing.openPage':
+        return this.sharing().openPage(fields(params).ref)
+      case 'sharing.stopPage':
+        return this.sharing().stopPage(fields(params).ref)
       case 'sharing.setAuto':
         return this.sharing().setAuto(fields(params).enabled)
       case 'updates.status': {
@@ -1253,6 +1290,16 @@ export class HostAdmin {
       case 'updates.dismiss':
         this.updates().dismiss()
         return null
+      case 'updates.skip': {
+        const { version } = fields(params)
+        const updates = this.requireUpdatePermission(deviceId)
+        const target = version === null ? null : skipTarget(version, updates.getStatus().current)
+        if (version !== null && !target) {
+          throw invalid('"version" must be null or a release version newer than the running one')
+        }
+        if (!updates.skip) throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+        return updates.skip(target)
+      }
       case 'updates.releaseNotes': {
         const record = fields(params)
         const version = normalizeReleaseVersion(record.version)
@@ -1431,6 +1478,11 @@ export class HostAdmin {
         const { id } = fields(params)
         if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
         return (await this.deps.themes.readPackageCss?.(id)) ?? null
+      }
+      case 'themes.components': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        return (await this.deps.themes.readComponents?.(id)) ?? []
       }
       case 'themes.readTweakCss': {
         const { id } = fields(params)
@@ -1920,23 +1972,6 @@ export class HostAdmin {
           throw invalid('categories must be a non-empty list of cleanable storage categories')
         }
         return this.deps.storage.clean(categories)
-      }
-      case 'storage.pruneArchivedBotWork': {
-        if (!this.deps.storage?.pruneArchivedBotWork) {
-          throw new AdminError('unavailable', t('hostAdmin.noStorage'))
-        }
-        let options: ArchivedBotWorkPruneOptions | undefined
-        if (params !== undefined) {
-          const obj = fields(params)
-          if (obj.retentionDays !== undefined) {
-            const days = parseArchivedBotWorkRetentionDays(obj.retentionDays)
-            if (days === null) {
-              throw invalid('retentionDays must be an integer between 1 and 365')
-            }
-            options = { retentionDays: days }
-          }
-        }
-        return this.deps.storage.pruneArchivedBotWork(options)
       }
     }
   }

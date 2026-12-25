@@ -51,7 +51,7 @@
         egress: .internalOnly, recovery: recovery)
     }
 
-    private static var server: ServerInstance {
+    static var server: ServerInstance {
       var server = ServerInstance.company(from: discovery(), origin: origin, pinnedCertificate: pin)
       server.lastVerifiedAt = .now.addingTimeInterval(-3 * 3600)
       return server
@@ -78,7 +78,7 @@
     }
 
     /// Two computers as they were left on the official service.
-    private static var ownComputers: [KnownHost] {
+    static var ownComputers: [KnownHost] {
       [("MacBook Pro", "darwin"), ("build-box", "linux")].map { name, platform in
         KnownHost(
           name: name, publicKey: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation, addresses: [],
@@ -94,6 +94,7 @@
       let official = kind == "team" || kind == "add"
       app.stageGalleryInstances(
         [.official(), server], activeId: official ? ServerInstance.officialId : server.id, ownComputers: ownComputers)
+      app.teams.stage([])
       if kind == "add" {
         stageAdding(app, state)
       } else if !official {
@@ -174,8 +175,8 @@
       }
     }
 
-    private static func account(on server: ServerInstance) -> SignedInAccount {
-      let person = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true ? "林晓" : "Robin Lin"
+    static func account(on server: ServerInstance) -> SignedInAccount {
+      let person = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true ? "林晓" : "Lin Xiao"
       return SignedInAccount(
         profile: AccountProfile(id: "u_8f31a2c904e1", email: "oidc@oidc.invalid", name: person, avatarURL: nil),
         subscription: "self-hosted", plan: nil, usage: nil, instanceId: server.instanceId, instanceAdmin: true)

@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.app
 import android.content.Context
 import android.content.RestrictionsManager
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.SystemClock
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.share.FilePendingBotShareStorage
@@ -10,6 +11,8 @@ import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
 import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
+import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentStorage
+import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetchResult
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
@@ -36,8 +39,10 @@ import com.anzhiyu.yuyucode.kit.instance.InstanceTlsClientFactory
 import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.client.PictureStore
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
 import com.anzhiyu.yuyucode.kit.model.DraftStore
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.SiteIconStore
 import com.anzhiyu.yuyucode.kit.remote.DeviceKeyStore
 import com.anzhiyu.yuyucode.kit.remote.KnownHostStore
@@ -45,12 +50,14 @@ import com.anzhiyu.yuyucode.kit.remote.RelayPreference
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
+import com.anzhiyu.yuyucode.kit.teams.ServerTeams
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /** Process-local external-link egress hook kept in sync with the active server instance policy. */
 object InstanceExternalLinkPolicy {
@@ -74,7 +81,7 @@ data class PendingCertificateChange(
  * Owns its own hardware-backed Keystore vault, account state, paired hosts, offline cache,
  * drafts, shares waiting for Bots, avatars, favicons, relay regions, and egress-guarded HTTP fetchers.
  */
-class InstanceScope(
+class InstanceScope internal constructor(
     val instance: ServerInstance,
     val layout: InstanceStorageLayout,
     val policyProvider: () -> EffectiveInstancePolicy,
@@ -85,7 +92,9 @@ class InstanceScope(
     val deviceKeyStore: DeviceKeyStore,
     val knownHostStore: KnownHostStore,
     val deviceCache: DeviceCache,
+    val pictures: PictureStore,
     val drafts: DraftStore,
+    internal val newSessionDrafts: NewSessionDrafts,
     val pendingBotShares: PendingBotShareStore,
     val siteIcons: SiteIconStore,
     val accountAvatars: AccountAvatarStore,
@@ -93,8 +102,15 @@ class InstanceScope(
     val accountService: AccountService,
     val account: YuyuAccount,
     val regions: RelayRegionService,
+    /** Null where the app has no teams. */
+    val teams: ServerTeams?,
     private val pinnedClient: OkHttpClient?,
 ) {
+    /** Reads and shows this server's teams until it is cancelled. */
+    suspend fun followTeams() {
+        teams?.follow(ServerTeams.Line(account, accountFetcher))
+    }
+
     /** Drops the company server's idle connections, which a change of network leaves dead. */
     fun evictConnections() {
         pinnedClient?.connectionPool?.evictAll()
@@ -134,7 +150,9 @@ class InstanceScope(
  */
 private class ServerStores(
     val deviceCache: DeviceCache,
+    val pictures: PictureStore,
     val drafts: DraftStore,
+    val newSessionDrafts: NewSessionDrafts,
     val pendingBotShares: PendingBotShareStore,
     /** The sign-in to a company server, whose refresh token must never be used by two at once. */
     val companySession: CompanySession?,
@@ -142,7 +160,9 @@ private class ServerStores(
     /** Leaves the disk alone from now on, whoever still holds one of these. */
     fun stopWriting() {
         deviceCache.stopWriting()
+        pictures.stopWriting()
         drafts.stopWriting()
+        newSessionDrafts.store.stopWriting()
         pendingBotShares.close()
         companySession?.close()
     }
@@ -167,6 +187,8 @@ class InstanceManager(
     private val clientVersionProvider: () -> String = { effectiveClientVersion() },
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val vaultFactory: AndroidInstanceSecretStoreFactory = AndroidInstanceSecretStoreFactory(context),
+    /** Without teams no server is asked about any, and nothing is kept of them. */
+    private val hasTeams: Boolean = YuyuBrand.TEAM_INSTANCES,
     private val log: (String) -> Unit = {},
 ) {
     /**
@@ -183,6 +205,9 @@ class InstanceManager(
     )
 
     private val storesByServer = HashMap<String, ServerStores>()
+
+    /** One each for as long as the app runs, as two could undo each other's work on the disk. */
+    private val teamsByServer = ConcurrentHashMap<String, ServerTeams>()
 
     init {
         // The app may have ended before a removed server's data was gone, or written some of it again since.
@@ -260,6 +285,22 @@ class InstanceManager(
         }.getOrDefault(emptyList())
     }
 
+    /** The teams on [server], in use or not. Null without teams, and while the saved servers are lost. */
+    fun teamsOf(server: ServerInstance): ServerTeams? {
+        if (!hasTeams || server.isRecoveryBlocked) return null
+        return teamsByServer.getOrPut(server.key) {
+            val layout = layoutFor(server.key)
+            ServerTeams(
+                server = server,
+                directory = layout.teamsDir,
+                secrets = vaultFactory.teamStoreFor(layout),
+                model = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
+                nowMs = nowMs,
+                log = log,
+            )
+        }
+    }
+
     /** Builds a fully isolated [InstanceScope] bound strictly to [instance]. */
     fun createScope(instance: ServerInstance): InstanceScope {
         val layout = layoutFor(instance.key)
@@ -283,7 +324,18 @@ class InstanceManager(
         val stores = storesByServer.getOrPut(instance.key) {
             ServerStores(
                 deviceCache = DeviceCache(layout.deviceCacheDir),
+                pictures = PictureStore(
+                    root = layout.picturesDir,
+                    sharingLimit = { InstanceStorageLayout.allPicturesDirs(context.cacheDir) },
+                ),
                 drafts = DraftStore(layout.draftsDir),
+                newSessionDrafts = NewSessionDraftStore(layout.newSessionDraftsDir).let { store ->
+                    NewSessionDrafts(
+                        store = store,
+                        storage = AndroidNewSessionAttachmentStorage(context, store.filesFolder),
+                        scope = scope,
+                    )
+                },
                 pendingBotShares = PendingBotShareStore(
                     storage = FilePendingBotShareStorage(File(layout.filesRoot, PENDING_BOT_SHARES_FILENAME)),
                     uncertainDeliveryMessage =
@@ -456,7 +508,9 @@ class InstanceManager(
             deviceKeyStore = deviceKeyStore,
             knownHostStore = knownHostStore,
             deviceCache = stores.deviceCache,
+            pictures = stores.pictures,
             drafts = stores.drafts,
+            newSessionDrafts = stores.newSessionDrafts,
             pendingBotShares = stores.pendingBotShares,
             siteIcons = siteIcons,
             accountAvatars = accountAvatars,
@@ -464,6 +518,7 @@ class InstanceManager(
             accountService = accountService,
             account = account,
             regions = regions,
+            teams = teamsOf(instance),
             pinnedClient = pinnedOkHttp,
         )
     }
@@ -501,6 +556,7 @@ class InstanceManager(
         if (instanceKey == ServerInstance.OFFICIAL_KEY || registry.findByKey(instanceKey) != null) return false
         val layout = layoutFor(instanceKey)
         storesByServer.remove(instanceKey)?.stopWriting()
+        teamsByServer.remove(instanceKey)?.close()
         vaultFactory.destroyVault(layout)
         runCatching { context.deleteSharedPreferences(layout.prefsName) }
         return layout.deleteCompanyData()

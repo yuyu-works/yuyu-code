@@ -4,6 +4,7 @@ import {
   ArrowUpRight01Icon,
   Copy01Icon,
   Delete02Icon,
+  Edit02Icon,
   PlayIcon,
   StopCircleIcon,
   Tick02Icon,
@@ -17,7 +18,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from '@renderer/components/ui
 import type { MenuActions } from './menu-items'
 import { routineUnseenKind } from './signal'
 
-/** The same actions as a context menu's items. */
+/** The same actions as a context menu's items. A routine's page renames it with `onRename`. */
 export function RoutineMenuItems({
   routine,
   onOpen,
@@ -26,10 +27,14 @@ export function RoutineMenuItems({
   onMarkRead,
   onStopRun,
   onRunNow,
+  onRename,
   onDuplicate,
   onToggle,
   onDelete,
-}: { routine: RoutineView } & MenuActions) {
+}: {
+  routine: RoutineView
+  onRename?: () => void
+} & MenuActions) {
   const { t } = useTranslation('routines')
   const hasMarkRead = !!(onMarkRead && routineUnseenKind(routine) !== null)
   const hasRunningView = !!(routine.activeRun?.sessionId && onViewRun)
@@ -43,6 +48,7 @@ export function RoutineMenuItems({
     hasRunningStop ||
     hasLastRunView ||
     hasRunNow ||
+    onRename ||
     onDuplicate ||
     onToggle
   )
@@ -82,6 +88,12 @@ export function RoutineMenuItems({
         <DropdownMenuItem onClick={onRunNow}>
           <Icon icon={PlayIcon} size={15} />
           {t('routine.runNow')}
+        </DropdownMenuItem>
+      )}
+      {onRename && (
+        <DropdownMenuItem onClick={onRename}>
+          <Icon icon={Edit02Icon} size={15} />
+          {t('routine.rename')}
         </DropdownMenuItem>
       )}
       {onDuplicate && (

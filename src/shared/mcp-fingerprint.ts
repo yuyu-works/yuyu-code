@@ -2,7 +2,12 @@ export type McpEndpoint =
   | { type: 'http' | 'sse'; url: string }
   | { type: 'stdio'; command: string; args: readonly string[] }
 
-const NPX_PACKAGE = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@[^/\\\s]+)?$/i
+/**
+ * A package as `npx` takes it, with its version or without. `a@npm:b` is another package, and
+ * `a@.` and `a@b.tgz` are a folder and a file.
+ */
+export const NPX_PACKAGE =
+  /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@(?!\.|.*\.(?:tgz|tar|tar\.gz)$)[^/\\\s:]+)?$/i
 
 /**
  * Compares a library spec or session endpoint by where it connects or what it starts.

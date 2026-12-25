@@ -7,16 +7,19 @@ struct PairingCover: ViewModifier {
   @Environment(AppModel.self) private var app
   @Binding var request: PairingStart?
   var onboarding: OnboardingWay?
+  /// Right as the page that says the computer was added is done with, before `close`.
+  var added: () -> Void = {}
   let close: () -> Void
 
   func body(content: Content) -> some View {
     let presented = Binding(get: { request != nil }, set: { if !$0 { request = nil } })
     content.fullScreenCover(isPresented: presented) {
       if let start = request {
-        PairingView(app: app, start: start, onboarding: onboarding) {
+        PairingView(app: app, start: start, onboarding: onboarding, added: added) {
           if request?.id == start.id { close() }
         }
         .id(start.id)
+        .progressViewStyle(.dots)
         .modifier(PairingDeviceReview(active: request != nil))
       }
     }
@@ -47,18 +50,28 @@ private struct PairingDeviceReview: ViewModifier {
 /// Adding a host from the welcome pages or the tabs. External links always start in review.
 private struct PairingView: View {
   @State private var model: PairingModel
+  /// The code that was scanned was for a team. Those pages close this cover.
+  @State private var isForTeam = false
   private let onboarding: OnboardingWay?
+  /// Right as the page that says the computer was added is done with, before `close`.
+  private let added: () -> Void
   private let close: () -> Void
 
-  init(app: AppModel, start: PairingStart, onboarding: OnboardingWay? = nil, close: @escaping () -> Void) {
+  init(
+    app: AppModel, start: PairingStart, onboarding: OnboardingWay? = nil, added: @escaping () -> Void = {},
+    close: @escaping () -> Void
+  ) {
     _model = State(initialValue: PairingModel(app: app, start: start))
     self.onboarding = onboarding
+    self.added = added
     self.close = close
   }
 
   var body: some View {
     ZStack {
       switch model.step {
+      case .scanning where isForTeam || model.app.teams.flow != nil:
+        TeamFlowPages(closed: cancel).onAppear { isForTeam = true }
       case .review(let request):
         if case .review(let preview) = request.action {
           PairingReview(
@@ -91,7 +104,10 @@ private struct PairingView: View {
       case .failed(let error):
         PairingFailureView(model: model, error: error, close: cancel)
       case .added(let host):
-        AddedHostView(host: host, onboarding: onboarding, done: close)
+        AddedHostView(host: host, onboarding: onboarding) {
+          added()
+          close()
+        }
       }
     }
     .yuyuProtectedSurface()

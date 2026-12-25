@@ -3,7 +3,9 @@
 // whole release. Nothing here reaches a keychain, Apple or GitHub.
 
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,6 +19,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
+import { checkBlockMap } from '../../../tools/yuyu/block-map.mjs'
 import { KETTU_KEYS } from '../../../tools/yuyu/kettu-keys.mjs'
 import {
   checkMarketKey,
@@ -31,8 +34,10 @@ import {
   HIGHLIGHTS,
   highlightsFolder,
   highlightsOf,
+  joinParts,
   RECORD,
   releaseFiles,
+  setupName,
   SUMS,
   sumsOf,
   versionsOf,
@@ -50,6 +55,7 @@ import {
 } from '../../../tools/yuyu/release.mjs'
 import { plainFeed } from '../../../tools/yuyu/release-sign.mjs'
 import {
+  makeBlockMap,
   makeBuild,
   makeStandIns,
   RUN,
@@ -144,12 +150,28 @@ describe('the files of a run', () => {
 
   it('are refused when one has another hash', async () => {
     const { part, take } = await downloaded()
-    const [setup, feed] = buildParts(versionsOf(VERSION))['win-x64']!
-    writeFileSync(path.join(part, setup!), 'another installer')
+    const names = buildParts(versionsOf(VERSION))['win-x64']!
+    const setup = path.join(part, names[0]!)
+    writeFileSync(setup, 'another installer')
     await expect(take()).rejects.toThrow('not the ones its SHA256SUMS lists')
-    // Nor do checksums that were changed with it help.
-    writeFileSync(path.join(part, SUMS), await sumsOf(part, [setup!, feed!]))
-    await expect(take()).rejects.toThrow(`win-x64/${setup} is not the file run ${RUN} built`)
+    // Nor do a block map and checksums that were changed with it help.
+    await makeBlockMap(setup)
+    writeFileSync(path.join(part, SUMS), await sumsOf(part, names))
+    await expect(take()).rejects.toThrow(`win-x64/${names[0]} is not the file run ${RUN} built`)
+  })
+
+  it('are refused when a Windows installer has the block map of the other one', async () => {
+    const { parts } = await makeBuild(tempDir(), { version: VERSION, commit: COMMIT })
+    const [arm64, x64] = ['arm64', 'x64'].map((arch) =>
+      path.join(parts, artifactName(`win-${arch}`), `${setupName(VERSION, arch)}.blockmap`),
+    )
+    copyFileSync(arm64!, x64!)
+    const part = path.dirname(x64!)
+    const names = buildParts(versionsOf(VERSION))['win-x64']!
+    writeFileSync(path.join(part, SUMS), await sumsOf(part, names))
+    await expect(joinParts(VERSION, COMMIT, parts)).rejects.toThrow(
+      `${path.basename(x64!)} is not the block map of ${names[0]}`,
+    )
   })
 
   it('are refused when one is missing, or one too many is there', async () => {
@@ -185,6 +207,41 @@ describe('the files of a run', () => {
     const [first, second] = joined.files
     const swapped = [first, { ...second, sha512: first.sha512 }]
     await expect(check({ ...joined, files: swapped })).rejects.toThrow('does not describe')
+  })
+})
+
+describe('the block map of an installer', () => {
+  /** An installer of several blocks beside the map electron-builder makes of it. */
+  async function installer(size = 200_000): Promise<string> {
+    const file = path.join(tempDir(), 'setup.exe')
+    writeFileSync(file, randomBytes(size))
+    await makeBlockMap(file)
+    return file
+  }
+
+  it('is taken as electron-builder makes it', async () => {
+    for (const size of [1, 128, 129, 200_000]) await checkBlockMap(await installer(size))
+  })
+
+  it('is refused once one byte of the installer or of the map is another', async () => {
+    for (const changed of ['setup.exe', 'setup.exe.blockmap']) {
+      const file = await installer()
+      const bytes = readFileSync(path.join(path.dirname(file), changed))
+      bytes[bytes.length >> 1]! ^= 1
+      writeFileSync(path.join(path.dirname(file), changed), bytes)
+      await expect(checkBlockMap(file)).rejects.toThrow(
+        'setup.exe.blockmap is not the block map of setup.exe',
+      )
+    }
+  })
+
+  it('is refused when it is of another installer, also of one as large', async () => {
+    for (const size of [200_000, 200_001]) {
+      const other = await installer(size)
+      await expect(checkBlockMap(await installer(), `${other}.blockmap`)).rejects.toThrow(
+        'setup.exe.blockmap is not the block map of setup.exe',
+      )
+    }
   })
 })
 
@@ -690,7 +747,7 @@ describe.runIf(process.platform === 'darwin')('a whole release', () => {
       env: { ...process.env, TMPDIR: temp },
     })
     expect(output).toContain('Kept programs-notarized from the run before')
-    expect(output).toContain('Uploading 40 of 45 files to the draft')
+    expect(output).toContain('Uploading 42 of 47 files to the draft')
     expect(output).toContain('The rehearsal passed')
     expect(execFileSync('ls', [temp], { encoding: 'utf8' })).not.toContain('yuyu-release')
   }, 300_000)

@@ -1,4 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactElement } from 'react'
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ComputerIcon, FolderOpenIcon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -31,7 +33,7 @@ import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
-import { isAway, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
+import { isAway, useLocalHostLabel, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import {
   activeProjects,
@@ -43,7 +45,6 @@ import {
 import { chooseNewSessionProject } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { projectNameHints } from '../project-names'
-import { HostFolderDialog } from './host-folder-dialog'
 import {
   BOT_COLLAPSED_LIMIT,
   BOT_ITEM,
@@ -59,6 +60,10 @@ import {
   type NewSessionBotTarget,
   type ProjectGroup,
 } from './project-menu-model'
+
+const HostFolderDialog = lazySoon(() =>
+  import('./host-folder-dialog').then((module) => ({ default: module.HostFolderDialog })),
+)
 
 const EMPTY_BOTS: Readonly<Record<string, BotView>> = {}
 const EMPTY_HOMES: Readonly<Record<string, string | null>> = {}
@@ -81,6 +86,8 @@ export function ProjectMenu({
   chip = false,
   host,
   disabled = false,
+  trigger,
+  align,
 }: {
   project: Project | null
   noProject: boolean
@@ -95,6 +102,10 @@ export function ProjectMenu({
   /** Lists only this host's projects, null being this computer, as the chosen host's. */
   host?: string | null
   disabled?: boolean
+  /** The caller's own button, which says the project itself. */
+  trigger?: ReactElement
+  /** Horizontal alignment of the popup relative to the button. */
+  align?: 'start' | 'center' | 'end'
 }) {
   const { t } = useTranslation('session')
   const choose = onChoose ?? chooseNewSessionProject
@@ -166,13 +177,12 @@ export function ProjectMenu({
     !!host &&
     listed.length === 0 &&
     !hosts.some((h) => h.id === host && h.connection.state === 'online')
-  const Trigger = chip ? ComboboxPrimitive.Trigger : ComboboxTrigger
+  const Trigger = chip || trigger ? ComboboxPrimitive.Trigger : ComboboxTrigger
   const [browsing, setBrowsing] = useState<{ hostId: string; open: boolean } | null>(null)
   if (disabled && browsing?.open) setBrowsing((b) => (b ? { ...b, open: false } : b))
+  const selfName = useLocalHostLabel(t('newSession.thisComputer'))
   const hostName = (hostId: string | null) =>
-    hostId === null
-      ? t('newSession.thisComputer')
-      : (hosts.find((h) => h.id === hostId)?.name ?? hostId)
+    hostId === null ? selfName : (hosts.find((h) => h.id === hostId)?.name ?? hostId)
   const projectHost = project ? hostOfPath(project.path) : null
   const openProjectShortcut = useFormattedShortcut('openProject')
   const label = (value: string) => {
@@ -304,10 +314,12 @@ export function ProjectMenu({
         })
       }
     >
-      {/* The tray's link names the target alone, without the select's chevron. */}
+      {/* The tray's link names the target alone, without the select's chevron; what a caller's own
+          button holds stands in the place of the names below. */}
       <Trigger
         render={
-          chip ? (
+          trigger ??
+          (chip ? (
             <button
               type="button"
               aria-label={triggerAriaLabel}
@@ -322,7 +334,7 @@ export function ProjectMenu({
               title={triggerTitle}
               className="min-w-13 shrink-10 gap-1 px-2.25 text-control font-normal has-data-[icon=inline-end]:pr-2.25"
             />
-          )
+          ))
         }
       >
         {selectedBot ? (
@@ -369,7 +381,11 @@ export function ProjectMenu({
           </>
         )}
       </Trigger>
-      <ComboboxContent sideOffset={8} className="kettu-project-menu flex w-70 max-w-80 flex-col">
+      <ComboboxContent
+        sideOffset={8}
+        align={align}
+        className="kettu-project-menu flex w-70 max-w-80 flex-col"
+      >
         <ComboboxInput
           className="shrink-0"
           showTrigger={false}
@@ -574,26 +590,28 @@ export function ProjectMenu({
           ))}
         </div>
       </ComboboxContent>
-      <HostFolderDialog
-        hostId={browsing?.hostId ?? null}
-        open={!disabled && (browsing?.open ?? false)}
-        onOpenChange={(nextOpen) =>
-          setBrowsing((b) => (b ? { ...b, open: !disabled && nextOpen } : b))
-        }
-        onOpened={(path) => {
-          setBrowsing((b) => (b ? { ...b, open: false } : b))
-          if (!disabled) choose(path)
-        }}
-        onNoProject={
-          !onChoose || host !== undefined
-            ? () => {
-                const targetHost = browsing?.hostId ?? host ?? null
-                setBrowsing((b) => (b ? { ...b, open: false } : b))
-                if (!disabled) selectNoProject(targetHost)
-              }
-            : undefined
-        }
-      />
+      <PartBoundary>
+        <HostFolderDialog
+          hostId={browsing?.hostId ?? null}
+          open={!disabled && (browsing?.open ?? false)}
+          onOpenChange={(nextOpen) =>
+            setBrowsing((b) => (b ? { ...b, open: !disabled && nextOpen } : b))
+          }
+          onOpened={(path) => {
+            setBrowsing((b) => (b ? { ...b, open: false } : b))
+            if (!disabled) choose(path)
+          }}
+          onNoProject={
+            !onChoose || host !== undefined
+              ? () => {
+                  const targetHost = browsing?.hostId ?? host ?? null
+                  setBrowsing((b) => (b ? { ...b, open: false } : b))
+                  if (!disabled) selectNoProject(targetHost)
+                }
+              : undefined
+          }
+        />
+      </PartBoundary>
     </Combobox>
   )
 }
@@ -612,8 +630,9 @@ function HostProjects({
 }) {
   const { t } = useTranslation('session')
   const host = useOtherHost(group.hostId ?? null)
+  const selfName = useLocalHostLabel(t('newSession.thisComputer'))
   const away = isAway(host?.connection ?? null)
-  const name = group.hostId === null ? t('newSession.thisComputer') : (host?.name ?? '')
+  const name = group.hostId === null ? selfName : (host?.name ?? '')
   return (
     <ComboboxGroup items={group.items} className="contents">
       {showSeparator && <ComboboxSeparator className="shrink-0" />}

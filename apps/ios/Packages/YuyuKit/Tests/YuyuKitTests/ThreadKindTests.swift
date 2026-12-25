@@ -185,3 +185,94 @@ private let warned: JSONValue = [
     #expect(try JSONValue(encoding: content) == .array(refs))
   }
 }
+
+@Suite struct ExtensionChangeEntries {
+  private func read(_ fields: [String: JSONValue]) -> ExtensionChangeEntry? {
+    var json: JSONObject = [
+      "kind": "extension_change", "id": "e:9", "action": "install", "install": nil, "items": [], "restore": nil,
+      "expiresAt": 1_700_000_600_000, "outcome": nil, "after": nil,
+    ]
+    for (key, value) in fields { json[key] = value }
+    if case .extensionChange(let change) = ThreadEntry(json: json) { return change }
+    return nil
+  }
+
+  private let plugin: JSONValue = [
+    "kind": "plugin", "installedId": nil, "listingId": "l1", "name": "formatter", "title": "Formatter",
+    "publisher": "kettu-labs", "trust": "official", "sourceKind": "github", "sourceLabel": "github.com/a/b",
+    "risk": "high", "runtimeTier": 3, "counts": ["skills": 2],
+    "servers": [["name": "fmt", "type": "stdio", "runs": "npx fmt"]],
+    "permissions": [["permission": "sessions.content", "risk": "high"]], "hasHooks": true,
+  ]
+
+  @Test func readsAnInstallWaitingForTheUser() throws {
+    let change = try #require(read(["install": plugin]))
+    let install = try #require(change.install)
+    #expect(change.outcome == nil && !change.canUndo)
+    #expect(install.kind == .plugin && install.trust == .official && install.unreviewed)
+    #expect(install.runtimeTier == 3 && install.counts?.skills == 2 && install.hasHooks)
+    #expect(install.servers.first?.runs == "npx fmt")
+    #expect(install.permissions == ["sessions.content"])
+  }
+
+  @Test func readsSwitchesAndEachOutcome() throws {
+    let items: JSONValue = [
+      ["kind": "skill", "id": "s1", "title": "Notes", "field": "enabled", "from": true, "to": false],
+      ["kind": "theme", "id": "t1", "title": "Dusk", "field": "theme", "from": "Kettu", "to": "Dusk"],
+    ]
+    func done(_ outcome: JSONValue, restore: JSONValue = [["kind": "theme_active", "from": "a", "to": "b"]])
+      -> ExtensionChangeEntry?
+    {
+      read(["action": "switch", "items": items, "restore": restore, "outcome": outcome])
+    }
+    let change = try #require(done(["kind": "done"]))
+    #expect(change.items[0].to == .on(false) && change.items[1].to == .word("Dusk"))
+    #expect(change.canUndo)
+    #expect(done(["kind": "done", "undone": true])?.canUndo == false)
+    #expect(done(["kind": "done", "stale": true])?.canUndo == false)
+    #expect(done(["kind": "done"], restore: nil)?.canUndo == false)
+    #expect(done(["kind": "failed", "message": "No"])?.outcome == .failed(message: "No"))
+    #expect(done(["kind": "expired"])?.outcome == .expired)
+  }
+
+  @Test func leavesWhatItCannotReadToTheHostOnlyCard() {
+    #expect(read(["install": plugin, "outcome": ["kind": "later"]]) == nil)
+    #expect(read([:]) == nil)
+  }
+
+  @Test func waitingExtensionChangeIsListedInInboxAndNotBatchEligible() throws {
+    let entry = ThreadEntry(json: [
+      "kind": "extension_change", "id": "e:9", "action": "install", "install": plugin, "items": [],
+      "restore": nil, "expiresAt": 1_700_000_600_000, "outcome": nil, "after": nil,
+    ])
+    let rows = InboxRequestRow.rows(entries: [entry], askedAt: nil, suggestions: nil, fallbackAskedAt: 1)
+    #expect(rows.map(\.entryId) == ["e:9"])
+    #expect(rows.first?.isBatchEligible == false)
+  }
+
+  @Test(arguments: [ExtensionChangeEntry.Decision.confirm, .decline])
+  func answersExtensionChange(_ decision: ExtensionChangeEntry.Decision) async throws {
+    let channel = CallRecorder()
+    let client = HostClient(channel: channel)
+    try await client.answerExtensionChange("s", entryId: "e:9", decision: decision)
+    #expect(channel.requests.last?.method == "market.answerExtensionChange")
+    #expect(channel.requests.last?.params["sessionId"] == "s")
+    #expect(channel.requests.last?.params["entryId"] == "e:9")
+    #expect(channel.requests.last?.params["decision"] == .string(decision.rawValue))
+  }
+
+  @Test func undoesExtensionChange() async throws {
+    let channel = CallRecorder()
+    let client = HostClient(channel: channel)
+    try await client.undoExtensionChange("s", entryId: "e:9")
+    #expect(channel.requests.last?.method == "market.undoExtensionChange")
+    guard case .object(let params)? = channel.requests.last?.params else {
+      Issue.record("Expected object params for market.undoExtensionChange")
+      return
+    }
+    #expect(Set(params.keys) == ["sessionId", "entryId", "locale"])
+    #expect(params["sessionId"] == "s")
+    #expect(params["entryId"] == "e:9")
+    #expect(params["locale"] == .string(YuyuBrand.showsChinese ? "zh-CN" : "en"))
+  }
+}

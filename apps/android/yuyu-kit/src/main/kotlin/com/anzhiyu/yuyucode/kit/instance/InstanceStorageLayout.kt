@@ -29,11 +29,17 @@ data class InstanceStorageLayout(
     val knownHostsFile: File,
     val deviceCacheDir: File,
     val draftsDir: File,
+    val newSessionDraftsDir: File,
     val avatarsDir: File,
     val faviconsDir: File,
     val artifactsCacheDir: File,
+    val picturesDir: File,
     val relayRegionsFile: File,
     val deviceIdDir: File,
+    /** What was read of teams. The keys to it are in a vault of their own, apart from the sign-in. */
+    val teamsDir: File,
+    val teamKeystoreAlias: String,
+    val teamVaultName: String,
 ) {
     /** Creates isolated company directories with owner-only (`0700`) POSIX permissions. */
     fun ensurePrivateDirectories() {
@@ -45,9 +51,11 @@ data class InstanceStorageLayout(
         ensurePrivateDir(noBackupRoot.parentFile)
         ensurePrivateDir(noBackupRoot)
         ensurePrivateDir(draftsDir)
+        ensurePrivateDir(newSessionDraftsDir)
         ensurePrivateDir(avatarsDir)
         ensurePrivateDir(faviconsDir)
         ensurePrivateDir(artifactsCacheDir)
+        ensurePrivateDir(picturesDir)
         ensurePrivateDir(deviceCacheDir)
     }
 
@@ -69,6 +77,15 @@ data class InstanceStorageLayout(
         private const val COMPANY_KEYSTORE_ALIAS_PREFIX = "com.anzhiyu.yuyucode.android.instance_key.v1."
         private const val COMPANY_VAULT_PREFIX = "yuyu_secure_vault_"
         private const val COMPANY_PREFS_PREFIX = "yuyu_instance_prefs_"
+        private const val TEAMS_DIRNAME = "teams"
+        private const val TEAM_KEYSTORE_ALIAS_PREFIX = "com.anzhiyu.yuyucode.android.team_key.v1."
+        private const val TEAM_VAULT_PREFIX = "yuyu_team_vault_"
+
+        private const val PICTURES_DIR = "pictures"
+
+        /** Where the servers this app has been used with keep pictures, which share one limit. */
+        fun allPicturesDirs(appCacheDir: File): List<File> =
+            (listOf(appCacheDir) + File(appCacheDir, "instances").listFiles().orEmpty()).map { File(it, PICTURES_DIR) }
 
         internal fun ensurePrivateDir(dir: File?) {
             if (dir == null) return
@@ -110,11 +127,16 @@ data class InstanceStorageLayout(
                     knownHostsFile = File(appFilesDir, "known_hosts.json"),
                     deviceCacheDir = File(appCacheDir, "kettu_device_cache"),
                     draftsDir = File(appFilesDir, "drafts"),
+                    newSessionDraftsDir = File(appFilesDir, "new-session"),
                     avatarsDir = File(appFilesDir, "account_avatars"),
                     faviconsDir = File(appCacheDir, "favicons"),
                     artifactsCacheDir = File(appCacheDir, "artifacts"),
+                    picturesDir = File(appCacheDir, PICTURES_DIR),
                     relayRegionsFile = File(appFilesDir, "relay_regions.json"),
                     deviceIdDir = appNoBackupDir,
+                    teamsDir = File(appNoBackupDir, TEAMS_DIRNAME),
+                    teamKeystoreAlias = "$TEAM_KEYSTORE_ALIAS_PREFIX$instanceKey",
+                    teamVaultName = "$TEAM_VAULT_PREFIX$instanceKey",
                 )
             }
             val instFiles = File(File(appFilesDir, "instances"), instanceKey)
@@ -131,11 +153,16 @@ data class InstanceStorageLayout(
                 knownHostsFile = File(instFiles, "known_hosts.json"),
                 deviceCacheDir = File(instCache, "device_cache"),
                 draftsDir = File(instFiles, "drafts"),
+                newSessionDraftsDir = File(instFiles, "new-session"),
                 avatarsDir = File(instFiles, "account_avatars"),
                 faviconsDir = File(instCache, "favicons"),
                 artifactsCacheDir = File(instCache, "artifacts"),
+                picturesDir = File(instCache, PICTURES_DIR),
                 relayRegionsFile = File(instFiles, "relay_regions.json"),
                 deviceIdDir = instNoBackup,
+                teamsDir = File(instNoBackup, TEAMS_DIRNAME),
+                teamKeystoreAlias = "$TEAM_KEYSTORE_ALIAS_PREFIX$instanceKey",
+                teamVaultName = "$TEAM_VAULT_PREFIX$instanceKey",
             )
         }
     }

@@ -339,34 +339,18 @@ describe('YUYU_STRINGS', () => {
       const path = [at(settings, 'sections.hosts'), at(settings, 'hosts.add.title')].join(' › ')
       expect(at(settings, 'remote.devices.emptyHint')).toContain(path)
       expect(at(settings, 'remote.pair.otherComputer')).toContain(path)
-    }
-  })
-
-  it('says to allow the app for Remote Desktop, since macOS does not list the helper', () => {
-    for (const [locale, ...names] of [
-      ['en', 'Yuyu Code', 'Screen & System Audio Recording', ...MAC_CONTROL_NAMES.en],
-      ['zh-CN', '鱼鱼 Code', '录屏与系统录音', ...MAC_CONTROL_NAMES.zh],
-    ] as const) {
-      const resources = {
-        [locale]: { marketplace: upstream(locale, 'marketplace') },
-      } as Parameters<typeof brandResources>[0]
-      const guide = at(
-        brandResources(resources)[locale].marketplace,
-        'nativePlugins.remoteDesktop.permissionsCardDesc',
-      )
-      for (const name of names) expect(guide).toContain(name)
-      expect(guide).not.toMatch(/Remote Desktop|helper|辅助程序/)
+      expect(at(settings, 'remote.pair.otherComputerLocal')).toContain(path)
     }
   })
 
   it('gives the permission to control a Mac the name its version has', () => {
     const guides = [
-      ['marketplace', 'nativePlugins.remoteDesktop.permissionsCardDesc'],
-      ['marketplace', 'nativePlugins.remoteDesktop.stepAccessibilityTitle'],
       ['session', 'computerSetup.accessibility.title'],
       ['session', 'computerSetup.accessibility.body'],
       ['settings', 'computer.accessibility.description'],
       ['settings', 'systemPermissions.accessibility.description'],
+      ['settings', 'remote.remoteDesktop.accessibility.name'],
+      ['settings', 'remote.remoteDesktop.accessibility.description'],
     ] as const
     for (const [locale, names] of [
       ['en', MAC_CONTROL_NAMES.en],
@@ -374,7 +358,7 @@ describe('YUYU_STRINGS', () => {
     ] as const) {
       const resources = {
         [locale]: Object.fromEntries(
-          ['marketplace', 'session', 'settings'].map((name) => [name, upstream(locale, name)]),
+          ['session', 'settings'].map((name) => [name, upstream(locale, name)]),
         ),
       } as Parameters<typeof brandResources>[0]
       for (const [version, shown] of [
@@ -394,6 +378,40 @@ describe('YUYU_STRINGS', () => {
             `${path} on macOS ${version}`,
           ).toEqual(shown)
           expect(text).not.toContain('{{mac')
+        }
+      }
+    }
+  })
+
+  it('gives Remote Desktop screen recording the macOS version name and points permissions at the app', () => {
+    for (const [locale, appName, oldScreen, newScreen] of [
+      ['en', 'Yuyu Code', 'Screen Recording', 'Screen & System Audio Recording'],
+      ['zh-CN', '鱼鱼 Code', '屏幕录制', '录屏与系统录音'],
+    ] as const) {
+      const resources = {
+        [locale]: { settings: upstream(locale, 'settings') },
+      } as Parameters<typeof brandResources>[0]
+      for (const [version, expected] of [
+        ['14.5', oldScreen],
+        ['15.7', newScreen],
+        [undefined, newScreen],
+      ] as const) {
+        const settings = brandResources(resources, version)[locale].settings
+        for (const path of [
+          'remote.remoteDesktop.screenRecording.name',
+          'remote.remoteDesktop.screenRecording.description',
+        ]) {
+          const text = String(at(settings, path))
+          expect(text, `${path} on macOS ${version}`).toContain(expected)
+          expect(text).not.toContain('{{mac')
+        }
+        for (const path of [
+          'remote.remoteDesktop.screenRecording.description',
+          'remote.remoteDesktop.accessibility.description',
+        ]) {
+          const text = String(at(settings, path))
+          expect(text, `${path} (${locale})`).toContain(appName)
+          expect(text).not.toMatch(/helper|辅助程序/i)
         }
       }
     }

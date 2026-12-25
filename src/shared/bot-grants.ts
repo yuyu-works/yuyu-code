@@ -24,7 +24,7 @@ import {
   type BotRequestSourceKind,
   type BotSshGrantLevel,
   type BotTemporaryGrant,
-  upgradeBotGrantLevel,
+  type BotWorkOrigin,
 } from './bots'
 import {
   effectiveModeOf,
@@ -59,6 +59,14 @@ export function minGrantLevel(
     if (level && RANK[level] < RANK[low]) low = level
   }
   return low
+}
+
+/** The lowest of the given levels, null and undefined skipped; undefined when none is left. */
+export function lowestGrantLevel(
+  ...levels: (BotGrantLevel | null | undefined)[]
+): BotGrantLevel | undefined {
+  const first = levels.find((level) => level != null)
+  return first ? minGrantLevel(first, ...levels) : undefined
 }
 
 /** The highest of the given levels; null and undefined are skipped. */
@@ -225,6 +233,27 @@ export function botWorkExecutionLevel(
   return configLevel
 }
 
+/**
+ * The level a piece of work can do now: the one it was given, or that of the mode its session is in
+ * where that goes further, such as one the user picked since. The given level is held in the mode
+ * Kettu sets for it or, for an agent it sets none for, in `ownMode`, the one the agent starts in
+ * itself. A `mode` of null says that the agent has none. Whatever is not known, the level of a mode
+ * included, counts as Full access.
+ */
+export function workLevelNow(
+  agentId: AgentId,
+  given: BotGrantLevel | null | undefined,
+  mode: string | null | undefined,
+  ownMode?: string | null,
+): BotGrantLevel {
+  if (!given || mode === undefined) return 'full'
+  if (mode === null || given === 'full') return given
+  const named = requestedModeGrantLevel(agentId, mode)
+  if (named === 'full') return 'full'
+  if (mode === (askingModeForScope(agentId, scopeLevelOf(given)) ?? ownMode)) return given
+  return maxGrantLevel(given, named ?? 'full')
+}
+
 /** Both ends of remote dispatch must agree on when a preset may replace the scope gate. */
 export function remoteBotPermissionMode(
   source: BotRequestSourceKind | undefined,
@@ -322,6 +351,35 @@ export function grantLevelOfScope(level: PermissionScope['level']): BotGrantLeve
   return level === 'edit' ? 'write' : level
 }
 
+/**
+ * What a Bot's routine runs at: its chosen mode capped to the Bot's grant for the target, or without
+ * one its scope capped to the grant, which is `BOT_WORKSPACE_LEVEL` in the Bot's own workspace.
+ */
+export function botRoutineLevel(input: {
+  permissionMode: WorkflowPermissionMode | null | undefined
+  scope: PermissionScope
+  grantLevel: BotGrantLevel
+  workspace: boolean
+}): {
+  permissionMode: WorkflowPermissionMode | null
+  level: BotGrantLevel
+  scope: PermissionScope
+} {
+  const permissionMode = capBotRoutinePermissionMode(input.permissionMode, input.grantLevel)
+  const level =
+    permissionMode !== null
+      ? grantLevelOfWorkflowPermission(permissionMode)
+      : minGrantLevel(
+          input.workspace ? BOT_WORKSPACE_LEVEL : input.grantLevel,
+          grantLevelOfScope(input.scope.level),
+        )
+  return {
+    permissionMode,
+    level,
+    scope: { level: scopeLevelOf(level === 'full' ? 'commands' : level), web: input.scope.web },
+  }
+}
+
 /** The scope a non-full level is gated by; network is not a grant, so web is always on. */
 export function scopeOfLevel(level: Exclude<BotGrantLevel, 'full'>): PermissionScope {
   return { level: scopeLevelOf(level), web: true }
@@ -378,7 +436,7 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
     } else {
       const hostId = raw.hostId === null ? null : raw.hostId.trim()
       const hostName = raw.hostName?.trim() ? { hostName: raw.hostName.trim() } : {}
-      const level = upgradeBotGrantLevel(raw.level)
+      const level = raw.level
       if (raw.kind === 'computer') {
         grant = { kind: 'computer', hostId, ...hostName, level }
       } else {
@@ -653,7 +711,7 @@ export function grantLevelForTarget(
 export type BotEntry =
   | { kind: 'owner' }
   | { kind: 'external'; maxLevel?: BotGrantLevel }
-  | { kind: 'handoff'; callerLevel: BotGrantLevel; origin?: 'owner' | 'routine' }
+  | { kind: 'handoff'; callerLevel: BotGrantLevel; origin?: BotWorkOrigin }
 
 /**
  * 返回任务来源入口允许的最高权限级别：主人及定时任务为 full，外部渠道与 Webhook 按用户配置的 `maxLevel`（缺省 read，可放开至 full），Bot 交接不超过调用方级别。

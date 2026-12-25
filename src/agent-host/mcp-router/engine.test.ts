@@ -113,6 +113,8 @@ function setup(options: {
   startMs?: number
   stderr?: string
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
+  mask?: (text: string) => string
+  status?: (error: string | null) => void
 }) {
   const answers = options.answers ?? new Answers(null)
   const opened: FakeServer[] = []
@@ -132,6 +134,8 @@ function setup(options: {
     answers,
     client: { name: 'kettu', version: '0.0.0' },
     log: options.log ?? (() => {}),
+    ...(options.mask ? { mask: options.mask } : {}),
+    ...(options.status ? { status: options.status } : {}),
     ended: () => {},
   })
   instances.push(instance)
@@ -243,6 +247,37 @@ describe('a command that waits for its first call', () => {
       error: { message: 'The server exited: Error: DATABASE_URI is not set' },
     })
     expect(opened).toHaveLength(1)
+  })
+
+  // The last line is cut in the key, which no mask would know after that.
+  const DOTS = '.'.repeat(290)
+  it.each([
+    ['ends', 'tools/call', `The server exited: ${DOTS}[key] is n…`],
+    ['does not start', 'initialize', `no [key]: ${DOTS}[key] is n…`],
+  ])('tells of no key when it %s, to its user, an agent or the log', async (_, method, reason) => {
+    const told: (string | null)[] = []
+    const { link } = setup({
+      handler: legacyServer((message, server) => {
+        if (!('method' in message && 'id' in message) || message.method !== method) return false
+        if (method === 'tools/call') void server.close()
+        else {
+          const error = { code: -32000, message: 'no fixture-key-0001' }
+          server.emit({ jsonrpc: '2.0', id: message.id, error })
+        }
+        return true
+      }),
+      stderr: `one\n${DOTS}fixture-key-0001 is not valid\n`,
+      mask: (text) => text.replaceAll('fixture-key-0001', '[key]'),
+      status: (error) => told.push(error),
+      log: (_level, message) => told.push(message),
+    })
+    const { client } = link()
+    client.deliver(initialize())
+    client.deliver(call(7))
+    await settle()
+    expect(client.answer(7)).toMatchObject({ error: { message: reason } })
+    expect(told).toContain(reason)
+    expect(JSON.stringify([told, client.got])).not.toContain('fixture')
   })
 })
 
@@ -648,6 +683,23 @@ describe('the two eras of the protocol', () => {
     expect(client.answer('c2')).toMatchObject({
       result: { content: [{ text: 'modern read_note' }] },
     })
+  })
+
+  it('opens a server that turned the new protocol down in the old one, and asks again a day later', async () => {
+    let now = 1_000
+    const answers = new Answers(null, () => now)
+    const tries = async (): Promise<number> => {
+      const { opened, link } = setup({ handler: legacyServer(), answers })
+      const { client } = link()
+      client.deliver(call('c1', 'live', { _meta: { [META_VERSION]: MODERN_VERSION } }))
+      await settle()
+      expect(client.answer('c1')).toMatchObject({ result: { content: [{ text: 'called live' }] } })
+      return opened[0]!.requests('server/discover').length
+    }
+    expect(await tries()).toBe(1)
+    expect(await tries()).toBe(0)
+    now += 24 * 60 * 60 * 1000
+    expect(await tries()).toBe(1)
   })
 
   it('falls back to legacy and strips modern _meta when a slow legacy server ignores server/discover', async () => {

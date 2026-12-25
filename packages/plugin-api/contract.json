@@ -42,14 +42,14 @@
       "host": "desktop"
     },
     "yuyu.files@1": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "platform": 2,
       "type": "PluginFilesPickInput",
       "host": "desktop"
     },
     "yuyu.media@1": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "platform": 2,
       "type": "PluginMediaRef",
@@ -288,7 +288,9 @@
       "since": "0.2.6",
       "stability": "trial",
       "scope": "installation",
-      "require": { "access": "read" },
+      "require": {
+        "access": "read"
+      },
       "limit": "settings.secretBytes"
     },
     "yuyu.jobs.submit": {
@@ -302,21 +304,21 @@
       "scope": "originatingAction"
     },
     "yuyu.files.pick": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "confirmation": "systemPicker",
       "scope": "originatingAction",
       "limit": "media"
     },
     "yuyu.media.describe": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "allOf": ["yuyu.files.pick"],
       "scope": "page",
       "limit": "media.items"
     },
     "yuyu.media.release": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "allOf": ["yuyu.files.pick"],
       "scope": "page",
@@ -332,7 +334,7 @@
       "capability": "yuyu.pages@1"
     },
     "yuyu.files.pick": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "risk": "caution",
       "platform": 2,
@@ -462,6 +464,176 @@
       "since": "0.2.1",
       "stability": "trial",
       "risk": "caution"
+    },
+    "sessions.control": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "prompt.rewrite": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "requests.decide": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "files.read": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "files.write": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "files.anywhere": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "process.run": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "native": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "terminal": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "git.read": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution"
+    },
+    "git.write": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "system.notify": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "normal"
+    },
+    "system.open": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "normal"
+    },
+    "system.clipboard": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution"
+    },
+    "system.shortcuts": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution"
+    },
+    "background": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution"
+    },
+    "network:*": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "network.listen": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "models.ask": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution"
+    },
+    "providers.register": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "agents.register": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "extensions.register": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "plugins.call": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution"
+    },
+    "workspace.read": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "normal"
+    },
+    "projects.paths": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution"
+    },
+    "artifacts": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution"
+    },
+    "memory": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "automation": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "bots.manage": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "settings.write": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "browser.control": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "devices.control": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "computer.control": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "ssh": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high"
     }
   },
   "calls": {
@@ -578,7 +750,7 @@
     "sessions.send": {
       "since": "0.1.0",
       "stability": "trial",
-      "permission": "sessions.start"
+      "permission": ["sessions.start", "sessions.control"]
     },
     "requests.answer": {
       "since": "0.1.0",
@@ -742,25 +914,531 @@
       "result": "PluginJobSubmitResult"
     },
     "yuyu.files.pick": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "permission": "yuyu.files.pick",
       "args": "PluginFilesPickInput",
       "result": "PluginFilesPickResult"
     },
     "yuyu.media.describe": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "permission": null,
       "args": "PluginMediaRefsInput",
       "result": "PluginMediaRefsResult"
     },
     "yuyu.media.release": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "permission": null,
       "args": "PluginMediaRefsInput",
       "result": "PluginMediaReleaseResult"
+    },
+    "agents.register": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "agents.register"
+    },
+    "agents.unregister": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "agents.register"
+    },
+    "background.cancel": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "background"
+    },
+    "background.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "background"
+    },
+    "background.schedule": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "background"
+    },
+    "extensions.addCommand": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "extensions.register"
+    },
+    "extensions.addMcpServer": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "extensions.register"
+    },
+    "extensions.addSkill": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "extensions.register"
+    },
+    "extensions.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "extensions.register"
+    },
+    "extensions.remove": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "extensions.register"
+    },
+    "files.copy": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.write"
+    },
+    "files.delete": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.write"
+    },
+    "files.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.read"
+    },
+    "files.mkdir": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.write"
+    },
+    "files.move": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.write"
+    },
+    "files.read": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.read"
+    },
+    "files.search": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.read"
+    },
+    "files.stat": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.read"
+    },
+    "files.unwatch": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.read"
+    },
+    "files.watch": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.read"
+    },
+    "files.write": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.write"
+    },
+    "git.branches": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.read"
+    },
+    "git.changes": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.read"
+    },
+    "git.commit": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "git.createBranch": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "git.createPullRequest": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "git.diff": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.read"
+    },
+    "git.discard": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "git.fetch": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "git.log": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.read"
+    },
+    "git.mergePullRequest": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "git.pull": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "git.pullRequest": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.read"
+    },
+    "git.push": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "git.stash": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "git.status": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.read"
+    },
+    "git.switch": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.write"
+    },
+    "models.ask": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "models.ask"
+    },
+    "native.send": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "native"
+    },
+    "native.start": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "native"
+    },
+    "native.stop": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "native"
+    },
+    "network.close": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "network.finish": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "network.listen": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "network.listen"
+    },
+    "network.open": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "network"
+    },
+    "network.read": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "network.start": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "network"
+    },
+    "network.upload": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "network"
+    },
+    "network.write": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "plugins.call": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "plugins.call"
+    },
+    "process.kill": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "process.run"
+    },
+    "process.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "process.run"
+    },
+    "process.run": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "process.run"
+    },
+    "process.start": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "process.run"
+    },
+    "process.write": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "process.run"
+    },
+    "providers.register": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "providers.register"
+    },
+    "providers.unregister": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "providers.register"
+    },
+    "providers.update": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "providers.register"
+    },
+    "sessions.archive": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "sessions.clearQueue": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "sessions.fork": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "sessions.get": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.summary"
+    },
+    "sessions.limits": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": [
+        "sessions.start",
+        "sessions.control",
+        "automation",
+        "bots.manage",
+        "settings.write"
+      ]
+    },
+    "sessions.pin": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "sessions.queue": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "sessions.rename": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "sessions.resume": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "sessions.search": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.content"
+    },
+    "sessions.setAgent": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "sessions.stop": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "sessions.unarchive": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.control"
+    },
+    "system.available": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "system.clipboard.read": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "system.clipboard"
+    },
+    "system.clipboard.write": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "system.clipboard"
+    },
+    "system.notify": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "system.notify"
+    },
+    "system.open": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "system.open"
+    },
+    "system.shortcuts.register": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "system.shortcuts"
+    },
+    "system.shortcuts.unregister": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "system.shortcuts"
+    },
+    "tools.call": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "tools.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "tools.read": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "ui.focusSession": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "ui.openArtifact": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "ui.openView": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "ui.postMessage": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "ui.setBadge": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "ui.setItem": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "ui.toast": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "usage.buckets.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "usage.read"
+    },
+    "views.refresh": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "workspace.agents": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "workspace.artifacts": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "workspace.bots": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "workspace.commands": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "workspace.mcpServers": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "workspace.projects": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "workspace.roles": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "workspace.routines": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "workspace.tasks": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "workspace.workflows": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
     }
   },
   "events": {
@@ -787,12 +1465,12 @@
     "session.beforeSend": {
       "since": "0.1.0",
       "stability": "stable",
-      "permission": "prompt.attach"
+      "permission": ["prompt.attach", "prompt.rewrite"]
     },
     "session.permissionRequested": {
       "since": "0.1.0",
       "stability": "stable",
-      "permission": "requests.check"
+      "permission": ["requests.check", "requests.decide"]
     },
     "session.toolFinished": {
       "since": "0.1.0",
@@ -862,7 +1540,7 @@
     "link.card": {
       "since": "0.1.0",
       "stability": "stable",
-      "permission": "network"
+      "permission": null
     },
     "botChannel.start": {
       "since": "0.1.0",
@@ -1000,7 +1678,7 @@
       "permission": "yuyu.pages"
     },
     "yuyu.page.result": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "permission": "yuyu.pages"
     },
@@ -1008,6 +1686,126 @@
       "since": "0.2.7",
       "stability": "trial",
       "permission": "yuyu.jobs.submit"
+    },
+    "ui.message": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "slot.run": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "slot.item": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "slot.search": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "slot.export": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
+    "network.request": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "network.listen"
+    },
+    "models.delta": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "models.ask"
+    },
+    "background.wake": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "background"
+    },
+    "system.notificationClicked": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "system.notify"
+    },
+    "system.shortcut": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "system.shortcuts"
+    },
+    "session.created": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.summary"
+    },
+    "session.renamed": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.summary"
+    },
+    "session.archived": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.summary"
+    },
+    "session.unarchived": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.summary"
+    },
+    "session.activityChanged": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.summary"
+    },
+    "session.output": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "sessions.content"
+    },
+    "session.beforeTool": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "requests.check"
+    },
+    "workspace.changed": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "workspace.read"
+    },
+    "files.changed": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "files.read"
+    },
+    "process.output": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "process.run"
+    },
+    "process.exit": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "process.run"
+    },
+    "git.changed": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "git.read"
+    },
+    "native.message": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "native"
+    },
+    "native.exited": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "native"
     }
   },
   "fields": {
@@ -1160,6 +1958,22 @@
       },
       "memoryBackend": {
         "since": "0.1.0",
+        "stability": "trial"
+      },
+      "slots": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "background": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "provides": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "requires": {
+        "since": "unreleased",
         "stability": "trial"
       }
     },
@@ -1407,6 +2221,26 @@
       "required": {
         "since": "0.1.0",
         "stability": "stable"
+      },
+      "min": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "max": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "step": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "unit": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "showWhen": {
+        "since": "unreleased",
+        "stability": "trial"
       }
     },
     "views": {
@@ -1527,6 +2361,14 @@
       "connection": {
         "since": "0.1.0",
         "stability": "stable"
+      },
+      "roles": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "replyReview": {
+        "since": "unreleased",
+        "stability": "trial"
       }
     },
     "botChannels.connection": {
@@ -1608,32 +2450,32 @@
   },
   "values": {
     "yuyu.settings.access": {
-      "read": "unreleased",
-      "inject": "unreleased"
+      "read": "0.2.6",
+      "inject": "0.2.6"
     },
     "yuyu.profiles.kind": {
-      "endpoint": "unreleased"
+      "endpoint": "0.2.6"
     },
     "yuyu.profiles.auth": {
-      "bearer": "unreleased",
-      "x-goog-api-key": "unreleased"
+      "bearer": "0.2.6",
+      "x-goog-api-key": "0.2.6"
     },
     "yuyu.profiles.operations.method": {
-      "POST": "unreleased"
+      "POST": "0.2.6"
     },
     "yuyu.profiles.operations.body": {
-      "json": "unreleased",
-      "multipart": "unreleased"
+      "json": "0.2.6",
+      "multipart": "0.2.6"
     },
     "yuyu.profiles.result.kind": {
-      "binary": "unreleased",
-      "json": "unreleased"
+      "binary": "0.2.6",
+      "json": "0.2.6"
     },
     "yuyu.profiles.result.as": {
-      "base64": "unreleased",
-      "dataUrl": "unreleased",
-      "url": "unreleased",
-      "auto": "unreleased"
+      "base64": "0.2.6",
+      "dataUrl": "0.2.6",
+      "url": "0.2.6",
+      "auto": "0.2.6"
     },
     "yuyu.tools.input.type": {
       "string": "unreleased",
@@ -1652,7 +2494,17 @@
       "string": "0.1.0",
       "select": "0.1.0",
       "secret": "0.1.0",
-      "url": "0.1.0"
+      "url": "0.1.0",
+      "text": "unreleased",
+      "number": "unreleased",
+      "multiselect": "unreleased",
+      "folder": "unreleased",
+      "file": "unreleased",
+      "model": "unreleased",
+      "agent": "unreleased",
+      "color": "unreleased",
+      "shortcut": "unreleased",
+      "date": "unreleased"
     },
     "tool.argument.type": {
       "string": "0.1.0",
@@ -1664,7 +2516,9 @@
       "list": "0.1.0",
       "detail": "0.1.0",
       "form": "0.1.0",
-      "actions": "0.1.0"
+      "actions": "0.1.0",
+      "page": "unreleased",
+      "custom": "unreleased"
     },
     "view.icon": {
       "alert": "0.1.0",
@@ -1747,106 +2601,106 @@
       "failed": "0.2.2"
     },
     "page.widthClass": {
-      "wide": "unreleased",
-      "narrow": "unreleased"
+      "wide": "0.2.7",
+      "narrow": "0.2.7"
     },
     "page.icon": {
-      "alert": "unreleased",
-      "bell": "unreleased",
-      "branch": "unreleased",
-      "bug": "unreleased",
-      "calendar": "unreleased",
-      "chart": "unreleased",
-      "check": "unreleased",
-      "clock": "unreleased",
-      "code": "unreleased",
-      "comment": "unreleased",
-      "database": "unreleased",
-      "file": "unreleased",
-      "flag": "unreleased",
-      "folder": "unreleased",
-      "globe": "unreleased",
-      "info": "unreleased",
-      "link": "unreleased",
-      "list": "unreleased",
-      "lock": "unreleased",
-      "mail": "unreleased",
-      "play": "unreleased",
-      "plus": "unreleased",
-      "pull-request": "unreleased",
-      "reload": "unreleased",
-      "rocket": "unreleased",
-      "search": "unreleased",
-      "settings": "unreleased",
-      "sparkles": "unreleased",
-      "star": "unreleased",
-      "tag": "unreleased",
-      "tool": "unreleased",
-      "trash": "unreleased",
-      "user": "unreleased",
-      "image": "unreleased",
-      "images": "unreleased"
+      "alert": "0.2.7",
+      "bell": "0.2.7",
+      "branch": "0.2.7",
+      "bug": "0.2.7",
+      "calendar": "0.2.7",
+      "chart": "0.2.7",
+      "check": "0.2.7",
+      "clock": "0.2.7",
+      "code": "0.2.7",
+      "comment": "0.2.7",
+      "database": "0.2.7",
+      "file": "0.2.7",
+      "flag": "0.2.7",
+      "folder": "0.2.7",
+      "globe": "0.2.7",
+      "info": "0.2.7",
+      "link": "0.2.7",
+      "list": "0.2.7",
+      "lock": "0.2.7",
+      "mail": "0.2.7",
+      "play": "0.2.7",
+      "plus": "0.2.7",
+      "pull-request": "0.2.7",
+      "reload": "0.2.7",
+      "rocket": "0.2.7",
+      "search": "0.2.7",
+      "settings": "0.2.7",
+      "sparkles": "0.2.7",
+      "star": "0.2.7",
+      "tag": "0.2.7",
+      "tool": "0.2.7",
+      "trash": "0.2.7",
+      "user": "0.2.7",
+      "image": "0.2.7",
+      "images": "0.2.7"
     },
     "page.jobState": {
-      "awaitingConsent": "unreleased",
-      "declined": "unreleased",
-      "expired": "unreleased",
-      "queued": "unreleased",
-      "submitting": "unreleased",
-      "running": "unreleased",
-      "downloading": "unreleased",
-      "succeeded": "unreleased",
-      "partial": "unreleased",
-      "failed": "unreleased",
-      "cancelled": "unreleased",
-      "unknown": "unreleased"
+      "awaitingConsent": "0.2.7",
+      "declined": "0.2.7",
+      "expired": "0.2.7",
+      "queued": "0.2.7",
+      "submitting": "0.2.7",
+      "running": "0.2.7",
+      "downloading": "0.2.7",
+      "succeeded": "0.2.7",
+      "partial": "0.2.7",
+      "failed": "0.2.7",
+      "cancelled": "0.2.7",
+      "unknown": "0.2.7"
     },
     "page.cellState": {
-      "waiting": "unreleased",
-      "queued": "unreleased",
-      "running": "unreleased",
-      "ready": "unreleased",
-      "failed": "unreleased",
-      "blocked": "unreleased",
-      "stopped": "unreleased",
-      "missing": "unreleased",
-      "unknown": "unreleased"
+      "waiting": "0.2.7",
+      "queued": "0.2.7",
+      "running": "0.2.7",
+      "ready": "0.2.7",
+      "failed": "0.2.7",
+      "blocked": "0.2.7",
+      "stopped": "0.2.7",
+      "missing": "0.2.7",
+      "unknown": "0.2.7"
     },
     "job.failureCode": {
-      "address_restricted": "unreleased",
-      "download_domain_blocked": "unreleased",
-      "connection_failed": "unreleased",
-      "timeout": "unreleased",
-      "too_large": "unreleased",
-      "service_error": "unreleased",
-      "parse_failed": "unreleased",
-      "quota_exceeded": "unreleased",
-      "cancelled": "unreleased",
-      "declined": "unreleased",
-      "expired": "unreleased",
-      "revoked": "unreleased",
-      "unavailable": "unreleased"
+      "address_restricted": "0.2.7",
+      "download_domain_blocked": "0.2.7",
+      "connection_failed": "0.2.7",
+      "timeout": "0.2.7",
+      "too_large": "0.2.7",
+      "service_error": "0.2.7",
+      "parse_failed": "0.2.7",
+      "quota_exceeded": "0.2.7",
+      "cancelled": "0.2.7",
+      "declined": "0.2.7",
+      "expired": "0.2.7",
+      "revoked": "0.2.7",
+      "unavailable": "0.2.7"
     },
     "page.outcome": {
-      "accepted": "unreleased",
-      "declined": "unreleased",
-      "expired": "unreleased",
-      "failed": "unreleased"
+      "accepted": "0.2.9",
+      "declined": "0.2.9",
+      "expired": "0.2.9",
+      "failed": "0.2.9"
     },
     "files.accept": {
-      "image/png": "unreleased",
-      "image/jpeg": "unreleased",
-      "image/webp": "unreleased"
+      "image/png": "0.2.9",
+      "image/jpeg": "0.2.9",
+      "image/webp": "0.2.9"
     },
     "files.source": {
-      "system": "unreleased"
+      "system": "0.2.9"
     },
     "files.failureCode": {
-      "unsupported_type": "unreleased",
-      "too_large": "unreleased",
-      "busy": "unreleased",
-      "unavailable": "unreleased",
-      "failed": "unreleased"
+      "unsupported_type": "0.2.9",
+      "too_large": "0.2.9",
+      "busy": "0.2.9",
+      "unavailable": "0.2.9",
+      "failed": "0.2.9"
     }
   },
   "limits": {
@@ -1901,14 +2755,6 @@
         "secretBytes": 8192
       }
     },
-    "storage": {
-      "stability": "stable",
-      "values": {
-        "bytes": 262144,
-        "keys": 1000,
-        "keyChars": 128
-      }
-    },
     "primitives": {
       "stability": "stable",
       "values": {
@@ -1931,17 +2777,14 @@
         "heldFiles": 10,
         "heldBytes": 67108864,
         "heldMs": 300000,
-        "sockets": 4,
         "frameBytes": 262144
       }
     },
     "tools": {
       "stability": "stable",
       "values": {
-        "tools": 16,
-        "arguments": 16,
-        "description": 1000,
-        "enumValues": 64,
+        "description": 4000,
+        "enumValues": 256,
         "enumChars": 200,
         "resultChars": 100000
       }
@@ -1963,7 +2806,7 @@
         "searchActions": 24,
         "params": 8,
         "paramValue": 200,
-        "rows": 200,
+        "rows": 5000,
         "rowId": 128,
         "title": 200,
         "subtitle": 300,
@@ -1993,7 +2836,15 @@
         "emptyTitle": 120,
         "emptyDescription": 300,
         "notice": 300,
-        "error": 300
+        "error": 300,
+        "plainRows": 200,
+        "groups": 100,
+        "groupTitle": 120,
+        "textLines": 20,
+        "refreshLeast": 5,
+        "refreshMost": 86400,
+        "tables": 40,
+        "known": 100
       }
     },
     "refs": {
@@ -2099,13 +2950,6 @@
         "statusMs": 5000
       }
     },
-    "sessions": {
-      "stability": "trial",
-      "values": {
-        "working": 3,
-        "startsPerDay": 10
-      }
-    },
     "remote": {
       "stability": "trial",
       "values": {
@@ -2169,7 +3013,7 @@
       }
     },
     "media": {
-      "since": "unreleased",
+      "since": "0.2.9",
       "stability": "trial",
       "direction": "maximum",
       "values": {

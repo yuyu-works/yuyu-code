@@ -178,6 +178,24 @@ describe('Channel', () => {
     expect(host.messages).toEqual([{ kind: 'bytes', stream: 3, data: bytes(200_000) }])
   })
 
+  it('cuts a message into frames of 8 KiB once told to', async () => {
+    const { device, host } = await pair()
+    const data = bytes(33 * 1024)
+    await device.channel.send({ kind: 'bytes', stream: 3, data })
+    device.channel.cutSmall()
+    await device.channel.send({ kind: 'bytes', stream: 3, data })
+    expect(device.plaintexts.map((frame) => frame.length)).toEqual([
+      MAX_FRAME,
+      ...[8192, 8192, 8192, 8192, 2048],
+    ])
+    await deliver(device, host)
+    expect(host.errors).toEqual([])
+    expect(host.messages).toEqual([
+      { kind: 'bytes', stream: 3, data },
+      { kind: 'bytes', stream: 3, data },
+    ])
+  })
+
   it('tells of each frame of a message longer than one', async () => {
     const [device, host] = await connect()
     const sender = side(device)
@@ -447,4 +465,19 @@ describe('Channel', () => {
       { kind: 'json', value: { tag: 'queued-bulk' } },
     ])
   })
+})
+
+it('sends half a character as U+FFFD and spelled-out escapes as they are', async () => {
+  const { host: from, device: to } = await pair()
+  const typed = '\\ud83c'
+  const small = { summary: 'done \ud83e', typed }
+  const large = { sessions: Array.from({ length: 50 }, () => small) }
+  await from.channel.send({ kind: 'json', value: small })
+  await from.channel.send({ kind: 'json', value: large })
+  await deliver(from, to)
+  const whole = { summary: 'done \ufffd', typed }
+  expect(to.messages).toEqual([
+    { kind: 'json', value: whole },
+    { kind: 'json', value: { sessions: Array.from({ length: 50 }, () => whole) } },
+  ])
 })

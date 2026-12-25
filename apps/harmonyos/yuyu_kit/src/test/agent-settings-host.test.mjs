@@ -32,7 +32,8 @@ async function computer(t) {
   t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5 }));
   const settings = await SettingsStore.load(home);
   const agentFolders = new AgentFolders(settings, join(home, 'agents'), async () => {}, () => {}, home);
-  const admin = new HostAdmin({ settings, agentFolders, platform: 'darwin' });
+  const marketKeys = { editedBy: (_from, edit) => edit() };
+  const admin = new HostAdmin({ settings, agentFolders, marketKeys, platform: 'darwin' });
   const send = async (request) => {
     const answer = await admin.answer('0123456789abcdef'.repeat(2), request.method, request.params);
     if (answer.error) throw new Error(`${request.method}: ${answer.error.code} ${answer.error.message}`);

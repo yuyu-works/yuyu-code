@@ -52,6 +52,22 @@ export const PINNED_MIGRATOR: PinnedMigrator = {
   sizeBytes: null,
   sha256: null,
 }
+/** A pinned helper whose size and SHA-256 are both known. */
+export interface TrustedMigrator extends PinnedMigrator {
+  sizeBytes: number
+  sha256: string
+}
+
+/**
+ * The helper `pinned` allows, or null while it carries no checksum. The one place that decides
+ * whether a version of Kettu can migrate: the runner refuses without it, and hosts report it as
+ * `MigrationDetectResult.canMigrate`.
+ */
+export function trustedMigrator(pinned: PinnedMigrator): TrustedMigrator | null {
+  const { sizeBytes, sha256 } = pinned
+  return sizeBytes === null || sha256 === null ? null : { ...pinned, sizeBytes, sha256 }
+}
+
 /**
  * Where releases are, each in a folder named by its tag.
  * yuyu: empty, since the app never downloads a program of Kettu's to run; see WORKBENCH_MIGRATION
@@ -236,6 +252,11 @@ export interface MigrationCacheStatus {
 export interface MigrationDetectResult {
   sources: DetectedSource[]
   cache: MigrationCacheStatus
+  /**
+   * Whether this host's version can migrate from another tool. Hosts that leave it out cannot: no
+   * helper had been published for any of their versions.
+   */
+  canMigrate?: boolean
 }
 
 export type MigrationProgressStage =
@@ -270,9 +291,13 @@ export interface MigrationInspectOfflineParams {
 }
 
 export interface MigrationPreviewSummary {
+  /** Projects in the plan, each counted once however often the plan names it. */
   projectsTotal: number
   projectsNew: number
+  /** Those of the total Kettu already has. */
   projectsAlreadyAdded: number
+  /** Further entries for a project already counted; missing from a host older than this count. */
+  projectsRepeated?: number
   projectNames: string[]
   externalWorktreesCount: number
   sessionsTotal: number
@@ -343,6 +368,8 @@ export interface MigrationApplyResult {
   projectsAdded: number
   /** Projects Kettu already had. */
   projectsSkipped: number
+  /** Entries for a project the plan had already named; an older host counts them as skipped. */
+  projectsRepeated?: number
   /** Projects that could not be added; missing from a host older than this count. */
   projectsFailed?: number
   sessionsImported: number

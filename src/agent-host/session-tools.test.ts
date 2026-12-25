@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vitest'
 import type {
   AgentOptions,
   AgentStatus,
@@ -13,40 +13,53 @@ import type {
   SessionUsageItem,
 } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
-import type { BotHostTarget } from '@shared/bots'
+import type { BotGrantLevel, BotHostTarget } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
-import type { AgentId, ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
+import type { AgentId, ConfigOption, FromSession, SessionUsage, ThreadEntry } from '@shared/thread'
+import type { CachedAgentUsageSnapshot } from './agent-manager/deps'
 import type { Caller } from './artifacts/tools'
 import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
 import { HostError, invalidParams } from './errors'
+import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { mergeProviderToolOptions } from './providers/tool-options'
 import { SessionDispatcher } from './session-dispatcher'
+import { SessionTools as HostSessionTools, summarizeReportPendingWork } from './session-tools'
+import { botReach, canStop, startLimit } from './session-tools/status'
+import { crossHostReportText, reportText } from './session-tools/reports'
 import {
-  botReach,
-  canStop,
-  crossHostReportText,
-  reportText,
   SESSION_TOOLS,
-  SessionTools,
   sessionRoleRestrictionNote,
   sessionToolsForRole,
-  sliceReply,
-  startLimit,
-  summarizeReportPendingWork,
-  type BotDispatchBridgeResult,
-  type SessionToolsDeps,
-  type ToolDelivery,
-  type ToolMode,
-  type ToolSession,
-  type ToolSessionOrigin,
-  type ToolStopResult,
-  type ToolSwitchAgentParams,
-  type ToolSwitchAgentResult,
-} from './session-tools'
+} from './session-tools/schema'
+import { sliceReply } from './session-tools/reply'
+import type {
+  BotDispatchBridgeResult,
+  SessionToolsDeps,
+  ToolDelivery,
+  ToolMode,
+  ToolSession,
+  ToolSessionOrigin,
+  ToolStopResult,
+  ToolSwitchAgentParams,
+  ToolSwitchAgentResult,
+} from './session-tools/types'
 import type { ModeRank, StartedScope } from './started-mode'
+import { cameThroughChannel, type SessionStart, type TurnOrigin } from './turn-origin'
+
+/** Stub dispatchers give whole targets, which answer the lookup of one host as well. */
+class SessionTools extends HostSessionTools {
+  constructor(deps: SessionToolsDeps) {
+    const stub = deps.dispatcher as Partial<SessionDispatcher> | undefined
+    if (stub && !stub.localTarget) {
+      stub.localTarget = async () => (await stub.listTargets!())[0]!
+      stub.resolveTarget = stub.resolveHost as SessionDispatcher['resolveTarget']
+    }
+    super(deps)
+  }
+}
 
 const caller: Caller = { sessionId: 'starter', project: '/repo' }
 
@@ -136,6 +149,222 @@ describe('send_message now', () => {
   })
 })
 
+describe('send_message from a session another session started', () => {
+  type Permission = { rank: ModeRank | null; now: string | null; next?: string[] }
+
+  function related(
+    permissions: Record<string, Permission> = {},
+    more: Partial<SessionToolsDeps> = {},
+  ) {
+    const all: ToolSession[] = [
+      { ...session('a', null), origin: 'user' },
+      { ...session('b', 'a'), origin: 'user' },
+      { ...session('c', 'a'), origin: 'user', acpSessionId: 'native-c' },
+      { ...session('stranger', null), origin: 'user', acpSessionId: 'native-stranger' },
+      { ...session('cousin', 'stranger'), origin: 'user' },
+      { ...session('below', 'b'), origin: 'user' },
+      { ...session('gone', 'a'), origin: 'user', archived: true },
+      { ...session('bot-main', 'a'), origin: 'bot_main', botId: 'bot' },
+      { ...session('bot-work', 'a'), origin: 'bot_work', botId: 'bot' },
+      { ...session('of-bot', 'a'), origin: 'user', botId: 'bot' },
+      { ...session('step', 'a'), origin: 'task' },
+      { ...session('run', 'a'), origin: 'routine' },
+      { ...session('subagent', 'a'), origin: 'subagent' },
+      { ...session('bot-child', 'bot-work'), origin: 'user' },
+      { ...session('bot-child-2', 'bot-work'), origin: 'user' },
+      { ...session('remote-child', 'remote:h:a'), origin: 'user' },
+      { ...session('remote-child-2', 'remote:h:a'), origin: 'user' },
+    ]
+    const of = (id: string): Permission => permissions[id] ?? { rank: 2, now: 'workspace-write' }
+    const delivered: string[] = []
+    const send = vi.fn<SessionToolsDeps['send']>(async (id, _text, _from, _now, check) => {
+      check?.()
+      delivered.push(id)
+      return { delivered: 'sent' }
+    })
+    const handoffFollowUp = vi.fn()
+    const t = new SessionTools({
+      info: (id: string) => all.find((item) => item.id === id) ?? null,
+      listAll: () => all,
+      name: (id: string) => id,
+      starterRank: (id: string) => of(id).rank,
+      messageMode: (id: string) => ({ now: of(id).now, next: of(id).next ?? [] }),
+      send,
+      handoffFollowUp,
+      ...more,
+    } as unknown as SessionToolsDeps)
+    const from = (sessionId: string, input: Record<string, unknown>) =>
+      t.call({ sessionId, project: '/repo' }, 'send_message', { text: 'hi', ...input })
+    return { all, from, send, delivered, handoffFollowUp }
+  }
+
+  it('reaches its parent and siblings without interrupting or asking for a report', async () => {
+    const { from, send, delivered } = related()
+    for (const id of ['a', 'c', 'native-c']) {
+      const out = await from('b', { id })
+      expect(out.isError).toBeUndefined()
+    }
+    expect(delivered).toEqual(['a', 'c', 'c'])
+    for (const call of send.mock.calls) {
+      expect(call[2]).toEqual({ sessionId: 'b', title: 'b', report: false })
+      expect(call[3]).toBe(false)
+    }
+    expect((await from('b', { id: 'a', now: false, report: false })).isError).toBeUndefined()
+  })
+
+  it.each([
+    'b',
+    'stranger',
+    'native-stranger',
+    'cousin',
+    'below',
+    'gone',
+    'bot-main',
+    'bot-work',
+    'of-bot',
+    'step',
+    'run',
+    'subagent',
+    'missing',
+  ])('refuses to write to %s', async (id) => {
+    const { from, send, handoffFollowUp } = related()
+    const out = await from('b', { id })
+    expect(out.isError).toBe(true)
+    expect(send).not.toHaveBeenCalled()
+    expect(handoffFollowUp).not.toHaveBeenCalled()
+  })
+
+  it("refuses both parent and sibling when the parent is not the user's session here", async () => {
+    const { from, send } = related()
+    for (const [own, id] of [
+      ['bot-child', 'bot-work'],
+      ['bot-child', 'bot-child-2'],
+      ['remote-child', 'remote-child-2'],
+      ['remote-child', 'remote:h:a'],
+    ] as const) {
+      expect((await from(own, { id })).isError).toBe(true)
+    }
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it.each([{ host: 'h' }, { host: '' }, { now: true }, { report: true }])(
+    'refuses %j',
+    async (extra) => {
+      const { from, send } = related()
+      for (const id of ['a', 'c']) expect((await from('b', { id, ...extra })).isError).toBe(true)
+      expect(send).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each<[string, Permission, Permission, boolean]>([
+    ['wider', { rank: 1, now: 'read-only' }, { rank: 4, now: 'agent-full-access' }, false],
+    ['narrower', { rank: 3, now: 'agent' }, { rank: 1, now: 'read-only' }, true],
+    ['unknown', { rank: 3, now: 'agent' }, { rank: 1, now: null }, false],
+    ['unknown to Full access', { rank: 4, now: 'agent-full-access' }, { rank: 1, now: null }, true],
+    ['planning', { rank: 3, now: 'agent' }, { rank: 1, now: 'plan' }, false],
+    [
+      'planning in a wider mode',
+      { rank: 2, now: 'workspace-write' },
+      { rank: 1, now: 'agent-full-access' },
+      false,
+    ],
+    [
+      'the same mode while the sender plans',
+      { rank: 1, now: 'agent-full-access' },
+      { rank: 4, now: 'agent-full-access' },
+      false,
+    ],
+    [
+      "lowered for a Bot's turn",
+      { rank: 1, now: 'read-only' },
+      { rank: 1, now: 'read-only', next: ['agent-full-access'] },
+      false,
+    ],
+    [
+      'switching to Full access',
+      { rank: 2, now: 'workspace-write' },
+      { rank: 4, now: 'read-only', next: ['agent-full-access'] },
+      false,
+    ],
+    [
+      'in the same mode but switching to a wider one',
+      { rank: 1, now: 'read-only' },
+      { rank: 1, now: 'read-only', next: ['agent'] },
+      false,
+    ],
+    [
+      'as wide as the mode the sender is only switching to',
+      { rank: 4, now: 'read-only', next: ['agent-full-access'] },
+      { rank: 3, now: 'agent' },
+      false,
+    ],
+  ])('compares with a sibling that is %s', async (_name, b, c, allowed) => {
+    const { from, delivered } = related({ b, c })
+    const out = await from('b', { id: 'c' })
+    expect(out.isError === true).toBe(!allowed)
+    expect(delivered).toEqual(allowed ? ['c'] : [])
+    expect((await from('b', { id: 'a' })).isError).toBeUndefined()
+  })
+
+  it('lets siblings without a comparable mode write only within one agent and mode', async () => {
+    const unranked = (now: string | null): Permission => ({ rank: null, now })
+    for (const [own, theirs, agentId, allowed] of [
+      ['build', 'build', 'opencode', true],
+      ['', '', 'opencode', true],
+      ['ask', 'build', 'opencode', false],
+      [null, null, 'opencode', false],
+      ['build', 'build', 'cline', false],
+    ] as const) {
+      const { all, from, delivered } = related({ b: unranked(own), c: unranked(theirs) })
+      all.find((item) => item.id === 'b')!.agentId = 'opencode'
+      all.find((item) => item.id === 'c')!.agentId = agentId
+      await from('b', { id: 'c' })
+      expect(delivered).toEqual(allowed ? ['c'] : [])
+    }
+  })
+
+  it.each([
+    ['someone else', 'outside', 'write', { outside: true, ceiling: 'write' }],
+    ['the user beside something from outside', 'outside', undefined, { ceiling: null }],
+    ['the user', 'owner', undefined, { ceiling: null }],
+  ] as const)('says that %s set off its turn', async (_who, turnOrigin, turnCeiling, mark) => {
+    const turn = { turnOrigin: () => turnOrigin, turnCeiling: () => turnCeiling }
+    const { from, send } = related({}, turn)
+    for (const id of ['a', 'c']) {
+      await from('b', { id })
+      const sender = { sessionId: 'b', title: 'b', report: false, turnOrigin, ...mark }
+      expect(send.mock.lastCall![2]).toEqual(sender)
+    }
+  })
+
+  it('words its receipt as what happened to the message', async () => {
+    const { from, send } = related()
+    for (const [delivered, words] of [
+      ['sent', 'Sent to'],
+      ['queued', 'Queued for'],
+      ['steered', 'Sent into the running turn'],
+      ['interrupted', 'Ended the wait'],
+    ] as const) {
+      send.mockImplementationOnce(async () => ({ delivered }))
+      const out = await from('b', { id: 'c' })
+      expect(out.structuredContent).toEqual({ id: 'c', delivered })
+      expect(out.content[0]).toMatchObject({ text: expect.stringContaining(words) as string })
+    }
+  })
+
+  it('checks again as the message goes in', async () => {
+    const { all, from, send, delivered } = related()
+    send.mockImplementationOnce(async (id, _text, _from, _now, check) => {
+      all.find((item) => item.id === id)!.archived = true
+      check?.()
+      delivered.push(id)
+      return { delivered: 'sent' }
+    })
+    expect((await from('b', { id: 'c' })).isError).toBe(true)
+    expect(delivered).toEqual([])
+  })
+})
+
 describe("send_message to a Bot's job", () => {
   it('passes a follow-up to the job the caller handed over, and only that one', async () => {
     const sessions: ToolSession[] = [
@@ -153,11 +382,19 @@ describe("send_message to a Bot's job", () => {
       name: () => 'Starter',
       send,
       handoffFollowUp,
+      turnOrigin: () => 'outside',
     } as unknown as SessionToolsDeps)
 
     const followed = await t.call(caller, 'send_message', { id: 'job-1', text: 'Also check v2' })
     expect(followed.isError).toBeUndefined()
-    expect(handoffFollowUp).toHaveBeenCalledWith('starter', 'job-1', 'Also check v2', false)
+    expect(handoffFollowUp).toHaveBeenCalledWith(
+      'starter',
+      'job-1',
+      'Also check v2',
+      false,
+      'outside',
+      undefined,
+    )
     expect(followed.structuredContent).toEqual({ id: 'job-1', delivered: 'sent' })
     expect(send).not.toHaveBeenCalled()
 
@@ -167,7 +404,14 @@ describe("send_message to a Bot's job", () => {
       now: true,
     })
     expect(urgentFollow.isError).toBeUndefined()
-    expect(handoffFollowUp).toHaveBeenLastCalledWith('starter', 'job-1', 'Stop and wrap up', true)
+    expect(handoffFollowUp).toHaveBeenLastCalledWith(
+      'starter',
+      'job-1',
+      'Stop and wrap up',
+      true,
+      'outside',
+      undefined,
+    )
     expect(urgentFollow.structuredContent).toEqual({ id: 'job-1', delivered: 'interrupted' })
 
     handoffFollowUp.mockResolvedValueOnce({ delivered: 'queued', reason: 'its turn was ending' })
@@ -352,6 +596,86 @@ describe("send_message to a Bot's job", () => {
     expect(order).toEqual(['rearm:devbox:remote-own', 'rollback'])
   })
 
+  it.each([
+    ['project', 'full', undefined, 'full'],
+    ['project', null, undefined, 'commands'],
+    ['project', 'full', 'write', 'write'],
+    ['bot_private', 'full', undefined, 'full'],
+    ['bot_private', null, undefined, 'commands'],
+    ['bot_private', 'full', 'write', 'write'],
+    ['remote', 'full', undefined, 'full'],
+    ['remote', null, undefined, 'commands'],
+    ['remote', 'full', 'write', 'write'],
+  ] as const)(
+    'writes to %s work a Routine sent out at its level %s, else the grant, within %s (#1090)',
+    async (kind, routineLevel, turnCeiling, level) => {
+      const botVisibility = kind === 'remote' ? 'project' : kind
+      const send = vi.fn(async () => ({ delivered: 'sent' as const }))
+      const sendFromBot = vi.fn(async () => ({ delivered: 'sent' as const }))
+      const sendRemoteFromTool = vi.fn<SessionDispatcher['sendRemoteFromTool']>(async () => ({
+        delivered: 'sent',
+      }))
+      const botRoutineWorkLevel = vi.fn(() => routineLevel)
+      const sessions: ToolSession[] = [
+        { ...session('run-1', null), origin: 'routine', botId: 'bot-a' },
+        {
+          ...session('job-1', null),
+          origin: 'bot_work',
+          botId: 'bot-a',
+          botVisibility,
+          projectPath: '/granted',
+        },
+      ]
+      const t = new SessionTools({
+        info: (sid: string) => sessions.find((item) => item.id === sid) ?? null,
+        name: (sid: string) => sid,
+        send,
+        sendFromBot,
+        starterRank: () => null,
+        botIdOfSession: () => 'bot-a',
+        botUserSessionLevel: () => 'commands',
+        botRoutineWorkLevel,
+        turnCeiling: () => turnCeiling,
+        workLevel: async () => 'write',
+        dispatcher: {
+          resolveHost: async () => ({
+            hostId: 'devbox',
+            name: 'DevBox',
+            platform: 'linux',
+            online: true,
+          }),
+          inspectRemoteSession: async () => ({
+            summary: {
+              id: 'job-1',
+              title: 'Far job',
+              agentId: 'codex',
+              status: 'ready',
+              origin: 'bot_work',
+              bot: { botId: 'bot-a', role: 'work' },
+              projectPath: '/granted',
+            },
+            mode: null,
+          }),
+          isRemoteStartedBy: () => false,
+          sendRemoteFromTool,
+        },
+      } as unknown as SessionToolsDeps)
+      const out = await t.call({ sessionId: 'run-1', project: '/repo' }, 'send_message', {
+        ...(kind === 'remote' ? { host: 'devbox' } : {}),
+        id: 'job-1',
+        text: 'Go on',
+      })
+      expect(out.isError, text(out)).toBeUndefined()
+      expect(botRoutineWorkLevel).toHaveBeenCalledWith('run-1', {
+        hostId: kind === 'remote' ? 'devbox' : null,
+        sessionId: 'job-1',
+      })
+      const here = (kind === 'project' ? sendFromBot : send).mock.calls as unknown[][]
+      const sent = kind === 'remote' ? sendRemoteFromTool.mock.lastCall?.[0] : here[0]?.[2]
+      expect(sent).toMatchObject({ bot: { id: 'bot-a', level } })
+    },
+  )
+
   it('suppresses generic inter-session reports on send_message when BotManager already reports work completion (#5479)', async () => {
     const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
     const sendFromBot = vi.fn<NonNullable<SessionToolsDeps['sendFromBot']>>(async () => ({
@@ -500,6 +824,7 @@ describe("send_message to a Bot's job", () => {
       starterRank: () => null,
       botIdOfSession: (sid: string) => sessions.find((item) => item.id === sid)?.botId ?? null,
       botUserSessionLevel: () => 'write',
+      turnOrigin: () => 'owner',
       botSender: () => ({ name: 'Github Issue', avatar }),
       dispatcher: {
         resolveHost: async (ref: string) => (ref === 'devbox' ? remoteHost : null),
@@ -544,6 +869,8 @@ describe("send_message to a Bot's job", () => {
       {
         sessionId: 'bot-main',
         title: 'Issue #6594',
+        turnOrigin: 'owner',
+        ceiling: null,
         bot: { id: 'bot-a', name: 'Github Issue', avatar, level: 'write' },
       },
       false,
@@ -562,6 +889,8 @@ describe("send_message to a Bot's job", () => {
       text: 'Continue remotely',
       now: false,
       report: true,
+      turnOrigin: 'owner',
+      mark: { ceiling: null },
       bot: { id: 'bot-a', name: 'Github Issue', avatar, level: 'write' },
       ownBotWork: true,
     })
@@ -1373,17 +1702,40 @@ describe('start_session mode', () => {
     expect(text(out)).toContain('narrower than asked: your own mode allows no wider.')
   })
 
-  // Its declaration keeps to a byte budget and leaves these limits out.
+  // Its declaration keeps to a byte budget without minLength, and #10230 treats blank optional text as omitted.
   it.each(['title', 'model', 'effort', 'service_tier', 'mode', 'role'])(
-    'refuses an empty %s',
+    'treats an empty %s as omitted (#10230)',
     async (key) => {
       const { tools: t, start } = starting({})
-      const out = await t.call(caller, 'start_session', { prompt: 'x', [key]: '' })
-      expect(out.isError).toBe(true)
-      expect(out.structuredContent).toMatchObject({ code: 'invalid' })
-      expect(start).not.toHaveBeenCalled()
+      const plain = await t.call(caller, 'start_session', { prompt: 'x' })
+      const withEmpty = await t.call(caller, 'start_session', { prompt: 'x', [key]: '' })
+      expect(plain.isError).toBeUndefined()
+      expect(withEmpty.isError).toBeUndefined()
+      expect(start).toHaveBeenCalledTimes(2)
+      expect(start.mock.calls[1]).toEqual(start.mock.calls[0])
     },
   )
+
+  it('starts at the exact same mode and never widens when mode is blank (#10230)', async () => {
+    for (const setup of [
+      { starterRank: 1 as const, mode: { id: 'read-only', name: 'Read-only' } },
+      { starterRank: 2 as const, mode: { id: 'workspace-write', name: 'Workspace write' } },
+      { starterRank: 3 as const, mode: { id: 'agent', name: 'Agent' } },
+    ]) {
+      const { tools: t, start } = starting(setup)
+      const omitted = await t.call(caller, 'start_session', { prompt: 'x' })
+      const empty = await t.call(caller, 'start_session', { prompt: 'x', mode: '' })
+      const spaces = await t.call(caller, 'start_session', { prompt: 'x', mode: '   ' })
+      expect(omitted.isError).toBeUndefined()
+      expect(empty.isError).toBeUndefined()
+      expect(spaces.isError).toBeUndefined()
+      expect(start).toHaveBeenCalledTimes(3)
+      expect(start.mock.calls[1]![1].mode).toBe(start.mock.calls[0]![1].mode)
+      expect(start.mock.calls[2]![1].mode).toBe(start.mock.calls[0]![1].mode)
+      expect(empty.structuredContent).toEqual(omitted.structuredContent)
+      expect(spaces.structuredContent).toEqual(omitted.structuredContent)
+    }
+  })
 
   it('lists Full access in list_agents and accepts Full access in start_session for a same-scope Full access parent', async () => {
     const { tools: t, start } = starting({
@@ -2618,6 +2970,7 @@ describe('stop_session', () => {
     })
     const finishStop = vi.fn(async () => {
       order.push('finishStop')
+      return { stopped: [], failed: [] }
     })
     const cancelStop = vi.fn(() => {
       order.push('cancelStop')
@@ -3983,6 +4336,7 @@ describe("a Bot's reach into the user's sessions", () => {
       unarchive: async () => {},
       markRead: () => ({ cleared: true, attention: 'none', when: 'now' }),
       sendFromBot,
+      turnOrigin: () => 'owner',
       requestBotGrant,
       botIdOfSession: (id: string) => info(id)?.botId ?? null,
       botUserSessionLevel: (_caller: string, target: { projectPath: string }) =>
@@ -4051,7 +4405,7 @@ describe("a Bot's reach into the user's sessions", () => {
     expect(stop).not.toHaveBeenCalled()
     const own = await t.call(botCaller, 'stop_session', { id: 'sub' })
     expect(own.isError).toBeUndefined()
-    expect(stop).toHaveBeenCalledWith('sub', expect.any(Boolean))
+    expect(stop).toHaveBeenCalledWith('sub', expect.any(Boolean), expect.any(Function))
     const ownRead = await t.call(botCaller, 'mark_session_read', { id: 'sub' })
     expect(ownRead.isError).toBeUndefined()
     expect(ownRead.structuredContent).toMatchObject({
@@ -4067,6 +4421,326 @@ describe("a Bot's reach into the user's sessions", () => {
     const out = await t.call(botCaller, 'list_sessions', { project: '*' })
     const ids = (out.structuredContent as { sessions: { id: string }[] }).sessions.map((s) => s.id)
     expect(ids.sort()).toEqual(['bot-main', 'mine', 'sub', 'user-a'])
+  })
+})
+
+describe("who set off a Bot's turn, for the work it sends out and writes to", () => {
+  const devbox: HostBridgeTarget = {
+    hostId: 'devbox',
+    name: 'DevBox',
+    platform: 'linux',
+    online: true,
+    self: false,
+    projects: [{ path: '/granted', name: 'granted' }],
+    agents: [],
+    load: null,
+  }
+
+  /** A Bot whose chat is in the user's own turn by the time a computer it names has answered. */
+  function harness(atCall: TurnOrigin | undefined) {
+    let turn = atCall
+    const ownWork = { origin: 'bot_work' as const, botId: 'bot-a', projectPath: '/granted' }
+    const sessions: ToolSession[] = [
+      { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-a' },
+      { ...session('own', null), ...ownWork },
+      { ...session('job', null), ...ownWork, botId: 'bot-b' },
+    ]
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
+      requestId: 'req-1',
+      sessionId: 'far-work',
+      status: 'running',
+      targetHostName: 'DevBox',
+      projectName: 'granted',
+      branch: null,
+      error: null,
+    }))
+    const rearmBotWork = vi.fn<NonNullable<SessionToolsDeps['rearmBotWork']>>(async () => null)
+    const handoffFollowUp = vi.fn<NonNullable<SessionToolsDeps['handoffFollowUp']>>(
+      async (_caller, target) => (target === 'job' ? { delivered: 'sent' } : null),
+    )
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
+    const sendRemoteFromTool = vi.fn<SessionDispatcher['sendRemoteFromTool']>(async () => ({
+      delivered: 'sent',
+    }))
+    const summary = {
+      id: 'far-own',
+      title: 'Far work',
+      agentId: 'codex',
+      status: 'ready',
+      attention: 'none',
+      permissionCount: 0,
+      createdAt: 0,
+      updatedAt: 0,
+      parentId: null,
+      origin: 'bot_work',
+      bot: { botId: 'bot-a', role: 'work' },
+      projectPath: '/granted',
+      archivedAt: null,
+      worktree: null,
+    } as unknown as SessionSummary
+    const switchRemoteSessionAgentFromTool = vi.fn<
+      SessionDispatcher['switchRemoteSessionAgentFromTool']
+    >(async () => ({
+      summary,
+      previousAgentId: 'codex',
+      switched: false,
+      mode: null,
+      choices: { model: null, effort: null },
+    }))
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      name: (id: string) => id,
+      send,
+      botDispatch,
+      rearmBotWork,
+      handoffFollowUp,
+      turnOrigin: () => turn,
+      starterRank: () => null,
+      botIdOfSession: (id: string) => sessions.find((item) => item.id === id)?.botId ?? null,
+      botUserSessionLevel: () => null,
+      botSender: () => ({ name: 'Dev Bot' }),
+      dispatcher: {
+        resolveHost: async (ref: string) => {
+          turn = 'owner'
+          return ref === 'devbox' ? devbox : { ...devbox, hostId: null, self: true }
+        },
+        resolveProject: () => ({ path: '/granted', name: 'granted' }),
+        inspectRemoteSession: async () => ({
+          summary,
+          mode: null,
+          choices: { model: null, effort: null },
+        }),
+        listRemoteAgents: async () => ({
+          agents: [{ id: 'codex', name: 'Codex', status: 'ready', models: null, modes: null }],
+        }),
+        isRemoteStartedBy: () => false,
+        sendRemoteFromTool,
+        switchRemoteSessionAgentFromTool,
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+    const call = async (name: string, input: Record<string, unknown>) => {
+      turn = atCall
+      const out = await t.call({ sessionId: 'bot-main', project: '/bot' }, name, input)
+      expect(out.isError, text(out)).toBeUndefined()
+    }
+    return {
+      call,
+      botDispatch,
+      rearmBotWork,
+      handoffFollowUp,
+      send,
+      sendRemoteFromTool,
+      switchRemoteSessionAgentFromTool,
+    }
+  }
+
+  it.each([
+    'outside',
+    'owner_channel',
+    'unattended',
+    'report',
+    'routine',
+    'owner',
+    undefined,
+  ] as const)('is read as the call comes in: %s', async (origin) => {
+    const h = harness(origin)
+
+    await h.call('start_session', { host: 'devbox', project: 'granted', prompt: 'Fix it' })
+    expect(h.botDispatch.mock.calls[0]![0].turnOrigin).toBe(origin)
+
+    await h.call('send_message', { host: 'here', id: 'job', text: 'And this' })
+    const followUp = ['bot-main', 'job', 'And this', false, origin, undefined]
+    expect(h.handoffFollowUp.mock.lastCall).toEqual(followUp)
+
+    await h.call('send_message', { host: 'here', id: 'own', text: 'Go on' })
+    expect(h.rearmBotWork.mock.lastCall).toEqual([null, 'own', origin, undefined])
+
+    await h.call('send_message', { host: 'devbox', id: 'far-own', text: 'Go on' })
+    expect(h.rearmBotWork.mock.lastCall).toEqual(['devbox', 'far-own', origin, undefined])
+
+    h.rearmBotWork.mockClear()
+    await h.call('switch_session_agent', {
+      host: 'devbox',
+      id: 'far-own',
+      agent: 'codex',
+      text: 'Go on',
+    })
+    expect(h.rearmBotWork.mock.lastCall).toEqual(['devbox', 'far-own', origin, undefined])
+
+    const { bot, ...from } = h.send.mock.lastCall![2]
+    expect([bot?.id, from.turnOrigin]).toEqual(['bot-a', origin])
+    for (const { mock } of [h.sendRemoteFromTool, h.switchRemoteSessionAgentFromTool]) {
+      const { bot: sender, turnOrigin } = mock.lastCall![0]
+      expect([sender?.id, turnOrigin]).toEqual(['bot-a', origin])
+    }
+  })
+})
+
+describe('list_agents limits', () => {
+  const agentStatus = (id: string) =>
+    ({
+      id,
+      name: id,
+      harnessId: 'codex',
+      harnessName: 'Codex',
+      state: 'ready',
+      signIn: 'signed-in',
+    }) as unknown as AgentStatus
+  const snapshot = {
+    agentId: 'codex',
+    account: { kind: 'account', email: 'owner@example.com', label: 'ChatGPT Plus', tier: 'plus' },
+    accountIdentity: 'owner@example.com',
+    limits: [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 35,
+        resetsAt: 3_600_000,
+        state: 'ok',
+        observedAt: 60_000,
+      },
+      {
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: null,
+        resetsAt: null,
+        state: 'reached',
+        observedAt: 60_000,
+      },
+    ],
+    limitsReadAt: 60_000,
+  } as unknown as CachedAgentUsageSnapshot
+  const shared = [
+    {
+      window: '5-hour',
+      remaining_percent: 65,
+      resets_at: '1970-01-01T01:00:00.000Z',
+      read_at: '1970-01-01T00:01:00.000Z',
+    },
+    {
+      window: 'Weekly',
+      remaining_percent: 0,
+      resets_at: null,
+      read_at: '1970-01-01T00:01:00.000Z',
+    },
+  ]
+  const windows = agentLimitWindows([snapshot])
+  const remoteHost: HostBridgeTarget = {
+    hostId: 'box',
+    name: 'Box',
+    platform: 'linux',
+    online: true,
+    self: false,
+    projects: [],
+    agents: [],
+    load: { cpuPct: 1, memPct: 1, workingSessions: 0 },
+  }
+
+  function limitTools(options: { channel?: boolean; oldRemote?: boolean } = {}) {
+    const planLimits = vi.fn(() => windows)
+    const listRemoteAgents = vi.fn(async (_host: string, _agent?: AgentId, limits?: boolean) => ({
+      agents: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          status: 'ready',
+          offersFullAccess: true,
+          models: null,
+          efforts: null,
+        },
+      ],
+      roles: [],
+      ...(limits && !options.oldRemote ? { limits: windows } : {}),
+    }))
+    const t = new SessionTools({
+      info: () => session('starter', null),
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      agents: () => [agentStatus('codex'), agentStatus('codex~work')],
+      agentOptions: () => null,
+      readOptions: async () => {},
+      roles: async () => [],
+      planLimits,
+      cameThroughChannel: () => options.channel === true,
+      dispatcher: { resolveHost: async () => remoteHost, listRemoteAgents },
+    } as unknown as SessionToolsDeps)
+    return { t, planLimits, listRemoteAgents }
+  }
+
+  type Listed = { agents: { id: string; limits?: unknown }[]; limits_note?: string }
+  const validate = new AjvJsonSchemaValidator().getValidator(
+    SESSION_TOOLS.find((tool) => tool.name === 'list_agents')!.outputSchema as Record<
+      string,
+      unknown
+    >,
+  )
+  async function listed(t: SessionTools, input: object, from: Caller = caller) {
+    const out = await t.call(from, 'list_agents', input)
+    expect(out.isError).toBeUndefined()
+    expect(validate(out.structuredContent).errorMessage).toBeUndefined()
+    return { content: out.structuredContent as unknown as Listed, raw: JSON.stringify(out) }
+  }
+
+  it('adds the cached windows only when asked, without the account or its plan', async () => {
+    const { t, planLimits } = limitTools()
+    for (const input of [{}, { limits: false }]) {
+      const { raw } = await listed(t, input)
+      expect(raw).not.toContain('limits')
+    }
+    expect(planLimits).not.toHaveBeenCalled()
+
+    const { content, raw } = await listed(t, { limits: true })
+    expect(content.agents.map((item) => item.limits)).toEqual([shared, undefined])
+    expect(raw).toContain('5-hour 65% left')
+    expect(raw).not.toMatch(/owner@example|plus/i)
+
+    const odd = await t.call(caller, 'list_agents', { limits: 'yes' })
+    expect(odd.isError).toBe(true)
+  })
+
+  it('keeps them from a session that came through a channel and from clients outside', async () => {
+    const external = { ...caller, external: { starterId: 'external:mcp', label: 'CLI' } } as Caller
+    for (const [channel, from] of [
+      [true, caller],
+      [false, external],
+    ] as const) {
+      const { t, planLimits, listRemoteAgents } = limitTools({ channel })
+      for (const input of [{ limits: true }, { limits: true, host: 'box' }]) {
+        const { content } = await listed(t, input, from)
+        expect(content.agents.every((item) => !('limits' in item))).toBe(true)
+        expect(content.limits_note).toBe('Plan limits are not available to this session.')
+      }
+      expect(planLimits).not.toHaveBeenCalled()
+      expect(listRemoteAgents.mock.calls[0]?.[2]).not.toBe(true)
+    }
+  })
+
+  it('reads them from a paired computer, and says when its Kettu is too old', async () => {
+    const current = await listed(limitTools().t, { limits: true, host: 'box' })
+    expect(current.content.agents[0]?.limits).toEqual(shared)
+    expect(current.content.limits_note).toBeUndefined()
+
+    const old = await listed(limitTools({ oldRemote: true }).t, { limits: true, host: 'box' })
+    expect(old.content.agents[0]).not.toHaveProperty('limits')
+    expect(old.content.limits_note).toContain('older Kettu')
+  })
+
+  it('follows the sessions a session was started from back to a channel', () => {
+    const starts: Record<string, SessionStart> = {
+      owner: { channel: false, from: [] },
+      child: { channel: false, from: ['owner'] },
+      group: { channel: true, from: [] },
+      work: { channel: false, from: ['group'] },
+      nested: { channel: false, from: ['owner', 'work'] },
+      orphan: { channel: false, from: ['external:mcp'] },
+      loop: { channel: false, from: ['loop', 'owner'] },
+    }
+    const came = (id: string) => cameThroughChannel(id, (at) => starts[at] ?? null)
+    expect(Object.keys(starts).filter(came)).toEqual(['group', 'work', 'nested', 'orphan'])
   })
 })
 
@@ -5546,18 +6220,7 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
     })
 
     // 4. Rejects unsafe/malformed refs, non-string values, and invalid combinations.
-    for (const bad of [
-      '',
-      '   ',
-      ' dev ',
-      '--all',
-      '-b',
-      'main..dev',
-      'dev@{0}',
-      'HEAD~1',
-      'dev:file',
-      123,
-    ]) {
+    for (const bad of [' dev ', '--all', '-b', 'main..dev', 'dev@{0}', 'HEAD~1', 'dev:file', 123]) {
       const res = await tools.call(caller, 'start_session', {
         prompt: 'Bad ref',
         baseBranch: bad,
@@ -7056,7 +7719,8 @@ describe('acpSessionId fallback resolution (#5232)', () => {
         'start_session',
       ]),
     )
-    expect(derivedNames).not.toContain('send_message')
+    const derivedSend = derivedTools.find((tool) => tool.name === 'send_message')
+    expect(Object.keys(derivedSend?.inputSchema.properties ?? {})).toEqual(['id', 'text'])
     expect(derivedNames).not.toContain('switch_session_agent')
     expect(derivedNames).not.toContain('stop_session')
     expect(derivedNames).not.toContain('archive_completed_subsessions')
@@ -7076,6 +7740,7 @@ describe('acpSessionId fallback resolution (#5232)', () => {
       (tool) => tool.name,
     )
     expect(derivedTaskNames).not.toContain('start_session')
+    expect(derivedTaskNames).not.toContain('send_message')
     expect(derivedTaskNames).not.toContain('list_targets')
     expect(derivedTaskNames).not.toContain('list_agents')
     const derivedTaskNote = sessionRoleRestrictionNote({ origin: 'task', isDerived: true })
@@ -7467,7 +8132,7 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
     expect(
       (await h.tools.call(botCaller, 'stop_session', { id: 'user-rw' })).isError,
     ).toBeUndefined()
-    expect(h.stop).toHaveBeenCalledWith('user-rw', true)
+    expect(h.stop).toHaveBeenCalledWith('user-rw', true, expect.any(Function))
 
     expect(
       (await h.tools.call(botCaller, 'rename_session', { id: 'user-rw', title: 'Renamed By Bot' }))
@@ -7741,13 +8406,14 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
       projects: [{ path: '/srv/api', name: 'api' }],
     })
 
-    // 2. Bridge timeout preserves cached paired hosts marked offline with preserved projects.
+    // 2. A bridge that does not answer keeps what was known of the paired hosts, marked stale.
     bridgeMode = 'timeout'
     const degraded = await dispatcher.listTargets()
     expect(degraded.find((t) => t.hostId === 'host-linux')).toMatchObject({
       hostId: 'host-linux',
       name: 'Office Linux',
-      online: false,
+      online: true,
+      stale: true,
       projects: [{ path: '/srv/api', name: 'api' }],
       load: null,
     })
@@ -7757,7 +8423,8 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
     expect(resolvedByName).toMatchObject({
       hostId: 'host-linux',
       name: 'Office Linux',
-      online: false,
+      online: true,
+      stale: true,
       projects: [{ path: '/srv/api', name: 'api' }],
     })
 
@@ -11162,6 +11829,7 @@ describe('switch_session_agent (#7573)', () => {
     botFolderWorkLevel?: SessionToolsDeps['botFolderWorkLevel']
     botUserSessionLevel?: SessionToolsDeps['botUserSessionLevel']
     rearmBotWork?: SessionToolsDeps['rearmBotWork']
+    turnOrigin?: SessionToolsDeps['turnOrigin']
     botReportsWorkTo?: SessionToolsDeps['botReportsWorkTo']
     dispatcher?: SessionDispatcher
     switchAgentImpl?: SessionToolsDeps['switchAgent']
@@ -11451,6 +12119,7 @@ describe('switch_session_agent (#7573)', () => {
       botUserSessionLevel: overrides?.botUserSessionLevel,
       botSender: (botId) => ({ name: `Bot ${botId}` }),
       rearmBotWork: overrides?.rearmBotWork,
+      turnOrigin: overrides?.turnOrigin,
       botReportsWorkTo: overrides?.botReportsWorkTo,
     })
 
@@ -11853,6 +12522,7 @@ describe('switch_session_agent (#7573)', () => {
       isOwnerDirectBot: (id) => id === 'bot-main',
       botUserSessionLevel: (_callerId, target) => grants[target.projectPath] ?? null,
       rearmBotWork,
+      turnOrigin: () => 'outside',
       botReportsWorkTo,
     })
     const botCaller: Caller = { sessionId: 'bot-main', project: '/bot' }
@@ -11887,7 +12557,7 @@ describe('switch_session_agent (#7573)', () => {
       text: 'Resume task on Codex',
     })
     expect(okWork.isError).toBeUndefined()
-    expect(rearmBotWork).toHaveBeenCalledWith(null, 'own-work')
+    expect(rearmBotWork).toHaveBeenCalledWith(null, 'own-work', 'outside', undefined)
     expect(h.switchAgent).toHaveBeenCalledWith(
       'own-work',
       expect.objectContaining({
@@ -11898,6 +12568,7 @@ describe('switch_session_agent (#7573)', () => {
         from: expect.objectContaining({
           sessionId: 'bot-main',
           report: false,
+          turnOrigin: 'outside',
           bot: expect.objectContaining({ id: 'bot-1', level: 'write' }),
         }),
       }),
@@ -12928,6 +13599,63 @@ describe('pending waiting requests and active work visibility (#8042)', () => {
     expect(limitPayload.idle_children.map((c) => c.id)).toEqual(['child-idle'])
   })
 
+  it('says which local and remote sessions are pinned, and leaves it out when a host does not', async () => {
+    const local: ToolSession[] = [
+      { ...session('starter', null), pinned: false },
+      { ...session('kept', null), pinned: true },
+      { ...session('stored', null), pinned: false, archived: true },
+    ]
+    const summaries = [
+      { ...session('r-pinned', null), pinnedAt: 5, archivedAt: null },
+      { ...session('r-plain', null), pinnedAt: null, archivedAt: null },
+      { ...session('r-stored', null), pinnedAt: null, archivedAt: 9 },
+      { ...session('r-old', null), archivedAt: null },
+    ].map((item) => ({ ...item, origin: 'user', permissionCount: 0 }) as unknown as SessionSummary)
+    const t = new SessionTools({
+      info: (id: string) => local.find((item) => item.id === id) ?? null,
+      list: () => local,
+      lastReply: async () => null,
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      work: () => [],
+      dispatcher: {
+        resolveHost: async () => ({ hostId: 'peer-1', name: 'Build Box', online: true }),
+        isRemoteStartedBy: () => false,
+        listRemoteSessions: async () => summaries,
+        inspectRemoteSession: async (_host: string, id: string) => ({
+          summary: summaries.find((item) => item.id === id)!,
+          lastReply: null,
+          mode: null,
+          choices: { model: null, effort: null },
+          held: false,
+        }),
+      },
+    } as unknown as SessionToolsDeps)
+
+    for (const [host, expected] of [
+      [undefined, { starter: false, kept: true, stored: false }],
+      ['peer-1', { 'r-pinned': true, 'r-plain': false, 'r-stored': false, 'r-old': undefined }],
+    ] as const) {
+      const where = host ? { host } : {}
+      const listed = await t.call(caller, 'list_sessions', { ...where, include_archived: true })
+      expect(listValidate!(listed.structuredContent).valid).toBe(true)
+      const rows = (listed.structuredContent as { sessions: { id: string; pinned?: boolean }[] })
+        .sessions
+      expect(Object.fromEntries(rows.map((row) => [row.id, row.pinned]))).toEqual(expected)
+      for (const [id, pinned] of Object.entries(expected)) {
+        const got = await t.call(caller, 'get_session', { ...where, id })
+        expect(getValidate!(got.structuredContent).valid).toBe(true)
+        const row = rows.find((item) => item.id === id)!
+        for (const data of [row, got.structuredContent!]) {
+          expect('pinned' in data).toBe(pinned !== undefined)
+          expect((data as { pinned?: boolean }).pinned).toBe(pinned)
+        }
+        expect(text(got).includes(', pinned')).toBe(pinned === true)
+      }
+      expect(text(listed).match(/, pinned/g)).toHaveLength(1)
+    }
+  })
+
   it('surfaces remote pending requests from inspectRemoteSession runningWork or SessionSummary fallback', async () => {
     const remoteHost: HostBridgeTarget = {
       hostId: 'peer-1',
@@ -13147,5 +13875,662 @@ describe('pending waiting requests and active work visibility (#8042)', () => {
     expect(reportText('Codex', 'child-1', 'end_turn', 1, null, { pendingWork: null })).toBe(
       'Yuyu Code: the turn (round 1) you asked the Codex session child-1 for has ended. Read its reply with get_session.',
     )
+  })
+})
+
+describe('the turn that what a Bot sends goes by', () => {
+  const devbox: HostBridgeTarget = {
+    hostId: 'devbox',
+    name: 'DevBox',
+    platform: 'linux',
+    online: true,
+    self: false,
+    projects: [{ path: '/granted', name: 'granted' }],
+    agents: [],
+    load: null,
+  }
+  type Turn = { origin: TurnOrigin | undefined; ceiling?: BotGrantLevel }
+
+  /** The modes of an agent that Kettu does not rank. */
+  const buildOrPlan = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: 'build',
+    choices: ['build', 'plan'].map((value) => ({ value, name: value })),
+  }
+
+  /**
+   * A Bot with Full access to `/granted`, whose chat is in the turn `later` once the computer a call
+   * names has answered. Its work can do what `levels` says; anything else counts as Full access.
+   */
+  function harness(atCall: Turn, later: Turn) {
+    let turn = atCall
+    const levels: Record<string, BotGrantLevel> = {
+      own: 'write',
+      shared: 'write',
+      child: 'write',
+      part: 'write',
+      old: 'write',
+      'far-own': 'write',
+      'far-old': 'write',
+      'far-shared': 'write',
+    }
+    const here: HostBridgeTarget = { ...devbox, hostId: null, name: 'This Mac', self: true }
+    const idle = { projectPath: '/granted', status: 'ready' as const }
+    const own = { ...idle, origin: 'bot_work' as const, botId: 'bot-a' }
+    const sessions: ToolSession[] = [
+      { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-a' },
+      { ...session('own', null), ...own },
+      { ...session('shared', null), ...own, botVisibility: 'project' },
+      { ...session('child', 'bot-main'), ...idle },
+      { ...session('part', 'own'), ...idle },
+      { ...session('old', null), ...own, projectPath: '/other' },
+      { ...session('job', null), ...own, botId: 'bot-b' },
+      { ...session('user-a', null), ...idle, origin: 'user', botId: null },
+      { ...session('user-b', null), ...idle, projectPath: '/other', origin: 'user', botId: null },
+      { ...session('user-c', null), ...idle, projectPath: '/read', origin: 'user', botId: null },
+    ]
+    const summary = {
+      id: 'far-own',
+      title: 'Far work',
+      agentId: 'codex',
+      status: 'ready',
+      attention: 'none',
+      permissionCount: 0,
+      createdAt: 0,
+      updatedAt: 0,
+      parentId: null,
+      origin: 'bot_work',
+      bot: { botId: 'bot-a', role: 'work' },
+      projectPath: '/granted',
+      archivedAt: null,
+      worktree: null,
+    } as unknown as SessionSummary
+    const users = (parentId: string | null = null) =>
+      ({ origin: 'user', bot: null, parentId }) satisfies Partial<SessionSummary>
+    /** The sessions on the other computer, each by what tells it from the Bot's work there. */
+    const far: Record<string, Partial<SessionSummary>> = {
+      'far-own': {},
+      'far-old': { projectPath: '/other' },
+      'far-shared': { bot: { ...summary.bot!, visibility: 'project' } },
+      'far-part': users('far-own'),
+      'far-run': { origin: 'routine' },
+      'far-run-part': users('far-run'),
+      'far-run-deep': users('far-run-part'),
+      'far-chat': { origin: 'bot_main', bot: { botId: 'bot-a', role: 'main' } },
+      'far-chat-part': users('far-chat'),
+      'far-untold': { ...users(), origin: undefined },
+      'far-untold-part': users('far-untold'),
+      'far-round': users('far-round-too'),
+      'far-round-too': users('far-round'),
+      'far-user': users(),
+      'far-user-part': users('far-user'),
+    }
+    /** Those of them that cannot be read now. */
+    const unread: Record<string, HostError> = {}
+    const sent = { delivered: 'sent' as const }
+    const switched: ToolSwitchAgentResult = {
+      summary,
+      previousAgentId: 'codex',
+      switched: false,
+      mode: null,
+      choices: { model: null, effort: null },
+    }
+    const spies = {
+      botDispatch: vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
+        requestId: 'req-1',
+        sessionId: 'work-1',
+        status: 'running',
+        targetHostName: 'DevBox',
+        projectName: 'granted',
+        branch: null,
+        error: null,
+      })),
+      start: vi.fn<SessionToolsDeps['start']>(async () => 'child'),
+      send: vi.fn<SessionToolsDeps['send']>(async () => sent),
+      switchAgent: vi.fn<NonNullable<SessionToolsDeps['switchAgent']>>(async () => switched),
+      archiveNow: vi.fn<SessionToolsDeps['archiveNow']>(async () => {}),
+      sendFromBot: vi.fn<NonNullable<SessionToolsDeps['sendFromBot']>>(async () => sent),
+      rearmBotWork: vi.fn<NonNullable<SessionToolsDeps['rearmBotWork']>>(async () => null),
+      handoffFollowUp: vi.fn<NonNullable<SessionToolsDeps['handoffFollowUp']>>(
+        async (_caller, target) => (target === 'job' ? sent : null),
+      ),
+      requestBotGrant: vi.fn<NonNullable<SessionToolsDeps['requestBotGrant']>>(async () => 'No.'),
+      sendRemoteFromTool: vi.fn<SessionDispatcher['sendRemoteFromTool']>(async () => sent),
+      switchRemote: vi.fn<SessionDispatcher['switchRemoteSessionAgentFromTool']>(
+        async () => switched,
+      ),
+      archiveRemote: vi.fn<SessionDispatcher['archiveRemoteSession']>(async () => {}),
+    }
+    const starterRank = vi.fn<SessionToolsDeps['starterRank']>(() => 4)
+    const workLevel = vi.fn<NonNullable<SessionToolsDeps['workLevel']>>(
+      async (_hostId, id) => levels[id] ?? 'full',
+    )
+    const inspectRemoteSession = vi.fn<SessionDispatcher['inspectRemoteSession']>(
+      async (_hostId, id) => {
+        if (inspectRemoteSession.mock.calls.length > 40) throw new Error('Read without end')
+        if (unread[id]) throw unread[id]
+        if (!far[id]) throw new HostError('not_found', `No session ${id}`)
+        return {
+          summary: { ...summary, ...far[id], id },
+          lastReply: null,
+          mode: null,
+          choices: { model: null, effort: null },
+          held: false,
+        }
+      },
+    )
+    const listRemoteSessions = vi.fn<SessionDispatcher['listRemoteSessions']>(async () => [])
+    const { switchRemote, sendRemoteFromTool, archiveRemote, ...bridge } = spies
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      name: (id: string) => id,
+      ...bridge,
+      workLevel,
+      agents: () =>
+        ['codex', 'opencode'].map((id) => ({ id, name: id, harnessId: id, state: 'ready' })),
+      agentName: () => 'Codex',
+      agentOptions: (id: string) => (id === 'opencode' ? { config: [buildOrPlan] } : null),
+      carried: () => ({}),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      limits: () => DEFAULT_STARTED_LIMITS,
+      mode: async () => ({ id: 'workspace-write', name: 'Workspace write' }),
+      startMode: () => undefined,
+      started: () => [],
+      work: () => [],
+      turnOrigin: () => turn.origin,
+      turnCeiling: () => turn.ceiling,
+      starterRank,
+      isOwnerDirectBot: () => true,
+      inheritanceScope: () => 'same-scope',
+      botIdOfSession: (id: string) => sessions.find((item) => item.id === id)?.botId ?? null,
+      botUserSessionLevel: (
+        _caller: string,
+        { projectPath }: { projectPath: string },
+        turnCeiling?: BotGrantLevel,
+      ) =>
+        projectPath === '/read'
+          ? 'read'
+          : projectPath === '/granted'
+            ? (turnCeiling ?? 'full')
+            : null,
+      botSender: () => ({ name: 'Dev Bot' }),
+      dispatcher: {
+        resolveHost: async (ref: string) => {
+          turn = later
+          return ref === 'devbox' ? devbox : here
+        },
+        listTargets: async () => [here],
+        resolveProject: () => ({ path: '/granted', name: 'granted' }),
+        inspectRemoteSession,
+        listRemoteSessions,
+        listRemoteAgents: async () => ({
+          agents: [{ id: 'codex', name: 'Codex', status: 'ready', models: null, modes: null }],
+        }),
+        isRemoteStartedBy: (_owner: string, _hostId: string, id: string) => id === 'far-own',
+        sendRemoteFromTool,
+        switchRemoteSessionAgentFromTool: switchRemote,
+        archiveRemoteSession: archiveRemote,
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+    const call = (
+      name: string,
+      input: Record<string, unknown>,
+      from: { turn?: Turn; sessionId?: string } = {},
+    ) => {
+      turn = from.turn ?? atCall
+      return t.call({ sessionId: from.sessionId ?? 'bot-main', project: '/bot' }, name, input)
+    }
+    /** What a call sent, started, archived or asked the user. */
+    const did = () =>
+      Object.entries(spies).flatMap(([name, spy]) =>
+        name !== 'handoffFollowUp' && spy.mock.calls.length > 0 ? [name] : [],
+      )
+    const reads = { inspectRemoteSession, listRemoteSessions, workLevel }
+    return { ...spies, ...reads, starterRank, levels, far, unread, call, did }
+  }
+
+  const theirs = { origin: 'outside', ceiling: 'write' } as const
+  const mine = { origin: 'owner' } as const
+
+  it.each([
+    ['someone else set off', theirs, mine, { outside: true, ceiling: 'write' }, 'write'],
+    [
+      'that is known for someone else’s by its ceiling alone',
+      { origin: undefined, ceiling: 'write' },
+      mine,
+      { outside: true, ceiling: 'write' },
+      'write',
+    ],
+    ['of the user’s own', mine, theirs, { ceiling: null }, 'full'],
+  ] as const)(
+    'is the one the call came in with: one %s',
+    async (_name, atCall, later, says, level) => {
+      const h = harness(atCall, later)
+      const ok = async (name: string, input: Record<string, unknown>) => {
+        const out = await h.call(name, input)
+        expect(out.isError, text(out)).toBeUndefined()
+      }
+      const { origin } = atCall
+      const ceiling = 'ceiling' in atCall ? atCall.ceiling : undefined
+      /** What a message says of the turn that sent it, and the level it has as a Bot's. */
+      const told = (from: FromSession) => [
+        { outside: from.outside, ceiling: from.ceiling },
+        from.turnOrigin,
+        from.bot?.level,
+      ]
+
+      for (const host of ['devbox', 'here']) {
+        await ok('start_session', { host, project: 'granted', prompt: 'Fix it' })
+        const [params] = h.botDispatch.mock.lastCall!
+        expect([params.turnOrigin, params.turnCeiling]).toEqual([origin, ceiling])
+      }
+
+      await ok('send_message', { host: 'here', id: 'job', text: 'And this' })
+      expect(h.handoffFollowUp.mock.lastCall).toEqual([
+        'bot-main',
+        'job',
+        'And this',
+        false,
+        origin,
+        ceiling,
+      ])
+
+      await ok('send_message', { host: 'here', id: 'own', text: 'Go on' })
+      expect(h.rearmBotWork.mock.lastCall).toEqual([null, 'own', origin, ceiling])
+      expect(told(h.send.mock.lastCall![2])).toEqual([says, origin, level])
+
+      for (const id of ['shared', 'user-a']) {
+        await ok('send_message', { host: 'here', id, text: 'Go on' })
+        expect(told(h.sendFromBot.mock.lastCall![2]), id).toEqual([says, origin, level])
+      }
+      expect(h.rearmBotWork.mock.lastCall).toEqual([null, 'shared', origin, ceiling])
+
+      await ok('send_message', { host: 'devbox', id: 'far-own', text: 'Go on' })
+      expect(h.rearmBotWork.mock.lastCall).toEqual(['devbox', 'far-own', origin, ceiling])
+      const far = h.sendRemoteFromTool.mock.lastCall![0]
+      expect([far.mark, far.turnOrigin, far.bot?.level]).toEqual([says, origin, level])
+
+      h.rearmBotWork.mockClear()
+      const again = { host: 'devbox', id: 'far-own', agent: 'codex', text: 'Go on' }
+      await ok('switch_session_agent', again)
+      expect(h.rearmBotWork.mock.lastCall).toEqual(['devbox', 'far-own', origin, ceiling])
+      const { mark, turnOrigin, bot } = h.switchRemote.mock.lastCall![0]
+      expect([mark, turnOrigin, bot?.level]).toEqual([says, origin, level])
+
+      for (const id of ['own', 'user-a']) {
+        await ok('switch_session_agent', { ...again, host: 'here', id })
+        expect(told(h.switchAgent.mock.lastCall![1].from!), id).toEqual([says, origin, level])
+      }
+      expect(h.rearmBotWork.mock.lastCall).toEqual([null, 'own', origin, ceiling])
+    },
+  )
+
+  it('goes no higher than the turn in work whose project the Bot may not use any more', async () => {
+    const h = harness(theirs, mine)
+    await h.call('send_message', { host: 'here', id: 'old', text: 'Go on' })
+    expect(h.send.mock.lastCall![2].bot?.level).toBe('write')
+    await h.call('send_message', { host: 'devbox', id: 'far-old', text: 'Go on' })
+    expect(h.sendRemoteFromTool.mock.lastCall![0].bot?.level).toBe('write')
+  })
+
+  it('asks for no more access than the turn may use', async () => {
+    const h = harness(theirs, theirs)
+    const other = { hostId: null, projectPath: '/other' }
+    await h.call('send_message', { id: 'user-b', text: 'Go on' })
+    expect(h.requestBotGrant.mock.lastCall).toEqual([
+      'bot-main',
+      other,
+      'write',
+      expect.any(String),
+      'write',
+    ])
+
+    // The session runs above what the turn may use, which no card changes.
+    h.requestBotGrant.mockClear()
+    h.sendFromBot.mockRejectedValue(
+      new HostError('forbidden', 'Too narrow', { botGrantTooNarrow: true }),
+    )
+    const out = await h.call('send_message', { id: 'user-a', text: 'Go on' })
+    expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(text(out)).toContain('Someone other than the user set off this turn')
+    expect(h.requestBotGrant).not.toHaveBeenCalled()
+
+    // What the Bot holds there is below that, so a card can raise it as far.
+    await h.call('send_message', { id: 'user-c', text: 'Go on' })
+    expect(h.requestBotGrant.mock.lastCall).toEqual([
+      'bot-main',
+      { hostId: null, projectPath: '/read' },
+      'write',
+      expect.any(String),
+      'write',
+    ])
+
+    const own = harness(mine, mine)
+    await own.call('send_message', { id: 'user-b', text: 'Go on' })
+    expect(own.requestBotGrant.mock.lastCall).toEqual([
+      'bot-main',
+      other,
+      'full',
+      expect.any(String),
+    ])
+  })
+
+  const go = { text: 'Go on' }
+  const codex = { agent: 'codex' }
+  it.each([
+    ['send_message', { host: 'here', id: 'own', ...go }, 'send'],
+    ['send_message', { host: 'here', id: 'own', ...go, now: true }, 'send'],
+    ['send_message', { host: 'here', id: 'shared', ...go }, 'sendFromBot'],
+    ['send_message', { host: 'here', id: 'shared', ...go, now: true }, 'sendFromBot'],
+    ['send_message', { host: 'here', id: 'child', ...go }, 'send'],
+    ['send_message', { host: 'devbox', id: 'far-own', ...go }, 'sendRemoteFromTool'],
+    ['send_message', { host: 'devbox', id: 'far-own', ...go, now: true }, 'sendRemoteFromTool'],
+    ['switch_session_agent', { host: 'here', id: 'own', ...codex }, 'switchAgent'],
+    ['switch_session_agent', { host: 'here', id: 'own', ...codex, ...go }, 'switchAgent'],
+    ['switch_session_agent', { host: 'here', id: 'shared', ...codex, ...go }, 'switchAgent'],
+    ['switch_session_agent', { host: 'devbox', id: 'far-own', ...codex }, 'switchRemote'],
+    ['switch_session_agent', { host: 'devbox', id: 'far-own', ...codex, ...go }, 'switchRemote'],
+    ['start_session', { host: 'here', prompt: 'Again', replaces: 'child' }, 'archiveNow'],
+    [
+      'start_session',
+      { host: 'devbox', project: 'granted', prompt: 'Again', replaces: 'far-own' },
+      'archiveRemote',
+    ],
+    // From a session of the user's own that is in such a turn.
+    ['send_message', { host: 'here', id: 'shared', ...go }, 'send', 'user-a'],
+    ['send_message', { host: 'devbox', id: 'far-shared', ...go }, 'sendRemoteFromTool', 'user-a'],
+    ['switch_session_agent', { host: 'here', id: 'shared', ...codex }, 'switchAgent', 'user-a'],
+    [
+      'switch_session_agent',
+      { host: 'devbox', id: 'far-shared', ...codex },
+      'switchRemote',
+      'user-a',
+    ],
+  ] as const)(
+    'leaves work that can do more than someone else’s turn to the user: %s %o',
+    async (name, input, does, sessionId?: string) => {
+      const h = harness(theirs, theirs)
+      const id = 'replaces' in input ? input.replaces : input.id
+      h.levels[id] = 'commands'
+      const refused = await h.call(name, input, { sessionId })
+      expect(refused.structuredContent).toMatchObject({ code: 'not_allowed' })
+      expect(text(refused)).toContain('Tell the user')
+      expect(h.did()).toEqual([])
+
+      // The user has said something since.
+      const out = await h.call(name, input, { sessionId, turn: mine })
+      expect(out.isError, text(out)).toBeUndefined()
+      expect(h.did()).toContain(does)
+    },
+  )
+
+  it('marks a switch of its work that says nothing too, which reopens nothing', async () => {
+    const h = harness(theirs, theirs)
+    await h.call('switch_session_agent', { host: 'here', id: 'own', ...codex })
+    expect(h.switchAgent.mock.lastCall![1].from).toMatchObject({ outside: true, ceiling: 'write' })
+    expect(h.rearmBotWork).not.toHaveBeenCalled()
+  })
+
+  it('counts work whose level cannot be read as more than the turn may have', async () => {
+    const h = harness({ origin: 'outside', ceiling: 'commands' }, theirs)
+    const offline = new HostError('unavailable', 'DevBox is offline')
+    h.workLevel.mockRejectedValue(offline)
+    for (const [host, id] of [
+      ['devbox', 'far-own'],
+      ['here', 'own'],
+    ]) {
+      const out = await h.call('send_message', { host, id, text: 'Go on' })
+      expect(out.isError, id).toBe(true)
+    }
+    expect(h.did()).toEqual([])
+  })
+
+  /** One of the user's own sessions writes to a session on the other computer. */
+  const writes = (h: ReturnType<typeof harness>, id: string) =>
+    h.call('send_message', { host: 'devbox', id, ...go }, { sessionId: 'user-a' })
+
+  it('sends what the user set off to work there as it is, with no look at it first', async () => {
+    const h = harness(mine, mine)
+    h.levels['far-shared'] = 'full'
+    const out = await writes(h, 'far-shared')
+    expect(out.structuredContent, text(out)).toEqual({ id: 'far-shared', delivered: 'sent' })
+    expect(h.sendRemoteFromTool.mock.lastCall![0]).toMatchObject({
+      targetSessionId: 'far-shared',
+      text: 'Go on',
+      mark: { ceiling: null },
+    })
+    expect(h.inspectRemoteSession).not.toHaveBeenCalled()
+    expect(h.workLevel).not.toHaveBeenCalled()
+    expect(h.did()).toEqual(['rearmBotWork', 'sendRemoteFromTool'])
+  })
+
+  it.each([
+    ['user-a', 'far-shared', 'only its agent knows by it', []],
+    ['user-a', 'far-part', 'only its agent knows by it', []],
+    ['user-a', 'far-shared', 'has it since the one that had it went away', ['acp-far']],
+    ['user-a', 'far-part', 'has it since the one that had it went away', ['acp-far']],
+    ['bot-main', 'far-part', 'has it since the one that had it went away', ['acp-far']],
+  ] as const)(
+    'checks the session a message from %s ends up in: %s, which %s',
+    async (sessionId, id, _which, before) => {
+      const h = harness(theirs, theirs)
+      const seen = await h.inspectRemoteSession('devbox', id)
+      h.listRemoteSessions.mockResolvedValue([
+        { ...seen.summary, pinnedAt: seen.summary.pinnedAt ?? null, acpSessionId: 'acp-far' },
+      ])
+      const own = { ...seen.summary, ...h.far['far-user'], id: 'acp-far' }
+      const answer = h.inspectRemoteSession.getMockImplementation()!
+      const gone = new HostError('not_found', 'No session acp-far')
+      h.inspectRemoteSession.mockImplementation(async (hostId, asked) => {
+        if (asked !== 'acp-far') return answer(hostId, asked)
+        if (before.length === 0) throw gone
+        return { ...seen, summary: own }
+      })
+      const sent = h.sendRemoteFromTool.getMockImplementation()!
+      h.sendRemoteFromTool.mockImplementation(async (message) => {
+        if (message.targetSessionId === 'acp-far') throw gone
+        return sent(message)
+      })
+      const sends = () =>
+        h.call('send_message', { host: 'devbox', id: 'acp-far', ...go }, { sessionId })
+      const sentTo = () => h.sendRemoteFromTool.mock.calls.map(([to]) => to.targetSessionId)
+      const reopened = () => h.rearmBotWork.mock.calls.map(([, reached]) => reached)
+
+      h.levels[id] = 'commands'
+      const refused = await sends()
+      expect(refused.structuredContent, text(refused)).toMatchObject({ code: 'not_allowed' })
+      expect(sentTo()).toEqual(before)
+      expect(reopened()).toEqual(sessionId === 'user-a' ? before : [])
+
+      h.levels[id] = 'write'
+      const out = await sends()
+      expect(out.structuredContent, text(out)).toMatchObject({ id, delivered: 'sent' })
+      expect(h.workLevel.mock.lastCall).toEqual(['devbox', id])
+      expect(sentTo()).toEqual([...before, ...before, id])
+    },
+  )
+
+  it('sends nothing to a session there that cannot be read, or does not say what it is', async () => {
+    const h = harness({ origin: 'outside', ceiling: 'commands' }, theirs)
+    const { summary, ...seen } = await h.inspectRemoteSession('devbox', 'far-shared')
+    h.inspectRemoteSession.mockRejectedValueOnce(new HostError('timeout', 'DevBox is busy'))
+    const unread = await writes(h, 'far-shared')
+    expect(unread.structuredContent, text(unread)).toMatchObject({ code: 'unavailable' })
+
+    h.levels['far-shared'] = 'full'
+    const untold = { ...summary, origin: undefined } as unknown as SessionSummary
+    h.inspectRemoteSession.mockResolvedValueOnce({ ...seen, summary: untold })
+    const unsaid = await writes(h, 'far-shared')
+    expect(unsaid.structuredContent, text(unsaid)).toMatchObject({ code: 'not_allowed' })
+    expect(h.did()).toEqual([])
+  })
+
+  it('sends nothing to the main conversation of a Bot there', async () => {
+    const h = harness(theirs, theirs)
+    h.levels['far-chat'] = 'read'
+    const out = await writes(h, 'far-chat')
+    expect(out.structuredContent, text(out)).toMatchObject({ code: 'not_allowed' })
+    expect(text(out)).toContain('Use handoff_to_bot')
+    expect(h.did()).toEqual([])
+
+    const own = harness(mine, mine)
+    const sent = await writes(own, 'far-chat')
+    expect(sent.isError, text(sent)).toBeUndefined()
+    expect(own.did()).toContain('sendRemoteFromTool')
+    expect(own.inspectRemoteSession).not.toHaveBeenCalled()
+
+    // Nobody's turn switches its agent.
+    const other = { host: 'devbox', id: 'far-chat', ...codex }
+    for (const turn of [theirs, mine]) {
+      const kept = await own.call('switch_session_agent', other, { sessionId: 'user-a', turn })
+      expect(text(kept)).toContain('You cannot switch a Bot main conversation.')
+    }
+    expect(own.switchRemote).not.toHaveBeenCalled()
+  })
+
+  it.each(['bot_main', 'bot_work'] as const)(
+    'knows a Bot’s session above one there by its origin alone: %s',
+    async (origin) => {
+      const h = harness(theirs, theirs)
+      h.far['far-user'] = { origin, bot: null }
+      const out = await writes(h, 'far-user-part')
+      expect(out.structuredContent, text(out)).toMatchObject({ code: 'not_allowed' })
+      expect(h.did()).toEqual([])
+    },
+  )
+
+  // Who writes to a session there and how, and how often that alone reads the session.
+  describe.each([
+    ['a message', 'user-a', 'send_message', go, 'sendRemoteFromTool', 0],
+    ['a switch', 'user-a', 'switch_session_agent', codex, 'switchRemote', 1],
+    [
+      'a switch and message',
+      'user-a',
+      'switch_session_agent',
+      { ...codex, ...go },
+      'switchRemote',
+      1,
+    ],
+    ['a message', 'bot-main', 'send_message', go, 'sendRemoteFromTool', 1],
+    ['a switch', 'bot-main', 'switch_session_agent', codex, 'switchRemote', 1],
+  ] as const)('%s from %s to another computer', (_what, sessionId, name, input, does, reads) => {
+    const reach = (h: ReturnType<typeof harness>, id: string) =>
+      h.call(name, { host: 'devbox', id, ...input }, { sessionId })
+    /** Expects it to get there in a turn of the user's own, with nothing more asked. */
+    const getsThere = async (id: string, unread: Record<string, HostError> = {}) => {
+      const h = harness(mine, mine)
+      Object.assign(h.unread, unread)
+      const out = await reach(h, id)
+      expect(out.isError, text(out)).toBeUndefined()
+      expect(h.did()).toContain(does)
+      expect(h.inspectRemoteSession).toHaveBeenCalledTimes(reads)
+      expect(h.workLevel).not.toHaveBeenCalled()
+    }
+
+    it.each([
+      ['a run of a Bot’s Routine', 'far-run'],
+      ['one under a Bot’s work', 'far-part'],
+      ['one under such a run', 'far-run-part'],
+      ['one two levels under such a run', 'far-run-deep'],
+      ['one under a Bot’s main conversation', 'far-chat-part'],
+      ['one that does not say what it is', 'far-untold'],
+      ['one under a session that does not', 'far-untold-part'],
+      ['one that is under itself', 'far-round'],
+    ])('goes by the level of %s', async (_which, id) => {
+      const h = harness(theirs, theirs)
+      h.levels[id] = 'commands'
+      const refused = await reach(h, id)
+      expect(refused.structuredContent, text(refused)).toMatchObject({ code: 'not_allowed' })
+      expect(text(refused)).toContain('Tell the user')
+      expect(h.workLevel.mock.calls).toEqual([['devbox', id]])
+      expect(h.did()).toEqual([])
+
+      h.levels[id] = 'write'
+      const out = await reach(h, id)
+      expect(out.isError, text(out)).toBeUndefined()
+      expect(h.did()).toContain(does)
+
+      await getsThere(id)
+    })
+
+    it.each([
+      ['unavailable', 'unavailable'],
+      ['timeout', 'unavailable'],
+      ['not_found', 'not_found'],
+    ] as const)('stops while one above it cannot be read: %s', async (why, code) => {
+      const unread = { 'far-run': new HostError(why, 'No answer') }
+      const h = harness(theirs, theirs)
+      Object.assign(h.unread, unread)
+      h.levels['far-run-deep'] = 'read'
+      const out = await reach(h, 'far-run-deep')
+      expect(out.structuredContent, text(out)).toMatchObject({ code, host_name: 'DevBox' })
+      expect(h.listRemoteSessions).not.toHaveBeenCalled()
+      expect(h.did()).toEqual([])
+
+      await getsThere('far-run-deep', unread)
+    })
+
+    it.each(['far-user', 'far-user-part'])('reaches the user’s own: %s', async (id) => {
+      const h = harness(theirs, theirs)
+      h.levels[id] = 'full'
+      const out = await reach(h, id)
+      expect(out.isError, text(out)).toBeUndefined()
+      expect(h.did()).toContain(does)
+      expect(h.workLevel).not.toHaveBeenCalled()
+      await getsThere(id)
+    })
+  })
+
+  it.each([
+    [{ host: 'here', replaces: 'child' }, 'archiveNow', 'bot-main', 'botDispatch'],
+    [{ host: 'devbox', replaces: 'far-own' }, 'archiveRemote', 'bot-main', 'botDispatch'],
+    [{ replaces: 'part' }, 'archiveNow', 'own', 'start'],
+  ] as const)(
+    'archives replaced work only while it can do no more than the turn: %o',
+    async (what, archive, sessionId, does) => {
+      const h = harness(theirs, theirs)
+      const project = sessionId === 'own' ? {} : { project: 'granted' }
+      const again = { ...what, ...project, prompt: 'Again' }
+      const replaced = [{ id: what.replaces }]
+      const out = await h.call('start_session', again, { sessionId })
+      expect(out.structuredContent, text(out)).toMatchObject({ archived_replaced: replaced })
+
+      h[archive].mockClear()
+      const start = h[does] as Mock<(...args: unknown[]) => Promise<unknown>>
+      const started = start.getMockImplementation()!
+      start.mockImplementation(async (...args) => {
+        h.levels[what.replaces] = 'full'
+        return started(...args)
+      })
+      const kept = await h.call('start_session', again, { sessionId })
+      expect(kept.structuredContent).toMatchObject({ skipped_replaced: replaced })
+      expect(h[archive]).not.toHaveBeenCalled()
+    },
+  )
+
+  it('holds a sub-session its work starts to the level of the turn', async () => {
+    const h = harness(theirs, theirs)
+    const part = { prompt: 'Do this part', mode: 'agent-full-access' }
+    const out = await h.call('start_session', part, { sessionId: 'own' })
+    expect(out.isError, text(out)).toBeUndefined()
+    expect(h.start.mock.lastCall![1].ceiling).toBe('write')
+    expect(text(out)).toContain('someone other than the user set off this turn')
+
+    await h.call('start_session', part, { sessionId: 'own', turn: mine })
+    expect(h.start.mock.lastCall![1]).not.toHaveProperty('ceiling')
+
+    // The same where the modes of the agent have no rank, or those of the work itself.
+    const build = { prompt: 'Do this part', agent: 'opencode', mode: 'build' }
+    for (const rank of [4, null] as const) {
+      h.starterRank.mockReturnValue(rank)
+      const held = await h.call('start_session', build, { sessionId: 'own' })
+      expect(held.structuredContent).toMatchObject({ code: 'not_allowed' })
+      const free = await h.call('start_session', build, { sessionId: 'own', turn: mine })
+      expect(free.isError, text(free)).toBeUndefined()
+    }
   })
 })

@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.requests
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.annotation.SuppressLint
@@ -67,7 +68,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
+import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -97,6 +98,7 @@ import com.anzhiyu.yuyucode.android.ui.session.imageBlobCacheKey
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.blob
+import com.anzhiyu.yuyucode.kit.client.sessionPicture
 import com.anzhiyu.yuyucode.kit.client.undoDecision
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
@@ -151,7 +153,7 @@ internal fun DecisionPreviewView(
         if (host == null || !connected) return@LaunchedEffect
         if (!blobId.isNullOrBlank() && imageBytes == null) {
             loading = true
-            runCatching { host.client.blob(sessionId, blobId).bytes }
+            runCatching { host.client.sessionPicture(sessionId, blobId) }
                 .onSuccess { bytes ->
                     cacheKey?.let { sessionBlobCache.put(it, bytes) }
                     imageBytes = bytes
@@ -757,10 +759,7 @@ internal fun DecisionDockBody(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("None of these"),
                 icon = YuyuIcon.Close,

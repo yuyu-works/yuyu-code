@@ -29,13 +29,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -46,16 +46,22 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.requests.NeedItemMark
 import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
+import com.anzhiyu.yuyucode.android.ui.teams.DeviceToApprove
+import com.anzhiyu.yuyucode.android.ui.teams.WaitingDeviceMark
+import com.anzhiyu.yuyucode.android.ui.teams.title
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroup
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroups
+import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 
 /**
  * View 1 · Needs review queue:
  * - Compact category filter pills shown ONLY when total open review items > 3.
+ * - The devices that wait to be let into a team, before everything else.
  * - Three decision tiers (`Blocking`, `Delivery & review`, `Failures`) rendered as clean neutral
  *   hairline cards with strictly zero left colored vertical bars.
  * - Safe-permission batch multi-select mode with sticky bottom action bar.
@@ -63,7 +69,7 @@ import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroups
  */
 @Composable
 internal fun OverviewReviewQueuePane(
-    allGroups: OverviewDecisionGroups<OverviewReviewItem>,
+    filteredTeamItems: List<DeviceToApprove>,
     filteredGroups: OverviewDecisionGroups<OverviewReviewItem>,
     activeFilter: OverviewReviewFilter,
     filterCounts: OverviewReviewFilterCounts,
@@ -78,6 +84,7 @@ internal fun OverviewReviewQueuePane(
     onToggleSelectAllSafe: () -> Unit,
     onRunBatchAllow: (Boolean) -> Unit,
     onOpenItem: (OverviewReviewItem) -> Unit,
+    onOpenTeamItem: (DeviceToApprove) -> Unit,
     allHostStates: Map<String, HostUiState>,
     answersByHost: Map<String, Map<String, SessionAnswers>>,
     requestSnapshot: RequestStore.Snapshot,
@@ -90,7 +97,7 @@ internal fun OverviewReviewQueuePane(
 ) {
     val colors = Palette.colors
     val allSafeSelected = visibleSafeEntryIds.isNotEmpty() && visibleSafeEntryIds.all { it in selectedBatchEntryIds }
-    val showFilterPills = allGroups.counts.total > OVERVIEW_FILTER_MIN_ITEMS
+    val showFilterPills = filterCounts.all > OVERVIEW_FILTER_MIN_ITEMS
     val showBatchBar = selecting && selectedBatchEntryIds.any { it in visibleSafeEntryIds }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -140,12 +147,12 @@ internal fun OverviewReviewQueuePane(
                 }
             }
 
-            if (allGroups.counts.total == 0) {
+            if (filterCounts.all == 0) {
                 ReviewCaughtUpEmptyState(
                     runningJobsCount = runningJobsCount,
                     onGoToPanorama = onGoToPanorama,
                 )
-            } else if (filteredGroups.counts.total == 0) {
+            } else if (filteredGroups.counts.total == 0 && filteredTeamItems.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -183,12 +190,33 @@ internal fun OverviewReviewQueuePane(
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val hasTeamItems = filteredTeamItems.isNotEmpty()
+                    if (hasTeamItems) {
+                        item(key = "tier_team_header") {
+                            ReviewTierHeader(
+                                title = YuyuTeamStrings.t("Teams"),
+                                count = filteredTeamItems.size,
+                            )
+                        }
+                        items(filteredTeamItems, key = { "team:${it.team.id}:${it.device.request}" }) { item ->
+                            ReviewCard(
+                                row = item.rowPresentation(),
+                                isDestructive = false,
+                                nowMs = nowMs,
+                                selected = false,
+                                selecting = selecting,
+                                checked = false,
+                                onClick = { if (!selecting) onOpenTeamItem(item) },
+                            ) { WaitingDeviceMark(item.device, size = 28.dp) }
+                        }
+                    }
+
                     if (filteredGroups.blocking.isNotEmpty()) {
                         item(key = "tier_blocking_header") {
                             ReviewTierHeader(
                                 title = YuyuStrings.t("Blocking"),
                                 count = filteredGroups.blocking.size,
-                                dotColor = colors.attDot,
+                                topPadding = if (hasTeamItems) 8.dp else 0.dp,
                             )
                         }
                         items(filteredGroups.blocking, key = { it.key }) { item ->
@@ -226,8 +254,7 @@ internal fun OverviewReviewQueuePane(
                             ReviewTierHeader(
                                 title = YuyuStrings.t("Delivery & review"),
                                 count = filteredGroups.delivery.size,
-                                dotColor = colors.info,
-                                topPadding = if (filteredGroups.blocking.isNotEmpty()) 8.dp else 0.dp,
+                                topPadding = if (hasTeamItems || filteredGroups.blocking.isNotEmpty()) 8.dp else 0.dp,
                             )
                         }
                         items(filteredGroups.delivery, key = { it.key }) { item ->
@@ -258,8 +285,7 @@ internal fun OverviewReviewQueuePane(
                             ReviewTierHeader(
                                 title = YuyuStrings.t("Failure decisions"),
                                 count = filteredGroups.failure.size,
-                                dotColor = colors.danger,
-                                topPadding = if (filteredGroups.blocking.isNotEmpty() || filteredGroups.delivery.isNotEmpty()) 8.dp else 0.dp,
+                                topPadding = if (hasTeamItems || filteredGroups.blocking.isNotEmpty() || filteredGroups.delivery.isNotEmpty()) 8.dp else 0.dp,
                             )
                         }
                         items(filteredGroups.failure, key = { it.key }) { item ->
@@ -299,7 +325,7 @@ internal fun OverviewReviewQueuePane(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
             )
-        } else if (showFloatingPanoramaFooter && allGroups.counts.total > 0) {
+        } else if (showFloatingPanoramaFooter && filterCounts.all > 0) {
             ReviewRunningFloatingCapsule(
                 runningJobsCount = runningJobsCount,
                 onClick = onGoToPanorama,
@@ -321,6 +347,9 @@ private fun ReviewFilterPillRow(
     val colors = Palette.colors
     val chips = buildList {
         add(OverviewReviewFilter.All to YuyuStrings.t("All"))
+        if (counts.team > 0 || activeFilter == OverviewReviewFilter.Team) {
+            add(OverviewReviewFilter.Team to YuyuTeamStrings.t("Teams"))
+        }
         if (counts.permission > 0 || activeFilter == OverviewReviewFilter.Permission) {
             add(OverviewReviewFilter.Permission to YuyuStrings.t("Permissions (inbox)"))
         }
@@ -374,7 +403,6 @@ private fun ReviewFilterPillRow(
 private fun ReviewTierHeader(
     title: String,
     count: Int,
-    dotColor: Color,
     topPadding: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     val colors = Palette.colors
@@ -385,12 +413,6 @@ private fun ReviewTierHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(dotColor),
-        )
         Text(
             text = title,
             style = YuyuType.tag.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
@@ -404,6 +426,35 @@ private fun ReviewTierHeader(
     }
 }
 
+/** What the card of a device that waits to be let into a team says. */
+private fun DeviceToApprove.rowPresentation(): OverviewReviewRowPresentation {
+    val isPhone = device.kind == TeamDeviceKind.PHONE
+    val whose = device.name ?: YuyuTeamStrings.t("the new member")
+    return OverviewReviewRowPresentation(
+        key = device.request,
+        title = when {
+            device.isMine -> YuyuTeamStrings.t(if (isPhone) "Approve your new phone" else "Approve your new computer")
+            else -> YuyuTeamStrings.tf(if (isPhone) "Approve %@’s phone" else "Approve %@’s computer", whose)
+        },
+        isTitleMono = false,
+        kindLabel = YuyuTeamStrings.t("Device"),
+        kindTone = InboxKindTone.Normal,
+        sourceLabel = YuyuTeamStrings.tf(
+            if (device.isMine) "%@ · Scan" else "%@ · Check 3 groups of digits",
+            team.title,
+        ),
+        projectLabel = null,
+        hostName = "",
+        hostPlatform = null,
+        showHost = false,
+        timestampMs = device.askedAtMs,
+        unread = false,
+        deferred = false,
+        batchEligible = false,
+        failureMessage = null,
+    )
+}
+
 @Composable
 private fun ReviewDecisionCard(
     item: OverviewReviewItem,
@@ -415,9 +466,30 @@ private fun ReviewDecisionCard(
     checked: Boolean,
     onClick: () -> Unit,
 ) {
+    ReviewCard(
+        row = row,
+        isDestructive = row.kindTone == InboxKindTone.Destructive && item.group == OverviewDecisionGroup.BLOCKING,
+        nowMs = nowMs,
+        selected = selected,
+        selecting = selecting,
+        checked = checked,
+        onClick = onClick,
+    ) { ReviewItemLeadMark(item = item, allHostStates = allHostStates) }
+}
+
+@Composable
+private fun ReviewCard(
+    row: OverviewReviewRowPresentation,
+    isDestructive: Boolean,
+    nowMs: Long,
+    selected: Boolean,
+    selecting: Boolean,
+    checked: Boolean,
+    onClick: () -> Unit,
+    leadMark: @Composable () -> Unit,
+) {
     val colors = Palette.colors
     val cardShape = RoundedCornerShape(12.dp)
-    val isDestructive = row.kindTone == InboxKindTone.Destructive && item.group == OverviewDecisionGroup.BLOCKING
     val borderColor = when {
         selected -> colors.lineStrong
         isDestructive -> colors.dangerBorder
@@ -452,9 +524,7 @@ private fun ReviewDecisionCard(
                 BatchCheckboxCircle(checked = checked, enabled = row.batchEligible)
             }
         } else {
-            Box(modifier = Modifier.padding(top = 2.dp)) {
-                ReviewItemLeadMark(item = item, allHostStates = allHostStates)
-            }
+            Box(modifier = Modifier.padding(top = 2.dp)) { leadMark() }
         }
 
         Column(
@@ -482,7 +552,8 @@ private fun ReviewDecisionCard(
                         YuyuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                     },
                     color = colors.ink,
-                    maxLines = if (whole) Int.MAX_VALUE else 2,
+                    // A row that can be picked for allowing several at once shows all of its request.
+                    maxLines = if (row.batchEligible) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -717,14 +788,6 @@ private fun ReviewRunningFloatingCapsule(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (runningJobsCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(colors.ok),
-                )
-            }
             Text(
                 text = when {
                     runningJobsCount == 1 -> YuyuStrings.tf("%lld job running", 1L)
@@ -754,12 +817,10 @@ private fun OverviewBatchActionDock(
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-        Row(
+        AnswerRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             YuyuButton(
                 text = YuyuStrings.t("Deny all"),

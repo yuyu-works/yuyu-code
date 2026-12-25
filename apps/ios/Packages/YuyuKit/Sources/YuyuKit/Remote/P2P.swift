@@ -358,43 +358,6 @@ public enum P2PValidation {
     return trimmed
   }
 
-  private struct ParsedSrflx {
-    let ip: String
-    let port: Int
-    let raddr: String
-    let rport: Int
-  }
-
-  private static func parseSrflxCandidate(_ line: String) -> ParsedSrflx? {
-    let normalized = normalizeCandidateLine(line)
-    let tokens = normalized.split(whereSeparator: \.isWhitespace).map(String.init)
-    guard tokens.count >= 8,
-      tokens[0].lowercased().hasPrefix("candidate:"),
-      tokens[2].lowercased() == "udp",
-      tokens[6].lowercased() == "typ",
-      tokens[7].lowercased() == "srflx",
-      let port = Int(tokens[5]), port > 0
-    else { return nil }
-
-    let ip = tokens[4].lowercased()
-    var raddr = ""
-    var rport = 0
-    var idx = 8
-    while idx + 1 < tokens.count {
-      let key = tokens[idx].lowercased()
-      if key == "raddr" {
-        raddr = tokens[idx + 1].lowercased()
-        idx += 2
-      } else if key == "rport" {
-        rport = Int(tokens[idx + 1]) ?? 0
-        idx += 2
-      } else {
-        idx += 1
-      }
-    }
-    return ParsedSrflx(ip: ip, port: port, raddr: raddr, rport: rport)
-  }
-
   /// Classifies a failed P2P attempt from local ICE candidates gathered across multiple STUN servers:
   /// - Multiple distinct external `(ip, port)` mappings for the same local `(raddr, rport)` base
   ///   indicate Endpoint-Dependent Mapping (`.symmetricNat`).
@@ -407,21 +370,69 @@ public enum P2PValidation {
     hadStunServers: Bool,
     fallback: P2pFailureReason
   ) -> P2pFailureReason {
-    let srflx = localCandidates.compactMap(parseSrflxCandidate)
-    if srflx.isEmpty {
+    let found = localCandidates.compactMap(PeerCandidate.init).filter { $0.kind == .stun }
+    if found.isEmpty {
       return hadStunServers ? .udpBlocked : .noStun
     }
     var mappedByBase: [String: Set<String>] = [:]
-    for cand in srflx {
-      let baseKey = "\(cand.raddr):\(cand.rport)"
-      var endpoints = mappedByBase[baseKey] ?? []
-      endpoints.insert("\(cand.ip):\(cand.port)")
+    for candidate in found {
+      let base = candidate.base ?? ""
+      var endpoints = mappedByBase[base] ?? []
+      endpoints.insert(candidate.endpoint)
       if endpoints.count >= 2 {
         return .symmetricNat
       }
-      mappedByBase[baseKey] = endpoints
+      mappedByBase[base] = endpoints
     }
     return fallback
+  }
+}
+
+/// A UDP address at which a side of a punch may be reached, as its candidate line tells it.
+struct PeerCandidate: Sendable {
+  enum Kind: String, CaseIterable, Sendable {
+    /// One of the side's own.
+    case local
+    /// What a STUN server sees of one of them.
+    case stun = "STUN"
+    /// What the other side sees of one.
+    case seen
+    case relay
+  }
+  /// Hidden is one that is only named, as browsers do with their own.
+  enum Family: String, CaseIterable, Sendable { case ipv4 = "IPv4", ipv6 = "IPv6", hidden }
+
+  let kind: Kind
+  let family: Family
+  let endpoint: String
+  /// The side's own endpoint it was found from, where the line tells it.
+  let base: String?
+  /// Whether it is an IPv6 address of the internet.
+  let isPublic: Bool
+
+  init?(_ line: String) {
+    let tokens = P2PValidation.normalizeCandidateLine(line).lowercased().split(whereSeparator: \.isWhitespace)
+      .map(String.init)
+    guard tokens.count >= 8, tokens[0].hasPrefix("candidate:"), tokens[2] == "udp", tokens[6] == "typ",
+      let port = Int(tokens[5]), port > 0
+    else { return nil }
+    switch tokens[7] {
+    case "host": kind = .local
+    case "srflx": kind = .stun
+    case "prflx": kind = .seen
+    case "relay": kind = .relay
+    default: return nil
+    }
+    let address = tokens[4]
+    family = address.contains(":") ? .ipv6 : address.allSatisfy { $0.isNumber || $0 == "." } ? .ipv4 : .hidden
+    isPublic = address.prefixMatch(of: /[23][0-9a-f]{3}:/) != nil
+    endpoint = "\(address) \(port)"
+    func value(of name: String) -> String? {
+      tokens.dropFirst(8).firstIndex(of: name).flatMap { tokens.indices.contains($0 + 1) ? tokens[$0 + 1] : nil }
+    }
+    // A browser that hides it tells no port, or the one for nothing.
+    let basePort = value(of: "rport").flatMap { Int($0) } ?? 0
+    base = basePort > 9 ? value(of: "raddr").map { "\($0) \(basePort)" } : nil
   }
 }
 
@@ -550,6 +561,8 @@ public protocol PeerConnection: AnyObject, Sendable {
   var connectionState: PeerConnectionState { get }
   var iceConnectionState: PeerIceState { get }
   var localDescription: PeerSessionDescription? { get }
+  /// The candidate lines of the two addresses it is connected by.
+  var selectedPair: (local: String, remote: String)? { get }
   func setCallbacks(
     onLocalDescription: (@Sendable (PeerSessionDescription) -> Void)?,
     onIceCandidate: (@Sendable (PeerIceCandidate) -> Void)?,
@@ -562,6 +575,10 @@ public protocol PeerConnection: AnyObject, Sendable {
   func setRemoteDescription(_ description: PeerSessionDescription) throws
   func addIceCandidate(_ candidate: PeerIceCandidate) throws
   func close()
+}
+
+extension PeerConnection {
+  public var selectedPair: (local: String, remote: String)? { nil }
 }
 
 /// Pluggable WebRTC P2P runtime factory and STUN server source (implemented by `YuyuP2P`).
@@ -860,21 +877,32 @@ public final class PeerOffer: Sendable {
     var result: Result<DataChannelTransport, any Error>?
     var waiters: [CheckedContinuation<DataChannelTransport, any Error>] = []
     var timerTask: Task<Void, Never>?
+    var trace = P2pTrace()
   }
 
   public let id: String
   public let label: P2pChannelLabel
   private let sendMessage: @Sendable (P2pMessage) -> Void
+  private let log: @Sendable (TraceLine) -> Void
+  private let begun = ContinuousClock.now
   private let state = Mutex(State())
 
-  public init(
+  public convenience init(
     system: any PeerSystem,
     label: P2pChannelLabel = .data,
     timeout: Duration = P2PConstants.openTimeout,
     send: @escaping @Sendable (P2pMessage) -> Void
   ) {
+    self.init(system: system, label: label, timeout: timeout, log: { $0.write() }, send: send)
+  }
+
+  init(
+    system: any PeerSystem, label: P2pChannelLabel, timeout: Duration, log: @escaping @Sendable (TraceLine) -> Void,
+    send: @escaping @Sendable (P2pMessage) -> Void
+  ) {
     self.id = Self.randomAttemptId()
     self.label = label
+    self.log = log
     self.sendMessage = send
 
     Task { [weak self] in
@@ -920,6 +948,7 @@ public final class PeerOffer: Sendable {
         guard !state.settled else { return nil }
         guard state.remoteCandidateCount < P2PConstants.maxCandidates else { return nil }
         state.remoteCandidateCount += 1
+        state.trace.found(candidate, on: .there, after: passed)
         let item = PeerIceCandidate(candidate: candidate, sdpMid: mid)
         if state.remoteSet, let pc = state.pc {
           return pc
@@ -934,7 +963,7 @@ public final class PeerOffer: Sendable {
     case .close(_, let reason):
       let local = state.withLock { ($0.localCandidates, $0.hadStunServers) }
       let error = P2pPunchError.fromPeer(reason ?? .closed, candidates: local.0, hadStun: local.1)
-      fail(error.reason, notifyPeer: false, localDiagnosis: error.localDiagnosis)
+      fail(error.reason, by: .there(error.reason), notifyPeer: false, localDiagnosis: error.localDiagnosis)
 
     case .offer:
       break
@@ -1024,7 +1053,7 @@ public final class PeerOffer: Sendable {
     if let shared {
       shared.closeAll()
     } else {
-      fail(.closed, notifyPeer: true)
+      fail(.closed, by: .canceled, notifyPeer: true)
     }
   }
 
@@ -1118,6 +1147,7 @@ public final class PeerOffer: Sendable {
     let queued = state.withLock { state -> [P2pMessage]? in
       guard !state.settled, !state.offerSent else { return nil }
       state.offerSent = true
+      state.trace.described(sdp, by: .here, after: passed)
       let list = state.queuedLocalCandidates
       state.queuedLocalCandidates.removeAll()
       return list
@@ -1140,6 +1170,7 @@ public final class PeerOffer: Sendable {
       guard state.localCandidateCount < P2PConstants.maxCandidates else { return false }
       state.localCandidateCount += 1
       state.localCandidates.append(line)
+      state.trace.found(line, on: .here, after: passed)
       if state.offerSent { return true }
       state.queuedLocalCandidates.append(msg)
       return false
@@ -1154,6 +1185,7 @@ public final class PeerOffer: Sendable {
     }
     let pc = state.withLock { state -> (any PeerConnection)? in
       guard !state.settled, !state.remoteSet else { return nil }
+      state.trace.described(sdp, by: .there, after: passed)
       return state.pc
     }
     guard let pc else { return }
@@ -1178,17 +1210,18 @@ public final class PeerOffer: Sendable {
 
   private func handleChannelOpen() {
     let resolved = state.withLock {
-      state -> (SharedPeerConnection, any PeerDataChannel, Task<Void, Never>?)? in
+      state -> (SharedPeerConnection, any PeerDataChannel, Task<Void, Never>?, P2pTrace)? in
       guard !state.settled, let pc = state.pc, let channel = state.initialChannel else { return nil }
       state.settled = true
       let timer = state.timerTask
       state.timerTask = nil
       let shared = SharedPeerConnection(pc: pc)
       state.shared = shared
-      return (shared, channel, timer)
+      return (shared, channel, timer, state.trace)
     }
-    guard let (shared, channel, timer) = resolved else { return }
+    guard let (shared, channel, timer, trace) = resolved else { return }
     timer?.cancel()
+    log(trace.opened(on: shared.pc.selectedPair, after: passed, in: .current))
     let transport = shared.attach(channel)
     let waiters = state.withLock { state in
       state.result = .success(transport)
@@ -1208,7 +1241,14 @@ public final class PeerOffer: Sendable {
     fail(reason, notifyPeer: true)
   }
 
-  private func fail(_ reason: P2pFailureReason, notifyPeer: Bool, localDiagnosis: P2pFailureReason? = nil) {
+  /// The time since it began.
+  private var passed: Duration { ContinuousClock.now - begun }
+
+  /// `by` says for the log who ended it, which is this side unless it says otherwise.
+  private func fail(
+    _ reason: P2pFailureReason, by end: P2pTrace.End? = nil, notifyPeer: Bool,
+    localDiagnosis: P2pFailureReason? = nil
+  ) {
     var error = P2pPunchError(reason: reason)
     error.localDiagnosis = localDiagnosis
     let teardown = state.withLock {
@@ -1217,7 +1257,8 @@ public final class PeerOffer: Sendable {
         channel: (any PeerDataChannel)?,
         timer: Task<Void, Never>?,
         shouldNotify: Bool,
-        waiters: [CheckedContinuation<DataChannelTransport, any Error>]
+        waiters: [CheckedContinuation<DataChannelTransport, any Error>],
+        trace: P2pTrace
       )? in
       guard !state.settled else { return nil }
       state.settled = true
@@ -1228,9 +1269,10 @@ public final class PeerOffer: Sendable {
       state.timerTask = nil
       let waiters = state.waiters
       state.waiters.removeAll()
-      return (pc, ch, timer, notifyPeer && state.offerSent, waiters)
+      return (pc, ch, timer, notifyPeer && state.offerSent, waiters, state.trace)
     }
     guard let teardown else { return }
+    log(teardown.trace.failed(end ?? .here(reason), after: passed, in: .current))
     teardown.timer?.cancel()
     teardown.pc?.setCallbacks(
       onLocalDescription: nil, onIceCandidate: nil, onDataChannel: nil,

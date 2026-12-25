@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.BotSortMode
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -95,8 +96,9 @@ import kotlin.math.abs
 // ============================================================================
 
 /**
- * Squircle Bot avatar rendering one of the 12 characters in its set,
- * a monogram tile, or an uploaded custom photo (`bots.readAvatar`) with crop support,
+ * Squircle Bot avatar rendering one of the 12 characters in its set, a monogram tile,
+ * an uploaded custom photo (`bots.readAvatar`) with crop support, or the still image of an
+ * avatar from a pack,
  * plus optional status dot overlay and top-right private lock badge.
  */
 @Composable
@@ -236,8 +238,8 @@ fun BotAvatarView(
                     }
                 }
 
-                is BotAvatar.Image -> {
-                    BotCustomImageAvatarContent(
+                is BotAvatar.Image, is BotAvatar.Pack, is BotAvatar.Unknown -> {
+                    BotPictureAvatarContent(
                         avatar = avatar,
                         name = name,
                         size = size,
@@ -320,9 +322,13 @@ private class BotAvatarCropMemo {
     var crop: BotAvatar.Crop? = null
 }
 
+/**
+ * The picture of an uploaded or pack avatar, read from its computer. Until it is here, and for an
+ * avatar kind this app does not know, a neutral tile or the Bot's initial, never another character.
+ */
 @Composable
-private fun BotCustomImageAvatarContent(
-    avatar: BotAvatar.Image,
+private fun BotPictureAvatarContent(
+    avatar: BotAvatar,
     name: String,
     size: Dp,
     botId: String?,
@@ -332,7 +338,10 @@ private fun BotCustomImageAvatarContent(
     val colors = Palette.colors
     val botCacheVersion by BotAvatarRegistry.version.collectAsState()
     val botRetryEpoch by BotAvatarRegistry.retryEpoch.collectAsState()
-    val customFile = avatar.file.trim().takeIf { it.isNotEmpty() }
+    val customFile = avatar.imageFile
+    val avatarCrop = (avatar as? BotAvatar.Image)?.crop
+    val tile = (avatar as? BotAvatar.Pack)?.tilePalette ?: BotAvatarPalette.SLATE
+    val tileColor = tile.tileBackground(colors.isDark)
     val customVersionKey = if (botId != null && host != null && customFile != null) {
         host.botAvatarVersionKey(botId, customFile).takeIf { it.isNotEmpty() }
     } else {
@@ -358,8 +367,8 @@ private fun BotCustomImageAvatarContent(
             // Keep the previous photo's own crop until the replacement version finishes decoding.
             val crop = if (customState.fileKey == customVersionKey) {
                 cropMemo.versionKey = customVersionKey
-                cropMemo.crop = avatar.crop
-                avatar.crop
+                cropMemo.crop = avatarCrop
+                avatarCrop
             } else if (cropMemo.versionKey == customState.fileKey) {
                 cropMemo.crop
             } else {
@@ -377,6 +386,8 @@ private fun BotCustomImageAvatarContent(
                 colorFilter = desatFilter,
                 modifier = Modifier
                     .fillMaxSize()
+                    // A tinted pack avatar is see-through and stands on its palette.
+                    .then(if (avatar is BotAvatar.Pack) Modifier.background(tileColor) else Modifier)
                     .graphicsLayer {
                         if (crop != null) {
                             val s = crop.scale.toFloat().coerceIn(1f, 4f)
@@ -392,7 +403,7 @@ private fun BotCustomImageAvatarContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(BotAvatarPalette.SLATE.tileBackground(colors.isDark)),
+                    .background(tileColor),
             )
         }
         BotAvatarLoadState.Fallback -> {
@@ -400,14 +411,14 @@ private fun BotCustomImageAvatarContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(BotAvatarPalette.SLATE.tileBackground(colors.isDark)),
+                    .background(tileColor),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = initial,
                     fontSize = (size.value * 0.44f).sp,
                     fontWeight = FontWeight.Bold,
-                    color = BotAvatarPalette.SLATE.ink(colors.isDark),
+                    color = tile.ink(colors.isDark),
                 )
             }
         }
@@ -949,16 +960,19 @@ fun BotChangeTimelineCard(
     onJumpToPending: (() -> Unit)? = null,
     onEditFirst: ((NewBotPrefill) -> Unit)? = null,
     sessionId: String? = null,
+    hostState: HostUiState? = null,
+    host: HostModel? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val waiting = entry.outcome == null
     val shape = RoundedCornerShape(14.dp)
+    val safeBotName = com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine(entry.bot.name)
     val actionTitle = when (entry.action) {
-        BotChangeEntry.Action.CREATE -> YuyuStrings.tf("Create Bot %@", entry.bot.name)
-        BotChangeEntry.Action.UPDATE -> YuyuStrings.tf("Update Bot %@", entry.bot.name)
-        BotChangeEntry.Action.DELETE -> YuyuStrings.tf("Delete Bot %@", entry.bot.name)
-        BotChangeEntry.Action.ROLE_EDIT -> YuyuStrings.tf("Update role for %@", entry.bot.name)
+        BotChangeEntry.Action.CREATE -> YuyuStrings.tf("Create Bot %@", safeBotName)
+        BotChangeEntry.Action.UPDATE -> YuyuStrings.tf("Update Bot %@", safeBotName)
+        BotChangeEntry.Action.DELETE -> YuyuStrings.tf("Delete Bot %@", safeBotName)
+        BotChangeEntry.Action.ROLE_EDIT -> YuyuStrings.tf("Update role for %@", safeBotName)
     }
     val statusText = when (val out = entry.outcome) {
         null -> YuyuStrings.t("Waiting for confirmation")
@@ -976,6 +990,27 @@ fun BotChangeTimelineCard(
     }
 
     val grants = entry.bot.grants.orEmpty()
+    val pairedHosts = host?.app?.state?.collectAsState()?.value?.hosts.orEmpty()
+    val grantLookup = remember(hostState, pairedHosts) {
+        com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup.from(hostState, pairedHosts)
+    }
+    val missingLookup = remember(grants, grantLookup) {
+        com.anzhiyu.yuyucode.android.ui.requests.botGrantsMissingLookup(grants, grantLookup)
+    }
+    var refreshedTargetsOnce by remember(entry.id, host?.id) { mutableStateOf(false) }
+    var refreshedSshOnce by remember(entry.id, host?.id) { mutableStateOf(false) }
+    LaunchedEffect(entry.id, host?.id, host?.isOnline, missingLookup.needsBotTargets, missingLookup.needsSshServers) {
+        val h = host ?: return@LaunchedEffect
+        if (!h.isOnline) return@LaunchedEffect
+        if (missingLookup.needsBotTargets && !refreshedTargetsOnce) {
+            refreshedTargetsOnce = true
+            h.refreshBotTargets()
+        }
+        if (missingLookup.needsSshServers && !refreshedSshOnce) {
+            refreshedSshOnce = true
+            h.refreshSshServers()
+        }
+    }
     val widerIndices = entry.proposer?.widerGrantIndices.orEmpty().toSet()
     val widerThanProposer = widerIndices.isNotEmpty()
 
@@ -1022,7 +1057,10 @@ fun BotChangeTimelineCard(
                     val proposerName = entry.proposer?.botName?.takeIf { it.isNotBlank() }
                     if (proposerName != null) {
                         Text(
-                            text = YuyuStrings.tf("Proposed by %@", proposerName),
+                            text = YuyuStrings.tf(
+                                "Proposed by %@",
+                                com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine(proposerName),
+                            ),
                             style = YuyuType.tag,
                             color = colors.ink3,
                             maxLines = 1,
@@ -1079,14 +1117,28 @@ fun BotChangeTimelineCard(
                                 size = 13.dp,
                                 tint = colors.ink2,
                             )
-                            Text(
-                                text = BotV2Labels.grantTitle(grant),
-                                style = YuyuType.facts,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            val display = com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay(grant, grantLookup)
+                            Column(
                                 modifier = Modifier.weight(1f),
-                            )
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Text(
+                                    text = display.title,
+                                    style = YuyuType.facts,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                display.detail?.let { detail ->
+                                    Text(
+                                        text = detail,
+                                        style = YuyuType.code.copy(fontSize = 11.sp),
+                                        color = colors.ink3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                             when (grant) {
                                 is com.anzhiyu.yuyucode.kit.model.BotGrant.Ssh -> BotSshLevelPill(grant.level)
                                 is com.anzhiyu.yuyucode.kit.model.BotGrant.Project -> BotGrantLevelPill(grant.level)
@@ -1110,13 +1162,18 @@ fun BotChangeTimelineCard(
                 }
             }
 
-            if (waiting && (onEditFirst != null && entry.action == BotChangeEntry.Action.CREATE || onJumpToPending != null)) {
+            val canEditFromTimeline = onEditFirst != null &&
+                entry.action == BotChangeEntry.Action.CREATE &&
+                entry.bot.ownTools.orEmpty().isEmpty() &&
+                entry.bot.installedTools != false &&
+                !entry.hasUnknownFieldDiff
+            if (waiting && (canEditFromTimeline || onJumpToPending != null)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (onEditFirst != null && entry.action == BotChangeEntry.Action.CREATE) {
+                    if (canEditFromTimeline) {
                         Text(
                             text = YuyuStrings.t("Edit first"),
                             style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),

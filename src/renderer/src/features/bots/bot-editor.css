@@ -6,7 +6,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-5);
-  min-height: 58px;
+  min-height: calc(58px * var(--ui-scale));
   padding: 11px 14px 11px 16px;
 }
 
@@ -37,59 +37,127 @@
 
 .kbe-label b {
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 
 .kbe-label small {
   font-size: var(--text-small);
-  line-height: 16.5px;
+  line-height: calc(16.5px * var(--ui-scale));
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
 
 .kbe-subblock {
-  padding: 12px 16px 14px;
+  padding: 12px 16px 26px;
+}
+
+/* The foot of the characters ends the popover itself, so nothing scrolls by under it. */
+.kbe-subblock[data-tab='preset'] {
+  padding-bottom: 0;
 }
 
 /* ---------- Avatar picker ---------- */
 
+/* The characters, one group under another. A stacking context, so all of it goes under the foot. */
+.kbe-groups {
+  container-type: inline-size;
+  isolation: isolate;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.kbe-group {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.kbe-group + .kbe-group {
+  padding-top: var(--space-3);
+  box-shadow: inset 0 var(--hairline) 0 var(--border-subtle);
+}
+
+.kbe-group__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-caption);
+  line-height: 16px;
+}
+
+.kbe-group__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+
+.kbe-group__note {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+/* Rows of one height: a name that takes two lines gives every tile of its group the room. */
 .kbe-preset-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   gap: calc(6px * var(--spacing-scale));
 }
 
-.kbe-preset-grid + .kbe-palette-row {
-  margin-top: 12px;
+/* Six tiles no longer fit their 42px figures side by side. */
+@container (max-width: 330px) {
+  .kbe-preset-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
-/* The set over the grid. A control too wide to sit beside its label wraps under it. */
-.kbe-look {
+/* The colors and the way to more packs stay in reach under a long list. */
+.kbe-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: calc(6px * var(--spacing-scale)) var(--space-3);
-  min-height: 24px;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-3) -4px 0;
+  padding: 10px 4px 14px;
+  background: var(--card);
+  box-shadow: inset 0 var(--hairline) 0 var(--border-subtle);
 }
 
-.kbe-look + .kbe-preset-grid {
-  margin-top: 10px;
+.kbe-foot .kbe-palette-row {
+  gap: calc(6px * var(--spacing-scale));
 }
 
-.kbe-look .ui-segc {
-  flex: none;
+.kbe-foot__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: calc(var(--radius) / 2);
+  font-size: var(--text-caption);
+  line-height: 20px;
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
 }
 
-.kbe-look__label {
-  font-size: var(--text-small);
-  line-height: 16.5px;
-  color: var(--text-secondary);
+.kbe-foot__link:hover {
+  text-decoration: underline;
 }
 
+.kbe-foot__link:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+/* The arrow keys scroll a tile clear of the foot, and of its group's name. */
 .kbe-preset-btn {
+  scroll-margin: 28px 0 80px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -131,8 +199,12 @@
 }
 
 .kbe-preset-btn__name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-size: var(--text-caption);
-  line-height: 14px;
+  line-height: calc(14px * var(--ui-scale));
   font-weight: var(--weight-normal);
   color: var(--text-secondary);
   text-align: center;
@@ -160,8 +232,8 @@
 
 :is(.kettu-settings, .kettu-sd) .k-input.kbe-monogram-input,
 .kbe-monogram-input.ui-sg-input {
-  width: 72px;
-  height: 32px;
+  width: calc(72px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
   text-align: center;
   font-size: var(--ui-size);
   font-weight: var(--weight-semibold);
@@ -181,6 +253,14 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  transition:
+    opacity var(--duration-sm) ease,
+    visibility var(--duration-sm);
+}
+
+.kbe-palette-row[data-off] {
+  opacity: 0;
+  visibility: hidden;
 }
 
 .kbe-swatch {
@@ -222,33 +302,33 @@
 }
 
 .kbe-upload-meta b {
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 
 .kbe-upload-meta small {
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--text-secondary);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .kbe-origami-btn,
+  .kbe-preset-btn,
+  .kbe-palette-row,
   .kbe-swatch {
     transition: none;
   }
-  .kbe-origami-btn:active,
+  .kbe-preset-btn:active,
   .kbe-swatch:hover,
   .kbe-swatch[data-active='true'] {
     transform: none;
   }
 }
 
-:root[data-reduce-motion='always'] .kbe-origami-btn,
-:root[data-reduce-motion='always'] .kbe-swatch {
+:root[data-reduce-motion='always'] :is(.kbe-preset-btn, .kbe-palette-row, .kbe-swatch) {
   transition: none;
 }
-:root[data-reduce-motion='always'] .kbe-origami-btn:active,
+:root[data-reduce-motion='always'] .kbe-preset-btn:active,
 :root[data-reduce-motion='always'] .kbe-swatch:hover,
 :root[data-reduce-motion='always'] .kbe-swatch[data-active='true'] {
   transform: none;

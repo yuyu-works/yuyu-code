@@ -3,14 +3,17 @@
 
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
+import { isWrongCliProgram } from '@shared/agent-host'
 import type {
   AgentProtocol,
+  AgentStatus,
   HarnessReason,
   InstalledCli,
   LimitsReason,
   ModelApiReason,
   UnusedProgramReason,
 } from '@shared/agent-host'
+import { template, type MessageTemplate } from '@shared/message-templates'
 import type { NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
@@ -70,12 +73,19 @@ import { TRAE } from './agents/trae'
 import { VTCODE } from './agents/vtcode'
 import { ZCODE } from './agents/zcode'
 import { listArchiveInstalls, programPath, type InstalledArchive } from './archive-install'
-import type { BinaryInstalls } from './binary-install'
+import { npmShimUpdateCommand, type BinaryInstalls } from './binary-install'
+import {
+  commandOf,
+  fileState,
+  installedPackages,
+  locateChosen,
+  type InstalledPackage,
+} from './chosen-program'
 import type { AdapterLookup } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
-import { t, tCatalog, type CatalogKey, type HostKey } from './i18n'
+import { t, tCatalog, tYuyu, type CatalogKey, type HostKey } from './i18n'
 import {
   CLI_FILES,
   checkCli,
@@ -83,6 +93,8 @@ import {
   isNodeScriptFile,
   packageCli,
   resolveNodeScriptCli,
+  SHIM_LIMIT,
+  shimTarget,
   type AdapterCli,
   type CliFiles,
   type CliProbe,
@@ -185,6 +197,10 @@ export interface AgentDefinition {
   id: HarnessId
   name: string
   registryId: string
+  /** The plugin that added it, for one that is not Kettu's own. */
+  plugin?: NonNullable<AgentStatus['plugin']>
+  /** Variables its process gets and no command line shows, since they may hold secrets. */
+  launchEnv?: Readonly<Record<string, string>>
   /** The protocol it speaks; ACP when not given. */
   protocol?: AgentProtocol
   /**
@@ -287,9 +303,10 @@ export interface AgentDefinition {
   sharesSignIn?: true
   /**
    * A sign-in method that reads a key Kettu keeps from `variable`: shown as a key, and run once the
-   * key is set, since the agent switches to the key only through `authenticate`.
+   * key is set, since the agent switches to the key only through `authenticate`. `name` is what the
+   * agent calls it, for before its first start, when it has declared no methods yet.
    */
-  keySignIn?: { method: string; variable: string }
+  keySignIn?: { method: string; variable: string; name: string }
   /** Its sign-in runs the program itself in a terminal, in place of the declared `replaces`. */
   terminalSignIn?: { replaces: readonly string[] }
   /**
@@ -297,6 +314,12 @@ export interface AgentDefinition {
    * declare, offered first, each with the agent's folder.
    */
   terminalLogins?: readonly TerminalLogin[]
+  /**
+   * Its own commands that only add instructions to the prompt and that it takes together at the
+   * start of one message, so the composer stacks them. List one only when the harness's own
+   * documents or files show both; every other command stays one at a time.
+   */
+  stackableCommands?: readonly string[]
   /** 是否支持从本地会话存储直接读取精确上下文分类构成（无需中断当前回合）。 */
   readsContext?: boolean
   /** 是否在上下文弹窗中展示可加载 Skills 与 MCP 工具定义的 token 估算。 */
@@ -633,6 +656,9 @@ export interface UnusedProgram {
   why: UnusedProgramReason
 }
 
+/** The program picked in Settings, in an app package whose update moved it, and where it is now. */
+export type MovedBinary = NonNullable<AgentStatus['movedBinary']>
+
 export type Detection =
   // `spec` is null for a package agent until its pinned version, or a newer one, is installed.
   | {
@@ -654,10 +680,12 @@ export type Detection =
        */
       release?: { version: string; dir: string | null }
       unused?: UnusedProgram
+      movedBinary?: MovedBinary
     }
   | {
       state: 'not-installed' | 'node-missing' | 'node-outdated'
       detail: string
+      detailTemplate?: MessageTemplate
       reason: HarnessReason
       /** The user's CLI when one was found that cannot run, such as one too old. */
       cli?: InstalledCli
@@ -666,6 +694,7 @@ export type Detection =
       /** yuyu: The file on PATH that starts `cli`, when it is another one. */
       cliLauncher?: string
       unused?: UnusedProgram
+      movedBinary?: MovedBinary
     }
 
 /**
@@ -691,7 +720,7 @@ export function userProgramFound(
   detection: Detection,
   kettuDir: string,
 ): boolean {
-  if (detection.cli || detection.unused) return true
+  if ((detection.cli && !isWrongCliProgram(detection.cli)) || detection.unused) return true
   if (detection.state !== 'available') return false
   const command = binaryProgramOf(def, detection)
   if (!command) return false
@@ -784,6 +813,8 @@ export interface DetectContext {
   /** Asks a CLI its version; without it, no installed CLI is looked for. */
   probeCli?: CliProbe
   cliFiles?: CliFiles
+  /** The installed versions of a Windows app package; asked of Windows when not given. */
+  packages?(name: string): Promise<InstalledPackage[]>
 }
 
 async function isFile(file: string): Promise<boolean> {
@@ -959,7 +990,7 @@ function cliProblem(
   def: AgentDefinition,
   cli: AdapterCli,
   installed: InstalledCli,
-): { detail: string; reason: HarnessReason } | null {
+): { detail: string; detailTemplate?: MessageTemplate; reason: HarnessReason } | null {
   const problem = installed.problem
   if (!problem) return null
   const agent = def.name
@@ -992,11 +1023,23 @@ function cliProblem(
         reason: { kind: 'cannot-run', why: t('detect.why.needsShell', { path: file }) },
       }
     case 'failed':
+      if (problem.wrongProgram) {
+        return {
+          detail: tYuyu('detect.cliWrongProgram', { agent, path: file }),
+          detailTemplate: template('detect.cliWrongProgram', { agent, path: file }),
+          reason: {
+            kind: 'cannot-run',
+            why: tYuyu('detect.why.wrongProgram', { agent, path: file }),
+          },
+        }
+      }
       return {
         detail: t('detect.cliFailed', { agent, path: file, reason: problem.reason }),
         reason: {
           kind: 'cannot-run',
           why: t('detect.why.versionUnread', { command: cli.command, reason: problem.reason }),
+          ...(problem.output ? { output: problem.output } : {}),
+          ...(problem.cause ? { cause: problem.cause } : {}),
         },
       }
     case 'too-old':
@@ -1077,6 +1120,22 @@ function checkUserCli(
 /** yuyu: Where detection keeps the file on PATH that starts the CLI, which clients are not sent. */
 function launcherOf({ launcher }: FoundCli): { cliLauncher?: string } {
   return launcher ? { cliLauncher: launcher } : {}
+}
+
+/** `missing`, naming the npm command that replaces a Windows shim with the native program. */
+async function withNpmUpdate(
+  def: AgentDefinition,
+  missing: Detection,
+  files: CliFiles,
+): Promise<Detection> {
+  if (missing.state === 'available' || !def.installs) return missing
+  const { path: shim, problem } = missing.cli ?? {}
+  if (!shim || problem?.kind !== 'unsupported' || problem.reason !== 'windows-shim') return missing
+  const text = await files.readText(shim, SHIM_LIMIT).catch(() => null)
+  const target = text === null ? null : shimTarget(text, shim)
+  const command = target && npmShimUpdateCommand(def.installs, shim, target)
+  if (!command) return missing
+  return { ...missing, detail: t('detect.cliWindowsShimNpm', { detail: missing.detail, command }) }
 }
 
 /** What every launch of the harness's own program adds. */
@@ -1189,6 +1248,48 @@ function chosenUnusable(def: AgentDefinition, chosen: string): Unavailable {
   }
 }
 
+/** The program picked in Settings is no longer where it was; one of its name may be on PATH. */
+async function chosenGone(
+  def: AgentDefinition,
+  chosen: string,
+  ctx: DetectContext,
+): Promise<Unavailable> {
+  const found = await sameNameOnPath(def, chosen, ctx)
+  const words = { agent: def.name, path: chosen }
+  return {
+    state: 'not-installed',
+    detail: found
+      ? t('detect.programGoneFound', { ...words, found })
+      : t('detect.programGone', words),
+    reason: {
+      kind: 'cannot-run',
+      why: t('detect.why.chosenGone', { path: chosen }),
+      missing: { path: chosen, found },
+    },
+  }
+}
+
+/** The first program on PATH of the picked one's name that the harness could run. */
+async function sameNameOnPath(
+  def: AgentDefinition,
+  chosen: string,
+  ctx: DetectContext,
+): Promise<string | null> {
+  const files = ctx.cliFiles ?? CLI_FILES
+  for await (const file of findCommands(commandOf(chosen, ctx.platform), ctx)) {
+    if (await isDesktopApp(file, ctx)) continue
+    if (
+      def.cli?.requiresNativeWindowsBinary &&
+      needsShell(file, ctx.platform) &&
+      !(await def.cli.resolve(file, ctx.platform, files, ctx.node.nodePath, ctx.env))
+    ) {
+      continue
+    }
+    return file
+  }
+  return null
+}
+
 /** Whether `file` is a desktop GUI application binary rather than a CLI executable. */
 function isDesktopApp(file: string, ctx: DetectContext): Promise<boolean> {
   return ctx.isDesktopApp ? ctx.isDesktopApp(file) : isDesktopAppBinary(file, ctx.platform)
@@ -1272,6 +1373,24 @@ function nodeMissing(
  */
 export async function detectAgent(def: AgentDefinition, ctx: DetectContext): Promise<Detection> {
   if (def.id === 'deveco' && !supportsDevEco(ctx.platform)) return noVersion(def)
+  const chosen = ctx.binaryOverride
+  if (!chosen) return detectProgram(def, ctx)
+  const files = ctx.cliFiles ?? CLI_FILES
+  const located = await locateChosen(chosen, {
+    platform: ctx.platform,
+    fileState: async (file) =>
+      (await ctx.isExecutable(file)) || (await files.isFile(file)) ? 'there' : fileState(file),
+    packages: ctx.packages ?? ((name) => installedPackages(name, ctx.env)),
+  })
+  if (located === null) return chosenGone(def, chosen, ctx)
+  const detection = await detectProgram(def, { ...ctx, binaryOverride: located })
+  return located === chosen
+    ? detection
+    : { ...detection, movedBinary: { from: chosen, to: located } }
+}
+
+/** Finds what the harness needs, with the program picked in Settings where it is now. */
+async function detectProgram(def: AgentDefinition, ctx: DetectContext): Promise<Detection> {
   const { launch } = def
   const chosen = ctx.binaryOverride
   if (chosen && (launch.kind === 'package' || launch.kind === 'uvx')) {
@@ -1382,7 +1501,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         if ('missing' in found) return found.missing
         const { runs, result } = await check(found.found)
         current = runs.current
-        if ('missing' in result) return result.missing
+        if ('missing' in result) return withNpmUpdate(def, result.missing, files)
         cli = result.found
       }
       // A library runs in the host, so the user's Node.js only runs npm, to install it.
@@ -1624,9 +1743,36 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         let cli: InstalledCli | undefined
         if (ctx.probeCli) {
           const probeEnv = resolvedOverride ? { ...ctx.env, ...resolvedOverride.env } : ctx.env
-          const asked = overrideRunner
-            ? await ctx.probeCli(overrideRunner, probeEnv, [...overrideRunnerArgs, targetPath])
-            : await ctx.probeCli(targetPath, probeEnv)
+          const probeOptions = def.cli?.versionProbe
+            ? { strategy: def.cli.versionProbe }
+            : undefined
+          const asked = probeOptions
+            ? overrideRunner
+              ? await ctx.probeCli(
+                  overrideRunner,
+                  probeEnv,
+                  [...overrideRunnerArgs, targetPath],
+                  probeOptions,
+                )
+              : await ctx.probeCli(targetPath, probeEnv, undefined, probeOptions)
+            : overrideRunner
+              ? await ctx.probeCli(overrideRunner, probeEnv, [...overrideRunnerArgs, targetPath])
+              : await ctx.probeCli(targetPath, probeEnv)
+          if (def.cli && 'error' in asked && asked.wrongProgram) {
+            const installed: InstalledCli = {
+              path: targetPath,
+              version: null,
+              variable: null,
+              problem: { kind: 'failed', reason: asked.error, wrongProgram: true },
+            }
+            const problem = cliProblem(def, def.cli, installed)!
+            return {
+              state: 'not-installed',
+              ...problem,
+              cli: installed,
+              ...(targetPath !== ctx.binaryOverride ? { cliLauncher: ctx.binaryOverride } : {}),
+            }
+          }
           const version = 'version' in asked ? asked.version : null
           cli = { path: targetPath, version, variable: null, problem: null }
         }

@@ -46,8 +46,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -1400,6 +1402,33 @@ private fun AttachmentRemoveButton(
             contentAlignment = Alignment.Center,
         ) {
             YuyuIconView(icon = YuyuIcon.Close, size = 11.dp, tint = colors.ink)
+        }
+    }
+}
+
+/** Over a draft whose send got no answer: it may have arrived, and stays until the computer says so. */
+@Composable
+internal fun UnsureSendNotice(words: String, modifier: Modifier = Modifier) {
+    val colors = Palette.colors
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.warningTint)
+            .border(0.5.dp, colors.line, shape)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        YuyuIconView(icon = YuyuIcon.AlertCircle, size = 14.dp, tint = colors.warning)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = YuyuStrings.t("Not sure it arrived"),
+                style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+            )
+            Text(text = words, style = YuyuType.tag, color = colors.ink2)
         }
     }
 }

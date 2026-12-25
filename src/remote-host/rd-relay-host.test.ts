@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_ID,
+  REMOTE_DESKTOP_REPLACES_FEATURE,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
   encodeRemoteDesktopControlMessage,
@@ -30,7 +31,7 @@ const prepared = { type: 'rd.prepared', ...binding }
 const data = { role: 'data', rd: binding }
 const controlTarget: LaneTarget = {
   kind: 'plugin',
-  pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+  pluginId: REMOTE_DESKTOP_ID,
   channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
 }
 const videoTarget: LaneTarget = { ...controlTarget, channel: REMOTE_DESKTOP_VIDEO_CHANNEL }
@@ -737,6 +738,60 @@ describe('an open picture while its session changes connection', () => {
     const t = await watch({}, false)
     await vi.advanceTimersByTimeAsync(30_000)
     await t.ended('by this computer (device stopped answering)')
+  })
+})
+
+describe('a picture this computer refuses', () => {
+  const error = {
+    code: 'forbidden',
+    message: 'Disconnected',
+    data: { reason: 'rd_owner_disconnected', errorReason: 'owner_disconnected' },
+  }
+  const refuse = async () => {
+    let signal!: AbortSignal
+    const metas: unknown[] = []
+    const env = await setup({
+      prepareRdRelay: async (_binding, aborted) => {
+        signal = aborted
+        return null
+      },
+      openRemoteDesktopLanePort: async ({ meta }) => {
+        metas.push(meta)
+        const [remote, main] = memoryPorts()
+        main.send({ type: 'lane.ack', ok: false, error })
+        return remote
+      },
+    })
+    const control = await env.reserve()
+    expect(await control.first).toMatchObject({
+      features: expect.arrayContaining([REMOTE_DESKTOP_REPLACES_FEATURE]),
+    })
+    const lane = await env.connect(true, data)
+    await lane.first
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const meta = { viewerId: binding.viewerId, replaces: 'rd_before' }
+    const open = { type: 'lane.open', target: controlTarget, stream: 1, initWindow: 262_144, meta }
+    await lane.send(open)
+    const ack = { type: 'lane.ack', stream: 1, ok: false, error }
+    await vi.waitFor(() => expect(lane.messages).toContainEqual(ack), { interval: 1 })
+    expect(metas).toEqual([meta])
+    return { lane, open: () => !signal.aborted }
+  }
+
+  it('stays until the device has heard why', async () => {
+    const t = await refuse()
+    // The node drops what it still queues once this computer closes.
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.open()).toBe(true)
+    t.lane.close()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(t.open()).toBe(false)
+  })
+
+  it('closes in time when the device does not', async () => {
+    const t = await refuse()
+    await vi.advanceTimersByTimeAsync(FAREWELL_MS + 100)
+    await vi.waitFor(() => expect(t.open()).toBe(false), { interval: 1 })
   })
 })
 

@@ -74,8 +74,7 @@ internal fun formatCompactTokens(tokens: Int): String = when {
 
 /** Formats the composer header text for set-aside turns after Edit from here. */
 internal fun formatRewoundTurnsLabel(turns: Int): String =
-    if (turns == 1) YuyuStrings.t("Rewound 1 turn")
-    else YuyuStrings.tf("Rewound %lld turns", turns)
+    YuyuStrings.tf("Rewound %lld turns", turns)
 
 /** Builds localized dialog copy and applicable fact rows matching desktop `EditConfirm`. */
 internal fun buildEditConfirmPresentation(
@@ -100,11 +99,7 @@ internal fun buildEditConfirmPresentation(
             add(EditConfirmFactRow(YuyuIcon.StopCircle, YuyuStrings.t("Stops the running turn")))
         }
         if (facts.tasks > 0) {
-            val taskText = if (facts.tasks == 1) {
-                YuyuStrings.t("Stops 1 background task")
-            } else {
-                YuyuStrings.tf("Stops %lld background tasks", facts.tasks)
-            }
+            val taskText = YuyuStrings.tf("Stops %lld background tasks", facts.tasks)
             add(EditConfirmFactRow(YuyuIcon.Terminal, taskText))
         }
         when {
@@ -119,11 +114,7 @@ internal fun buildEditConfirmPresentation(
                 }
             }
             facts.files > 0 -> {
-                val fileText = if (facts.files == 1) {
-                    YuyuStrings.t("1 file changed since stays as it is")
-                } else {
-                    YuyuStrings.tf("%lld files changed since stay as they are", facts.files)
-                }
+                val fileText = YuyuStrings.tf("%lld files changed since stay as they are", facts.files)
                 add(EditConfirmFactRow(YuyuIcon.File, fileText))
             }
             facts.commands -> {

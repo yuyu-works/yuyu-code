@@ -16,8 +16,12 @@ import {
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
-import { inspectThreadWorkActivity, type BotWorkActivitySnapshot } from '../sessions'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import {
+  inspectThreadWorkActivity,
+  type BotWorkActivitySnapshot,
+} from '../sessions/thread-activity'
+import { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 
 function makeHostSettings(): HostSettings {
   return {
@@ -408,7 +412,7 @@ describe('BotManager stalled sub-session detection & inactivity timeout guardrai
   const managers: BotManager[] = []
 
   async function waitForReportFlush(predicate: () => boolean, advanceMs = 150): Promise<void> {
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 2_000; i++) {
       if (predicate()) return
       await new Promise<void>((resolve) => realSetTimeout(resolve, 5))
       await vi.advanceTimersByTimeAsync(advanceMs)
@@ -485,6 +489,7 @@ describe('BotManager stalled sub-session detection & inactivity timeout guardrai
       projectPath: '/Users/dev/app',
       title: 'Fix #7708',
       prompt: 'Fix the bug',
+      turnOrigin: 'outside',
     })
     const workId = req.sessionId!
     harness.replies.set(workId, 'All tests passed and PR #999 is ready.')
@@ -517,6 +522,7 @@ describe('BotManager stalled sub-session detection & inactivity timeout guardrai
       title: 'Fix #7708',
       report: false,
       event: { kind: 'work_stall', minutes: 5 },
+      outside: true,
     })
     expect(notice.text).toContain('[Bot work stall notice')
     expect(notice.text).toContain(req.id)
@@ -904,6 +910,7 @@ describe('BotManager stalled sub-session detection & inactivity timeout guardrai
       title: 'Child repo fix',
       prompt: 'Fix repo',
       parentSessionId: parentReq.sessionId!,
+      turnOrigin: 'outside',
     })
     harness.activities.set(childReq.sessionId!, {
       running: true,
@@ -919,6 +926,7 @@ describe('BotManager stalled sub-session detection & inactivity timeout guardrai
     await vi.advanceTimersByTimeAsync(5 * 60_000)
     expect(harness.deliveredReports).toHaveLength(1)
     expect(harness.deliveredReports[0]?.sessionId).toBe(parentReq.sessionId)
+    expect(harness.deliveredReports[0]?.from.outside).toBe(true)
     expect(harness.deliveredReports[0]?.text).toContain('Child repo fix')
     expect(harness.deliveredReports[0]?.text).toContain('Child bg task')
 

@@ -169,7 +169,8 @@ extension HostClient {
 
   /// 向指定 Bot 对话发送消息；首条消息可选指定启动 Agent、模型与推理强度（`bots.sendChat`）。
   public func sendBotChat(
-    botId: String, chatId: String, text: String, content: [UserContent]? = nil, start: BotChatStart? = nil
+    botId: String, chatId: String, text: String, content: [UserContent]? = nil, start: BotChatStart? = nil,
+    requestId: String? = nil
   ) async throws -> BotSendMainResult {
     var params: JSONObject = [
       "botId": .string(botId),
@@ -178,6 +179,8 @@ extension HostClient {
     ]
     if let content { params["content"] = try JSONValue(encoding: content) }
     if let start { params["start"] = try JSONValue(encoding: start) }
+    // The message's own id: the host runs one sent again with it once.
+    if let requestId { params["requestId"] = .string(requestId) }
     let result: BotSendMainResult = try await call("bots.sendChat", .object(params))
     sent(content, to: result.sessionId)
     return result
@@ -317,15 +320,15 @@ extension HostClient {
     try await call("bots.cancelRequest", ["requestId": .string(requestId)])
   }
 
-  /// 对交付卡片执行用户操作：push_pr / merge / discard / hold / continue（`bots.deliveryAction`）。
-  public func botDeliveryAction(requestId: String, action: BotDeliveryAction) async throws -> BotRequest {
-    try await call(
-      "bots.deliveryAction",
-      [
-        "requestId": .string(requestId),
-        "action": .string(action.rawValue),
-      ]
-    )
+  /// The user's answer on a delivery card (`bots.deliveryAction`). `inspected` is what they were
+  /// shown before a discard that loses work: refused with `conflict` when it changed since. Without
+  /// it, a host that knows of such work keeps the worktree while it holds any.
+  public func botDeliveryAction(
+    requestId: String, action: BotDeliveryAction, inspected: WorktreeInspection? = nil
+  ) async throws -> BotRequest {
+    var params: JSONObject = ["requestId": .string(requestId), "action": .string(action.rawValue)]
+    if let inspected { params["expected"] = inspected.expected }
+    return try await call("bots.deliveryAction", .object(params))
   }
 
   /// 将等待离线电脑的任务改派到另一台电脑（`hostId == nil` 表示本机，`bots.moveRequest`）。
@@ -372,10 +375,20 @@ extension HostClient {
 
   /// 停止指定只读工作会话并将其完整对话复制为当前用户的普通项目会话（`bots.copyAsMySession`）。
   public func copyBotWorkAsMySession(_ sessionId: String) async throws -> BotCopiedSessionResult {
+    pictures.beginSessionUse(sessionId)
+    defer { pictures.finishSessionUse(sessionId) }
     let copy: BotCopiedSessionResult = try await call("bots.copyAsMySession", ["sessionId": .string(sessionId)])
     // With a host id the copy is on another computer, whose pictures are kept apart from this one's.
     if copy.hostId == nil { pictures.copied(sessionId, to: copy.session.id) }
     return copy
+  }
+
+  /// Shows a Bot's work session under its project, or with its Bot alone
+  /// (`sessions.setBotWorkVisibility`).
+  public func setBotWorkVisibility(_ sessionId: String, _ visibility: BotWorkVisibility) async throws {
+    _ = try await channel.request(
+      "sessions.setBotWorkVisibility",
+      ["sessionId": .string(sessionId), "visibility": .string(visibility.rawValue)])
   }
 
   /// 兼容旧主机：将单个 Bot 工作会话直接剥离为普通用户项目会话（`bots.detachSession`）。
@@ -387,7 +400,7 @@ extension HostClient {
   /// 确认或拒绝 Bot 创建/修改/删除/改 ROLE.md 确认卡片（`bots.answerChange`）。
   public func answerBotChange(
     _ sessionId: String, entryId: String, decision: BotChangeEntry.Decision,
-    keepSessions: Bool? = nil, createdBotId: String? = nil
+    keepSessions: Bool? = nil, createdBotId: String? = nil, shown: [String] = ["tools"]
   ) async throws {
     var params: JSONObject = [
       "sessionId": .string(sessionId),
@@ -396,6 +409,7 @@ extension HostClient {
     ]
     if let keepSessions { params["keepSessions"] = .bool(keepSessions) }
     if let createdBotId { params["createdBotId"] = .string(createdBotId) }
+    if decision == .confirm, !shown.isEmpty { params["shown"] = .array(shown.map(JSONValue.string)) }
     try await send("bots.answerChange", .object(params))
   }
 
@@ -604,6 +618,7 @@ extension HostClient {
       "botId": .string(botId),
       "replyId": .string(replyId),
       "action": .string(sendToChannel ? "send" : "keep"),
+      "shown": .array([.string("files")]),
     ]
     if let text { params["text"] = .string(text) }
     return try await call("bots.channelReplyAnswer", .object(params))

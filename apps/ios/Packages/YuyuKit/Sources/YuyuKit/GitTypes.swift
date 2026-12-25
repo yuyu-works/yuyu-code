@@ -267,6 +267,13 @@ public struct ChangedFile: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+/// Why a large file diff could not provide a bounded unified patch preview.
+public enum FileDiffTooLargeReason: String, Codable, Hashable, Sendable {
+  case fileTooLarge = "file-too-large"
+  case diffTooLarge = "diff-too-large"
+  case longLines = "long-lines"
+}
+
 /// The two sides of one file's change; a side is nil where the file does not exist.
 public struct FileDiff: Codable, Hashable, Sendable {
   public var path: String
@@ -274,13 +281,47 @@ public struct FileDiff: Codable, Hashable, Sendable {
   public var newText: String?
   public var binary: Bool
   public var tooLarge: Bool
+  /// Bounded git unified patch (`-U3`) for tracked text changes whose whole file exceeded 1 MB.
+  public var patch: String?
+  /// Specific reason why no bounded patch preview could be built when `tooLarge` is true.
+  public var tooLargeReason: FileDiffTooLargeReason?
 
-  public init(path: String, oldText: String?, newText: String?, binary: Bool = false, tooLarge: Bool = false) {
+  private enum CodingKeys: String, CodingKey {
+    case path, oldText, newText, binary, tooLarge, patch, tooLargeReason
+  }
+
+  public init(
+    path: String,
+    oldText: String?,
+    newText: String?,
+    binary: Bool = false,
+    tooLarge: Bool = false,
+    patch: String? = nil,
+    tooLargeReason: FileDiffTooLargeReason? = nil
+  ) {
     self.path = path
     self.oldText = oldText
     self.newText = newText
     self.binary = binary
     self.tooLarge = tooLarge
+    self.patch = patch
+    self.tooLargeReason = tooLargeReason
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    path = try container.decode(String.self, forKey: .path)
+    oldText = try container.decodeIfPresent(String.self, forKey: .oldText)
+    newText = try container.decodeIfPresent(String.self, forKey: .newText)
+    binary = try container.decodeIfPresent(Bool.self, forKey: .binary) ?? false
+    tooLarge = try container.decodeIfPresent(Bool.self, forKey: .tooLarge) ?? false
+    let rawPatch = try container.decodeIfPresent(String.self, forKey: .patch)
+    patch = rawPatch?.isEmpty == false ? rawPatch : nil
+    if let rawReason = try container.decodeIfPresent(String.self, forKey: .tooLargeReason) {
+      tooLargeReason = FileDiffTooLargeReason(rawValue: rawReason)
+    } else {
+      tooLargeReason = nil
+    }
   }
 }
 

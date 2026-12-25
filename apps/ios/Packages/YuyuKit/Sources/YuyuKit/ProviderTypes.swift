@@ -383,11 +383,15 @@ public struct ProviderPresetModel: Codable, Hashable, Sendable, Identifiable {
 public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
+  public var zhName: String?
   public var icon: String
   public var category: ProviderPresetCategory
+  public var description: String?
+  public var zhDescription: String?
   public var currency: String?
   public var keyUrl: String?
   public var isCodingPlan: Bool?
+  public var modelKeywords: [String]?
   public var endpoints: ProviderEndpoints
   public var authKind: ProviderAuthKind
   public var headers: [String: String]?
@@ -398,15 +402,21 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
     id: String, name: String, icon: String = "", category: ProviderPresetCategory = .official,
     currency: String? = nil, keyUrl: String? = nil, isCodingPlan: Bool? = nil,
     endpoints: ProviderEndpoints = ProviderEndpoints(), authKind: ProviderAuthKind = .bearer,
-    headers: [String: String]? = nil, balance: ProviderBalanceSpec? = nil, models: [ProviderPresetModel] = []
+    headers: [String: String]? = nil, balance: ProviderBalanceSpec? = nil, models: [ProviderPresetModel] = [],
+    zhName: String? = nil, description: String? = nil, zhDescription: String? = nil,
+    modelKeywords: [String]? = nil
   ) {
     self.id = id
     self.name = name
+    self.zhName = zhName
     self.icon = icon
     self.category = category
+    self.description = description
+    self.zhDescription = zhDescription
     self.currency = currency
     self.keyUrl = keyUrl
     self.isCodingPlan = isCodingPlan
+    self.modelKeywords = modelKeywords
     self.endpoints = endpoints
     self.authKind = authKind
     self.headers = headers
@@ -415,23 +425,47 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, name, icon, category, currency, keyUrl, isCodingPlan, endpoints, authKind, headers, balance, models
+    case id, name, zhName, icon, category, description, zhDescription, currency, keyUrl, isCodingPlan
+    case modelKeywords, endpoints, authKind, headers, balance, models
   }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(String.self, forKey: .id)
     name = try c.decode(String.self, forKey: .name)
+    zhName = try c.decodeIfPresent(String.self, forKey: .zhName)
     icon = try c.decodeIfPresent(String.self, forKey: .icon) ?? ""
     category = try c.decodeIfPresent(ProviderPresetCategory.self, forKey: .category) ?? .official
+    description = try c.decodeIfPresent(String.self, forKey: .description)
+    zhDescription = try c.decodeIfPresent(String.self, forKey: .zhDescription)
     currency = try c.decodeIfPresent(String.self, forKey: .currency)
     keyUrl = try c.decodeIfPresent(String.self, forKey: .keyUrl)
     isCodingPlan = try c.decodeIfPresent(Bool.self, forKey: .isCodingPlan)
+    modelKeywords = try c.decodeIfPresent([String].self, forKey: .modelKeywords)
     endpoints = try c.decodeIfPresent(ProviderEndpoints.self, forKey: .endpoints) ?? ProviderEndpoints()
     authKind = try c.decodeIfPresent(ProviderAuthKind.self, forKey: .authKind) ?? .bearer
     headers = try c.decodeIfPresent([String: String].self, forKey: .headers)
     balance = try c.decodeIfPresent(ProviderBalanceSpec.self, forKey: .balance)
     models = try c.decodeIfPresent([ProviderPresetModel].self, forKey: .models) ?? []
+  }
+
+  /// Matches preset name, localized name, id, description, `modelKeywords`, or listed models.
+  public func matchesSearch(_ query: String) -> Bool {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !needle.isEmpty else { return true }
+    let fields = [id, name, zhName ?? "", description ?? "", zhDescription ?? ""]
+    if fields.contains(where: { $0.lowercased().contains(needle) }) {
+      return true
+    }
+    if (modelKeywords ?? []).contains(where: { raw in
+      let kw = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      return !kw.isEmpty && (kw.contains(needle) || needle.contains(kw))
+    }) {
+      return true
+    }
+    return models.contains { model in
+      model.id.lowercased().contains(needle) || (model.name?.lowercased().contains(needle) == true)
+    }
   }
 }
 
@@ -472,6 +506,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
   public var budget: ProviderBudget?
   public var status: ProviderStatus
   public var models: [ProviderModel]
+  public var modelsPicked: Bool?
   public var createdAt: Double
   public var updatedAt: Double
 
@@ -482,6 +517,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
     key: ProviderKeySummary = ProviderKeySummary(), currency: String? = nil,
     balanceSpec: ProviderBalanceSpec? = nil, balance: HostProviderBalance? = nil, budget: ProviderBudget? = nil,
     status: ProviderStatus = ProviderStatus(), models: [ProviderModel] = [],
+    modelsPicked: Bool? = nil,
     createdAt: Double = 0, updatedAt: Double = 0
   ) {
     self.id = id
@@ -501,13 +537,14 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
     self.budget = budget
     self.status = status
     self.models = models
+    self.modelsPicked = modelsPicked
     self.createdAt = createdAt
     self.updatedAt = updatedAt
   }
 
   private enum CodingKeys: String, CodingKey {
     case id, name, icon, kind, presetId, followPresetUpdates, isLocal, endpoints, authKind
-    case headers, key, currency, balanceSpec, balance, budget, status, models, createdAt, updatedAt
+    case headers, key, currency, balanceSpec, balance, budget, status, models, modelsPicked, createdAt, updatedAt
   }
 
   public init(from decoder: any Decoder) throws {
@@ -529,6 +566,7 @@ public struct HostModelProvider: Codable, Hashable, Sendable, Identifiable {
     budget = try c.decodeIfPresent(ProviderBudget.self, forKey: .budget)
     status = try c.decodeIfPresent(ProviderStatus.self, forKey: .status) ?? ProviderStatus()
     models = try c.decodeIfPresent([ProviderModel].self, forKey: .models) ?? []
+    modelsPicked = try c.decodeIfPresent(Bool.self, forKey: .modelsPicked)
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
     updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0
   }

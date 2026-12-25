@@ -28,6 +28,7 @@ import {
   selectDecisionOption,
   useStoredDecisionSelection,
 } from '@renderer/stores/decision-selection'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifact } from '@renderer/stores/view'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
@@ -106,6 +107,7 @@ export function DecisionFullCard({
   className,
 }: DecisionFullCardProps) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { answering, error, away, send } = useAnswering(sessionId)
 
   const versions = useMemo<DecisionSnapshot[]>(() => {
@@ -170,7 +172,7 @@ export function DecisionFullCard({
 
   const submitAnswer = useCallback(
     async (kind: 'pick' | 'revise' | 'none') => {
-      if (!interactive || away || answering !== null) return
+      if (pageIsKept(sessionId) || !interactive || away || answering !== null) return
       const trimmed = note.trim()
       if (kind === 'pick' && !selectedOption) return
       if (kind === 'revise' && trimmed === '') {
@@ -193,7 +195,7 @@ export function DecisionFullCard({
   )
 
   const handleUndo = useCallback(async () => {
-    if (away || answering !== null || entry.status !== 'answered') return
+    if (pageIsKept(sessionId) || away || answering !== null || entry.status !== 'answered') return
     await send('undo', async () => {
       await host('decisions.undo', { sessionId, entryId: entry.id })
     })
@@ -232,6 +234,8 @@ export function DecisionFullCard({
         event.key.toLowerCase() === 'z' &&
         !typing &&
         !viewingOld &&
+        !kept &&
+        !pageIsKept(sessionId) &&
         entry.status === 'answered'
       ) {
         event.preventDefault()
@@ -257,7 +261,9 @@ export function DecisionFullCard({
     entry.status,
     handleUndo,
     interactive,
+    kept,
     onCloseEnlarge,
+    sessionId,
     setSelectedId,
     shown.options,
     submitAnswer,
@@ -379,7 +385,7 @@ export function DecisionFullCard({
                 <button
                   type="button"
                   className="ks-dec__btn ks-dec__btn--sm"
-                  disabled={away || answering !== null}
+                  disabled={away || answering !== null || kept}
                   onClick={() => void handleUndo()}
                 >
                   <HugeiconsIcon icon={Undo02Icon} size={13} strokeWidth={1.9} aria-hidden />
@@ -574,6 +580,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   onEnlarge?: (entry: DecisionEntry) => void
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const entry = useThreadsStore((s) => {
     const raw = s.replicas[sessionId]?.state?.byId[entryId]
     return raw?.kind === 'decision' ? raw : undefined
@@ -600,7 +607,15 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   }
 
   const pickNow = async () => {
-    if (!selectedOption || away || answering !== null || entry.status !== 'waiting') return
+    if (
+      pageIsKept(sessionId) ||
+      !selectedOption ||
+      away ||
+      answering !== null ||
+      entry.status !== 'waiting'
+    ) {
+      return
+    }
     await send('pick', async () => {
       await host('decisions.answer', {
         sessionId,
@@ -612,7 +627,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   }
 
   const undoNow = async () => {
-    if (away || answering !== null || entry.status !== 'answered') return
+    if (pageIsKept(sessionId) || away || answering !== null || entry.status !== 'answered') return
     await send('undo', async () => {
       await host('decisions.undo', { sessionId, entryId: entry.id })
     })
@@ -675,7 +690,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
             <button
               type="button"
               className="ks-dec__btn ks-dec__btn--sm"
-              disabled={away || answering !== null}
+              disabled={away || answering !== null || kept}
               onClick={() => void undoNow()}
             >
               <HugeiconsIcon icon={Undo02Icon} size={12} strokeWidth={1.9} aria-hidden />

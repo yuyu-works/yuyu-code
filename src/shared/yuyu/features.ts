@@ -25,7 +25,7 @@ export const PRO_RELAY: boolean = false
 /** Relay nodes other people run and share. Off hides them whole, and only official nodes are used. */
 export const SPONSOR_NODES: boolean = true
 export const BETA_VERIFICATION: boolean = false
-export const ACCOUNT_POINTS: boolean = false
+export const ACCOUNT_POINTS: boolean = true
 export const PAID_PLANS: boolean = false
 export const ACCOUNT_EXPORT: boolean = false
 
@@ -35,6 +35,15 @@ export const ACCOUNT_EXPORT: boolean = false
  * any of them, and translates nothing, so they stay off until it takes them.
  */
 export const LISTING_TEXT: boolean = false
+
+/** Marketplace features whose backend endpoints are not live yet; kept hidden until server support lands. */
+export const MARKETPLACE_FEATURED: boolean = false
+export const MARKETPLACE_SHARE_LINK: boolean = false
+export const MARKETPLACE_REPORT: boolean = false
+export const MARKETPLACE_GITHUB_PUBLISH: boolean = false
+export const MARKETPLACE_GITHUB_SOURCE: boolean = false
+/** Plugin recall list polling; kept off until the cloud /plugin-recalls endpoint is live. */
+export const PLUGIN_RECALLS: boolean = false
 
 /**
  * Moving in from Orca, T3 Code and Paseo, which runs a helper downloaded at that time. Off until our

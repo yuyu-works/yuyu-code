@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { generateKeyPair } from '@shared/remote/noise'
 import { relayHostId } from '@shared/remote/relay'
+import type { Transport } from '@shared/remote/transport'
 import { ActivityLog } from '../activity'
 import { HostClient, type HostClientOptions } from '../client'
 import type { OpenRemoteDesktopLanePort } from '../device-remote-desktop'
@@ -10,7 +11,7 @@ import { DeviceStore } from '../devices'
 import { HostStore } from '../hosts'
 import { PairingCodes } from '../pairing'
 import { RemoteServer, type RemoteServerOptions } from '../server'
-import { memoryPorts, memoryTransports } from './memory'
+import { hangingTransports, memoryPorts, type HangingTransports } from './memory'
 
 const log = (): void => {}
 const publicKey = (key: Uint8Array): string => Buffer.from(key).toString('base64')
@@ -68,10 +69,13 @@ export async function setupRdRelayServer(options: Partial<RemoteServerOptions> =
   return { server, hostKey, deviceKey, device, account, dir, opens, close }
 }
 
-/** Only the first dial reaches the paired control socket. Subsequent direct dials fail. */
+/** Only the dials of the session itself reach the host, the first one and those after `move`. */
 export async function setupRdRelayClient(
   env: Awaited<ReturnType<typeof setupRdRelayServer>>,
   overrides: Partial<HostClientOptions>,
+  missed: () => Transport = () => {
+    throw new Error('Direct path unavailable')
+  },
 ) {
   const hosts = await HostStore.load(path.join(env.dir, 'client'), log)
   const addresses = [{ host: '192.0.2.1', port: 12345 }]
@@ -84,7 +88,8 @@ export async function setupRdRelayClient(
     ...env.server.relay(),
   })
   if (!host) throw new Error('Could not create paired test host')
-  let connected = false
+  let reaches = true
+  let line: HangingTransports | null = null
   const client = new HostClient({
     key: env.deviceKey,
     hosts,
@@ -96,14 +101,21 @@ export async function setupRdRelayClient(
     pairing: () => {},
     log,
     connect: async () => {
-      if (connected) throw new Error('Direct path unavailable')
-      connected = true
-      const [local, remote] = memoryTransports()
-      env.server.accept(remote)
-      return local
+      if (!reaches) return missed()
+      reaches = false
+      line = hangingTransports()
+      env.server.accept(line.host)
+      return line.device
     },
     ...overrides,
   })
   client.start()
-  return { client, hostId: host.id }
+  /** Breaks the session's connection, which it makes again. */
+  const move = (): void => {
+    reaches = true
+    line?.device.close()
+  }
+  /** Has the host answer the session no more, while its connection stays. */
+  const hang = (): void => line?.hang()
+  return { client, hosts, hostId: host.id, move, hang }
 }

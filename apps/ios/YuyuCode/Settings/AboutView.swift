@@ -19,21 +19,10 @@ struct AboutView: View {
   var body: some View {
     Form {
       Section {
-        VStack(spacing: 0) {
-          FoxMark(size: 112)
-          Text("Kettu for \(UIDevice.current.model)")
-            .font(Typography.scaled(21, .semibold, relativeTo: .title3))
-            .tracking(-0.4)
-            .padding(.top, 8)
-          Text("Version \(Self.versionAndBuild)")
-            .font(Typography.scaled(14.5, relativeTo: .subheadline))
-            .foregroundStyle(Palette.ink3)
-            .padding(.top, 1)
-        }
-        .padding(.top, 12)
-        .padding(.bottom, 14)
+        YouHead(
+          name: Text("Kettu for \(UIDevice.current.model)"), line: Text("Version \(Self.versionAndBuild)")
+        ) { FoxMark(size: 96) }
         .formBareRow()
-        .accessibilityElement(children: .combine)
         // Shown to everyone: on a company server too, where the public links below are not.
         if let filing = ICPFiling(number: YuyuBrand.icpNumber) {
           Link(destination: ICPFiling.registry) {
@@ -57,35 +46,34 @@ struct AboutView: View {
 
       Section {
         if app.instancePolicy.allowsPublicLinks {
-          OutLink(
-            title: Text("Website"), icon: .globe, value: Text(verbatim: YuyuBrand.host), url: app.account.websiteURL)
-          HStack(spacing: 10) {
-            Link(destination: Self.sourceURL) {
-              HStack {
-                TwoLineLabel(
-                  title: Text(verbatim: "GitHub"), note: Text(verbatim: YuyuBrand.repository), icon: .github)
-                Spacer(minLength: 4)
-              }
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            StarButton(small: true)
-            Link(destination: Self.sourceURL) {
-              Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
-            }
-            .buttonStyle(.plain)
-            .accessibilityHidden(true)
+          Link(destination: app.account.websiteURL) {
+            SetRow(Text("Website"), lead: .icon(.globe)) { out(Text(verbatim: YuyuBrand.host)) }
           }
-          .foregroundStyle(Palette.ink)
-          OutLink(title: Text("Privacy"), icon: .shield, url: app.account.privacyURL)
+          SetRow(
+            Text(verbatim: "GitHub"), note: Text(verbatim: YuyuBrand.repository), lead: .icon(.github)
+          ) {
+            HStack(spacing: 10) {
+              StarButton(small: true)
+              Link(destination: Self.sourceURL) {
+                Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
+                  .frame(width: 44, height: 44).contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .padding(-10)
+              .accessibilityLabel("Open the repository")
+            }
+          }
+          Link(destination: app.account.privacyURL) {
+            SetRow(Text("Privacy"), lead: .icon(.shield)) { out(nil) }
+          }
         }
-        NavigationLink(value: AppRoute.you(.acknowledgements)) {
-          Label("Acknowledgements", image: .doc)
+        SetLink(.you(.acknowledgements)) {
+          SetRow(Text("Acknowledgements"), lead: .icon(.doc)) {}
         }
       } footer: {
         if app.instancePolicy.allowsPublicLinks {
           FormFootnoteMark {
-            Text("\(app.star.viaText(app)) The row opens the repository.")
+            app.star.viaText(app)
           }
         }
       }
@@ -124,8 +112,16 @@ struct AboutView: View {
         }
       }
     }
-    .formPage(Text("About"))
+    .formPage(Text("About Kettu"))
     .task(id: app.hosts.filter(\.state.isConnected).map(\.id)) { await app.star.refresh(app) }
+  }
+
+  /// Where a row leaves the app to.
+  private func out(_ place: Text?) -> some View {
+    HStack(spacing: 6) {
+      place
+      Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
+    }
   }
 
   private var diagnosticsText: String {
@@ -167,16 +163,12 @@ struct AcknowledgementsView: View {
         license("JetBrains Mono", "OFL-1.1", "https://github.com/JetBrains/JetBrainsMono")
         license("Frost UI Serif", "OFL-1.1", "https://github.com/adobe-fonts/source-serif")
         license("Simple Icons", "CC0-1.0", "https://simpleicons.org")
-        LabeledContent {
-          Text("Their owners'")
-        } label: {
-          Text("Agent marks")
-        }
+        SetRow(Text("Agent marks"), value: Text("Their owners'"))
         if let url = Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "txt") {
-          Button {
+          SetAction {
             showingNotices = true
-          } label: {
-            Text("Third-party notices", tableName: "Yuyu")
+          } row: {
+            SetRow(Text("Third-party notices", tableName: "Yuyu")) {}
           }
           .sheet(isPresented: $showingNotices) {
             QuickLookPreview(url: url)
@@ -205,7 +197,14 @@ struct AcknowledgementsView: View {
 
   @ViewBuilder private func license(_ name: String, _ kind: String, _ link: String) -> some View {
     if let url = URL(string: link) {
-      OutLink(title: Text(verbatim: name), value: Text(verbatim: kind), url: url)
+      Link(destination: url) {
+        SetRow(Text(verbatim: name)) {
+          HStack(spacing: 6) {
+            Text(verbatim: kind)
+            Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
+          }
+        }
+      }
     }
   }
 }

@@ -9,8 +9,8 @@ import {
   resolveMarketplaceComputer,
   type MarketplaceComputerPickState,
 } from '@shared/marketplace-computers'
-import { isWeb } from '@renderer/lib/platform'
 import { LOCAL_SCOPE, scopeOfHost } from '@renderer/stores/host-scope'
+import { registerMarketplaceActiveHostResolver } from '@renderer/stores/marketplace'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { switchHost } from '@renderer/stores/host-switch'
 import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
@@ -38,7 +38,6 @@ useViewStore.subscribe((state, prevState) => {
 
 /** Resolves the currently active single computer id for the Marketplace outside React. */
 export function currentMarketplaceComputerId(pinnedHostId?: string | null): string | null {
-  if (isWeb) return null
   const sidebarHostFilter = useViewStore.getState().hostFilter
   const knownHostIds = otherHosts(useHostsStore.getState()).map((host) => host.id)
   return resolveMarketplaceComputer({
@@ -50,13 +49,14 @@ export function currentMarketplaceComputerId(pinnedHostId?: string | null): stri
   })
 }
 
+registerMarketplaceActiveHostResolver(currentMarketplaceComputerId)
+
 /** Reactive active single computer id for the Marketplace. */
 export function useMarketplaceComputerId(pinnedHostId?: string | null): string | null {
   const pick = useMarketplaceComputerStore((s) => s.pick)
   const sidebarHostFilter = useViewStore((s) => s.hostFilter)
   const sidebarVisibleHostIds = useWindowHosts()
   const others = useHostsStore(otherHosts)
-  if (isWeb) return null
   return resolveMarketplaceComputer({
     pick,
     sidebarHostFilter,
@@ -72,7 +72,6 @@ export function useMarketplaceComputerId(pinnedHostId?: string | null): string |
  * query to that computer's Marketplace store so search results stay open there.
  */
 export function selectMarketplaceComputer(nextHostId: string | null): void {
-  if (isWeb) return
   const view = useViewStore.getState()
   const pinnedHostId = view.main.kind === 'marketplace' ? view.main.hostId : undefined
   const prevHostId = currentMarketplaceComputerId(pinnedHostId)

@@ -14,6 +14,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { describePermission } from '@shared/plugins'
+import { partsOf } from '@shared/yuyu/shown-parts'
 import type {
   AgentId,
   ExtensionChangeEntry as Entry,
@@ -36,6 +37,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
@@ -184,9 +186,11 @@ function useStands(
 
 function InstallRows({
   install,
+  bot,
   hostId,
 }: {
   install: ExtensionInstallPreview
+  bot: Entry['bot']
   hostId: string | null
 }) {
   const { t } = useTranslation(['session', 'marketplace'])
@@ -213,20 +217,22 @@ function InstallRows({
   }
 
   if (install.kind === 'skill') {
-    rows.push({
-      label: t('session:extensionChange.agents'),
-      value:
-        !install.agents || install.agents === 'all'
-          ? t('session:mcpChange.everyAgent')
-          : install.agents.map((id) => agentName(id, hostId)).join(', '),
-    })
-    if (install.allowedTools && install.allowedTools.length > 0) {
+    const added = install.sourceKind === 'local' || install.sourceKind === 'github'
+    if (added && install.title !== install.name) {
       rows.push({
-        label: t('session:extensionChange.allowedTools'),
-        value: install.allowedTools.join(', '),
+        label: t('session:extensionChange.installsAs'),
+        value: install.name,
         mono: true,
       })
     }
+    rows.push({
+      label: t('session:extensionChange.agents'),
+      value: bot
+        ? bot.name
+        : !install.agents || install.agents === 'all'
+          ? t('session:mcpChange.everyAgent')
+          : install.agents.map((id) => agentName(id, hostId)).join(', '),
+    })
   }
 
   if (install.kind === 'plugin') {
@@ -282,6 +288,14 @@ function InstallRows({
         value: labels.join(', '),
       })
     }
+  }
+
+  if (install.allowedTools && install.allowedTools.length > 0) {
+    rows.push({
+      label: t('session:extensionChange.allowedTools'),
+      value: install.allowedTools.join(', '),
+      mono: true,
+    })
   }
 
   const notes: string[] = []
@@ -379,8 +393,14 @@ function ExtensionCard({
   const answer = async (decision: 'confirm' | 'decline'): Promise<void> => {
     if (away || answering !== null || doing) return
     const focused = containsActiveElement(card.current)
+    const shown = decision === 'confirm' ? partsOf(entry) : []
     const sent = await send(decision, () =>
-      host('market.answerExtensionChange', { sessionId, entryId: entry.id, decision }),
+      host('market.answerExtensionChange', {
+        sessionId,
+        entryId: entry.id,
+        decision,
+        ...(shown.length > 0 ? { shown } : {}),
+      }),
     )
     if (sent && decision === 'confirm') setDoing(true)
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
@@ -460,7 +480,7 @@ function ExtensionCard({
           }}
         >
           {isInstall && install ? (
-            <InstallRows install={install} hostId={hostId} />
+            <InstallRows install={install} bot={entry.bot} hostId={hostId} />
           ) : (
             <SwitchRows items={entry.items} />
           )}
@@ -498,19 +518,23 @@ function InstallLine({
   entry: Entry
   className?: string
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'bots'])
+  const kept = useKeptPage(sessionId)
   const { hostId, name } = useSessionHost(sessionId)
   const [undoing, setUndoing] = useState(false)
   const install = entry.install!
   const outcome = entry.outcome!
   const done = outcome.kind === 'done'
   const undone = done && outcome.undone === true
-  const live = done && !undone && outcome.stale !== true && entry.restore !== null
+  const { bot } = entry
+  const live = done && !undone && outcome.stale !== true && (entry.restore !== null || !!bot)
   const stands = useStands(hostId, entry.restore, live)
   const notes = useNotes(entry, name)
+  if (bot && done && !undone) notes.unshift(t('bots:tools.onlyFor', { name: bot.name }))
   const openTarget = done && !undone ? openTargetOfInstall(install) : null
 
   const undo = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     setUndoing(true)
     try {
       await host('market.undoExtensionChange', { sessionId, entryId: entry.id })
@@ -553,7 +577,7 @@ function InstallLine({
           <Button
             variant="quiet"
             size="xs"
-            disabled={undoing}
+            disabled={kept || undoing}
             className="ks-settings-line__undo"
             aria-label={t('extensionChange.undoLabel', { name: install.title })}
             onClick={() => void undo()}
@@ -588,6 +612,7 @@ function SwitchLine({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { hostId, name } = useSessionHost(sessionId)
   const [open, setOpen] = useState(false)
   const [undoing, setUndoing] = useState(false)
@@ -643,6 +668,7 @@ function SwitchLine({
       )
 
   const undo = async (): Promise<void> => {
+    if (pageIsKept(sessionId)) return
     setUndoing(true)
     try {
       await host('market.undoExtensionChange', { sessionId, entryId: entry.id })
@@ -694,7 +720,7 @@ function SwitchLine({
           <Button
             variant="quiet"
             size="xs"
-            disabled={undoing}
+            disabled={kept || undoing}
             className="ks-settings-line__undo"
             aria-label={t('extensionChange.undoLabel', { name: one ? one.title : items[0]!.title })}
             onClick={() => void undo()}

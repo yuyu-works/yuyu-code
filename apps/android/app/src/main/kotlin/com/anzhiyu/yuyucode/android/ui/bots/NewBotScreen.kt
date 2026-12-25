@@ -23,6 +23,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,20 +54,27 @@ import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup
+import com.anzhiyu.yuyucode.android.ui.requests.formatBotGrantDialogTarget
+import com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.filterEffectiveOnlineHosts
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.client.answerBotChange
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExampleSpec
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -115,6 +123,9 @@ fun NewBotScreen(
         allHostPairs.firstOrNull { it.first.id == target.id }?.second
             ?: key(target.id, target.state) { target.state.collectAsState().value }
     }
+    val grantLookup = remember(hostState, appState.hosts) {
+        BotGrantLookup.from(hostState, appState.hosts)
+    }
 
     LaunchedEffect(host?.id) {
         if (host != null && host.isOnline) {
@@ -155,6 +166,9 @@ fun NewBotScreen(
     var levelMenuOpen by remember { mutableStateOf(false) }
     var avatarPickerOpen by remember { mutableStateOf(false) }
     var addResourceOpen by remember { mutableStateOf(false) }
+    var confirmFullChatLevel by remember { mutableStateOf(false) }
+    var pendingFullGrant by remember { mutableStateOf<BotGrant?>(null) }
+    var verifiedFullInForm by remember(prefill) { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -413,7 +427,7 @@ fun NewBotScreen(
                     // Model row
                     Box {
                         val modelDisplay = hostState?.formatModelChoiceLabel(agentId, model)
-                            ?: model.takeIf { it.isNotBlank() }
+                            ?: AgentProviderRouting.formatModelChoiceLabel(model)
                             ?: YuyuStrings.t("Agent default")
                         Row(
                             modifier = Modifier
@@ -448,6 +462,7 @@ fun NewBotScreen(
                                 } else null,
                                 onClick = {
                                     model = ""
+                                    effort = ""
                                     modelMenuOpen = false
                                 },
                             )
@@ -459,6 +474,13 @@ fun NewBotScreen(
                                     } else null,
                                     onClick = {
                                         model = ch.value
+                                        val nextEffort = hostState?.selectableEffortOption(agentId, ch.value)
+                                        if (
+                                            effort.isNotBlank() &&
+                                            (nextEffort == null || nextEffort.choices.orEmpty().none { it.value == effort })
+                                        ) {
+                                            effort = ""
+                                        }
                                         modelMenuOpen = false
                                     },
                                 )
@@ -507,8 +529,12 @@ fun NewBotScreen(
                                         { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                                     } else null,
                                     onClick = {
-                                        defaultChatLevel = lvl
                                         levelMenuOpen = false
+                                        if (lvl == BotGrantLevel.FULL && defaultChatLevel != BotGrantLevel.FULL) {
+                                            confirmFullChatLevel = true
+                                        } else {
+                                            defaultChatLevel = lvl
+                                        }
                                     },
                                 )
                             }
@@ -553,29 +579,43 @@ fun NewBotScreen(
                         }
                     } else {
                         grants.forEachIndexed { idx, grant ->
+                            val display = resolveBotGrantDisplay(grant, grantLookup)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                YuyuIconView(icon = BotV2Labels.grantKindIcon(grant), size = 16.dp, tint = colors.ink2)
-                                Column(modifier = Modifier.weight(1f)) {
+                                YuyuIconView(
+                                    icon = BotV2Labels.grantKindIcon(grant),
+                                    size = 16.dp,
+                                    tint = colors.ink2,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
                                     Text(
-                                        text = BotV2Labels.grantTitle(grant),
+                                        text = display.title,
                                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                                         color = colors.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        softWrap = true,
                                     )
-                                    Text(
-                                        text = BotV2Labels.grantSubtitle(grant, hostState?.name),
-                                        style = YuyuType.tag,
-                                        color = colors.ink3,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    val sub = display.detail ?: when (grant) {
+                                        is BotGrant.Ssh -> YuyuStrings.t("Managed SSH server")
+                                        is BotGrant.McpTool -> YuyuStrings.t("Always allowed for this Bot")
+                                        else -> null
+                                    }
+                                    if (!sub.isNullOrBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = YuyuType.code.copy(fontSize = 11.5.sp),
+                                            color = colors.ink3,
+                                            softWrap = true,
+                                        )
+                                    }
                                 }
                                 when (grant) {
                                     is BotGrant.Ssh -> BotSshLevelPill(grant.level)
@@ -659,6 +699,14 @@ fun NewBotScreen(
                         creating = true
                         error = null
                         scope.launch {
+                            val answeringChange = !prefill?.changeSessionId.isNullOrBlank() &&
+                                !prefill?.changeRequestId.isNullOrBlank()
+                            val grantsFull = !verifiedFullInForm &&
+                                (defaultChatLevel == BotGrantLevel.FULL || grants.any { it.isFullAccess })
+                            if (!h.answers.verifyAllow(allows = answeringChange, grantsFullAccess = grantsFull)) {
+                                creating = false
+                                return@launch
+                            }
                             val draft = BotDraft(
                                 name = name.trim(),
                                 handle = handle.trim().takeIf { it.isNotEmpty() },
@@ -712,10 +760,95 @@ fun NewBotScreen(
             host = host,
             existingGrants = grants,
             onAdd = { added ->
-                grants = BotGrant.merging(grants, listOf(added))
                 addResourceOpen = false
+                if (added.isFullAccess) {
+                    pendingFullGrant = added
+                } else if (added is BotGrant.Ssh &&
+                    added.level == BotSshGrantLevel.EXEC &&
+                    (grants.firstOrNull { it.id == added.id } as? BotGrant.Ssh)?.level != BotSshGrantLevel.EXEC
+                ) {
+                    scope.launch {
+                        if (!app.lock.mayChooseFullAccess()) return@launch
+                        grants = BotGrant.merging(grants, listOf(added))
+                    }
+                } else {
+                    grants = BotGrant.merging(grants, listOf(added))
+                }
             },
             onDismiss = { addResourceOpen = false },
+        )
+    }
+
+    if (confirmFullChatLevel) {
+        AlertDialog(
+            onDismissRequest = { confirmFullChatLevel = false },
+            containerColor = colors.card,
+            title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
+            text = {
+                Text(
+                    text = BotV2Labels.grantLevelSummary(BotGrantLevel.FULL),
+                    style = YuyuType.body,
+                    color = colors.ink2,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmFullChatLevel = false }) {
+                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            if (!app.lock.mayChooseFullAccess()) return@launch
+                            confirmFullChatLevel = false
+                            defaultChatLevel = BotGrantLevel.FULL
+                            verifiedFullInForm = true
+                        }
+                    },
+                ) {
+                    Text(YuyuStrings.t("Grant Full access"), color = colors.dangerStrong)
+                }
+            },
+        )
+    }
+
+    pendingFullGrant?.let { target ->
+        val botLabel = visibleRequestSingleLine(name.trim().ifBlank { YuyuStrings.t("Bot") })
+        AlertDialog(
+            onDismissRequest = { pendingFullGrant = null },
+            containerColor = colors.card,
+            title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
+            text = {
+                Text(
+                    text = YuyuStrings.tf(
+                        "%@ will be able to edit files and run commands in “%@” without asking for confirmation each step.",
+                        botLabel,
+                        formatBotGrantDialogTarget(target, grantLookup),
+                    ),
+                    style = YuyuType.body,
+                    color = colors.ink2,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingFullGrant = null }) {
+                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            if (!app.lock.mayChooseFullAccess()) return@launch
+                            pendingFullGrant = null
+                            grants = BotGrant.merging(grants, listOf(target))
+                            verifiedFullInForm = true
+                        }
+                    },
+                ) {
+                    Text(YuyuStrings.t("Grant Full access"), color = colors.dangerStrong)
+                }
+            },
         )
     }
 }

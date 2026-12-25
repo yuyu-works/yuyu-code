@@ -15,13 +15,16 @@ struct LockView: View {
   var body: some View {
     Form {
       Section {
-        protectedToggle($openKettu, turnOffReason: String(localized: "Turn off app lock", table: "Yuyu")) {
-          Label(AppLock.requireToOpenTitle, image: AppLock.biometryIcon)
-        }
+        protectedToggle(
+          Text(AppLock.requireToOpenTitle),
+          lead: .icon(AppLock.biometryIcon),
+          on: $openKettu,
+          turnOffReason: String(localized: "Turn off app lock", table: "Yuyu")
+        )
       } footer: {
         FormFootnoteMark {
           Text(
-            "While locked, Kettu hides your sessions, replies and artifacts, in the App Switcher too. Notifications still arrive and follow Show details on the Lock Screen. Sessions keep running on your computers."
+            "While locked, Kettu hides your sessions, replies and artifacts, in the App Switcher too. Notifications still arrive and follow Show what it says. Sessions keep running on your computers."
           )
         }
       }
@@ -29,7 +32,18 @@ struct LockView: View {
       if openKettu {
         Section {
           ForEach(AppLock.delays, id: \.self) { seconds in
-            ChoiceRow(title: name(seconds), on: delay == seconds) { delay = seconds }
+            let on = delay == seconds
+            SetAction(chevron: false) {
+              selectDelay(seconds)
+            } row: {
+              SetRow(name(seconds)) {
+                if on {
+                  Image(icon: .check).font(Typography.icon(17, .semibold)).foregroundStyle(Palette.control)
+                }
+              }
+            }
+            .disabled(verifying)
+            .accessibilityAddTraits(on ? .isSelected : [])
           }
         } header: {
           Text("Lock after")
@@ -42,15 +56,17 @@ struct LockView: View {
 
       Section {
         protectedToggle(
-          $beforeAllowing, turnOffReason: String(localized: "Turn off request verification", table: "Yuyu")
-        ) {
-          Label("Require it to allow a request", image: .shieldCheck)
-        }
+          Text("Require it to allow a request"),
+          lead: .icon(.shieldCheck),
+          on: $beforeAllowing,
+          turnOffReason: String(localized: "Turn off request verification", table: "Yuyu")
+        )
         protectedToggle(
-          $beforeFullAccess, turnOffReason: String(localized: "Turn off Full access verification", table: "Yuyu")
-        ) {
-          Label("Require it to choose Full access", image: .shield)
-        }
+          Text("Require it to choose Full access"),
+          lead: .icon(.shield),
+          on: $beforeFullAccess,
+          turnOffReason: String(localized: "Turn off Full access verification", table: "Yuyu")
+        )
       } footer: {
         FormFootnoteMark {
           Text(AppLock.allowRequestsFooter)
@@ -58,13 +74,10 @@ struct LockView: View {
       }
 
       Section {
-        LabeledContent {
+        SetRow(
+          Text("Terminal lock"), note: Text("After 5 minutes away from a terminal"), lead: .icon(.terminal)
+        ) {
           Pill("Always on", tone: .ok)
-        } label: {
-          TwoLineLabel(
-            title: Text("Terminal lock"),
-            note: Text("Locks after 5 minutes away from a terminal"),
-            icon: .terminal)
         }
       } footer: {
         FormFootnoteMark {
@@ -81,7 +94,7 @@ struct LockView: View {
   /// A toggle that turns its setting on at once, and off only after Face ID or the passcode.
   /// Declining leaves it on.
   private func protectedToggle(
-    _ setting: Binding<Bool>, turnOffReason: String, @ViewBuilder label: () -> some View
+    _ title: Text, lead: SetLead, on setting: Binding<Bool>, turnOffReason: String
   ) -> some View {
     let isOn = Binding(
       get: { setting.wrappedValue },
@@ -102,7 +115,26 @@ struct LockView: View {
         }
       }
     )
-    return Toggle(isOn: isOn, label: label).disabled(verifying)
+    return SetSwitch(title, lead: lead, on: isOn).disabled(verifying)
+  }
+
+  /// Shortens the lock delay immediately; increasing it requires Face ID or the passcode so a
+  /// brief unlock cannot weaken App Lock.
+  private func selectDelay(_ seconds: Int) {
+    guard seconds != delay, !verifying else { return }
+    if seconds < delay {
+      delay = seconds
+      return
+    }
+    verifying = true
+    Task { @MainActor in
+      defer { verifying = false }
+      delay = await AppLockState.resolveProtectedDelayChange(
+        current: delay,
+        requested: seconds,
+        authenticate: { await AppLock.mayTurnOff(reason: String(localized: "Change app lock delay")) }
+      )
+    }
   }
 
   private func name(_ seconds: Int) -> Text {

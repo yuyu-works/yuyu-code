@@ -953,10 +953,13 @@ fun HostCloudSyncScreen(
                             subtitle = YuyuStrings.t("Allow already paired computers on your account to request the sync key seamlessly"),
                             checked = st.effectiveAutoTrustHandoff,
                             onCheckedChange = { on ->
-                                mutateToggle(
-                                    key = "autoTrustHandoff",
-                                    optimistic = { cur -> cur.copy(autoTrustPairedKeyHandoff = on) },
-                                ) { host.client.setSyncAutoTrustHandoff(on) }
+                                scope.launch {
+                                    if (on && !app.lock.mayChooseFullAccess()) return@launch
+                                    mutateToggle(
+                                        key = "autoTrustHandoff",
+                                        optimistic = { cur -> cur.copy(autoTrustPairedKeyHandoff = on) },
+                                    ) { host.client.setSyncAutoTrustHandoff(on) }
+                                }
                             },
                         )
                         Spacer(Modifier.height(10.dp))
@@ -967,10 +970,13 @@ fun HostCloudSyncScreen(
                             subtitle = YuyuStrings.t("Pause newly synced MCP commands, native plugins, and workflows until reviewed"),
                             checked = st.effectiveRequireExecutableGate,
                             onCheckedChange = { on ->
-                                mutateToggle(
-                                    key = "requireExecutableGate",
-                                    optimistic = { cur -> cur.copy(requireExecutableGate = on) },
-                                ) { host.client.setSyncRequireExecutableGate(on) }
+                                scope.launch {
+                                    if (!on && !app.lock.mayChooseFullAccess()) return@launch
+                                    mutateToggle(
+                                        key = "requireExecutableGate",
+                                        optimistic = { cur -> cur.copy(requireExecutableGate = on) },
+                                    ) { host.client.setSyncRequireExecutableGate(on) }
+                                }
                             },
                         )
                     }

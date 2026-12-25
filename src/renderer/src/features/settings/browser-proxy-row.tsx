@@ -5,6 +5,7 @@ import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'rea
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { DEFAULT_BROWSER_PROXY, DEFAULT_SETTINGS, type BrowserProxyMode } from '@shared/settings'
+import { wrongBypassRanges } from '@shared/proxy-bypass'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettingsRow } from '@renderer/stores/view'
 import {
@@ -18,6 +19,7 @@ import {
   updateBrowserProxyNoProxy,
   updateBrowserProxyUrl,
 } from '@renderer/stores/browser-proxy-state'
+import { BypassNote } from './bypass-note'
 import { ControlError, Segmented, SetInput } from './controls'
 import { BlockLine } from './rows'
 import { useApply } from './use-apply'
@@ -41,7 +43,9 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
   }
 
   const urlInput = useRef<HTMLInputElement>(null)
+  const urlErrorId = useId()
   const noteId = useId()
+  const bypassNoteId = useId()
   const shownMode = displayedBrowserProxyMode(browserProxy, draft)
   const issue = liveBrowserProxyIssue(browserProxy, draft)
   const invalid = issue !== null
@@ -69,14 +73,14 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
 
   const openGlobalProxy = () => openSettingsRow('advanced', null, 'proxy')
 
-  const customNoteKey =
+  const urlErrorKey =
     notice.kind === 'custom-socks-credentials'
       ? 'browser.proxy.socksCredentials'
       : notice.kind === 'custom-invalid'
         ? 'browser.proxy.invalid'
-        : notice.kind === 'custom-draft'
-          ? 'browser.proxy.draftNote'
-          : 'browser.proxy.customActiveNote'
+        : null
+  const customNoteKey =
+    browserProxy.mode !== 'custom' ? 'browser.proxy.draftNote' : 'browser.proxy.customActiveNote'
 
   return (
     <>
@@ -131,7 +135,7 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
               placeholder="http://127.0.0.1:8899"
               spellCheck={false}
               aria-invalid={invalid || undefined}
-              aria-describedby={noteId}
+              aria-describedby={urlErrorKey ? urlErrorId : noteId}
               onChange={(e) =>
                 setDraft((current) => updateBrowserProxyUrl(current, e.target.value))
               }
@@ -140,12 +144,23 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
               className="k-input--wide"
             />
           </label>
+          {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
+          <p
+            id={urlErrorId}
+            role="status"
+            className="k-subnote"
+            data-invalid={invalid || undefined}
+          >
+            {urlErrorKey && t(urlErrorKey)}
+          </p>
           <label className="k-subrow">
             <span className="ui-sg-label">
               <b>{t('browser.proxy.noProxyFor')}</b>
             </span>
             <SetInput
               value={draft.noProxy}
+              aria-invalid={wrongBypassRanges(draft.noProxy).length > 0 || undefined}
+              aria-describedby={bypassNoteId}
               placeholder="localhost, 127.0.0.1, .internal"
               spellCheck={false}
               onChange={(e) =>
@@ -156,7 +171,8 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
               className="k-input--wide"
             />
           </label>
-          <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
+          <BypassNote id={bypassNoteId} list={draft.noProxy} />
+          <p id={noteId} role="status" className="k-subnote">
             {t(customNoteKey)}
           </p>
         </div>

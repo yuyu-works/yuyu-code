@@ -46,8 +46,8 @@ struct BotAvatarView: View {
       content(shape: shape)
         .frame(width: size, height: size)
         .clipShape(shape)
-        .saturation(offline ? 0.25 : 1)
-        .opacity(offline ? 0.72 : 1)
+        .saturation(offline ? 0 : 1)
+        .opacity(offline ? 0.62 : 1)
         .overlay {
           shape.strokeBorder(Palette.line, lineWidth: 0.5)
         }

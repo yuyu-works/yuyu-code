@@ -1,15 +1,18 @@
 // Consolidated HostAdmin exposure and remote trust boundary tests.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { HOST_METHODS } from '@shared/agent-host'
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { MarketServer } from '@shared/marketplace'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
 import { PortRequestError } from '@shared/port-rpc'
 import { MAX_MESSAGE } from '@shared/remote/channel'
 import {
   HostAdmin,
   PRINT_PDF_MAX_BYTES,
+  foundProgram,
   runnableProgram,
   type AdminRemote,
   type AdminStorage,
@@ -21,10 +24,14 @@ import enMain from '@shared/locales/en/main.json'
 import zhMain from '@shared/locales/zh-CN/main.json'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { RemoteStatus } from '@shared/remote/status'
+import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { setLocale } from './i18n'
 import { createLogger } from './log'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+
+/** The key store of a host whose test changes other settings. */
+const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
 
 describe('host-admin-cloud', () => {
   const DEVICE_ID = '0123456789abcdef0123456789abcdef'
@@ -80,7 +87,7 @@ describe('host-admin-cloud', () => {
       sharing: null,
       updates: null,
       themes: {} as never,
-      marketKeys: {} as never,
+      marketKeys: marketKeys as never,
       thumbnail: null,
       png: null,
       cloudAlwaysOn: options.cloudAlwaysOn,
@@ -96,12 +103,17 @@ describe('host-admin-cloud', () => {
     const attention = {
       kind: 'permission',
       sessionId: 's1',
+      agentId: 'claude-code',
       title: 'Review',
       body: 'Run tests',
       titleTemplate: { key: 'attention.done', params: { title: 'Review' } },
       bodyTemplate: { key: 'attention.wantsToRun', params: { command: 'pnpm test' } },
     } as const
-    admin.attention({ type: 'host:attention', ...attention, agentId: 'claude-code' })
+    admin.attention({
+      type: 'host:attention',
+      ...attention,
+      front: { any: true, local: true, devices: ['dev-1'] },
+    })
     expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
   })
 
@@ -284,7 +296,7 @@ describe('host-admin-computer', () => {
       updates: null,
       computerStatus: options.computerStatus ?? null,
       themes: {} as never,
-      marketKeys: {} as never,
+      marketKeys: marketKeys as never,
       thumbnail: null,
       png: null,
       send: (event, deviceId) => {
@@ -481,9 +493,7 @@ describe('host-admin-remote', () => {
       storage?: AdminStorage | null
       remoteDesktopSupported?: boolean
       sshVault?: SshVault | null
-      marketKeys?: {
-        setAgentEnv: (agentId: string, variable: string, value: string | null) => Promise<void>
-      }
+      marketKeys?: Partial<import('./host-admin').HostAdminDeps['marketKeys']>
       themes?: {
         refresh: (options?: { force?: boolean; rescan?: boolean }) => Promise<unknown>
         hostThemes: () => unknown
@@ -614,7 +624,7 @@ describe('host-admin-remote', () => {
       sharing: (options.sharing ?? null) as never,
       updates: options.updates ?? null,
       themes: (options.themes ?? {}) as never,
-      marketKeys: (options.marketKeys ?? {}) as never,
+      marketKeys: (options.marketKeys ?? marketKeys) as never,
       avatars: options.avatars ?? null,
       storage: options.storage ?? null,
       sshVault: options.sshVault ?? null,
@@ -630,6 +640,23 @@ describe('host-admin-remote', () => {
     })
     return { admin, remote, events, status }
   }
+
+  it('tells devices what a turn that ended leaves running and changed (#10657)', async () => {
+    const { admin, events } = createAdmin(await SettingsStore.load(dir))
+    const ended = {
+      kind: 'turn-ended',
+      sessionId: 's1',
+      title: 'Fix the build',
+      body: 'Done',
+    } as const
+    const told = { agentId: 'claude-code', changedFiles: 3, backgroundTasks: 2 } as const
+    admin.attention({ type: 'host:attention', ...ended, ...told })
+    admin.attention({ type: 'host:attention', ...ended })
+    expect(events).toEqual([
+      { event: { type: 'attention', attention: { ...ended, ...told } }, deviceId: null },
+      { event: { type: 'attention', attention: ended }, deviceId: null },
+    ])
+  })
 
   describe('HostAdmin remote trust boundary', () => {
     it("answers the device sessions to the host's own devices alone", async () => {
@@ -768,6 +795,33 @@ describe('host-admin-remote', () => {
       })
     })
 
+    it('refuses every caller but the host itself to disconnect a device', async () => {
+      const settings = await SettingsStore.load(dir)
+      settings.update({ remote: { webRemoteAdmin: true } })
+      const refused = {
+        error: { code: 'forbidden', message: enMain.hostAdmin.disconnectHostOnly },
+      }
+      const guest = '00000000000000000000000000000000'
+      // A Bot or an agent of another computer calls as that computer's paired app or daemon does.
+      const callers = [CALLER_ID, OTHER_ID, ANDROID_ID, HARMONY_ID, DESKTOP_ID, DAEMON_ID, guest]
+      for (const options of [{}, { remotePair: true, allowWebRemoteAdmin: true }]) {
+        const { admin } = createAdmin(settings, {}, options)
+        for (const caller of callers) {
+          for (const id of [caller, caller === OTHER_ID ? CALLER_ID : OTHER_ID]) {
+            expect(
+              await admin.answer(caller, 'remote.disconnectDevice', { id }),
+              `${caller} asks for ${id}`,
+            ).toEqual(refused)
+          }
+        }
+        expect(await admin.answer(null, 'remote.disconnectDevice', { id: OTHER_ID })).toMatchObject(
+          { error: { code: 'invalid_params' } },
+        )
+      }
+      // The agent host, which this computer's agents, Bots and plugins call, knows no such method.
+      expect(HOST_METHODS.filter((method) => /disconnectDevice/i.test(method))).toEqual([])
+    })
+
     it('delivers discovery requests to online native mobile and desktop clients while excluding web and daemon clients', async () => {
       const settings = await SettingsStore.load(dir)
       const pending: DiscoveryRequestEvent = {
@@ -827,7 +881,10 @@ describe('host-admin-remote', () => {
           name: 'My iPhone',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'My iPhone', 'Workstation')
+      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'My iPhone', {
+        id: DESKTOP_ID,
+        name: 'Workstation',
+      })
 
       expect(await admin.answer(OTHER_ID, 'remote.pendingDiscovery', undefined)).toEqual({
         result: pending,
@@ -839,7 +896,10 @@ describe('host-admin-remote', () => {
           name: 'Home MacBook',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Home MacBook', 'Phone')
+      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Home MacBook', {
+        id: OTHER_ID,
+        name: 'Phone',
+      })
 
       // Rejecting requires no non-empty name and forwards the approver name.
       expect(
@@ -849,7 +909,10 @@ describe('host-admin-remote', () => {
           name: '',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, false, '', 'Pixel')
+      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, false, '', {
+        id: ANDROID_ID,
+        name: 'Pixel',
+      })
 
       // Returns 'gone' when the request was already answered elsewhere.
       vi.mocked(remote.answerDiscovery).mockResolvedValueOnce(false)
@@ -860,7 +923,10 @@ describe('host-admin-remote', () => {
           name: 'Phone',
         }),
       ).toEqual({ result: 'gone' })
-      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Phone', 'Mate')
+      expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Phone', {
+        id: HARMONY_ID,
+        name: 'Mate',
+      })
 
       // Host-only lifecycle RPCs remain forbidden on non-daemon hosts even for native clients.
       expect(await admin.answer(OTHER_ID, 'remote.pair', undefined)).toEqual({
@@ -1119,6 +1185,45 @@ describe('host-admin-remote', () => {
 
     it('keeps en and zh-CN main.json hostAdmin keys synchronized', () => {
       expect(Object.keys(zhMain.hostAdmin).sort()).toEqual(Object.keys(enMain.hostAdmin).sort())
+    })
+
+    it('skips only a later release, or none, and only where the host can', async () => {
+      const settings = await SettingsStore.load(dir)
+      const status = { current: '0.1.65', skipped: null, state: { kind: 'idle', checkedAt: null } }
+      const skip = vi.fn(() => status as never)
+      const updates = {
+        getStatus: () => status as never,
+        check: async () => status as never,
+        download: async () => {},
+        cancel: () => {},
+        restart: () => {},
+        dismiss: () => {},
+      }
+      const { admin } = createAdmin(settings, {}, { updates: { ...updates, skip } })
+      expect(
+        'result' in (await admin.answer(CALLER_ID, 'updates.skip', { version: 'v0.1.67' })),
+      ).toBe(true)
+      expect('result' in (await admin.answer(CALLER_ID, 'updates.skip', { version: null }))).toBe(
+        true,
+      )
+      expect(skip.mock.calls).toEqual([['0.1.67'], [null]])
+      for (const params of [
+        undefined,
+        {},
+        { version: 7 },
+        { version: '../x' },
+        { version: '0.1.65' },
+      ]) {
+        expect(await admin.answer(CALLER_ID, 'updates.skip', params)).toMatchObject({
+          error: { code: 'invalid_params' },
+        })
+      }
+      expect(skip).toHaveBeenCalledTimes(2)
+
+      const old = createAdmin(settings, {}, { updates })
+      expect(
+        'error' in (await old.admin.answer(CALLER_ID, 'updates.skip', { version: '0.1.67' })),
+      ).toBe(true)
     })
 
     it('routes updates.releaseNotesRange, validates params, and falls back to single-version notes', async () => {
@@ -1395,23 +1500,7 @@ describe('host-admin-remote', () => {
       }
       const scan = vi.fn(async () => scanResult)
       const clean = vi.fn(async () => cleanResult)
-      const pruneResult = {
-        prunedAt: 1_700_000_002_000,
-        retentionDays: 14,
-        prunedSessionIds: ['bw-old'],
-        prunedThreadCount: 2,
-        reclaimedPages: 4,
-        beforeThreadsBytes: 1024,
-        afterThreadsBytes: 512,
-        freedBytes: 512,
-        scan: { ...scanResult, protectedBytes: 512, totalBytes: 1536 },
-      }
-      const pruneArchivedBotWork = vi.fn(async () => pruneResult)
-      const { admin } = createAdmin(
-        settings,
-        {},
-        { storage: { scan, clean, pruneArchivedBotWork } },
-      )
+      const { admin } = createAdmin(settings, {}, { storage: { scan, clean } })
 
       const scanned = await admin.answer(CALLER_ID, 'storage.scan', undefined)
       expect(scanned).toEqual({ result: scanResult })
@@ -1435,27 +1524,12 @@ describe('host-admin-remote', () => {
       }
       expect(clean).toHaveBeenCalledTimes(1)
 
-      expect(await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', undefined)).toEqual({
-        result: pruneResult,
-      })
-      expect(pruneArchivedBotWork).toHaveBeenLastCalledWith(undefined)
-      expect(
-        await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', { retentionDays: 30 }),
-      ).toEqual({ result: pruneResult })
-      expect(pruneArchivedBotWork).toHaveBeenLastCalledWith({ retentionDays: 30 })
-      for (const bad of [
-        { retentionDays: 0 },
-        { retentionDays: -1 },
-        { retentionDays: 366 },
-        { retentionDays: 14.5 },
-        { retentionDays: '14' },
-        'bad',
-      ]) {
-        expect(await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', bad)).toMatchObject({
-          error: { code: 'invalid_params' },
-        })
+      // An older paired computer or client may still ask for what 0.1.96 and earlier offered.
+      for (const params of [undefined, { retentionDays: 1 }]) {
+        expect(
+          await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork' as never, params),
+        ).toMatchObject({ error: { code: 'unknown_method' } })
       }
-      expect(pruneArchivedBotWork).toHaveBeenCalledTimes(2)
 
       const withoutStorage = createAdmin(settings, {}, { storage: null })
       expect(await withoutStorage.admin.answer(CALLER_ID, 'storage.scan', undefined)).toMatchObject(
@@ -1467,9 +1541,6 @@ describe('host-admin-remote', () => {
         await withoutStorage.admin.answer(CALLER_ID, 'storage.clean', {
           categories: ['rotatedLogs'],
         }),
-      ).toMatchObject({ error: { code: 'unavailable' } })
-      expect(
-        await withoutStorage.admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', undefined),
       ).toMatchObject({ error: { code: 'unavailable' } })
     })
 
@@ -1895,6 +1966,91 @@ describe('host-admin-remote', () => {
       expect(setAgentEnv).toHaveBeenCalledWith('glm', 'API_KEY', 'secret')
     })
 
+    it('tells the key store which device fills in a key or changes the settings', async () => {
+      const settings = await SettingsStore.load(dir)
+      const set = vi.fn(async () => ({}))
+      const editors: string[] = []
+      const { admin } = createAdmin(
+        settings,
+        {},
+        {
+          marketKeys: {
+            set,
+            editedBy: (from, edit) => {
+              editors.push(from)
+              return edit()
+            },
+          },
+        },
+      )
+      const patch = { serverId: 'manual:notes', values: { NOTES_TOKEN: 'fixture-one' } }
+      expect(await admin.answer(CALLER_ID, 'marketplace.setKeys', { patch })).toEqual({
+        result: {},
+      })
+      expect(set).toHaveBeenCalledWith(patch, CALLER_ID)
+      const name = 'Workshop'
+      await admin.answer(CALLER_ID, 'settings.update', { patch: { remote: { name } } })
+      expect(settings.get().remote.name).toBe(name)
+      expect(editors).toEqual([CALLER_ID])
+    })
+
+    it('tells a device no digest of what a server was, and lets no key go by what it sends back', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin, events } = createAdmin(settings)
+      settings.onChange((next) => admin.settingsChanged(next))
+      const at = (password: string): MarketServer => ({
+        id: 'manual:11111111-3c1e-4d7a-9b52-0d7f6f0a4c11',
+        name: 'notes',
+        title: 'Notes',
+        source: 'manual',
+        version: null,
+        spec: {
+          type: 'stdio',
+          command: 'notes',
+          args: ['--db-password', password, '--notes-key', 'fixture-key-0001'],
+          env: [],
+        },
+        agents: 'all',
+        on: true,
+      })
+      const kept = (): MarketServer => settings.get().marketplace.mcp[0]!
+      const held = (): string[] => heldKeys(kept(), undefined)
+      const ask = async (method: 'settings.get' | 'settings.update', params?: unknown) => {
+        const answer = await admin.answer(CALLER_ID, method, params)
+        return (answer as { result: HostSettingsPart }).result.marketplace.mcp
+      }
+      const edit = (marketplace: object) => ask('settings.update', { patch: { marketplace } })
+
+      settings.update({ marketplace: { mcp: [at('fixture;pass-0001')] } })
+      const [first, second] = ['fixture;pass-0001', 'fixture;pass-0002'].map((password) =>
+        mcpTargetOf(at(password)),
+      ) as [string, string]
+      const untold = first.replace(/(?<=<REDACTED>#)[\da-f]{64}/, '0'.repeat(64))
+      expect(untold).not.toBe(first)
+      settings.update({ marketplace: { mcpEdit: { put: [at('fixture;pass-0002')] } } })
+      const own = kept().keyTargets
+      expect([own, held()]).toEqual([{ '--notes-key': [first] }, ['--notes-key']])
+
+      const [shown] = await ask('settings.get')
+      expect(shown).toEqual({ ...kept(), keyTargets: { '--notes-key': [untold] } })
+      expect(JSON.stringify(events)).toContain(JSON.stringify(shown))
+      expect(JSON.stringify(events)).not.toContain(JSON.stringify(first).slice(1, -1))
+      for (const change of [{ mcp: [{ ...shown!, on: false }] }, { mcpEdit: { put: [shown!] } }]) {
+        await edit(change)
+        expect([kept().keyTargets, held()]).toEqual([own, ['--notes-key']])
+      }
+      await edit({ mcpEdit: { remove: [shown!.id] } })
+      await edit({ mcpEdit: { put: [shown!] } })
+      expect(held()).toEqual(['--notes-key'])
+
+      settings.confirmMcpKeys(shown!.id, second)
+      const [confirmed] = await ask('settings.get')
+      expect(confirmed!.keyTargets).toEqual({ '--notes-key': [untold, second] })
+      await edit({ mcpEdit: { remove: [shown!.id] } })
+      await edit({ mcpEdit: { put: [confirmed!] } })
+      expect(held()).toEqual([])
+    })
+
     it('refreshes stale awaiting_confirmation before answering updates.* RPCs from another device (#6830)', async () => {
       const settings = await SettingsStore.load(dir)
       let status: import('@shared/updates').UpdateStatus = {
@@ -2008,6 +2164,20 @@ describe('host-admin-remote', () => {
       expect(settings.get().agents.harn).toBeUndefined()
     })
 
+    it('names only the program the agent host found for a picked one that is gone (#9421)', () => {
+      const path = '/opt/old/codex'
+      const gone = (found: string | null) => [
+        {
+          harnessId: 'codex' as const,
+          reason: { kind: 'cannot-run' as const, why: '', missing: { path, found } },
+        },
+      ]
+      expect(foundProgram(gone('/usr/local/bin/codex'), 'codex')).toBe('/usr/local/bin/codex')
+      expect(foundProgram(gone('/usr/local/bin/codex'), 'pi')).toBeNull()
+      expect(foundProgram(gone(null), 'codex')).toBeNull()
+      expect(foundProgram([{ harnessId: 'codex', reason: null }], 'codex')).toBeNull()
+    })
+
     it('accepts .cjs/.js/.mjs agent scripts (including 0644 on POSIX and win32) while keeping shell selection strict (#7495)', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin } = createAdmin(settings)
@@ -2068,6 +2238,20 @@ describe('host-admin-remote', () => {
 
       admin.refreshThemes()
       expect(refresh).toHaveBeenNthCalledWith(3, { rescan: true })
+    })
+
+    it("sends devices what a notification's text is made of beside the text", async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin, events } = createAdmin(settings)
+      const attention = {
+        kind: 'permission' as const,
+        sessionId: 's1',
+        title: 'Build',
+        body: 'Wants to run ls',
+        parts: { kind: 'run' as const, command: 'ls' },
+      }
+      admin.attention({ type: 'host:attention', ...attention })
+      expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
     })
 
     it('forwards custom access codes through sharing.publish, sharing.setAccess, and sharing.setCode', async () => {

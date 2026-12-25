@@ -36,7 +36,35 @@ data class BotTaskSections(
     /** Count of requests that ended in the last 7 days (including archived ones). */
     val weekCount: Int = 0,
 ) {
+    /**
+     * How many of the jobs a Bot's Tasks view lists are today's: they came in or ended today.
+     * The host's `todayCount` is for the daily limit, which cancelled and repeated work uses up too.
+     */
+    fun todayCount(
+        nowMs: Double = System.currentTimeMillis().toDouble(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Int {
+        val startOfTodayMs = startOfDayMs(nowMs, zoneId)
+        val listed = needsYou + running + queued + waitingHost + notDone + todayDone
+        return listed.count { req ->
+            val ended = req.status.isTerminal || req.status == BotRequestStatus.ApprovalTimeout
+            req.createdAt >= startOfTodayMs || (ended && req.endTimestampMs >= startOfTodayMs)
+        }
+    }
+
     companion object {
+        /** How many jobs a Bot delivered today, those cleared from its Tasks view since too. */
+        fun doneTodayCount(
+            requests: List<BotRequest>,
+            nowMs: Double = System.currentTimeMillis().toDouble(),
+            zoneId: ZoneId = ZoneId.systemDefault(),
+        ): Int {
+            val startOfTodayMs = startOfDayMs(nowMs, zoneId)
+            return BotRequest.groupedAttempts(requests).first.count { req ->
+                req.status == BotRequestStatus.Delivered && req.endTimestampMs >= startOfTodayMs
+            }
+        }
+
         private const val SEVEN_DAYS_MS: Double = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0
 
         /** Groups requests into live Tasks view sections after collapsing earlier retry attempts. */
@@ -162,7 +190,7 @@ val BotRequest.endTimestampMs: Double
 
 /** True when a delivered change still waits for the user to pick an action or finish steps. */
 val BotRequest.awaitsDeliveryAction: Boolean
-    get() = delivery?.waitsForUser == true
+    get() = delivery?.waits == true
 
 /**
  * True while work a restart interrupted waits for the user to resume it: it waits on them, with no card

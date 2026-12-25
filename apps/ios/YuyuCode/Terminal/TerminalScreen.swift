@@ -42,6 +42,8 @@ final class TerminalHolder: UIView {
       _ = shown.resignFirstResponder()
       shown.removeFromSuperview()
     }
+    // It sits on the terminal's own view, which keeps it when it leaves the holder.
+    height?.isActive = false
     shown = view
     height = nil
     guard let view else { return }

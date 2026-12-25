@@ -119,7 +119,8 @@ struct WelcomeView: View {
       Text(failure.notice)
     }
     .modifier(PairingCover(request: $pairing, onboarding: way ?? .local, close: pairingClosed))
-    .onOpenURL { app.openPairing($0) }
+    .modifier(TeamCover(isScanning: pairing != nil, addServer: addCompanyServer))
+    .onOpenURL { if !app.openInvite($0) { app.openPairing($0) } }
     .onChange(of: app.lock.locked && app.pairingLinks.hasTarget ? nil : app.openedPairing?.id, initial: true) { _, id in
       // A link opened from another app takes the place of a pairing page already open.
       guard id != nil, let request = app.openedPairing else { return }
@@ -233,8 +234,11 @@ struct WelcomeView: View {
   }
 
   /// These steps end once the user is signed in to the server; until then they are there to go back to.
-  private func addCompanyServer() {
-    let flow = AddServerFlow(app: app, path: $serverPath, onboarding: true, finished: finish)
+  private func addCompanyServer(at address: String = "", then: @escaping () -> Void = {}) {
+    let flow = AddServerFlow(app: app, path: $serverPath, onboarding: true, address: address) {
+      finish()
+      then()
+    }
     serverPath = [.addServer(flow.firstPage)]
   }
 

@@ -11,6 +11,7 @@ import type {
 } from './agent-host'
 import { supportsModelProviders } from './agent-providers'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
+import type { BotToolSet } from './bot-tools'
 import type { BotGrantLevel, BotWorkVisibility } from './bots'
 import type { PermissionScope } from './routines'
 import type {
@@ -22,6 +23,7 @@ import type {
 import { WORKTREE_DEFAULT_REPO_LIMIT, type ProjectWorktreeSettings } from './git'
 import type { Platform } from './platform'
 import type { PortErrorCode } from './port-rpc'
+import type { HostReach } from './host-reach'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
 import { MAX_OUTSIDE_LISTED } from './workflow'
@@ -33,6 +35,8 @@ export interface RemoteStarterRef {
   sessionId: string
   /** The sending host verified the initiating user session and turn. Absent on older hosts. */
   ownerInitiated?: true
+  /** The skills and servers of the Bot whose session it is; older computers ignore them. */
+  tools?: BotToolSet
 }
 
 /**
@@ -422,12 +426,11 @@ export interface HostTargetAgent {
 }
 
 /** The local host or a paired host as a dispatch target; paired hosts are open to each other. */
-export interface HostBridgeTarget {
+export interface HostBridgeTarget extends HostReach {
   /** Null for the local host. */
   hostId: string | null
   name: string
   platform: Platform
-  online: boolean
   self: boolean
   projects: HostTargetProject[]
   agents: HostTargetAgent[]
@@ -437,6 +440,12 @@ export interface HostBridgeTarget {
     workingSessions: number
   } | null
 }
+
+/** Which computer a call goes to, without what runs there, so none has to be asked to name one. */
+export type HostBridgeRef = Pick<
+  HostBridgeTarget,
+  'hostId' | 'name' | 'platform' | 'online' | 'stale' | 'self'
+>
 
 /** A remote host's agent with its cached options, for cross-host list_agents and start_session. */
 export interface RemoteAgentCatalogEntry {
@@ -474,10 +483,24 @@ export interface RemoteRoleEntry {
   effort?: string
 }
 
+/** One window of an agent's plan as last read, without anything that names the account or plan. */
+export interface AgentLimitWindow {
+  window: string
+  /** Null when only the window's reset is known. */
+  remainingPercent: number | null
+  resetsAt: number | null
+  readAt: number | null
+}
+
+/** The cached windows of each agent that has any. */
+export type AgentLimitWindows = Partial<Record<AgentId, AgentLimitWindow[]>>
+
 /** A remote host's agents and roles, from `sessions.toolCatalog`. */
 export interface RemoteAgentCatalog {
   agents: RemoteAgentCatalogEntry[]
   roles: RemoteRoleEntry[]
+  /** Only when asked for; still absent then from a host too old to share them. */
+  limits?: AgentLimitWindows
 }
 
 /** A mode or option with its display name. */
@@ -493,13 +516,22 @@ export interface RemoteSessionPermission {
   requestedMode?: string | null
 }
 
+/** A paired computer's session; `pinnedAt` is absent when its older version does not say. */
+export type RemoteSessionSummary = Omit<SessionSummary, 'pinnedAt'> &
+  Partial<Pick<SessionSummary, 'pinnedAt'>>
+
 /** One session's details and full latest reply, from `sessions.toolInspect`. */
 export interface RemoteSessionInspect {
-  summary: SessionSummary
+  summary: RemoteSessionSummary
   lastReply: string | null
   mode: RemoteToolOption | null
   /** Effective Bot work permission ceiling when enforced by Kettu; omitted/null otherwise. */
   permission?: RemoteSessionPermission | null
+  /**
+   * The level the session can work at now: the higher of what it was given and its mode, `full`
+   * where that is not known. Absent from hosts that do not say.
+   */
+  workLevel?: BotGrantLevel
   choices: {
     model: RemoteToolOption | null
     effort: RemoteToolOption | null
@@ -654,10 +686,33 @@ export interface RemoteHistoryTurn {
   text: string
 }
 
+/** A message to a session from another one's tool. */
+export interface ToolSendParams {
+  sessionId: string
+  text: string
+  from?: FromSession
+  now?: boolean
+  /** The same for a call repeated because its answer was lost, which runs once. */
+  requestId?: string
+}
+
 /** How a cross-session message was delivered, from `sessions.toolSend`. */
 export interface RemoteToolDelivery {
   delivered: 'sent' | 'queued' | 'steered' | 'interrupted'
   reason?: string
+}
+
+/** A session a stop reached on another computer than the one it stopped. */
+export interface RemoteStoppedSession {
+  id: string
+  title: string
+  hostId: string
+  hostName: string
+}
+
+/** One it could not stop there, which may still run. */
+export interface RemoteStopFailure extends RemoteStoppedSession {
+  reason: string
 }
 
 /** What `sessions.toolStop` stopped, cascade included. */
@@ -667,6 +722,9 @@ export interface RemoteToolStopResult {
   stoppedSubagents: { id: string; title: string }[]
   stoppedSessions: { id: string; title: string }[]
   stoppedTasks: string[]
+  /** What the stopped sessions had started on further computers; absent before 0.1.100. */
+  remoteStopped?: RemoteStoppedSession[]
+  remoteFailed?: RemoteStopFailure[]
   alreadyIdle: boolean
 }
 
@@ -717,6 +775,8 @@ export interface RemoteDispatchParams {
   worktree?: boolean
   /** The client's interface language tag. */
   language?: string
+  /** The client's id of this delegation: a retry with it goes on with the session it started. */
+  requestId?: string
 }
 
 /** Result of `sessions.dispatchRemote`. */
@@ -747,14 +807,23 @@ export interface HostBridgeCreateSessionParams {
 
 /** A cross-host bridge call from the agent host to main or the daemon. */
 export type HostBridgeCall =
-  | { kind: 'list_targets' }
-  | { kind: 'list_agents'; hostId: string; agentId?: AgentId }
+  /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
+  | { kind: 'list_targets'; hostsOnly?: true }
+  | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }
+  /** Answers with its `YuyuRole[]`, or null from a host too old to list them. */
+  | { kind: 'list_roles'; hostId: string }
   | { kind: 'list_sessions'; hostId: string; projectPath?: string }
   | { kind: 'inspect_session'; hostId: string; sessionId: string }
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }
   | { kind: 'check_step_paths'; hostId: string; sessionId: string; allowedPaths: string[] }
   | { kind: 'read_history'; hostId: string; sessionId: string }
-  | { kind: 'create_session'; hostId: string; params: HostBridgeCreateSessionParams }
+  | {
+      kind: 'create_session'
+      hostId: string
+      params: HostBridgeCreateSessionParams
+      /** The same for a call repeated because its answer was lost, which runs once. */
+      requestId?: string
+    }
   | {
       kind: 'send_session'
       hostId: string
@@ -764,6 +833,8 @@ export type HostBridgeCall =
       now?: boolean
       /** True when attributing a Bot's follow-up to its own `bot_work` session via `sessions.toolSend`. */
       ownBotWork?: boolean
+      /** The same for a call repeated because its answer was lost, which runs once. */
+      requestId?: string
     }
   | { kind: 'stop_session'; hostId: string; sessionId: string; cascade: boolean }
   | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string }

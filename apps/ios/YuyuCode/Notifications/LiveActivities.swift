@@ -235,7 +235,8 @@ final class LiveActivities {
 
     let state = WaitingRequestsAttributes.ContentState(
       sealed: LocalActivitySnapshot.stateMarker(hostId: hostKey, token: token))
-    let content = ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(30))
+    let content = ActivityContent(
+      state: state, staleDate: Date.now.addingTimeInterval(30), relevanceScore: 100)
     await Self.update(id: target.id, content: content)
     lastApplied = nil
     return previousCount
@@ -340,6 +341,11 @@ final class LiveActivities {
       await self.applyGlobalSync(
         draft: draft, liveHostIds: liveHostIds, activeHostIds: activeHostIds, enabled: enabled, force: force)
     }
+  }
+
+  /// Has the next sync write what already shows once more, after a change to how it looks.
+  func redraw() {
+    enqueue { self.lastApplied = nil }
   }
 
   private func enqueue(_ work: @escaping @MainActor () async -> Void) {
@@ -548,7 +554,7 @@ final class LiveActivities {
           if persisted {
             let state = WaitingRequestsAttributes.ContentState(
               sealed: LocalActivitySnapshot.stateMarker(hostId: hostId, token: token))
-            let content = ActivityContent(state: state, staleDate: draft.staleDate)
+            let content = ActivityContent(state: state, staleDate: draft.staleDate, relevanceScore: 100)
             if let primary {
               let alertConfiguration: AlertConfiguration?
               if case .alert(_, let resolvedSound, let dedupeKey) = soundDecision {

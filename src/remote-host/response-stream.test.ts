@@ -125,6 +125,25 @@ describe('超过 64 KiB 的大响应流式分块传输（response-stream）', ()
     expect(decoded).toEqual(bigResult)
   })
 
+  it('sends half a character in a streamed answer as U+FFFD', async () => {
+    const sessions = Array.from({ length: 800 }, (_, i) => ({
+      id: `session-${i}`,
+      summary: `${'a'.repeat(139)}\ud83e`,
+      typed: '\\ud83c',
+    }))
+    const t = await setupServer(() => sessions)
+    const device = await t.connect([RESPONSE_STREAM_FEATURE])
+    await device.send({ type: 'request', id: 1, method: 'sessions.list' })
+    type Header = { type?: string; stream: number }
+    const header = (): Header | undefined =>
+      (device.messages as Header[]).find((m) => m.type === 'response.stream')
+    await expect.poll(header).toBeDefined()
+    const text = inflateRawSync(await device.download(header()!.stream)).toString('utf8')
+    expect(JSON.parse(text)).toEqual(
+      sessions.map((session) => ({ ...session, summary: `${'a'.repeat(139)}\ufffd` })),
+    )
+  })
+
   it('未声明 response-stream 的旧客户端仍收到常规单条 response，完全向后兼容', async () => {
     const bigResult = { content: 'legacy-client-line\n'.repeat(5000) }
     const t = await setupServer(() => bigResult)
@@ -208,6 +227,60 @@ describe('超过 64 KiB 的大响应流式分块传输（response-stream）', ()
       id: 12,
       error: { code: 'internal', message: 'cancelled' },
     })
+  })
+
+  it('has the host stop an answer given up, wherever it is on its way', () => {
+    const delivered: unknown[] = []
+    const sent: { type: string; id: number }[] = []
+    const links = new LinkRequests({
+      toMain: (message) => {
+        if ((message as { type: string }).type !== 'progress') delivered.push(message)
+      },
+      nextStream: () => 1,
+      log: () => {},
+    })
+    const wire: RequestWire = {
+      send: (value) => sent.push(value as { type: string; id: number }),
+      sendBytes: async () => {},
+      buffered: () => 0,
+      drained: async () => {},
+      bytes: true,
+    }
+    const ask = (id: number): void =>
+      links.request({ type: 'request', id, method: 'sessions.snapshot', params: {} })
+
+    // Not sent yet: it never goes.
+    ask(1)
+    links.cancel(1)
+    links.attach(wire, 0)
+    expect(sent).toEqual([])
+
+    // Halfway: the host is told, and what still comes is dropped.
+    ask(2)
+    links.received({ type: 'response.stream', id: sent.at(-1)!.id, stream: 2, size: 100 })
+    links.bytes(2, Buffer.alloc(40))
+    links.cancel(2)
+    expect(sent.at(-1)).toEqual({ type: 'stream.cancel', stream: 2 })
+    links.bytes(2, Buffer.alloc(40))
+
+    // Before the answer began: the host is told once it names the stream.
+    ask(3)
+    const { id } = sent.at(-1)!
+    links.cancel(3)
+    expect(sent.at(-1)!.type).toBe('request')
+    links.received({ type: 'response.stream', id, stream: 4, size: 100 })
+    expect(sent.at(-1)).toEqual({ type: 'stream.cancel', stream: 4 })
+
+    // An older host answers in one message, which is dropped.
+    ask(4)
+    const whole = sent.at(-1)!.id
+    links.cancel(4)
+    links.received({ type: 'response', id: whole, result: {} })
+    expect(delivered).toEqual([])
+
+    ask(5)
+    links.received({ type: 'response', id: sent.at(-1)!.id, result: { ok: true } })
+    expect(delivered).toEqual([{ type: 'response', id: 5, result: { ok: true } }])
   })
 
   it('says once a second that the parts of an answer keep coming (#1104)', async () => {

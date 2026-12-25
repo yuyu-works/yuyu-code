@@ -5,6 +5,7 @@
 import type { FromDevice } from './ThreadRequestModels';
 import type { SessionTokenTotals } from './DomainModels';
 import type { PermissionScope, PermissionScopeLevel } from './BotModels';
+import { textShownWhole } from './PermissionTarget';
 
 export type RunTrigger = 'schedule' | 'catch-up' | 'manual' | string;
 
@@ -159,6 +160,27 @@ export interface RoutineRun {
 export function routineRunTime(run: RoutineRun): number | undefined {
   if (run.trigger === 'manual') return run.startedAt;
   return run.scheduledFor ?? run.startedAt;
+}
+
+/**
+ * Whether a run that ended is the one to show as the routine's last. The computer also sends runs that
+ * ended long ago again, such as when their session is deleted.
+ */
+export function replacesLastRun(last: RoutineRun | undefined, run: RoutineRun): boolean {
+  if (last === undefined || last.id === run.id) return true;
+  return (run.endedAt ?? routineRunTime(run) ?? 0) >= (last.endedAt ?? routineRunTime(last) ?? 0);
+}
+
+/**
+ * Whether the end of a run is news the device tells by itself. `active` is the run it knew to be going;
+ * any other run ended before. A run with a session is told by the end of its turn, except when it ran
+ * out of time, as its turn was then stopped and says nothing.
+ */
+export function tellsRunEnd(active: RoutineRun | undefined, run: RoutineRun): boolean {
+  if (active === undefined || active.id !== run.id) return false;
+  if (run.status === 'timed_out') return true;
+  return (run.status === 'succeeded' || run.status === 'failed') &&
+    (run.sessionId === undefined || run.sessionId.length === 0);
 }
 
 export type RoutineState = 'on' | 'off' | 'done' | 'paused' | string;
@@ -365,11 +387,17 @@ export type RoutineChangeAction = 'create' | 'update' | 'delete' | 'run';
 export type RoutineChangeDecision = 'confirm' | 'decline';
 export type RoutinePermissionMode = 'ask' | 'accept-edits' | 'auto' | 'full-access' | string;
 
+export interface RoutineHold {
+  outside: boolean;
+  level?: string;
+}
+
 export interface RoutineChangeCardFields {
   name: string;
   prompt: string;
   schedule: RoutineSchedule;
   projectPath?: string;
+  readRoots?: string[];
   agentId: string;
   model?: string;
   effort?: string;
@@ -395,10 +423,55 @@ export interface RoutineChangeEntry {
   routine: RoutineChangeCardFields;
   before?: RoutineChangeCardFields;
   sessions?: number;
+  hold?: RoutineHold;
   expiresAt: number;
   outcome?: RoutineChangeOutcome;
   device?: FromDevice;
   after?: string;
+}
+
+export function isRoutineChangeFullAccess(fields: RoutineChangeCardFields): boolean {
+  return fields.permissionMode === 'full-access' ||
+    fields.permissionMode === 'full' ||
+    fields.permissionMode === 'bypassPermissions';
+}
+
+export function routineReadRootsEqual(
+  a: ReadonlyArray<string> | undefined,
+  b: ReadonlyArray<string> | undefined,
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  for (let i = 0; i < la.length; i++) {
+    if (la[i] !== lb[i]) return false;
+  }
+  return true;
+}
+
+export function routineChangeShowsPrompt(entry: RoutineChangeEntry): boolean {
+  if (entry.action === 'delete' || entry.action === 'run') return false;
+  if (entry.action === 'update' && entry.before !== undefined) {
+    return entry.before.prompt !== entry.routine.prompt;
+  }
+  return entry.routine.prompt.length > 0;
+}
+
+export function routineChangePromptKey(entry: RoutineChangeEntry): string {
+  return `${entry.id}
+${entry.routine.prompt}`;
+}
+
+export function routineChangePromptHidden(entry: RoutineChangeEntry, expanded: boolean): boolean {
+  return routineChangeShowsPrompt(entry) && !textShownWhole(entry.routine.prompt, expanded);
+}
+
+export function routineChangeNeedsFullAccessAuth(entry: RoutineChangeEntry): boolean {
+  return entry.action !== 'delete' && isRoutineChangeFullAccess(entry.routine);
+}
+
+export function routineChangeOutside(entry: RoutineChangeEntry): boolean {
+  return entry.hold?.outside === true;
 }
 
 export interface RoutineExample {

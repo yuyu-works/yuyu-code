@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { NotificationButtons } from '../main/ets/state/NotificationActions.ts';
+import { parseExternalDeepLink } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { yuyuTeamUnsupportedBody, yuyuTeamUnsupportedCopy } from '../main/ets/yuyu/YuyuTeamText.ts';
 
 test('YuyuTeamText provides clear bilingual copy without upstream brand names', () => {
@@ -33,16 +33,14 @@ test('YuyuTeamText provides clear bilingual copy without upstream brand names', 
   );
 });
 
-test('NotificationButtons routes incoming team and project deep links to team_unsupported safely', () => {
-  const buttons = new NotificationButtons();
-  const invite = buttons.receive(
-    'yuyu://team/invite/01000000-0000-4000-8000-000000000000#tok.secret-v.1.hash',
-    {}
+test('parseExternalDeepLink routes incoming team and project deep links to team_unsupported safely', () => {
+  const invite = parseExternalDeepLink(
+    'yuyu://team/invite/01000000-0000-4000-8000-000000000000#tok.secret-v.1.hash'
   );
   assert.deepEqual(invite, { kind: 'team_unsupported', teamTarget: 'invite' });
   assert.equal(invite?.rawUri, undefined);
 
-  const project = buttons.receive('yuyu://project/proj-42', {});
+  const project = parseExternalDeepLink('yuyu://project/proj-42');
   assert.deepEqual(project, { kind: 'team_unsupported', teamTarget: 'project' });
   assert.equal(project?.rawUri, undefined);
 });

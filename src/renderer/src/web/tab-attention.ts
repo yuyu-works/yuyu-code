@@ -4,7 +4,7 @@
 // http too.
 
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { ATTENTION_SETTING, attentionTarget } from '@shared/attention'
+import { attentionSetting, attentionTarget } from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import icon from '@renderer/assets/yuyu-icon.svg'
@@ -94,7 +94,7 @@ function apply(): void {
 export function noteTabAttention(attention: HostAttention, deps: TabAttentionDeps): void {
   const target = attentionTarget(attention)
   if (!target || deps.inFront()) return
-  if (!deps.settings().notifications[ATTENTION_SETTING[attention.kind]]) return
+  if (!deps.settings().notifications[attentionSetting(attention)]) return
   unseen.add(target.key)
   apply()
 }

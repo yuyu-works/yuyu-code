@@ -31,7 +31,7 @@ function PermissionCard({ ask }: { ask: PluginPermissionAsk }) {
       state.byHost['']?.pages.find((item) => item.pluginId === ask.pluginId)?.origin ?? null,
   )
   const source = sourceText({ source: ask.source, origin: ask.origin ?? surfaceOrigin }).full
-  const [row] = permissionRows([ask.permission])
+  const [row] = permissionRows([ask.permission]).filter((item) => item.nameKey !== null)
   const [busy, setBusy] = useState(false)
   const [armed, setArmed] = useState(false)
   const [error, setError] = useState<string>()

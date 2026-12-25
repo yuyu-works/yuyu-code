@@ -35,6 +35,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { openBotSpaceFile } from '@renderer/stores/bot-panel'
+import { useBotOfChatSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openBot } from '@renderer/stores/view'
@@ -153,9 +154,7 @@ export function HandoffResultCard({
   const { t } = useTranslation(['bots', 'yuyu'])
   const bot = useBotsStore((s) => s.byId[handoff.botId])
   const requestsById = useBotsStore((s) => s.requestsById)
-  const senderBot = useBotsStore((s) =>
-    Object.values(s.byId).find((item) => botChatOfSession(item, sessionId) !== null),
-  )
+  const senderBot = useBotOfChatSession(sessionId)
   const sender = senderBot?.name
   const senderIsPersonal = useIsPersonalBot(senderBot?.id)
   const home = useBotsStore((s) => s.homes?.[handoff.botId] ?? null)
@@ -232,7 +231,7 @@ export function HandoffResultCard({
           isOriginalActive: false,
         }
       : null
-  const reassign = useReassign(reassignContext)
+  const reassign = useReassign(reassignContext, sessionId)
   const openHandoffFile = (file: FromHandoffFile) => {
     if (!canReveal) {
       openBot(handoff.botId)

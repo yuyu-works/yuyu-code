@@ -17,7 +17,7 @@ import {
 import type { CacheExpiry, PromptCacheSnapshot } from '../state/PromptCacheModel';
 import {
   contextBreakdownBuffer, contextBreakdownList, contextBreakdownSources, contextBufferStripeColor,
-  contextCategoryLabel, contextSourceColor, estimateTokenSum, formatAutoCompactLine, formatMcpTokensPerTurn,
+  contextCategoryLabel, contextSourceColor, estimateTokenSum, formatAutoCompactLine, formatContextListItem, formatMcpTokensPerTurn,
   formatSessionCostLabel, formatSessionTokenLine, formatSpeedSeconds, isSubscribedSessionAccount, mcpServerHue,
   parseAutoCompactSettings, parseContextBreakdown, parseContextEstimates, parseModelRequestsOverview,
   parseSessionMcpServers,
@@ -40,6 +40,7 @@ import { McpToolReviewSheet } from './McpToolReviewSheet';
 import { SiteIconBadge } from './SiteIconBadge';
 import { TurnDots } from './TurnDots';
 import { UsageFormat, usageText } from './UsageFormat';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 interface ContextRpcParams {
   sessionId: string;
@@ -317,7 +318,10 @@ export struct ContextSheet {
     const config = this.store.activeThread.config ?? [];
     const modelOption = config.find((opt: SessionConfig): boolean => opt.category === 'model' && !isBooleanOption(opt));
     const modelChoice = modelOption?.choices.find((c: ConfigChoice): boolean => c.value === modelOption.value);
-    const modelName = modelChoice?.name ?? (typeof modelOption?.value === 'string' && modelOption.value.length > 0 ? modelOption.value : summary.model);
+    const rawModel = typeof modelOption?.value === 'string' && modelOption.value.length > 0 ? modelOption.value : summary.model;
+    const modelName = modelChoice?.name
+      ?? this.store.formatModelChoiceLabel(summary.hostId, summary.agentId, rawModel)
+      ?? rawModel;
     const effortOption = config.find((opt: SessionConfig): boolean => opt.category === 'thought_level' && !isBooleanOption(opt));
     const effortName = effortOption ? (shownEffortName(effortOption) ?? '') : '';
     const modelAndEffort = [modelName, effortName].filter((part: string): boolean => part.length > 0).join(' ');
@@ -411,13 +415,21 @@ export struct ContextSheet {
       case 'starting': return { label: this.t('Starting…', '正在启动…'), dot: this.palette.control, ink: this.palette.primaryInk };
       case 'needs-sign-in': return { label: this.t('Needs sign-in', '需要登录'), dot: this.palette.limitWarn, ink: this.palette.warning };
       case 'by-agent': return { label: this.t('Run by the agent', '由智能体运行'), dot: this.palette.faint, ink: this.palette.ink3 };
-      case 'error': return { label: server.state.reason || this.t('Error', '错误'), dot: this.palette.limitBad, ink: this.palette.danger };
+      case 'error':
+        if (server.state.held === true) {
+          return { label: yuyuUiCopy(this.strings.language).mcpKeysHeld, dot: this.palette.limitWarn, ink: this.palette.warning };
+        }
+        return { label: server.state.reason || this.t('Error', '错误'), dot: this.palette.limitBad, ink: this.palette.danger };
       default: return null;
     }
   }
 
   private mcpRestText(server: SessionMcpServer): string {
     const parts: string[] = [];
+    if (server.state.held === true) {
+      parts.push(yuyuUiCopy(this.strings.language).mcpKeysHeldWhere
+        .replace('{computer}', this.store.hostById(this.hostId())?.name ?? this.t('the computer', '电脑')));
+    }
     if (server.tools !== undefined) {
       parts.push(this.t(`${server.tools} tools`, `${server.tools} 个工具`));
     }
@@ -516,14 +528,14 @@ export struct ContextSheet {
             }
             Row({ space: 10 }) {
               Column({ space: 2 }) {
-                Text(item.name)
+                Text(formatContextListItem(item, this.selectedList?.name ?? '', this.strings.language).name)
                   .fontSize(this.font(13.5))
                   .fontFamily(MONO_FONT_FAMILY)
                   .fontColor(this.palette.ink)
                   .maxLines(2)
                   .textOverflow({ overflow: TextOverflow.Ellipsis });
-                if (item.detail && this.selectedList?.name.toLowerCase() !== 'skills') {
-                  Text(item.detail)
+                if (formatContextListItem(item, this.selectedList?.name ?? '', this.strings.language).detail !== undefined) {
+                  Text(formatContextListItem(item, this.selectedList?.name ?? '', this.strings.language).detail ?? '')
                     .fontSize(this.font(12))
                     .fontColor(this.palette.ink3)
                     .maxLines(1)
@@ -541,11 +553,12 @@ export struct ContextSheet {
             .width('100%')
             .padding({ top: 10, bottom: 10 })
             .alignItems(VerticalAlign.Top);
-          }, (item: ContextListItem, index: number): string => `${index}:${item.name}:${item.tokens}`);
+          }, (item: ContextListItem, index: number): string => `${index}:${item.name}:${item.tokens}:${this.strings.language}`);
         }
         .width('100%')
         .padding({ left: 20, right: 20, top: 6, bottom: 28 });
       }
+      .align(Alignment.Top)
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Off);
@@ -1085,7 +1098,7 @@ export struct ContextSheet {
                   .width('100%')
                   .constraintSize({ minHeight: 52 })
                   .alignItems(VerticalAlign.Center);
-                }, (server: SessionMcpServer): string => `${server.serverId}:${server.state.kind}:${server.off}:${server.tools}:${server.tokens}`);
+                }, (server: SessionMcpServer): string => `${server.serverId}:${server.state.kind}:${server.state.held === true}:${server.off}:${server.tools}:${server.tokens}`);
 
                 if ((this.store.activeThread.mcpChanged?.length ?? 0) > 0) {
                   Row({ space: 9 }) {
@@ -1569,6 +1582,7 @@ export struct ContextSheet {
           .alignItems(HorizontalAlign.Start)
           .padding({ bottom: 20 });
         }
+        .align(Alignment.Top)
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off);

@@ -148,7 +148,6 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AttentionCountBadge
-import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -640,6 +639,7 @@ fun HostsListScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val knownHosts by app.knownHostStore.hostsFlow.collectAsState()
+    val pairingsReadout by app.knownHostStore.readout.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val fleetState by app.fleetUpdates.state.collectAsState()
     val localUpdateState by app.updater.state.collectAsState()
@@ -796,6 +796,11 @@ fun HostsListScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!pairingsReadout.complete) {
+                item(key = "damaged_pairings") {
+                    DamagedPairingsCard(app.knownHostStore, Modifier.padding(horizontal = 16.dp))
+                }
+            }
             if (pairingState.dismissedCards.isNotEmpty()) {
                 item(key = "pending_pairing_banner") {
                     PendingPairingBanner(
@@ -1522,34 +1527,27 @@ private fun HostListItemCard(
 
                 Spacer(Modifier.height(6.dp))
 
-                // Connection status dot and privacy-safe localized route summary.
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ConnectionStatusDot(state = visualLink, size = 7.dp)
-                    val connDesc = when {
-                        hostUi.linkVisual == HostLinkVisual.Offline &&
-                            !hostUi.isActivelyRestartingForUpdate() &&
-                            hostUi.displayNotice().isNullOrBlank() -> {
-                            val seen = hostUi.lastOnlineMs?.let { formatRelativeMs(it.toDouble()) }
-                            if (!seen.isNullOrBlank()) "${YuyuStrings.t("Offline")} · $seen" else YuyuStrings.t("Offline")
-                        }
-                        else -> RelayDisplay.formatHostListConnectionLine(
-                            hostUi = hostUi,
-                            snapshot = regionSnapshot,
-                            main = relayMain,
-                        )
+                // Privacy-safe localized connection route summary.
+                val connDesc = when {
+                    hostUi.linkVisual == HostLinkVisual.Offline &&
+                        !hostUi.isActivelyRestartingForUpdate() &&
+                        hostUi.displayNotice().isNullOrBlank() -> {
+                        val seen = hostUi.lastOnlineMs?.let { formatRelativeMs(it.toDouble()) }
+                        if (!seen.isNullOrBlank()) "${YuyuStrings.t("Offline")} · $seen" else YuyuStrings.t("Offline")
                     }
-                    Text(
-                        text = connDesc,
-                        style = YuyuType.facts,
-                        color = if (away) colors.ink3 else colors.ink2,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                    else -> RelayDisplay.formatHostListConnectionLine(
+                        hostUi = hostUi,
+                        snapshot = regionSnapshot,
+                        main = relayMain,
                     )
                 }
+                Text(
+                    text = connDesc,
+                    style = YuyuType.facts,
+                    color = if (away) colors.ink3 else colors.ink2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
 
                 // 活跃会话与项目统计行
                 Spacer(Modifier.height(4.dp))
@@ -2494,8 +2492,6 @@ private fun AccountComputerRow(
             ) {
                 if (state is AccountComputer.State.Added) {
                     YuyuIconView(icon = YuyuIcon.Check, size = 13.dp, tint = colors.success)
-                } else {
-                    ConnectionStatusDot(state = if (away) HostLinkVisual.Offline else HostLinkVisual.Online, size = 6.dp)
                 }
                 Text(
                     text = when (state) {
@@ -2889,6 +2885,7 @@ internal fun describeAccountPairFailure(
 ): String = when (failure) {
     AccountPairingFailure.REJECTED -> YuyuStrings.tf("%@ declined this device.", name)
     AccountPairingFailure.VOID -> YuyuStrings.tf("The request ended before %@ added this device.", name)
+    AccountPairingFailure.STORAGE -> pairingNotStoredWords()
     AccountPairingFailure.SIGNED_OUT -> YuyuStrings.tf("Sign in to your Kettu account to pair with %@.", name)
     AccountPairingFailure.BUSY, AccountPairingFailure.COOLING_DOWN ->
         YuyuStrings.tf("%@ is answering another request. Try again in a moment.", name)
@@ -3017,6 +3014,7 @@ internal fun describePairingError(error: Throwable?, paidPlans: Boolean = YuyuBr
     is PairingException.CodeNotValid -> YuyuStrings.t("This pairing code expired or was replaced. Show a new code on the computer.")
     is PairingException.Unreachable -> YuyuStrings.t("Couldn't reach the computer. Check that both devices are on the same network or relay is on.")
     is PairingException.SignedOut -> YuyuStrings.t("Sign in to your Kettu account to pair over the Kettu relay.")
+    is PairingException.Storage -> pairingNotStoredWords()
     is PairingException.WrongAccount -> YuyuStrings.t("This computer belongs to a different Kettu account.")
     is PairingException.DeviceLimit -> if (!paidPlans) {
         YuyuServiceText.deviceLimit(YuyuStrings.isChinese(), error.devices, error.maxDevices)
@@ -3286,9 +3284,15 @@ fun PairingScreen(
                             if (!scanPaused && !pairing) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 vibrateConfirm(context)
-                                startPairing(raw)
+                                if (app.openApprovalCode(raw)) {
+                                    scanPaused = true
+                                    onBack()
+                                } else {
+                                    startPairing(raw)
+                                }
                             }
                         },
+                        accepts = { isPairingCode(it) || app.isApprovalCode(it) },
                         onCameraError = { msg ->
                             if (errorText.isNullOrBlank()) {
                                 errorText = msg
@@ -4836,24 +4840,18 @@ private fun OwnRelayDiscoveredHostRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                ConnectionStatusDot(state = HostLinkVisual.Online, size = 6.dp)
-                val subtitle = if (!relayLabel.isNullOrBlank()) {
-                    "${platformDisplayName(host.platform)} · $relayLabel"
-                } else {
-                    "${platformDisplayName(host.platform)} · ${YuyuStrings.t("Online")}"
-                }
-                Text(
-                    text = subtitle,
-                    style = YuyuType.facts,
-                    color = colors.ink3,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val subtitle = if (!relayLabel.isNullOrBlank()) {
+                "${platformDisplayName(host.platform)} · $relayLabel"
+            } else {
+                "${platformDisplayName(host.platform)} · ${YuyuStrings.t("Online")}"
             }
+            Text(
+                text = subtitle,
+                style = YuyuType.facts,
+                color = colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         YuyuButton(
             text = YuyuStrings.t("Connect"),

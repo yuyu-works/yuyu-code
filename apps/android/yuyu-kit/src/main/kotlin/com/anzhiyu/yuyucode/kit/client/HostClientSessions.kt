@@ -27,6 +27,7 @@ import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessDecision
+import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.ContextEstimates
 import com.anzhiyu.yuyucode.kit.model.ControlAskEntry
 import com.anzhiyu.yuyucode.kit.model.ConversationSearch
@@ -186,18 +187,40 @@ suspend fun HostClient.forkSession(
     sessionId: String,
     entryId: String? = null,
     worktree: ForkWorktreeMode? = null,
-): SessionSummary = call(
-    "sessions.fork",
-    buildJsonObject {
-        put("sessionId", sessionId)
-        if (!entryId.isNullOrBlank()) put("entryId", entryId)
-        if (worktree != null) put("worktree", worktree.rawValue)
-    },
-)
+): SessionSummary {
+    pictures.beginSessionUse(sessionId)
+    try {
+        return call<SessionSummary>(
+            "sessions.fork",
+            buildJsonObject {
+                put("sessionId", sessionId)
+                if (!entryId.isNullOrBlank()) put("entryId", entryId)
+                if (worktree != null) put("worktree", worktree.rawValue)
+            },
+        ).also { pictures.copied(sessionId, to = it.id) }
+    } finally {
+        pictures.finishSessionUse(sessionId)
+    }
+}
 
 /** Cancels a scheduled auto-continue after a rate limit resets (`sessions.cancelContinue`). */
 suspend fun HostClient.cancelContinue(sessionId: String) {
     send("sessions.cancelContinue", buildJsonObject { put("sessionId", sessionId) })
+}
+
+/**
+ * Sends the message of the latest turn again, where that turn ended at the `turn_end` entry
+ * [entryId] with an empty reply (`sessions.retryEmpty`). The same [requestId] is sent only once.
+ */
+suspend fun HostClient.retryEmptyReply(sessionId: String, entryId: String, requestId: String) {
+    send(
+        "sessions.retryEmpty",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("entryId", entryId)
+            put("requestId", requestId)
+        },
+    )
 }
 
 /** Resumes a session interrupted by a host restart, update, or crash (`sessions.resumeInterrupted`). */
@@ -235,7 +258,8 @@ suspend fun HostClient.delegate(
     mode: String? = null,
     title: String? = null,
     language: String? = null,
-): SessionSummary = call(
+    requestId: String? = null,
+): SessionSummary = call<SessionSummary>(
     "sessions.delegate",
     buildJsonObject {
         put("sessionId", sessionId)
@@ -244,8 +268,9 @@ suspend fun HostClient.delegate(
         if (!mode.isNullOrBlank()) put("mode", mode)
         if (!title.isNullOrBlank()) put("title", title)
         if (!language.isNullOrBlank()) put("language", language)
+        if (requestId != null) put("requestId", requestId)
     },
-)
+).also { sent(content, it.id) }
 
 /** Records a cross-host delegation notice or report in the origin session (`sessions.recordRemoteDelegation`). */
 suspend fun HostClient.recordRemoteDelegation(record: RemoteDelegationRecord): String? {
@@ -429,6 +454,9 @@ suspend fun HostClient.answerBotTargetAccess(
             }
             if (level != null) put("level", level.rawValue)
             if (registerProject == true) put("registerProject", true)
+            if (decision != BotTargetAccessDecision.DECLINE) {
+                put("shown", JsonArray(listOf(JsonPrimitive("handoff"))))
+            }
         },
     )
 }
@@ -595,26 +623,28 @@ suspend fun HostClient.stopTask(sessionId: String, taskId: String) {
     })
 }
 
+/** One session as the lists show it; null when the host does not have it. */
+suspend fun HostClient.sessionSummary(sessionId: String): SessionSummary? {
+    val answer = channel.request("sessions.summary", buildJsonObject { put("sessionId", sessionId) }) as? JsonObject
+    return (answer?.get("summary") as? JsonObject)?.let { ModelJson.decodeFromJsonElement<SessionSummary>(it) }
+}
+
 suspend fun HostClient.inspectWorktree(sessionId: String): WorktreeInspection =
     call("worktrees.inspect", buildJsonObject { put("sessionId", sessionId) })
 
+/**
+ * Removes the session's worktree, and its branch when [deleteBranch] and safe; refused with
+ * `conflict` when it changed since [inspected] was read, or holds what that did not say.
+ */
 suspend fun HostClient.removeWorktree(
     sessionId: String,
     deleteBranch: Boolean,
     inspected: WorktreeInspection,
 ): SessionSummary {
-    val expected = buildJsonObject {
-        put("exists", inspected.exists)
-        put("branchExists", inspected.branchExists)
-        put("head", inspected.head?.let { JsonPrimitive(it) } ?: JsonNull)
-        put("uncommitted", inspected.uncommitted)
-        put("unpushed", inspected.unpushed)
-        put("merged", inspected.merged)
-    }
     return call("worktrees.remove", buildJsonObject {
         put("sessionId", sessionId)
         put("branch", if (deleteBranch) "delete" else "keep")
-        put("expected", expected)
+        put("expected", inspected.expectedJson())
     })
 }
 
@@ -666,12 +696,14 @@ suspend fun HostClient.sideAsk(
     question: String,
     quote: String? = null,
     agentId: String? = null,
+    requestId: String? = null,
 ) {
     send("sessions.sideAsk", buildJsonObject {
         put("sessionId", sessionId)
         put("question", question)
         if (quote != null) put("quote", quote)
         if (agentId != null) put("agentId", agentId)
+        if (requestId != null) put("requestId", requestId)
     })
 }
 
@@ -729,18 +761,24 @@ suspend fun HostClient.addAttachment(
     mimeType: String,
     name: String,
     thumb: String?,
-): Attachment = call(
-    method = "attachments.add",
-    params = buildJsonObject {
-        put("source", buildJsonObject {
-            put("bytes", binaryUploadRef("bytes"))
-            put("mimeType", mimeType)
-            put("name", name)
-        })
-        put("thumb", thumb?.let { JsonPrimitive(it) } ?: JsonNull)
-    },
-    binaryUploads = mapOf("bytes" to bytes),
-)
+): Attachment {
+    val clearing = pictures.clearing
+    val record: Attachment = call(
+        method = "attachments.add",
+        params = buildJsonObject {
+            put("source", buildJsonObject {
+                put("bytes", binaryUploadRef("bytes"))
+                put("mimeType", mimeType)
+                put("name", name)
+            })
+            put("thumb", thumb?.let { JsonPrimitive(it) } ?: JsonNull)
+        },
+        binaryUploads = mapOf("bytes" to bytes),
+    )
+    // The host keeps an image as it came, so opening it needs no download.
+    if (record.type == "image") pictures.keep(bytes, attachmentId = record.id, since = clearing)
+    return record
+}
 
 suspend fun HostClient.addProjectAttachment(projectPath: String, path: String): Attachment =
     call("attachments.add", buildJsonObject {
@@ -752,6 +790,7 @@ suspend fun HostClient.addProjectAttachment(projectPath: String, path: String): 
     })
 
 suspend fun HostClient.removeAttachment(id: String) {
+    pictures.removed(id)
     send("attachments.remove", buildJsonObject { put("id", id) })
 }
 
@@ -777,6 +816,37 @@ suspend fun HostClient.readAttachment(id: String): SessionBlob {
         )
     }
     return SessionBlob(mimeType = mimeType, bytes = bytes)
+}
+
+/** The picture of an unsent attachment, asked of the host only when it is not on this device. */
+suspend fun HostClient.attachedPicture(id: String): ByteArray {
+    val clearing = pictures.clearing
+    pictures.bytes(attachmentId = id)?.let { return it }
+    val read = readAttachment(id)
+    if (read.mimeType.startsWith("image/")) pictures.keep(read.bytes, attachmentId = id, since = clearing)
+    return read.bytes
+}
+
+/** The picture a thread keeps under [hash], asked of the host only when it is not on this device. */
+suspend fun HostClient.sessionPicture(sessionId: String, hash: String): ByteArray {
+    pictures.beginSessionUse(sessionId)
+    val clearing = pictures.clearing
+    try {
+        pictures.bytes(hash, sessionId)?.let { return it }
+        val read = blob(sessionId, hash)
+        if (read.mimeType.startsWith("image/")) pictures.keep(read.bytes, hash, sessionId, since = clearing)
+        return read.bytes
+    } finally {
+        pictures.finishSessionUse(sessionId)
+    }
+}
+
+/** The host took [content]: the pictures in it are the session's from now on. */
+internal fun HostClient.sent(content: List<UserContent>?, sessionId: String) {
+    val attachments = content.orEmpty().mapNotNull { part ->
+        ((part as? UserContent.Ref)?.ref as? ContentRef.AttachmentRef)?.attachment?.takeIf { it.type == "image" }?.id
+    }
+    if (attachments.isNotEmpty()) pictures.sent(attachments, sessionId)
 }
 
 suspend fun HostClient.blob(sessionId: String, hash: String): SessionBlob {

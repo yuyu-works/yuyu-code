@@ -19,6 +19,7 @@ import {
   classifyHostActiveRoute,
   effectiveHostRelayPreference,
   formatHostRouteDisplay,
+  formatSponsorRouteLabel,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
   isDualRelayHost,
@@ -42,6 +43,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { connectionSponsorStrings } from '../yuyu/ConnectionStrings';
 import { showAppToast } from '../components/ToastOverlay';
 import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -55,9 +57,11 @@ import { FleetUpdateBanner, FleetUpdateSheet } from '../components/FleetUpdateSh
 import { HostMarkTile, platformDisplayName } from '../components/HostIcon';
 import { HostLoadLine } from '../components/HostLoadParts';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { DamagedPairingsCard } from '../components/DamagedPairingsCard';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { RemoteAccessPage } from './RemoteAccessPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from '../components/Scrim';
 
 interface HostRowStats {
   running: number;
@@ -103,6 +107,16 @@ function formatRelayName(
   );
   if (isOwn) {
     return strings.hostsRouteOwnBadge;
+  }
+  const sponsor = regions.sponsorRows.find((row: RelayRegionRow): boolean => row.origin === origin);
+  if (sponsor !== undefined) {
+    const safeName = safeOfficialRegionName(
+      sponsor.name, sponsor.names, strings.language, sponsor.origin, strings.connMainRelay, strings.hostsRouteOfficialBadge,
+    );
+    const sponsorName = safeName === strings.hostsRouteOfficialBadge
+      ? sanitizeOfficialRegionLabel(host.relayRegion, '') : safeName;
+    const copy = connectionSponsorStrings(strings.language);
+    return formatSponsorRouteLabel(sponsorName, copy.sponsorNode, copy.sponsorNodeRegion);
   }
   if (origin.length > 0) {
     if (origin === RELAY_URL) {
@@ -692,7 +706,9 @@ export struct HostsView {
       updateHost: copy.updateHost,
       otherAccount: copy.otherAccount,
       lanHost: this.strings.hostsLanHost,
-    });
+      sponsorBadge: connectionSponsorStrings(this.strings.language).sponsorNode,
+      sponsorRegionBadge: connectionSponsorStrings(this.strings.language).sponsorNodeRegion,
+    }, this.regions.sponsorRows);
     return display.badge;
   }
 
@@ -1364,13 +1380,9 @@ export struct HostsView {
   @Builder
   private RemoveConfirmDialog() {
     Stack() {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick(() => {
+      Scrim({ tint: this.palette.scrim, onBack: () => {
           this.confirmRemoveId = '';
-        });
+        } });
 
       Column({ space: 10 }) {
         Text(this.strings.hostsRemoveConfirmTitle.replace('%s', this.confirmRemoveName))
@@ -1539,6 +1551,10 @@ export struct HostsView {
               .onClick(() => {
                 this.store.reopenPairingRequestSheet();
               });
+            }
+
+            if (this.store.hostsUnread || this.store.unreadableHostIds.length > 0) {
+              DamagedPairingsCard({ store: this.store, palette: this.palette, strings: this.strings });
             }
 
             // Host storage warning banner, if any

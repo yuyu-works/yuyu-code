@@ -24,7 +24,7 @@ struct SubagentBadge: View {
             // In an overlay: the spinner's first baseline is its top, which would drop the badge
             // below the title whose baseline it is aligned with.
             Color.clear.frame(width: 10, height: 10)
-              .overlay { ProgressView().controlSize(.mini).scaleEffect(0.75) }
+              .overlay { ProgressView().controlSize(.mini) }
           }
         }
         .font(.system(size: 11.5, weight: .medium))
@@ -120,7 +120,7 @@ struct SubagentList: View {
         .lineLimit(1)
       Spacer(minLength: 8)
       TimelineView(.periodic(from: .now, by: agent.working ? 1 : 60)) { context in
-        meta(agent, now: context.date)
+        meta(agent, now: host.clock.hostTime(context.date))
       }
     }
     .font(.subheadline)

@@ -1,15 +1,22 @@
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { canEditAt, lastSwitchAt, turnsFrom, usedAtEnd } from '@shared/rewind'
+import { canEditAt, lastSwitchAt, steeredTurnStart, turnsFrom, usedAtEnd } from '@shared/rewind'
 import { diffPathOf, toolContentItems, type ThreadState, type ToolEntry } from '@shared/thread'
+import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { editFromMessage } from '@renderer/app/actions'
 import { toast } from '@renderer/components/ui/toast'
 import { Popover, PopoverContent } from '@renderer/components/ui/popover'
+import {
+  attachmentsOver,
+  sentAttachmentCount,
+} from '@renderer/features/session/composer/attachment-room'
+import { attachmentsOverMessage } from '@renderer/features/session/composer/attachments'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { EditConfirm, type EditFacts } from './edit-confirm'
 
 // Where each entry is and where the latest agent switch is, once per order of a thread.
@@ -29,6 +36,7 @@ function placeOf(state: ThreadState): { at: Map<string, number>; switchAt: numbe
  * agent switch, of a session whose agent can cut its conversation there.
  */
 export function useEditable(sessionId: string, entryId: string): boolean {
+  const kept = useKeptPage(sessionId)
   const view = useThreadsStore(
     useShallow((s) => {
       const session = s.replicas[sessionId]?.state?.session
@@ -54,7 +62,7 @@ export function useEditable(sessionId: string, entryId: string): boolean {
   const editable = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
     const state = replica?.state
-    if (!state) return false
+    if (!state || pageIsKept(sessionId, s)) return false
     const place = placeOf(state)
     const at = place.at.get(entryId)
     if (at === undefined) return false
@@ -62,7 +70,25 @@ export function useEditable(sessionId: string, entryId: string): boolean {
     const hasOlderBefore = replica.older !== null || (gapAt >= 0 && at >= gapAt)
     return canEditAt(state, at, place.switchAt, hasOlderBefore)
   })
-  return !!view?.ok && capable && !archived && editable
+  return !kept && !!view?.ok && capable && !archived && editable
+}
+
+/**
+ * Whether a message is the user's own, steered into a turn whose first message can be edited from.
+ */
+export function useSteeredEditable(sessionId: string, entryId: string): boolean {
+  const startId = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    const state = replica?.state
+    if (!state) return null
+    const { at: places } = placeOf(state)
+    const at = places.get(entryId)
+    if (at === undefined) return null
+    const gapAt = replica.gap ? (places.get(replica.gap.beforeEntryId) ?? -1) : -1
+    return state.order[steeredTurnStart(state, at, gapAt)] ?? null
+  })
+  const editable = useEditable(sessionId, startId ?? '')
+  return startId !== null && editable
 }
 
 const FILE_KINDS = new Set<ToolEntry['toolKind']>(['edit', 'delete', 'move'])
@@ -101,9 +127,18 @@ export function editFacts(state: ThreadState, entryId: string): EditFacts | null
 const asks = (facts: EditFacts): boolean =>
   facts.turns > 1 || facts.files > 0 || facts.commands || facts.running || facts.tasks > 0
 
+function sayNoRoom(count: number): void {
+  toast(i18n.t('session:editFrom.noRoom', { count, max: ATTACHMENT_LIMIT }), undefined, {
+    tone: 'warning',
+  })
+}
+
 async function edit(sessionId: string, entryId: string): Promise<void> {
   try {
-    await editFromMessage(sessionId, entryId)
+    const { edited, over } = await editFromMessage(sessionId, entryId)
+    if (over === 0) return
+    if (edited) toast(attachmentsOverMessage(over), undefined, { tone: 'warning' })
+    else sayNoRoom(over)
   } catch (error) {
     toast(i18n.t('session:editFrom.failed', { error: errorMessage(error) }), undefined, {
       tone: 'warning',
@@ -119,22 +154,36 @@ export function useEditFrom(
   sessionId: string,
   entryId: string,
 ): { start: (anchor: Element | null) => void; open: boolean; popover: ReactNode } {
-  const [asking, setAsking] = useState<{ anchor: Element; facts: EditFacts } | null>(null)
+  const currentState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
+  const [asking, setAsking] = useState<{
+    anchor: Element
+    facts: EditFacts
+    state: ThreadState
+  } | null>(null)
+  const kept = useKeptPage(sessionId)
+  const currentAsking = asking && !kept && asking.state === currentState ? asking : null
   const start = (anchor: Element | null) => {
+    if (pageIsKept(sessionId)) return
     const state = useThreadsStore.getState().replicas[sessionId]?.state
-    const facts = state ? editFacts(state, entryId) : null
+    if (!state) return
+    const facts = editFacts(state, entryId)
     if (!facts) return
+    const over = attachmentsOver(sessionId, sentAttachmentCount(sessionId, entryId))
+    if (over > 0) {
+      sayNoRoom(over)
+      return
+    }
     if (!asks(facts) || !anchor) {
       void edit(sessionId, entryId)
       return
     }
-    setAsking({ anchor, facts })
+    setAsking({ anchor, facts, state })
   }
   const popover = (
-    <Popover open={asking !== null} onOpenChange={(open) => !open && setAsking(null)}>
-      {asking && (
+    <Popover open={currentAsking !== null} onOpenChange={(open) => !open && setAsking(null)}>
+      {currentAsking && (
         <PopoverContent
-          anchor={asking.anchor}
+          anchor={currentAsking.anchor}
           side="bottom"
           align="end"
           sideOffset={6}
@@ -142,10 +191,11 @@ export function useEditFrom(
         >
           <EditConfirm
             sessionId={sessionId}
-            facts={asking.facts}
+            facts={currentAsking.facts}
             onCancel={() => setAsking(null)}
             onEdit={() => {
               setAsking(null)
+              if (pageIsKept(sessionId)) return
               void edit(sessionId, entryId)
             }}
           />
@@ -153,5 +203,5 @@ export function useEditFrom(
       )}
     </Popover>
   )
-  return { start, open: asking !== null, popover }
+  return { start, open: currentAsking !== null, popover }
 }

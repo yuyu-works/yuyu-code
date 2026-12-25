@@ -136,6 +136,7 @@ internal fun formatSessionMcpFactsTail(
         if (server.state is SessionMcpRunState.NeedsSignIn && !signsInHere && !server.project) {
             add(YuyuStrings.tf("Sign in on %@", computerName))
         }
+        if (server.state is SessionMcpRunState.KeysHeld) add(YuyuStrings.tf("Confirm them on %@", computerName))
         server.tools?.let { add(YuyuStrings.tf("%lld tools", it)) }
         server.tokens?.let { add(YuyuStrings.tf("~%@ tokens / turn", formatSessionMcpTokens(it))) }
     }
@@ -734,12 +735,6 @@ private fun SessionMcpFactsLine(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (stateVisual != null) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(stateVisual.dot),
-            )
             Text(
                 text = stateVisual.label,
                 style = YuyuType.facts.copy(fontSize = 12.5.sp),
@@ -764,7 +759,6 @@ private fun SessionMcpFactsLine(
 private data class SessionMcpStateVisual(
     val label: String,
     val ink: Color,
-    val dot: Color,
 )
 
 @Composable
@@ -774,32 +768,30 @@ private fun sessionMcpStateVisual(state: SessionMcpRunState): SessionMcpStateVis
         is SessionMcpRunState.Running -> SessionMcpStateVisual(
             label = YuyuStrings.t("Connected"),
             ink = colors.success,
-            dot = colors.ok,
         )
         SessionMcpRunState.Idle -> SessionMcpStateVisual(
             label = YuyuStrings.t("Idle"),
             ink = colors.ink3,
-            dot = colors.faint,
         )
         SessionMcpRunState.Starting -> SessionMcpStateVisual(
             label = YuyuStrings.t("Starting…"),
             ink = colors.primaryInk,
-            dot = colors.control,
         )
         SessionMcpRunState.NeedsSignIn -> SessionMcpStateVisual(
             label = YuyuStrings.t("Needs sign-in"),
             ink = colors.warning,
-            dot = colors.limitWarn,
         )
         SessionMcpRunState.ByAgent -> SessionMcpStateVisual(
             label = YuyuStrings.t("Run by the agent"),
             ink = colors.ink3,
-            dot = colors.faint,
+        )
+        SessionMcpRunState.KeysHeld -> SessionMcpStateVisual(
+            label = YuyuStrings.t("Keys not confirmed"),
+            ink = colors.warning,
         )
         is SessionMcpRunState.Error -> SessionMcpStateVisual(
             label = state.reason.ifBlank { YuyuStrings.t("Failed") },
             ink = colors.danger,
-            dot = colors.limitBad,
         )
         SessionMcpRunState.Other -> null
     }
@@ -989,12 +981,6 @@ fun SessionMcpServerSheet(
                                     color = colors.ink3,
                                 )
                             } else if (stateVisual != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(stateVisual.dot),
-                                )
                                 Text(
                                     text = stateVisual.label,
                                     style = YuyuType.facts.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
@@ -1086,6 +1072,30 @@ fun SessionMcpServerSheet(
                             style = YuyuButtonStyle.Primary,
                             enabled = connected,
                             compact = true,
+                        )
+                    }
+                }
+            }
+
+            if (server.state is SessionMcpRunState.KeysHeld && !server.off) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.warningTint,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        YuyuIconView(icon = YuyuIcon.Key, size = 16.dp, tint = colors.warning)
+                        Text(
+                            text = YuyuStrings.tf("Agents can use it once you confirm its saved keys on %@.", computerName),
+                            style = YuyuType.facts.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                            color = colors.warning,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }

@@ -1,3 +1,4 @@
+import { fenceBareMath, validateBareDisplayTex } from './BareTex';
 // 1:1 port of Kettu for iOS MediaReferences.swift, BlockRenderPolicy.swift, MathMarkup,
 // SvgBackdrop, and MediaViewerState (PR #83 & PR #85).
 
@@ -30,6 +31,10 @@ export interface MediaItem {
   blobHash?: string;
   mimeType?: string;
   dataUrl?: string;
+  /** Shown until the original is here. */
+  thumb?: string;
+  /** The unsent attachment holding it, whose original this device may have kept. */
+  attachmentId?: string;
   carriedKey?: string;
   width?: number;
   height?: number;
@@ -1437,8 +1442,12 @@ export function closesMultilineBracketMath(line: string): boolean {
 }
 
 export function prepareMathMarkup(markdown: string, streaming: boolean = false): string {
-  if (!markdown.includes('$') && !markdown.includes('\\(') && !markdown.includes('\\[')) return markdown;
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  if (!markdown.includes('$') && !markdown.includes('\\')) return markdown;
+  const source = markdown.includes('\\')
+    ? fenceBareMath(markdown, streaming, validateBareDisplayTex)
+    : markdown;
+  if (!source.includes('$') && !source.includes('\\(') && !source.includes('\\[')) return source;
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const out: string[] = [];
   let fence: MathFenceMarker | null = null;
   const listIndentStack: number[] = [];

@@ -15,7 +15,8 @@ import { Diagnostics } from '../diagnostics'
 import type { HostedContext } from '../driver'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { FakeClaudeCode, REJECTED_CALL } from '../testing/fake-claude-code'
 import { FakeChild, FakeClaudeSdk } from '../testing/fake-claude-sdk'
@@ -52,7 +53,7 @@ async function setup(graceMs = 5_000) {
       shell: false,
       display: { command, args: [], env: {} },
     },
-    env: { PATH: '/usr/bin', HOME: dir },
+    env: { PATH: '/usr/bin', HOME: dir, ...(process.getuid?.() === 0 ? { IS_SANDBOX: '1' } : {}) },
     cliVersion: '2.1.354',
     claudeSettingsDir: path.join(dir, 'claude-settings'),
     spawn: () => new FakeChild() as never,
@@ -598,5 +599,131 @@ describe('messages that reach a running Claude Code turn', () => {
       expect(claude.read.at(-1)).toMatch(new RegExp(`session ${agentSession} for has ended`)),
     )
     claude.say('Thanks')
+  })
+})
+
+describe('whose the parts of a Claude Code turn are', () => {
+  const theirs = ['owner', true]
+  const itsOwn = ['unattended', false]
+
+  /** A session of the user's, whose agent left a command running and got their next message. */
+  async function answering() {
+    const { claude, sessions, id, status } = await setup()
+    const write = async (text: string): Promise<void> => {
+      const by = { source: 'user' } as const
+      await sessions.queue(id, [{ type: 'text', text }], undefined, undefined, undefined, by)
+      await vi.waitFor(() => expect(claude.read.at(-1)).toBe(text))
+    }
+    const ready = () => vi.waitFor(async () => expect(await status()).toBe('ready'))
+    await write('Hello')
+    claude.say('Hello')
+    await ready()
+    await write('Watch the build')
+    claude.runOn('build')
+    claude.say('Watching')
+    await ready()
+    await write('Thanks')
+    /** Whose a call is that the model makes now. */
+    const whose = async (call: string) => {
+      claude.call(call)
+      const calls = async () =>
+        (await sessions.open(id)).entries.filter((entry) => entry.kind === 'tool')
+      await vi.waitFor(async () => expect((await calls()).at(-1)?.status).toBe('pending'))
+      return [sessions.workOrigin(id), sessions.actsForUser(id)]
+    }
+    return { claude, status, write, ready, whose }
+  }
+
+  it("keeps the turn the user's as long as their command ends before the answer does", async () => {
+    const { claude, whose, ready } = await answering()
+    expect(await whose('look')).toEqual(theirs)
+    claude.commandEnds('build', 'It failed')
+    claude.finish('look', 'ok')
+    expect(claude.read.at(-1)).toContain('It failed')
+    expect(await whose('dispatch')).toEqual(theirs)
+    claude.finish('dispatch', 'ok')
+    claude.say('Handed over')
+    await ready()
+  })
+
+  it('takes what follows the answer for its own, until the user writes the next message', async () => {
+    const { claude, whose, write, ready, status } = await answering()
+    expect(await whose('look')).toEqual(theirs)
+    claude.finish('look', 'ok')
+    // The command ends while it writes the answer, and the output waits for that.
+    claude.commandEnds('build', 'It failed')
+    claude.say('You are welcome')
+    await vi.waitFor(() => expect(claude.read.at(-1)).toContain('It failed'))
+    expect(await status()).toBe('running')
+    expect(await whose('dispatch')).toEqual(itsOwn)
+    claude.finish('dispatch', 'ok')
+    claude.say('Handed over')
+    await ready()
+    await write('Now this')
+    expect(await whose('dispatch again')).toEqual(theirs)
+    claude.finish('dispatch again', 'ok')
+    claude.say('Done')
+    await ready()
+  })
+})
+
+describe('an outside message held behind calls in a Bot work turn', () => {
+  it('starts an outside turn once held and defers widening until turn end', async () => {
+    const { sessions, claude, status, pending } = await setup()
+    // Seed a bot_work session at write level running on Claude Code.
+    const work = await sessions.createBotWorkSession({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      title: 'Work',
+      prompt: 'Build it',
+      model: null,
+      bot: { botId: 'bot-1', role: 'work', sourceKind: 'main' },
+      level: 'write',
+      mode: 'acceptEdits',
+    })
+    const workId = work.sessionId
+    await vi.waitFor(() => expect(claude.read.at(-1)).toBe('Build it'))
+    claude.call('build')
+
+    const outside: FromSession = {
+      sessionId: 'ext',
+      title: 'Ext',
+      report: false,
+      outside: true,
+      ceiling: 'write',
+    }
+    expect(await sessions.sendFromTool(workId, 'From outside', outside, false)).toEqual({
+      delivered: 'steered',
+    })
+    // Held behind the running tool call: not read by Claude yet, but already counted as outside.
+    expect(claude.read).toEqual(['Build it'])
+    expect(sessions.pendingInterSessionOf(workId).map(textOf)).toEqual(['From outside'])
+    expect(sessions.turnLevel(workId)).toBe('write')
+
+    const modeCalls = () => claude.query.calls.filter((call) => call.method === 'setPermissionMode')
+    const modeCallsBefore = modeCalls().length
+    await sessions.setConfigOption(workId, 'mode', 'bypassPermissions')
+    await pause()
+    expect(modeCalls()).toHaveLength(modeCallsBefore)
+    const modeBeforeEnd = (await sessions.open(workId)).session.config.find(
+      (option) => option.category === 'mode',
+    )
+    expect(modeBeforeEnd?.pending).toEqual({ value: 'bypassPermissions', wait: 'turn' })
+
+    claude.finish('build', 'built')
+    await vi.waitFor(() => expect(claude.read.at(-1)).toBe('From outside'))
+    claude.say('All done')
+    await vi.waitFor(async () => expect((await sessions.open(workId)).session.status).toBe('ready'))
+    await vi.waitFor(() =>
+      expect(modeCalls().some((call) => call.args[0] === 'bypassPermissions')).toBe(true),
+    )
+    const modeAfterEnd = (await sessions.open(workId)).session.config.find(
+      (option) => option.category === 'mode',
+    )
+    expect(modeAfterEnd?.value).toBe('bypassPermissions')
+    expect(modeAfterEnd?.pending).toBeUndefined()
+    expect(sessions.turnLevel(workId)).toBeNull()
+    expect(pending()).toEqual([])
+    expect(await status()).toBe('ready')
   })
 })

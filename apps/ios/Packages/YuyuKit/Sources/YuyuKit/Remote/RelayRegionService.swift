@@ -190,6 +190,7 @@ public actor RelayRegionService {
   private var readingFeatures: Task<Void, Never>?
   private var relay: RelayToken?
   private var exchanging: Task<RelayToken?, Never>?
+  private var exchangeOwner: PairingAccount?
   private var reading: Task<Void, Never>?
   private var lastRead: Date?
   private var times: [String: (rtt: Int?, at: Date)] = [:]
@@ -704,12 +705,38 @@ public actor RelayRegionService {
 
   /// What the relays get now: the relay token where the main relay takes them, else the access
   /// token; nil while signed out. `refused` is the token a relay just refused, which is renewed
-  /// rather than given again.
+  /// rather than given again. A relay token in hand is given at once: after a while away the main
+  /// relay and the account service may each take seconds, and what they say is for the next dial.
   public func token(refused: String?) async -> String? {
-    guard let access = await accessToken(relay?.token == refused ? nil : refused) else { return nil }
-    await readFeatures()
-    if let refused, refused == relay?.token { relay = nil }
-    return await relayTokenNow() ?? access
+    let refusedRelay = refused != nil && refused == relay?.token
+    if refusedRelay { relay = nil }
+    if let held = relayTokenInHand() {
+      askFeatures()
+      if held.expiresAt.timeIntervalSince(now()) <= timing.renew { renewal() }
+      return held.token
+    }
+    let owner = rdAccount?.pairingAccount
+    guard let access = await accessToken(refusedRelay ? nil : refused) else { return nil }
+    let reading = askFeatures()
+    // Only a device that knows nothing of the main relay yet waits for what it takes.
+    if features == nil && list == nil && verifiedForwarded.isEmpty { await reading?.value }
+    let token = await relayTokenNow() ?? access
+    // The sign-in may have ended while the account service took its time.
+    return isOfThisSignIn(owner) ? token : nil
+  }
+
+  /// Whether `owner` is the sign-in of now, which no token outlives.
+  private func isOfThisSignIn(_ owner: PairingAccount?) -> Bool {
+    guard let rdAccount else { return true }
+    guard let owner, owner.id != nil else { return false }
+    return owner === rdAccount.pairingAccount && owner.isCurrent
+  }
+
+  /// The relay token held, unless it is about to lapse or its sign-in ended.
+  private func relayTokenInHand() -> RelayToken? {
+    if !isOfThisSignIn(relayOwner) { relay = nil }
+    guard active, let relay, relay.expiresAt.timeIntervalSince(now()) > timing.retryGap else { return nil }
+    return relay
   }
 
   /// The relay token, renewed once under `renew` is left of it; nil where the main relay takes
@@ -718,15 +745,21 @@ public actor RelayRegionService {
     let supportsRelayTokens =
       features?.contains(Relay.relayTokensFeature) ?? (list != nil || !verifiedForwarded.isEmpty)
     guard active, supportsRelayTokens else { return nil }
-    if let relay, relay.expiresAt.timeIntervalSince(now()) > timing.renew { return relay.token }
+    if let held = relayTokenInHand(), held.expiresAt.timeIntervalSince(now()) > timing.renew { return held.token }
     return await renewRelayToken()?.token
   }
 
   /// A new relay token; without one, the one held while it lasts.
-  private func renewRelayToken() async -> RelayToken? {
-    if let exchanging { return await exchanging.value }
-    let exchange = exchange
+  private func renewRelayToken() async -> RelayToken? { await renewal().value }
+
+  /// The exchange for a new relay token under way, or a new one. One for a sign-in that ended is
+  /// given up.
+  @discardableResult
+  private func renewal() -> Task<RelayToken?, Never> {
     let owner = rdAccount?.pairingAccount
+    if let exchanging, exchangeOwner === owner { return exchanging }
+    exchanging?.cancel()
+    let exchange = exchange
     let task = Task { () -> RelayToken? in
       let fresh: RelayToken?
       do {
@@ -740,12 +773,15 @@ public actor RelayRegionService {
       return self.applyRelayToken(fresh, owner: owner)
     }
     exchanging = task
-    return await task.value
+    exchangeOwner = owner
+    return task
   }
 
   private func applyRelayToken(_ fresh: RelayToken?, owner: PairingAccount?) -> RelayToken? {
     exchanging = nil
     guard owner?.isCurrent != false else { return nil }
+    // Meanwhile the main relay said that it takes none.
+    guard features?.contains(Relay.relayTokensFeature) != false else { return nil }
     if fresh != nil { Logger.remote.info("Got a relay token") }
     let had = relay != nil
     let prevGroups = relay?.relayGroups
@@ -809,14 +845,17 @@ public actor RelayRegionService {
     return origins.filter { $0 == main }
   }
 
-  /// Reads what the main relay offers, at most every `check`; after a read that failed, not again
-  /// within `retryGap`, so a main relay out of reach holds no connection up for long.
-  private func readFeatures() async {
+  private func readFeatures() async { await askFeatures()?.value }
+
+  /// The read of what the main relay offers under way, or the next one, at most every `check`;
+  /// after one that failed, not again within `retryGap`.
+  @discardableResult
+  private func askFeatures() -> Task<Void, Never>? {
     let at = now()
     if let featuresAt, at.timeIntervalSince(featuresAt) < (features == nil ? timing.retryGap : timing.check) {
-      return
+      return nil
     }
-    if let readingFeatures { return await readingFeatures.value }
+    if let readingFeatures { return readingFeatures }
     let main = main
     let task = Task {
       guard let url = URL(string: main + Relay.infoPath) else { return }
@@ -833,9 +872,14 @@ public actor RelayRegionService {
       if let read { features = read }
       featuresAt = now()
       readingFeatures = nil
+      // The one held is no use anywhere once the main relay takes none.
+      if let read, !read.contains(Relay.relayTokensFeature), relay != nil {
+        relay = nil
+        changed()
+      }
     }
     readingFeatures = task
-    await task.value
+    return task
   }
 
   // MARK: The list

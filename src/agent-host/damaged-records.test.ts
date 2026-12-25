@@ -1,12 +1,15 @@
 import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
 import { DamagedRecords } from './damaged-records'
 import { tempFolder } from './testing/temp'
 
 let dir: string
 let state: string
 const log = (): void => {}
+
+afterEach(clearBlockedFileWrites)
 
 beforeEach(async () => {
   dir = await tempFolder('kettu-damaged-')
@@ -137,14 +140,14 @@ it('says whether what did not read is written down, and keeps it once', async ()
   const backup = await copyOf('sessions.json')
   const file = path.join(state, 'damaged-records.json')
   const damaged = await loaded()
-  // Nothing can be written where the write's own file should go.
-  await mkdir(`${file}.tmp`)
+  // Nothing can be written to the damaged-records file.
+  const unblock = blockFileWrites(file)
   const found = { backup, records: [{ id: 's1' }, { id: 's2' }] }
   expect(await damaged.note('sessions', found)).toBe(false)
   expect(damaged.mayBe('sessions', 's1')).toBe(true)
   expect((await loaded()).mayBe('sessions', 's1')).toBe(false)
 
-  await rm(`${file}.tmp`, { recursive: true })
+  unblock()
   expect(await damaged.note('sessions', found)).toBe(true)
   const next = await loaded()
   expect(next.mayBe('sessions', 's1')).toBe(true)
@@ -241,4 +244,66 @@ it('writes no file while everything reads', async () => {
   expect(await damaged.take()).toEqual([])
   await damaged.flush()
   expect(await readdir(state)).toEqual([])
+})
+
+it('refreshes open-work copies and session-wide holds without restart once backups are removed', async () => {
+  const openCopy = await copyOf('agent-inbox.json')
+  const sessionsCopy = await copyOf('sessions.json')
+  const damaged = await loaded()
+  await damaged.note('sessions', { backup: sessionsCopy, records: [{ id: 's1' }] })
+  expect(damaged.openWork).toBe(true)
+  expect(damaged.openWorkFiles()).toEqual([openCopy])
+  expect(damaged.allSessionHoldFiles()).toEqual([sessionsCopy])
+  expect(damaged.mayUse('sessions', 'any-session')).toBe(true)
+
+  await rm(openCopy)
+  await damaged.refresh()
+  expect(damaged.openWork).toBe(false)
+  expect(damaged.openWorkFiles()).toEqual([])
+  expect(damaged.allSessionHoldFiles()).toEqual([sessionsCopy])
+
+  await rm(sessionsCopy)
+  await damaged.refresh()
+  expect(damaged.allSessionHoldFiles()).toEqual([])
+  expect(damaged.mayUse('sessions', 'any-session')).toBe(false)
+})
+
+it('keeps an unwritten backup as unread across refresh until seen on disk', async () => {
+  const sessionsBackup = path.join(state, 'sessions.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  const requestsBackup = path.join(
+    state,
+    'bots-requests.json.corrupt-2026-10-20T12-00-00-000Z.json',
+  )
+  const damaged = await loaded()
+  await damaged.note('sessions', { backup: sessionsBackup, records: [{ id: 's1' }] })
+  await damaged.note('bot-requests', {
+    backup: requestsBackup,
+    records: [{ id: 'r1', sessionId: 's2' }],
+  })
+
+  // Before either backup copy lands on disk, refresh must not mistake ENOENT for removal.
+  await damaged.refresh()
+  expect(damaged.mayBe('sessions', 's1')).toBe(true)
+  expect(damaged.mayUse('sessions', 'any-session')).toBe(true)
+  expect(damaged.allSessionHoldFiles()).toEqual([path.join(state, 'sessions.json')])
+  expect(damaged.mayBe('bot-requests', 'r1')).toBe(true)
+  expect(damaged.mayBe('bot-requests', 's2')).toBe(true)
+
+  // Once the copy lands on disk, refresh sees it and reports the backup path.
+  await copyOf('sessions.json')
+  await copyOf('bots-requests.json')
+  await damaged.refresh()
+  expect(damaged.allSessionHoldFiles()).toEqual([sessionsBackup])
+
+  // Removing a copy that has been seen on disk clears only that entry.
+  await rm(sessionsBackup)
+  await damaged.refresh()
+  expect(damaged.allSessionHoldFiles()).toEqual([])
+  expect(damaged.mayUse('sessions', 'any-session')).toBe(false)
+  expect(damaged.mayBe('sessions', 's1')).toBe(false)
+  expect(damaged.mayBe('bot-requests', 'r1')).toBe(true)
+
+  await rm(requestsBackup)
+  await damaged.refresh()
+  expect(damaged.mayBe('bot-requests', 'r1')).toBe(false)
 })

@@ -21,6 +21,7 @@ import type {
   ThreadEntry,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -509,6 +510,7 @@ export struct ThreadSessionMessageCard {
   onOpenSession?: (fullSessionId: string) => void;
   onOpenLocalLink?: (rawTarget: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
+  threadRefs?: ThreadRefDirectory;
 
   private zh(): boolean {
     return this.language === 'zh-CN';
@@ -605,6 +607,7 @@ export struct ThreadSessionMessageCard {
           isDark: this.isDark,
           onOpenLocalLink: this.onOpenLocalLink,
           onOpenArtifactLink: this.onOpenArtifactLink,
+          threadRefs: this.threadRefs,
         });
       }
       .width('100%')
@@ -652,6 +655,7 @@ export struct ThreadSessionMessageCard {
             isDark: this.isDark,
             onOpenLocalLink: this.onOpenLocalLink,
             onOpenArtifactLink: this.onOpenArtifactLink,
+            threadRefs: this.threadRefs,
           });
         }
         .width('100%')
