@@ -1337,6 +1337,7 @@ struct BotChatSwitcherSheet: View {
   let currentChatId: String
   let onSelectChat: (String) -> Void
   let onNewChat: () -> Void
+  var onFindInChat: (() -> Void)? = nil
   let onRenameCurrent: (() -> Void)?
   let onSetDefaultCurrent: (() -> Void)?
   let onArchiveCurrent: (() -> Void)?
@@ -1409,8 +1410,20 @@ struct BotChatSwitcherSheet: View {
           }
         }
 
-        if onRenameCurrent != nil || onSetDefaultCurrent != nil || onArchiveCurrent != nil || onDeleteCurrent != nil {
+        if onFindInChat != nil || onRenameCurrent != nil || onSetDefaultCurrent != nil
+          || onArchiveCurrent != nil || onDeleteCurrent != nil
+        {
           Section("This chat") {
+            if let onFindInChat {
+              Button {
+                dismiss()
+                onFindInChat()
+              } label: {
+                Label("Find in session", image: .search)
+                  .foregroundStyle(Palette.ink)
+              }
+            }
+
             if let onRenameCurrent {
               Button {
                 dismiss()

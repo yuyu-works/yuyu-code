@@ -135,7 +135,7 @@ import { RequestDock } from '../components/RequestDock';
 import { RunStatusLine } from '../components/RunStatusLine';
 import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
-import { SessionHeader } from '../components/SessionHeader';
+import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { PullRequestPreviewSheet, SessionPanelSheet } from '../components/SessionPanelSheets';
 import {
@@ -2209,6 +2209,23 @@ export struct SessionDetailPage {
             onCloseFind: (): void => this.closeFinding(),
             onBarHeightChange: (h: number): void => { this.headerBarHeight = h; },
           });
+        } else if (this.finding) {
+          Column() {
+            SessionFindBar({
+              findQuery: this.findQuery,
+              findIndex: this.findIndex,
+              findTotal: this.findMatches.length,
+              palette: this.palette,
+              strings: this.strings,
+              textSizeIndex: this.store.textSizeIndex,
+              isDark: this.isDark,
+              onFindQueryChange: (val: string): void => this.onFindQueryChange(val),
+              onFindStep: (delta: number): void => this.stepFind(delta),
+              onCloseFind: (): void => this.closeFinding(),
+            });
+          }
+          .width('100%')
+          .padding({ top: 4 });
         }
         if (!this.hideHeader && (this.showsBotWorkHeaderPill() || this.showsAlsoOpenCapsule())) {
           Row({ space: 8 }) {

@@ -319,6 +319,13 @@ struct BotChatView: View {
     .sheet(isPresented: $showChatSwitcher) {
       if let bot {
         let headerCtx = makeHeaderContext(bot: bot)
+        let findSessionId = BotChatFindTarget.sessionId(
+          bot: bot,
+          hostId: host.id,
+          requestedChatId: currentChatId,
+          allowDefaultFallback: seenPopulatedChatId == currentChatId,
+          firstSendState: firstSendState
+        )
         BotChatSwitcherSheet(
           host: host,
           bot: bot,
@@ -328,6 +335,13 @@ struct BotChatView: View {
           },
           onNewChat: {
             startNewChat(bot)
+          },
+          onFindInChat: findSessionId.map { sid in
+            {
+              withAnimation(.easeOut(duration: 0.18)) {
+                host.session(sid).finding = true
+              }
+            }
           },
           onRenameCurrent: headerCtx.onRenameChat,
           onSetDefaultCurrent: headerCtx.onSetDefaultChat,
@@ -500,6 +514,9 @@ struct BotChatView: View {
   }
 
   private func switchToChat(_ nextChatId: String) {
+    if let previousSessionId = resolvedSessionId {
+      host.session(previousSessionId).finding = false
+    }
     currentChatId = nextChatId
     let nextSeenPopulated = bot?.chat(id: nextChatId)?.sessionId?.isEmpty == false ? nextChatId : nil
     seenPopulatedChatId = nextSeenPopulated
