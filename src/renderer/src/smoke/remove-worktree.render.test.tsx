@@ -57,6 +57,7 @@ const SWITCHED: GitStatus = {
 let answers: Inspected[] = []
 let switched: unknown[] = []
 let switchError: unknown = null
+let switchStatus: GitStatus | null = null
 
 function request(method: string, params: unknown): Promise<unknown> {
   if (method === 'worktrees.inspect') return Promise.resolve(answers.shift())
@@ -65,9 +66,12 @@ function request(method: string, params: unknown): Promise<unknown> {
     if (switchError !== null) {
       const error = switchError
       switchError = null
+      switchStatus = null
       return Promise.reject(error)
     }
-    return Promise.resolve({ status: SWITCHED, log: '' })
+    const status = switchStatus ?? SWITCHED
+    switchStatus = null
+    return Promise.resolve({ status, log: '' })
   }
   return new Promise(() => {})
 }
@@ -114,11 +118,16 @@ describe.each([
       '2 commits aren’t on any branch. Create a branch for them before you delete the worktree.',
     after: '3 commits aren’t pushed. They stay on the branch, which is kept.',
     remove: 'Delete worktree',
+    removeKeepBranch: 'Delete worktree only',
     branch: 'New branch…',
     from: 'Starts from abc1234',
     fromOther: 'Starts from def5678',
     moved: 'The worktree moved away from abc1234, so no branch was created.',
     keptBranch: 'Branch fix/loose was created and kept',
+    wrongCommit:
+      'Branch fix/loose was created at def5678 instead of abc1234; the original commits are still not on any branch.',
+    unverifiedCommit:
+      'Couldn’t confirm branch fix/loose was created at abc1234; the original commits may still not be on any branch.',
     checkAgain: 'Check again',
     name: 'Name',
     create: 'Create branch',
@@ -129,11 +138,16 @@ describe.each([
     loose: '2 个提交不在任何分支上。先给它们新建分支，才能删除工作树。',
     after: '3 个提交还没推送。它们留在分支上，分支会保留。',
     remove: '删除工作树',
+    removeKeepBranch: '只删工作树',
     branch: '新建分支…',
     from: '从 abc1234 开始',
     fromOther: '从 def5678 开始',
     moved: '工作树已离开 abc1234，没有新建分支。',
     keptBranch: '分支 fix/loose 已经建出并留在仓库里',
+    wrongCommit:
+      '分支 fix/loose 建在了另一个提交 def5678 上，而不是 abc1234，原来那个提交还不在任何分支上。',
+    unverifiedCommit:
+      '无法确认分支 fix/loose 建在了 abc1234 上，原来那个提交可能还不在任何分支上。',
     checkAgain: '重新检查',
     name: '名称',
     create: '新建分支',
@@ -235,6 +249,54 @@ describe.each([
     expect(root.textContent).toContain(text.keptBranch)
     expect(root.textContent).not.toContain(text.moved)
     expect(page.queryByRole('button', { name: text.remove })).toBeNull()
+    expect(page.queryByRole('button', { name: text.checkAgain })).not.toBeNull()
+  })
+
+  it('blocks deletion when an older host creates the branch at another commit (#1222)', async () => {
+    const { root, page } = await ask(
+      inspected({ unpushed: 2, unsavedHead: true, loose: { count: 2, head: HEAD } }),
+    )
+    act(() => page.getByRole('button', { name: text.branch }).click())
+    await settle()
+    fireEvent.change(page.getByLabelText(text.name), { target: { value: 'fix/loose' } })
+    switchStatus = {
+      ...SWITCHED,
+      head: { branch: 'fix/loose', oid: OTHER_HEAD, detached: false },
+    }
+    answers.push(inspected({ unpushed: 0 }))
+    act(() => page.getByRole('button', { name: text.create }).click())
+    await settle()
+
+    expect(switched).toEqual([
+      { projectPath: TREE, branch: 'fix/loose', create: true, expectedHead: HEAD },
+    ])
+    expect(answers).toHaveLength(0)
+    expect(root.textContent).toContain(text.wrongCommit)
+    expect(root.textContent).not.toContain(text.moved)
+    expect(page.queryByRole('button', { name: text.remove })).toBeNull()
+    expect(page.queryByRole('button', { name: text.removeKeepBranch })).toBeNull()
+    expect(page.queryByRole('button', { name: text.checkAgain })).not.toBeNull()
+  })
+
+  it('blocks deletion when branch creation returns no head oid to verify (#1222)', async () => {
+    const { root, page } = await ask(
+      inspected({ unpushed: 2, unsavedHead: true, loose: { count: 2, head: HEAD } }),
+    )
+    act(() => page.getByRole('button', { name: text.branch }).click())
+    await settle()
+    fireEvent.change(page.getByLabelText(text.name), { target: { value: 'fix/loose' } })
+    switchStatus = {
+      ...SWITCHED,
+      head: { branch: 'fix/loose', oid: null, detached: false },
+    }
+    answers.push(inspected({ unpushed: 0 }))
+    act(() => page.getByRole('button', { name: text.create }).click())
+    await settle()
+
+    expect(answers).toHaveLength(0)
+    expect(root.textContent).toContain(text.unverifiedCommit)
+    expect(page.queryByRole('button', { name: text.remove })).toBeNull()
+    expect(page.queryByRole('button', { name: text.removeKeepBranch })).toBeNull()
     expect(page.queryByRole('button', { name: text.checkAgain })).not.toBeNull()
   })
 

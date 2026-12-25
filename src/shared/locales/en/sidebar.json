@@ -1136,6 +1136,8 @@
     "conflict": "The worktree changed since you looked. Check again.",
     "branchHeadChanged": "The worktree moved away from {{commit}}, so no branch was created.",
     "branchKeptOnMove": "The worktree moved away from {{commit}} or couldn’t be verified. Branch {{branch}} was created and kept in the repository. Check again before deleting.",
+    "branchWrongCommit": "Branch {{branch}} was created at {{actual}} instead of {{commit}}; the original commits are still not on any branch.",
+    "branchCommitUnverified": "Couldn’t confirm branch {{branch}} was created at {{commit}}; the original commits may still not be on any branch.",
     "checkAgain": "Check again",
     "gitRefused": "Git couldn’t remove it:",
     "inUse": "If a program such as an editor or a dev server has a file in this folder open, close it and try again.",

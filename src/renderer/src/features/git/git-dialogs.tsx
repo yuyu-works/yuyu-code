@@ -779,11 +779,13 @@ export function NewBranchForm({
   status,
   expectedHead,
   onConflict,
+  onWrongCommit,
   onClose,
 }: {
   status: Pick<GitStatus, 'projectPath' | 'head'>
   expectedHead?: string
   onConflict?: (info?: { branchKept?: string }) => void
+  onWrongCommit?: (info: { branch: string; actualCommit: string | null }) => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['git', 'common'])
@@ -810,6 +812,19 @@ export function NewBranchForm({
     )
     setBusy(false)
     if (done) {
+      if (expectedHead !== undefined) {
+        const rawOid = done.status?.head?.oid
+        const createdAt =
+          typeof rawOid === 'string' && rawOid.trim() !== '' ? rawOid.trim().toLowerCase() : null
+        if (createdAt !== expectedHead.toLowerCase()) {
+          if (onWrongCommit) {
+            onWrongCommit({ branch: typed, actualCommit: createdAt })
+          } else {
+            onConflict?.({ branchKept: typed })
+          }
+          return
+        }
+      }
       onClose()
       return
     }

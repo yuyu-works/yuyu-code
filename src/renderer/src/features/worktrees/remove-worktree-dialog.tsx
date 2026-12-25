@@ -62,6 +62,7 @@ type Failure =
   | { kind: 'conflict' }
   | { kind: 'headChanged'; commit: string }
   | { kind: 'branchKept'; commit: string; branch: string }
+  | { kind: 'wrongCommit'; commit: string; branch: string; actual: string | null }
   | { kind: 'git'; message: string }
   | { kind: 'other'; message: string }
 
@@ -151,7 +152,10 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
   const onBranch = (inspected?.unpushed ?? 0) - loose.reduce((sum, at) => sum + at.count, 0)
   const shared = others.length > 0
   const busy = doing !== null
-  const branchBlocked = failure?.kind === 'headChanged' || failure?.kind === 'branchKept'
+  const branchBlocked =
+    failure?.kind === 'headChanged' ||
+    failure?.kind === 'branchKept' ||
+    failure?.kind === 'wrongCommit'
   // A conflict needs a fresh look before anything is removed.
   const ready =
     inspected !== null && failure?.kind !== 'conflict' && !branchBlocked && (!shared || stopOthers)
@@ -274,6 +278,20 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
           {t('worktree.branchKeptOnMove', { commit: failure.commit, branch: failure.branch })}
         </DialogNote>
       )}
+      {failure?.kind === 'wrongCommit' && (
+        <DialogNote tone="danger">
+          {failure.actual !== null
+            ? t('worktree.branchWrongCommit', {
+                branch: failure.branch,
+                actual: failure.actual,
+                commit: failure.commit,
+              })
+            : t('worktree.branchCommitUnverified', {
+                branch: failure.branch,
+                commit: failure.commit,
+              })}
+        </DialogNote>
+      )}
       {failure?.kind === 'git' && (
         <DialogNote tone="danger">
           <div>
@@ -362,6 +380,15 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
                       }
                     : { kind: 'headChanged', commit: start.head.slice(0, 7) },
                 )
+              }}
+              onWrongCommit={({ branch, actualCommit }) => {
+                setBranching(false)
+                checkAgain({
+                  kind: 'wrongCommit',
+                  commit: start.head.slice(0, 7),
+                  branch,
+                  actual: actualCommit ? actualCommit.slice(0, 7) : null,
+                })
               }}
               onClose={() => {
                 setBranching(false)
