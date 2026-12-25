@@ -1832,7 +1832,7 @@ private struct MoveSetup: Sendable {
     let asked = ContinuousClock.now
     #expect(try await channel.request("echo", "rescued") == "rescued")
     #expect(ContinuousClock.now - asked < .seconds(1))
-    #expect(recorder.reaches.last == Self.there)
+    try await recorder.until { $0.reaches.last == Self.there }
     #expect(recorder.states == [.connecting, .connected])
     await comparing.value
     await channel.stop()

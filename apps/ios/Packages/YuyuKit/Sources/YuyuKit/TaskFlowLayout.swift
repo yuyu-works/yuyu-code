@@ -1,15 +1,14 @@
 import CoreGraphics
-import YuyuKit
 
 /// Where the flowchart draws a workflow on a phone: the steps top to bottom in a column at the
 /// left, steps that run side by side in one row, arrows back on lanes at the right with their words
 /// beside them, and an outcome that ends the task early as a short stub out of its step's side.
 /// Laid out from the workflow's own order.
-struct TaskFlowLayout {
+public struct TaskFlowLayout: Sendable {
   /// A step alone in its row, and one of several side by side.
-  static let wide: CGFloat = 232
-  static let narrow: CGFloat = 180
-  static let endSize: CGFloat = 28
+  public static let wide: CGFloat = 232
+  public static let narrow: CGFloat = 180
+  public static let endSize: CGFloat = 28
   private static let colGap: CGFloat = 16
   /// Between rows one arrow joins, and rows where arrows branch or meet.
   private static let rowGap: CGFloat = 22
@@ -18,7 +17,7 @@ struct TaskFlowLayout {
   private static let laneStart: CGFloat = 18
   private static let laneGap: CGFloat = 14
   /// Beside the outermost lane: its two short lines of words.
-  private static let labelRoom: CGFloat = 100
+  private static let labelRoom: CGFloat = backLabelGap + backLabelWidth
   /// How far from a step's top and bottom an arrow back meets it.
   private static let backInset: CGFloat = 32
   /// Between arrows back that leave or enter one side of a step.
@@ -28,62 +27,93 @@ struct TaskFlowLayout {
   private static let left: CGFloat = 28
   private static let top: CGFloat = 10
   /// An early end's stub out of a step's side, before its circle.
-  static let stub: CGFloat = 30
+  public static let stub: CGFloat = 30
+  /// Bounds of a back-arrow label placed beside its lane.
+  public static let backLabelWidth: CGFloat = 140
+  public static let backLabelGap: CGFloat = 7
+  public static let backLabelSpacing: CGFloat = 4
 
-  struct Node {
-    let id: String
-    let x: CGFloat
-    let y: CGFloat
-    let width: CGFloat
-    let height: CGFloat
-    let row: Int
+  public static func backLabelHeight(lines: Int) -> CGFloat {
+    lines <= 1 ? 22 : 40
+  }
+
+  public struct Node: Sendable {
+    public let id: String
+    public let x: CGFloat
+    public let y: CGFloat
+    public let width: CGFloat
+    public let height: CGFloat
+    public let row: Int
+
+    public var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
   }
 
   /// An outcome that ends the task from a step above the last row: a dashed stub out of the step's
   /// right side to a small end circle, its outcome's name over the stub.
-  struct Out: Identifiable {
-    let from: String
-    let outcomes: [String]
-    let end: TaskEnd
+  public struct Out: Identifiable, Sendable {
+    public let from: String
+    public let outcomes: [String]
+    public let end: TaskEnd
     /// Where the stub leaves the step, and the circle's center.
-    let start: CGPoint
-    let center: CGPoint
-    var id: String { "\(from)/out/\(end.rawValue)" }
+    public let start: CGPoint
+    public let center: CGPoint
+    public var id: String { "\(from)/out/\(end.rawValue)" }
   }
 
   /// Where the task ends, by its center.
-  struct End {
-    let end: TaskEnd
-    let x: CGFloat
-    let y: CGFloat
+  public struct End: Sendable {
+    public let end: TaskEnd
+    public let x: CGFloat
+    public let y: CGFloat
   }
 
-  struct Edge: Identifiable {
-    let id: String
-    let from: String
+  public struct Edge: Identifiable, Sendable {
+    public let id: String
+    public let from: String
     /// The outcomes it stands for; empty for a review the person sends back.
-    let outcomes: [String]
+    public let outcomes: [String]
     /// A step's id, or `end:done` / `end:dropped`.
-    let to: String
-    let back: Bool
-    let points: [CGPoint]
-    /// Where its label sits: under the step or by where it arrives; for an arrow back, the middle
-    /// of its lane, the words starting just past it.
-    let label: CGPoint
+    public let to: String
+    public let back: Bool
+    public let points: [CGPoint]
+    /// Where its label sits: under the step or by where it arrives; for an arrow back, along its
+    /// lane, the words starting just past it.
+    public var label: CGPoint
     /// An arrow back's lane is at the right of the rows, so its words follow it to the right.
-    let rightLane: Bool
+    public let rightLane: Bool
     /// Several arrows end at this step, which a dot marks where they meet.
-    var join: Bool
+    public var join: Bool
+    /// How many lines a back-arrow label uses: 2 normally (outcome + limit), 1 when shortened.
+    public var labelLines: Int
+    /// Whether this back-arrow label was shortened to fit alongside neighboring labels.
+    public var labelCompact: Bool
+
+    /// Bounding box occupied by this edge's label in layout coordinates.
+    public var labelRect: CGRect {
+      guard back else {
+        return CGRect(
+          x: label.x - TaskFlowLayout.backLabelWidth / 2,
+          y: label.y - 8.5,
+          width: TaskFlowLayout.backLabelWidth,
+          height: 17)
+      }
+      let height = TaskFlowLayout.backLabelHeight(lines: labelLines)
+      let x =
+        rightLane
+        ? label.x + TaskFlowLayout.backLabelGap
+        : label.x - TaskFlowLayout.backLabelGap - TaskFlowLayout.backLabelWidth
+      return CGRect(x: x, y: label.y - height / 2, width: TaskFlowLayout.backLabelWidth, height: height)
+    }
   }
 
-  var width: CGFloat
-  var height: CGFloat
-  var nodes: [Node]
-  var ends: [End]
-  var edges: [Edge]
-  var outs: [Out]
+  public var width: CGFloat
+  public var height: CGFloat
+  public var nodes: [Node]
+  public var ends: [End]
+  public var edges: [Edge]
+  public var outs: [Out]
 
-  static func endKey(_ end: TaskEnd) -> String { "end:\(end.rawValue)" }
+  public static func endKey(_ end: TaskEnd) -> String { "end:\(end.rawValue)" }
 
   /// The row of each step: one below the lowest step an arrow forward comes from.
   private static func rows(_ workflow: Workflow) -> [String: Int] {
@@ -98,9 +128,161 @@ struct TaskFlowLayout {
     return rows
   }
 
+  private struct BackLabelSpan {
+    let edgeIndex: Int
+    let minY: CGFloat
+    let maxY: CGFloat
+    let idealY: CGFloat
+    let xMin: CGFloat
+    let xMax: CGFloat
+    let defaultLines: Int
+  }
+
+  private struct YInterval {
+    var lo: CGFloat
+    var hi: CGFloat
+  }
+
+  private static func findNonOverlappingCenter(
+    minY: CGFloat,
+    maxY: CGFloat,
+    idealY: CGFloat,
+    height: CGFloat,
+    xMin: CGFloat,
+    xMax: CGFloat,
+    placed: [CGRect],
+    spacing: CGFloat
+  ) -> CGFloat? {
+    let halfH = height / 2
+    let lo = minY + halfH
+    let hi = maxY - halfH
+
+    var forbidden: [YInterval] = []
+    for rect in placed where xMin < rect.maxX && xMax > rect.minX {
+      forbidden.append(YInterval(lo: rect.minY - spacing - halfH, hi: rect.maxY + spacing + halfH))
+    }
+    forbidden.sort { $0.lo < $1.lo }
+
+    var merged: [YInterval] = []
+    for interval in forbidden {
+      if let last = merged.last, interval.lo < last.hi {
+        if interval.hi > last.hi { merged[merged.count - 1].hi = interval.hi }
+      } else {
+        merged.append(interval)
+      }
+    }
+
+    if lo > hi {
+      for interval in merged where interval.lo < idealY && idealY < interval.hi { return nil }
+      return idealY
+    }
+
+    let clamped = min(max(idealY, lo), hi)
+    for interval in merged where interval.lo < clamped && clamped < interval.hi {
+      if interval.hi <= hi { return interval.hi }
+      if interval.lo >= lo { return interval.lo }
+      return nil
+    }
+    return clamped
+  }
+
+  private static func overlapAmountY(
+    centerY: CGFloat,
+    height: CGFloat,
+    xMin: CGFloat,
+    xMax: CGFloat,
+    placed: [CGRect]
+  ) -> CGFloat {
+    let top = centerY - height / 2
+    let bottom = centerY + height / 2
+    var total: CGFloat = 0
+    for rect in placed where xMin < rect.maxX && xMax > rect.minX {
+      let overlap = min(bottom, rect.maxY) - max(top, rect.minY)
+      if overlap > 0 { total += overlap }
+    }
+    return total
+  }
+
+  private static func separateBackLabels(_ edges: inout [Edge], spans: [BackLabelSpan]) {
+    guard spans.count > 1 else { return }
+    let order = spans.sorted { lhs, rhs in
+      let dl = lhs.maxY - lhs.minY
+      let dr = rhs.maxY - rhs.minY
+      if dl != dr { return dl < dr }
+      return lhs.edgeIndex < rhs.edgeIndex
+    }
+
+    func runPass(forceSingleLine: Bool) -> (placements: [(index: Int, y: CGFloat, lines: Int, compact: Bool)], clear: Bool) {
+      var placed: [CGRect] = []
+      var placements: [(index: Int, y: CGFloat, lines: Int, compact: Bool)] = []
+      var clear = true
+
+      for sp in order {
+        var lines = forceSingleLine ? 1 : sp.defaultLines
+        var compact = forceSingleLine && sp.defaultLines > 1
+        var height = backLabelHeight(lines: lines)
+        var chosen = findNonOverlappingCenter(
+          minY: sp.minY, maxY: sp.maxY, idealY: sp.idealY, height: height,
+          xMin: sp.xMin, xMax: sp.xMax, placed: placed, spacing: backLabelSpacing)
+        if chosen == nil, lines > 1 {
+          lines = 1
+          compact = true
+          height = backLabelHeight(lines: 1)
+          chosen = findNonOverlappingCenter(
+            minY: sp.minY, maxY: sp.maxY, idealY: sp.idealY, height: height,
+            xMin: sp.xMin, xMax: sp.xMax, placed: placed, spacing: backLabelSpacing)
+        }
+        let y: CGFloat
+        if let chosen {
+          y = chosen
+        } else {
+          clear = false
+          lines = 1
+          compact = true
+          height = backLabelHeight(lines: 1)
+          let halfH = height / 2
+          let lo = sp.minY + halfH
+          let hi = sp.maxY - halfH
+          if lo <= hi {
+            let candidates = [min(max(sp.idealY, lo), hi), lo, hi]
+            var bestY = candidates[0]
+            var bestOverlap = overlapAmountY(centerY: bestY, height: height, xMin: sp.xMin, xMax: sp.xMax, placed: placed)
+            for candidate in candidates.dropFirst() {
+              let overlap = overlapAmountY(centerY: candidate, height: height, xMin: sp.xMin, xMax: sp.xMax, placed: placed)
+              if overlap < bestOverlap {
+                bestOverlap = overlap
+                bestY = candidate
+              }
+            }
+            y = bestY
+          } else {
+            y = sp.idealY
+          }
+        }
+        placements.append((sp.edgeIndex, y, lines, compact))
+        placed.append(CGRect(x: sp.xMin, y: y - height / 2, width: sp.xMax - sp.xMin, height: height))
+      }
+      return (placements, clear)
+    }
+
+    let first = runPass(forceSingleLine: false)
+    let chosen: [(index: Int, y: CGFloat, lines: Int, compact: Bool)]
+    if first.clear {
+      chosen = first.placements
+    } else {
+      let condensed = runPass(forceSingleLine: true)
+      chosen = condensed.clear ? condensed.placements : first.placements
+    }
+    for item in chosen {
+      edges[item.index].label.y = item.y
+      edges[item.index].labelLines = item.lines
+      edges[item.index].labelCompact = item.compact
+    }
+  }
+
   // A port of the desktop's layout, kept in its shape so the two read alike.
   // swift-format-ignore: FunctionBodyLength
-  static func of(_ workflow: Workflow, height: (String) -> CGFloat) -> TaskFlowLayout {
+  public static func of(_ workflow: Workflow, height: (String) -> CGFloat) -> TaskFlowLayout {
     let rows = rows(workflow)
     let rowCount = (rows.values.max() ?? 0) + 1
     var byRow = Array(repeating: [String](), count: rowCount)
@@ -144,7 +326,7 @@ struct TaskFlowLayout {
       let outcome: String
       let to: String
     }
-    var backs = workflow.steps.flatMap { step in
+    let backs = workflow.steps.flatMap { step in
       step.outcomes.filter { workflow.isBack(from: step.id, $0) }.flatMap { outcome in
         outcome.to.map { Back(from: step.id, outcome: outcome.name, to: $0) }
       }
@@ -255,7 +437,7 @@ struct TaskFlowLayout {
               id: "\(step.id)/\(way.key)/\(to)", from: step.id, outcomes: way.names, to: to, back: false,
               points: points,
               label: ways.count > 1 ? CGPoint(x: tx, y: ty - 12) : CGPoint(x: exitX, y: bottom + 12),
-              rightLane: false, join: false))
+              rightLane: false, join: false, labelLines: 1, labelCompact: false))
         }
       }
     }
@@ -266,6 +448,7 @@ struct TaskFlowLayout {
     for (onRight, lane) in [(false, left), (true, right)] {
       var exits: [String: Int] = [:]
       var entries: [String: Int] = [:]
+      var spans: [BackLabelSpan] = []
       for (index, back) in lane.enumerated() {
         guard let from = box[back.from], let to = box[back.to] else { continue }
         let x = laneX(onRight, index)
@@ -296,18 +479,34 @@ struct TaskFlowLayout {
           ]
         let low = out.last?.y ?? outY
         let high = into.first?.y ?? inY
+        let defaultLines = back.outcome.isEmpty ? 1 : 2
+        let edgeIndex = edges.count
         edges.append(
           Edge(
             id: "\(back.from)/\(back.outcome)/\(back.to)/back", from: back.from,
             outcomes: back.outcome.isEmpty ? [] : [back.outcome], to: back.to, back: true, points: out + into,
-            label: CGPoint(x: x, y: (low + high) / 2), rightLane: onRight, join: false))
+            label: CGPoint(x: x, y: (low + high) / 2), rightLane: onRight, join: false,
+            labelLines: defaultLines, labelCompact: false))
+        let xMin = onRight ? x + backLabelGap : x - backLabelGap - backLabelWidth
+        spans.append(
+          BackLabelSpan(
+            edgeIndex: edgeIndex,
+            minY: min(high, low),
+            maxY: max(high, low),
+            idealY: (low + high) / 2,
+            xMin: xMin,
+            xMax: xMin + backLabelWidth,
+            defaultLines: defaultLines))
       }
+      separateBackLabels(&edges, spans: spans)
     }
 
     let height = ends.isEmpty ? rowY(rowCount) - gap(rowCount - 1) : endTop + endSize + 20
     let outRoom = outs.isEmpty ? 0 : stub + endSize + 90
+    let rightLabelExtent =
+      edges.filter { $0.back && $0.rightLane }.map { $0.labelRect.maxX }.max() ?? rightEdge
     return TaskFlowLayout(
-      width: rightEdge + max(room(right.count), outRoom) + pad, height: height + pad, nodes: nodes, ends: endBoxes,
-      edges: edges, outs: outs)
+      width: max(rightEdge + max(room(right.count), outRoom), rightLabelExtent) + pad,
+      height: height + pad, nodes: nodes, ends: endBoxes, edges: edges, outs: outs)
   }
 }

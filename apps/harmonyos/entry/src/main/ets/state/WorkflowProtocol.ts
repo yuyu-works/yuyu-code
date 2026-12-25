@@ -253,6 +253,21 @@ function parseLocalesMap(value: unknown): Record<string, WorkflowLocale> {
       }
       entry.steps = stepMap;
     }
+    const rawOutcomes = asObj(loc.outcomes);
+    if (rawOutcomes !== undefined) {
+      const outcomesMap: Record<string, Record<string, string>> = {};
+      for (const stepKey of Object.keys(rawOutcomes)) {
+        const rawStepOutcomes = asObj(rawOutcomes[stepKey]);
+        if (rawStepOutcomes === undefined) continue;
+        const stepOutcomes: Record<string, string> = {};
+        for (const outcomeKey of Object.keys(rawStepOutcomes)) {
+          const outcomeLabel = optStr(rawStepOutcomes[outcomeKey]);
+          if (outcomeLabel !== undefined) stepOutcomes[outcomeKey] = outcomeLabel;
+        }
+        outcomesMap[stepKey] = stepOutcomes;
+      }
+      entry.outcomes = outcomesMap;
+    }
     locales[key] = entry;
   }
   return locales;

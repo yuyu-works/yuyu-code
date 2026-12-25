@@ -248,6 +248,12 @@ for (const [key, en, zh] of [
 for (const [table, key, en, zh] of [
   ['HostAdminStrings', 'computerUseAccessibility', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['HostAdminStrings', 'computerUseScreenRecording', MAC_SCREEN.en, MAC_SCREEN.zh],
+  [
+    'HostAdminStrings',
+    'hostRemoveConfirm',
+    'Its cached sessions leave this device, and you will need to pair again to reconnect. Sessions and settings stay safe on this computer.',
+    '本机缓存的会话将被清除，重新连接需要再次配对。这台电脑上的会话与设置均不受影响。',
+  ],
   ['RequestStrings', 'setupStepAccessibility', `Allow ${MAC_CONTROL.en}`, `允许${MAC_CONTROL.zh}`],
   ['RequestStrings', 'setupStepScreenRecording', `Allow ${MAC_SCREEN.en}`, `允许${MAC_SCREEN.zh}`],
   // Worded as the desktop's agentPicker.noModelSourcesDesc in composer.json.

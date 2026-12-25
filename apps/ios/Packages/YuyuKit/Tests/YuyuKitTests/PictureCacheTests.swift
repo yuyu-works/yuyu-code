@@ -762,4 +762,82 @@ struct PictureCacheTests {
     #expect(await pictures.bytes(attachment: "a1") == nil)
     #expect(!device.holds(picture))
   }
+
+  @Test func discardingPictureAndArtifactCachesStopsQueuedAndLateWrites() async throws {
+    let device = Device()
+    let pictures = device.pictures()
+    let pictureFolder = try #require(pictures.diskFolder)
+    let picture = Self.picture(1)
+    let before = pictures.clearing
+    pictures.keep(picture, attachment: "a1", since: before)
+    pictures.discard()
+    pictures.keep(picture, attachment: "a2", since: before)
+    pictures.keep(Self.picture(2), attachment: "a3", since: pictures.clearing)
+    pictures.flushDiskNow()
+    #expect(!FileManager.default.fileExists(atPath: pictureFolder.path))
+
+    let artifactFolder = device.root.appending(path: "artifacts", directoryHint: .isDirectory)
+    let artifacts = ArtifactCache(diskFolder: artifactFolder)
+    let gate = Gate()
+    let inFlight = Task {
+      try await artifacts.file(id: "art-1", version: 1, path: "index.html") {
+        await gate.pass()
+        return Data("<h1>old</h1>".utf8)
+      }
+    }
+    await gate.reached()
+    artifacts.discard()
+    gate.release()
+    _ = try? await inFlight.value
+    _ = try await artifacts.file(id: "art-2", version: 1, path: "index.html") {
+      Data("<h1>late</h1>".utf8)
+    }
+    artifacts.flushDiskNow()
+    #expect(!FileManager.default.fileExists(atPath: artifactFolder.path))
+  }
+
+  @Test func discardingSharedHostCachesKeepsExistingFilesOnDiskWhileStoppingLateWrites() async throws {
+    let device = Device()
+    let pictures = device.pictures()
+    let kept = Self.picture(1)
+    let late = Self.picture(2)
+    pictures.keep(kept, attachment: "kept", since: pictures.clearing)
+    pictures.flushDiskNow()
+    #expect(device.holds(kept))
+
+    let before = pictures.clearing
+    pictures.discard(deleteDisk: false)
+    pictures.keep(late, attachment: "late-1", since: before)
+    pictures.keep(late, attachment: "late-2", since: pictures.clearing)
+    pictures.flushDiskNow()
+    #expect(device.holds(kept))
+    #expect(!device.holds(late))
+
+    let artifactFolder = device.root.appending(path: "shared-artifacts", directoryHint: .isDirectory)
+    let artifacts = ArtifactCache(diskFolder: artifactFolder)
+    _ = try await artifacts.file(id: "art-keep", version: 1, path: "index.html") {
+      Data("<h1>keep</h1>".utf8)
+    }
+    artifacts.flushDiskNow()
+    let beforeFiles = try FileManager.default.contentsOfDirectory(atPath: artifactFolder.path)
+    #expect(beforeFiles.count == 1)
+
+    let gate = Gate()
+    let inFlight = Task {
+      try await artifacts.file(id: "art-old", version: 1, path: "index.html") {
+        await gate.pass()
+        return Data("<h1>old</h1>".utf8)
+      }
+    }
+    await gate.reached()
+    artifacts.discard(deleteDisk: false)
+    gate.release()
+    _ = try? await inFlight.value
+    _ = try await artifacts.file(id: "art-late", version: 1, path: "index.html") {
+      Data("<h1>late</h1>".utf8)
+    }
+    artifacts.flushDiskNow()
+    let afterFiles = try FileManager.default.contentsOfDirectory(atPath: artifactFolder.path)
+    #expect(afterFiles == beforeFiles)
+  }
 }

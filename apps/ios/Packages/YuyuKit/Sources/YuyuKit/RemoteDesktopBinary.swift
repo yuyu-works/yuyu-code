@@ -650,6 +650,9 @@ public struct RemoteDesktopReceiveAckScheduler: Sendable {
 public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   public var mode: RemoteDesktopMode
   public var takeOver: Bool
+  /// The viewer whose place this one takes without the user asking (`RemoteDesktopControlClaim`).
+  /// Computers that do not read it are not told; one that does is not asked to `takeOver` as well.
+  public var replaces: String?
   public var quality: RemoteDesktopQuality?
   public var codec: RemoteDesktopCodec?
   public var displayIndex: Int?
@@ -662,6 +665,7 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   public init(
     mode: RemoteDesktopMode = .control,
     takeOver: Bool = false,
+    replaces: String? = nil,
     quality: RemoteDesktopQuality? = nil,
     codec: RemoteDesktopCodec? = nil,
     displayIndex: Int? = nil,
@@ -671,6 +675,7 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   ) {
     self.mode = mode
     self.takeOver = takeOver
+    self.replaces = replaces
     self.quality = quality
     self.codec = codec
     self.displayIndex = displayIndex
@@ -697,63 +702,137 @@ public enum RemoteDesktopBinaryInbound: Sendable {
   case asking
   case error(HostRequestError)
   /// `transportDropped` says that a connection went rather than that somebody ended the picture: its
-  /// own by `routeKind`, or without one the session's, before the picture had a way.
+  /// own by `routeKind`, or without one the session's, before the picture had a way. `reason` is the
+  /// computer's, which is `hostDisconnected` too when it turned the picture away because somebody
+  /// there had ended the one before.
   case closed(reason: RemoteDesktopCloseReason?, transportDropped: Bool, routeKind: RemoteDesktopRouteKind?)
 }
 
 /// Manages one binary Remote Desktop viewer session (`rd/control` + `rd/video`) over an encrypted
-/// `ClientDataLane`, enforcing strict `.noCommunity` policy (Direct/LAN -> P2P -> self-hosted or
-/// paid Official Relay Pro; strictly excluding Community Sponsored Pool and main relay).
+/// `ClientDataLane`, enforcing strict `.noCommunity` policy: Direct/LAN, P2P, a self-hosted or paid
+/// Official Relay Pro and a sponsor's node the user agreed to, tried side by side as `RDViewerRace`
+/// says. The Community Sponsored Pool and the main relay are strictly excluded.
 public final class RemoteDesktopBinarySession: Sendable {
   /// The way a picture came, which one that takes its place tries first.
   public struct Route: Sendable {
-    fileprivate enum Way: Sendable {
-      case stage(ClientDataLane.DialStage)
-      /// Through this node, as nothing else got through then.
-      case node(RDNode, HostRequestError)
+    fileprivate let way: RDViewerWay
+    /// The node it led through.
+    fileprivate let node: RDNode?
+  }
+
+  /// The computer's viewer for this session, on one of the ways there.
+  private struct Viewer {
+    let path: RDViewerDial.Path
+    let ownsLane: Bool
+    /// What it was opened for.
+    let mode: RemoteDesktopMode
+    var control: MuxStream?
+    var video: MuxStream?
+    /// What goes to the computer, in order.
+    var outbound: AsyncStream<RemoteDesktopViewerToHostControl>.Continuation?
+    var isLive = false
+    /// How `control` closed before it was live.
+    var closing: Closing?
+
+    func close() {
+      outbound?.finish()
+      video?.cancel()
+      control?.cancel()
+      if ownsLane { path.lane.close() }
     }
-    fileprivate let way: Way
+  }
+
+  /// How a stream of a viewer closed, or why it did not open.
+  private struct Closing: Error {
+    var error: HostRequestError?
+    var wasOpen = false
+    /// Whether the connection stayed.
+    var hasLine: Bool
+  }
+
+  /// What becomes of a viewer without its streams.
+  private enum Fate {
+    /// Its line went.
+    case lost
+    /// The computer ended it, with its reason if it gave one, or this device may not have it any more.
+    case ended(RemoteDesktopCloseReason?)
+    case refused(HostRequestError)
+  }
+
+  /// What the log hears of an opening.
+  private struct Opening {
+    let clock: RemoteDesktopWatchdogClock
+    let start: Duration
+    /// Whether it brings back a picture that went.
+    let isAgain: Bool
+    let stages: ClientDataLane.Stages
+    let dial: RDViewerDial
+
+    var passed: Duration { clock.now() - start }
+    var ways: TraceLine { "\(dial.trace(missing: stages.missing)); \(DeviceNetwork.current.trace)" }
   }
 
   private struct State {
     var closed = false
     var receivedServerClose = false
-    /// Whether the computer's end of the connection through a node went.
-    var hasLeft = false
+    var opening: Opening?
+    /// When the first picture came.
+    var pictureAt: Duration?
     /// Asks whether the computer still answers where the picture was opened, as one that ended the
     /// picture itself does.
     var hostAnswers: (@Sendable () async -> Bool)?
-    var dialStages: [ClientDataLane.DialStage] = []
+    /// Whether the computer reads which viewer another takes the place of.
+    var readsReplaces = false
+    var stages: ClientDataLane.Stages?
+    var begun: Set<ClientDataLane.DialStage> = []
+    var viewer: Viewer?
+    var viewerIds: [String] = []
+    /// Those of them the computer was told such a viewer for.
+    var replacing: Set<String> = []
+    /// The viewer that one opened after this session takes the place of.
+    var toReplace: String?
     var route: Route?
-    var rdNodeName: String?
     var routeKind: RemoteDesktopRouteKind?
-    var lane: ClientDataLane?
-    var ownsLane = false
-    var controlStream: MuxStream?
-    var videoStream: MuxStream?
+    /// What was set before the desktop was open, which each viewer opened for it hears.
+    var early: [RemoteDesktopViewerToHostControl] = []
+    /// The mode that was set by then, which the next viewer is opened for: asked for afterwards, it
+    /// would undo what the computer's owner did to the one before.
+    var mode: RemoteDesktopMode?
     var tasks: [Task<Void, Never>] = []
   }
 
-  public let viewerId: String
+  private static let maxEarly = 128
+
   public let events: AsyncStream<RemoteDesktopBinaryInbound>
 
   private let eventContinuation: AsyncStream<RemoteDesktopBinaryInbound>.Continuation
-  private let outboundStream: AsyncStream<RemoteDesktopViewerToHostControl>
-  private let outboundContinuation: AsyncStream<RemoteDesktopViewerToHostControl>.Continuation
+  private let log: @Sendable (TraceLine) -> Void
   private let state = Mutex(State())
 
-  private init(viewerId: String) {
-    self.viewerId = viewerId
+  private init(log: @escaping @Sendable (TraceLine) -> Void) {
     (self.events, self.eventContinuation) = AsyncStream.makeStream(of: RemoteDesktopBinaryInbound.self)
-    (self.outboundStream, self.outboundContinuation) = AsyncStream.makeStream(of: RemoteDesktopViewerToHostControl.self)
+    self.log = log
   }
 
-  /// Kept after close for hosts that reject a stream without returning a diagnosis.
+  /// The viewers the computer had for this session, one after another as their lines broke.
+  public var viewerIds: [String] { state.withLock { $0.viewerIds } }
+
+  /// The viewer that one opened in the place of this session's names (`RemoteDesktopControlClaim`):
+  /// the one that was open. As long as none is, it is the one before this session, or else the first
+  /// that the computer may have heard of.
+  public var viewerToReplace: String? { state.withLock { $0.toReplace } }
+
+  /// Whether the computer was told which viewer this one takes the place of.
+  public func isReplacing(_ viewerId: String) -> Bool { state.withLock { $0.replacing.contains(viewerId) } }
+
+  /// The stages it came to, in the order of their ways, as several go on at once. Kept after close
+  /// for hosts that reject a stream without returning a diagnosis.
   public var dialStages: [ClientDataLane.DialStage] {
-    state.withLock { $0.dialStages }
+    let begun = state.withLock { $0.begun }
+    return ClientDataLane.DialStage.allCases.filter(begun.contains)
   }
 
-  public var rdNodeName: String? { state.withLock { $0.rdNodeName } }
+  public var rdNodeName: String? { state.withLock { $0.route?.node?.name } }
 
   /// The way it got through, once it has.
   public var route: Route? { state.withLock { $0.route } }
@@ -768,15 +847,18 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   /// Opens a new binary Remote Desktop session against `remote`, strictly enforcing `.noCommunity`.
   /// `last` is the way of the picture it takes the place of, which is tried before the others.
+  /// A sponsor's node is used where `isNodeApproved` says that the user agreed to it before, or
+  /// once `approveNode` asked them, which waits until the other ways had their time.
   public static func open(
     via remote: RemoteChannel,
     params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
     after last: Route? = nil,
-    approveNode: (@Sendable (RDNode) async -> Bool)? = nil
+    approveNode: (@Sendable (RDNode) async -> Bool)? = nil,
+    isNodeApproved: @escaping @Sendable (RDNode) async -> Bool = { _ in false }
   ) -> RemoteDesktopBinarySession {
     open(
       via: remote, params: params, after: last, approvalTimeout: RDViewerBinding.approvalTimeout,
-      approveNode: approveNode)
+      approveNode: approveNode, isNodeApproved: isNodeApproved)
   }
 
   static func open(
@@ -785,14 +867,17 @@ public final class RemoteDesktopBinarySession: Sendable {
     after last: Route? = nil,
     approvalTimeout: Duration,
     keepalive: ClientDataLane.Keepalive = .desktop,
-    approveNode: (@Sendable (RDNode) async -> Bool)? = nil
+    approveNode: (@Sendable (RDNode) async -> Bool)? = nil,
+    isNodeApproved: @escaping @Sendable (RDNode) async -> Bool = { _ in false },
+    log: @escaping @Sendable (TraceLine) -> Void = { $0.write() }
   ) -> RemoteDesktopBinarySession {
-    let session = RemoteDesktopBinarySession(viewerId: generateViewerId())
+    let session = RemoteDesktopBinarySession(log: log)
+    let consent = approveNode.map {
+      RDNodeWay.Consent(isGiven: isNodeApproved, ask: $0, timeout: approvalTimeout)
+    }
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
-      await session.runDial(
-        remote: remote, params: params, after: last, approvalTimeout: approvalTimeout, keepalive: keepalive,
-        approveNode: approveNode)
+      await session.runDial(remote: remote, params: params, after: last, keepalive: keepalive, consent: consent)
     }
     session.registerTask(task)
     return session
@@ -805,44 +890,50 @@ public final class RemoteDesktopBinarySession: Sendable {
     params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
     ownsLane: Bool = false
   ) -> RemoteDesktopBinarySession {
-    let session = RemoteDesktopBinarySession(viewerId: generateViewerId())
+    let session = RemoteDesktopBinarySession(log: { $0.write() })
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
-      await session.runAttached(lane: lane, params: params, ownsLane: ownsLane) { session.end(.error($0)) }
+      let path = RDViewerDial.Path(way: lane.routeKind.way, viewerId: generateViewerId(), lane: lane)
+      do {
+        try await session.open(on: path, ownsLane: ownsLane, params: params)
+      } catch let closing as Closing {
+        let error = closing.error?.markingRemoteDesktopRelayRestrictedIfNeeded()
+        session.end(error.map { .error($0) } ?? .closed(reason: nil, transportDropped: true, routeKind: nil))
+      } catch {
+        session.close()
+      }
     }
     session.registerTask(task)
     return session
   }
 
-  /// Queues a fire-and-forget `rd/control` message to be written in strict FIFO order.
+  /// Queues a fire-and-forget `rd/control` message to be written in strict FIFO order. Input is
+  /// lost while no viewer is there: a click must not come long after it was made.
   public func send(_ message: RemoteDesktopViewerToHostControl) {
-    guard !isClosed else { return }
-    outboundContinuation.yield(message)
+    state.withLock { state in
+      guard !state.closed else { return }
+      state.viewer?.outbound?.yield(message)
+      guard state.viewer?.isLive != true else { return }
+      if case .sessionSetMode(let mode) = message {
+        state.mode = mode
+      } else if message.isSetting, state.early.count < Self.maxEarly {
+        state.early.append(message)
+      }
+    }
   }
 
   /// Closes both streams, cancels pending tasks, and tears down the owned Data Lane.
   public func close() {
-    let teardown = state.withLock {
-      state -> (
-        tasks: [Task<Void, Never>], control: MuxStream?, video: MuxStream?, lane: ClientDataLane?, ownsLane: Bool
-      )? in
+    traceEnd("closed")
+    let teardown = state.withLock { state -> (tasks: [Task<Void, Never>], viewer: Viewer?)? in
       guard !state.closed else { return nil }
       state.closed = true
-      let info = (state.tasks, state.controlStream, state.videoStream, state.lane, state.ownsLane)
-      state.tasks.removeAll()
-      state.controlStream = nil
-      state.videoStream = nil
-      state.lane = nil
-      return info
+      defer { (state.tasks, state.viewer) = ([], nil) }
+      return (state.tasks, state.viewer)
     }
     guard let teardown else { return }
-    outboundContinuation.finish()
     for task in teardown.tasks { task.cancel() }
-    teardown.video?.cancel()
-    teardown.control?.cancel()
-    if teardown.ownsLane {
-      teardown.lane?.close()
-    }
+    teardown.viewer?.close()
     eventContinuation.finish()
   }
 
@@ -850,39 +941,9 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   private func runDial(
     remote: RemoteChannel, params: RemoteDesktopBinaryOpenParams, after last: Route?,
-    approvalTimeout: Duration, keepalive: ClientDataLane.Keepalive,
-    approveNode: (@Sendable (RDNode) async -> Bool)?
+    keepalive: ClientDataLane.Keepalive, consent: RDNodeWay.Consent?
   ) async {
     let ctx = await remote.dataLaneContext()
-    guard !isClosed else { return }
-    state.withLock { $0.hostAnswers = { await remote.answers(on: ctx.controlConnection) } }
-
-    /// Goes through a node: `last` alone, or the best there is now.
-    func openNode(
-      _ last: RDNode? = nil, original: HostRequestError, approve: @escaping @Sendable (RDNode) async -> Bool
-    ) async throws {
-      let (lane, node) = try await ClientDataLane.dialViewer(
-        via: remote, context: ctx, viewerId: viewerId, last: last, original: original, approve: approve,
-        approvalTimeout: approvalTimeout, keepalive: keepalive,
-        onAttempt: { [weak self] in
-          self?.state.withLock { if $0.dialStages.last != .dialingRelay { $0.dialStages.append(.dialingRelay) } }
-          self?.emit(.phase(.connecting, routeKind: nil))
-        },
-        onWithdrawn: { [weak self] in self?.end(.closed(reason: nil, transportDropped: false, routeKind: .rdRelay)) },
-        onClose: { [weak self] failure, ending in
-          switch ending {
-          case .lost: self?.end(.closed(reason: nil, transportDropped: true, routeKind: .rdRelay))
-          // The streams close next, after what the computer said on them before.
-          case .left: self?.state.withLock { $0.hasLeft = true }
-          case .refused: self?.end(.error(failure))
-          }
-        })
-      state.withLock {
-        $0.rdNodeName = node.name
-        $0.route = Route(way: .node(node, original))
-      }
-      await runAttached(lane: lane, params: params, ownsLane: true, fail: fail)
-    }
 
     /// Ends an attempt that got through nowhere. When the session's connection went under it, that
     /// is why, and says nothing of any way to the computer.
@@ -890,221 +951,239 @@ public final class RemoteDesktopBinarySession: Sendable {
       let connection = ctx.controlConnection
       // Where nothing was tried, nothing speaks against the connection either.
       let holds = await dialStages.isEmpty ? remote.isOn(connection) : remote.answers(on: connection)
-      // One that left the node and still answers ended the picture itself.
-      let hasLeft = state.withLock { $0.hasLeft }
-      end(holds && !hasLeft ? .error(error) : .closed(reason: nil, transportDropped: !holds, routeKind: nil))
+      end(holds ? .error(error) : .closed(reason: nil, transportDropped: true, routeKind: nil))
     }
 
     // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked community/main relay.
     if ctx.isConnected, !ctx.supportsDataLane, !ctx.isOnBlockedRdRelay {
-      let route: RemoteDesktopRouteKind = {
-        switch ctx.currentReach {
-        case .direct(let addr): addr.isPrivateLAN ? .lanDirect : .direct
-        case .relay(_, _, _, true): .ownRelay
-        case .relay(_, _, _, false): .officialRelay
-        default: .direct
-        }
-      }()
-      end(.fallbackRpc(routeKind: route))
-      return
+      log("Desktop: left to the session's connection, as the host is too old for one of its own")
+      return end(.fallbackRpc(routeKind: ctx.sessionRoute))
     }
 
     emit(.phase(.connecting, routeKind: nil))
-
-    // The node of the last picture goes before the ways that failed when it was asked. Once it has
-    // answered for good they are not tried either; any other failure starts from the top.
-    if case .node(let node, let original)? = last?.way, let approveNode {
-      let isDeclined = Mutex(false)
-      do {
-        return try await openNode(node, original: original) { node in
-          let isApproved = await approveNode(node)
-          isDeclined.withLock { $0 = !isApproved }
-          return isApproved
-        }
-      } catch is CancellationError {
-        return close()
-      } catch let failure as HostRequestError
-        where failure.code == "forbidden" || failure.dataLaneFailure?.relay.endsAttempt == true
-      {
-        return await fail(failure)
-      } catch {
-        guard !isDeclined.withLock({ $0 }), state.withLock({ !$0.hasLeft }),
-          await remote.isOn(ctx.controlConnection)
-        else {
-          return await fail(original)
-        }
+    let stages: ClientDataLane.Stages
+    do {
+      stages = try ClientDataLane.Stages(
+        via: remote, context: ctx, policy: .noCommunity, bypassP2pBackoff: params.bypassP2pBackoff,
+        keepalive: keepalive)
+    } catch {
+      return await fail(HostRequestError(code: "unavailable", message: error.localizedDescription))
+    }
+    state.withLock {
+      $0.hostAnswers = { await remote.answers(on: ctx.controlConnection) }
+      $0.readsReplaces = ctx.readsReplaces
+      $0.toReplace = params.replaces
+      $0.stages = stages
+    }
+    let node = consent.map { RDNodeWay(via: remote, context: ctx, consent: $0, last: last?.node, keepalive: keepalive) }
+    let dial = RDViewerDial(
+      RDViewerRace(ctx, ways: node == nil ? stages.ways : stages.ways.union([.node]), last: last?.way),
+      clock: ctx.clock, onRelaysTurn: { [weak self] in self?.emit(.phase(.connecting, routeKind: nil)) }
+    ) { [weak self] dial, attempt in
+      if attempt.way == .node {
+        return await node?.open(attempt, of: dial, onAttempt: { [weak self] in self?.began(.dialingRelay) })
+          ?? .failed(broke: false, why: "not_allowed")
       }
+      // Its signals go over the session's connection.
+      if attempt.way == .punch, await !remote.isOn(ctx.controlConnection) {
+        return .failed(broke: false, why: "session_offline")
+      }
+      self?.began(attempt.way.stage)
+      return await stages.open(attempt)
+    }
+    defer { dial.close() }
+    state.withLock {
+      $0.opening = Opening(clock: ctx.clock, start: ctx.clock.now(), isAgain: last != nil, stages: stages, dial: dial)
     }
 
-    let first: ClientDataLane.DialStage? = if case .stage(let stage)? = last?.way { stage } else { nil }
-    let lane: ClientDataLane
     do {
-      lane = try await ClientDataLane.dial(
-        via: remote,
-        context: ctx,
-        policy: .noCommunity,
-        first: first,
-        bypassP2pBackoff: params.bypassP2pBackoff,
-        keepalive: keepalive,
-        onStage: { [weak self] stage in
-          guard let self else { return }
-          self.state.withLock { $0.dialStages.append(stage) }
-          switch stage {
-          case .dialingDirect, .dialingRelay:
-            self.emit(.phase(.connecting, routeKind: nil))
-          case .punchingP2p:
-            self.emit(.phase(.p2p, routeKind: nil))
+      while let path = try await dial.next() {
+        do {
+          var isPunchLate = false
+          try await open(on: path, params: params) { isPunchLate = dial.settle(on: path) }
+          if isPunchLate { await stages.leftPunch() }
+          return
+        } catch let closing as Closing {
+          switch await fate(of: path, after: closing) {
+          case .lost: break
+          case .ended(let reason): return end(.closed(reason: reason, transportDropped: false, routeKind: nil))
+          case .refused(let error): return end(.error(error))
           }
         }
-      )
+        // Another way may do, or this one a moment later.
+        state.withLock { $0.viewer.take() }?.close()
+        if let node, path.way == .node {
+          let failure = path.problem() ?? RDViewerFailure(relay: path.node.map { .nodeFailed($0.name) }, ending: .lost)
+          dial.failed(path, broke: await node.isWorthAgain(after: failure), why: failure.trace)
+        } else {
+          stages.broke(path.way.stage)
+          dial.failed(path, broke: true, why: "broke")
+        }
+      }
+      try Task.checkCancellation()
+      await fail(node.map { stages.error(after: $0.failure) } ?? stages.error)
     } catch is CancellationError {
       close()
-      return
+    } catch is RDNodeWay.EndedByHost {
+      end(.closed(reason: nil, transportDropped: false, routeKind: nil))
+    } catch let failure as RDViewerFailure {
+      await fail(stages.error(after: failure))
     } catch let error as HostRequestError {
-      // Only the local failure of all earlier stages permits a dedicated attempt.
-      // No host-supplied restriction or stream rejection can trigger this path.
-      if let approveNode, error.isOfficialRelayRestricted, error.dataLaneFailure != nil {
-        let original = error
-        do {
-          try await openNode(original: original, approve: approveNode)
-        } catch let failure as HostRequestError {
-          await fail(failure)
-        } catch {
-          if Task.isCancelled { close() } else { await fail(original) }
-        }
-        return
-      }
       // Fall back to legacy RPC ONLY if an older host responded `unavailable` on an allowed path.
       if error.code == "unavailable", !ctx.isOnBlockedRdRelay {
-        let route: RemoteDesktopRouteKind = {
-          switch ctx.currentReach {
-          case .direct(let addr): addr.isPrivateLAN ? .lanDirect : .direct
-          case .relay(_, _, _, true): .ownRelay
-          case .relay(_, _, _, false): .officialRelay
-          default: .direct
-          }
-        }()
-        end(.fallbackRpc(routeKind: route))
-        return
+        end(.fallbackRpc(routeKind: ctx.sessionRoute))
+      } else if error.code == "forbidden" {
+        end(.error(error))
+      } else {
+        await fail(error.markingRemoteDesktopRelayRestrictedIfNeeded())
       }
-      await fail(error.markingRemoteDesktopRelayRestrictedIfNeeded())
-      return
     } catch {
       await fail(HostRequestError(code: "unavailable", message: error.localizedDescription))
-      return
     }
-
-    await runAttached(lane: lane, params: params, ownsLane: true, fail: fail)
   }
 
-  private func runAttached(
-    lane: ClientDataLane, params: RemoteDesktopBinaryOpenParams, ownsLane: Bool,
-    fail: (HostRequestError) async -> Void
-  ) async {
-    guard !isClosed else {
-      if ownsLane { lane.close() }
-      return
-    }
+  private func began(_ stage: ClientDataLane.DialStage) {
+    state.withLock { _ = $0.begun.insert(stage) }
+    if stage == .punchingP2p { emit(.phase(.p2p, routeKind: nil)) }
+  }
 
+  /// Opens a viewer on `path`, or throws the `Closing` that says why it did not come to one. `onLive`
+  /// runs before the picture is read, whose line in the log says what became of each way.
+  private func open(
+    on path: RDViewerDial.Path, ownsLane: Bool = true, params: RemoteDesktopBinaryOpenParams,
+    onLive: () -> Void = {}
+  ) async throws {
+    let lane = path.lane
     // Defense-in-depth fail-closed check: never stream Remote Desktop over Community Pool or main relay.
-    guard lane.routeKind.satisfies(.noCommunity) || (lane.routeKind == .rdRelay && ownsLane && rdNodeName != nil) else {
+    guard lane.routeKind.satisfies(.noCommunity) || (lane.routeKind == .rdRelay && ownsLane && path.node != nil) else {
       if ownsLane { lane.close() }
-      end(.error(ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported)))
-      return
+      throw Closing(error: ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported), hasLine: false)
     }
 
     let viewerRoute = RemoteDesktopRouteKind(dataLaneRoute: lane.routeKind)
-    let attached = state.withLock { state -> Bool in
+    var params = params
+    let isWanted = state.withLock { state -> Bool in
       guard !state.closed else { return false }
-      state.lane = lane
-      state.ownsLane = ownsLane
+      params.mode = state.mode ?? params.mode
+      params.replaces = state.readsReplaces ? state.toReplace : nil
+      if params.replaces != nil {
+        params.takeOver = false
+        state.replacing.insert(path.viewerId)
+      }
+      state.viewer = Viewer(path: path, ownsLane: ownsLane, mode: params.mode)
+      state.viewerIds.append(path.viewerId)
+      state.route = Route(way: path.way, node: path.node)
       state.routeKind = viewerRoute
-      if let stage = lane.routeKind.stage { state.route = Route(way: .stage(stage)) }
+      state.toReplace = state.toReplace ?? path.viewerId
       return true
     }
-    guard attached else { if ownsLane { lane.close() }; return }
+    guard isWanted else {
+      if ownsLane { lane.close() }
+      throw CancellationError()
+    }
 
-    let controlMeta = Self.buildControlMeta(viewerId: viewerId, params: params)
-
-    // 1. Open `rd/control` FIRST (`initWindow: 262_144`).
-    let controlStream: MuxStream
     do {
-      controlStream = try await lane.openStream(
+      // 1. Open `rd/control` FIRST (`initWindow: 262_144`).
+      let control = try await lane.openStream(
         target: .plugin(
-          pluginId: RemoteDesktopBinaryConstants.pluginId,
-          channel: RemoteDesktopBinaryConstants.controlChannel
-        ),
+          pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.controlChannel),
         initWindow: RemoteDesktopBinaryConstants.controlInitWindow,
-        meta: controlMeta
-      )
-    } catch is CancellationError {
-      close()
-      return
-    } catch let error as HostRequestError {
-      await fail(error.markingRemoteDesktopRelayRestrictedIfNeeded())
-      return
-    } catch {
-      await fail(HostRequestError(code: "unavailable", message: error.localizedDescription))
-      return
-    }
+        meta: Self.buildControlMeta(viewerId: path.viewerId, params: params))
+      let (messages, outbound) = AsyncStream.makeStream(of: RemoteDesktopViewerToHostControl.self)
+      try use(control, by: outbound)
+      // Start control reader & writer before opening `rd/video` so `session.ready` is processed immediately.
+      registerTask(Task { [weak self] in await self?.readControlLoop(control, of: path) })
+      registerTask(Task { [weak self] in await self?.write(messages, to: control) })
 
-    guard !isClosed else {
-      controlStream.cancel()
-      return
-    }
-
-    state.withLock { $0.controlStream = controlStream }
-
-    // Start control reader & writer before opening `rd/video` so `session.ready` is processed immediately.
-    let controlReadTask = Task<Void, Never> { [weak self] in
-      guard let self else { return }
-      await self.readControlLoop(controlStream, of: lane)
-    }
-    let controlWriteTask = Task<Void, Never> { [weak self] in
-      guard let self else { return }
-      await self.writeControlLoop(controlStream)
-    }
-    registerTask(controlReadTask)
-    registerTask(controlWriteTask)
-
-    // 2. Open `rd/video` SECOND on the exact same Data Lane (`initWindow: 1_048_576`).
-    let videoStream: MuxStream
-    do {
-      videoStream = try await lane.openStream(
+      // 2. Open `rd/video` SECOND on the exact same Data Lane (`initWindow: 1_048_576`).
+      let video = try await lane.openStream(
         target: .plugin(
-          pluginId: RemoteDesktopBinaryConstants.pluginId,
-          channel: RemoteDesktopBinaryConstants.videoChannel
-        ),
+          pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.videoChannel),
         initWindow: RemoteDesktopBinaryConstants.videoInitWindow,
-        meta: ["viewerId": .string(viewerId)]
-      )
+        meta: ["viewerId": .string(path.viewerId)])
+      try goLive(with: video)
+      onLive()
+      emit(.phase(.live, routeKind: viewerRoute))
+      registerTask(Task { [weak self] in await self?.readVideoLoop(video) })
+    } catch let closing as Closing {
+      throw closing
     } catch is CancellationError {
-      close()
-      return
-    } catch let error as HostRequestError {
-      await fail(error.markingRemoteDesktopRelayRestrictedIfNeeded())
-      return
+      throw CancellationError()
     } catch {
-      await fail(HostRequestError(code: "unavailable", message: error.localizedDescription))
-      return
+      // The computer may have closed the first stream meanwhile, and said why.
+      throw state.withLock { $0.viewer?.closing }
+        ?? Closing(
+          error: error as? HostRequestError
+            ?? HostRequestError(code: "unavailable", message: error.localizedDescription), hasLine: !lane.isClosed)
     }
-
-    guard !isClosed else {
-      videoStream.cancel()
-      return
-    }
-
-    state.withLock { $0.videoStream = videoStream }
-    emit(.phase(.live, routeKind: viewerRoute))
-
-    let videoReadTask = Task<Void, Never> { [weak self] in
-      guard let self else { return }
-      await self.readVideoLoop(videoStream)
-    }
-    registerTask(videoReadTask)
   }
 
-  private func readControlLoop(_ stream: MuxStream, of lane: ClientDataLane) async {
+  private func use(
+    _ control: MuxStream, by outbound: AsyncStream<RemoteDesktopViewerToHostControl>.Continuation
+  ) throws {
+    let isWanted = state.withLock { state -> Bool in
+      guard !state.closed, state.viewer != nil else { return false }
+      if let mode = state.mode, mode != state.viewer?.mode { outbound.yield(.sessionSetMode(mode)) }
+      for message in state.early { outbound.yield(message) }
+      state.viewer?.control = control
+      state.viewer?.outbound = outbound
+      return true
+    }
+    if !isWanted {
+      control.cancel()
+      throw CancellationError()
+    }
+  }
+
+  private func goLive(with video: MuxStream) throws {
+    let closing = state.withLock { state -> (any Error)? in
+      guard !state.closed, state.viewer != nil else { return CancellationError() }
+      if let closing = state.viewer?.closing { return closing }
+      state.viewer?.video = video
+      state.viewer?.isLive = true
+      state.toReplace = state.viewer?.path.viewerId
+      state.early = []
+      return nil
+    }
+    if let closing {
+      video.cancel()
+      throw closing
+    }
+  }
+
+  /// What becomes of the viewer on `path`, whose streams went with `closing`.
+  private func fate(of path: RDViewerDial.Path, after closing: Closing, isLive: Bool = false) async -> Fate {
+    let (stages, hostAnswers, readsReplaces, video) = state.withLock {
+      ($0.stages, $0.hostAnswers, $0.readsReplaces, $0.viewer?.video)
+    }
+    // The computer closes both streams for the same reason, and the line may go in between.
+    if let reason = RemoteDesktopCloseReason(closing: closing.error)
+      ?? RemoteDesktopCloseReason(closing: video?.closeError)
+    {
+      return .ended(reason)
+    }
+    let error = closing.error?.markingRemoteDesktopRelayRestrictedIfNeeded()
+    if let error, error.isOfficialRelayRestricted { return .refused(error) }
+    let problem = path.problem()
+    if let problem, let stages, !problem.isBroken {
+      // The node turned it away, which leaves one that is not open yet its other ways.
+      guard isLive else { return .lost }
+      return problem.ending == .withdrawn ? .ended(nil) : .refused(stages.error(after: problem))
+    }
+    // The computer may say with its last word that it wants this device no more.
+    if path.lane.closingReason.map({ $0 == .remoteOff || !$0.reconnects }) ?? (error?.code == "forbidden") {
+      return isLive ? .ended(nil) : .refused(error ?? HostRequestError(code: "forbidden", message: ""))
+    }
+    if let error, !closing.wasOpen, closing.hasLine, error.code != "timeout" { return .refused(error) }
+    // That word does not always get through. One that left the node, or closed the picture and not
+    // the connection, ended it if it still answers. The next viewer finds out where the computer
+    // reads whose place that takes.
+    guard !readsReplaces, problem?.ending == .left || (closing.wasOpen && closing.hasLine) else { return .lost }
+    if isLive { emit(.asking) }
+    return await hostAnswers?() ?? false ? .ended(nil) : .lost
+  }
+
+  private func readControlLoop(_ stream: MuxStream, of path: RDViewerDial.Path) async {
     var decoder = RemoteDesktopControlDecoder()
     for await event in stream.events {
       if isClosed { return }
@@ -1114,41 +1193,44 @@ public final class RemoteDesktopBinarySession: Sendable {
         guard let messages = try? decoder.push(chunk) else { continue }
         for json in messages {
           guard let msg = RemoteDesktopHostToViewerControl(json: json) else { continue }
-          if case .sessionClosed = msg {
+          if case .sessionClosed(_, let reason, _) = msg {
             state.withLock { $0.receivedServerClose = true }
+            traceEnd("\(reason)")
           }
           emit(.control(msg))
         }
       case .end:
         continue
       case .closed(let error):
-        let (hadServerClose, hasLeft, hostAnswers) = state.withLock {
-          ($0.receivedServerClose, $0.hasLeft, $0.hostAnswers)
-        }
-        if !hadServerClose {
-          if let error = error?.markingRemoteDesktopRelayRestrictedIfNeeded(), error.isOfficialRelayRestricted {
-            emit(.error(error))
-          } else {
-            // The computer may say with its last word that it wants this device no more.
-            var isOver = lane.closingReason.map { $0 == .remoteOff || !$0.reconnects } ?? (error?.code == "forbidden")
-            // That word does not always get through. One that left the node, or closed the picture and
-            // not the connection, ended it if it still answers.
-            if !isOver, hasLeft || !lane.isClosed {
-              emit(.asking)
-              isOver = await hostAnswers?() ?? false
-            }
-            let route = RemoteDesktopRouteKind(dataLaneRoute: lane.routeKind)
-            emit(.closed(reason: nil, transportDropped: !isOver, routeKind: route))
-          }
-        }
-        close()
+        await closed(path, with: Closing(error: error, wasOpen: true, hasLine: !path.lane.isClosed))
         return
       }
     }
   }
 
-  private func writeControlLoop(_ stream: MuxStream) async {
-    for await message in outboundStream {
+  private func closed(_ path: RDViewerDial.Path, with closing: Closing) async {
+    let (isOver, viewer) = state.withLock { state -> (Bool, Viewer?) in
+      guard state.viewer?.path.viewerId == path.viewerId else { return (false, nil) }
+      state.viewer?.closing = closing
+      return (state.receivedServerClose, state.viewer)
+    }
+    guard let viewer else { return }
+    if isOver { return close() }
+    guard viewer.isLive else {
+      // Where it is being opened sees to it, and need not wait for the other stream.
+      if viewer.ownsLane { path.lane.close() }
+      return
+    }
+    let route = RemoteDesktopRouteKind(dataLaneRoute: path.lane.routeKind)
+    switch await fate(of: path, after: closing, isLive: true) {
+    case .lost: end(.closed(reason: nil, transportDropped: true, routeKind: route))
+    case .ended(let reason): end(.closed(reason: reason, transportDropped: false, routeKind: route))
+    case .refused(let error): end(.error(error))
+    }
+  }
+
+  private func write(_ messages: AsyncStream<RemoteDesktopViewerToHostControl>, to stream: MuxStream) async {
+    for await message in messages {
       if isClosed || stream.isClosed { return }
       guard let encoded = try? RemoteDesktopBinaryCodec.encodeControlMessage(message.json) else { continue }
       do {
@@ -1161,17 +1243,20 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   private func readVideoLoop(_ stream: MuxStream) async {
     var decoder = RemoteDesktopVideoStreamDecoder()
+    var hasPicture = false
     for await event in stream.events {
       if isClosed { return }
       switch event {
       case .data(let chunk):
         stream.consume(chunk.count)
         guard let packets = try? decoder.push(chunk) else {
-          emit(.error(HostRequestError(code: "internal", message: "Malformed rd/video binary packet")))
-          close()
-          return
+          return end(.error(HostRequestError(code: "internal", message: "Malformed rd/video binary packet")))
         }
         for packet in packets {
+          if !hasPicture, packet.kind != .config {
+            hasPicture = true
+            tracePicture()
+          }
           emit(.video(packet))
         }
       case .end:
@@ -1187,10 +1272,38 @@ public final class RemoteDesktopBinarySession: Sendable {
     eventContinuation.yield(event)
   }
 
-  /// Says how it ended, and closes.
+  /// Says how it ended, and closes. What the computer's owner ended before is told like a picture
+  /// they end now.
   private func end(_ event: RemoteDesktopBinaryInbound) {
-    emit(event)
+    traceEnd(event.trace)
+    if case .error(let error) = event, error.isEndedByOwner {
+      emit(.closed(reason: .hostDisconnected, transportDropped: false, routeKind: nil))
+    } else {
+      emit(event)
+    }
     close()
+  }
+
+  /// Tells the log that there is a picture now.
+  private func tracePicture() {
+    let opening = state.withLock { state -> Opening? in
+      state.pictureAt = state.opening?.clock.now()
+      return state.opening
+    }
+    guard let opening, let routeKind else { return }
+    let picture: TraceLine = opening.isAgain ? "picture back" : "picture"
+    log("Desktop: \(picture) after \(ms: opening.passed) ms over \(routeKind); \(opening.ways)")
+  }
+
+  /// Tells the log how the session ended, the first time there is something to tell of that.
+  private func traceEnd(_ how: TraceLine) {
+    let (opening, pictureAt, routeKind) = state.withLock { ($0.opening.take(), $0.pictureAt, $0.routeKind) }
+    guard let opening else { return }
+    if let pictureAt, let routeKind {
+      log("Desktop: picture gone after \(ms: opening.clock.now() - pictureAt) ms over \(routeKind) (\(how))")
+    } else {
+      log("Desktop: no picture after \(ms: opening.passed) ms (\(how)); \(opening.ways)")
+    }
   }
 
   private func registerTask(_ task: Task<Void, Never>) {
@@ -1209,6 +1322,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       "mapPrimaryModifier": .bool(params.mapPrimaryModifier),
     ]
     if params.takeOver { meta["takeOver"] = .bool(true) }
+    if let replaces = params.replaces { meta["replaces"] = .string(replaces) }
     if let quality = params.quality { meta["quality"] = .string(quality.rawValue) }
     if let codec = params.codec { meta["codec"] = .string(codec.rawValue) }
     if let displayIndex = params.displayIndex { meta["displayIndex"] = .int(displayIndex) }
@@ -1223,5 +1337,60 @@ public final class RemoteDesktopBinarySession: Sendable {
     var bytes = [UInt8](repeating: 0, count: 8)
     _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
     return "rd_" + bytes.map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+extension HostRequestError {
+  /// Whether the computer turned a desktop away as somebody there had ended the one it was to take
+  /// the place of.
+  public var isEndedByOwner: Bool { code == "forbidden" && reason == "rd_owner_disconnected" }
+
+  private enum TracedCode: String, CaseIterable {
+    case busy, forbidden, `internal`, restricted, timeout, unavailable, unsupported
+    case hostOffline = "host_offline"
+  }
+
+  /// For the log, which gets none of the computer's own words.
+  fileprivate var trace: TraceLine {
+    if isEndedByOwner { return "rd_owner_disconnected" }
+    if let relay = dataLaneFailure?.relay, relay != .unavailable, relay != .failed { return relay.trace }
+    if let p2pReason, p2pReason != .unsupported { return "\(p2pReason)" }
+    return TracedCode(rawValue: code).map { "\($0)" } ?? "other"
+  }
+}
+
+extension RemoteDesktopBinaryInbound {
+  /// How a session ends with it, for the log.
+  fileprivate var trace: TraceLine {
+    switch self {
+    case .closed(let reason?, _, _): "\(reason)"
+    case .closed(nil, transportDropped: true, nil): "session_offline"
+    case .closed(nil, transportDropped: true, _): "broke"
+    case .closed: "ended_there"
+    case .error(let error): error.trace
+    case .fallbackRpc: "left to the session's connection"
+    case .phase, .control, .video, .asking: "closed"
+    }
+  }
+}
+
+extension RemoteDesktopViewerToHostControl {
+  /// Whether it holds for whichever viewer shows the desktop, and not just for the picture of one.
+  fileprivate var isSetting: Bool {
+    switch self {
+    case .videoPause, .sessionSetQuality, .sessionSelectDisplay, .sessionSetMode, .sessionSetLocalCursor: true
+    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionPing: false
+    }
+  }
+}
+
+extension RemoteChannel.DataLaneContext {
+  /// The route of a picture that goes over the session's own connection.
+  fileprivate var sessionRoute: RemoteDesktopRouteKind {
+    switch currentReach {
+    case .direct(let address): address.isPrivateLAN ? .lanDirect : .direct
+    case .relay(_, _, _, let isOwn): isOwn ? .ownRelay : .officialRelay
+    default: .direct
+    }
   }
 }

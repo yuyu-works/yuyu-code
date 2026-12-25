@@ -75,6 +75,9 @@ struct RemoteDesktopView: View {
       if next == .inactive { stream.releaseInput() }
       stream.setSceneActive(next != .background)
     }
+    .onChange(of: host.app?.networkChanges) { _, _ in
+      stream.networkChanged()
+    }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.pendingNodeName != nil { disconnectAndClose() }
     }
@@ -449,7 +452,7 @@ struct RemoteDesktopView: View {
         .multilineTextAlignment(.center)
       VStack(alignment: .leading, spacing: 8) {
         Text(
-          "Direct and P2P are unavailable. This sponsored node can forward your end-to-end encrypted video. It sees connection addresses, times and traffic volume, but cannot see your screen.",
+          "When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.",
           tableName: "Yuyu")
         Text(
           "To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.", tableName: "Yuyu")
@@ -458,7 +461,7 @@ struct RemoteDesktopView: View {
       .foregroundStyle(.white.opacity(0.85))
       .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 12) {
-        cardButton(Text("Cancel"), action: disconnectAndClose)
+        cardButton(Text("Don’t use")) { stream.declineNode() }
         cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) { stream.resolveNodeApproval(true) }
       }
     }
@@ -606,7 +609,7 @@ struct RemoteDesktopView: View {
   private func closeReasonText(_ reason: RemoteDesktopCloseReason) -> String {
     switch reason {
     case .hostDisconnected:
-      String(localized: "Disconnected from \(host.displayName).")
+      HostMessage("rd_owner_disconnected").text ?? String(localized: "Disconnected from \(host.displayName).")
     case .kickedByOwner:
       String(localized: "Session was ended on \(host.displayName).")
     case .pluginStopped:

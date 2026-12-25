@@ -8,7 +8,8 @@ import { mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { t, tEnglish } from './i18n'
 import type { Logger } from './log'
-import { GITHUB_SOURCE, releaseFileUrl, SourceRun } from './update-sources'
+import { downloadAlongSources, type DownloadProgress, type SourcesJob } from './update-retry'
+import { releaseFileUrl, type SourceRun } from './update-sources'
 import { errorMessage } from './update-state'
 
 /** The disk image an update file lists, with the base64 SHA-512 it must have. */
@@ -21,7 +22,7 @@ export interface DiskImage {
 export type DownloadFile = (
   url: string,
   destination: string,
-  options: { signal: AbortSignal; onProgress(percent: number): void; sha512?: string },
+  options: { signal: AbortSignal; onProgress(progress: DownloadProgress): void; sha512?: string },
 ) => Promise<void>
 
 export interface DiskImageJob {
@@ -34,10 +35,10 @@ export interface DiskImageJob {
   download: DownloadFile
   /** Stops the whole download: the user's cancel. */
   signal: AbortSignal
-  /** GitHub only was chosen, which sends nothing more to another source. */
-  githubOnly(): boolean
-  /** Hands over what stops the attempt now running, or null when none can be stopped. */
-  setLeave(leave: (() => void) | null): void
+  /** Aborted once GitHub only is chosen, which sends nothing more to another source. */
+  githubOnly: AbortSignal
+  /** Resolves once the first bytes of the file at `url` come; rejects with why they do not. */
+  ask(url: string, signal: AbortSignal): Promise<void>
   progress(percent: number): void
   log: Logger
 }
@@ -97,10 +98,9 @@ async function keptMatches(file: string, sha512: string, log: Logger): Promise<b
 }
 
 /**
- * Downloads the disk image from each source in turn, starting with the one that answered the
- * check: a source that cannot be reached, fails, makes no progress for the list's stall time or
- * gives bytes other than the listed ones hands the same version on to the next. Resolves with the
- * path of a file that matched; rejects once no source is left.
+ * Downloads the disk image from the sources of the check, moving between them as
+ * `downloadAlongSources` does. Resolves with the path of a file that matched; rejects once no
+ * source is left.
  */
 export async function downloadDiskImage(job: DiskImageJob): Promise<string> {
   const { image, folder, log } = job
@@ -113,15 +113,12 @@ export async function downloadDiskImage(job: DiskImageJob): Promise<string> {
     return final
   }
   const partial = `${final}.part`
-  let run = job.run
-  for (;;) {
-    if (job.githubOnly() && !run.githubOnly) run = SourceRun.githubOnly(run.stallMs)
+  const downloadOnce: SourcesJob<string>['attempt'] = async (run, { signal, onProgress }) => {
     const { current: source, stallMs } = run
     const attempt = new AbortController()
     const stop = (): void => attempt.abort()
-    job.signal.addEventListener('abort', stop, { once: true })
+    signal.addEventListener('abort', stop, { once: true })
     let stalled = false
-    let left = false
     let maxPercent = 0
     let finalized = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -132,14 +129,6 @@ export async function downloadDiskImage(job: DiskImageJob): Promise<string> {
         attempt.abort()
       }, timeoutMs)
     }
-    job.setLeave(
-      source === GITHUB_SOURCE
-        ? null
-        : () => {
-            left = true
-            attempt.abort()
-          },
-    )
     log.info(`Downloading ${image.name} from ${source.id}`)
     watch()
     try {
@@ -148,7 +137,8 @@ export async function downloadDiskImage(job: DiskImageJob): Promise<string> {
         sha512: image.sha512,
         // Reset the stall timer only when progress actually advances; after 100% keep a bounded
         // finalization guard until the download stream resolves.
-        onProgress: (percent) => {
+        onProgress: (progress) => {
+          const { percent } = progress
           if (Number.isFinite(percent)) {
             if (percent >= 100) {
               if (!finalized) {
@@ -160,35 +150,28 @@ export async function downloadDiskImage(job: DiskImageJob): Promise<string> {
               watch(stallMs)
             }
           }
+          onProgress(progress)
           job.progress(percent)
         },
       })
       clearTimeout(timer)
       if ((await sha512Of(partial)) !== image.sha512) throw new ChecksumMismatch()
       await rename(partial, final)
-      return final
+      return { ok: true, value: final }
     } catch (error) {
       await rm(partial, { force: true })
-      if (job.signal.aborted) throw error
-      if (left) {
-        log.info(`Moving the download from ${source.id} to GitHub, now the only source`)
-        continue
-      }
-      const reason = stalled
-        ? `no progress for ${stallMs / 1000} s`
-        : error instanceof ChecksumMismatch
-          ? error.log
-          : errorMessage(error)
-      const next = run.next()
-      if (!next) {
-        log.warn(`Could not download from ${source.id}: ${reason}; no source is left`)
-        throw stalled ? new Error(t('updater.stalled', { seconds: stallMs / 1000 })) : error
-      }
-      log.warn(`Could not download from ${source.id}: ${reason}; moving on to ${next.id}`)
+      return { ok: false, error, stalled }
     } finally {
-      job.setLeave(null)
       clearTimeout(timer)
-      job.signal.removeEventListener('abort', stop)
+      signal.removeEventListener('abort', stop)
     }
   }
+  return downloadAlongSources({
+    run: job.run,
+    signal: job.signal,
+    githubOnly: job.githubOnly,
+    attempt: downloadOnce,
+    ask: (source, signal) => job.ask(releaseFileUrl(source, job.version, image.name), signal),
+    log,
+  })
 }
