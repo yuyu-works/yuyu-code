@@ -486,9 +486,13 @@ public enum AgentProviderRouting {
     let fallbackValue = hasUsableEffortChoices(fallbackOption) ? fallbackOption?.stringValue : nil
     let currentVal = pickedValue ?? fallbackValue
     let harness = harnessId(of: agentId)
+    let knownKey =
+      harness == "opencode"
+      ? encodeProviderModelChoice(providerId: providerView.providerId, modelId: providerView.model)
+      : providerView.model
     if harness != "deepseek",
       modelMeta?.reasoningLevels?.isEmpty != false,
-      var known = knownLevels?[providerView.model],
+      var known = knownLevels?[knownKey],
       hasUsableEffortChoices(known),
       let choices = known.choices, !choices.isEmpty
     {
@@ -500,14 +504,18 @@ public enum AgentProviderRouting {
     guard let optionId = effortOptionId(for: harness) else { return fallbackOption }
     let levels = effortLevels(for: harness, model: modelMeta)
     guard !levels.isEmpty else { return nil }
-    let carried = carriedEffort(levels: levels, current: currentVal)
+    let offered =
+      harness == "opencode" && !levels.contains("default") ? ["default"] + levels : levels
+    let carried = carriedEffort(levels: offered, current: currentVal)
     let chosen =
       carried
-      ?? (levels.contains("medium")
-        ? "medium"
-        : (levels.first(where: { !nonTunableEffortValues.contains($0) }) ?? levels[0]))
+      ?? (offered.contains("default")
+        ? "default"
+        : offered.contains("medium")
+          ? "medium"
+          : (offered.first(where: { !nonTunableEffortValues.contains($0) }) ?? offered[0]))
     let optionName = harness == "codex" ? "Reasoning effort" : harness == "pi" ? "Thinking" : "Effort"
-    let choices = levels.map { level in
+    let choices = offered.map { level in
       let title = harness == "pi" ? "Thinking: \(level)" : level.prefix(1).uppercased() + level.dropFirst()
       return ConfigOption.Choice(value: level, name: title)
     }

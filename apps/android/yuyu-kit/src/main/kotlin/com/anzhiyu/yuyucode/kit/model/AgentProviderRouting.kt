@@ -439,8 +439,13 @@ object AgentProviderRouting {
         val fallbackValue = if (hasUsableEffortChoices(fallbackOption)) fallbackOption?.stringValue else null
         val currentVal = pickedValue ?: fallbackValue
         val harness = harnessId(agentId)
+        val knownKey = if (harness == "opencode") {
+            encodeProviderModelChoice(providerView.providerId, providerView.model)
+        } else {
+            providerView.model
+        }
         if (harness != "deepseek" && modelMeta?.reasoningLevels.isNullOrEmpty()) {
-            val known = knownLevels?.get(providerView.model)
+            val known = knownLevels?.get(knownKey)
             if (known != null && hasUsableEffortChoices(known)) {
                 val values = known.choices.orEmpty().map { it.value }
                 val carried = carriedEffort(values, currentVal) ?: known.stringValue ?: values.first()
@@ -450,18 +455,23 @@ object AgentProviderRouting {
         val optionId = effortOptionId(harness) ?: return fallbackOption
         val levels = effortLevels(harness, modelMeta)
         if (levels.isEmpty()) return null
-        val carried = carriedEffort(levels, currentVal)
-        val chosen = carried ?: if ("medium" in levels) {
-            "medium"
+        val offered = if (harness == "opencode" && "default" !in levels) {
+            listOf("default") + levels
         } else {
-            levels.firstOrNull { it !in nonTunableEffortValues } ?: levels.first()
+            levels
+        }
+        val carried = carriedEffort(offered, currentVal)
+        val chosen = carried ?: when {
+            "default" in offered -> "default"
+            "medium" in offered -> "medium"
+            else -> offered.firstOrNull { it !in nonTunableEffortValues } ?: offered.first()
         }
         val optionName = when (harness) {
             "codex" -> "Reasoning effort"
             "pi" -> "Thinking"
             else -> "Effort"
         }
-        val choices = levels.map { level ->
+        val choices = offered.map { level ->
             val title = if (harness == "pi") {
                 "Thinking: $level"
             } else {

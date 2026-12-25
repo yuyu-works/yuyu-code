@@ -401,16 +401,16 @@ class ModelChoiceLabelTest {
             AgentProviderRouting.encodeProviderModelChoice("prov-multi", "oc-custom"),
         )
         assertEquals("effort", ocCustom?.id)
-        assertEquals(listOf("none", "minimal", "high"), ocCustom?.choices?.map { it.value })
-        assertEquals("minimal", ocCustom?.stringValue)
+        assertEquals(listOf("default", "none", "minimal", "high"), ocCustom?.choices?.map { it.value })
+        assertEquals("default", ocCustom?.stringValue)
 
         val ocDefault = state.selectableEffortOption(
             "opencode",
             AgentProviderRouting.encodeProviderModelChoice("prov-multi", "oc-default"),
         )
         assertEquals("effort", ocDefault?.id)
-        assertEquals(listOf("low", "medium", "high", "max"), ocDefault?.choices?.map { it.value })
-        assertEquals("medium", ocDefault?.stringValue)
+        assertEquals(listOf("default", "low", "medium", "high", "max"), ocDefault?.choices?.map { it.value })
+        assertEquals("default", ocDefault?.stringValue)
 
         val dsCustom = state.selectableEffortOption(
             "deepseek",

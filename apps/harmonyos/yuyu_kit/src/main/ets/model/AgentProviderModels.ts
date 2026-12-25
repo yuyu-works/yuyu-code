@@ -882,7 +882,11 @@ export function resolveProviderEffortOption(
   const hasExplicitLevels =
     modelMeta !== undefined && modelMeta.reasoningLevels !== undefined && modelMeta.reasoningLevels.length > 0;
   if (harness !== 'deepseek' && !hasExplicitLevels && knownLevels !== undefined) {
-    const known = knownLevels[providerView.model];
+    const knownKey =
+      harness === 'opencode'
+        ? encodeProviderModelChoice(providerView.providerId, providerView.model)
+        : providerView.model;
+    const known = knownLevels[knownKey];
     if (known !== undefined && hasUsableEffortChoices(known)) {
       const values: string[] = [];
       for (let i = 0; i < known.choices.length; i++) {
@@ -908,16 +912,20 @@ export function resolveProviderEffortOption(
   if (optionId === null) return fallbackOption;
   const levels = providerModelEffortLevels(harness, modelMeta);
   if (levels.length === 0) return undefined;
-  const carried = carriedEffort(levels, currentVal);
+  const offered: string[] =
+    harness === 'opencode' && !levels.includes('default') ? ['default'].concat(levels) : levels;
+  const carried = carriedEffort(offered, currentVal);
   const chosen =
     carried ??
-    (levels.includes('medium')
-      ? 'medium'
-      : (levels.find((l: string): boolean => !NON_TUNABLE_EFFORT_VALUES.includes(l)) ?? levels[0]));
+    (offered.includes('default')
+      ? 'default'
+      : offered.includes('medium')
+        ? 'medium'
+        : (offered.find((l: string): boolean => !NON_TUNABLE_EFFORT_VALUES.includes(l)) ?? offered[0]));
   const optionName = harness === 'codex' ? 'Reasoning effort' : harness === 'pi' ? 'Thinking' : 'Effort';
   const choices: ConfigChoice[] = [];
-  for (let i = 0; i < levels.length; i++) {
-    const lvl = levels[i];
+  for (let i = 0; i < offered.length; i++) {
+    const lvl = offered[i];
     const title = harness === 'pi'
       ? `Thinking: ${lvl}`
       : `${lvl.charAt(0).toUpperCase()}${lvl.slice(1)}`;

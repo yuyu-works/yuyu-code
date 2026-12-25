@@ -11,6 +11,8 @@ import {
   BOT_TOOLS_FOLD_LIMIT,
   botToolKindLabel,
   folderTrustTitleText,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
   handoffTargetDisplay,
   handoffTitleText,
   ASKED_ACCESS_FOLD_LIMIT,
@@ -1446,11 +1448,17 @@ export struct RequestDock {
   }
 
   private botChangeSummaryFor(entry: BotChangeEntry): BotChangeSummary {
+    const opts = this.store.agentOptionsByHost !== undefined ? (this.store.agentOptionsByHost[this.hostId] ?? []) : [];
+    const provs = this.store.hostProvidersByHost !== undefined ? (this.store.hostProvidersByHost[this.hostId] ?? []) : [];
     return analyzeBotChange(
       entry,
       this.lang,
       (id: string): string => this.store.agentNameForHost(this.hostId, id),
       (g: BotGrant): string => this.botChangeGrantSummary(g),
+      (agentId: string, model: string | undefined): string | null =>
+        formatModelChoiceLabel(agentId, model, opts, provs),
+      (agentId: string, model: string | undefined, effort: string | undefined): string | null =>
+        formatEffortChoiceLabel(agentId, model, effort, opts, provs),
     );
   }
 

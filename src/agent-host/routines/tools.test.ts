@@ -1504,7 +1504,7 @@ describe('RoutineTools Model API kettu-provider:* model validation (#8363)', () 
     expect(delInherited.isError).toBeUndefined()
     expect(asks[1]?.routine.model).toBe('deepseek-chat')
     expect(asks[1]?.routine.model).not.toContain('kettu-provider:')
-    expect(asks[1]?.routine.effort).toBe('Thinking: high')
+    expect(asks[1]?.routine.effort).toBe('High')
 
     const delDetached = await tools.call(caller, DELETE_ROUTINE, { routine: detachedRoutine.id })
     expect(delDetached.isError).toBeUndefined()

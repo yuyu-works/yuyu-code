@@ -5,6 +5,7 @@ import { workerOfSummary } from '@shared/bot-worker'
 import { useSessionLevelName } from '@renderer/features/session/composer/level-name'
 import { useModelName } from '@renderer/features/sidebar/use-model-name'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -37,8 +38,9 @@ export function useRequestWorker(
   )
   const effort = useSessionLevelName({ summaryEffort: summary?.effort, config })
   const agentId = summary?.agentId ?? request.agentId
+  const options = useAgentOptionsStore((s) => optionsOn(s, hostId)[agentId])
   const named = useModelName(summary && !summary.provider ? summary : null)
   const kept = agentId === request.agentId ? request.model : null
   const model = named ?? (summary && workerOfSummary(summary).model) ?? kept
-  return { agentId, model: formatBotModelDisplay(model, providers), effort }
+  return { agentId, model: formatBotModelDisplay(model, providers, options), effort }
 }
