@@ -212,12 +212,9 @@ const runSubmodule = (cwd: string, ...args: string[]): string =>
  * the tip that a shallow clone gets, or one of a branch that was deleted since.
  */
 async function pinSubmodule(repoDir: string, how: 'shallow' | 'deleted'): Promise<void> {
-  const library = await initCommittedRepo(path.join(path.dirname(repoDir), 'library'))
+  const library = await initCommittedRepo(path.join(path.dirname(repoDir), 'library.git'))
   runGit(library, 'switch', '-q', '-c', 'pinned')
-  const args = ['commit', '-q', '--allow-empty', '-m', 'pinned']
-  // What a project is pinned to is older than its clones.
-  const env = { ...process.env, ...GIT_ENV, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' }
-  execFileSync('git', args, { cwd: library, env })
+  runGit(library, 'commit', '-q', '--allow-empty', '-m', 'pinned')
   const pin = runGit(library, 'rev-parse', 'HEAD')
   if (how === 'shallow') runGit(library, 'commit', '-q', '--allow-empty', '-m', 'newer')
   runGit(library, 'switch', '-q', 'main')
@@ -228,7 +225,8 @@ async function pinSubmodule(repoDir: string, how: 'shallow' | 'deleted'): Promis
   const setting = (name: string, value: string) =>
     runGit(repoDir, 'config', '-f', '.gitmodules', `submodule.part.${name}`, value)
   setting('path', 'part')
-  setting('url', `file://${library}`)
+  // Git leaves the end of this out where it writes down what it fetched.
+  setting('url', `file://${library}/`)
   if (how === 'shallow') setting('shallow', 'true')
   runGit(repoDir, 'add', '.gitmodules')
   runGit(repoDir, 'update-index', '--add', '--cacheinfo', `160000,${pin},part`)
@@ -236,6 +234,36 @@ async function pinSubmodule(repoDir: string, how: 'shallow' | 'deleted'): Promis
   runGit(repoDir, 'push', '-q', 'origin', 'feature')
   runGit(repoDir, 'switch', '-q', 'main')
 }
+
+/** Ways for a submodule to get a commit that is not pushed, two of them from a clone `beside`. */
+const UNPUSHED: [string, (part: string, beside: string) => void][] = [
+  [
+    'pulled from a folder that is gone',
+    (part, beside) => {
+      runGit(part, 'pull', '-q', beside, 'topic')
+    },
+  ],
+  [
+    'fetched by its id from a folder that is gone',
+    (part, beside) => {
+      const oid = runGit(beside, 'rev-parse', 'topic')
+      runGit(part, 'fetch', '-q', beside, oid)
+      runGit(part, 'checkout', '-q', oid)
+    },
+  ],
+  [
+    // By the second update git has it, and still writes down that it fetched it from the remote.
+    'made there and checked out again by an update',
+    (part) => {
+      const outer = path.dirname(part)
+      runGit(part, 'commit', '-q', '--allow-empty', '-m', 'only here')
+      const oid = runGit(part, 'rev-parse', 'HEAD')
+      runSubmodule(outer, 'update')
+      runGit(outer, 'update-index', '--cacheinfo', `160000,${oid},part`)
+      runSubmodule(outer, 'update')
+    },
+  ],
+]
 
 describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7596)', () => {
   it('creates a single-repo worktree for the target sub-repo in a multi-repo project without touching sibling repos', async () => {
@@ -1065,27 +1093,41 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     30_000,
   )
 
-  it('keeps a commit that is made in a pinned submodule and not pushed', async () => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-pinned-work-'))
-    try {
-      const { repoDir, exec, worktrees, prepared } = await makeSingleAutoFixSetup(tmp, (project) =>
-        pinSubmodule(project, 'shallow'),
-      )
-      runSubmodule(prepared.workPath, 'update', '--init')
-      const part = path.join(prepared.workPath, 'part')
-      await writeFile(path.join(part, 'only-here.txt'), 'only here\n')
-      runGit(part, 'add', 'only-here.txt')
-      runGit(part, 'commit', '-q', '-m', 'work in part')
+  it.each(UNPUSHED)(
+    'keeps a commit in a pinned submodule that was %s',
+    async (_how, get) => {
+      const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-pinned-work-'))
+      try {
+        const setup = await makeSingleAutoFixSetup(tmp, (repoDir) =>
+          pinSubmodule(repoDir, 'shallow'),
+        )
+        const { workPath, worktreeRecord } = setup.prepared
+        runSubmodule(workPath, 'update', '--init')
+        const part = path.join(workPath, 'part')
+        const gitDir = runGit(part, 'rev-parse', '--absolute-git-dir')
+        const beside = path.join(tmp, 'beside')
+        runGit(tmp, 'clone', '-q', path.join(tmp, 'library.git'), beside)
+        runGit(beside, 'switch', '-q', '-c', 'topic', runGit(part, 'rev-parse', 'HEAD'))
+        const args = ['commit', '-q', '--allow-empty', '-m', 'from long ago']
+        const env = { ...process.env, ...GIT_ENV, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' }
+        execFileSync('git', args, { cwd: beside, env })
+        get(part, beside)
+        await rm(beside, { recursive: true })
+        const oid = runGit(part, 'rev-parse', 'HEAD')
+        await writeFile(path.join(workPath, 'partial.txt'), 'partial attempt\n')
 
-      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+        await cleanupAutoFixWorkspace(setup.worktrees, setup.prepared, setup.exec, PLATFORM)
 
-      expect(await isThere(path.join(part, 'only-here.txt'))).toBe(true)
-      expect(runGit(part, 'log', '-1', '--format=%s')).toBe('work in part')
-      expect(listLocalBranches(repoDir)).toContain(prepared.worktreeRecord!.branch)
-    } finally {
-      await rm(tmp, { recursive: true, force: true })
-    }
-  }, 15_000)
+        expect(await isThere(gitDir)).toBe(true)
+        expect(runGit(gitDir, '--git-dir=.', '--work-tree=.', 'cat-file', '-t', oid)).toBe('commit')
+        expect(await isThere(path.join(workPath, 'partial.txt'))).toBe(true)
+        expect(listLocalBranches(setup.repoDir)).toContain(worktreeRecord!.branch)
+      } finally {
+        await rm(tmp, { recursive: true, force: true })
+      }
+    },
+    15_000,
+  )
 
   it('distinguishes genuine detached HEAD from non-git directories in git-ops diagnostics', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7476-errors-'))

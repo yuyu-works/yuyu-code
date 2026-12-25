@@ -50,6 +50,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   const ownKeys = new Set(own.map((item) => pathKey(item.path, platform)))
   /** Where git keeps what it has of each worktree that goes: it drops that too, if only later. */
   const doomedGitDirs = new Set<string>()
+  /** Those of the worktrees in `own` alone, and not of one that somebody put in there. */
+  const ownGitDirs: string[] = []
   const isDotGit = (name: string): boolean =>
     (platform === 'linux' ? name : name.toLowerCase()) === '.git'
 
@@ -131,17 +133,30 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   /**
    * What came from the remote of a clone besides its branches, if HEAD was only moved since. The tags,
    * when all of them came with the clone: one made there may have a commit alone. And the commit that
-   * HEAD is at, such as the one a submodule is pinned to, when it is older than the clone: a newer one
-   * may be from another worktree of the clone that is gone, and its log with it.
+   * a submodule of `own` is at, when git wrote down that it fetched it by its id from there, as it does
+   * for a pinned one that no branch has: that would keep a folder after every failed round. Git writes
+   * the same of a commit it already had, so the log has to show that none was made there. One fetched
+   * from elsewhere looks no different after `git submodule update`.
    */
   const cameAlong = async (gitDir: string): Promise<string[]> => {
     const moves = await readRefLog(p.join(gitDir, 'logs', 'HEAD'))
     if (!moves?.[0]?.why.startsWith('clone: ')) return []
     if (!moves.every(({ why }) => MOVED_ONLY_RE.test(why))) return []
+    const known: string[] = []
     const tags = await readdir(p.join(gitDir, 'refs', 'tags')).catch(() => null)
-    const { to } = moves.at(-1)!
-    const made = parseInt(await askGitDir(gitDir, 'rev-list', '-1', '--timestamp', to), 10)
-    return [...(tags?.length === 0 ? ['--tags'] : []), ...(made < moves[0].at ? [to] : [])]
+    // A clone writes its log after this file. Git may have packed a tag made there since.
+    const packed = await stat(p.join(gitDir, 'packed-refs')).catch(() => null)
+    const packedAt = Math.floor((packed?.mtimeMs ?? Infinity) / 1000)
+    if (tags?.length === 0 && packedAt <= moves[0].at) known.push('--tags')
+    if (ownGitDirs.some((dir) => isInside(gitDir, dir, platform))) {
+      const { to } = moves.at(-1)!
+      const url = (await askGitDir(gitDir, 'ls-remote', '--get-url', 'origin')).trim()
+      // As git writes it down: without a user, a password, and slashes or `.git` at the end.
+      const from = url.replace(/^([^:/]+:\/\/)?[^@/]*@/, '$1').replace(/(?:\.git)?\/*$/, '')
+      const fetched = await readFile(p.join(gitDir, 'FETCH_HEAD'), 'utf8').catch(() => '')
+      if (fetched.split('\n').includes(`${to}\t\t'${to}' of ${from}`)) known.push(to)
+    }
+    return known
   }
 
   /** Whether it is a mirror of its remote that nothing was put in since. */
@@ -207,6 +222,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     try {
       const { gitDir, commonDir } = await gitDirsOf(folder)
       doomedGitDirs.add(gitDir)
+      ownGitDirs.push(gitDir)
       if (await hidesChange(folder, commonDir)) return { path: folder, reason: 'uncommitted' }
     } catch (error) {
       return { path: folder, reason: 'unknown', cause: messageOf(error) }

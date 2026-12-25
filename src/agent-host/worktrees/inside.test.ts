@@ -60,6 +60,15 @@ const hasCommit = (gitDir: string, oid: string): boolean => {
   }
 }
 
+/** The commit that a repository is at, or null when git does not have it or cannot tell. */
+const commitAt = (folder: string): string | null => {
+  try {
+    return git(folder, 'rev-parse', '--verify', '-q', 'HEAD^{commit}')
+  } catch {
+    return null
+  }
+}
+
 async function commit(cwd: string, file: string, text = `${file}\n`): Promise<void> {
   await writeFile(path.join(cwd, file), text)
   git(cwd, 'add', file)
@@ -248,6 +257,14 @@ function tagOffBranch(origin: string): void {
   git(origin, 'tag', 'v1', commitOffBranch(origin))
 }
 
+/** Has a clone fetch such a commit by its id, as git does when a submodule is pinned to one. */
+function goOffBranch(folder: string, origin: string): string {
+  const oid = commitOffBranch(origin)
+  git(folder, 'fetch', '-q', 'origin', oid)
+  git(folder, 'checkout', '-q', oid)
+  return folder
+}
+
 /** Puts something in the worktree, and tells the folder it is in. */
 type Put = (work: Work) => Promise<string> | string
 
@@ -267,6 +284,15 @@ async function cloneWithTag(work: Work): Promise<string> {
   git(folder, 'tag', 'before-cleanup')
   git(folder, 'reset', '-q', '--hard', 'origin/main')
   git(folder, 'pack-refs', '--all')
+  return folder
+}
+
+/** A clone with a stash that only a tag has. */
+async function cloneWithStash(work: Work): Promise<string> {
+  const folder = clone(work, 'copy')
+  await appendFile(path.join(folder, 'a.txt'), 'only here\n')
+  git(folder, 'tag', 'before-cleanup', git(folder, 'stash', 'create'))
+  git(folder, 'checkout', '-q', '--', 'a.txt')
   return folder
 }
 
@@ -351,38 +377,48 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
       return folder
     },
   ],
+  ['a clone with a stash that only a tag has', 'unpushed', cloneWithStash],
   [
-    'a clone with a stash that only a tag has',
+    'such a clone in which git packed the tag',
     'unpushed',
     async (work) => {
-      const folder = clone(work, 'copy')
-      await appendFile(path.join(folder, 'a.txt'), 'only here\n')
-      git(folder, 'tag', 'before-cleanup', git(folder, 'stash', 'create'))
-      git(folder, 'checkout', '-q', '--', 'a.txt')
+      const folder = await cloneWithStash(work)
+      git(folder, 'pack-refs', '--all')
+      // Later than the second in which the clone was made.
+      const later = Date.now() / 1000 + 2
+      await utimes(path.join(folder, '.git', 'packed-refs'), later, later)
       return folder
     },
   ],
   [
-    'a clone at a commit made in a worktree of it that is gone',
+    'a clone at an old commit pulled from a folder that is gone',
     'unpushed',
     async (work) => {
       const folder = clone(work, 'copy')
       const beside = path.join(dir, `beside-${made}`)
-      git(folder, 'worktree', 'add', '-q', '--detach', beside)
-      await commit(beside, 'new.txt')
-      git(folder, 'checkout', '-q', git(beside, 'rev-parse', 'HEAD'))
-      git(folder, 'worktree', 'remove', beside)
+      git(dir, 'clone', '-q', work.origin, beside)
+      gitLongAgo(beside, 'commit', '-q', '--allow-empty', '-m', 'only here')
+      git(folder, 'pull', '-q', beside, 'main')
+      await rm(beside, { recursive: true })
       return folder
     },
   ],
   [
-    'a clone with a commit on no branch that has an old date',
+    // That git fetched it from there counts for a submodule of the worktree itself alone.
+    'a clone at a commit that no branch there has',
     'unpushed',
-    (work) => {
-      const folder = clone(work, 'copy')
-      git(folder, 'switch', '-q', '--detach')
-      gitLongAgo(folder, 'commit', '-q', '--allow-empty', '-m', 'only here')
-      return folder
+    (work) => goOffBranch(clone(work, 'copy'), work.origin),
+  ],
+  [
+    'a worktree whose submodule is at such a commit',
+    'unpushed',
+    ({ at, inside, origin }) => {
+      const nested = path.join(inside, 'nested')
+      git(at, 'worktree', 'add', '-q', '-b', 'nested', nested)
+      git(nested, 'submodule', '--quiet', 'add', origin, 'part')
+      const part = goOffBranch(path.join(nested, 'part'), origin)
+      git(nested, 'commit', '-q', '-a', '-m', 'add part')
+      return part
     },
   ],
   [
@@ -500,17 +536,6 @@ const ELSEWHERE_TOO: [string, Put][] = [
     },
   ],
   [
-    // As the one a submodule is pinned to may be.
-    'a clone at a commit that no branch there has',
-    (work) => {
-      const folder = clone(work, 'copy')
-      const pin = commitOffBranch(work.origin)
-      git(folder, 'fetch', '-q', 'origin', pin)
-      git(folder, 'checkout', '-q', pin)
-      return folder
-    },
-  ],
-  [
     // So is the commit in its submodule, which is not pushed.
     'a clone whose .git folder is elsewhere',
     async (work) => {
@@ -561,9 +586,11 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
   it.each(ONLY_HERE)('stays with %s inside', async (_what, reason, put) => {
     const work = await makeWork(names)
     const folder = await put(work)
+    const head = commitAt(folder)
     const found = { path: folder, reason }
     await expect(cleanUp(work)).rejects.toMatchObject({ code: 'conflict', found })
     expect(await isThere(folder)).toBe(true)
+    expect(commitAt(folder)).toBe(head)
     await expectWhole(work)
   })
 
@@ -572,9 +599,11 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
     async (_what, reason, put) => {
       const work = await makeWork(names)
       const folder = await put(work)
+      const head = commitAt(folder)
       const found = { path: folder, reason }
       await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'conflict', found })
       expect(await isThere(folder)).toBe(true)
+      expect(commitAt(folder)).toBe(head)
       await expectWhole(work)
     },
   )
