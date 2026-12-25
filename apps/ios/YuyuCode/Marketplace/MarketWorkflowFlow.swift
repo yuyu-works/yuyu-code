@@ -31,6 +31,8 @@ struct WorkflowShape {
   }
 
   func name(_ stepId: String) -> String { workflow.shownName(stepId) }
+
+  func outcome(_ stepId: String, _ name: String) -> String { workflow.shownOutcome(stepId, name) }
 }
 
 // MARK: The row
@@ -346,11 +348,12 @@ struct MarketFlowNotes: View {
     for back in shape.backs {
       let from = shape.name(back.from.id)
       let to = shape.name(back.to)
+      let outcome = shape.outcome(back.from.id, back.outcome)
       let text =
         back.outcome.isEmpty
         ? AttributedString(localized: "**\(from)** can send it back to **\(to)**, up to \(back.limit) times.")
         : AttributedString(
-          localized: "**\(from)** can send it back to **\(to)** (\(back.outcome)), up to \(back.limit) times.")
+          localized: "**\(from)** can send it back to **\(to)** (\(outcome)), up to \(back.limit) times.")
       lines.append((.reply, Self.strong(text)))
     }
     if reviews, !shape.reviews.isEmpty {
@@ -360,7 +363,8 @@ struct MarketFlowNotes: View {
       lines.append((.eye, Self.strong(text)))
     }
     for drop in shape.drops {
-      let text = AttributedString(localized: "**\(shape.name(drop.from.id))** can end the task: \(drop.outcome).")
+      let outcome = shape.outcome(drop.from.id, drop.outcome)
+      let text = AttributedString(localized: "**\(shape.name(drop.from.id))** can end the task: \(outcome).")
       lines.append((.stop, Self.strong(text)))
     }
     return lines.map { (icon: $0.0, text: $0.1) }
@@ -451,7 +455,9 @@ private struct MarketStepChart: View {
         ForEach(layout.outs) { out in
           VStack(spacing: 4) {
             MarketFlowEndMark(stop: true)
-            Text(out.outcomes.formatted(.list(type: .or).locale(ShownLanguage.locale)))
+            Text(
+              out.outcomes.map { workflow.shownOutcome(out.from, $0) }
+                .formatted(.list(type: .or).locale(ShownLanguage.locale)))
               .font(.system(size: 11.5)).foregroundStyle(Palette.ink3)
               .multilineTextAlignment(.center)
               .frame(width: 64)
@@ -548,19 +554,39 @@ private struct MarketStepChart: View {
 
   /// An arrow back's outcome and limit beside its lane; a step's ways forward by name.
   @ViewBuilder private func label(_ edge: TaskFlowLayout.Edge, layout: TaskFlowLayout) -> some View {
-    let name = edge.outcomes.formatted(.list(type: .or).locale(ShownLanguage.locale))
+    let name = edge.outcomes.map { workflow.shownOutcome(edge.from, $0) }
+      .formatted(.list(type: .or).locale(ShownLanguage.locale))
     if edge.back {
       let step = step(edge.from)
       let limit = step?.outcomes.first { edge.outcomes.contains($0.name) }?.limit ?? workflow.sendBackLimit
-      VStack(alignment: edge.rightLane ? .leading : .trailing, spacing: 1) {
-        if !name.isEmpty { Text(name).lineLimit(1) }
-        Text("up to \(limit)").monospacedDigit()
+      let width = TaskFlowLayout.backLabelWidth
+      let offset = TaskFlowLayout.backLabelGap + width / 2
+      Group {
+        if edge.labelCompact {
+          let compact = name.isEmpty ? "×\(limit)" : name
+          Text(verbatim: compact)
+            .monospacedDigit()
+            .lineLimit(1)
+            .truncationMode(.tail)
+        } else {
+          VStack(alignment: edge.rightLane ? .leading : .trailing, spacing: 1) {
+            if !name.isEmpty {
+              Text(verbatim: name)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            }
+            Text("up to \(limit)")
+              .monospacedDigit()
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+        }
       }
       .font(.system(size: 11.5))
       .foregroundStyle(Palette.ink3)
-      .fixedSize()
-      .frame(width: 140, alignment: edge.rightLane ? .leading : .trailing)
-      .position(x: edge.label.x + (edge.rightLane ? 77 : -77), y: edge.label.y)
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(width: width, alignment: edge.rightLane ? .leading : .trailing)
+      .position(x: edge.label.x + (edge.rightLane ? offset : -offset), y: edge.label.y)
     } else if layout.edges.count(where: { !$0.back && $0.from == edge.from }) > 1 {
       Text(name)
         .font(.system(size: 10.5, weight: .medium))

@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { DialogRootChangeEventReason } from '@base-ui/react/dialog'
 import { addByLink, pairInput, type LinkRun, type LinkStep } from '@shared/yuyu/pair-link'
+import { useCloudOff } from '@renderer/lib/cloud'
 import { approvals } from '@renderer/stores/pair-approvals'
 import { closeRequest } from './pair-close'
 
@@ -49,6 +50,7 @@ const FORM: LinkStep = { kind: 'form', problem: null }
 
 /** Closing the dialog, or leaving its page, ends what is under way. */
 export function useLinkAdding(open: boolean, hostId?: string): LinkAdding {
+  const cloudOff = useCloudOff()
   const [step, setStep] = useState<LinkStep>(FORM)
   const [draft, setDraft] = useState('')
   const run = useRef<LinkRun | null>(null)
@@ -62,7 +64,7 @@ export function useLinkAdding(open: boolean, hostId?: string): LinkAdding {
   }, [open])
 
   const start = (text: string): void => {
-    const input = pairInput(text)
+    const input = pairInput(text, { allowShortCode: !cloudOff })
     end()
     if (!input) return setStep({ kind: 'form', problem: 'invalid' })
     run.current = addByLink({

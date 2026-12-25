@@ -2520,13 +2520,13 @@
         }
       }
     },
-    "Direct and P2P are unavailable. This sponsored node can forward your end-to-end encrypted video. It sees connection addresses, times and traffic volume, but cannot see your screen.": {
+    "When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "直连和 P2P 都无法连接。这个赞助节点可转发端到端加密的画面。节点能看到连接地址、时间和流量，看不到画面。"
+            "value": "直连和 P2P 没接通时，由这个赞助节点转发端到端加密的画面。允许后，每次连接都会同时准备好这条线路。节点能看到连接地址、时间和流量，看不到画面。"
           }
         }
       }
@@ -15126,6 +15126,61 @@
           "stringUnit": {
             "state": "translated",
             "value": "请在 %@ 上确认"
+          }
+        }
+      }
+    },
+    "%@ isn’t on any branch. Create a branch for it before you delete the worktree.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@不在任何分支上。先给它们新建分支，才能删除工作树。"
+          }
+        }
+      }
+    },
+    "%@ aren’t on any branch. Create a branch for them before you delete the worktree.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@不在任何分支上。先给它们新建分支，才能删除工作树。"
+          }
+        }
+      }
+    },
+    "%@ in %@ isn’t on any branch. Create a branch for it before you delete the worktree.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 里有 %1$@不在任何分支上。先给它们新建分支，才能删除工作树。"
+          }
+        }
+      }
+    },
+    "%@ in %@ aren’t on any branch. Create a branch for them before you delete the worktree.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 里有 %1$@不在任何分支上。先给它们新建分支，才能删除工作树。"
+          }
+        }
+      }
+    },
+    "New branch…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建分支…"
           }
         }
       }

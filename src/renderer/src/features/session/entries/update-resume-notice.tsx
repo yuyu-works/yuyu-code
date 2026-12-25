@@ -7,6 +7,7 @@ import { Button } from '@renderer/components/ui/button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { canManualResumeUpdate } from './update-resume'
 
 /**
@@ -27,12 +28,13 @@ export function UpdateResumeBlockedNotice({
   className?: string
 }) {
   const { t } = useTranslation('session')
-  const resumable = useThreadsStore((s) =>
-    canManualResumeUpdate(s.replicas[sessionId]?.state, entryId),
-  )
+  const kept = useKeptPage(sessionId)
+  const resumable =
+    useThreadsStore((s) => canManualResumeUpdate(s.replicas[sessionId]?.state, entryId)) && !kept
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const resume = () => {
+    if (pageIsKept(sessionId)) return
     setSending(true)
     setError(null)
     // Kept disabled once a turn begins; cleared if the call fails or only queues a paused item.

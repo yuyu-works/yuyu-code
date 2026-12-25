@@ -1,6 +1,6 @@
 import Foundation
-import YuyuKit
 import Synchronization
+import YuyuKit
 import libdatachannel
 import os
 
@@ -144,6 +144,17 @@ final class LibDataChannelPeerConnection: PeerConnection {
 
   var localDescription: PeerSessionDescription? {
     state.withLock { $0.localDescription }
+  }
+
+  var selectedPair: (local: String, remote: String)? {
+    guard !state.withLock({ $0.closed }) else { return nil }
+    let size = P2PConstants.maxCandidateBytes + 1
+    return withUnsafeTemporaryAllocation(of: CChar.self, capacity: 2 * size) { buffer in
+      guard let local = buffer.baseAddress else { return nil }
+      let remote = local + size
+      guard rtcGetSelectedCandidatePair(id, local, Int32(size), remote, Int32(size)) > 0 else { return nil }
+      return (String(cString: local), String(cString: remote))
+    }
   }
 
   func setCallbacks(

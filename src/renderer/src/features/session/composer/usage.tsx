@@ -108,6 +108,7 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { refreshExternalQuotas } from '@renderer/stores/external-quotas'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { loadContext, refreshLimits, useUsageStore } from '@renderer/stores/usage'
 import {
   isBotBoardPanel,
@@ -741,6 +742,7 @@ function McpServersPart({
   const changed = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.mcpChanged ?? NO_NAMES,
   )
+  const kept = useKeptPage(sessionId)
   const [servers, setServers] = useState<SessionMcpServer[] | null>(null)
   const [applying, setApplying] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -764,6 +766,7 @@ function McpServersPart({
   }, [sessionId])
   useEffect(read, [read])
   const act = (server: SessionMcpServer, action: 'reconnect' | 'off' | 'on') => {
+    if (pageIsKept(sessionId)) return
     host('sessions.mcpServer', { sessionId, serverId: server.serverId, action })
       .catch((error: unknown) =>
         toast(
@@ -787,6 +790,7 @@ function McpServersPart({
   const hasServers = servers !== null && servers.length > 0
   const attention = hasServers ? mcpAttentionTone(servers) : null
   const use = () => {
+    if (pageIsKept(sessionId)) return
     const target = sessionId
     setApplying(true)
     host('sessions.applyMcp', { sessionId: target })
@@ -838,6 +842,7 @@ function McpServersPart({
                   <McpServerRow
                     key={server.serverId}
                     server={server}
+                    disabled={kept}
                     act={(action) => act(server, action)}
                     open={() => page(server)}
                     review={() => review(server)}
@@ -856,7 +861,7 @@ function McpServersPart({
           <button
             type="button"
             className="kettu-ctx__mcp-use"
-            disabled={applying || !idle}
+            disabled={kept || applying || !idle}
             title={idle ? undefined : t('usage.mcp.afterTurn')}
             onClick={use}
           >
@@ -892,11 +897,13 @@ function mcpStateText(
 
 function McpServerRow({
   server,
+  disabled = false,
   act,
   open,
   review,
 }: {
   server: SessionMcpServer
+  disabled?: boolean
   act: (action: 'reconnect' | 'off' | 'on') => void
   open: () => void
   review: () => void
@@ -970,15 +977,26 @@ function McpServerRow({
         </span>
       )}
       {server.off ? (
-        <button type="button" className="kettu-ctx__mcp-act" onClick={() => act('on')}>
+        <button
+          type="button"
+          className="kettu-ctx__mcp-act"
+          disabled={disabled}
+          onClick={() => act('on')}
+        >
           {t('usage.mcp.turnOn')}
         </button>
       ) : held ? (
-        <button type="button" className="kettu-ctx__mcp-act" data-tone="warn" onClick={review}>
+        <button
+          type="button"
+          className="kettu-ctx__mcp-act"
+          data-tone="warn"
+          disabled={disabled}
+          onClick={review}
+        >
           {t('usage.mcp.review')}
         </button>
       ) : needsUser(state) && !server.project ? (
-        <button type="button" className="kettu-ctx__mcp-act" onClick={open}>
+        <button type="button" className="kettu-ctx__mcp-act" disabled={disabled} onClick={open}>
           {t(state.state === 'error' ? 'usage.mcp.review' : 'usage.mcp.signIn')}
         </button>
       ) : (
@@ -988,6 +1006,7 @@ function McpServerRow({
               <button
                 type="button"
                 className="kettu-ctx__mcp-more"
+                disabled={disabled}
                 aria-label={t('usage.mcp.more', { name: server.name })}
               />
             }
@@ -995,14 +1014,19 @@ function McpServerRow({
             <Glyph icon={MoreHorizontalIcon} size={14} />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem disabled={!server.routed} onClick={() => act('reconnect')}>
+            <DropdownMenuItem
+              disabled={disabled || !server.routed}
+              onClick={() => act('reconnect')}
+            >
               {t('usage.mcp.reconnect')}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={!server.routed} onClick={() => act('off')}>
+            <DropdownMenuItem disabled={disabled || !server.routed} onClick={() => act('off')}>
               {t('usage.mcp.turnOff')}
             </DropdownMenuItem>
             {!server.project && (
-              <DropdownMenuItem onClick={open}>{t('usage.mcp.openPage')}</DropdownMenuItem>
+              <DropdownMenuItem disabled={disabled} onClick={open}>
+                {t('usage.mcp.openPage')}
+              </DropdownMenuItem>
             )}
           </DropdownMenuContent>
         </DropdownMenu>

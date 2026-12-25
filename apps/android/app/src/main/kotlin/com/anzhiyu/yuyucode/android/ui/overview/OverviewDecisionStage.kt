@@ -60,6 +60,7 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.permissionOptionId
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -89,6 +90,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.android.ui.session.rememberLinkedText
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
+import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
 import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxFact
@@ -100,6 +102,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxPrimaryNudge
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSentFeedback
 import com.anzhiyu.yuyucode.kit.model.AgentInboxViewMode
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
@@ -115,6 +118,41 @@ import com.anzhiyu.yuyucode.kit.model.resolveAgentInboxSentFeedback
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal fun selectPlanPermissionOption(
+    options: List<PendingPermission.Option>,
+    allows: Boolean,
+): PendingPermission.Option? {
+    return if (allows) {
+        options.firstOrNull { it.kind.allows && it.preferred == true }
+            ?: options.firstOrNull { it.kind.allows }
+    } else {
+        options.firstOrNull { !it.kind.allows && it.note == true }
+            ?: options.firstOrNull { !it.kind.allows }
+    }
+}
+
+internal fun overviewPermissionAnswerPayload(
+    payload: Map<String, Any?>,
+    option: PendingPermission.Option?,
+    note: String?,
+): Map<String, Any?> = buildMap {
+    putAll(payload - "note")
+    if (option?.note == true) {
+        note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) }
+    }
+}
+
+internal fun planPermissionAnswerPayload(
+    option: PendingPermission.Option?,
+    note: String?,
+): Map<String, Any?> = overviewPermissionAnswerPayload(
+    payload = option?.let { mapOf("optionId" to it.id) } ?: emptyMap(),
+    option = option,
+    note = note,
+)
+
+internal typealias OverviewStageToast = (String, String?, (suspend () -> Unit)?) -> Unit
 
 /**
  * Single-layer Decision Desk detail stage covering all review item types:
@@ -141,7 +179,8 @@ internal fun OverviewDecisionStage(
     onBack: () -> Unit,
     onStep: (delta: Int) -> Unit,
     onNavigate: (AppRoute) -> Unit,
-    onShowToast: (message: String, undoLabel: String?, onUndo: (suspend () -> Unit)?) -> Unit,
+    onShowToast: OverviewStageToast,
+    onShowNoteFailure: OverviewStageToast? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -346,6 +385,43 @@ internal fun OverviewDecisionStage(
         )
     }
 
+    fun showFailedDecisionNote(
+        client: HostClient,
+        sid: String,
+        note: String,
+        allows: Boolean,
+        targetActive: AtomicBoolean,
+        initial: OverviewDecisionNoteDeliveryResult,
+        failureMessage: String,
+        successMessage: String,
+        undoLabel: String?,
+        onUndo: (suspend () -> Unit)?,
+    ) {
+        val showFailure = onShowNoteFailure ?: onShowToast
+        var pendingItemId = initial.pendingItemId
+        var pendingRequestId = initial.pendingRequestId
+        lateinit var retry: suspend () -> Unit
+        retry = {
+            val result = deliverOverviewDecisionNote(
+                client = client,
+                sessionId = sid,
+                note = note,
+                allows = allows,
+                pendingItemId = pendingItemId,
+                pendingRequestId = pendingRequestId,
+            )
+            pendingItemId = result.pendingItemId
+            pendingRequestId = result.pendingRequestId
+            if (result.delivered) {
+                if (targetActive.get() && draftNote.trim() == note) draftNote = ""
+                onShowToast(successMessage, undoLabel, onUndo)
+            } else {
+                showFailure(failureMessage, YuyuStrings.t("Send note"), retry)
+            }
+        }
+        showFailure(failureMessage, YuyuStrings.t("Send note"), retry)
+    }
+
     val connected = item.hostState.linkVisual == HostLinkVisual.Online
 
     fun openLink(url: String) {
@@ -481,26 +557,20 @@ internal fun OverviewDecisionStage(
                             val targetHost = item.host
                             val targetTitle = row.title
                             val targetActive = itemActive
-                            val noteSnapshot = draftNote
+                            val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
-                            val fullPayload = if (noteSnapshot.isNotBlank()) {
-                                payload + ("note" to noteSnapshot.trim())
-                            } else {
-                                payload
-                            }
+                            val optionId = permissionOptionId(req.permission.options, decision, payload)
+                            val selectedOption = req.permission.options.firstOrNull { it.id == optionId }
+                            val noteInAnswer = noteText != null && selectedOption?.note == true
+                            val fullPayload = overviewPermissionAnswerPayload(payload, selectedOption, noteText)
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
                                 decision = decision,
                                 payload = fullPayload,
-                                onAnswered = {
+                                onAnsweredSuspend = {
                                     app.requests.invalidateSession(targetHost.id, sid)
                                     targetHost.scheduleRefresh()
-                                    recordBlockingResolved(targetTitle, answerLabel, declined, noteSnapshot)
-                                    if (targetActive.get()) {
-                                        draftNote = ""
-                                        if (shouldAutoBack) onBack()
-                                    }
                                     val onUndo: (suspend () -> Unit)? = if (!declined) {
                                         {
                                             sendOverviewUndoHoldOff(
@@ -512,11 +582,47 @@ internal fun OverviewDecisionStage(
                                     } else {
                                         null
                                     }
-                                    onShowToast(
-                                        answerLabel,
-                                        if (onUndo != null) YuyuStrings.t("Undo") else null,
-                                        onUndo,
-                                    )
+                                    val noteResult = if (!noteInAnswer) noteText?.let { note ->
+                                        deliverOverviewDecisionNote(
+                                            client = targetHost.client,
+                                            sessionId = sid,
+                                            note = note,
+                                            allows = selectedOption?.kind?.allows ?: !declined,
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                    if (noteResult != null && !noteResult.delivered) {
+                                        val failureMessage = YuyuStrings.t(
+                                            if (declined) "Denied, but the note wasn't sent"
+                                            else "Allowed, but the note wasn't sent",
+                                        )
+                                        recordBlockingResolved(targetTitle, answerLabel, declined, note = null)
+                                        if (targetActive.get() && shouldAutoBack) onBack()
+                                        showFailedDecisionNote(
+                                            client = targetHost.client,
+                                            sid = sid,
+                                            note = noteText.orEmpty(),
+                                            allows = selectedOption?.kind?.allows ?: !declined,
+                                            targetActive = targetActive,
+                                            initial = noteResult,
+                                            failureMessage = failureMessage,
+                                            successMessage = answerLabel,
+                                            undoLabel = if (onUndo != null) YuyuStrings.t("Undo") else null,
+                                            onUndo = onUndo,
+                                        )
+                                    } else {
+                                        recordBlockingResolved(targetTitle, answerLabel, declined, noteText)
+                                        if (targetActive.get()) {
+                                            draftNote = ""
+                                            if (shouldAutoBack) onBack()
+                                        }
+                                        onShowToast(
+                                            answerLabel,
+                                            if (onUndo != null) YuyuStrings.t("Undo") else null,
+                                            onUndo,
+                                        )
+                                    }
                                 },
                             )
                         },
@@ -538,27 +644,58 @@ internal fun OverviewDecisionStage(
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
                             val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
-                            val payload = if (noteText != null) mapOf<String, Any?>("note" to noteText) else emptyMap()
+                            val selectedOption = selectPlanPermissionOption(req.permission.options, allows = true)
+                            val decision = selectedOption?.kind?.rawValue ?: "allow_once"
+                            val payload = planPermissionAnswerPayload(selectedOption, noteText)
+                            val noteInAnswer = noteText != null && selectedOption?.note == true
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
-                                decision = "approve",
+                                decision = decision,
                                 payload = payload,
-                                onAnswered = {
+                                onAnsweredSuspend = {
                                     app.requests.invalidateSession(targetHost.id, sid)
                                     targetHost.scheduleRefresh()
                                     val label = YuyuStrings.t("Approve plan")
-                                    recordBlockingResolved(targetTitle, label, declined = false, note = noteText)
-                                    if (targetActive.get()) {
-                                        draftNote = ""
-                                        if (shouldAutoBack) onBack()
-                                    }
-                                    onShowToast(label, YuyuStrings.t("Undo")) {
+                                    val onUndo: suspend () -> Unit = {
                                         sendOverviewUndoHoldOff(
                                             host = targetHost,
                                             sessionId = sid,
                                             onShowFeedback = { msg -> onShowToast(msg, null, null) },
                                         )
+                                    }
+                                    val noteResult = if (!noteInAnswer) noteText?.let { note ->
+                                        deliverOverviewDecisionNote(
+                                            client = targetHost.client,
+                                            sessionId = sid,
+                                            note = note,
+                                            allows = selectedOption?.kind?.allows ?: true,
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                    if (noteResult != null && !noteResult.delivered) {
+                                        recordBlockingResolved(targetTitle, label, declined = false, note = null)
+                                        if (targetActive.get() && shouldAutoBack) onBack()
+                                        showFailedDecisionNote(
+                                            client = targetHost.client,
+                                            sid = sid,
+                                            note = noteText.orEmpty(),
+                                            allows = selectedOption?.kind?.allows ?: true,
+                                            targetActive = targetActive,
+                                            initial = noteResult,
+                                            failureMessage = YuyuStrings.t("Plan approved, but the note wasn't sent"),
+                                            successMessage = label,
+                                            undoLabel = YuyuStrings.t("Undo"),
+                                            onUndo = onUndo,
+                                        )
+                                    } else {
+                                        recordBlockingResolved(targetTitle, label, declined = false, note = noteText)
+                                        if (targetActive.get()) {
+                                            draftNote = ""
+                                            if (shouldAutoBack) onBack()
+                                        }
+                                        onShowToast(label, YuyuStrings.t("Undo"), onUndo)
                                     }
                                 },
                             )
@@ -570,22 +707,52 @@ internal fun OverviewDecisionStage(
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
                             val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
-                            val payload = if (noteText != null) mapOf<String, Any?>("note" to noteText) else emptyMap()
+                            val selectedOption = selectPlanPermissionOption(req.permission.options, allows = false)
+                            val decision = selectedOption?.kind?.rawValue ?: "reject_once"
+                            val payload = planPermissionAnswerPayload(selectedOption, noteText)
+                            val noteInAnswer = noteText != null && selectedOption?.note == true
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
-                                decision = "revise",
+                                decision = decision,
                                 payload = payload,
-                                onAnswered = {
+                                onAnsweredSuspend = {
                                     app.requests.invalidateSession(targetHost.id, sid)
                                     targetHost.scheduleRefresh()
                                     val label = YuyuStrings.t("Request changes")
-                                    recordBlockingResolved(targetTitle, label, declined = true, note = noteText)
-                                    if (targetActive.get()) {
-                                        draftNote = ""
-                                        if (shouldAutoBack) onBack()
+                                    val noteResult = if (!noteInAnswer) noteText?.let { note ->
+                                        deliverOverviewDecisionNote(
+                                            client = targetHost.client,
+                                            sessionId = sid,
+                                            note = note,
+                                            allows = false,
+                                        )
+                                    } else {
+                                        null
                                     }
-                                    onShowToast(label, null, null)
+                                    if (noteResult != null && !noteResult.delivered) {
+                                        recordBlockingResolved(targetTitle, label, declined = true, note = null)
+                                        if (targetActive.get() && shouldAutoBack) onBack()
+                                        showFailedDecisionNote(
+                                            client = targetHost.client,
+                                            sid = sid,
+                                            note = noteText.orEmpty(),
+                                            allows = false,
+                                            targetActive = targetActive,
+                                            initial = noteResult,
+                                            failureMessage = YuyuStrings.t("Changes requested, but the note wasn't sent"),
+                                            successMessage = label,
+                                            undoLabel = null,
+                                            onUndo = null,
+                                        )
+                                    } else {
+                                        recordBlockingResolved(targetTitle, label, declined = true, note = noteText)
+                                        if (targetActive.get()) {
+                                            draftNote = ""
+                                            if (shouldAutoBack) onBack()
+                                        }
+                                        onShowToast(label, null, null)
+                                    }
                                 },
                             )
                         },

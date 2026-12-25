@@ -630,7 +630,7 @@ export const css = /* css */ `
 .ui-sm-models > div { min-height: 0; overflow: hidden; }
 .ui-sm-provider[data-open] .ui-sm-models { grid-template-rows: 1fr; }
 .ui-sm-model { min-height: 56px; box-shadow: inset 0 0.5px 0 var(--line); }
-.ui-sm-model .ui-sg-label b { display: flex; align-items: center; gap: 6px; }
+.ui-sm-model .ui-sg-label b:not(:has(mark)) { display: flex; align-items: center; gap: 6px; }
 .ui-sm-model .ui-ss-badge { font-size: 11px; line-height: 16px; }
 .ui-sm-model[data-off] .ui-sg-label { opacity: 0.5; transition: opacity 200ms ease; }
 .ui-sm-access { width: auto; min-width: 130px; justify-content: flex-start; gap: 6px; }

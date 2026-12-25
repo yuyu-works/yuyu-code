@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -236,5 +237,215 @@ private func thread(_ id: String, updatedAt: Double = 1, text: String = "Hi") th
     #expect(try note.isCurrent(with: listedSession("s", updatedAt: 8)))
     #expect(try !note.isCurrent(with: listedSession("s", updatedAt: 9)))
     #expect(try !note.isCurrent(with: listedSession("s", updatedAt: 8, attention: "permission")))
+  }
+
+  /// Blocks a synchronous cache write deterministically until the test releases it.
+  private final class SyncGate: Sendable {
+    private let entered = AsyncStream<Void>.makeStream()
+    private let proceed = DispatchSemaphore(value: 0)
+    private let released = Mutex(false)
+
+    func pause() {
+      entered.continuation.yield()
+      proceed.wait()
+    }
+
+    func waitUntilEntered() async {
+      for await _ in entered.stream { return }
+    }
+
+    func release() {
+      let shouldSignal = released.withLock { done -> Bool in
+        guard !done else { return false }
+        done = true
+        return true
+      }
+      if shouldSignal { proceed.signal() }
+    }
+  }
+
+  private func companyScope(under base: URL) throws -> (store: InstanceStore, instance: ServerInstance, root: URL) {
+    let origin = "https://yuyu.company.example"
+    let store = InstanceStore(file: base.appending(path: "server-instances.json"), managedConfig: { nil })
+    let saved = try store.upsertCompany(
+      discovery: InstanceDiscovery(
+        instanceId: "7f3a21c9-4e82-4b10-9c3d-0123456789ab", mode: .selfHosted, name: "Company",
+        identityProviders: [
+          InstanceIdentityProvider(
+            type: "oidc", issuer: "https://login.company.example", start: "/api/auth/oidc/start")
+        ],
+        endpoints: InstanceEndpoints(account: origin),
+        minimumClientVersion: SemanticVersion(major: 1, minor: 0, patch: 0), modules: ["account"],
+        egress: .internalOnly, recovery: .companyOptional),
+      origin: origin, pinnedCertificate: nil, activate: true)
+    let root = try #require(saved.storageScope.instanceRootFolder(base: base))
+    return (store, saved, root)
+  }
+
+  /// Shared per-host caches (`PictureCache`, `ArtifactCache`) are deleted only for hosts not known to
+  /// any remaining server (such as Official).
+  @Test func onlyPurgesSharedHostCachesNotKnownToRemainingServers() {
+    #expect(
+      InstanceStorageScope.hostIdsToPurge(
+        removed: ["shared-mac", "company-only-mac"],
+        remaining: ["shared-mac", "official-only-mac"]
+      ) == ["company-only-mac"])
+    #expect(
+      InstanceStorageScope.hostIdsToPurge(
+        removed: ["shared-mac"],
+        remaining: ["shared-mac"]
+      ).isEmpty)
+    #expect(
+      InstanceStorageScope.hostIdsToPurge(
+        removed: ["company-a", "company-b"],
+        remaining: [String]()
+      ) == ["company-a", "company-b"])
+  }
+
+  @Test func discardingStopsScheduledWritesAfterRemovingCompanyServer() async throws {
+    let base = FileManager.default.temporaryDirectory.appending(path: "company-remove-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: base) }
+    let (store, company, root) = try companyScope(under: base)
+    let scope = company.storageScope
+    try scope.ensurePrivateDirectories(base: base)
+
+    let cacheTimers = Mutex<[@Sendable () -> Void]>([])
+    let draftTimers = Mutex<[@Sendable () -> Void]>([])
+    let cache = DeviceCache(
+      folder: scope.deviceCacheFolder(base: base), delay: 0, longestWait: 0, beforeWrite: nil,
+      schedule: { _, run in cacheTimers.withLock { $0.append(run) } })
+    let drafts = DraftStore(
+      folder: scope.draftsFolder(base: base), delay: 0, beforeWrite: nil,
+      schedule: { _, run in draftTimers.withLock { $0.append(run) } })
+    let lists = CachedLists(
+      savedAt: .now, sessions: [try listedSession("s1")], projects: [], agents: [], agentOptions: [])
+    cache.save(lists, for: host)
+    cache.save(try thread("s1", text: "Recent chat"), on: host)
+    cache.save(threadOf: "s2", on: host) { try? thread("s2", text: "Live chat") }
+    drafts.save(SessionDraft(text: "Unsent reply"), for: "s1", on: host)
+    drafts.saveNewSession(SessionDraft(text: "New prompt"), on: host)
+    #expect(!cacheTimers.withLock({ $0 }).isEmpty)
+    #expect(!draftTimers.withLock({ $0 }).isEmpty)
+
+    _ = try store.removeCompany(id: company.id)
+    cache.discard()
+    drafts.discard()
+    if FileManager.default.fileExists(atPath: root.path) {
+      try FileManager.default.removeItem(at: root)
+    }
+
+    // Fire the timers scheduled before removal, plus late calls on the retired stores.
+    for run in cacheTimers.withLock({ $0 }) { run() }
+    for run in draftTimers.withLock({ $0 }) { run() }
+    cache.save(lists, for: host)
+    cache.flush()
+    drafts.save(SessionDraft(text: "Late draft"), for: "s1", on: host)
+    drafts.flush()
+    await drafts.flushAndWait()
+    cache.waitForQueue()
+    drafts.waitForQueue()
+
+    #expect(!FileManager.default.fileExists(atPath: root.path))
+  }
+
+  @Test func discardingStopsAWriteAlreadyUnderWay() async throws {
+    let base = FileManager.default.temporaryDirectory.appending(path: "company-inflight-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: base) }
+
+    let cacheGate = SyncGate()
+    defer { cacheGate.release() }
+    let cacheWrites = Mutex(0)
+    let cacheFolder = base.appending(path: "host-cache", directoryHint: .isDirectory)
+    let cache = DeviceCache(
+      folder: cacheFolder, delay: 60, longestWait: 60,
+      beforeWrite: { _ in
+        let count = cacheWrites.withLock { n -> Int in
+          n += 1
+          return n
+        }
+        if count == 1 { cacheGate.pause() }
+      },
+      schedule: nil)
+    let lists = CachedLists(
+      savedAt: Date(timeIntervalSince1970: 100), sessions: [try listedSession("s1")],
+      projects: [], agents: [], agentOptions: [])
+    cache.save(lists, for: host)
+    cache.save(try thread("s1", text: "Second item"), on: host, at: Date(timeIntervalSince1970: 200))
+    cache.flush()
+    await cacheGate.waitUntilEntered()
+
+    let discardingCache = Task.detached { cache.discard() }
+    while !cache.isDiscarded { await Task.yield() }
+    cacheGate.release()
+    await discardingCache.value
+    #expect(!FileManager.default.fileExists(atPath: cacheFolder.path))
+    #expect(cacheWrites.withLock { $0 } == 1)
+
+    let draftGate = SyncGate()
+    defer { draftGate.release() }
+    let draftWrites = Mutex(0)
+    let draftsFolder = base.appending(path: "drafts", directoryHint: .isDirectory)
+    let drafts = DraftStore(
+      folder: draftsFolder, delay: 60,
+      beforeWrite: { _ in
+        let count = draftWrites.withLock { n -> Int in
+          n += 1
+          return n
+        }
+        if count == 1 { draftGate.pause() }
+      },
+      schedule: nil)
+    drafts.save(SessionDraft(text: "First draft"), for: "s1", on: host)
+    drafts.save(SessionDraft(text: "Second draft"), for: "s2", on: host)
+    drafts.flush()
+    await draftGate.waitUntilEntered()
+
+    let discardingDrafts = Task.detached { drafts.discard() }
+    while !drafts.isDiscarded { await Task.yield() }
+    draftGate.release()
+    await discardingDrafts.value
+    // Calling `flushAndWait()` after `discard()` returns immediately without hanging or writing.
+    await drafts.flushAndWait()
+    #expect(!FileManager.default.fileExists(atPath: draftsFolder.path))
+    #expect(draftWrites.withLock { $0 } == 1)
+  }
+
+  @MainActor
+  private final class LiveThreadHolder {
+    var state: ThreadState
+    init(_ state: ThreadState) { self.state = state }
+  }
+
+  @MainActor
+  @Test func switchingServerWithoutRemovingStillWritesPendingCaches() async throws {
+    let base = FileManager.default.temporaryDirectory.appending(path: "company-switch-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: base) }
+    let (_, company, _) = try companyScope(under: base)
+    let scope = company.storageScope
+    try scope.ensurePrivateDirectories(base: base)
+
+    let cacheFolder = scope.deviceCacheFolder(base: base)
+    let draftsFolder = scope.draftsFolder(base: base)
+    let cache = DeviceCache(folder: cacheFolder, delay: 60, longestWait: 60)
+    let drafts = DraftStore(folder: draftsFolder, delay: 60)
+    let lists = CachedLists(
+      savedAt: .now, sessions: [try listedSession("s1")], projects: [], agents: [], agentOptions: [])
+    cache.save(lists, for: host)
+    var holder: LiveThreadHolder? = LiveThreadHolder(try thread("s1", text: "Kept on switch"))
+    cache.save(threadOf: "s1", on: host) { [weak holder] in holder?.state }
+    drafts.save(SessionDraft(text: "Keep this draft"), for: "s1", on: host)
+
+    // Simulate switching servers without removing: settle live closures before dropping models, then flush.
+    cache.settleAll()
+    holder = nil
+    cache.flush()
+    await drafts.flushAndWait()
+    cache.waitForQueue()
+
+    let reloadedCache = DeviceCache(folder: cacheFolder)
+    let reloadedDrafts = DraftStore(folder: draftsFolder)
+    #expect(reloadedCache.lists(host)?.sessions.map(\.id) == ["s1"])
+    #expect(text("s1", in: reloadedCache) == "Kept on switch")
+    #expect(reloadedDrafts.draft("s1", on: host)?.text == "Keep this draft")
   }
 }

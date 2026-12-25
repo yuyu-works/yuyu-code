@@ -322,12 +322,15 @@ struct TaskRoundCard: View {
     let step = view.workflow.steps.first { $0.id == round.stepId }
     let outcome = step?.outcomes.first { $0.name == round.outcome }
     if let outcome, round.state == .done, view.workflow.isBack(from: round.stepId, outcome) {
-      Pill(Text(outcome.name), tone: .warn)
+      Pill(Text(TaskWords.outcome(view, round.stepId, outcome.name)), tone: .warn)
     } else if reviewedBack != nil {
       Pill(Text("Sent back"), tone: .warn)
     } else {
       switch round.state {
-      case .done, .picking: Pill(Text(round.outcome ?? String(localized: "Done")), tone: .ok)
+      case .done, .picking:
+        Pill(
+          Text(round.outcome.map { TaskWords.outcome(view, round.stepId, $0) } ?? String(localized: "Done")),
+          tone: .ok)
       case .stopped: Pill(Text("Stopped"))
       case .stuck: Pill(Text("Stuck"), tone: .bad)
       default: Pill(Text("Running"), tone: .blue)

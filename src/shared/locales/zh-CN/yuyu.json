@@ -402,6 +402,10 @@
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
     "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
+    "cliWrongProgram": "{{path}} 不是 {{agent}}，是别的程序。请换一个路径，或安装 {{agent}}。",
+    "why": {
+      "wrongProgram": "{{path}} 不是 {{agent}}，是别的程序；请换一个路径或安装 {{agent}}"
+    },
     "doubaoInstallNotice": "在 macOS（Apple 芯片）、Windows（x64）或 Linux（x64）上需要 Node.js 18 或更高版本。请在终端中运行 `doubao login` 登录你的豆包账号。",
     "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。",
     "hint": {

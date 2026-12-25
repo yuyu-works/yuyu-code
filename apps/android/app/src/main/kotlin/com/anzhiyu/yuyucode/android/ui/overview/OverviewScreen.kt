@@ -24,6 +24,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -321,11 +322,15 @@ fun OverviewScreen(
         message: String,
         actionLabel: String? = null,
         onAction: (suspend () -> Unit)? = null,
+        duration: SnackbarDuration = SnackbarDuration.Short,
+        withDismissAction: Boolean = false,
     ) {
         snackbarController.show(
             message = message,
             actionLabel = actionLabel,
             onAction = onAction,
+            duration = duration,
+            withDismissAction = withDismissAction,
         )
     }
 
@@ -447,6 +452,15 @@ fun OverviewScreen(
                 onStep = stepSelectedItem,
                 onNavigate = onNavigate,
                 onShowToast = { msg, undoLabel, onUndo -> showOverviewSnackbar(msg, undoLabel, onUndo) },
+                onShowNoteFailure = { msg, actionLabel, onAction ->
+                    showOverviewSnackbar(
+                        msg,
+                        actionLabel,
+                        onAction,
+                        duration = SnackbarDuration.Indefinite,
+                        withDismissAction = true,
+                    )
+                },
             )
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -631,6 +645,15 @@ fun OverviewScreen(
                                                 onStep = stepSelectedItem,
                                                 onNavigate = onNavigate,
                                                 onShowToast = { msg, undoLabel, onUndo -> showOverviewSnackbar(msg, undoLabel, onUndo) },
+                                                onShowNoteFailure = { msg, actionLabel, onAction ->
+                                                    showOverviewSnackbar(
+                                                        msg,
+                                                        actionLabel,
+                                                        onAction,
+                                                        duration = SnackbarDuration.Indefinite,
+                                                        withDismissAction = true,
+                                                    )
+                                                },
                                             )
                                         } else {
                                             Box(

@@ -118,6 +118,10 @@ struct RemoveWorktreeSheet: View {
   @State private var conflict = false
   @State private var stopOthers = false
   @State private var busy = false
+  @State private var branchTarget: LooseWorktreeCommits?
+  @State private var newBranchName = ""
+  @State private var namingBranch = false
+  @State private var creatingBranch = false
   @State private var factsHeight: CGFloat = 24
   @State private var height: CGFloat = 0
 
@@ -174,7 +178,22 @@ struct RemoveWorktreeSheet: View {
     .presentationDetents([.height(GeometrySafety.detentHeight(height, minimum: 280, fallback: 280))])
     .presentationDragIndicator(.visible)
     .presentationBackground(Palette.card)
-    .interactiveDismissDisabled(busy)
+    .interactiveDismissDisabled(busy || creatingBranch)
+    .alert(Text("New branch"), isPresented: $namingBranch) {
+      TextField("Name", text: $newBranchName).textInputAutocapitalization(.never).autocorrectionDisabled()
+      Button("Create branch") {
+        let name = newBranchName.trimmingCharacters(in: .whitespaces)
+        if let target = branchTarget, !name.isEmpty {
+          Task { await createBranch(name, at: target) }
+        }
+      }
+      .disabled(newBranchName.trimmingCharacters(in: .whitespaces).isEmpty)
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      if let target = branchTarget {
+        Text("Starts from \(target.shortHead) and switches to it; uncommitted changes come along.")
+      }
+    }
     .task { await inspect() }
   }
 
@@ -182,6 +201,8 @@ struct RemoveWorktreeSheet: View {
     if let readError {
       fact(.alert, Palette.dangerStrong, Text("Couldn't check the worktree: \(readError)"))
     } else if let inspected {
+      let loose = inspected.looseEntries(worktreePath: worktree?.path ?? "")
+      let onBranch = inspected.onBranchUnpushed
       if !inspected.others.isEmpty {
         let one = inspected.others.count == 1
         fact(
@@ -189,12 +210,14 @@ struct RemoveWorktreeSheet: View {
           one
             ? Text("Another session still works in it.")
             : Text("\(inspected.others.count) other sessions still work in it."))
-        Toggle(isOn: $stopOthers) {
-          (one ? Text("Stop it and remove the worktree anyway") : Text("Stop them and remove the worktree anyway"))
-            .font(.subheadline)
+        if loose.isEmpty {
+          Toggle(isOn: $stopOthers) {
+            (one ? Text("Stop it and remove the worktree anyway") : Text("Stop them and remove the worktree anyway"))
+              .font(.subheadline)
+          }
+          .toggleStyle(SoftToggleStyle())
+          .padding(.leading, 30)
         }
-        .toggleStyle(SoftToggleStyle())
-        .padding(.leading, 30)
       }
       switch inspected.choice {
       case .atStake:
@@ -218,12 +241,37 @@ struct RemoveWorktreeSheet: View {
             .padding(.leading, 30)
           }
         }
-        if inspected.unpushed > 0 && !inspected.merged {
-          let commits = (inspected.unpushed == 1 ? Text("1 commit") : Text("\(inspected.unpushed) commits"))
+        ForEach(loose) { entry in
+          let commits = (entry.count == 1 ? Text("1 commit") : Text("\(entry.count) commits"))
+            .fontWeight(.semibold).foregroundStyle(Palette.ink)
+          if let repo = entry.repoName {
+            fact(
+              .alert, Palette.dangerStrong,
+              entry.count == 1
+                ? Text(
+                  "\(commits) in \(repo) isn’t on any branch. Create a branch for it before you delete the worktree.",
+                  tableName: "Yuyu")
+                : Text(
+                  "\(commits) in \(repo) aren’t on any branch. Create a branch for them before you delete the worktree.",
+                  tableName: "Yuyu"))
+          } else {
+            fact(
+              .alert, Palette.dangerStrong,
+              entry.count == 1
+                ? Text(
+                  "\(commits) isn’t on any branch. Create a branch for it before you delete the worktree.",
+                  tableName: "Yuyu")
+                : Text(
+                  "\(commits) aren’t on any branch. Create a branch for them before you delete the worktree.",
+                  tableName: "Yuyu"))
+          }
+        }
+        if onBranch > 0 && !inspected.merged {
+          let commits = (onBranch == 1 ? Text("1 commit") : Text("\(onBranch) commits"))
             .fontWeight(.semibold).foregroundStyle(Palette.ink)
           fact(
             .upload, Palette.control,
-            inspected.unpushed == 1
+            onBranch == 1
               ? Text("\(commits) isn't pushed. It stays on the branch, which is kept.")
               : Text("\(commits) aren't pushed. They stay on the branch, which is kept."))
         }
@@ -258,21 +306,32 @@ struct RemoveWorktreeSheet: View {
   }
 
   @ViewBuilder private var buttons: some View {
+    let loose = inspected?.looseEntries(worktreePath: worktree?.path ?? "") ?? []
     let ready =
-      inspected != nil && !conflict && !busy && (inspected?.others.isEmpty != false || stopOthers)
+      inspected?.canRemove(conflict: conflict, busy: busy || creatingBranch, stopOthers: stopOthers) ?? false
     VStack(spacing: 10) {
       if conflict || readError != nil {
         bigButton(Text("Check again"), ink: true) { Task { await inspect() } }
       } else if let inspected {
-        // Clean and unshared, removing loses nothing; otherwise it reads as the risk it is.
-        let risky = inspected.choice == .atStake || !inspected.others.isEmpty
-        bigButton(removeTitle(inspected.choice), danger: risky, ink: !risky, busy: busy) {
-          Task { await remove(deleteBranch: inspected.choice == .branch) }
+        if let firstLoose = loose.first {
+          bigButton(Text("New branch…", tableName: "Yuyu"), ink: true, busy: creatingBranch) {
+            branchTarget = firstLoose
+            newBranchName = ""
+            namingBranch = true
+          }
+          .disabled(creatingBranch)
+          .opacity(creatingBranch ? 0.5 : 1)
+        } else {
+          // Clean and unshared, removing loses nothing; otherwise it reads as the risk it is.
+          let risky = inspected.choice == .atStake || !inspected.others.isEmpty
+          bigButton(removeTitle(inspected.choice), danger: risky, ink: !risky, busy: busy) {
+            Task { await remove(deleteBranch: inspected.choice == .branch) }
+          }
+          .disabled(!ready)
+          .opacity(ready ? 1 : 0.5)
         }
-        .disabled(!ready)
-        .opacity(ready ? 1 : 0.5)
       }
-      bigButton(Text("Keep")) { dismiss() }.disabled(busy)
+      bigButton(Text("Keep")) { dismiss() }.disabled(busy || creatingBranch)
     }
   }
 
@@ -313,10 +372,22 @@ struct RemoveWorktreeSheet: View {
     }
   }
 
+  private func createBranch(_ name: String, at target: LooseWorktreeCommits) async {
+    creatingBranch = true
+    failure = nil
+    defer { creatingBranch = false }
+    do {
+      _ = try await host.client.gitSwitchBranch(target.path, branch: name, create: true)
+      await inspect()
+    } catch {
+      failure = error.localizedDescription
+    }
+  }
+
   /// Ends the terminals of the sessions working in it first, as the desktop does, then removes it
   /// with what the user was shown.
   private func remove(deleteBranch: Bool) async {
-    guard let inspected, let worktree else { return }
+    guard let inspected, let worktree, !inspected.hasLoose else { return }
     busy = true
     failure = nil
     defer { busy = false }

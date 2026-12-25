@@ -3561,6 +3561,38 @@ data class SessionViewer(
     }
 }
 
+/** Commits a worktree has checked out that are on no branch, tag or remote branch. */
+@Serializable
+data class LooseCommits(
+    val count: Int,
+    val head: String,
+)
+
+/** Per-repository inspection details for a task-folder worktree. */
+@Serializable
+data class WorktreeRepositoryInspection(
+    val repo: String,
+    val path: String,
+    val exists: Boolean = true,
+    val branchExists: Boolean = false,
+    val head: String? = null,
+    val uncommitted: Int = 0,
+    val unpushed: Int = 0,
+    val merged: Boolean = false,
+    val loose: LooseCommits? = null,
+)
+
+/** Commits on no branch, with the folder git has them checked out in. */
+data class LooseWorktreeCommits(
+    val path: String,
+    val count: Int,
+    val head: String,
+    val repoName: String? = null,
+) {
+    val shortHead: String
+        get() = if (head.isEmpty()) "HEAD" else head.take(7)
+}
+
 /** 移除 Worktree 前的安全性检查结果。 */
 @Serializable
 data class WorktreeInspection(
@@ -3571,6 +3603,8 @@ data class WorktreeInspection(
     val unpushed: Int = 0,
     val merged: Boolean = false,
     val others: List<String> = emptyList(),
+    val loose: LooseCommits? = null,
+    val repositories: List<WorktreeRepositoryInspection>? = null,
 ) {
     enum class Choice {
         /** 移除 Worktree 及其已合并分支，无数据丢失。 */
@@ -3581,13 +3615,63 @@ data class WorktreeInspection(
         AT_STAKE,
     }
 
+    /** Whether any repository in this worktree has commits checked out on no branch. */
+    val hasLoose: Boolean
+        get() = if (repositories != null) {
+            repositories.any { (it.loose?.count ?: 0) > 0 }
+        } else {
+            (loose?.count ?: 0) > 0
+        }
+
+    /** Loose commits per repository for a task folder, or for the single worktree folder. */
+    fun looseEntries(worktreePath: String): List<LooseWorktreeCommits> {
+        if (repositories != null) {
+            return repositories.mapNotNull { part ->
+                val partLoose = part.loose?.takeIf { it.count > 0 } ?: return@mapNotNull null
+                val folder = folderName(part.path.ifEmpty { part.repo })
+                LooseWorktreeCommits(
+                    path = part.path,
+                    count = partLoose.count,
+                    head = partLoose.head,
+                    repoName = folder.ifEmpty { null },
+                )
+            }
+        }
+        val own = loose?.takeIf { it.count > 0 } ?: return emptyList()
+        return listOf(LooseWorktreeCommits(path = worktreePath, count = own.count, head = own.head, repoName = null))
+    }
+
+    /** Unpushed commits that stay on a branch, excluding loose commits that have no branch. */
+    val onBranchUnpushed: Int
+        get() {
+            val looseCount = if (repositories != null) {
+                repositories.sumOf { maxOf(0, it.loose?.count ?: 0) }
+            } else {
+                maxOf(0, loose?.count ?: 0)
+            }
+            return maxOf(0, unpushed - looseCount)
+        }
+
+    /** Whether removal can proceed now: never while loose commits exist. */
+    fun canRemove(worktreeCanRemove: Boolean, removing: Boolean): Boolean =
+        worktreeCanRemove && !removing && !hasLoose
+
     /** 根据检查结果判定默认移除选项（与桌面端一致）。 */
     val choice: Choice
         get() {
             val clean = uncommitted == 0 && (unpushed == 0 || merged)
-            if (!clean) return Choice.AT_STAKE
+            if (!clean || hasLoose) return Choice.AT_STAKE
             return if (merged && branchExists) Choice.BRANCH else Choice.WORKTREE
         }
+
+    companion object {
+        private fun folderName(path: String): String {
+            val trimmed = path.trimEnd('/', '\\')
+            if (trimmed.isEmpty()) return ""
+            val idx = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
+            return if (idx >= 0) trimmed.substring(idx + 1) else trimmed
+        }
+    }
 
     /** 构造 `worktrees.remove` 乐观锁校验的 `expected` 对象。 */
     fun expectedJson(): JsonObject = jsonObjNullable(

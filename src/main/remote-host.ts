@@ -411,7 +411,9 @@ export class RemoteHost {
   private deviceFailed = false
   private platform = ''
   private launchRead: Promise<void> | null = null
+  private hostsRead = false
   private known = false
+  private hostsReadFailed = false
   private hostList: HostStatus[] | null = null
   private relayNodesState: ClientRelayNodes | undefined = undefined
   /**
@@ -584,7 +586,7 @@ export class RemoteHost {
    */
   get hosts(): HostStatus[] | null {
     if (this.hostList) return this.hostList.filter((host) => !folded(host))
-    return this.host || this.known ? null : []
+    return this.host || this.known || !this.hostsRead || this.hostsReadFailed ? null : []
   }
 
   /** Every known host, folded ones included, as the remote host last reported them. */
@@ -1803,19 +1805,27 @@ export class RemoteHost {
   /** Runs the process while anything needs it, serving devices while the setting is on. */
   private async apply(): Promise<void> {
     if (this.quitting) return
+    const firstRead = this.launchRead === null
     this.launchRead ??= this.deps
       .hostsKnown()
       .then((known) => {
         this.known ||= known
+        this.hostsRead = true
+        this.hostsReadFailed = false
       })
-      .catch(() => {})
+      .catch(() => {
+        this.hostsRead = true
+        this.hostsReadFailed = true
+      })
     await this.launchRead
     // A key that would not decrypt is remote access's failure, which ends with the setting.
     if (!this.enabled) this.failed = false
     // The remote host reads the device files as it starts serving, after what main wrote.
     if (this.enabled) await this.releaseDevices()
-    if (!this.enabled && !this.known && !this.pairingHosts) await this.end('remote_off')
-    else if (!this.host) await this.begin()
+    if (!this.enabled && !this.known && !this.pairingHosts) {
+      await this.end('remote_off')
+      if (firstRead && !this.hostsReadFailed) this.deps.hostsChanged?.()
+    } else if (!this.host) await this.begin()
     else if (this.enabled && !this.serving) await this.startServing()
     else if (!this.enabled && this.serving) await this.stopServing()
     else this.deps.changed?.()
@@ -2589,6 +2599,8 @@ export class RemoteHost {
         const known = this.hostList.length > 0
         const forgotten = this.known && !known
         this.known = known
+        this.hostsRead = true
+        this.hostsReadFailed = false
         this.deps.hostsChanged?.()
         if (forgotten) this.scheduleReconcile()
         break

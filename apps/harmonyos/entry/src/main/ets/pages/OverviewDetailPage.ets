@@ -56,11 +56,24 @@ import type {
   QuestionAnswer,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import {
+  permissionAnswerNote,
+  shouldClearPendingOverviewNote,
+  shouldLeaveOverviewDetail,
+} from '../state/OverviewDecisionNote';
+import type {
+  OverviewDecisionNoteResult,
+  OverviewPendingNoteKind,
+  PendingOverviewNote,
+  PermissionResolveResult,
+} from '../state/OverviewDecisionNote';
+import { overviewNoteStrings } from '../yuyu/YuyuOverviewNoteStrings';
 import type { NeedItem } from '../state/RequestStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { stringsFor } from '../theme/Strings';
 import { fmtOverviewCount, overviewStrings } from '../theme/OverviewStrings';
+import type { OverviewStrings } from '../theme/OverviewStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
 import { AskedAccessRows, showsAskedAccess } from '../components/AskedAccessRows';
@@ -132,6 +145,8 @@ export struct OverviewDetailPage {
   @State selectedOptionId: string = '';
   @State noteText: string = '';
   @State submitting: boolean = false;
+  @State pendingNote: PendingOverviewNote | null = null;
+  @State retryingNote: boolean = false;
   @State contextSheetOpen: boolean = false;
   @State contextSheetTab: OverviewContextTab = 'diff';
   @State compareDecision: DecisionEntry | null = null;
@@ -254,7 +269,7 @@ export struct OverviewDetailPage {
       this.currentKey = '';
       this.noteText = '';
       this.selectedOptionId = '';
-      if (!this.embedded) {
+      if (shouldLeaveOverviewDetail(0, this.pendingNote !== null, this.embedded)) {
         this.onBack();
         return;
       }
@@ -358,6 +373,129 @@ export struct OverviewDetailPage {
     return undefined;
   }
 
+  private pendingNoteHeading(kind: OverviewPendingNoteKind): string {
+    const s = overviewNoteStrings(this.lang);
+    if (kind === 'denied') return s.deniedNoteFailed;
+    if (kind === 'plan') return s.planNoteFailed;
+    return s.allowedNoteFailed;
+  }
+
+  private noteFailureDetail(error: Error | undefined, hostName: string): string {
+    return rpcFailureWords(error, this.lang, yuyuUiCopy(this.lang).requestFailed, hostName);
+  }
+
+  private setPendingNote(
+    permissionRequestId: string,
+    sessionId: string,
+    hostName: string,
+    note: string,
+    allows: boolean,
+    pendingItemId: string | null,
+    pendingRequestId: string | null,
+    failureKind: OverviewPendingNoteKind,
+    failureDetail: string,
+    successLabel: string,
+    undoLabel: string,
+    onUndo?: () => void,
+  ): void {
+    this.pendingNote = {
+      permissionRequestId,
+      sessionId,
+      hostName,
+      note,
+      allows,
+      pendingItemId,
+      pendingRequestId,
+      failureKind,
+      failureDetail,
+      successLabel,
+      undoLabel,
+      onUndo,
+    };
+  }
+
+  private dismissPendingNote(): void {
+    this.pendingNote = null;
+    if (shouldLeaveOverviewDetail(this.queueItems().length, false, this.embedded)) {
+      this.onBack();
+    }
+  }
+
+  private async retryPendingNote(): Promise<void> {
+    if (this.retryingNote || this.submitting || this.pendingNote === null) return;
+    const pending = this.pendingNote;
+    this.retryingNote = true;
+    try {
+      const result: OverviewDecisionNoteResult = await this.store.deliverOverviewDecisionNote(
+        pending.sessionId,
+        pending.note,
+        pending.allows,
+        pending.pendingItemId,
+        pending.pendingRequestId,
+      );
+      if (result.delivered) {
+        if (this.pendingNote?.permissionRequestId === pending.permissionRequestId &&
+          this.pendingNote.pendingRequestId === pending.pendingRequestId) {
+          this.pendingNote = null;
+        }
+        this.store.showToast(pending.successLabel, pending.undoLabel, pending.onUndo, 'check-circle', 4);
+        if (shouldLeaveOverviewDetail(this.queueItems().length, this.pendingNote !== null, this.embedded)) {
+          this.onBack();
+        }
+        return;
+      }
+      if (this.pendingNote?.permissionRequestId === pending.permissionRequestId &&
+        this.pendingNote.pendingRequestId === pending.pendingRequestId) {
+        this.setPendingNote(
+          pending.permissionRequestId,
+          pending.sessionId,
+          pending.hostName,
+          pending.note,
+          pending.allows,
+          result.pendingItemId,
+          result.pendingRequestId,
+          pending.failureKind,
+          this.noteFailureDetail(result.error, pending.hostName),
+          pending.successLabel,
+          pending.undoLabel,
+          pending.onUndo,
+        );
+      }
+    } catch (err) {
+      if (this.pendingNote?.permissionRequestId === pending.permissionRequestId &&
+        this.pendingNote.pendingRequestId === pending.pendingRequestId) {
+        this.setPendingNote(
+          pending.permissionRequestId,
+          pending.sessionId,
+          pending.hostName,
+          pending.note,
+          pending.allows,
+          pending.pendingItemId,
+          pending.pendingRequestId,
+          pending.failureKind,
+          rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, pending.hostName),
+          pending.successLabel,
+          pending.undoLabel,
+          pending.onUndo,
+        );
+      }
+    } finally {
+      this.retryingNote = false;
+    }
+  }
+
+  private undoApprovalAction(sessionId: string, s: OverviewStrings): () => void {
+    return (): void => {
+      void this.store.sendMessage(sessionId, s.detailUndoPrompt, 'now')
+        .then((ok: boolean): void => {
+          this.store.showToast(ok ? s.toastUndone : s.toastUndoFailed);
+        })
+        .catch((): void => {
+          this.store.showToast(s.toastUndoFailed);
+        });
+    };
+  }
+
   // -------------------------------------------------------------------------
   // Action Handlers with Undo Toast
   // -------------------------------------------------------------------------
@@ -373,18 +511,29 @@ export struct OverviewDetailPage {
     const s = overviewStrings(this.lang);
     const note = this.noteText.trim();
     const isDeny = option.tone === 'danger' || option.kind === 'reject_once' || option.kind === 'reject_always';
+    const inlineNote = permissionAnswerNote(note, option.takesNote);
     try {
-      const err = await this.store.resolvePermissionWithReason(
+      const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
         perm.requestId,
         option.optionId,
-        note.length > 0 ? note : undefined,
+        inlineNote,
       );
-      if (err !== undefined && err.length > 0) {
-        this.store.showToast(err);
+      if (res.status === 'failed') {
+        this.store.showToast(res.error ?? yuyuUiCopy(this.lang).requestFailed);
         return;
       }
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
+      if (res.status === 'already_answered') {
+        this.advanceAfterResolve(item.key);
+        return;
+      }
+      if (shouldClearPendingOverviewNote(this.pendingNote?.permissionRequestId, perm.requestId)) {
+        this.pendingNote = null;
+      }
+      const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
+        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, !isDeny)
+        : undefined;
       const answerLabel = option.label.length > 0
         ? permissionOptionLabel(option, this.lang)
         : (isDeny ? s.detailAnsweredDenied : s.detailAnsweredAllowed);
@@ -401,27 +550,29 @@ export struct OverviewDetailPage {
         agentName: need.session?.agentName,
         botId: need.botId,
         projectName: need.projectName,
-        note: note.length > 0 ? note : undefined,
+        note: inlineNote !== undefined || noteResult?.delivered === true ? note : undefined,
       });
 
       const targetSessionId = need.sessionId;
-      this.store.showToast(
-        answerLabel,
-        !isDeny ? s.detailUndo : '',
-        !isDeny
-          ? (): void => {
-            void this.store.sendMessage(targetSessionId, s.detailUndoPrompt, 'now')
-              .then((ok: boolean): void => {
-                this.store.showToast(ok ? s.toastUndone : s.toastUndoFailed);
-              })
-              .catch((): void => {
-                this.store.showToast(s.toastUndoFailed);
-              });
-          }
-          : undefined,
-        'check-circle',
-        4,
-      );
+      const undoAction = !isDeny ? this.undoApprovalAction(targetSessionId, s) : undefined;
+      if (noteResult !== undefined && !noteResult.delivered) {
+        this.setPendingNote(
+          perm.requestId,
+          targetSessionId,
+          item.hostName,
+          note,
+          !isDeny,
+          noteResult.pendingItemId,
+          noteResult.pendingRequestId,
+          isDeny ? 'denied' : 'allowed',
+          this.noteFailureDetail(noteResult.error, item.hostName),
+          answerLabel,
+          !isDeny ? s.detailUndo : '',
+          undoAction,
+        );
+      } else {
+        this.store.showToast(answerLabel, !isDeny ? s.detailUndo : '', undoAction, 'check-circle', 4);
+      }
       this.advanceAfterResolve(item.key);
     } finally {
       this.submitting = false;
@@ -447,18 +598,32 @@ export struct OverviewDetailPage {
     if (optionId.length === 0) return;
 
     this.submitting = true;
+    const selectedOption: PermissionOption | undefined = perm.options.find(
+      (option: PermissionOption): boolean => option.optionId === optionId,
+    );
+    const inlineNote = permissionAnswerNote(note, selectedOption?.takesNote);
     try {
-      const err = await this.store.resolvePermissionWithReason(
+      const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
         perm.requestId,
         optionId,
-        note.length > 0 ? note : undefined,
+        inlineNote,
       );
-      if (err !== undefined && err.length > 0) {
-        this.store.showToast(err);
+      if (res.status === 'failed') {
+        this.store.showToast(res.error ?? yuyuUiCopy(this.lang).requestFailed);
         return;
       }
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
+      if (res.status === 'already_answered') {
+        this.advanceAfterResolve(item.key);
+        return;
+      }
+      if (shouldClearPendingOverviewNote(this.pendingNote?.permissionRequestId, perm.requestId)) {
+        this.pendingNote = null;
+      }
+      const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
+        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, approve)
+        : undefined;
       const label = approve ? s.detailApprovePlan : s.detailRequestChanges;
       this.store.recordOverviewResolved({
         key: item.key,
@@ -473,23 +638,28 @@ export struct OverviewDetailPage {
         agentName: need.session?.agentName,
         botId: need.botId,
         projectName: need.projectName,
-        note: note.length > 0 ? note : undefined,
+        note: inlineNote !== undefined || noteResult?.delivered === true ? note : undefined,
       });
       const sid = need.sessionId;
-      this.store.showToast(
-        label,
-        approve ? s.detailUndo : '',
-        approve
-          ? (): void => {
-            void this.store.sendMessage(sid, s.detailUndoPrompt, 'now')
-              .then((ok: boolean): void => {
-                this.store.showToast(ok ? s.toastUndone : s.toastUndoFailed);
-              });
-          }
-          : undefined,
-        'check-circle',
-        4,
-      );
+      const undoAction = approve ? this.undoApprovalAction(sid, s) : undefined;
+      if (noteResult !== undefined && !noteResult.delivered) {
+        this.setPendingNote(
+          perm.requestId,
+          sid,
+          item.hostName,
+          note,
+          approve,
+          noteResult.pendingItemId,
+          noteResult.pendingRequestId,
+          'plan',
+          this.noteFailureDetail(noteResult.error, item.hostName),
+          label,
+          approve ? s.detailUndo : '',
+          undoAction,
+        );
+      } else {
+        this.store.showToast(label, approve ? s.detailUndo : '', undoAction, 'check-circle', 4);
+      }
       this.advanceAfterResolve(item.key);
     } finally {
       this.submitting = false;
@@ -677,6 +847,15 @@ export struct OverviewDetailPage {
           this.DetailTopBar(items);
         }, (items: UnifiedReviewItem[]): string => items.map((it: UnifiedReviewItem): string => this.shownKey(it)).join('\n'));
 
+        ForEach(
+          this.pendingNote !== null ? [this.pendingNote] : [],
+          (pending: PendingOverviewNote) => {
+            this.PendingNoteBanner(pending);
+          },
+          (pending: PendingOverviewNote): string =>
+            `${pending.permissionRequestId}\n${pending.pendingRequestId ?? ''}\n${pending.pendingItemId ?? ''}\n${pending.failureDetail}\n${this.lang}\n${this.retryingNote ? '1' : '0'}\n${this.submitting ? '1' : '0'}`,
+        );
+
         if (this.shown.length === 0) {
           this.EmptyStage();
         }
@@ -841,6 +1020,63 @@ export struct OverviewDetailPage {
     .alignItems(VerticalAlign.Center)
     // Drawn anew when the queue changes.
     .onAppear((): void => this.followQueue(items));
+  }
+
+  @Builder
+  private PendingNoteBanner(pending: PendingOverviewNote) {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.dangerStrong });
+        Column({ space: 2 }) {
+          Text(this.pendingNoteHeading(pending.failureKind))
+            .fontSize(scaledFont(13, this.textStep()))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.dangerStrong);
+          if (pending.failureDetail.length > 0) {
+            Text(pending.failureDetail)
+              .fontSize(scaledFont(12, this.textStep()))
+              .lineHeight(scaledFont(17, this.textStep()))
+              .fontColor(this.palette.ink2);
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1);
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top);
+
+      Row({ space: 8 }) {
+        Blank();
+        Text(overviewNoteStrings(this.lang).dismiss)
+          .fontSize(scaledFont(12, this.textStep()))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink2)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(999)
+          .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.line })
+          .onClick((): void => this.dismissPendingNote());
+
+        Text(overviewNoteStrings(this.lang).sendNote)
+          .fontSize(scaledFont(12, this.textStep()))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.dangerStrong)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(999)
+          .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.dangerBorder })
+          .enabled(!this.retryingNote && !this.submitting)
+          .opacity(this.retryingNote || this.submitting ? 0.5 : 1)
+          .onClick((): void => { void this.retryPendingNote(); });
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .backgroundColor(this.palette.dangerTint)
+    .border({ width: { bottom: 0.5 }, color: this.palette.dangerBorder })
+    .alignItems(HorizontalAlign.Start);
   }
 
   @Builder

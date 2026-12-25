@@ -60,12 +60,14 @@ export function OptionMenu({
   option,
   onSelect,
   scopeKey,
+  disabled = false,
   side = 'top',
   align = 'start',
 }: {
   option: SelectOption
   onSelect: Select
   scopeKey?: string
+  disabled?: boolean
   side?: 'top' | 'bottom'
   align?: 'start' | 'end'
 }) {
@@ -83,6 +85,7 @@ export function OptionMenu({
         render={
           <button
             type="button"
+            disabled={disabled}
             aria-label={optionTitle}
             title={optionTitle}
             className="ui-ccc__approval kettu-option"
