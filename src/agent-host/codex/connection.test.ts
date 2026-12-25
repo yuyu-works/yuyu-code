@@ -3701,6 +3701,90 @@ describe("an MCP server's request", () => {
     })
   })
 
+  it("omits Codex's built-in prompt for Kettu's own MCP tools while keeping other servers' messages", async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-1', t.target)
+
+    const ask = (overrides: Record<string, unknown>) =>
+      server.request('mcpServer/elicitation/request', {
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        serverName: 'kettu',
+        mode: 'form',
+        message: 'Allow the kettu MCP server to run tool "terminal_run"?',
+        requestedSchema: { type: 'object', properties: {} },
+        _meta: {
+          codex_approval_kind: 'mcp_tool_call',
+          persist: ['session'],
+          tool_name: 'terminal_run',
+        },
+        ...overrides,
+      })
+
+    // Built-in server tool call: omit Codex's internal-name English prompt; title already names it.
+    const own = ask({})
+    await own.answer
+    expect(t.entry(`t:elicitation:${own.id}`)).toMatchObject({
+      title: 'kettu: terminal_run',
+      content: [],
+    })
+
+    // Third-party server keeps Codex's message verbatim, even if the message mentions kettu.
+    const thirdPartyMsg = 'Allow the linear MCP server to run tool "create_issue" for kettu?'
+    const thirdParty = ask({
+      serverName: 'linear',
+      message: thirdPartyMsg,
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session'],
+        tool_name: 'create_issue',
+      },
+    })
+    await thirdParty.answer
+    expect(t.entry(`t:elicitation:${thirdParty.id}`)).toMatchObject({
+      title: 'linear: create_issue',
+      content: [{ type: 'markdown', markdown: thirdPartyMsg }],
+    })
+
+    // Third-party servers with similar names keep their messages verbatim.
+    for (const lookalike of ['kettu-docs', 'my-kettu', 'linear-kettu']) {
+      const msg = `Allow the ${lookalike} MCP server to run tool "terminal_run"?`
+      const req = ask({ serverName: lookalike, message: msg })
+      await req.answer
+      expect(t.entry(`t:elicitation:${req.id}`)).toMatchObject({
+        title: `${lookalike}: terminal_run`,
+        content: [{ type: 'markdown', markdown: msg }],
+      })
+    }
+
+    // Non-tool-approval or untitled requests from the same server name still keep their message.
+    const confirmMsg = 'Confirm deleting cached workspace state?'
+    const untitled = ask({
+      message: confirmMsg,
+      _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'] },
+    })
+    await untitled.answer
+    expect(t.entry(`t:elicitation:${untitled.id}`)).toMatchObject({
+      content: [{ type: 'markdown', markdown: confirmMsg }],
+    })
+
+    const userInputMsg = 'Enter confirmation before continuing.'
+    const requiresInput = ask({
+      message: userInputMsg,
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        codex_requires_user_input: true,
+        tool_name: 'terminal_run',
+      },
+    })
+    await requiresInput.answer
+    expect(t.entry(`t:elicitation:${requiresInput.id}`)).toMatchObject({
+      content: [{ type: 'markdown', markdown: userInputMsg }],
+    })
+  })
+
   it('asks for third-party MCP approval in Full access Bot work', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
