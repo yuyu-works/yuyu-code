@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import type { Locale } from '@shared/locale'
+import { templateText } from '@shared/template-text'
 import { installAdapter, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { BOB } from './agents/bob'
@@ -16,7 +17,7 @@ import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import { ZCODE } from './agents/zcode'
-import { buildCatalog, detectAgent, type DetectContext } from './catalog'
+import { buildCatalog, detectAgent, userProgramFound, type DetectContext } from './catalog'
 import { HostedRun } from './hosted-run'
 import { BUNDLED, acceptsVersion } from './harness-versions'
 import { ZCodeConnection } from './zcode/connection'
@@ -2303,6 +2304,14 @@ describe('Pi CLI identification', () => {
       expect(fakeEn.detail).toMatch(/choose another path/i)
       expect(fakeEn.detail).toMatch(/install Pi/i)
       expect(fakeEn.detail).not.toContain('could not read the version')
+      expect(fakeEn.detailTemplate).toEqual({
+        key: 'detect.cliWrongProgram',
+        params: { agent: 'Pi', path: fakePi },
+      })
+      expect(templateText(fakeEn.detailTemplate, 'zh-CN')).toBe(
+        `${fakePi} 不是 Pi，是别的程序。请换一个路径，或安装 Pi。`,
+      )
+      expect(userProgramFound(PI, fakeEn, '/Users/alice/.kettu/harnesses')).toBe(false)
       expect(fakeEn.reason.kind).toBe('cannot-run')
       if (fakeEn.reason.kind === 'cannot-run') {
         expect(fakeEn.reason.why).toContain(fakePi)
@@ -2332,6 +2341,13 @@ describe('Pi CLI identification', () => {
       expect(fakeZh.detail).toContain('换一个路径')
       expect(fakeZh.detail).toContain('安装 Pi')
       expect(fakeZh.detail).not.toContain('无法读取它的程序的版本')
+      expect(fakeZh.detailTemplate).toEqual({
+        key: 'detect.cliWrongProgram',
+        params: { agent: 'Pi', path: fakePi },
+      })
+      expect(templateText(fakeZh.detailTemplate, 'en')).toBe(
+        `${fakePi} is another program, not Pi. Choose another path, or install Pi.`,
+      )
       expect(fakeZh.reason.kind).toBe('cannot-run')
       if (fakeZh.reason.kind === 'cannot-run') {
         expect(fakeZh.reason.why).toContain(fakePi)

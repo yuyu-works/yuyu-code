@@ -6,6 +6,7 @@ import { lstat, mkdir, readFile, readlink, realpath, rm, stat } from 'node:fs/pr
 import os from 'node:os'
 import path from 'node:path'
 import { supportsDiskDiscovery } from './session-import/config-dirs'
+import { isWrongCliProgram } from '@shared/agent-host'
 import type {
   AgentAccount,
   AgentAuthMethod,
@@ -2141,7 +2142,7 @@ export class AgentManager {
         this.deps.diagnostics.log(level, message)
       ;[installedCli, plans, route] = await Promise.all([
         running ? readCliVersion(h.def.id, running.dir, log) : null,
-        installable
+        installable && !isWrongCliProgram(detection.cli)
           ? installPlans(installable, {
               platform,
               archive: this.archiveToInstall(h),
@@ -2254,12 +2255,7 @@ export class AgentManager {
     externallyManaged: boolean
   }> {
     const none = { method: null, global: null, brewCask: null, externallyManaged: false }
-    if (
-      detection.cliCustomLauncher ||
-      (detection.cli?.problem?.kind === 'failed' && detection.cli.problem.wrongProgram)
-    ) {
-      return none
-    }
+    if (detection.cliCustomLauncher || isWrongCliProgram(detection.cli)) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
@@ -4368,7 +4364,11 @@ export class AgentManager {
    */
   private userProgram(h: Harness): { path: string; version: string | null } | null {
     const detection = h.detection
-    if (detection?.cli) return { path: detection.cli.path, version: detection.cli.version }
+    if (detection?.cli) {
+      return isWrongCliProgram(detection.cli)
+        ? null
+        : { path: detection.cli.path, version: detection.cli.version }
+    }
     if (h.def.launch.kind !== 'binary' || detection?.state !== 'available' || !detection.spec) {
       return null
     }
@@ -5606,10 +5606,9 @@ export class AgentManager {
     const { cli } = detection
     // Without one, what stops the harness may be its own, such as a Node.js that is missing.
     if (!cli) return detection.state === 'not-installed' ? detection.detail : null
+    if (isWrongCliProgram(cli)) return null
     const { problem } = cli
-    return problem?.kind === 'failed' && !problem.inconclusive && !problem.wrongProgram
-      ? problem.reason
-      : null
+    return problem?.kind === 'failed' && !problem.inconclusive ? problem.reason : null
   }
 
   /** yuyu: How to install the user's program again, while it is there and does not run. */
@@ -5728,7 +5727,13 @@ export class AgentManager {
    */
   private async cliUpdatePlan(h: Harness, exact?: string): Promise<UpdatePlan | null> {
     // Custom launchers/wrappers and store/desktop-app-bundled CLIs must never run CLI self-updates.
-    if (h.detection?.cliCustomLauncher || h.cliExternallyManaged) return null
+    if (
+      h.detection?.cliCustomLauncher ||
+      h.cliExternallyManaged ||
+      isWrongCliProgram(h.detection?.cli)
+    ) {
+      return null
+    }
     const mine = this.userProgram(h)
     if (!mine) return null
     const installs = { ...h.def.installs }
@@ -6110,6 +6115,9 @@ export class AgentManager {
     const installs = h.def.installs
     const agent = h.def.name
     if (!installs) throw invalidParams(t('detect.notInstalledByKettu', { agent }))
+    if (h.detection?.state !== 'available' && isWrongCliProgram(h.detection?.cli)) {
+      throw invalidParams(h.detection.detail)
+    }
     if (this.programRuns(h)) {
       throw invalidParams(t('agent.alreadyInstalled', { agent }))
     }
@@ -15056,12 +15064,14 @@ export class AgentManager {
         (!cliVersion || cliVersion === h.cliSkipped) &&
         (!!update || !!cliVersion),
       task: h.task ? { ...h.task, progress: h.taskOutput.lastLines(5) } : null,
-      installMethods: h.installPlans.map(({ id, label, command, available }) => ({
-        id,
-        label,
-        command,
-        available,
-      })),
+      installMethods: isWrongCliProgram(detection?.cli)
+        ? []
+        : h.installPlans.map(({ id, label, command, available }) => ({
+            id,
+            label,
+            command,
+            available,
+          })),
       cli: cliCommandName
         ? {
             command: cliCommandName,

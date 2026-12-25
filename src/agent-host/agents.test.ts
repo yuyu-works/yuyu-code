@@ -9137,6 +9137,117 @@ describe('installs and updates by the package manager a program came from', () =
     })
     expect(cli?.canReinstall).toBeUndefined()
     expect(cli?.method).toBeNull()
+    expect(cli?.checkable).toBe(false)
+    expect(agents.status('pi').installMethods).toEqual([])
+    expect(agents.status('pi').detailTemplate).toEqual({
+      key: 'detect.cliWrongProgram',
+      params: { agent: 'Pi', path: program },
+    })
+    expect(agents.userPrograms()).toEqual([])
+  })
+
+  it('refuses updateCli and install for a manually chosen foreign pi without spawning processes, and allows install once cleared', async () => {
+    const root = await realpath(await tempFolder('yuyu-foreign-pi-ops-'))
+    const binDir = path.join(root, 'bin')
+    const program = path.join(binDir, 'pi')
+    const fakeNpm = path.join(binDir, 'npm')
+    await mkdir(binDir, { recursive: true })
+    await writeFile(program, '#!/bin/sh\n', { mode: 0o755 })
+    await writeFile(fakeNpm, '#!/bin/sh\n', { mode: 0o755 })
+
+    let currentSettings = makeSettings({
+      agents: { pi: { enabled: true, binaryPath: program } },
+    })
+    let installedReal = false
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const agents = new AgentManager({
+      catalog: [PI],
+      platform: 'linux',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'linux',
+        nodeRuntime,
+        baseEnv: { PATH: binDir, HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: process.version,
+          npmPath: fakeNpm,
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('not launched in this test')
+        },
+      },
+      settings: () => currentSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'harnesses'),
+      probeCli: async () =>
+        installedReal
+          ? { version: '1.11.0' }
+          : {
+              error: "pi exited with code 1: Unknown option '--mode'",
+              wrongProgram: true,
+            },
+      fetchLatest: async () => ({ adapterVersion: '1.11.0', cliVersion: null }),
+      runProgram: async (options) => {
+        ranPrograms.push({ program: options.program, args: [...options.args] })
+        if (options.program === fakeNpm && options.args[0] === 'install') {
+          installedReal = true
+        }
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(1024),
+          stdout: options.args[2] === 'ignore-scripts' ? 'false\n' : '',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    onTestFinished(() => agents.stopAll())
+    await agents.list()
+
+    const wrongStatus = agents.status('pi')
+    expect(wrongStatus.state).toBe('not-installed')
+    expect(wrongStatus.cli?.checkable).toBe(false)
+    expect(wrongStatus.installMethods).toEqual([])
+    expect(agents.userPrograms()).toEqual([])
+
+    await expect(agents.updateCli('pi')).rejects.toThrow()
+    expect(ranPrograms).toEqual([])
+
+    await expect(agents.install('pi')).rejects.toThrow(wrongStatus.detail!)
+    expect(ranPrograms).toEqual([])
+
+    // Clearing binaryPath lets auto-detect skip the foreign pi and restores normal npm install.
+    const prevSettings = currentSettings
+    currentSettings = makeSettings({ agents: { pi: { enabled: true } } })
+    await agents.settingsChanged(prevSettings, currentSettings)
+
+    const cleared = agents.status('pi')
+    expect(cleared.state).toBe('not-installed')
+    expect(cleared.cli?.installed).toBeNull()
+    expect(cleared.installMethods.some((m) => m.id === 'npm' && m.available)).toBe(true)
+
+    await agents.install('pi', 'npm')
+    expect(ranPrograms.some((call) => call.program === fakeNpm && call.args[0] === 'install')).toBe(
+      true,
+    )
+    expect(agents.status('pi').state).toBe('available')
   })
 })
 

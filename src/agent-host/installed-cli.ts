@@ -5,7 +5,7 @@
 import { open, readFile, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { InstalledCli, InstalledCliProblem } from '@shared/agent-host'
+import { isWrongCliProgram, type InstalledCli, type InstalledCliProblem } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { codexBinary, npmCodexEnv } from './codex-binary'
@@ -1134,10 +1134,6 @@ function answered(
   return { ...found, version: answer?.version ?? null, problem: null }
 }
 
-function isWrongProgram(problem: InstalledCliProblem | null): boolean {
-  return problem?.kind === 'failed' && problem.wrongProgram === true
-}
-
 function isCustomLauncher(answer: CliVersion | null): boolean {
   return !!answer && !('error' in answer) && answer.customLauncher === true
 }
@@ -1258,7 +1254,7 @@ export async function findInstalledCli(
     const asked = await askCli(cli, found, ctx)
     if (asked.desktopApp) desktopApps.push(found)
     if (await usable(asked.found)) return asked.found
-    if (!isWrongProgram(asked.found.installed.problem)) first ??= asked.found
+    if (!isWrongCliProgram(asked.found.installed)) first ??= asked.found
   }
   // 独立 CLI 均未命中时，再从被拦截的桌面应用二进制所在目录兜底推导自带 CLI（例如自定义路径的 ZCode Desktop）。
   if (cli.bundledFromDesktop) {

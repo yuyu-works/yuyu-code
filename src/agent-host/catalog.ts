@@ -3,6 +3,7 @@
 
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
+import { isWrongCliProgram } from '@shared/agent-host'
 import type {
   AgentProtocol,
   HarnessReason,
@@ -11,6 +12,7 @@ import type {
   ModelApiReason,
   UnusedProgramReason,
 } from '@shared/agent-host'
+import { template, type MessageTemplate } from '@shared/message-templates'
 import type { NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
@@ -658,6 +660,7 @@ export type Detection =
   | {
       state: 'not-installed' | 'node-missing' | 'node-outdated'
       detail: string
+      detailTemplate?: MessageTemplate
       reason: HarnessReason
       /** The user's CLI when one was found that cannot run, such as one too old. */
       cli?: InstalledCli
@@ -691,7 +694,7 @@ export function userProgramFound(
   detection: Detection,
   kettuDir: string,
 ): boolean {
-  if (detection.cli || detection.unused) return true
+  if ((detection.cli && !isWrongCliProgram(detection.cli)) || detection.unused) return true
   if (detection.state !== 'available') return false
   const command = binaryProgramOf(def, detection)
   if (!command) return false
@@ -959,7 +962,7 @@ function cliProblem(
   def: AgentDefinition,
   cli: AdapterCli,
   installed: InstalledCli,
-): { detail: string; reason: HarnessReason } | null {
+): { detail: string; detailTemplate?: MessageTemplate; reason: HarnessReason } | null {
   const problem = installed.problem
   if (!problem) return null
   const agent = def.name
@@ -995,6 +998,7 @@ function cliProblem(
       if (problem.wrongProgram) {
         return {
           detail: tYuyu('detect.cliWrongProgram', { agent, path: file }),
+          detailTemplate: template('detect.cliWrongProgram', { agent, path: file }),
           reason: {
             kind: 'cannot-run',
             why: tYuyu('detect.why.wrongProgram', { agent, path: file }),

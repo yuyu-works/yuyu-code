@@ -472,3 +472,57 @@ test('only a sheet that leaves room for it has the close button of the system', 
   assert.deepEqual(sheetsIn().filter(({ options }) => !/showClose: false\b/.test(options))
     .map(({ file, content }) => `${file} ${content}`).sort(), roomy);
 });
+
+test('does not mark a wrongProgram CLI override as cliInstalled in LiveSessions', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const req = wire.listAgents();
+  const update = wire.receive({
+    type: 'response',
+    id: req.id,
+    result: [
+      {
+        id: 'pi',
+        name: 'Pi',
+        harnessId: 'pi',
+        harnessName: 'Pi',
+        state: 'not-installed',
+        cli: {
+          command: 'pi',
+          installed: {
+            path: '/opt/other/bin/pi',
+            version: null,
+            variable: null,
+            problem: { kind: 'failed', reason: "Unknown option '--mode'", wrongProgram: true },
+          },
+          method: null,
+          update: null,
+        },
+        installMethods: [],
+      },
+      {
+        id: 'codex',
+        name: 'Codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        state: 'not-installed',
+        cli: {
+          command: 'codex',
+          installed: {
+            path: '/usr/local/bin/codex',
+            version: '0.100.0',
+            variable: null,
+            problem: { kind: 'too-old', minimum: '0.166.0' },
+          },
+          method: 'npm',
+          update: null,
+        },
+        installMethods: [],
+      },
+    ],
+  });
+  const byId = new Map((update?.allAgents ?? []).map((a) => [a.id, a]));
+  assert.equal(byId.get('pi')?.cliInstalled, false);
+  assert.equal(byId.get('pi')?.hasInstallMethods, false);
+  assert.equal(byId.get('codex')?.cliInstalled, true);
+  assert.equal(byId.get('codex')?.cliTooOld, true);
+});
