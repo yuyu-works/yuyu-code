@@ -1660,7 +1660,7 @@ export struct BotAvatarView {
             Text(this.initials())
               .fontSize(this.avatarSize * (this.initials().length > 1 ? 0.36 : 0.44))
               .fontWeight(FontWeight.Bold)
-              .fontColor(botAvatarTileFg('slate', this.isDark))
+              .fontColor(botAvatarTileFg(this.tilePalette(), this.isDark))
               .maxLines(1);
           }
         } else if (this.avatar.kind === 'monogram') {

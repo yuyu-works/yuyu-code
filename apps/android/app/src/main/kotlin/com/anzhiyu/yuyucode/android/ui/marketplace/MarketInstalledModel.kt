@@ -199,11 +199,7 @@ internal fun buildInstalledAttentionRows(
                 )
             }
             changes != null && changes.count > 0 -> {
-                val warn = if (changes.count == 1) {
-                    YuyuStrings.t("1 tool changed")
-                } else {
-                    YuyuStrings.tf("%lld tools changed", changes.count)
-                }
+                val warn = YuyuStrings.tf("%lld tools changed", changes.count)
                 rows += InstalledAttentionRow(
                     key = "mcp-tools:${srv.id}",
                     title = displayTitle,

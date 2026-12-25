@@ -234,6 +234,21 @@ class RemoteDesktopInputTest {
         assertEquals("left down 2", second(between = trembles), "a finger on the picture trembles")
         assertEquals("left down 1", second { repeat(3) { move(6.0) } }, "it is somewhere else")
         assertEquals("left down 1", second { input.send(RemoteDesktopInputEvent.MouseMove(0.5, 0.5)) })
+        // Once the pointer's absolute position is known, tiny tremble keeps a double click while a real move breaks it.
+        input.send(RemoteDesktopInputEvent.MouseMove(0.5, 0.5))
+        assertEquals(
+            "left down 2",
+            second {
+                input.send(RemoteDesktopInputEvent.MouseMove(0.504, 0.503))
+                input.send(RemoteDesktopInputEvent.MouseMove(0.498, 0.501))
+            },
+            "tiny absolute tremble keeps a double click",
+        )
+        assertEquals(
+            "left down 1",
+            second { input.send(RemoteDesktopInputEvent.MouseMove(0.55, 0.50)) },
+            "moving far away breaks a double click",
+        )
         val click = {
             input.press(RemoteDesktopMouseButton.LEFT, Source.PICTURE)
             input.release(RemoteDesktopMouseButton.LEFT, Source.PICTURE)

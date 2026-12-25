@@ -1111,6 +1111,24 @@ export function buildArtifactCsp(allowCdns: boolean): string {
     `connect-src 'self'${cdn}; worker-src 'self' blob:; frame-src 'self'; form-action 'none'; base-uri 'self'`;
 }
 
+/**
+ * Where the doctype of a page ends, with the spaces and comments before it; 0 without one. Each
+ * comment is read once and ends at its first `-->`: one expression that repeats them can end a
+ * comment at any later one as well, and takes twice as long with each comment.
+ */
+export function doctypeEnd(html: string): number {
+  let at = 0;
+  for (;;) {
+    while (at < html.length && /\s/.test(html[at])) at++;
+    if (!html.startsWith('<!--', at)) break;
+    const end = html.indexOf('-->', at + 4);
+    if (end < 0) return 0;
+    at = end + 3;
+  }
+  if (!/^<!doctype\b/i.test(html.slice(at, at + 10))) return 0;
+  return html.indexOf('>', at + 9) + 1;
+}
+
 /** Injects head-start meta tags, page-runtime.js (`transport: "port"`), and optional desktop viewport. */
 export function prepareArtifactHtml(
   rawHtml: string,
@@ -1132,9 +1150,8 @@ export function prepareArtifactHtml(
     const pos = headOpen.index + headOpen[0].length;
     html = html.slice(0, pos) + runtimeScript + headStart + html.slice(pos);
   } else {
-    const doctype = /^\s*(?:<!--[\s\S]*?-->\s*)*<!doctype\b[^>]*>/i.exec(html);
-    if (doctype !== null) {
-      const pos = doctype.index + doctype[0].length;
+    const pos = doctypeEnd(html);
+    if (pos > 0) {
       html = html.slice(0, pos) + runtimeScript + headStart + html.slice(pos);
     } else {
       html = runtimeScript + headStart + html;
@@ -1256,9 +1273,8 @@ export function prepareCanvasFrameHtml(
     const pos = headOpen.index + headOpen[0].length;
     html = html.slice(0, pos) + headStart + html.slice(pos);
   } else {
-    const doctype = /^\s*(?:<!--[\s\S]*?-->\s*)*<!doctype\b[^>]*>/i.exec(html);
-    if (doctype !== null) {
-      const pos = doctype.index + doctype[0].length;
+    const pos = doctypeEnd(html);
+    if (pos > 0) {
       html = html.slice(0, pos) + headStart + html.slice(pos);
     } else {
       html = headStart + html;

@@ -6,6 +6,7 @@
 
 import {
   formatMemoryLayerList,
+  groupPluginAllowances,
   listPluginPermissions,
   pickMemoryBackendText,
   pickPluginText,
@@ -16,6 +17,7 @@ import {
 import type {
   InstalledYuyuPlugin,
   MemoryLayer,
+  PluginAllowanceRow,
   PluginPermission,
   PluginSetting,
   PluginSettingOption,
@@ -33,6 +35,14 @@ import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle, rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
+import {
+  yuyuPluginAllowsFrom,
+  yuyuPluginAllowsHeading,
+  yuyuPluginAllowsUnknown,
+  yuyuPluginHighRisk,
+  yuyuPluginNativeHeading,
+  yuyuPluginNativeNote,
+} from '../yuyu/YuyuMarketText';
 
 @Component
 export struct HostPluginsSettingsPage {
@@ -363,6 +373,90 @@ export struct HostPluginsSettingsPage {
                   Column({ space: 8 }) {
                     Text(`${hostAdminStrings(this.strings.language).pluginsUpdateHeld}${plugin.held.version ? ` (v${plugin.held.version})` : ''}`)
                       .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.warning);
+                    if (plugin.held.permissions.length > 0) {
+                      ForEach(listPluginPermissions(plugin.held.permissions), (perm: PluginPermission) => {
+                        Row({ space: 8 }) {
+                          Text(perm.raw)
+                            .fontSize(scaledFont(12, this.store.textSizeIndex))
+                            .fontFamily(MONO_FONT_FAMILY)
+                            .fontColor(this.riskColor(perm))
+                            .layoutWeight(1);
+                          if (perm.risk === 'high') {
+                            Text(yuyuPluginHighRisk(this.strings.language))
+                              .fontSize(scaledFont(11, this.store.textSizeIndex))
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(this.palette.dangerStrong)
+                              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                              .borderRadius(6)
+                              .backgroundColor(this.palette.dangerTint);
+                          }
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center);
+                      }, (perm: PluginPermission, idx: number): string => `settings-held-${perm.raw}-${idx}`);
+                    }
+                    if (plugin.held.allows !== undefined && plugin.held.allows.length > 0) {
+                      Column({ space: 4 }) {
+                        Text(yuyuPluginAllowsHeading(this.strings.language))
+                          .fontSize(scaledFont(12, this.store.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.ink3);
+                        ForEach(groupPluginAllowances(plugin.held.allows), (row: PluginAllowanceRow) => {
+                          Column({ space: 2 }) {
+                            Row({ space: 8 }) {
+                              Text(row.kind === 'unknown' ? yuyuPluginAllowsUnknown(this.strings.language) : row.what)
+                                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                                .fontFamily(row.kind === 'unknown' ? '' : MONO_FONT_FAMILY)
+                                .fontColor(row.high ? this.palette.dangerStrong : this.palette.ink2)
+                                .layoutWeight(1);
+                              if (row.high) {
+                                Text(yuyuPluginHighRisk(this.strings.language))
+                                  .fontSize(scaledFont(11, this.store.textSizeIndex))
+                                  .fontWeight(FontWeight.Medium)
+                                  .fontColor(this.palette.dangerStrong)
+                                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                                  .borderRadius(6)
+                                  .backgroundColor(this.palette.dangerTint);
+                              }
+                            }
+                            .width('100%');
+                            if (row.items.length > 0) {
+                              Text(yuyuPluginAllowsFrom(row.items.join(', '), this.strings.language))
+                                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                                .fontColor(this.palette.ink3);
+                            }
+                          }
+                          .width('100%')
+                          .alignItems(HorizontalAlign.Start);
+                        }, (row: PluginAllowanceRow, idx: number): string => `settings-held-allow-${row.kind}-${row.what}-${idx}`);
+                      }
+                      .width('100%')
+                      .alignItems(HorizontalAlign.Start);
+                    }
+                    if (plugin.held.native === true) {
+                      Column({ space: 2 }) {
+                        Row({ space: 8 }) {
+                          Text(yuyuPluginNativeHeading(this.strings.language))
+                            .fontSize(scaledFont(12, this.store.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.ink)
+                            .layoutWeight(1);
+                          Text(yuyuPluginHighRisk(this.strings.language))
+                            .fontSize(scaledFont(11, this.store.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.dangerStrong)
+                            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                            .borderRadius(6)
+                            .backgroundColor(this.palette.dangerTint);
+                        }
+                        .width('100%');
+                        Text(yuyuPluginNativeNote(this.strings.language))
+                          .fontSize(scaledFont(12, this.store.textSizeIndex))
+                          .fontColor(this.palette.dangerStrong);
+                      }
+                      .width('100%')
+                      .alignItems(HorizontalAlign.Start);
+                    }
                     if (this.confirmUninstallId === plugin.id &&
                     plugin.activeMemoryLayers !== undefined &&
                     plugin.activeMemoryLayers.length > 0) {
@@ -455,8 +549,20 @@ export struct HostPluginsSettingsPage {
                         Row({ space: 6 }) {
                           YuyuIcon({ icon: 'shield', iconSize: 13, tint: this.riskColor(perm) });
                           Text(perm.raw).fontSize(scaledFont(12, this.store.textSizeIndex))
-                            .fontFamily(MONO_FONT_FAMILY).fontColor(this.riskColor(perm));
+                            .fontFamily(MONO_FONT_FAMILY).fontColor(this.riskColor(perm))
+                            .layoutWeight(1);
+                          if (perm.risk === 'high') {
+                            Text(yuyuPluginHighRisk(this.strings.language))
+                              .fontSize(scaledFont(11, this.store.textSizeIndex))
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(this.palette.dangerStrong)
+                              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                              .borderRadius(6)
+                              .backgroundColor(this.palette.dangerTint);
+                          }
                         }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center);
                       }, (perm: PluginPermission): string => perm.raw);
                     }.alignItems(HorizontalAlign.Start).width('100%');
                   }
@@ -522,6 +628,7 @@ export struct HostPluginsSettingsPage {
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
         .width('100%');
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
     }

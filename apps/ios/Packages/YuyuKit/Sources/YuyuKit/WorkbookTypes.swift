@@ -436,7 +436,7 @@ public struct Workbook: Codable, Hashable, Sendable {
 
   /// Reads `workbook.json`, and works out the formulas that come without a result.
   public static func parse(_ data: Data) throws -> Workbook {
-    try JSONDecoder().decode(Workbook.self, from: data).workedOut()
+    try JSONValue(parsing: data).decode(as: Workbook.self).workedOut()
   }
 
   /// Column letters for a 0-based column index (`0 -> "A"`, `25 -> "Z"`, `26 -> "AA"`).
@@ -616,7 +616,7 @@ public struct Workbook: Codable, Hashable, Sendable {
     let currencyPrefix: String
     if section.hasPrefix("$") || section.hasPrefix("¥") || section.hasPrefix("€") || section.hasPrefix("£") {
       currencyPrefix = String(section.prefix(1))
-    } else if let quoted = section.firstMatch(of: /^"([^"]+)"/) {
+    } else if let quoted = section.firstMatch(of: #/^"([^"]+)"/#) {
       currencyPrefix = String(quoted.1)
     } else {
       currencyPrefix = ""

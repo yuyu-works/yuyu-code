@@ -275,11 +275,20 @@ export interface McpTerminalOffPlan {
   tools: number;
 }
 
+/** An entry Kettu wrote in a terminal's or an app's file that was changed outside Kettu. */
 export interface McpTerminalDrift {
   name: string;
-  kind: 'changed' | 'removed';
+  /** `unknown` for a change this app does not know. */
+  kind: 'changed' | 'removed' | 'unknown';
+  /** What the file's entry runs or connects to now; empty when the computer cannot read the entry. */
   command?: string;
   keys: boolean;
+}
+
+/** `file` keeps what the file has now, `kettu` puts Kettu's entry back. */
+export interface McpDriftChoice {
+  name: string;
+  choice: 'file' | 'kettu';
 }
 
 export interface McpTerminalBackup {
@@ -467,6 +476,30 @@ export function formatMcpCommandLine(command: string, args: string[]): string {
     }
   }
   return formatted.join(' ');
+}
+
+/** What Kettu's own entry for a server runs or connects to. */
+export function mcpSpecCommandLine(spec: McpServerSpec): string {
+  if (spec.url !== undefined && spec.url.length > 0) return spec.url;
+  const command = spec.command ?? '';
+  return command.length > 0 ? formatMcpCommandLine(command, spec.args) : '';
+}
+
+/** What the file has now is known, so it can be shown beside Kettu's. */
+export function isMcpDriftReadable(drift: McpTerminalDrift): boolean {
+  return drift.kind === 'removed' || (drift.kind === 'changed' && (drift.command ?? '').trim().length > 0);
+}
+
+/** What is picked before the user picks: the file's version, and nothing for an entry that cannot be read. */
+export function firstMcpDriftChoices(drifts: ReadonlyArray<McpTerminalDrift>): McpDriftChoice[] {
+  return drifts.filter(isMcpDriftReadable)
+    .map((drift: McpTerminalDrift): McpDriftChoice => ({ name: drift.name, choice: 'file' }));
+}
+
+/** Whether every entry has a pick, so the choices can be applied. */
+export function areMcpDriftsDecided(drifts: ReadonlyArray<McpTerminalDrift>, choices: ReadonlyArray<McpDriftChoice>): boolean {
+  return drifts.length > 0 && drifts.every((drift: McpTerminalDrift): boolean =>
+    choices.some((choice: McpDriftChoice): boolean => choice.name === drift.name));
 }
 
 export function terminalTargetDisplayName(target: string): string {

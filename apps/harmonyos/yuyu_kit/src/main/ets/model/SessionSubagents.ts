@@ -2,6 +2,7 @@
 // mirroring Kettu for iOS (`SessionSubagents.swift`, `HomeTree.swift`, `SubSessions.swift`).
 
 import type { SessionOrigin, SessionSummary } from './DomainModels';
+import { isSessionAtWork } from './SessionWork';
 
 export interface PartitionedHostSessions {
   topLevel: SessionSummary[];
@@ -122,8 +123,7 @@ export function isSubSessionWaiting(session: SessionSummary): boolean {
 }
 
 export function isSubSessionRunning(session: SessionSummary): boolean {
-  return session.phase === 'running' || session.status === 'running' || session.status === 'starting' ||
-    session.status === 'awaiting_permission';
+  return isSessionAtWork(session);
 }
 
 export function isSubSessionFailed(session: SessionSummary): boolean {

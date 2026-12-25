@@ -106,7 +106,7 @@ export function RemoteReadOnlyNote() {
     ? hostName
       ? 'remote.readOnly.noteDaemonWebAdmin'
       : 'remote.readOnly.noteDaemonWebAdminGeneric'
-    : isWeb && isDaemon
+    : isWeb && hostId === null && isDaemon
       ? hostName
         ? 'remote.readOnly.noteDaemonWebLocked'
         : 'remote.readOnly.noteDaemonWebLockedGeneric'
@@ -139,7 +139,7 @@ export function RemoteDevicesReadOnlyNote() {
     ? hostName
       ? 'remote.readOnly.devicesNoteDaemonPairable'
       : 'remote.readOnly.devicesNoteDaemonPairableGeneric'
-    : isWeb && isDaemon
+    : isWeb && hostId === null && isDaemon
       ? hostName
         ? 'remote.readOnly.removeOtherDaemon'
         : 'remote.readOnly.removeOtherDaemonGeneric'
@@ -163,8 +163,9 @@ function RemoteStatusLine({ on }: { on: boolean }) {
   const prompts = !isWeb && hostId === null && (isMac || isWindows)
   return (
     <StatusLine {...(prompts ? { hint: t('remote.status.firewall') } : {})}>
-      <span aria-hidden className="k-dot" />
-      {t('remote.status.offLine')}
+      <span className="k-status-tag" data-tone="off">
+        {t('remote.status.offLine')}
+      </span>
     </StatusLine>
   )
 }
@@ -190,6 +191,22 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
     )
   }
   const { direct } = status
+  if (direct.state === 'failed' && direct.reason === 'address_missing') {
+    const targets = (direct.unavailable ?? []).map((entry) => entry.target)
+    return (
+      <StatusLine
+        hint={
+          targets.length > 0
+            ? t('remote.status.cannotListenHint.address_missing', { targets: targets.join(', ') })
+            : t('remote.status.cannotListenHint.nothing_picked')
+        }
+        failed
+      >
+        <Icon icon={AlertCircleIcon} size={14} />
+        {t('remote.status.notListening')}
+      </StatusLine>
+    )
+  }
   if (direct.state === 'failed') {
     return (
       <StatusLine
@@ -233,8 +250,10 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
       hint={relay.signInHint ?? undefined}
       actions={relay.signInHint ? <RelaySignIn /> : undefined}
     >
-      <span aria-hidden className="k-dot" data-tone="ok" />
-      {[...parts, devices].join(' · ')}
+      <span className="k-status-tag" data-tone="ok">
+        {parts[0]}
+      </span>
+      {[...parts.slice(1), devices].filter(Boolean).join(' · ')}
     </StatusLine>
   )
 }

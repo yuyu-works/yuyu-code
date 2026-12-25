@@ -255,8 +255,12 @@ struct DocumentTableView: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.threadMarks) private var marks
   @State private var copied = false
-  @State private var containerWidth: CGFloat = 0
+  /// The width to fit the columns in: that of the last table drawn until this one is measured, as
+  /// a thread's tables are of one width, so its columns are not laid out twice.
+  @State private var containerWidth = DocumentTableView.lastWidth
   @State private var scrollEdges = MarkdownTableScrollEdgeState()
+
+  private static var lastWidth: CGFloat = 0
 
   private var headerFont: UIFont {
     Typography.system(13, .medium, like: .footnote)
@@ -298,37 +302,35 @@ struct DocumentTableView: View {
 
       VStack(alignment: .leading, spacing: 2) {
         ScrollView(.horizontal) {
-          TableGridLayout(
+          let grid = TableGridLayout(
             columnCount: columnCount,
             rowCount: rowCount,
             alignments: alignments,
             availableWidth: containerWidth > 0 ? containerWidth : nil,
             minRowHeight: ceil(bodyUIFont.lineHeight)
-          ) {
-            ForEach(0..<columnCount, id: \.self) { col in
-              let cell = col < table.header.count ? table.header[col] : AttributedString()
-              tableCellView(
-                cell,
-                isHeader: true,
-                alignment: alignments[col],
-                font: headerUIFont
-              )
-            }
-            ForEach(0..<table.rows.count, id: \.self) { rowIndex in
-              let row = table.rows[rowIndex]
+          )
+          if selectable {
+            SelectableTable(
+              cells: selectableCells(
+                columns: columnCount, alignments: alignments, header: headerUIFont, body: bodyUIFont),
+              grid: grid, onReply: onReply)
+          } else {
+            grid {
               ForEach(0..<columnCount, id: \.self) { col in
-                let cell = col < row.count ? row[col] : AttributedString()
-                tableCellView(
-                  cell,
-                  isHeader: false,
-                  alignment: alignments[col],
-                  font: bodyUIFont
-                )
+                let cell = col < table.header.count ? table.header[col] : AttributedString()
+                plainCell(cell, isHeader: true, alignment: alignments[col], font: headerUIFont)
               }
-            }
-            Rectangle().fill(Palette.line)
-            ForEach(0..<table.rows.count, id: \.self) { rowIndex in
-              Rectangle().fill(rowIndex == table.rows.count - 1 ? Palette.line : Palette.lineSubtle)
+              ForEach(0..<table.rows.count, id: \.self) { rowIndex in
+                let row = table.rows[rowIndex]
+                ForEach(0..<columnCount, id: \.self) { col in
+                  let cell = col < row.count ? row[col] : AttributedString()
+                  plainCell(cell, isHeader: false, alignment: alignments[col], font: bodyUIFont)
+                }
+              }
+              Rectangle().fill(Palette.line)
+              ForEach(0..<table.rows.count, id: \.self) { rowIndex in
+                Rectangle().fill(rowIndex == table.rows.count - 1 ? Palette.line : Palette.lineSubtle)
+              }
             }
           }
         }
@@ -388,6 +390,7 @@ struct DocumentTableView: View {
         if GeometrySafety.valueChangedMeaningfully(from: containerWidth, to: newWidth) {
           containerWidth = newWidth
         }
+        if newWidth > 0 { Self.lastWidth = newWidth }
       }
       .task(id: mathKeys) {
         guard !mathKeys.isEmpty else { return }
@@ -401,25 +404,30 @@ struct DocumentTableView: View {
     }
   }
 
-  /// Renders a table cell with `ReplyAttributes` + `SelectableReplyText` when interactive selection
-  /// is enabled, or lightweight styled SwiftUI `Text` for non-selectable previews/thumbnails.
-  @ViewBuilder private func tableCellView(
+  /// A cell of a table that is only looked at, such as a preview's or a thumbnail's.
+  private func plainCell(
     _ cell: AttributedString,
     isHeader: Bool,
     alignment: MarkdownTableColumnAlignment,
     font: UIFont
   ) -> some View {
-    if selectable {
-      SelectableReplyText(
-        text: selectableCellText(cell, isHeader: isHeader, alignment: alignment, font: font),
-        onReply: onReply
-      )
-    } else {
-      lightweightCellText(cell, isHeader: isHeader, font: font)
-        .font(Font(font))
-        .foregroundStyle(isHeader ? Palette.ink3 : Palette.prose)
-        .lineSpacing(isHeader ? 3 : 4)
-        .multilineTextAlignment(alignment.swiftUITextAlignment)
+    lightweightCellText(cell, isHeader: isHeader, font: font)
+      .font(Font(font))
+      .foregroundStyle(isHeader ? Palette.ink3 : Palette.prose)
+      .lineSpacing(isHeader ? 3 : 4)
+      .multilineTextAlignment(alignment.swiftUITextAlignment)
+  }
+
+  /// Every cell's text, row by row from the header, for a table whose text can be selected.
+  private func selectableCells(
+    columns: Int, alignments: [MarkdownTableColumnAlignment], header: UIFont, body: UIFont
+  ) -> [NSAttributedString] {
+    ([table.header] + table.rows).enumerated().flatMap { index, row in
+      (0..<columns).map { col in
+        selectableCellText(
+          col < row.count ? row[col] : AttributedString(), isHeader: index == 0, alignment: alignments[col],
+          font: index == 0 ? header : body)
+      }
     }
   }
 
@@ -486,7 +494,9 @@ struct DocumentTableView: View {
     var parts: [Text] = []
     for run in linkedCell.runs {
       var piece = AttributedString(linkedCell[run.range])
-      if run.inlinePresentationIntent?.contains(.code) == true,
+      if let ref = run[ThreadRefAttribute.self] {
+        parts.append(ref.text(piece, points: size, dark: dark))
+      } else if run.inlinePresentationIntent?.contains(.code) == true,
         let tex = MathMarkup.tex(String(piece.characters))
       {
         parts.append(InlineMath.text(tex, size: size, dark: dark))
@@ -572,7 +582,7 @@ struct DocumentTableView: View {
 /// Dedicated 2D SwiftUI `Layout` for Markdown tables: measures natural column widths across all
 /// rows, allocates mobile-bounded column widths via `MarkdownTableLayout`, top-aligns every cell,
 /// preserves Markdown column alignment, and places full-width horizontal rules between rows.
-private struct TableGridLayout: Layout {
+private struct TableGridLayout: Layout, Equatable {
   struct Cache {
     var availableWidth: CGFloat?
     var columnWidths: [CGFloat] = []
@@ -612,20 +622,25 @@ private struct TableGridLayout: Layout {
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
     measure(subviews: subviews, cache: &cache)
-    guard columnCount > 0, rowCount > 0 else { return }
+    let places = places(cache, in: bounds)
+    for (subview, place) in zip(subviews, places.cells + places.rules) {
+      subview.place(at: place.origin, anchor: .topLeading, proposal: ProposedViewSize(place.size))
+    }
+  }
 
-    let totalCells = rowCount * columnCount
+  /// Where the cells go, row by row and each as wide as its column, and the rule under each row.
+  func places(_ cache: Cache, in bounds: CGRect) -> (cells: [CGRect], rules: [CGRect]) {
+    guard columnCount > 0, rowCount > 0, cache.columnWidths.count == columnCount else { return ([], []) }
+    var cells: [CGRect] = []
+    var rules: [CGRect] = []
     var y = bounds.minY
 
     for row in 0..<rowCount {
       let topPad = row == 0 ? headerTopPadding : bodyVerticalPadding
       let bottomPad = row == 0 ? headerBottomPadding : bodyVerticalPadding
-      let contentY = y + topPad
       var x = bounds.minX + leadingInset
 
       for col in 0..<columnCount {
-        let index = row * columnCount + col
-        guard index < subviews.count, col < cache.columnWidths.count else { continue }
         let colWidth = cache.columnWidths[col]
         let cellSize = cache.cellSizes[row][col]
         let placedWidth = min(colWidth, cellSize.width)
@@ -636,44 +651,36 @@ private struct TableGridLayout: Layout {
           case .center: x + (colWidth - placedWidth) / 2
           case .trailing: x + (colWidth - placedWidth)
           }
-        subviews[index].place(
-          at: CGPoint(x: cellX, y: contentY),
-          anchor: .topLeading,
-          proposal: ProposedViewSize(width: colWidth, height: cellSize.height)
-        )
+        cells.append(CGRect(x: cellX, y: y + topPad, width: colWidth, height: cellSize.height))
         x += colWidth + columnSpacing
       }
 
       y += topPad + cache.rowHeights[row] + bottomPad
-
-      let dividerIndex = totalCells + row
-      if dividerIndex < subviews.count {
-        let ruleHeight = row == 0 ? headerRuleHeight : rowRuleHeight
-        subviews[dividerIndex].place(
-          at: CGPoint(x: bounds.minX, y: y),
-          anchor: .topLeading,
-          proposal: ProposedViewSize(width: bounds.width, height: ruleHeight)
-        )
-        y += ruleHeight
-      }
+      let ruleHeight = row == 0 ? headerRuleHeight : rowRuleHeight
+      rules.append(CGRect(x: bounds.minX, y: y, width: bounds.width, height: ruleHeight))
+      y += ruleHeight
     }
+    return (cells, rules)
   }
 
   private func measure(subviews: Subviews, cache: inout Cache) {
-    if cache.isValid, cache.availableWidth == availableWidth {
-      return
-    }
-    guard columnCount > 0, rowCount > 0 else {
-      cache = Cache(availableWidth: availableWidth, isValid: true)
-      return
-    }
+    if cache.isValid, cache.availableWidth == availableWidth { return }
+    cache = measured(
+      natural: { index in index < subviews.count ? subviews[index].sizeThatFits(.unspecified).width : 0 },
+      fitted: { index, width in
+        index < subviews.count ? subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil)) : .zero
+      })
+  }
+
+  /// The table's measures, from the width each cell takes on one line and its size in its column;
+  /// cells are counted row by row.
+  func measured(natural: (Int) -> CGFloat, fitted: (Int, CGFloat) -> CGSize) -> Cache {
+    guard columnCount > 0, rowCount > 0 else { return Cache(availableWidth: availableWidth, isValid: true) }
 
     var naturalWidths = Array(repeating: 0.0, count: columnCount)
     for row in 0..<rowCount {
       for col in 0..<columnCount {
-        let index = row * columnCount + col
-        guard index < subviews.count else { continue }
-        let measured = GeometrySafety.nonNegativeFinite(subviews[index].sizeThatFits(.unspecified).width)
+        let measured = GeometrySafety.nonNegativeFinite(natural(row * columnCount + col))
         naturalWidths[col] = max(naturalWidths[col], Double(measured))
       }
     }
@@ -693,10 +700,8 @@ private struct TableGridLayout: Layout {
     for row in 0..<rowCount {
       var tallest: CGFloat = 0
       for col in 0..<columnCount {
-        let index = row * columnCount + col
-        guard index < subviews.count else { continue }
         let colWidth = resolvedWidths[col]
-        let size = subviews[index].sizeThatFits(ProposedViewSize(width: colWidth, height: nil))
+        let size = fitted(row * columnCount + col, colWidth)
         let safeSize = CGSize(
           width: min(colWidth, GeometrySafety.nonNegativeFinite(size.width)),
           height: GeometrySafety.nonNegativeFinite(size.height)
@@ -722,7 +727,7 @@ private struct TableGridLayout: Layout {
       totalHeight += topPad + rowHeights[row] + bottomPad + ruleHeight
     }
 
-    cache = Cache(
+    return Cache(
       availableWidth: availableWidth,
       columnWidths: resolvedWidths,
       rowHeights: rowHeights,
@@ -731,6 +736,108 @@ private struct TableGridLayout: Layout {
       totalHeight: GeometrySafety.nonNegativeFinite(totalHeight),
       isValid: true
     )
+  }
+}
+
+/// A table whose text can be selected, as one view that holds a text for each cell: a SwiftUI view
+/// for each made a reply with a table the slowest row to scroll in.
+private struct SelectableTable: UIViewRepresentable {
+  /// Row by row, the header first.
+  let cells: [NSAttributedString]
+  let grid: TableGridLayout
+  let onReply: ((String) -> Void)?
+
+  func makeUIView(context: Context) -> SelectableTableView {
+    context.coordinator.threadRefs = context.environment.threadRefs
+    return SelectableTableView(coordinator: context.coordinator)
+  }
+
+  func updateUIView(_ view: SelectableTableView, context: Context) {
+    context.coordinator.onReply = onReply
+    context.coordinator.sideChat = context.environment.sideChatPassage
+    context.coordinator.openURL = context.environment.openURL
+    context.coordinator.threadRefs = context.environment.threadRefs
+    view.show(cells, grid)
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, uiView: SelectableTableView, context: Context) -> CGSize? {
+    // The cells first, as a size may be asked before the update.
+    uiView.show(cells, grid)
+    return uiView.size
+  }
+
+  func makeCoordinator() -> ReplyTextCoordinator { ReplyTextCoordinator(onReply: onReply) }
+}
+
+private final class SelectableTableView: UIView {
+  private let coordinator: ReplyTextCoordinator
+  private var cells: [ReplyTextView] = []
+  private var rules: [UIView] = []
+  private var grid: TableGridLayout?
+  private var measures = TableGridLayout.Cache()
+
+  var size: CGSize { CGSize(width: measures.totalWidth, height: measures.totalHeight) }
+
+  init(coordinator: ReplyTextCoordinator) {
+    self.coordinator = coordinator
+    super.init(frame: .zero)
+    backgroundColor = .clear
+    registerForTraitChanges([YuyuThemeGenerationTrait.self]) { (self: SelectableTableView, _: UITraitCollection) in
+      self.colorRules()
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func show(_ texts: [NSAttributedString], _ next: TableGridLayout) {
+    var changed = grid != next || cells.count != texts.count
+    while cells.count > texts.count { cells.removeLast().removeFromSuperview() }
+    for (index, text) in texts.enumerated() {
+      if index == cells.count {
+        let cell = ReplyTextView(coordinator: coordinator)
+        cells.append(cell)
+        addSubview(cell)
+      }
+      guard !text.isEqual(to: cells[index].text) else { continue }
+      cells[index].setText(text, invalidateSize: false)
+      changed = true
+    }
+    guard changed else { return }
+    grid = next
+    while rules.count > next.rowCount { rules.removeLast().removeFromSuperview() }
+    while rules.count < next.rowCount {
+      let rule = UIView()
+      rule.isUserInteractionEnabled = false
+      rules.append(rule)
+      addSubview(rule)
+    }
+    colorRules()
+    measures = next.measured(
+      natural: { cells[$0].size(for: nil).width },
+      fitted: { index, width in CGSize(width: width, height: cells[index].size(for: max(width, 1)).height) })
+    setNeedsLayout()
+  }
+
+  private func colorRules() {
+    for (index, rule) in rules.enumerated() {
+      let strong = index == 0 || index == rules.count - 1
+      rule.backgroundColor = UIColor(strong ? Palette.line : Palette.lineSubtle)
+    }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let grid else { return }
+    let places = grid.places(measures, in: bounds)
+    for (cell, place) in zip(cells, places.cells) { cell.frame = place }
+    // On whole pixels, so every rule is as sharp and as thick as the next.
+    let scale = max(1, traitCollection.displayScale)
+    for (rule, place) in zip(rules, places.rules) {
+      let top = (place.minY * scale).rounded() / scale
+      let bottom = max(top + 1 / scale, (place.maxY * scale).rounded() / scale)
+      rule.frame = CGRect(x: place.minX, y: top, width: place.width, height: bottom - top)
+    }
   }
 }
 

@@ -6,6 +6,7 @@ import type { HarnessId } from '@shared/agents'
 import {
   backgroundTaskOutputReadable,
   backgroundTaskStopCapability,
+  hasToolDigest,
   type BackgroundTaskSchedule,
   type BackgroundTaskStopCapability,
   type BackgroundTaskView,
@@ -48,6 +49,8 @@ export interface SessionCommandRun {
   outputReadable: boolean
   /** 从对话流 `ToolEntry` 静态提取的命令输出，用作普通命令输出源或后台任务兜底输出。 */
   entryOutput: string | null
+  /** Set while the call's text is only a digest: `entryOutput` is then not the output. */
+  digestedEntry?: ToolEntry
   summary: string | null
   schedule?: BackgroundTaskSchedule
   /** 是否为无终端输出流的调度任务（timer / cron）。 */
@@ -287,6 +290,7 @@ export function collectSessionCommandRuns(options: {
       stopCapability: backgroundTaskStopCapability(task),
       outputReadable: backgroundTaskOutputReadable(task),
       entryOutput: linked?.output ?? null,
+      ...(linked && hasToolDigest(linked.entry) ? { digestedEntry: linked.entry } : {}),
       summary: task.summary,
       ...(task.schedule ? { schedule: task.schedule } : {}),
       isSchedule,
@@ -318,6 +322,7 @@ export function collectSessionCommandRuns(options: {
       stopCapability: 'none',
       outputReadable: false,
       entryOutput: item.output,
+      ...(hasToolDigest(item.entry) ? { digestedEntry: item.entry } : {}),
       summary: null,
       isSchedule: false,
       isBackground: false,
@@ -336,4 +341,12 @@ export function collectSessionCommandRuns(options: {
     )
 
   return [...running, ...ended]
+}
+
+/** Whether the run has no output to show at all: a timer, or a workflow, whose agent gives none. */
+export function runWithoutLog(run: SessionCommandRun): boolean {
+  return (
+    run.isSchedule ||
+    (run.kind === 'workflow' && !run.outputReadable && !run.entryOutput && !run.digestedEntry)
+  )
 }

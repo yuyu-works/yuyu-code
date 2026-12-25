@@ -19,6 +19,7 @@ import {
   buildHomeGroups,
   buildHomeProjectsSnapshot,
   computeHomeProjectReorder,
+  hasOpenTurn,
   homeHostFoldKey,
   homeNodeTitle,
   homeNodeUnseen,
@@ -79,6 +80,7 @@ import type { ArchiveChildrenAsk } from '../components/HomeTreeRows';
 import { ImportSessionsSheet } from '../components/ImportSessionsSheet';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { DamagedPairingsCard } from '../components/DamagedPairingsCard';
 import { AskDot, ProjectTile, RunningCornerBadge } from '../components/ProjectIconMark';
 import { rowDustCoordinator } from '../components/RowDustOverlay';
 import { SwarmSidebarMemberRows } from '../components/SwarmMarks';
@@ -88,6 +90,7 @@ import type { SwarmSidebarMember } from '../state/SwarmProtocol';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { Scrim } from '../components/Scrim';
 
 PersistentStorage.persistProp(HOME_BOTS_COLLAPSED_KEY, false);
 
@@ -814,7 +817,8 @@ export struct HomeSessionsTab {
     }
     if (node.session === undefined) return;
     const kids = userSubSessionsOf(this.store, node.session.id);
-    const hasRunningKid = kids.some((k: SessionSummary): boolean => k.phase === 'running' || k.phase === 'needs_you');
+    const hasRunningKid = kids.some((k: SessionSummary): boolean => 
+      k.phase === 'running' || k.phase === 'background' || k.phase === 'needs_you');
     if (kids.length > 0 && hasRunningKid) {
       this.archiveChildrenAsk = { hostId: node.hostId, summary: node.session, kids };
       return;
@@ -918,7 +922,7 @@ export struct HomeSessionsTab {
         childSigs.push(this.treeSessionRowKey(visible[i], hostOnline));
       }
     }
-    return `tblk:${item.id}:${expanded ? 1 : 0}:${item.nodes.length}:${item.updatedAt}:${item.line.kind}:${item.hasUnread ? 1 : 0}:${item.project?.pinnedAt ?? 0}:${hostOnline ? 1 : 0}:${showHostPill ? 1 : 0}:${this.tick}|${childSigs.join(';')}`;
+    return `tblk:${item.id}:${item.project?.name ?? ''}:${item.project?.icon?.kind ?? ''}:${item.project?.icon?.value ?? ''}:${expanded ? 1 : 0}:${item.nodes.length}:${item.updatedAt}:${item.line.kind}:${item.hasUnread ? 1 : 0}:${item.project?.pinnedAt ?? 0}:${hostOnline ? 1 : 0}:${showHostPill ? 1 : 0}:${this.tick}|${childSigs.join(';')}`;
   }
 
   private hostGroupBrowseKey(group: HomeHostProjectGroup, index: number): string {
@@ -1117,7 +1121,7 @@ export struct HomeSessionsTab {
   @Builder
   private SessionFullContextMenu(node: HomeNode) {
     Menu() {
-      if (node.session !== undefined && node.session.phase === 'running') {
+      if (node.session !== undefined && hasOpenTurn(node.session)) {
         MenuItemGroup() {
           MenuItem({ content: homeNewSessionStrings(this.lang()).stopAction })
             .onClick((): void => {
@@ -1785,15 +1789,17 @@ export struct HomeSessionsTab {
       .alignItems(HorizontalAlign.Center);
     } else {
       Column({ space: 12 }) {
-        Text(projectStrings(this.lang()).noComputersTitle)
-          .fontSize(scaledFont(YuyuType.body.size, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink);
-        Text(projectStrings(this.lang()).noComputersBody)
-          .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3)
-          .textAlign(TextAlign.Center)
-          .width('86%');
+        if (this.store.nothingPaired) {
+          Text(projectStrings(this.lang()).noComputersTitle)
+            .fontSize(scaledFont(YuyuType.body.size, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink);
+          Text(projectStrings(this.lang()).noComputersBody)
+            .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .textAlign(TextAlign.Center)
+            .width('86%');
+        }
         YuyuButton({
           text: this.strings.addComputer,
           palette: this.palette,
@@ -1810,13 +1816,9 @@ export struct HomeSessionsTab {
   @Builder
   private ArchiveProjectModal(target: ArchiveProjectTarget) {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => {
+      Scrim({ tint: '#55000000', onBack: (): void => {
           if (!this.archivingProject) this.archiveProjectTarget = null;
-        });
+        } });
 
       Column({ space: 12 }) {
         Text(homeNewSessionStrings(this.lang()).archiveProjectTitle.replace('{name}', target.projectName))
@@ -1884,13 +1886,9 @@ export struct HomeSessionsTab {
   @Builder
   private RemoveProjectModal(target: RemoveProjectTarget) {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => {
+      Scrim({ tint: '#55000000', onBack: (): void => {
           if (!this.removingProject) this.removeTarget = null;
-        });
+        } });
 
       Column({ space: 12 }) {
         Text(projectStrings(this.lang()).removeProjectTitle.replace('{name}', target.projectName))
@@ -2035,6 +2033,13 @@ export struct HomeSessionsTab {
           }
         }
 
+        if (this.store.hostsUnread || this.store.unreadableHostIds.length > 0) {
+          ListItem() {
+            DamagedPairingsCard({ store: this.store, palette: this.palette, strings: this.strings });
+          }
+          .padding({ left: 16, right: 16, bottom: this.isTreeMode() ? 8 : 0 });
+        }
+
         // Single-host offline banner
         if (this.showOfflineBanner() && this.scopedHost() !== undefined) {
           ListItem() {
@@ -2054,7 +2059,8 @@ export struct HomeSessionsTab {
                   .height(30)
                   .padding({ left: 12, right: 12 })
                   .onClick((): void => {
-                    void this.store.reconnect(this.scopedHost()!.id);
+                    const host = this.scopedHost();
+                    if (host !== undefined) void this.store.reconnect(host.id);
                   });
               }
               .width('100%')

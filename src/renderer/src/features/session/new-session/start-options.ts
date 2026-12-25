@@ -5,6 +5,7 @@ import {
   isKettuManagedModelChoice,
   providerEffortOptionId,
 } from '@shared/agent-providers'
+import { providerStartLevels } from '@shared/provider-start-levels'
 import { harnessOf, isStartMode } from '@shared/agents'
 import { harnessSearchAliases } from '@shared/harness-list'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
@@ -74,6 +75,12 @@ function listable(status: AgentStatus): boolean {
 export function canStart(status: AgentStatus): boolean {
   const need = agentNeed(status)
   return listable(status) && need !== 'update' && need !== 'blocked'
+}
+
+/** Whether every agent New session could start failed to, so it has none to choose by itself. */
+export function allFailed(statuses: AgentStatus[]): boolean {
+  const startable = statuses.filter(canStart)
+  return startable.length > 0 && startable.every((status) => status.state === 'failed')
 }
 
 /** What stops every agent New session could start: the reason, and the agents and harnesses. */
@@ -604,7 +611,14 @@ export function resolveProviderChoiceEffortLabel(
   const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? {
     id: decoded.modelId,
   }
-  const opt = buildProviderEffortOption(harnessOf(agentId), modelMeta, effortValue)
+  const harnessId = harnessOf(agentId)
+  const levels = providerStartLevels(
+    harnessId,
+    { providerId: decoded.providerId, model: decoded.modelId },
+    provider,
+    undefined,
+  )
+  const opt = buildProviderEffortOption(harnessId, modelMeta, effortValue, levels)
   return opt?.choices?.find((c) => c.value === effortValue)?.name ?? effortValue
 }
 

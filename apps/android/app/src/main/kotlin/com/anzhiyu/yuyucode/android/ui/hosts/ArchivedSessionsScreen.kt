@@ -70,6 +70,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.ThemeBackgroundLayer
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.DustKey
@@ -96,6 +97,7 @@ import com.anzhiyu.yuyucode.kit.model.ArchivedDateBucket
 import com.anzhiyu.yuyucode.kit.model.ArchivedDateGroup
 import com.anzhiyu.yuyucode.kit.model.ArchivedProjectFilter
 import com.anzhiyu.yuyucode.kit.model.ArchivedSessionsModel
+import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 
 /**
@@ -245,12 +247,12 @@ fun ArchivedSessionsRedesignScreen(
             .fillMaxSize()
             .background(colors.app),
     ) {
+        ThemeBackgroundLayer(region = YuyuThemeBackgroundRegion.WINDOW)
         Column(modifier = Modifier.fillMaxSize()) {
             // Top bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.app)
                     .topSafeInsetPadding(),
             ) {
                 Row(
@@ -910,7 +912,7 @@ private fun ArchivedSessionRowItem(
             onOpenedKeyChange = onOpenedSwipeKeyChange,
             trailingActions = trailingSwipe,
             contentBackground = colors.app,
-            idleBackground = colors.app,
+            idleBackground = Color.Transparent,
             modifier = Modifier.dustAnchor(key = dustKey, part = DustPart.Primary, background = colors.app),
         ) { isRevealed, close ->
             Box {

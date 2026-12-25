@@ -36,7 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -85,6 +85,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.system.ApkInstallFailureReason
 import com.anzhiyu.yuyucode.android.system.ApkInstaller
 import com.anzhiyu.yuyucode.android.system.ApkValidationResult
@@ -289,7 +290,7 @@ fun FilesPanelScreen(
         searchingContent = true
         searchError = null
         delay(240)
-        runCatching {
+        runCatchingActive {
             val res = host.client.searchFiles(projectPath, contentQuery)
             contentMatches = res.matches
             contentTruncated = res.truncated
@@ -1640,7 +1641,7 @@ fun FileViewerScreen(
             apkDownloadProgress = null
             apkError = null
         }
-        runCatching {
+        runCatchingActive {
             val loaded = host.client.readFile(effectiveProjectPath, effectiveFilePath)
             if (silent && loaded != content) {
                 downloadedApk = null
@@ -1650,7 +1651,7 @@ fun FileViewerScreen(
             if (loaded is FileContent.Media) {
                 when (loaded.media.kind) {
                     MediaKind.IMAGE -> {
-                        val read = runCatching { host.client.readMedia(effectiveProjectPath, effectiveFilePath) }.getOrNull()
+                        val read = runCatchingActive { host.client.readMedia(effectiveProjectPath, effectiveFilePath) }.getOrNull()
                         if (read is MediaRead.Granted) {
                             imageBytes = read.bytes
                             if (previewKind == FilePreviewKind.SVG || loaded.media.mimeType.equals("image/svg+xml", ignoreCase = true)) {
@@ -1668,7 +1669,7 @@ fun FileViewerScreen(
                         }
                     }
                     MediaKind.VIDEO, MediaKind.AUDIO -> {
-                        val downloaded = runCatching {
+                        val downloaded = runCatchingActive {
                             host.client.downloadFileToDir(
                                 cacheRoot = context.serverCacheDir,
                                 path = effectiveFilePath,
@@ -1682,7 +1683,7 @@ fun FileViewerScreen(
                 }
             }
             if (loaded is FileContent.Text) {
-                val diff = runCatching { host.client.fileDiff(effectiveProjectPath, effectiveFilePath, oldPath = null) }.getOrNull()
+                val diff = runCatchingActive { host.client.fileDiff(effectiveProjectPath, effectiveFilePath, oldPath = null) }.getOrNull()
                 if (diff != null && !diff.binary && !diff.tooLarge && diff.oldText != diff.newText) {
                     val computed = withContext(Dispatchers.Default) {
                         LineDiff.compute(diff.oldText, diff.newText, context = 0)

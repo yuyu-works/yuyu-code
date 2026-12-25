@@ -39,7 +39,7 @@ export interface IdleArchiveContext {
   /** yuyu: Set when a workflow task asks about the session of one of its steps, to go with it. */
   step?: boolean
   /** yuyu: Whether a Bot's chat is an open one beside its main chat, which never goes. */
-  sideChat(record: SessionRecord): boolean
+  sideChat?(record: SessionRecord): boolean
   /** Shown, watched, working, or waited on by something else the host runs. */
   inUse(record: SessionRecord): boolean
   /** It waits for the user, failed unseen, or is unread. */
@@ -72,7 +72,7 @@ function timeHold(record: SessionRecord, ctx: IdleArchiveContext): IdleArchiveHo
 function mayGo(record: SessionRecord, root: SessionRecord, ctx: IdleArchiveContext): boolean {
   const { origin } = record
   if (record === root) {
-    if (origin === 'bot_main') return ctx.sideChat(record)
+    if (origin === 'bot_main') return ctx.sideChat?.(record) === true
     // A workflow step belongs to its task, and goes only with it.
     if (origin === 'task') return ctx.step === true
   }

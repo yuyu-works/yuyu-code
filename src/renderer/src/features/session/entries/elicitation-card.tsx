@@ -403,6 +403,7 @@ function FormCard({
             approveLabel={t('elicitation.submit')}
             denyLabel={t('elicitation.decline')}
             allowAlways={false}
+            actionsDisabled={busy}
             shortcuts
             status="pending"
             onApprove={async () => {
@@ -510,6 +511,7 @@ function LinkCard({
           approveLabel={t('elicitation.open', { site })}
           denyLabel={t('elicitation.decline')}
           allowAlways={false}
+          actionsDisabled={busy}
           shortcuts
           status="pending"
           onApprove={async () => {

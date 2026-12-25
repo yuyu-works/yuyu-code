@@ -1,7 +1,7 @@
 // Archiving what was left alone, over a whole host: beside plain sessions, the chats next to a
 // Bot's main one and the workflow tasks that ended go too, each in its own list as well.
 import { watch as fsWatch } from 'node:fs'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
@@ -17,6 +17,7 @@ import {
   IdleArchiver,
 } from '../sessions/idle-archive'
 import type { SessionsFile } from '../storage'
+import { UnreadableEntries } from '../unreadable'
 import {
   startTestHost,
   type TestHost,
@@ -467,6 +468,7 @@ it('archives nothing while the work sent to other computers cannot be read', asy
 
 it.each([
   'agent-inbox.json',
+  'bots.db',
   'bots-handoffs.json',
   'bots-requests.json',
   'returned.json',
@@ -546,6 +548,7 @@ it('reports the copies pausing auto-archive and resumes without restart once the
 
 it.each([
   'agent-inbox.json',
+  'bots.db',
   'bots-handoffs.json',
   'bots-requests.json',
   'returned.json',
@@ -672,8 +675,8 @@ it('archives nothing when a damaged sessions backup fails to write before refres
   const second = await newSession(window, host.project)
   await host.stop()
 
-  // Inject a damaged session record without parentId (session-wide hold) and block damaged-records.json
-  // writes so the backup copy cannot be written during startup before host.damaged.refresh() runs.
+  // Inject a damaged session record without parentId (session-wide hold) and fail the backup copy
+  // so sessions.json stays read-only without a backup on disk before refresh runs.
   const sessionsPath = path.join(dir, 'state', 'sessions.json')
   const saved = JSON.parse(await readFile(sessionsPath, 'utf8')) as SessionsFile
   await writeFile(
@@ -683,41 +686,48 @@ it('archives nothing when a damaged sessions backup fails to write before refres
       sessions: [...saved.sessions, { id: 'corrupt-session', agentId: 7 }],
     }),
   )
-  const blocker = path.join(dir, 'state', 'damaged-records.json.tmp')
-  await mkdir(blocker)
+  const copySpy = vi
+    .spyOn(
+      UnreadableEntries.prototype as unknown as { copyOf(target: string): Promise<string> },
+      'copyOf',
+    )
+    .mockRejectedValueOnce(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }))
 
-  const restarted = await start({ userDataPath: dir })
-  const w = restarted.window
-  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({
-    files: [sessionsPath],
-  })
-  await pass(8)
-  expect((await w.request('sessions.summary', { sessionId: first })).summary?.archivedAt).toBeNull()
-  expect(
-    (await w.request('sessions.summary', { sessionId: second })).summary?.archivedAt,
-  ).toBeNull()
+  try {
+    const restarted = await start({ userDataPath: dir })
+    const w = restarted.window
+    expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({
+      files: [sessionsPath],
+    })
+    await pass(8)
+    expect(
+      (await w.request('sessions.summary', { sessionId: first })).summary?.archivedAt,
+    ).toBeNull()
+    expect(
+      (await w.request('sessions.summary', { sessionId: second })).summary?.archivedAt,
+    ).toBeNull()
+    await restarted.host.stop()
+  } finally {
+    copySpy.mockRestore()
+  }
 
-  // Once disk writes succeed again, saving writes the backup copy and removing it resumes archiving.
-  await rm(blocker, { recursive: true })
-  await w.request('sessions.pin', { sessionId: second, pinned: true })
-  await w.request('sessions.pin', { sessionId: second, pinned: false })
-  await expect
-    .poll(async () => (await w.request('sessions.idleArchivePause', undefined)).files, PATIENT)
-    .toEqual([expect.stringMatching(/sessions\.json\.corrupt-/)])
-
+  // Once backup writes succeed on the next start, removing the backup copy resumes without restart.
+  const recovered = await start({ userDataPath: dir })
+  const w2 = recovered.window
+  expect((await w2.request('sessions.idleArchivePause', undefined)).files).toEqual([
+    expect.stringMatching(/sessions\.json\.corrupt-/),
+  ])
   await removeCopies(dir)
-  await w.until(
+  await w2.until(
     () =>
-      w.events.some(
+      w2.events.some(
         (event) => event.type === 'idleArchive.changed' && event.pause.files.length === 0,
       ),
     10_000,
   )
-  const archiver = ticks.mock.contexts.at(-1) as IdleArchiver
-  vi.setSystemTime(Date.now() + IDLE_ARCHIVE_TICK_MS)
-  await archiver.tick()
+  await pass(8)
   expect(
-    (await w.request('sessions.summary', { sessionId: first })).summary?.archivedAt,
+    (await w2.request('sessions.summary', { sessionId: first })).summary?.archivedAt,
   ).not.toBeNull()
 })
 

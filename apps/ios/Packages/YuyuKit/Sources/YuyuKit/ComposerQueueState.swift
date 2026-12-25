@@ -57,7 +57,7 @@ extension QueuedPrompt {
       if !summary.isEmpty { return .text(summary) }
       if comments.count > 0 { return .comments(comments.count) }
     }
-    let collapsed = Self.collapseSingleLine(content.plainText)
+    let collapsed = Self.collapseSingleLine(SessionMentions.visibleText(content.plainText))
     if !collapsed.isEmpty { return .text(collapsed) }
     let count = attachmentCount
     if count > 0 { return .attachments(count) }

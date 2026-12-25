@@ -426,6 +426,7 @@ export class Attachments {
     })
   }
 
+  /** Reads the records, dropping old ones and the saved bytes no record holds. */
   async load(): Promise<void> {
     const data = await this.file.load()
     for (const record of data.attachments) this.records.set(record.id, record)

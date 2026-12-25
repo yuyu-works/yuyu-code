@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.composer.formatModelAccessibilityLabel
 import com.anzhiyu.yuyucode.android.ui.composer.splitModelChoice
@@ -23,16 +24,20 @@ import com.anzhiyu.yuyucode.kit.model.ActiveSpeed
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.YuyuCommand
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
+import com.anzhiyu.yuyucode.kit.model.SessionProviderView
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
 import com.anzhiyu.yuyucode.kit.model.activeSpeed
 import com.anzhiyu.yuyucode.kit.model.applyConfigOptionPick
 import com.anzhiyu.yuyucode.kit.model.harnessOf
 import com.anzhiyu.yuyucode.kit.model.mergedWithFileCommands
+import com.anzhiyu.yuyucode.kit.model.onOwnAccount
 import com.anzhiyu.yuyucode.kit.model.orderStartOptionIds
 import com.anzhiyu.yuyucode.kit.model.resolveCrossSpeedPick
+import com.anzhiyu.yuyucode.kit.model.served
 import com.anzhiyu.yuyucode.kit.model.showing
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
 import com.anzhiyu.yuyucode.kit.model.switches
@@ -54,6 +59,8 @@ internal fun newSessionStartKey(
  *   update immediately after model switches and host model-list refreshes.
  * - Falls back to cached [agentOptions] (`startConfig`) before the prepared session responds or
  *   when offline / talking to an older host without `sessions.prepare`.
+ * - While [provider] serves the model, the level is the one its model offers, at the value picked;
+ *   back on the agent's own account, the models have the agent's own names.
  */
 internal fun resolveNewSessionOptions(
     prepared: SessionSummary?,
@@ -62,6 +69,8 @@ internal fun resolveNewSessionOptions(
     agentId: String?,
     agentOptions: List<AgentOptions>,
     picks: Map<String, ConfigValue>,
+    provider: SessionProviderView? = null,
+    providers: List<HostModelProvider> = emptyList(),
 ): List<ConfigOption> {
     if (agentId.isNullOrBlank()) return emptyList()
     val known = agentOptions.firstOrNull { it.agentId == agentId }
@@ -72,17 +81,33 @@ internal fun resolveNewSessionOptions(
         prepared.agentId == agentId
     ) {
         prepared.prepared?.config?.takeIf { it.isNotEmpty() }
+            ?.let { if (provider == null) it.onOwnAccount(known) else it }
     } else {
         null
     }
-    if (liveConfig != null) {
-        return liveConfig.showing(
-            picks = picks,
-            levels = known?.levels.orEmpty(),
-            noLevels = known?.noLevels.orEmpty(),
-        )
-    }
-    return known?.startConfig(picks = picks).orEmpty()
+    val own = liveConfig?.showing(
+        picks = picks,
+        levels = known?.levels.orEmpty(),
+        noLevels = known?.noLevels.orEmpty(),
+    ) ?: known?.startConfig(picks = picks).orEmpty()
+    return own.served(
+        by = provider,
+        agentId = agentId,
+        record = providers.firstOrNull { it.id == provider?.providerId },
+        levels = known?.levels,
+        picks = picks,
+    )
+}
+
+/** The model provider a new session starts on: the one picked here, else the agent's default. */
+internal fun newSessionProvider(
+    draft: SessionProviderArg?,
+    host: HostUiState,
+    agentId: String,
+): SessionProviderView? {
+    val picked = draft?.takeUnless { it is SessionProviderArg.Official && host.isOfficialDisabled(agentId) }
+        ?: return host.defaultProviderView(agentId)
+    return picked.viewOrNull
 }
 
 /**

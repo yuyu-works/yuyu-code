@@ -202,6 +202,20 @@ button.k-ro__run {
 .k-ro__run[data-new] > b {
   color: var(--shell-accent);
 }
+.k-ro__body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.k-ro__delivery {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--tone-red);
+  overflow-wrap: anywhere;
+}
+.k-ro__delivery[data-delivery='sent'] {
+  color: var(--faint);
+}
 .k-ro__said {
   display: -webkit-box;
   overflow: hidden;
@@ -497,6 +511,16 @@ button.k-ro__run {
   background: none;
 }
 /* A name and a time keep to one line, and the note beside them wraps instead. */
+.k-set__foot .k-rs__link {
+  padding: 0;
+  border: 0;
+  font: inherit;
+  color: var(--shell-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  background: none;
+  cursor: pointer;
+}
 .k-set__pop :is(.ui-sg-label > b, .k-next__list) {
   white-space: nowrap;
 }

@@ -4,6 +4,7 @@
 // 且任一子模块异常时优雅降级，绝不拖垮其他已就绪域。
 
 import { createHash } from 'node:crypto'
+import { append } from '@shared/append'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import {
   disambiguatedPortableProjectKey,
@@ -16,14 +17,17 @@ import {
   type HostSyncApplyOutcomes,
   type HostSyncApplyRequest,
   type HostSyncApplyResult,
+  type HostSyncDeletedMemory,
   type HostSyncMemoryEntry,
   type HostSyncProjectMetaItem,
+  type HostSyncProjectRange,
   type HostSyncReadRanges,
   type HostSyncSnapshot,
   type SyncUnavailableItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
-import type { MemoryEntry, MemoryLayer, MemoryScope } from '@shared/memory'
+import type { MemoryLayer, MemoryScope } from '@shared/memory'
+import { pluginProvider } from '@shared/plugin-additions'
 import { matchPortableProject, matchPortableProjectByName } from '@shared/portable-project-match'
 import type { ProjectIcon } from '@shared/project-icon'
 import type { ProjectScript } from '@shared/project-scripts'
@@ -40,6 +44,7 @@ import {
 import type { PluginsService } from './plugins/service'
 import type { ProviderLibrary } from './providers/library'
 import type { RoutinesManager } from './routines/manager'
+import { SnapshotParts } from './config-sync/snapshot-parts'
 import type { WorkflowLibrary } from './workflow/library'
 
 export interface AgentHostSyncBridgeDeps {
@@ -63,6 +68,7 @@ export interface AgentHostSyncBridgeDeps {
     Partial<
       Pick<
         MemoryService,
+        | 'deletions'
         | 'syncAddCopy'
         | 'isBuiltinLayer'
         | 'providersConfig'
@@ -100,6 +106,8 @@ export interface AgentHostSyncBridgeDeps {
   onPluginsChanged?: () => Promise<void> | void
   /** Writes the changes that still wait, resolving to whether all reached the disk. */
   flush?: () => Promise<boolean>
+  /** How long one part of a snapshot may take; tests make it short. */
+  partBudgetMs?: number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
@@ -118,6 +126,14 @@ type SyncProjectInput = Pick<
 type MemoryWriter = NonNullable<AgentHostSyncBridgeDeps['memory']>
 
 type ProjectIdentity = PortableProjectIdentity<SyncProjectInput>
+
+interface ReadMemories {
+  memories: HostSyncMemoryEntry[]
+  /** The entries that are there but did not read. */
+  unreadable: SyncUnavailableItem[]
+  /** The entries the user deleted, by the names they had. */
+  deleted: HostSyncDeletedMemory[]
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -138,10 +154,37 @@ function placeOf(projectPath: string): string {
     .slice(0, 24)
 }
 
+/** The open projects, each key once, with the folder its memory was read from. */
+function projectRanges(
+  identities: readonly ProjectIdentity[],
+  memoryFolders: ReadonlyMap<string, string | null> | undefined,
+): HostSyncProjectRange[] {
+  const seenKeys = new Set<string>()
+  return identities.flatMap((identity) => {
+    const { project, activeKey } = identity
+    if (!activeKey || seenKeys.has(activeKey)) return []
+    seenKeys.add(activeKey)
+    return {
+      place: placeOf(project.path),
+      rawName: identity.rawName,
+      normalizedFolder: identity.normalizedFolder,
+      normalizedName: identity.normalizedName,
+      baseKey: identity.baseKey,
+      activeKey,
+      repoId: identity.repoId,
+      disambiguatedKeys: [...identity.disambiguatedKeys],
+      memoryFolder: memoryFolders?.get(project.path) ?? null,
+    }
+  })
+}
+
 /**
  * agent-host 侧同步桥接实现：封装 5 个真实 Store 的受控读写、容错降级与刷新触发。
  */
 export class AgentHostSyncBridge {
+  /** The parts whose last read ran out of time and still goes on. */
+  private readonly stuckParts = new Set<string>()
+
   constructor(private readonly deps: AgentHostSyncBridgeDeps) {}
 
   /** What sync read or wrote counts as here from now on, so a crash must not lose it. */
@@ -153,224 +196,258 @@ export class AgentHostSyncBridge {
 
   /** 读取全部 5 个域的当前真实快照；单模块出错仅标记该子域为不可用，不影响其余域同步。 */
   async readSnapshot(): Promise<HostSyncSnapshot> {
-    const unavailableScopes: SyncUnavailableScope[] = []
-    const unavailableItems: SyncUnavailableItem[] = []
-    const warnings: string[] = []
-
-    const [plugins, customSkills, botPersonas, routines, modelProviders] = await Promise.all([
-      this.deps.plugins.listForSync().catch((error: unknown) => {
-        unavailableScopes.push('plugins')
-        const msg = `Failed to read plugins for sync: ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', `Failed to read plugins for sync: ${errorKind(error)}`)
-        return []
-      }),
-      this.deps.marketSkills.exportCustomSkillsForSync(unavailableItems).catch((error: unknown) => {
-        unavailableScopes.push('skills.custom')
-        const msg = `Failed to read custom skills for sync: ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', `Failed to read custom skills for sync: ${errorKind(error)}`)
-        return []
-      }),
-      this.deps.bots.exportPersonasForSync(unavailableItems).catch((error: unknown) => {
-        unavailableScopes.push('optional.botPersonas')
-        const msg = `Failed to read Bot personas for sync: ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', `Failed to read Bot personas for sync: ${errorKind(error)}`)
-        return []
-      }),
-      this.deps.routines.listRawForSync().catch((error: unknown) => {
-        unavailableScopes.push('optional.routines')
-        const msg = `Failed to read routines for sync: ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', `Failed to read routines for sync: ${errorKind(error)}`)
-        return []
-      }),
-      Promise.resolve()
-        .then(() => this.deps.providers.listForSync())
-        .catch((error: unknown) => {
-          unavailableScopes.push('optional.modelProviders')
-          const msg = `Failed to read model providers for sync: ${errorMessage(error)}`
-          warnings.push(msg)
-          this.deps.log?.('warn', `Failed to read model providers for sync: ${errorKind(error)}`)
-          return []
-        }),
-    ])
-
-    let projectIdentities: ProjectIdentity[] | null = null
-    const getProjectIdentities = async (): Promise<ProjectIdentity[]> => {
-      if (projectIdentities === null) {
-        projectIdentities = await this.buildProjectIdentities()
-      }
-      return projectIdentities
-    }
-
-    // 6. Export builtin-routed memory layers only (Global / Project / Bot); mark externally routed layers
-    // unavailable so switching backends never tombstones synced builtin memories on other devices.
-    const memories: HostSyncMemoryEntry[] = []
-    const readRanges: HostSyncReadRanges = { globalMemory: null, botMemory: {}, projects: [] }
-    const isBuiltinMemoryLayer = (layer: MemoryLayer): boolean =>
-      this.deps.memory?.isBuiltinLayer ? this.deps.memory.isBuiltinLayer(layer) : true
-    const memoryProviders = this.deps.memory?.providersConfig?.()
-    const exportMemory = (
-      prefix: string,
-      place: Pick<HostSyncMemoryEntry, 'layer'> & Partial<HostSyncMemoryEntry>,
-      read: { entries: MemoryEntry[]; unreadable: string[] },
-    ): void => {
-      for (const entry of read.entries) {
-        memories.push({
-          kind: 'memory',
-          ...place,
-          id: entry.id,
-          title: entry.title,
-          description: entry.description,
-          body: entry.body,
-          source: entry.source,
-          updatedAt: entry.updatedAt,
-        })
-      }
-      for (const id of read.unreadable) {
-        unavailableItems.push({
-          domain: 'memory',
-          itemId: `${prefix}:${id}`,
-          title: id,
-          reason: 'read_failed',
-        })
-      }
-    }
-    const memoryFolders = new Map<string, string | null>()
-    if (this.deps.memory) {
-      try {
-        if (isBuiltinMemoryLayer('global')) {
-          const read = await this.deps.memory.listForSync({ layer: 'global' })
-          exportMemory('global', { layer: 'global' }, read)
-          readRanges.globalMemory = read.folder
-        } else {
-          unavailableScopes.push('memory.global')
-        }
-        if (isBuiltinMemoryLayer('project')) {
-          const identities = await getProjectIdentities()
-          for (const identity of identities) {
-            const projectKey = identity.activeKey
-            if (!projectKey) continue
-            const read = await this.deps.memory.listForSync({
-              layer: 'project',
-              project: identity.project.path,
-            })
-            exportMemory(
-              `project:${projectKey}`,
-              {
-                layer: 'project',
-                projectKey,
-                ...(identity.rawName ? { projectName: identity.rawName } : {}),
-                ...(identity.rawFolder ? { folderName: identity.rawFolder } : {}),
-                ...(identity.repoId ? { repoId: identity.repoId } : {}),
-              },
-              read,
-            )
-            memoryFolders.set(identity.project.path, read.folder)
+    const parts = new SnapshotParts(this.stuckParts, {
+      budgetMs: this.deps.partBudgetMs,
+      log: this.deps.log,
+    })
+    // yuyu: what an error says stays out of the log, where `SnapshotParts` would put it.
+    const readPart = async <T>(
+      scope: SyncUnavailableScope,
+      name: string,
+      read: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T | null> => {
+      const result = await parts.read(
+        scope,
+        name,
+        async (signal): Promise<{ value: Awaited<T> } | { error: unknown }> => {
+          try {
+            return { value: await read(signal) }
+          } catch (error) {
+            return { error }
           }
-        } else {
-          unavailableScopes.push('memory.project')
-        }
-        if (!isBuiltinMemoryLayer('bot') || unavailableScopes.includes('optional.botPersonas')) {
-          unavailableScopes.push('memory.bot')
-        } else {
-          for (const { bot } of botPersonas) {
-            const read = await this.deps.memory.listForSync({ layer: 'bot', botId: bot.id })
-            exportMemory(`bot:${bot.id}`, { layer: 'bot', botId: bot.id }, read)
-            if (read.folder !== null) readRanges.botMemory[bot.id] = read.folder
-          }
-        }
-      } catch (error: unknown) {
-        unavailableScopes.push('memory')
-        const msg = `Failed to read memories for sync: ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', `Failed to read memories for sync: ${errorKind(error)}`)
+        },
+      )
+      if (result === null) return null
+      if ('value' in result) return result.value
+      parts.skip(scope)
+      parts.warnings.push(`Failed to read ${name} for sync: ${errorMessage(result.error)}`)
+      this.deps.log?.('warn', `Failed to read ${name} for sync: ${errorKind(result.error)}`)
+      return null
+    }
+    const { memory } = this.deps
+    // Both parts that name projects read their folders once; each gives up on its own.
+    let projectIdentities: Promise<ProjectIdentity[]> | null = null
+    const getProjectIdentities = (): Promise<ProjectIdentity[]> =>
+      (projectIdentities ??= this.buildProjectIdentities())
+
+    const botPersonasRead = readPart('optional.botPersonas', 'Bot personas', async () => {
+      const unreadable: SyncUnavailableItem[] = []
+      return { personas: await this.deps.bots.exportPersonasForSync(unreadable), unreadable }
+    })
+    // Only builtin-routed memory layers are exported; externally routed ones are marked unavailable
+    // so switching backends never tombstones synced builtin memories on other devices.
+    const readMemory = <T>(
+      layer: MemoryLayer,
+      read: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T | null> => {
+      if (!memory) return Promise.resolve(null)
+      if (memory.isBuiltinLayer?.(layer) === false) {
+        parts.skip(`memory.${layer}`)
+        return Promise.resolve(null)
       }
+      return readPart(`memory.${layer}`, `${layer} memories`, read)
     }
 
-    // 7. 读取跨机可移植项目元数据（图标、脚本、置顶顺序、分组名称，不含本机绝对路径）
-    const projectMetas: HostSyncProjectMetaItem[] = []
-    try {
-      const seenKeys = new Set<string>()
-      const groupNameById = new Map<string, string>()
-      for (const group of this.deps.listProjectGroups?.() ?? []) {
-        groupNameById.set(group.id, group.name)
-      }
-      const identities = await getProjectIdentities()
-      for (const identity of identities) {
-        const { project } = identity
-        const key = identity.activeKey
-        if (!key || seenKeys.has(key)) continue
-        seenKeys.add(key)
-        readRanges.projects.push({
-          place: placeOf(project.path),
-          rawName: identity.rawName,
-          normalizedFolder: identity.normalizedFolder,
-          normalizedName: identity.normalizedName,
-          baseKey: identity.baseKey,
-          activeKey: key,
-          repoId: identity.repoId,
-          disambiguatedKeys: [...identity.disambiguatedKeys],
-          memoryFolder: memoryFolders.get(project.path) ?? null,
-        })
-        // Emit explicit `null` when no custom icon is set so removals propagate;
-        // omit only when an image icon temporarily lacks hydrated image data.
-        const syncIcon: ProjectIcon | null | undefined = project.icon
-          ? project.icon.kind === 'image' && !project.icon.dataUrl
-            ? undefined
-            : { ...project.icon }
-          : null
-        // Emit explicit `null` when ungrouped so removals propagate; omit only when groupId cannot be resolved.
-        const resolvedGroupName = project.groupId
-          ? this.deps.listProjectGroups
-            ? (groupNameById.get(project.groupId) ?? null)
-            : undefined
-          : null
-        const scripts = project.scripts ? project.scripts.map((script) => ({ ...script })) : []
-        projectMetas.push({
-          kind: 'project_meta',
-          key,
-          name: project.name,
-          ...(identity.rawFolder ? { folderName: identity.rawFolder } : {}),
-          ...(identity.repoId ? { repoId: identity.repoId } : {}),
-          ...(syncIcon !== undefined ? { icon: syncIcon } : {}),
-          scripts,
-          ...(project.pinnedAt !== undefined ? { pinnedAt: project.pinnedAt } : {}),
-          ...(resolvedGroupName !== undefined ? { groupName: resolvedGroupName } : {}),
-        })
-      }
-    } catch (error: unknown) {
-      unavailableScopes.push('tasksBoard')
-      const msg = `Failed to read project metadata for sync: ${errorMessage(error)}`
-      warnings.push(msg)
-      this.deps.log?.('warn', `Failed to read project metadata for sync: ${errorKind(error)}`)
-    }
-
-    const pluginWorkflowIds = this.deps.workflows
-      ? this.deps.workflows.pluginWorkflowIds()
-      : undefined
-
-    await this.settle()
-    return {
+    const [
       plugins,
       customSkills,
       botPersonas,
       routines,
       modelProviders,
-      memories,
-      ...(memoryProviders ? { memoryProviders } : {}),
-      ...(memoryProviders && this.deps.memory?.providersUnset
-        ? { memoryProvidersUnset: true as const }
+      globalMemories,
+      projectMemories,
+      botMemories,
+      projects,
+    ] = await Promise.all([
+      readPart('plugins', 'plugins', () => this.deps.plugins.listForSync()),
+      readPart('skills.custom', 'custom skills', async () => {
+        const unreadable: SyncUnavailableItem[] = []
+        const skills = await this.deps.marketSkills.exportCustomSkillsForSync(unreadable)
+        return { skills, unreadable }
+      }),
+      botPersonasRead,
+      readPart('optional.routines', 'routines', () => this.deps.routines.listRawForSync()),
+      // What a plugin added comes and goes with it, on the computer it is installed on.
+      readPart('optional.modelProviders', 'model providers', async () =>
+        (await this.deps.providers.listForSync()).filter(({ id }) => pluginProvider(id) === null),
+      ),
+      readMemory('global', () => this.readMemories({ layer: 'global' }, 'global')),
+      readMemory('project', async (signal) => {
+        const identities = await getProjectIdentities()
+        const read: ReadMemories = { memories: [], unreadable: [], deleted: [] }
+        const folders = new Map<string, string | null>()
+        for (const { project, activeKey, rawName, rawFolder, repoId } of identities) {
+          if (signal.aborted) break
+          if (!activeKey) continue
+          const { memories, unreadable, deleted, folder } = await this.readMemories(
+            { layer: 'project', project: project.path },
+            `project:${activeKey}`,
+            {
+              projectKey: activeKey,
+              ...(rawName ? { projectName: rawName } : {}),
+              ...(rawFolder ? { folderName: rawFolder } : {}),
+              ...(repoId ? { repoId } : {}),
+            },
+          )
+          append(read.memories, memories)
+          append(read.unreadable, unreadable)
+          append(read.deleted, deleted)
+          folders.set(project.path, folder)
+        }
+        return { ...read, identities, folders }
+      }),
+      botPersonasRead.then((bots) => {
+        if (memory && bots === null) {
+          parts.skip('memory.bot')
+          return null
+        }
+        return readMemory('bot', async (signal) => {
+          const read: ReadMemories = { memories: [], unreadable: [], deleted: [] }
+          const folders: HostSyncReadRanges['botMemory'] = {}
+          for (const { bot } of bots?.personas ?? []) {
+            if (signal.aborted) break
+            const { memories, unreadable, deleted, folder } = await this.readMemories(
+              { layer: 'bot', botId: bot.id },
+              `bot:${bot.id}`,
+              { botId: bot.id },
+            )
+            append(read.memories, memories)
+            append(read.unreadable, unreadable)
+            append(read.deleted, deleted)
+            if (folder !== null) folders[bot.id] = folder
+          }
+          return { ...read, folders }
+        })
+      }),
+      readPart('tasksBoard', 'project metadata', async () => {
+        const identities = await getProjectIdentities()
+        return { identities, metas: this.projectMetas(identities) }
+      }),
+    ])
+
+    const memoryParts = [globalMemories, projectMemories, botMemories].filter(
+      (part) => part !== null,
+    )
+    const unavailableItems = [
+      ...(customSkills?.unreadable ?? []),
+      ...(botPersonas?.unreadable ?? []),
+      ...memoryParts.flatMap((part) => part.unreadable),
+    ]
+    const identities = projects?.identities ?? projectMemories?.identities ?? []
+    const memoryProviders = memory?.providersConfig?.()
+    const pluginWorkflowIds = this.deps.workflows?.pluginWorkflowIds()
+
+    parts.report()
+    await this.settle()
+    return {
+      plugins: plugins ?? [],
+      customSkills: customSkills?.skills ?? [],
+      botPersonas: botPersonas?.personas ?? [],
+      routines: routines ?? [],
+      modelProviders: modelProviders ?? [],
+      memories: memoryParts.flatMap((part) => part.memories),
+      ...(memory?.deletions
+        ? { deletedMemories: memoryParts.flatMap((part) => part.deleted) }
         : {}),
-      projectMetas,
+      ...(memoryProviders ? { memoryProviders } : {}),
+      ...(memoryProviders && memory?.providersUnset ? { memoryProvidersUnset: true as const } : {}),
+      projectMetas: projects?.metas ?? [],
       ...(pluginWorkflowIds && pluginWorkflowIds.length > 0 ? { pluginWorkflowIds } : {}),
-      unavailableScopes,
+      unavailableScopes: parts.unavailable,
       ...(unavailableItems.length > 0 ? { unavailableItems } : {}),
-      readRanges,
-      warnings,
+      readRanges: {
+        globalMemory: globalMemories?.folder ?? null,
+        botMemory: botMemories?.folders ?? {},
+        projects: projectRanges(identities, projectMemories?.folders),
+      },
+      warnings: parts.warnings,
     }
+  }
+
+  /** One layer's entries, those that did not read or were deleted, and the folder they are in. */
+  private async readMemories(
+    scope: MemoryScope,
+    itemPrefix: string,
+    names: Pick<
+      HostSyncMemoryEntry,
+      'projectKey' | 'projectName' | 'folderName' | 'repoId' | 'botId'
+    > = {},
+  ): Promise<ReadMemories & { folder: string | null }> {
+    const { memory } = this.deps
+    if (!memory) return { memories: [], unreadable: [], deleted: [], folder: null }
+    const { entries, unreadable, folder } = await memory.listForSync(scope)
+    const deleted = (await memory.deletions?.(scope)) ?? []
+    const { projectKey, repoId, botId } = names
+    return {
+      memories: entries.map(({ id, title, description, body, source, updatedAt }) => ({
+        kind: 'memory',
+        layer: scope.layer,
+        ...names,
+        id,
+        title,
+        description,
+        body,
+        source,
+        updatedAt,
+      })),
+      unreadable: unreadable.map((id) => ({
+        domain: 'memory',
+        itemId: `${itemPrefix}:${id}`,
+        title: id,
+        reason: 'read_failed',
+      })),
+      deleted: deleted.map(({ id, content }) => ({
+        layer: scope.layer,
+        id,
+        ...(projectKey ? { projectKey } : {}),
+        ...(repoId ? { repoId } : {}),
+        ...(botId ? { botId } : {}),
+        content,
+      })),
+      folder,
+    }
+  }
+
+  /** 读取跨机可移植项目元数据（图标、脚本、置顶顺序、分组名称，不含本机绝对路径） */
+  private projectMetas(identities: readonly ProjectIdentity[]): HostSyncProjectMetaItem[] {
+    const projectMetas: HostSyncProjectMetaItem[] = []
+    const seenKeys = new Set<string>()
+    const groupNameById = new Map<string, string>()
+    for (const group of this.deps.listProjectGroups?.() ?? []) {
+      groupNameById.set(group.id, group.name)
+    }
+    for (const identity of identities) {
+      const { project } = identity
+      const key = identity.activeKey
+      if (!key || seenKeys.has(key)) continue
+      seenKeys.add(key)
+      // Emit explicit `null` when no custom icon is set so removals propagate;
+      // omit only when an image icon temporarily lacks hydrated image data.
+      const syncIcon: ProjectIcon | null | undefined = project.icon
+        ? project.icon.kind === 'image' && !project.icon.dataUrl
+          ? undefined
+          : { ...project.icon }
+        : null
+      // Emit explicit `null` when ungrouped so removals propagate; omit only when groupId cannot be resolved.
+      const resolvedGroupName = project.groupId
+        ? this.deps.listProjectGroups
+          ? (groupNameById.get(project.groupId) ?? null)
+          : undefined
+        : null
+      const scripts = project.scripts ? project.scripts.map((script) => ({ ...script })) : []
+      projectMetas.push({
+        kind: 'project_meta',
+        key,
+        name: project.name,
+        ...(identity.rawFolder ? { folderName: identity.rawFolder } : {}),
+        ...(identity.repoId ? { repoId: identity.repoId } : {}),
+        ...(syncIcon !== undefined ? { icon: syncIcon } : {}),
+        scripts,
+        ...(project.pinnedAt !== undefined ? { pinnedAt: project.pinnedAt } : {}),
+        ...(resolvedGroupName !== undefined ? { groupName: resolvedGroupName } : {}),
+      })
+    }
+    return projectMetas
   }
 
   /** 将远端增量变更按域应用到真实 Store 并刷新实时事件；单条失败降级告警不阻断其余项。 */
@@ -595,6 +672,7 @@ export class AgentHostSyncBridge {
       const providerOutcomes: HostSyncApplyItemOutcome[] = []
       for (const provider of request.providerUpserts) {
         try {
+          if (pluginProvider(provider.id)) throw new Error('It belongs to a plugin')
           const res = await this.deps.providers.syncUpsertStructure(provider)
           if (res.warning) warnings.push(res.warning)
           if (res.status === 'skipped') {
@@ -624,6 +702,7 @@ export class AgentHostSyncBridge {
       const providerDeleteOutcomes: HostSyncApplyItemOutcome[] = []
       for (const providerId of request.providerDeletes) {
         try {
+          if (pluginProvider(providerId)) throw new Error('It belongs to a plugin')
           await this.deps.providers.syncRemoveStructure(providerId)
         } catch (error) {
           const reason = errorMessage(error)

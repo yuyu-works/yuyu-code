@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { ComposerDrafts, decodeDraft, firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
+
+const DELAY = 20;
+const settle = () => new Promise((resolve) => setTimeout(resolve, DELAY * 3));
+
+function device() {
+  const saved = new Map();
+  const problems = [];
+  const storage = {
+    failing: false,
+    read: (id) => saved.get(id) ?? '',
+    async write(id, encoded) {
+      if (this.failing) throw new Error('disk');
+      if (encoded === null) saved.delete(id);
+      else saved.set(id, encoded);
+    },
+  };
+  // A new instance reads what the last one saved, as the app does after it was stopped.
+  const start = () => new ComposerDrafts(storage, (id, problem) => problems.push([id, problem]), DELAY);
+  return { saved, problems, storage, start };
+}
+
+// The page and the store, as far as a draft goes: a text area reports every change of the text it
+// shows, a frame later and under the id of the page it is on.
+function composer(drafts) {
+  const type = (id, text) => drafts.type(id, text);
+  return { open: (id) => drafts.open(id), type, back: () => drafts.close(), report: type };
+}
+
+const page = { kind: 'page', id: 'tab-1', name: 'Docs', token: '@page:Docs' };
+const file = { id: 'att-1', name: 'a.png', type: 'image' };
+
+test('a closing page that reports its emptied text area does not erase the draft', async () => {
+  const phone = device();
+  const drafts = phone.start();
+  const ui = composer(drafts);
+  ui.open('h/a');
+  ui.type('h/a', 'not sent yet');
+  await settle();
+  ui.back();
+  ui.report('h/a', '');
+  await settle();
+  assert.equal(drafts.load('h/a').text, 'not sent yet');
+  assert.equal(ui.open('h/a').text, 'not sent yet');
+  assert.equal(phone.start().load('h/a').text, 'not sent yet');
+});
+
+test('going back at once saves what the delay had not saved yet', async () => {
+  const phone = device();
+  const ui = composer(phone.start());
+  ui.open('h/a');
+  ui.type('h/a', 'quick');
+  ui.back();
+  assert.equal(phone.start().load('h/a').text, 'quick');
+  ui.report('h/a', '');
+  await settle();
+  assert.equal(phone.start().load('h/a').text, 'quick');
+});
+
+test('a page left for another session does not take that session\'s draft', async () => {
+  const phone = device();
+  const drafts = phone.start();
+  const ui = composer(drafts);
+  drafts.change('h/b', { text: 'for b' });
+  ui.open('h/a');
+  ui.type('h/a', 'for a');
+  ui.back();
+  ui.open('h/b');
+  ui.report('h/a', 'for b');
+  await settle();
+  assert.equal(phone.start().load('h/a').text, 'for a');
+  assert.equal(phone.start().load('h/b').text, 'for b');
+});
+
+test('attachments, mentions and options are kept with the text and on their own', async () => {
+  const phone = device();
+  const drafts = phone.start();
+  const options = { agentId: 'codex', picks: { model: 'x', fast: true }, provider: null,
+    worktree: { mode: 'worktree', base: 'main', branch: 'b' }, summarize: true };
+  drafts.open('h/a');
+  drafts.change('h/a', { text: 'look', refs: [page], attachments: [file], attachmentHost: 'h', options });
+  drafts.close();
+  drafts.change('h/only-mention', { refs: [page] });
+  drafts.flushAll();
+  const later = phone.start();
+  const draft = later.load('h/a');
+  assert.deepEqual(draft.refs, [page]);
+  assert.deepEqual(draft.attachments, [file]);
+  const restored = later.restoreOptions('h/a');
+  assert.equal(restored.agentId, 'codex');
+  assert.deepEqual(restored.picks, options.picks);
+  assert.equal(restored.provider, null);
+  assert.deepEqual(restored.worktree, options.worktree);
+  assert.equal(restored.summarize, true);
+  assert.deepEqual(later.load('h/only-mention').refs, [page]);
+});
+
+test('sent or emptied text is gone at once and brings no options back', async () => {
+  const phone = device();
+  const drafts = phone.start();
+  drafts.open('h/a');
+  drafts.change('h/a', { text: 'send me', refs: [page], options: { agentId: 'codex' } });
+  await settle();
+  assert.equal(phone.saved.has('h/a'), true);
+  drafts.change('h/a', { text: '', refs: [] });
+  // Without waiting: the app may be stopped right after.
+  assert.equal(phone.saved.has('h/a'), false);
+  drafts.close();
+  await settle();
+  assert.equal(phone.saved.has('h/a'), false);
+  assert.equal(drafts.restoreOptions('h/a'), undefined);
+  drafts.change('h/a', { text: 'next' });
+  assert.equal(drafts.restoreOptions('h/a'), undefined);
+});
+
+test('drafts of a Bot\'s empty chats are kept apart', async () => {
+  const phone = device();
+  const drafts = phone.start();
+  const main = firstMessageDraftId('h', 'bot', 'main');
+  const other = firstMessageDraftId('h', 'bot', 'c2');
+  drafts.change(main, { text: 'one', options: { agentId: 'codex', model: 'm', effort: 'high', mode: 'plan' } });
+  drafts.change(other, { text: 'two' });
+  drafts.flushAll();
+  const later = phone.start();
+  assert.equal(later.load(main).text, 'one');
+  assert.equal(later.restoreOptions(main).effort, 'high');
+  assert.equal(later.load(other).text, 'two');
+});
+
+test('a held message that may have arrived comes back as text with its mentions', () => {
+  const phone = device();
+  phone.saved.set('h/a', JSON.stringify({ text: 'new', held: [
+    { id: '1', text: 'maybe sent', sending: true, refs: [page] }, { id: '2', text: 'waiting' }] }));
+  const draft = phone.start().load('h/a');
+  assert.equal(draft.text, 'maybe sent\n\nnew');
+  assert.deepEqual(draft.refs, [page]);
+  assert.deepEqual(draft.held.map((item) => item.id), ['2']);
+  assert.deepEqual(phone.problems, [['h/a', 'delivery']]);
+});
+
+test('drafts saved by earlier versions are read, and an unreadable option does not take the text', () => {
+  assert.equal(decodeDraft('{"text":"old","held":[]}').text, 'old');
+  const odd = decodeDraft('{"text":"keep","held":[],"refs":[{"kind":"moon"}],"options":{"agentId":3,"pace":"warp","worktree":[]}}');
+  assert.equal(odd.text, 'keep');
+  assert.deepEqual(odd.refs, []);
+  assert.equal(odd.options.agentId, undefined);
+  assert.equal(odd.options.worktree, undefined);
+  assert.throws(() => decodeDraft('{"text":4,"held":[]}'));
+});
+
+test('a draft that cannot be saved is reported and stays in memory', async () => {
+  const phone = device();
+  const drafts = phone.start();
+  phone.storage.failing = true;
+  drafts.change('h/a', { text: 'still here' });
+  assert.equal(await drafts.save('h/a'), false);
+  assert.deepEqual(phone.problems, [['h/a', 'draft']]);
+  assert.equal(drafts.load('h/a').text, 'still here');
+});

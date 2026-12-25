@@ -1346,7 +1346,7 @@ internal fun MarketWarningInline(text: String) {
     }
 }
 
-/** Compact dot-prefixed status pill ("warn", "ok", "info", "danger", "muted"). */
+/** Compact tinted status pill ("warn", "ok", "info", "danger", "muted"). */
 @Composable
 internal fun MarketStatusPill(
     text: String,
@@ -1374,14 +1374,7 @@ internal fun MarketStatusPill(
             .background(bg)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(fg),
-        )
         Text(
             text = text,
             style = YuyuType.tag.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),

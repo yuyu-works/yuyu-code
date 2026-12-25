@@ -47,6 +47,8 @@ final class TerminalsModel {
 
   /// The tab shown in each project, by the project's folder.
   private var selection: [String: String] = [:]
+  /// The terminal a session's page is asked to turn to.
+  private(set) var turnTo: [String: String] = [:]
   @ObservationIgnored private var sessions: [String: TerminalSession] = [:]
   @ObservationIgnored private var task: Task<Void, Never>?
   /// The terminal on screen, which gets the resizes; output to any other marks its tab.
@@ -190,6 +192,15 @@ final class TerminalsModel {
     sessions[id]?.shown()
   }
 
+  /// Has the session's page turn to a terminal, whichever it showed last, open already or not.
+  func turn(to id: String, of sessionId: String) {
+    show(id, in: sessionId)
+    turnTo[sessionId] = id
+  }
+
+  /// The page turned to it.
+  func turned(of sessionId: String) { turnTo[sessionId] = nil }
+
   /// The terminal's screen, attached the first time.
   func session(for id: String) -> TerminalSession {
     if let session = sessions[id] { return session }
@@ -201,10 +212,11 @@ final class TerminalsModel {
 
   /// A new terminal in `project`, shown; with `command`, typed into it as its first input. A
   /// session's terminal starts in `folder` and belongs to `sessionId`.
+  @discardableResult
   func create(
     in project: String, folder: String? = nil, sessionId: String? = nil, cols: Int, rows: Int,
     command: TerminalCommand? = nil
-  ) async {
+  ) async -> TerminalInfo? {
     creating = true
     defer { creating = false }
     await reopenIfNeeded()
@@ -214,8 +226,10 @@ final class TerminalsModel {
       upsert(info)
       show(info.id, in: sessionId ?? project)
       error = nil
+      return info
     } catch {
       failed(error)
+      return nil
     }
   }
 
@@ -371,7 +385,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
   }
 
   private static func baseFont() -> UIFont {
-    Typography.scale(.monospacedSystemFont(ofSize: 12, weight: .regular), like: .footnote, maximumPointSize: 24)
+    Typography.scale(
+      .monospacedSystemFont(ofSize: TerminalTextSize.current, weight: .regular), like: .footnote, maximumPointSize: 24)
   }
 
   /// Applies normal, bold, italic, and bold-italic variants with Symbols Nerd Font Mono cascaded onto

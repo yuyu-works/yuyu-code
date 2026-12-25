@@ -136,16 +136,14 @@ struct OwnRelayDiscoveryView: View {
         }
       }
     }
-    .sheet(item: $pairing, onDismiss: { Task { await loadHosts() } }) { host in
+    .drawer(item: $pairing) { host in
       AccountPairSheet(host: host) { failure in
         if let failure {
           notAdded = AccountPairingAlert(name: host.name, failure: failure, ownRelayOrigin: host.ownRelayOrigin)
         }
       }
-      .presentationDetents([.height(420), .large])
-      .presentationDragIndicator(.visible)
-      .presentationBackground(Palette.card)
     }
+    .onChange(of: pairing == nil) { _, closed in if closed { Task { await loadHosts() } } }
     .sheet(item: $group, onDismiss: { Task { await loadHosts() } }) { model in
       GroupPairSheet(model: model)
     }
@@ -235,24 +233,20 @@ struct OwnRelayDiscoveryView: View {
         }
       }
       Spacer(minLength: 4)
-      Menu {
-        Button {
-          editor = .edit(summary)
-        } label: {
-          Label("Edit relay or key…", image: .key)
-        }
-        Divider()
-        Button(role: .destructive) {
-          removingSummary = summary
-        } label: {
-          Label("Remove saved relay", image: .trash)
-        }
-      } label: {
+      PopButton(items: {
+        [
+          .row(String(localized: "Edit relay or key…"), icon: .key) { editor = .edit(summary) },
+          .line,
+          .row(String(localized: "Remove saved relay"), icon: .trash, danger: true) { removingSummary = summary },
+        ]
+      }) {
         Image(icon: .more)
-          .font(Typography.icon(16))
+          .font(Typography.icon(18))
           .foregroundStyle(Palette.ink3)
-          .frame(width: 28, height: 28)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
       }
+      .buttonStyle(.plain)
       .accessibilityLabel(Text("More options"))
     }
     .padding(.vertical, 2)
@@ -710,118 +704,6 @@ private struct OwnRelayDiscoveryConfigForm: View {
     case .limitReached: String(localized: "You can save up to 8 self-hosted relays on this device.")
     case .notFound: String(localized: "This saved relay no longer exists.")
     case .invalidName: String(localized: "Display name must be 1–64 characters with no control characters.")
-    }
-  }
-}
-
-/// Home (`HostsView`) discovery section aggregating online unpaired computers across all saved
-/// self-hosted relays without requiring a Kettu account.
-struct OwnRelayHomeDiscoverySection: View {
-  let summaries: [OwnRelayDiscoverySummary]
-  let result: OwnRelayHosts?
-  let loading: Bool
-  let onRefresh: () -> Void
-  let onManage: () -> Void
-  let onConnect: (AccountHost) -> Void
-  let onConnectAll: ([AccountHost]) -> Void
-
-  private var hosts: [AccountHost] {
-    if case .listed(let listed) = result { listed } else { [] }
-  }
-
-  private var headerTitle: Text {
-    if summaries.count == 1, let only = summaries.first {
-      return Text("On \(only.displayName)")
-    }
-    return Text("On your self-hosted relays")
-  }
-
-  private var targetName: String {
-    if summaries.count == 1, let only = summaries.first {
-      return only.displayName
-    }
-    return String(localized: "your saved relays")
-  }
-
-  var body: some View {
-    Section {
-      switch result {
-      case .listed:
-        ForEach(hosts) { host in
-          AccountComputerRow(
-            computer: AccountComputer(
-              id: host.relayId, name: host.name, platform: host.platform, client: nil, state: .connect(host)),
-            waiting: false,
-            connect: { onConnect(host) },
-            answer: {}
-          )
-        }
-        if hosts.isEmpty {
-          Text("No unpaired computers online on \(targetName) right now.")
-            .foregroundStyle(Palette.ink3)
-        }
-        if hosts.count >= 2 {
-          Button {
-            onConnectAll(hosts)
-          } label: {
-            Label("Connect all \(hosts.count) with one code", image: .link)
-          }
-          .labelStyle(TintedLabelStyle())
-          .fontWeight(.medium)
-        }
-
-      case .keyRefused:
-        HStack(spacing: 10) {
-          Text("The relay refused this access key.").foregroundStyle(Palette.dangerStrong)
-          Spacer()
-          Button("Update key", action: onManage)
-            .buttonStyle(.secondary(.small))
-        }
-
-      case .unsupported:
-        Text("This self-hosted relay doesn't support discovery yet. Update kettu-relay.")
-          .foregroundStyle(Palette.ink3)
-
-      case .unreachable:
-        HStack(spacing: 10) {
-          Text("Couldn't reach \(targetName).").foregroundStyle(Palette.ink3)
-          Spacer()
-          Button("Try again", action: onRefresh).buttonStyle(.secondary(.small))
-        }
-
-      case nil:
-        HStack(spacing: 10) {
-          DotMatrix(phase: .fetch, size: 14, tint: Palette.ink3)
-          Text("Looking for computers…").foregroundStyle(Palette.ink3)
-        }
-        .font(Typography.scaled(14.5, relativeTo: .subheadline))
-      }
-    } header: {
-      HStack {
-        CountedHeader(title: headerTitle, count: hosts.count)
-        Spacer()
-        Button(action: onRefresh) {
-          HStack(spacing: 5) {
-            if loading {
-              DotMatrix(phase: .fetch, size: 12, tint: Palette.ink3)
-            } else {
-              Image(icon: .refresh).font(Typography.icon(14))
-            }
-            Text("Refresh")
-          }
-          .font(Typography.facts)
-          .foregroundStyle(Palette.ink3)
-        }
-        .buttonStyle(.plain)
-        .disabled(loading)
-        .accessibilityLabel("Refresh")
-      }
-    } footer: {
-      FormFootnoteMark {
-        Text(
-          "Connecting shows a 6-digit code on both devices. Confirm it on that computer or on another paired device."
-        )
-      }
     }
   }
 }

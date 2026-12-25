@@ -21,6 +21,7 @@ import { saveAll } from '@renderer/stores/files'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { confirmUnsavedGuards } from '@renderer/stores/unsaved-guard'
 import { RunningWorkList } from './running-work'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 export interface QuitConfirmViewProps {
   request: QuitRequest | null
@@ -264,7 +265,7 @@ export function QuitConfirm() {
           }
           void window.kettu.app.respondQuit(next.id, proceed)
         }
-        const handle = confirmUnsavedGuards(['settings', 'main'], {
+        const handle = confirmUnsavedGuards(['settings', 'main', 'window'], {
           onProceed: () => settle(true),
           onAbort: () => settle(false),
         })
@@ -299,8 +300,8 @@ export function QuitConfirm() {
   const open = request !== null
   useEffect(() => {
     if (!open) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
+    const timer = setBeatInterval(() => setNow(Date.now()), 1000)
+    return () => clearBeat(timer)
   }, [open])
 
   const answer = (value: boolean | 'background' | 'when-idle') => {

@@ -126,7 +126,6 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     getViewport: () -> TrackpadViewportState,
     setViewport: (TrackpadViewportState) -> Unit,
     getVideoRect: () -> VideoCanvasRect,
-    getDesktopSize: () -> Pair<Int, Int>,
     getDisplay: () -> RemoteDesktopDisplay?,
     isMac: () -> Boolean,
     getActiveModifiers: () -> List<RemoteDesktopModifier>,
@@ -179,13 +178,13 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
         modifiers: List<RemoteDesktopModifier> = getActiveModifiers(),
         clicks: Int? = null,
     ) {
-        val point = at?.let(::pointAt)
+        val point = at?.let(::pointAt) ?: getViewport().let { it.cursorX.toDouble() to it.cursorY.toDouble() }
         input.send(
             RemoteDesktopInputEvent.MouseButton(
                 button = button,
                 action = action,
-                x = point?.first,
-                y = point?.second,
+                x = point.first,
+                y = point.second,
                 modifiers = modifiers,
                 clicks = clicks,
             ),
@@ -194,13 +193,13 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     }
 
     fun pressLeft(at: Offset?, modifiers: List<RemoteDesktopModifier>) {
-        val point = at?.let(::pointAt)
+        val point = at?.let(::pointAt) ?: getViewport().let { it.cursorX.toDouble() to it.cursorY.toDouble() }
         input.press(
             button = RemoteDesktopMouseButton.LEFT,
             source = RemoteDesktopInput.Source.PICTURE,
             modifiers = modifiers,
-            x = point?.first,
-            y = point?.second,
+            x = point.first,
+            y = point.second,
         )
         if (modifiers.isNotEmpty()) onConsumeOneShotModifiers()
     }
@@ -208,26 +207,18 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     /** Moves the pointer by a step of the finger, further for a quick one. */
     fun movePointer(step: RemoteDesktopTouchAction.Move) {
         val rect = getVideoRect()
-        val (desktopW, desktopH) = getDesktopSize()
-        val moveResult = getViewport().applyTrackpadDelta(
+        val moved = getViewport().applyTrackpadDelta(
             dx = step.dx,
             dy = step.dy,
             seconds = step.seconds,
             surfaceWidth = rect.width.coerceAtLeast(size.width.toFloat()) / density,
             surfaceHeight = rect.height.coerceAtLeast(size.height.toFloat()) / density,
-            desktopWidth = desktopW,
-            desktopHeight = desktopH,
             sensitivity = getPointerSpeed(),
         )
-        setViewport(moveResult.state)
-        if (moveResult.remoteDx != 0.0 || moveResult.remoteDy != 0.0) {
-            input.send(
-                RemoteDesktopInputEvent.MouseMoveRel(
-                    dx = moveResult.remoteDx,
-                    dy = moveResult.remoteDy,
-                ),
-            )
-        }
+        setViewport(moved)
+        input.send(
+            RemoteDesktopInputEvent.MouseMove(moved.cursorX.toDouble(), moved.cursorY.toDouble()),
+        )
     }
 
     fun perform(action: RemoteDesktopTouchAction) {
@@ -244,7 +235,15 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                 onSetLocalDragging(true)
                 onHapticTick()
             }
-            RemoteDesktopTouchAction.Release -> input.release(left, RemoteDesktopInput.Source.PICTURE)
+            RemoteDesktopTouchAction.Release -> {
+                val cursor = getViewport()
+                input.release(
+                    left,
+                    RemoteDesktopInput.Source.PICTURE,
+                    x = cursor.cursorX.toDouble(),
+                    y = cursor.cursorY.toDouble(),
+                )
+            }
             is RemoteDesktopTouchAction.Move -> {
                 onSetLocalDragging(true)
                 movePointer(action)
@@ -272,7 +271,8 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     /** Turns the wheel for a [step] of the page in dp, at [place] or else at the pointer. */
     fun scrollBy(step: Offset, place: Pair<Float, Float>?) {
         val shownWidth = getVideoRect().width * getViewport().zoom / density
-        val wheel = scroll.turn(step, wheelUnitsPerDp(getDisplay(), shownWidth, isMac()), place) ?: return
+        val at = place ?: getViewport().let { it.cursorX to it.cursorY }
+        val wheel = scroll.turn(step, wheelUnitsPerDp(getDisplay(), shownWidth, isMac()), at) ?: return
         // The computer moves its pointer there first.
         if (place != null) {
             setViewport(getViewport().withRemoteCursor(place.first, place.second, edgeFollow = false))
@@ -329,12 +329,12 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
         }
 
         fun releaseLeft() {
-            val cursor = getViewport().takeIf { direct }
+            val cursor = getViewport()
             input.release(
                 button = RemoteDesktopMouseButton.LEFT,
                 source = RemoteDesktopInput.Source.PICTURE,
-                x = cursor?.cursorX?.toDouble(),
-                y = cursor?.cursorY?.toDouble(),
+                x = cursor.cursorX.toDouble(),
+                y = cursor.cursorY.toDouble(),
             )
         }
 

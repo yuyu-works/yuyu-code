@@ -11,8 +11,9 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { openBot } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
+import { TaskPart } from './bot-task-part'
 import { isCutOffRequest } from './bot-tasks'
-import { useJobNote } from './job-state'
+import { useJobNote, useMovedTo } from './job-state'
 import { useIsPersonalBot } from './personal-agent'
 import { resolveHandoffEffectiveState } from './personal-deliverables'
 import { JobState } from './personal-job-state'
@@ -24,7 +25,12 @@ function AssistantJobState({ handoff, ended }: { handoff: BotHandoffView; ended:
   const { tone, linkedRequest: request } = resolveHandoffEffectiveState({ handoff, requestsById })
   const host = useResolvedHostLabel(request?.targetHostId, request?.targetHostName)
   const note = useJobNote(tone, request, request?.startedAt ?? handoff.createdAt)
-  const over = tone === 'done' || tone === 'failed' || tone === 'expired' || tone === 'cancelled'
+  const over =
+    tone === 'done' ||
+    tone === 'failed' ||
+    tone === 'expired' ||
+    tone === 'cancelled' ||
+    tone === 'reassigned'
   const asked = tone === 'needs_you' ? request?.waitingTitle : undefined
   return (
     <JobState
@@ -41,6 +47,7 @@ function AssistantJobState({ handoff, ended }: { handoff: BotHandoffView; ended:
               : undefined
       }
       note={over ? ended : note}
+      reassignedTo={handoff.reassignedTo}
     />
   )
 }
@@ -52,6 +59,7 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
   const byId = useBotsStore((s) => s.byId)
   const requestsById = useBotsStore((s) => s.requestsById)
   const assistant = useIsPersonalBot(bot.id)
+  const movedTo = useMovedTo(handoff.reassignedTo)
   const to = byId[handoff.toBotId]
   const from = handoff.fromBotId ? byId[handoff.fromBotId] : undefined
   const toName = to?.name ?? t('collab.goneBot')
@@ -91,75 +99,120 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
       <Glyph icon={Cancel01Icon} size={16} />
     )
 
+  const reassignedText =
+    handoff.reassignedTo?.kind === 'self'
+      ? t('yuyu:personalAgent.ticket.status.reassignedSelf')
+      : t('yuyu:personalAgent.ticket.status.reassignedTo', { name: movedTo })
+  const partState =
+    tone === 'failed' || tone === 'expired' || tone === 'cancelled' || tone === 'reassigned'
+      ? 'ended'
+      : tone
+  const outcome =
+    tone === 'needs_you'
+      ? t('yuyu:personalAgent.ticket.status.needsYou')
+      : tone === 'waiting_host'
+        ? t('yuyu:personalAgent.ticket.status.waitingHost')
+        : tone === 'queued'
+          ? t('yuyu:personalAgent.ticket.status.queued')
+          : tone === 'running'
+            ? t('profile.workingTime', { time: took })
+            : tone === 'done'
+              ? t('yuyu:personalAgent.ticket.status.done')
+              : tone === 'expired'
+                ? t('yuyu:personalAgent.ticket.status.expired')
+                : tone === 'cancelled'
+                  ? t('yuyu:personalAgent.ticket.status.cancelled')
+                  : tone === 'reassigned'
+                    ? reassignedText
+                    : t('yuyu:personalAgent.ticket.status.failed')
+
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      className="kbp-it"
-      data-clickable=""
-      onClick={open}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          open()
-        }
-      }}
+    <TaskPart
+      kind="handoff"
+      state={partState}
+      title={handoff.title}
+      detail={desc}
+      status={outcome}
+      working={tone === 'running'}
+      time={isActive ? null : timeText}
+      mark={tile}
+      actions={null}
+      onOpen={open}
     >
-      <span className="kbp-it__tile" data-tone={tone === 'done' && !assistant ? 'done' : undefined}>
-        {tile}
-      </span>
-      <span className="kbp-it__main">
-        <span className="kbp-it__t" title={handoff.title}>
-          {handoff.title}
+      <div
+        role="button"
+        tabIndex={0}
+        className="kbp-it"
+        data-clickable=""
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            open()
+          }
+        }}
+      >
+        <span
+          className="kbp-it__tile"
+          data-tone={tone === 'done' && !assistant ? 'done' : undefined}
+        >
+          {tile}
         </span>
-        <span className="kbp-it__d">{desc}</span>
-        <span className="kbp-it__m">
-          {assistant ? (
-            <AssistantJobState handoff={handoff} ended={timeText} />
-          ) : tone === 'needs_you' ? (
-            <>
-              <span className="kbp-fdot" aria-hidden />
-              <span>{t('yuyu:personalAgent.ticket.status.needsYou')}</span>
-            </>
-          ) : tone === 'waiting_host' ? (
-            <>
-              <span>{t('yuyu:personalAgent.ticket.status.waitingHost')}</span>
-              {effective.linkedRequest?.targetHostName && (
-                <>
-                  <span className="kbp-sep-dot">·</span>
-                  <span>{effective.linkedRequest.targetHostName}</span>
-                </>
-              )}
-            </>
-          ) : tone === 'queued' ? (
-            <span>{t('yuyu:personalAgent.ticket.status.queued')}</span>
-          ) : tone === 'running' ? (
-            <>
-              <TurnDots phase="working" className="text-(--thread-fox)" />
-              <span>{t('profile.workingTime', { time: took })}</span>
-            </>
-          ) : tone === 'expired' ? (
-            <>
-              <span>{t('yuyu:personalAgent.ticket.status.expired')}</span>
-              <span className="kbp-sep-dot">·</span>
-              <span>{timeText}</span>
-            </>
-          ) : (
-            <>
-              <span>
-                {tone === 'done'
-                  ? t('yuyu:personalAgent.ticket.status.done')
-                  : tone === 'cancelled'
-                    ? t('yuyu:personalAgent.ticket.status.cancelled')
-                    : t('yuyu:personalAgent.ticket.status.failed')}
-              </span>
-              <span className="kbp-sep-dot">·</span>
-              <span>{timeText}</span>
-            </>
-          )}
+        <span className="kbp-it__main">
+          <span className="kbp-it__t" title={handoff.title}>
+            {handoff.title}
+          </span>
+          <span className="kbp-it__d">{desc}</span>
+          <span className="kbp-it__m">
+            {assistant ? (
+              <AssistantJobState handoff={handoff} ended={timeText} />
+            ) : tone === 'needs_you' ? (
+              <>
+                <span className="kbp-fdot" aria-hidden />
+                <span>{t('yuyu:personalAgent.ticket.status.needsYou')}</span>
+              </>
+            ) : tone === 'waiting_host' ? (
+              <>
+                <span>{t('yuyu:personalAgent.ticket.status.waitingHost')}</span>
+                {effective.linkedRequest?.targetHostName && (
+                  <>
+                    <span className="kbp-sep-dot">·</span>
+                    <span>{effective.linkedRequest.targetHostName}</span>
+                  </>
+                )}
+              </>
+            ) : tone === 'queued' ? (
+              <span>{t('yuyu:personalAgent.ticket.status.queued')}</span>
+            ) : tone === 'running' ? (
+              <>
+                <TurnDots phase="working" className="text-(--thread-fox)" />
+                <span>{t('profile.workingTime', { time: took })}</span>
+              </>
+            ) : tone === 'expired' ? (
+              <>
+                <span>{t('yuyu:personalAgent.ticket.status.expired')}</span>
+                <span className="kbp-sep-dot">·</span>
+                <span>{timeText}</span>
+              </>
+            ) : (
+              <>
+                <span>
+                  {tone === 'done'
+                    ? t('yuyu:personalAgent.ticket.status.done')
+                    : tone === 'cancelled'
+                      ? t('yuyu:personalAgent.ticket.status.cancelled')
+                      : tone === 'reassigned'
+                        ? reassignedText
+                        : t('yuyu:personalAgent.ticket.status.failed')}
+                </span>
+                <span className="kbp-sep-dot">·</span>
+                <span>{timeText}</span>
+              </>
+            )}
+          </span>
         </span>
-      </span>
-    </div>
+      </div>
+    </TaskPart>
   )
 }

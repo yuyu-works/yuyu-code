@@ -423,6 +423,7 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
   case sessionSetLocalCursor(localCursor: Bool)
   case sessionTakeOver
   case sessionPing(id: Int, sentAtMs: Int64)
+  case clipboard(RemoteDesktopClipboardPart)
 
   public var json: JSONValue {
     switch self {
@@ -450,6 +451,8 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
       return ["type": "session.takeOver"]
     case .sessionPing(let id, let sentAtMs):
       return ["type": "session.ping", "id": .int(id), "sentAtMs": .int(Int(sentAtMs))]
+    case .clipboard(let part):
+      return part.json
     }
   }
 }
@@ -467,6 +470,8 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
     height: Int,
     activeController: RemoteDesktopControllerInfo?,
     agentOperator: RemoteDesktopAgentOperator?,
+    /// The computer shares its clipboard with the device that controls it.
+    clipboard: Bool,
     capabilities: RemoteDesktopCapabilities
   )
   case displaysChanged(displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
@@ -476,6 +481,9 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
   case sessionStats(RemoteDesktopSessionStats)
   case sessionClosed(viewerId: String, reason: RemoteDesktopCloseReason, rawReason: String)
   case sessionPong(id: Int, sentAtMs: Int64, hostTimeMs: Int64)
+  case clipboard(RemoteDesktopClipboardPart)
+  /// Something was copied there that is too long to be carried over.
+  case clipboardLong
   case unknown(type: String)
 
   public init?(json value: JSONValue) {
@@ -518,6 +526,7 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
         height: height,
         activeController: activeController,
         agentOperator: agentOperator,
+        clipboard: obj["clipboard"]?.boolValue == true,
         capabilities: RemoteDesktopCapabilities(obj["capabilities"])
       )
 
@@ -566,6 +575,13 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
       let sentAtMs = Self.int64(obj["sentAtMs"]) ?? 0
       let hostTimeMs = Self.int64(obj["hostTimeMs"]) ?? 0
       self = .sessionPong(id: id, sentAtMs: sentAtMs, hostTimeMs: hostTimeMs)
+
+    case "clipboard":
+      guard let part = RemoteDesktopClipboardPart(json: obj) else { return nil }
+      self = .clipboard(part)
+
+    case "clipboard.long":
+      self = .clipboardLong
 
     default:
       self = .unknown(type: type)
@@ -660,6 +676,8 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   /// it always says no: left out, the computer follows its own setting, which starts out on.
   public var mapPrimaryModifier: Bool
   public var localCursor: Bool?
+  /// This device can take part in sharing the clipboard.
+  public var clipboard: Bool
   public var bypassP2pBackoff: Bool
 
   public init(
@@ -671,6 +689,7 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
     displayIndex: Int? = nil,
     mapPrimaryModifier: Bool = false,
     localCursor: Bool? = true,
+    clipboard: Bool = false,
     bypassP2pBackoff: Bool = false
   ) {
     self.mode = mode
@@ -681,6 +700,7 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
     self.displayIndex = displayIndex
     self.mapPrimaryModifier = mapPrimaryModifier
     self.localCursor = localCursor
+    self.clipboard = clipboard
     self.bypassP2pBackoff = bypassP2pBackoff
   }
 }
@@ -1329,6 +1349,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     if let localCursor = params.localCursor {
       meta["localCursor"] = .bool(localCursor)
     }
+    if params.clipboard { meta["clipboard"] = .bool(true) }
     return meta
   }
 
@@ -1379,7 +1400,7 @@ extension RemoteDesktopViewerToHostControl {
   fileprivate var isSetting: Bool {
     switch self {
     case .videoPause, .sessionSetQuality, .sessionSelectDisplay, .sessionSetMode, .sessionSetLocalCursor: true
-    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionPing: false
+    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionPing, .clipboard: false
     }
   }
 }

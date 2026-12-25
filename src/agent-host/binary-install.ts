@@ -73,6 +73,24 @@ export interface BinaryInstalls {
    * placed in `~/.local/bin` or `~/.gemini/bin`).
    */
   scriptExtraHomes?: string[][]
+  /**
+   * The variables that move the folder the script installs into, whose `bin` holds the program; an
+   * update names the program's own folder in the first.
+   */
+  scriptFolderVariables?: string[]
+  /**
+   * The script's addresses by region, for a vendor with more than one, which only update a copy
+   * the script installed. The script notes its region in `file` of the program's data folder:
+   * `home` from the home folder, or the one `variable` names.
+   */
+  scriptRegions?: {
+    variable: string
+    home: string[]
+    file: string
+    scripts: Record<string, { script: string; scriptWin: string }>
+  }
+  /** What the script takes from its environment, shown with the command. */
+  scriptEnv?: Record<string, string>
   /** The program's own update command, for a script install that has one, such as `claude update`. */
   selfUpdate?: string[]
   /**
@@ -104,9 +122,9 @@ export interface BinaryInstalls {
    */
   npmPlatformPackages?: readonly string[]
   /**
-   * The npm package does not ship a runnable native executable on Windows (for example, it only
-   * writes a `.cmd` shim for a JS script), so Windows omits npm from offered install and update
-   * plans while still keeping `npm` to recognize and uninstall legacy global installs.
+   * Not every version of the npm package brings a native executable on Windows: older ones only
+   * have a `.cmd` shim for a JS script. Windows therefore offers no npm install, and an npm update
+   * only for a copy that runs as an `.exe`; `npm` still recognizes and uninstalls the others.
    */
   npmUnsupportedOnWindows?: true
   /**
@@ -206,7 +224,7 @@ export interface InstallPlan extends AgentInstallMethod {
 
 /** yuyu: What installs a program that is there and does not run again, the way it was installed. */
 export interface ReinstallPlan
-  extends Omit<InstallPlan, 'id' | 'archive'>, Pick<UpdatePlan, 'first'> {
+  extends Omit<InstallPlan, 'id' | 'archive' | 'run'>, Pick<UpdatePlan, 'run' | 'first'> {
   id: Exclude<ProgramMethod, 'archive'>
   /** The folder its command is in. */
   folder: string
@@ -252,11 +270,12 @@ function scriptPlan(
   curl: string | null,
   platform: Platform,
   args: string[] = [],
+  env?: Record<string, string>,
 ): InstallPlan {
   const curlWords = { command: 'curl', args: ['-fsSL', url] }
   const download = formatCommand(curlWords, platform)
   const invocation = formatCommand(
-    { command: shellName, args: args.length ? ['-s', '--', ...args] : [] },
+    { command: shellName, args: args.length ? ['-s', '--', ...args] : [], ...(env ? { env } : {}) },
     platform,
   )
   const pipeline = `${download} | ${invocation}`
@@ -585,7 +604,13 @@ export function brewCaskOf(
 export function installMethodOf(
   installs: BinaryInstalls,
   realPath: string,
-  ctx: { platform: Platform; home: string; xdgDataHome?: string },
+  ctx: {
+    platform: Platform
+    home: string
+    xdgDataHome?: string
+    /** The folders the environment has the install script use instead. */
+    scriptFolders?: readonly string[]
+  },
 ): ProgramMethod | null {
   const p = platformPath(ctx.platform)
   const file = ctx.platform === 'win32' ? realPath.toLowerCase().replaceAll('\\', '/') : realPath
@@ -593,6 +618,10 @@ export function installMethodOf(
     const base = ctx.platform === 'win32' ? folder.toLowerCase().replaceAll('\\', '/') : folder
     return file.startsWith(base.endsWith('/') ? base : `${base}/`)
   }
+  // A formula's keg is named for it, which tells OpenCode 2's formula from OpenCode 1's. One that
+  // bundles the npm package keeps it in its own `lib/node_modules`, which npm must not touch.
+  const formula = installs.brew?.split('/').pop()
+  if (formula && file.includes(`/Cellar/${formula}/`)) return 'brew'
   const global = packageGlobalInstallOf(installs, realPath, ctx.platform)
   // A package manager's global store (pnpm/yarn/bun, or Unix npm `<prefix>/lib/node_modules`)
   // always beats script folders, including a pnpm global store nested under ~/.local/bin.
@@ -610,6 +639,7 @@ export function installMethodOf(
   const scriptHome =
     ctx.platform === 'win32' ? (installs.scriptHomeWin ?? installs.scriptHome) : installs.scriptHome
   if (scriptHome && under(p.join(ctx.home, ...scriptHome))) return 'script'
+  if (ctx.scriptFolders?.some(under)) return 'script'
   // Official Unix installers using ~/.local/share/<app> follow XDG_DATA_HOME when set.
   if (
     ctx.platform !== 'win32' &&
@@ -622,9 +652,6 @@ export function installMethodOf(
   ) {
     return 'script'
   }
-  // A formula's keg is named for it, which tells OpenCode 2's formula from OpenCode 1's.
-  const formula = installs.brew?.split('/').pop()
-  if (formula && file.includes(`/Cellar/${formula}/`)) return 'brew'
   if (brewCaskOf(installs, file, ctx.platform)) return 'brew'
   if (installs.winget && file.includes('/winget/')) return 'winget'
   if (installs.wingetHome && under(p.join(ctx.home, ...installs.wingetHome))) return 'winget'
@@ -642,10 +669,12 @@ export type PackageManager = Extract<ProgramMethod, 'npm' | 'pnpm' | 'bun' | 'ya
 export interface GlobalInstall {
   manager: PackageManager
   /**
-   * npm's prefix, pnpm's global dir or yarn's global folder; null for bun, which takes its folder
-   * from `BUN_INSTALL`, and for a copy npm installed outside a global prefix, as into a project.
+   * npm's prefix, pnpm's global dir, yarn's global folder or bun's `BUN_INSTALL` folder; null for
+   * a copy installed outside a global folder Kettu recognizes, as into a project.
    */
   dir: string | null
+  /** The project a copy npm installed outside its global folder is in. */
+  project?: string
 }
 
 /**
@@ -667,7 +696,9 @@ export function globalInstallOf(
   const above = folded.slice(0, at)
   // The original spelling, with the platform's own separators.
   const original = (end: number): string => file.slice(0, end)
-  if (above.endsWith('/install/global')) return { manager: 'bun', dir: null }
+  if (above.endsWith('/install/global')) {
+    return { manager: 'bun', dir: original(at - '/install/global'.length) }
+  }
   // `~/.config/yarn/global`, or `%LOCALAPPDATA%\Yarn\Data\global` on Windows.
   if (/\/yarn(?:\/data)?\/global$/i.test(above)) return { manager: 'yarn', dir: original(at) }
   // pnpm keeps global packages under `<global-dir>/5` until pnpm 10 and `<global-dir>/v11/<hash>`
@@ -677,11 +708,46 @@ export function globalInstallOf(
     /^(.*\/global)\/(?:5|v\d+)(?:\/|$)/.exec(above) ??
     /^(.+)\/v\d+\/[0-9a-f]{64}(?:\/|$)/.exec(above)
   if (pnpm?.[1]) return { manager: 'pnpm', dir: original(pnpm[1].length) }
-  // yuyu: pnpm's store holds the files of every install, and names none.
-  if (/\/store\/v\d+\/links\//.test(above)) return null
+  // pnpm's shared virtual store tells pnpm, but not the global dir that links to it.
+  if (/\/store\/v\d+\/links\//.test(above)) return { manager: 'pnpm', dir: null }
   // npm keeps global packages in `<prefix>/lib/node_modules` off Windows.
   if (!windows && above.endsWith('/lib')) return { manager: 'npm', dir: original(at - 4) }
-  return { manager: 'npm', dir: windows ? npmPrefixOf(file, npmPackage, platform) : null }
+  // On Windows the prefix itself holds `node_modules`; a tree nested in another is no prefix.
+  const nested = above.includes('/node_modules/')
+  return {
+    manager: 'npm',
+    dir: windows && !nested ? npmPrefixOf(file, npmPackage, platform) : null,
+  }
+}
+
+/** Folders of managers whose installs Kettu cannot update, by the part of the path that tells. */
+const OTHER_MANAGERS: readonly { name: string; at: RegExp }[] = [
+  { name: 'Volta', at: /\/\.volta\/|\/volta\/(?:bin|tools\/image\/packages)\// },
+  // mise's npm backend keeps each package in a folder of its own; its Node.js is npm's as usual.
+  { name: 'mise', at: /\/mise\/(?:shims|installs\/npm-[^/]+)\// },
+  { name: 'asdf', at: /\/\.asdf\/shims\// },
+  { name: 'proto', at: /\/\.proto\/(?:shims|bin)\// },
+  { name: 'Nix', at: /^\/nix\/store\/|\/\.nix-profile\// },
+  { name: 'Deno', at: /\/\.deno\/bin\// },
+  { name: 'Snap', at: /^\/snap\// },
+  { name: 'Scoop', at: /\/scoop\/(?:shims|apps\/(?!.*\/node_modules\/))/ },
+  { name: 'Chocolatey', at: /\/chocolatey\/(?:bin|lib)\// },
+]
+
+/**
+ * The manager that owns `file` when Kettu has no update command for its installs: npm or the
+ * program's own updater would put a second copy beside it. A Homebrew formula's bundled
+ * `node_modules` counts, unless it is the harness's own formula. Null for any other file.
+ */
+export function otherManagerOf(
+  installs: Pick<BinaryInstalls, 'brew'>,
+  file: string,
+  platform: Platform,
+): string | null {
+  const slashed = platform === 'win32' ? file.replaceAll('\\', '/').toLowerCase() : file
+  const keg = /\/Cellar\/([^/]+)\/[^/]+\/libexec\//.exec(slashed)?.[1]
+  if (keg) return keg === installs.brew?.split('/').pop() ? null : 'Homebrew'
+  return OTHER_MANAGERS.find((manager) => manager.at.test(slashed))?.name ?? null
 }
 
 /**
@@ -890,12 +956,46 @@ export function npmPrefixOf(
   return at > 0 ? file.slice(0, at) : null
 }
 
+/** The words after `npm` that update a global package, in the prefix it was installed under. */
+function npmUpdateArgs(
+  installs: BinaryInstalls,
+  prefix?: string | null,
+  version?: string,
+): string[] {
+  return [
+    'install',
+    '-g',
+    ...(prefix ? ['--prefix', prefix] : []),
+    ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
+    ...allowScripts(installs),
+    npmSpec(installs, version ?? installs.npmTag ?? 'latest'),
+  ]
+}
+
+/**
+ * The command that brings the native program to an npm install on Windows that has only a `.cmd`
+ * shim, for the user to run; `target` is the file the shim starts. Null for a shim that is not
+ * the one npm wrote in its global prefix, such as a script of the user's own.
+ */
+export function npmShimUpdateCommand(
+  installs: BinaryInstalls,
+  shim: string,
+  target: string,
+): string | null {
+  if (!installs.npm || !installs.npmUnsupportedOnWindows) return null
+  const global = globalInstallOf(target, installs.npm, 'win32')
+  if (global?.manager !== 'npm' || !global.dir) return null
+  const folder = path.win32.resolve(path.win32.dirname(shim)).toLowerCase()
+  if (folder !== path.win32.resolve(global.dir).toLowerCase()) return null
+  return formatCommand({ command: 'npm', args: npmUpdateArgs(installs, global.dir) }, 'win32')
+}
+
 /** How a program is updated: the command shown, and what runs it, or a direct manifest update. */
 export interface UpdatePlan {
   command: string
-  run: { program: string; args: string[] } | null
+  run: { program: string; args: string[]; env?: Env } | null
   /** yuyu: What runs before it, whether it works out or not: removing a program that does not run. */
-  first?: { program: string; args: string[] }
+  first?: { program: string; args: string[]; env?: Env }
   manifest?: { spec: ManifestBinarySpec; targetPath: string }
   /** What the run prints when it fails, for a command whose exit code does not tell. */
   failure?: RegExp
@@ -951,7 +1051,7 @@ export async function updatePlan(
     program: string
     /** The npm prefix the program was installed under, which may not be the PATH npm's own. */
     npmPrefix?: string | null
-    /** pnpm's global dir or yarn's global folder the program was installed under. */
+    /** pnpm's global dir, yarn's global folder or bun's folder the program was installed under. */
     globalDir?: string | null
     /** The installed Homebrew cask token (e.g. `claude-code@latest`), when detected from Caskroom. */
     brewCask?: string | null
@@ -959,6 +1059,8 @@ export async function updatePlan(
     version?: string
     /** yuyu: The program does not run, so it cannot update itself and may be the newest already. */
     broken?: boolean
+    /** Installs again a program that cannot run, whatever version it has. */
+    reinstall?: boolean
     /** yuyu: The version a tool says it is, or null when it does not answer. */
     versionOf?(program: string): Promise<string | null>
   },
@@ -966,15 +1068,23 @@ export async function updatePlan(
   const { platform } = ctx
   switch (method) {
     case 'script': {
-      const selfPlan = ctx.broken
-        ? null
-        : selfUpdatePlan(installs, ctx.program, platform, false, ctx.version)
+      // A program that cannot run cannot update itself either.
+      const selfPlan =
+        ctx.reinstall || ctx.broken
+          ? null
+          : selfUpdatePlan(installs, ctx.program, platform, false, ctx.version)
       if (selfPlan) return selfPlan
       if (platform === 'win32') {
         if (!installs.scriptWin) return null
         const powershell = await findPowerShell(ctx)
         const plan = powerShellScriptPlan(installs.scriptWin, powershell)
-        return { command: plan.command, run: plan.run }
+        const env = installs.scriptEnv
+        if (!env) return { command: plan.command, run: plan.run }
+        const set = Object.entries(env).map(([k, v]) => `$env:${k}='${v.replace(/'/g, "''")}'`)
+        return {
+          command: [...set, plan.command].join('; '),
+          run: plan.run ? { ...plan.run, env } : null,
+        }
       }
       if (!installs.script) return null
       const shellName = installs.scriptShell ?? 'bash'
@@ -988,6 +1098,7 @@ export async function updatePlan(
         curl,
         platform,
         installs.scriptArgs,
+        installs.scriptEnv,
       )
       return { command: plan.command, run: plan.run }
     }
@@ -996,8 +1107,11 @@ export async function updatePlan(
       const name = caskName ?? installs.brew
       if (!name) return null
       const brew = await findCommand('brew', ctx)
-      const verb = ctx.broken ? 'reinstall' : 'upgrade'
-      const args = [verb, ...(caskName ? ['--cask'] : []), name]
+      const args = [
+        ctx.reinstall || ctx.broken ? 'reinstall' : 'upgrade',
+        ...(caskName ? ['--cask'] : []),
+        name,
+      ]
       return {
         command: formatCommand({ command: 'brew', args }, platform),
         run: brew ? { program: brew, args } : null,
@@ -1006,9 +1120,14 @@ export async function updatePlan(
     case 'winget': {
       if (!installs.winget) return null
       const winget = await findCommand('winget', ctx)
-      const args = ctx.broken
-        ? ['install', '--id', installs.winget, '-e', '--force']
-        : ['upgrade', '--id', installs.winget, '-e']
+      const reinstall = Boolean(ctx.reinstall || ctx.broken)
+      const args = [
+        reinstall ? 'install' : 'upgrade',
+        '--id',
+        installs.winget,
+        '-e',
+        ...(reinstall ? ['--force'] : []),
+      ]
       return {
         command: formatCommand({ command: 'winget', args }, platform),
         run: winget ? { program: winget, args: [...args, ...WINGET_QUIET] } : null,
@@ -1016,14 +1135,7 @@ export async function updatePlan(
     }
     case 'npm': {
       if (!installs.npm || npmLeavesShim(installs, ctx.program, platform)) return null
-      const args = [
-        'install',
-        '-g',
-        ...(ctx.npmPrefix ? ['--prefix', ctx.npmPrefix] : []),
-        ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
-        ...allowScripts(installs),
-        npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
-      ]
+      const args = npmUpdateArgs(installs, ctx.npmPrefix, ctx.version)
       return {
         command: formatCommand({ command: 'npm', args }, platform),
         run: ctx.npm ? { program: ctx.npm, args: [...args, ...NPM_GLOBAL_FLAGS] } : null,
@@ -1041,7 +1153,8 @@ export async function updatePlan(
       const pnpm = allow.length > 0 && tool ? ((await ctx.versionOf?.(tool)) ?? null) : null
       const runsAll = !!pnpm && compareVersions(pnpm, PNPM_SKIPS_SCRIPTS) < 0
       // yuyu: Not told to trust the package, bun is why its program does not run.
-      const trust = ctx.broken && method === 'bun' && !!installs.needsInstallScript
+      const trust =
+        (ctx.reinstall || ctx.broken) && method === 'bun' && !!installs.needsInstallScript
       const args = [
         ...GLOBAL_ADD[method],
         ...(ctx.globalDir && method !== 'bun' ? [DIR_FLAG[method], ctx.globalDir] : []),
@@ -1050,17 +1163,27 @@ export async function updatePlan(
         ...(trust ? ['--trust'] : []),
         npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
       ]
-      const command = formatCommand({ command: method, args }, platform)
-      const run = tool ? { program: tool, args } : null
+      // bun has no flag for its folder. One other than the environment's own is named, or bun would
+      // install a second copy.
+      const env =
+        method === 'bun' && ctx.globalDir && !isBunFolder(ctx.globalDir, ctx.env, platform)
+          ? { BUN_INSTALL: ctx.globalDir }
+          : null
+      const command = formatCommand({ command: method, args, ...(env ? { env } : {}) }, platform)
+      const run = tool ? { program: tool, args, ...(env ? { env } : {}) } : null
       // yuyu: All three leave a version that is there as it is, so a broken one is removed first.
-      const remove = ctx.broken
-        ? uninstallPlan(method, installs.npm, ctx.globalDir ?? null, platform)
-        : null
+      const remove =
+        ctx.reinstall || ctx.broken
+          ? uninstallPlan(method, installs.npm, ctx.globalDir ?? null, platform)
+          : null
       if (!remove) return { command, run }
+      const removeCommand = env
+        ? formatCommand({ command: method, args: remove.args, env }, platform)
+        : remove.command
       return {
-        command: `${remove.command}; ${command}`,
+        command: `${removeCommand}; ${command}`,
         run,
-        ...(tool ? { first: { program: tool, args: remove.args } } : {}),
+        ...(tool ? { first: { program: tool, args: remove.args, ...(env ? { env } : {}) } } : {}),
       }
     }
     case 'archive':
@@ -1076,6 +1199,17 @@ function npmLeavesShim(installs: BinaryInstalls, program: string, platform: Plat
   return platform === 'win32' && !!installs.npmUnsupportedOnWindows && !/\.exe$/i.test(program)
 }
 
+/** Whether bun installs global packages under `folder` in `env`: `BUN_INSTALL`, else `~/.bun`. */
+function isBunFolder(folder: string, env: Env, platform: Platform): boolean {
+  const p = platformPath(platform)
+  const own =
+    getEnv(env, 'BUN_INSTALL', platform)?.trim() ||
+    p.join(getEnv(env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) ?? '', '.bun')
+  const fold = (value: string): string =>
+    platform === 'win32' ? p.resolve(value).toLowerCase() : p.resolve(value)
+  return fold(own) === fold(folder)
+}
+
 /** How pnpm, bun and yarn add and remove a global package. */
 const GLOBAL_ADD = { pnpm: ['add', '-g'], bun: ['add', '-g'], yarn: ['global', 'add'] } as const
 const GLOBAL_REMOVE = {
@@ -1089,8 +1223,8 @@ const DIR_FLAG = { npm: '--prefix', pnpm: '--global-dir', yarn: '--global-folder
 
 /**
  * What removes a global package, with the tool that installed it, from the folder it was found
- * in; `tool` is the tool's name, looked up when it runs. Null for npm without its prefix, since
- * the PATH npm's own prefix may hold another copy.
+ * in; `tool` is the tool's name, looked up when it runs. Null for npm or pnpm without its folder,
+ * since the one on PATH may hold another copy.
  */
 export function uninstallPlan(
   manager: PackageManager,
@@ -1098,7 +1232,7 @@ export function uninstallPlan(
   dir: string | null,
   platform: Platform,
 ): { command: string; tool: PackageManager; args: string[] } | null {
-  if (manager === 'npm' && !dir) return null
+  if ((manager === 'npm' || manager === 'pnpm') && !dir) return null
   const args = [
     ...GLOBAL_REMOVE[manager],
     ...(dir && manager !== 'bun' ? [DIR_FLAG[manager], dir] : []),

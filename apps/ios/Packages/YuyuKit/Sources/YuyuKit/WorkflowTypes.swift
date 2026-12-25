@@ -780,10 +780,13 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
   /// What it delivered so far: its pull requests, each step's latest document, then the files and
   /// links the steps reported; nil from an older host.
   public var deliverables: [TaskDeliveryEntry.Deliverable]?
+  /// Worktrees of its parallel branches that were not removed when it ended; nil when there are
+  /// none and from an older host.
+  public var keptWorktrees: [TaskKeptWorktree]?
 
   private enum Keys: String, CodingKey {
     case text, pace, paceReason, workflow, workflowHash, pins, notes, rounds, waiting, arrows, needs, from,
-      deliverables
+      deliverables, keptWorktrees
   }
 
   public init(from decoder: any Decoder) throws {
@@ -805,11 +808,56 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
     deliverables = try c.decodeIfPresent([JSONValue].self, forKey: .deliverables)?.compactMap {
       try? $0.decode(as: TaskDeliveryEntry.Deliverable.self)
     }
+    keptWorktrees = try c.decodeIfPresent([JSONValue].self, forKey: .keptWorktrees)?.compactMap {
+      try? $0.decode(as: TaskKeptWorktree.self)
+    }
   }
 
   public var id: String { summary.id }
 
   public subscript<T>(dynamicMember keyPath: KeyPath<TaskSummary, T>) -> T { summary[keyPath: keyPath] }
+}
+
+/// A parallel branch's worktree that an ended task left on disk, since it holds work.
+public struct TaskKeptWorktree: Decodable, Hashable, Sendable, Identifiable {
+  /// The parallel branch of the task, which names the worktree to the host.
+  public var lane: String
+  public var path: String
+  public var branch: String
+  public var holds: [WorktreeHold]
+
+  public var id: String { lane }
+
+  /// It could not be checked when the task ended, such as on a drive that is not there.
+  public var isUnchecked: Bool { holds.contains { $0.why == .unknown } }
+}
+
+/// Why a repository of a worktree stays on disk.
+public struct WorktreeHold: Decodable, Hashable, Sendable {
+  public enum Why: String, Decodable, Hashable, Sendable {
+    case uncommitted, unpushed, unknown, failed
+
+    public init(from decoder: any Decoder) throws {
+      self = Why(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+  }
+
+  public var repo: String
+  public var path: String
+  public var why: Why
+  /// The files or commits.
+  public var count: Int?
+  /// What Git said, with `failed`.
+  public var message: String?
+}
+
+/// What removing a task's worktree did.
+public struct TaskWorktreeRemoved: Decodable, Hashable, Sendable {
+  public var task: TaskView
+  /// What keeps the rest of it on disk, when not all of it could go.
+  public var kept: [WorktreeHold]?
+  /// The commits no branch has any more.
+  public var saved: [WorktreeSavedCommits]?
 }
 
 /// What starts a task, as New session or a suggestion card chose it.

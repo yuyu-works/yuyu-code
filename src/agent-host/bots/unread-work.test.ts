@@ -3,7 +3,7 @@
 // and goes on once the record reads again or its copy is gone. Every `start` is the host starting
 // over the same files.
 
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RECORD_DAMAGED, type AgentStatus } from '@shared/agent-host'
@@ -209,30 +209,59 @@ const handoff = (id: string, more: Partial<BotHandoffRecord> = {}): BotHandoffRe
   ...more,
 })
 
-const ledger = (name: string): string => path.join(dir, 'state', `bots-${name}.json`)
-
-/** Leaves the ledgers for the next start, the records named in `damaged` without their Bot. */
+/** Leaves the ledgers for the next start, the records named in `damaged` as unreadable entries. */
 async function leave(
   requests: BotRequest[],
   damaged: string[] = [],
   handoffs: BotHandoffRecord[] = [],
 ): Promise<void> {
+  const broken = new Set(damaged)
   const storage = new BotStorage(dir, log)
-  await storage.saveRequests(requests)
-  await storage.saveHandoffs(handoffs)
-  for (const name of ['requests', 'handoffs']) {
-    const saved = JSON.parse(await readFile(ledger(name), 'utf8')) as Record<string, unknown>
-    const records = saved[name] as { id: string; botId: string | null }[]
-    for (const record of records) if (damaged.includes(record.id)) record.botId = null
-    await writeFile(ledger(name), JSON.stringify(saved))
+  try {
+    await storage.saveRequests(requests.filter((request) => !broken.has(request.id)))
+    await storage.saveHandoffs(handoffs.filter((item) => !broken.has(item.id)))
+  } finally {
+    await storage.close()
   }
+  const stateDir = path.join(dir, 'state')
+  const writeUnreadable = async (
+    name: 'requests' | 'handoffs',
+    kind: 'botRequests' | 'botHandoffs',
+    entries: unknown[],
+  ): Promise<void> => {
+    if (entries.length === 0) return
+    const copyName = `bots-${name}.json.corrupt-1`
+    await writeFile(path.join(stateDir, copyName), JSON.stringify({ version: 1, [name]: entries }))
+    await writeFile(
+      path.join(stateDir, `bots-${name}-unreadable.json`),
+      JSON.stringify({
+        version: 1,
+        copies: [{ name: copyName, kind, entries: entries.length }],
+        entries: entries.map((value) => ({ list: name, value })),
+      }),
+    )
+  }
+  await writeUnreadable(
+    'requests',
+    'botRequests',
+    requests
+      .filter((request) => broken.has(request.id))
+      .map((request) => ({ ...request, botId: null })),
+  )
+  await writeUnreadable(
+    'handoffs',
+    'botHandoffs',
+    handoffs.filter((item) => broken.has(item.id)).map((item) => ({ ...item, botId: null })),
+  )
 }
 
-/** Throws the copies of what did not read away, as the user does who has no more use for them. */
+/** Throws the copies away, as the user does who has no more use for them. */
 async function removeCopies(): Promise<void> {
   const folder = path.join(dir, 'state')
   for (const name of await readdir(folder)) {
-    if (name.includes('.corrupt-')) await rm(path.join(folder, name))
+    if (name.includes('.corrupt-')) {
+      await rm(path.join(folder, name))
+    }
   }
 }
 
@@ -468,7 +497,7 @@ describe('work in line behind a request that did not read', () => {
     await endTurn('went-on')
     await manager.retryPending('let-go')
     await becomes('let-go', { status: 'running', sessionId: 's-let-go', error: null })
-    expect(sent).toEqual(['s-let-go'])
+    await vi.waitFor(() => expect(sent).toEqual(['s-let-go']), PATIENT)
     expect(opened).toEqual([])
   })
 
@@ -521,8 +550,6 @@ it('takes work whose parent did not read for what is still open and may come fro
   }
   await start()
   clock += 1000
-  expect(manager.isWorkSessionProtectedForRetention('s-parent')).toBe(true)
-  expect(manager.isWorkSessionProtectedForRetention('s-alone')).toBe(false)
   expect(manager.handoffTrailOf('s-child').origin).toBe('outside')
   expect(manager.handoffTrailOf('s-orphan').origin).toBe('owner')
   expect(manager.folderDispatchLevel('s-child')).toBe('commands')

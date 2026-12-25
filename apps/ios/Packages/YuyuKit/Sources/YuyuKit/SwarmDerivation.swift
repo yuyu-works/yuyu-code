@@ -32,6 +32,8 @@ public struct SwarmPendingApproval: Codable, Hashable, Sendable {
   public var command: String?
   /// Why it is asked, as the computer and then the agent put it, a line each.
   public var ask: String?
+  /// What a plain permission asks about, for the popover to show; nil for the other requests.
+  public var subject: AskedSubject?
   public var requestedAt: Double
   public var approveOptionId: String?
   public var rejectOptionId: String?
@@ -47,7 +49,8 @@ public struct SwarmPendingApproval: Codable, Hashable, Sendable {
     ask: String? = nil,
     requestedAt: Double,
     approveOptionId: String? = nil,
-    rejectOptionId: String? = nil
+    rejectOptionId: String? = nil,
+    subject: AskedSubject? = nil
   ) {
     self.memberName = memberName
     self.sessionId = sessionId
@@ -60,6 +63,7 @@ public struct SwarmPendingApproval: Codable, Hashable, Sendable {
     self.requestedAt = requestedAt
     self.approveOptionId = approveOptionId
     self.rejectOptionId = rejectOptionId
+    self.subject = subject
   }
 }
 

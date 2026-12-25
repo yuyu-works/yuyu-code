@@ -69,12 +69,12 @@
   },
   "figures": {
     "label": "Figures",
+    "shared": "{{accounts}} are used through the same agent, so their usage can’t be told apart. These figures are for all of them.",
     "cost": "Est. cost",
     "unpriced": "{{tokens}} tokens of models without a price are not counted",
     "none": "No usage",
     "tokens": "Tokens",
     "cache": "From cache",
-    "mix": "Token mix",
     "since": "Since {{date}}",
     "noneYesterday": "None by this time yesterday",
     "noneBefore_one": "None the day before",
@@ -113,17 +113,23 @@
     },
     "unpricedShort": "{{tokens}} not priced",
     "noPrice": "No model used had a price",
-    "saved": "<ok>{{cost}} saved</ok> at API prices",
+    "saved": "{{cost}} saved",
     "savedNone": "Nothing saved at API prices",
     "cacheNone": "Nothing was read from the cache",
     "cacheParts": "<b>{{read}}</b> read · <b>{{written}}</b> written",
-    "bars": {
-      "day_one": "{{count}} day",
-      "day_other": "{{count}} days",
-      "week_one": "{{count}} week",
-      "week_other": "{{count}} weeks",
-      "month_one": "{{count}} month",
-      "month_other": "{{count}} months"
+    "savedAt": "At API prices",
+    "parts": {
+      "cacheRead": "Read",
+      "cacheWrite": "Write",
+      "input": "Input",
+      "output": "Output",
+      "reasoning": "Reasoning"
+    },
+    "costBefore": {
+      "unpriced": "The previous period's cost can't be estimated",
+      "unpricedShort": "Earlier cost unknown",
+      "partly": "Part of the previous period's cost can't be estimated",
+      "partlyShort": "Earlier cost partial"
     }
   },
   "cache": {
@@ -210,6 +216,7 @@
     "failedNote": "Couldn’t read plan usage",
     "neverRead": "Couldn’t read the plan usage.",
     "lastRead": "Last read {{ago}}",
+    "awaitsRun": "Updates the next time {{name}} runs",
     "nextReset": "Next reset: {{window}}, {{time}}",
     "notStarted": "Not started",
     "reached": "Used up",
@@ -225,6 +232,8 @@
     "workspaceAiCredits": "Workspace AI Credits",
     "rechargeBalance": "Recharge balance",
     "bonusBalance": "Bonus balance",
+    "bonusCredits": "Bonus credits",
+    "paidOverage": "Paid overage on · charges so far",
     "expiresOn": "Expires {{date}}",
     "expiredOn": "Expired {{date}}",
     "units": {
@@ -258,7 +267,11 @@
     "todayTokens": "today’s tokens",
     "last30": "Last 30d <b>{{tokens}}</b>",
     "last30Cost": "Last 30d <b>{{tokens}}</b> · est. <b>{{cost}}</b>",
-    "noRecentUsage": "No usage in last 30 days"
+    "noRecentUsage": "No usage in last 30 days",
+    "day_one": "<b>{{requests}}</b> request",
+    "day_other": "<b>{{requests}}</b> requests",
+    "dayCost_one": "<b>{{requests}}</b> request · est. <b>{{cost}}</b>",
+    "dayCost_other": "<b>{{requests}}</b> requests · est. <b>{{cost}}</b>"
   },
   "quota": {
     "title": "Plan quota",
@@ -274,6 +287,7 @@
     "creditsNote": "Used-up windows draw from credits first",
     "creditsOutWaiting": "Credits ran out too; waiting for reset",
     "failedLastReadKept": "Last read {{ago}}; figures above are from then",
+    "noPlanUsage": "None of its connected providers reports plan usage.",
     "notYetLong": "No plan usage reported yet. It will appear after this agent sends its next request.",
     "remainingOnly": "{{amount}} left",
     "cardsLabel": "Plan quota by account",
@@ -290,7 +304,11 @@
       "outShort_other": "<b>{{count}}</b> running out early",
       "nextReset": "Resets in <b>{{time}}</b>",
       "ok": "All good",
-      "tightest": "Tightest window <b>{{percent}}%</b>"
+      "tightest": "Tightest window <b>{{percent}}%</b>",
+      "outIn": "Runs out in {{time}}",
+      "more": "More",
+      "moreWindows_one": "{{count}} more window",
+      "moreWindows_other": "{{count}} more windows"
     },
     "sort": {
       "label": "Sort",
@@ -439,7 +457,8 @@
     "drillClear": "Clear",
     "filtered": "Filtered",
     "drillAction": "Filter usage by {{name}}",
-    "drillClearAction": "Remove {{name}} filter"
+    "drillClearAction": "Remove {{name}} filter",
+    "sharedTurns": "A turn can use several models, so their turns add up to more than the total."
   },
   "drill": {
     "label": "Active filters",
@@ -448,6 +467,29 @@
     "remove": "Remove {{kind}} filter: {{name}}",
     "clearAgent": "Clear agent filter",
     "clearAll": "Clear filters"
+  },
+  "window": {
+    "label": "Plan window",
+    "names": {
+      "five_hour": "5h window",
+      "daily": "Daily window",
+      "seven_day": "Weekly window",
+      "monthly": "Monthly window",
+      "annual": "Annual window",
+      "minutes": "{{count}}m window",
+      "hours": "{{count}}h window",
+      "days": "{{count}}d window",
+      "other": "{{window}} window"
+    },
+    "span": "{{from}} – {{to}} (reset)",
+    "spanEstimated": "About {{from}} – {{to}} (reset); the start is not reported, so it is worked out from the calendar",
+    "counted_one": "Usage is stored in 15-minute steps: counted from {{time}}, so up to {{count}} minute before the window may be included",
+    "counted_other": "Usage is stored in 15-minute steps: counted from {{time}}, so up to {{count}} minutes before the window may be included",
+    "wholeAccount": "Counts every model used, not only {{pool}}",
+    "read": "Quota read {{ago}}",
+    "notStarted": "{{window}}: the next one has not started. Showing {{range}} until it does.",
+    "over": "{{window}}: reset {{time}}, and the next one has not been read yet. Showing {{range}} until it is.",
+    "open": "View usage in this window"
   },
   "export": {
     "button": "Export",
@@ -565,10 +607,11 @@
     "indicators": {
       "name": "Composer usage indicators",
       "description": "Choose which live indicators appear on the session composer bar.",
-      "keywords": "usage indicators composer bar context window model quota reset time status bar",
+      "keywords": "usage indicators composer bar context window model quota reset time cache hit rate status bar",
       "context": "Context window",
       "quota": "Model quota",
-      "reset": "Quota reset"
+      "reset": "Quota reset",
+      "cacheHit": "Cache hit rate"
     },
     "tokenUnit": {
       "name": "Token unit",
@@ -640,5 +683,10 @@
     "logs": "{{agents}} from their own logs",
     "kettu": "{{agents}} from Kettu’s record",
     "zone": "Times in {{zone}}"
+  },
+  "missing": {
+    "text": "{{names}} did not answer, so these figures are not complete.",
+    "unknown": "Usage unknown",
+    "why": "This account's usage is on {{names}}, which did not answer."
   }
 }

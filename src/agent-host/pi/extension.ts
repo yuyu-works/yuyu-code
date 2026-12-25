@@ -51,6 +51,10 @@ export const PROJECT_TRUST_VARIABLE = 'KETTU_PROJECT_TRUST'
 export const SKILL_ROOTS_FILE_VARIABLE = 'KETTU_SKILL_ROOTS_FILE'
 /** Internal confirm dialog title reserved for Kettu's tool permission gate. */
 export const PERMISSION_TITLE = '__kettu_permission__'
+/** Set for a session whose every tool call goes past Kettu's plugins before it runs. */
+export const TOOL_CHECK_VARIABLE = 'KETTU_TOOL_CHECK'
+/** Internal input dialog title a tool about to run is shown under; a value is why it must not. */
+export const TOOL_CHECK_TITLE = '__kettu_tool_check__'
 /** Internal confirm dialog title used in `before_agent_start` to check whether Plan mode is active. */
 export const PLAN_CHECK_TITLE = '__kettu_plan_mode__'
 /** Internal input dialog title used by `exit_plan_mode` to present Kettu's Plan approval card. */
@@ -108,6 +112,14 @@ export const DIRECT_TOOLS: readonly string[] = [
 /** Tools marked alwaysLoad for other harnesses that Pi intentionally keeps deferred. */
 const PI_DEFERRED_ALWAYS_LOAD: ReadonlySet<string> = new Set(['browser_navigate'])
 
+/** The arguments that leave out the servers of pi's own `mcp.json` that Kettu's stand in for. */
+export function piLeftOut(servers: readonly McpServer[]): string[] {
+  const names = new Set(servers.flatMap((server) => server.replaces ?? []))
+  if (names.size === 0) return []
+  const tools = [...names].map((name) => `mcp__${name.replace(/[^A-Za-z0-9_]/g, '_')}__*`)
+  return ['--exclude-tools', tools.join(',')]
+}
+
 /** An MCP server as the extension registers it: pi's name for it and its `mcpServers` entry. */
 export interface PiServer {
   name: string
@@ -128,8 +140,9 @@ function serverName(name: string, taken: Set<string>): string {
 /**
  * The servers a session hands pi. Kettu's own service declares `DIRECT_TOOLS` and defers the rest;
  * another server keeps pi's own exposure. SSE servers are left out, which pi does not speak.
+ * An extension that connects them in pi's place, `byExtension`, knows no exposure.
  */
-export function piServers(servers: readonly McpServer[]): PiServer[] {
+export function piServers(servers: readonly McpServer[], byExtension = false): PiServer[] {
   const taken = new Set<string>()
   const list: PiServer[] = []
   for (const server of servers) {
@@ -149,7 +162,7 @@ export function piServers(servers: readonly McpServer[]): PiServer[] {
     }
     const headers = Object.fromEntries(server.headers.map((header) => [header.name, header.value]))
     const directTools =
-      server.name === SERVICE_NAME
+      server.name === SERVICE_NAME && !byExtension
         ? (server.directTools ?? DIRECT_TOOLS).filter(
             (tool) => tool !== '' && !PI_DEFERRED_ALWAYS_LOAD.has(tool),
           )
@@ -358,6 +371,7 @@ export default function kettu(pi) {
     permissionGate: env.${PERMISSION_GATE_VARIABLE} === '1',
     permissionModes: env.${PERMISSION_MODES_VARIABLE} === '1',
     permissionEnforced: env.${PERMISSION_ENFORCED_VARIABLE} === '1',
+    toolCheck: env.${TOOL_CHECK_VARIABLE} === '1',
     permissionNonce: typeof env.${PERMISSION_NONCE_VARIABLE} === 'string' ? env.${PERMISSION_NONCE_VARIABLE} : '',
     autoAllow: new Set(
       parse(env.${PERMISSION_AUTO_ALLOW_VARIABLE}).filter((name) => typeof name === 'string'),
@@ -377,6 +391,7 @@ export default function kettu(pi) {
   delete env.${PERMISSION_GATE_VARIABLE}
   delete env.${PERMISSION_MODES_VARIABLE}
   delete env.${PERMISSION_ENFORCED_VARIABLE}
+  delete env.${TOOL_CHECK_VARIABLE}
   delete env.${PERMISSION_NONCE_VARIABLE}
   delete env.${PERMISSION_AUTO_ALLOW_VARIABLE}
   delete env.${PROJECT_TRUST_VARIABLE}
@@ -557,6 +572,38 @@ export default function kettu(pi) {
         'You are currently in read-only Plan mode. Explore the codebase using read-only tools (read, grep, find, ls) and do not modify files or run shell commands. When your implementation plan is ready, call the \`exit_plan_mode\` tool with the full Markdown plan so the user can review and approve it before you make changes.'
       const base = typeof event?.systemPrompt === 'string' ? event.systemPrompt : ''
       return { systemPrompt: base ? base + '\\n\\n' + guidance : guidance }
+    })
+  }
+  if (held.toolCheck && typeof pi.on === 'function') {
+    pi.on('tool_call', async (event, ctx) => {
+      const toolName = typeof event?.toolName === 'string' ? event.toolName : ''
+      if (
+        toolName === '' ||
+        toolName === ${JSON.stringify(EXIT_PLAN_TOOL)} ||
+        !held.permissionNonce ||
+        !ctx?.hasUI ||
+        typeof ctx?.ui?.input !== 'function'
+      ) {
+        return undefined
+      }
+      try {
+        const reason = await ctx.ui.input(
+          ${JSON.stringify(TOOL_CHECK_TITLE)},
+          JSON.stringify({
+            nonce: held.permissionNonce,
+            toolCallId: typeof event?.toolCallId === 'string' ? event.toolCallId : '',
+            toolName,
+            input: event?.input ?? {},
+            parentToolCallId:
+              typeof event?.parentToolCallId === 'string' && event.parentToolCallId !== ''
+                ? event.parentToolCallId
+                : null,
+          }),
+        )
+        return typeof reason === 'string' && reason !== '' ? { block: true, reason } : undefined
+      } catch {
+        return undefined
+      }
     })
   }
   if (held.permissionGate && typeof pi.on === 'function') {

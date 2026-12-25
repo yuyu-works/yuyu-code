@@ -28,7 +28,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
-import type { AgentLauncher } from '../agents'
+import type { AgentLauncher } from '../agent-manager/deps'
 import { LineTransport } from '../mcp-router/transports'
 import { startTestHost, type TestHost } from '../testing/harness'
 
@@ -402,8 +402,14 @@ describe('an agent that keeps its sessions open until its process ends', () => {
         await release()
       } else {
         const other = await another()
+        const before = scripted.prompts.length
         answered = other.chat('hi')
-        await (kind === 'busy' ? window.untilStatus(other.id, 'running') : answered)
+        await (kind === 'busy'
+          ? Promise.all([
+              window.untilStatus(other.id, 'running'),
+              vi.waitFor(() => expect(scripted.prompts.length).toBeGreaterThan(before)),
+            ])
+          : answered)
         await release(other.id)
       }
       expect(await worksFor(tools)).toBeNull()
@@ -561,9 +567,11 @@ describe('an agent that keeps its sessions open until its process ends', () => {
   it('ends what its servers run as the user stops the turn', async () => {
     const { id, kept, scripted, window } = await openWithServers()
     const answer = scripted.holdNext()
+    const before = scripted.prompts.length
     const content = [{ type: 'text' as const, text: 'go' }]
     await window.request('sessions.prompt', { sessionId: id, content })
     await window.untilStatus(id, 'running')
+    await vi.waitFor(() => expect(scripted.prompts.length).toBeGreaterThan(before))
     const call = kept.callTool({ name: 'never', arguments: {} })
     // Read after the call, so the call was taken once this is answered.
     await kept.listTools()

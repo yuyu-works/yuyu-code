@@ -93,8 +93,7 @@ const BotCard = memo(function BotCard({ bot, stage }: { bot: BotView; stage: Sta
           {bot.name}
         </span>
         <span className="k-ov-bot-card__sub">{detailLine}</span>
-        <span className="k-ov-bot-card__status">
-          <span className="k-ov-dot" data-tone={statusTone} aria-hidden="true" />
+        <span className="k-ov-bot-card__status" data-tone={statusTone}>
           <span>{statusLabel}</span>
         </span>
       </span>

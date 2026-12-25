@@ -85,4 +85,16 @@ class HostAttentionTest {
         assertEquals(HostAttention.Kind.ROUTINE_ENDED, routineNotice?.kind)
         assertEquals(YuyuNotificationSoundScenario.SUBTASK, routineNotice?.soundScenario)
     }
+
+    @Test
+    fun `a finished turn says how many background tasks go on`() {
+        fun tasks(kind: String, count: String) = parse(
+            """{"type":"attention","attention":{"kind":"$kind","sessionId":"s1","title":"t","body":"b",
+            "backgroundTasks":$count}}""",
+        )!!.backgroundTasks
+        assertEquals(2, tasks("turn-ended", "2"))
+        assertEquals(0, tasks("turn-ended", "-1"))
+        assertEquals(0, tasks("turn-ended", "null"))
+        assertEquals(0, tasks("error", "2"))
+    }
 }

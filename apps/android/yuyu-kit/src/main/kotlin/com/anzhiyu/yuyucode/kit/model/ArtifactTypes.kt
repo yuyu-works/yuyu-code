@@ -734,6 +734,10 @@ object ArtifactComments {
         ).joinToString("\n\n")
     }
 
+    /** What a [prompt] about these comments says, without the mark that is new in each one. */
+    fun sent(artifactId: String, title: String, version: Int, threads: List<CommentThread>): String =
+        prompt(artifactId, title, version, threads, mark = "")
+
     fun boundary(): String {
         val bytes = ByteArray(8)
         RANDOM.nextBytes(bytes)

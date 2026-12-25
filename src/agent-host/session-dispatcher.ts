@@ -1,6 +1,7 @@
 // Cross-session and cross-host dispatch in the agent host: finds paired hosts and their projects,
 // starts and messages sessions there, and keeps a persisted ledger that drives completion reports.
 
+import type { BotToolSet } from '@shared/bot-tools'
 import { randomUUID } from 'node:crypto'
 import { access, mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -24,6 +25,7 @@ import {
   type HostBridgeCall,
   type HostBridgeCreateSessionParams,
   type HostBridgeEvent,
+  type HostBridgeRef,
   type HostBridgeTarget,
   type HostTargetAgent,
   type RemoteAgentCatalog,
@@ -31,6 +33,7 @@ import {
   type RemoteDispatchResult,
   type RemoteHistoryTurn,
   type RemoteSessionInspect,
+  type RemoteStoppedSession,
   type RemoteToolDelivery,
   type RemoteToolMarkReadResult,
   type RemoteToolStopResult,
@@ -38,13 +41,16 @@ import {
   type RemoteToolUnarchiveResult,
   type ReportPendingWork,
 } from '@shared/host-dispatch'
+import { hostStateText, seenHost, staleHost } from '@shared/host-reach'
 import type { ModeRank, WorkflowPermissionMode } from '@shared/permission-modes'
 import { reachesOwnServer } from '@shared/own-server'
 import type { Platform } from '@shared/platform'
+import { mayHaveArrived } from '@shared/pending-send'
 import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
 import type { TurnOrigin } from '@shared/turn-origin'
+import { cutText } from '@shared/whole-text'
 import { HostError, invalidParams } from './errors'
 import { isAbsolutePath, samePath } from './paths'
 import { classifyRemoteSessionFailure } from './session-failure'
@@ -52,12 +58,15 @@ import { isRanked, normalizeModeAlias } from './started-mode'
 import type { CliSessionEvent } from './cli-agents'
 import { DamagedOriginal, writeFileAtomic, type LogFn } from './storage'
 import type { OutsideMark } from './turn-origin'
+import { hostsUnanswered, requireReachable } from './unreachable-host'
 
 const LEDGER_VERSION = 1
 const MAX_KEPT_DISPATCHES = 200
 const MAX_PREVIEW_CHARS = 200
 const MAX_SUMMARY_CHARS = 320
 const MAX_ERROR_CHARS = 320
+/** A dispatch that started its session, and the follow-ups to it, whose ids add a round. */
+const STARTED_ID_PREFIX = 'rdisp-'
 
 /** One cross-host dispatch in the ledger the host persists. */
 export interface PersistedRemoteDispatch {
@@ -104,6 +113,8 @@ export interface SessionDispatcherDeps {
   platform: Platform
   hostId(): string
   hostName(): string
+  /** The skills and servers of the Bot a session belongs to, null for an ordinary one. */
+  toolsOf?(sessionId: string): BotToolSet | null
   projects(): readonly Project[]
   /** Optional scanned project list (ensures local multi-repo discovery before first list_targets). */
   projectsScanned?(): Promise<readonly Project[]>
@@ -149,6 +160,7 @@ export interface SessionDispatcherDeps {
     title?: string
     language?: string
     from?: FromSession
+    requestId?: string
   }): Promise<SessionSummary>
   log: LogFn
   now?(): number
@@ -157,7 +169,7 @@ export interface SessionDispatcherDeps {
 function clampLine(text: string, maxChars: number): string {
   const cleaned = text.replace(/\s+/g, ' ').trim()
   if (cleaned.length <= maxChars) return cleaned
-  return `${cleaned.slice(0, maxChars - 1).trimEnd()}…`
+  return `${cutText(cleaned, maxChars - 1).trimEnd()}…`
 }
 
 function localAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
@@ -224,8 +236,11 @@ export class SessionDispatcher {
   private pendingDispatches = 0
   /** In-flight `stopRemoteSession` guards keyed by `${originSessionId ?? '*'}\0${hostId}\0${sessionId}`. */
   private readonly stoppingRemote = new Map<string, number>()
-  /** Last known paired remote hosts, preserved as offline on bridge discovery timeouts. */
+  /** Last known paired remote hosts, kept as stale while the bridge does not answer. */
   private remoteTargetsCache: HostBridgeTarget[] = []
+  private remoteTargetsInFlight: Promise<HostBridgeTarget[]> | null = null
+  /** Whether the last question about the paired hosts got no answer, so some may be missing. */
+  targetsUnanswered = false
   private loaded = false
   /** yuyu: The ledger is there but could not all be read, so what is still open is not known. */
   unread = false
@@ -298,6 +313,29 @@ export class SessionDispatcher {
       if (!item.settled && item.originSessionId === originSessionId) return true
     }
     return false
+  }
+
+  /**
+   * The sessions these started on other computers whose work has not ended. One they only sent a
+   * message to, or that the user handed over there by hand, is someone else's and left out.
+   */
+  async openSessionsStartedBy(
+    originSessionIds: ReadonlySet<string>,
+  ): Promise<(RemoteStoppedSession & { originSessionId: string })[]> {
+    await this.load()
+    const open = new Map<string, RemoteStoppedSession & { originSessionId: string }>()
+    for (const item of this.dispatches.values()) {
+      if (item.settled || item.kind !== 'agent' || !item.id.startsWith(STARTED_ID_PREFIX)) continue
+      if (!originSessionIds.has(item.originSessionId)) continue
+      open.set(this.summaryCacheKey(item.targetHostId, item.targetSessionId), {
+        id: item.targetSessionId,
+        title: item.targetTitle,
+        hostId: item.targetHostId,
+        hostName: item.targetHostName,
+        originSessionId: item.originSessionId,
+      })
+    }
+    return [...open.values()]
   }
 
   private orderedUnsettledDispatches(hostId: string, sessionId: string): PersistedRemoteDispatch[] {
@@ -486,17 +524,20 @@ export class SessionDispatcher {
   }
 
   private degradeCachedRemoteTargets(): HostBridgeTarget[] {
-    const degraded = this.remoteTargetsCache.map((target) => ({
-      ...target,
-      online: false,
-      load: null,
-    }))
-    this.remoteTargetsCache = degraded
-    return degraded
+    this.remoteTargetsCache = this.remoteTargetsCache.map(staleHost)
+    return this.remoteTargetsCache
   }
 
-  /** The local host and every paired host; pairing grants access, so nothing is hidden. */
-  async listTargets(): Promise<HostBridgeTarget[]> {
+  /** The bridge's answer to a list that had timed out: it is there again, and so are the hosts. */
+  lateTargets(data: unknown, hostsOnly: boolean): void {
+    if (!this.targetsUnanswered || !Array.isArray(data)) return
+    this.targetsUnanswered = false
+    if (hostsOnly) this.applyRemoteHosts(data as HostBridgeTarget[])
+    else this.applyRemoteTargets(data as HostBridgeTarget[])
+  }
+
+  /** The local host as a target, with its projects and agents. */
+  async localTarget(): Promise<HostBridgeTarget> {
     const rawLocalProjects = this.deps.projectsScanned
       ? await this.deps.projectsScanned()
       : this.deps.projects()
@@ -518,7 +559,7 @@ export class SessionDispatcher {
         },
       ]
     })
-    const localTarget: HostBridgeTarget = {
+    return {
       hostId: null,
       name: this.deps.hostName(),
       platform: this.deps.platform,
@@ -532,36 +573,89 @@ export class SessionDispatcher {
         workingSessions: this.deps.localWorkingSessions(),
       },
     }
-    if (!this.deps.bridge) return [localTarget]
-    let answer: HostBridgeAnswer
-    try {
-      answer = await this.deps.bridge({ kind: 'list_targets' })
-    } catch {
-      return [localTarget, ...this.degradeCachedRemoteTargets()]
-    }
-    if (!answer.ok || !Array.isArray(answer.data)) {
-      return [localTarget, ...this.degradeCachedRemoteTargets()]
-    }
-    const remotes = this.applyRemoteTargets(answer.data as HostBridgeTarget[])
-    return [localTarget, ...remotes]
   }
 
-  /** Resolves a host reference (id, display name, `local` or null) to a target. */
-  async resolveHost(hostRef: string | null | undefined): Promise<HostBridgeTarget> {
-    const targets = await this.listTargets()
-    const local = targets[0]!
+  private localRef(): HostBridgeRef {
+    return {
+      hostId: null,
+      name: this.deps.hostName(),
+      platform: this.deps.platform,
+      online: true,
+      self: true,
+    }
+  }
+
+  /**
+   * The local host and every paired host; pairing grants access, so nothing is hidden. It asks each
+   * computer for its projects, agents and sessions, so a call that only has to reach one uses
+   * `resolveHost`. Calls made at once share one round.
+   */
+  async listTargets(): Promise<HostBridgeTarget[]> {
+    this.remoteTargetsInFlight ??= this.fetchRemoteTargets().finally(() => {
+      this.remoteTargetsInFlight = null
+    })
+    const [local, remotes] = await Promise.all([this.localTarget(), this.remoteTargetsInFlight])
+    return [local, ...remotes]
+  }
+
+  private async fetchRemoteTargets(): Promise<HostBridgeTarget[]> {
+    const listed = await this.askTargets({ kind: 'list_targets' })
+    return listed ? this.applyRemoteTargets(listed) : this.degradeCachedRemoteTargets()
+  }
+
+  /** The paired hosts by name, without asking any of them; what was last seen on each is kept. */
+  private async remoteHosts(): Promise<HostBridgeRef[]> {
+    const listed = await this.askTargets({ kind: 'list_targets', hostsOnly: true })
+    return listed ? this.applyRemoteHosts(listed) : this.degradeCachedRemoteTargets()
+  }
+
+  private applyRemoteHosts(listed: HostBridgeTarget[]): HostBridgeTarget[] {
+    const known = new Map(this.remoteTargetsCache.map((target) => [target.hostId, target]))
+    this.remoteTargetsCache = listed.map((host) => {
+      const { projects, agents } = known.get(host.hostId) ?? host
+      return { ...host, projects, agents }
+    })
+    return this.remoteTargetsCache
+  }
+
+  /** The bridge's targets: none without a bridge, null when it failed to answer. */
+  private async askTargets(
+    call: Extract<HostBridgeCall, { kind: 'list_targets' }>,
+  ): Promise<HostBridgeTarget[] | null> {
+    if (!this.deps.bridge) return []
+    const answer = await this.deps.bridge(call).catch(() => null)
+    const listed = answer?.ok && Array.isArray(answer.data) ? answer.data : null
+    this.targetsUnanswered = listed === null
+    return listed as HostBridgeTarget[] | null
+  }
+
+  /** Resolves a host reference (id, display name, `local` or null) to the computer it names. */
+  async resolveHost(hostRef: string | null | undefined): Promise<HostBridgeRef> {
+    const local = this.localRef()
     if (hostRef === undefined || hostRef === null) return local
+    return this.pickHost(hostRef, [local, ...(await this.remoteHosts())])
+  }
+
+  /** `resolveHost` with the computer's projects and agents, which it is asked for. */
+  async resolveTarget(hostRef: string | null | undefined): Promise<HostBridgeTarget> {
+    if (hostRef === undefined || hostRef === null) return this.localTarget()
+    return this.pickHost(hostRef, await this.listTargets())
+  }
+
+  /** Finds a reference among the hosts, whose first is the local one. */
+  private pickHost<T extends HostBridgeRef>(hostRef: string, hosts: readonly T[]): T {
+    const local = hosts[0]!
     const clean = hostRef.trim()
-    const exactId = clean !== '' ? targets.find((item) => item.hostId === clean) : undefined
+    const exactId = clean !== '' ? hosts.find((item) => item.hostId === clean) : undefined
     if (exactId) return exactId
     if (isLocalHostRef(clean, local.name)) return local
     const lower = clean.toLowerCase()
-    const byName = targets.find((item) => item.name.trim().toLowerCase() === lower)
+    const byName = hosts.find((item) => item.name.trim().toLowerCase() === lower)
     if (byName) return byName
-    const available = targets
-      .map(
-        (item) => `${item.name} (${item.hostId ?? 'local'}, ${item.online ? 'online' : 'offline'})`,
-      )
+    // A host it never got to know may well be paired.
+    if (this.targetsUnanswered && hosts.length === 1) throw hostsUnanswered(clean)
+    const available = hosts
+      .map((item) => `${item.name} (${item.hostId ?? 'local'}, ${hostStateText(item)})`)
       .join(', ')
     throw new HostError(
       'not_found',
@@ -617,12 +711,44 @@ export class SessionDispatcher {
     )
   }
 
+  /**
+   * An agent's name on a paired host, as last listed there; before any listing it is the name its
+   * harness has here.
+   */
+  private remoteAgentName(hostId: string | null, agentId: AgentId | undefined): string | undefined {
+    if (!agentId) return undefined
+    const listed = this.remoteTargetsCache
+      .find((target) => target.hostId === hostId)
+      ?.agents.find((agent) => agent.id === agentId)
+    if (listed) return listed.name
+    const harness = harnessOf(agentId)
+    return this.deps.agents().find((agent) => agent.harnessId === harness)?.harnessName ?? agentId
+  }
+
   private remoteHostContext(hostId: string): { hostId: string; hostName?: string } {
     const cached = this.remoteTargetsCache.find((target) => target.hostId === hostId)
     return cached?.name ? { hostId, hostName: cached.name } : { hostId }
   }
 
   /** Turns a missing bridge or a failed answer into a HostError. */
+  /** `callBridge` for an agent's tool: a failure that may have run all the same says so. */
+  private async callForTool<T>(
+    call: Extract<HostBridgeCall, { kind: 'create_session' | 'send_session' }>,
+  ): Promise<T> {
+    try {
+      return await this.callBridge<T>(call)
+    } catch (error) {
+      if (!(error instanceof HostError) || !mayHaveArrived(error)) throw error
+      // Only a call that went names the code it failed with.
+      if ((error.data as { remoteCode?: string } | undefined)?.remoteCode === undefined) throw error
+      const check =
+        call.kind === 'send_session'
+          ? 'The message may still have arrived. Check with read_session_history before you send it again, or the session may get it twice.'
+          : 'The session may still have been started. Check with list_sessions before you start it again, or the work may run twice.'
+      throw new HostError(error.code, `${error.message} ${check}`, error.data)
+    }
+  }
+
   private async callBridge<T>(call: HostBridgeCall): Promise<T> {
     if (!this.deps.bridge) {
       throw new HostError(
@@ -673,11 +799,16 @@ export class SessionDispatcher {
     return answer.data as T
   }
 
-  async listRemoteAgents(hostId: string, agentId?: AgentId): Promise<RemoteAgentCatalog> {
+  async listRemoteAgents(
+    hostId: string,
+    agentId?: AgentId,
+    limits = false,
+  ): Promise<RemoteAgentCatalog> {
     return this.callBridge<RemoteAgentCatalog>({
       kind: 'list_agents',
       hostId,
       ...(agentId ? { agentId } : {}),
+      ...(limits ? { limits: true as const } : {}),
     })
   }
 
@@ -765,14 +896,13 @@ export class SessionDispatcher {
     if (!params.targetHost.hostId) {
       throw invalidParams('startRemoteFromTool requires a remote hostId.')
     }
-    if (!params.targetHost.online) {
-      throw new HostError('unavailable', `Host "${params.targetHost.name}" is offline.`)
-    }
+    requireReachable(params.targetHost)
     const detached = params.detach === true
     const report = detached ? false : params.report
     const localHostId = this.deps.hostId().trim() || 'local'
     const localHostName = this.deps.hostName().trim()
     const originTitle = this.deps.sessionTitle(params.originSessionId)
+    const tools = this.deps.toolsOf?.(params.originSessionId)
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
@@ -819,11 +949,12 @@ export class SessionDispatcher {
               ...(localHostName ? { hostName: localHostName } : {}),
               sessionId: params.originSessionId,
               ...(ownerInitiated ? { ownerInitiated: true } : {}),
+              ...(tools ? { tools } : {}),
             },
           }),
     }
     if (detached) {
-      const created = await this.callBridge<SessionSummary>({
+      const created = await this.callForTool<SessionSummary>({
         kind: 'create_session',
         hostId: params.targetHost.hostId,
         params: createParams,
@@ -840,13 +971,13 @@ export class SessionDispatcher {
     let resolvedProjectName: string | null
     let entry: PersistedRemoteDispatch
     try {
-      created = await this.callBridge<SessionSummary>({
+      created = await this.callForTool<SessionSummary>({
         kind: 'create_session',
         hostId: params.targetHost.hostId,
         params: createParams,
       })
 
-      delegationId = `rdisp-${randomUUID()}`
+      delegationId = `${STARTED_ID_PREFIX}${randomUUID()}`
       now = this.now()
       // 远端若将未注册的 linked worktree 解析回其所属逻辑项目，以远端实际逻辑项目记录账本与卡片。
       resolvedProjectPath =
@@ -960,7 +1091,7 @@ export class SessionDispatcher {
   /** Sends to a session on a paired host, now or queued; tracks its next turn for a report. */
   async sendRemoteFromTool(params: {
     originSessionId: string
-    targetHost: HostBridgeTarget
+    targetHost: HostBridgeRef
     targetSessionId: string
     text: string
     now: boolean
@@ -978,9 +1109,7 @@ export class SessionDispatcher {
     if (!params.targetHost.hostId) {
       throw invalidParams('sendRemoteFromTool requires a remote hostId.')
     }
-    if (!params.targetHost.online) {
-      throw new HostError('unavailable', `Host "${params.targetHost.name}" is offline.`)
-    }
+    requireReachable(params.targetHost)
     const localHostId = this.deps.hostId()
     const localHostName = this.deps.hostName()
     const originTitle = this.deps.sessionTitle(params.originSessionId)
@@ -1016,7 +1145,7 @@ export class SessionDispatcher {
     }
     let delivery: RemoteToolDelivery
     try {
-      delivery = await this.callBridge<RemoteToolDelivery>({
+      delivery = await this.callForTool<RemoteToolDelivery>({
         kind: 'send_session',
         hostId: params.targetHost.hostId,
         sessionId: params.targetSessionId,
@@ -1166,8 +1295,7 @@ export class SessionDispatcher {
             targetSummary?.agentId ?? latest?.targetAgentId ?? ('claude-code' as AgentId),
           targetAgentName:
             latest?.targetAgentName ??
-            params.targetHost.agents.find((a) => a.id === targetSummary?.agentId)?.name ??
-            targetSummary?.agentId ??
+            this.remoteAgentName(params.targetHost.hostId, targetSummary?.agentId) ??
             'Agent',
           targetTitle: targetSummary?.title ?? latest?.targetTitle ?? 'Untitled session',
           report: true,
@@ -1333,7 +1461,7 @@ export class SessionDispatcher {
    */
   async switchRemoteSessionAgentFromTool(params: {
     originSessionId: string
-    targetHost: HostBridgeTarget
+    targetHost: HostBridgeRef
     targetSessionId: string
     agentId: AgentId
     agentName: string
@@ -1354,9 +1482,7 @@ export class SessionDispatcher {
     if (!params.targetHost.hostId) {
       throw invalidParams('switchRemoteSessionAgentFromTool requires a remote hostId.')
     }
-    if (!params.targetHost.online) {
-      throw new HostError('unavailable', `Host "${params.targetHost.name}" is offline.`)
-    }
+    requireReachable(params.targetHost)
     const sendsFollowUp = params.text !== undefined
     const trackReport = sendsFollowUp && params.report
     const localHostId = this.deps.hostId()
@@ -1458,7 +1584,7 @@ export class SessionDispatcher {
           targetAgentId: outcome.summary.agentId,
           targetAgentName:
             params.agentName ||
-            params.targetHost.agents.find((a) => a.id === outcome.summary.agentId)?.name ||
+            this.remoteAgentName(params.targetHost.hostId, outcome.summary.agentId) ||
             outcome.summary.agentId,
           targetTitle: outcome.summary.title ?? latest?.targetTitle ?? 'Untitled session',
           report: true,
@@ -1525,6 +1651,7 @@ export class SessionDispatcher {
         ...(worktree ? { worktree } : {}),
         ...(params.language ? { language: params.language } : {}),
         from,
+        ...(params.requestId ? { requestId: params.requestId } : {}),
       })
       await this.deps.recordDelegation({
         sessionId: params.originSessionId,
@@ -1553,9 +1680,7 @@ export class SessionDispatcher {
         `Target host "${params.targetHostId}" resolves to the origin host itself; pass targetHostId: null for same-host delegation.`,
       )
     }
-    if (!host.online) {
-      throw new HostError('unavailable', `Host "${params.targetHostName ?? host.name}" is offline.`)
-    }
+    requireReachable({ ...host, name: params.targetHostName ?? host.name })
     const minSummarySeq = this.summarySeq
     this.pendingDispatches++
     this.syncEventsNeeded()
@@ -1578,6 +1703,7 @@ export class SessionDispatcher {
           ...(params.language ? { language: params.language } : {}),
           from,
         },
+        ...(params.requestId ? { requestId: params.requestId } : {}),
       })
 
       targetHostName = params.targetHostName?.trim() || host.name
@@ -1586,7 +1712,7 @@ export class SessionDispatcher {
         (params.targetProjectPath ? basenameOf(params.targetProjectPath) : null)
       targetAgentName =
         params.targetAgentName ??
-        host.agents.find((a) => a.id === params.targetAgentId)?.name ??
+        this.remoteAgentName(host.hostId, params.targetAgentId) ??
         params.targetAgentId
       targetTitle = created.title ?? clampLine(taskText || promptText, 80)
       const cachedAfter = this.recentSummaries.get(this.summaryCacheKey(host.hostId, created.id))
@@ -1609,7 +1735,8 @@ export class SessionDispatcher {
         sawActive:
           ACTIVE_DISPATCH_STATUSES.has(created.status) ||
           (cachedAfter?.lastActiveSeq ?? 0) > minSummarySeq,
-        baseLastTurnAt: created.lastTurn?.endedAt ?? null,
+        // Any turn it has is this task's: one sent again may find it over.
+        baseLastTurnAt: null,
         queueOrder: this.assignQueueOrder(host.hostId, created.id, 'tail'),
         settled: false,
         status: created.status,
@@ -1642,6 +1769,9 @@ export class SessionDispatcher {
     })
 
     this.replayCachedSummary(host.hostId, created.id, minSummarySeq)
+    if (!ACTIVE_DISPATCH_STATUSES.has(created.status)) {
+      void this.handleRemoteSessionSummary(host.hostId, created)
+    }
 
     return { delegationId, summary: created }
   }
@@ -1709,7 +1839,7 @@ export class SessionDispatcher {
     }
     if (event.kind === 'host_offline') {
       this.remoteTargetsCache = this.remoteTargetsCache.map((target) =>
-        target.hostId === event.hostId ? { ...target, online: false, load: null } : target,
+        target.hostId === event.hostId ? { ...seenHost(target, false), load: null } : target,
       )
       this.emitSessionEvent({
         hostId: event.hostId,
@@ -1721,7 +1851,7 @@ export class SessionDispatcher {
     if (event.kind === 'host_online') {
       this.remoteTargetsCache = this.remoteTargetsCache.map((target) =>
         target.hostId === event.hostId
-          ? { ...target, online: true, name: event.hostName.trim() || target.name }
+          ? { ...seenHost(target, true), name: event.hostName.trim() || target.name }
           : target,
       )
       this.emitSessionEvent({
@@ -1974,7 +2104,7 @@ export class SessionDispatcher {
     })
 
     // 1. Write or update the origin's completion or failure card, for manual and agent dispatches.
-    if (item.kind === 'manual' || item.id.startsWith('rdisp-')) {
+    if (item.kind === 'manual' || item.id.startsWith(STARTED_ID_PREFIX)) {
       await this.deps
         .recordDelegation({
           sessionId: item.originSessionId,

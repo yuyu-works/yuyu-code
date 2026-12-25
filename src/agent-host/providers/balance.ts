@@ -13,6 +13,7 @@ import {
   type ProviderBalanceSpec,
   type ProviderEndpoints,
 } from '@shared/providers'
+import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 import { providerErrorRedactor } from './headers'
@@ -724,7 +725,7 @@ export async function detectProviderBalance(
   provider: Pick<ModelProvider, 'isLocal' | 'currency' | 'headers'> &
     Partial<Pick<ModelProvider, 'endpoints' | 'authKind' | 'balanceSpec'>>,
   apiKey: string | null,
-  fetchFn: Fetch = fetch,
+  fetchFn: Fetch = hostFetch,
   now = Date.now(),
 ): Promise<BalanceDetection | null> {
   if (provider.isLocal) return null
@@ -857,7 +858,7 @@ export async function readProviderBalance(
   provider: Pick<ModelProvider, 'isLocal' | 'balanceSpec' | 'currency' | 'headers'> &
     Partial<Pick<ModelProvider, 'endpoints' | 'authKind'>>,
   apiKey: string | null,
-  fetchFn: Fetch = fetch,
+  fetchFn: Fetch = hostFetch,
   now = Date.now(),
 ): Promise<ProviderBalance | null> {
   return readProviderBalanceWithTimeout(provider, apiKey, fetchFn, now, BALANCE_TIMEOUT_MS)

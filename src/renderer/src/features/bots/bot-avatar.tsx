@@ -13,6 +13,8 @@ import {
   type BotAvatarSet,
   type BotStatus,
 } from '@shared/bots'
+import { ThemedAvatar } from '@renderer/components/ui/avatar'
+import { useUiPart } from '@renderer/components/ui/ui-part'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useFigureCues, type Scene } from './yuyu/cues'
@@ -174,6 +176,7 @@ export function BotAvatar({
 }: BotAvatarProps) {
   const avatar = rawAvatar ?? DEFAULT_AVATAR
   const name = typeof rawName === 'string' ? rawName : ''
+  const themed = useUiPart('ui.avatar')
   const hasUnread = useBotsStore(
     (s) => unread ?? (status === 'idle' && !!botId && s.byId[botId]?.unread === true),
   )
@@ -299,98 +302,67 @@ export function BotAvatar({
   const badge = quiet || (preset !== null && size >= 28) ? undefined : status
   const radius = size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`
 
-  // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
-  return (
-    <span
-      data-kettu-slot="avatar"
-      ref={box}
-      className={cn(
-        'relative inline-flex shrink-0 select-none',
-        // A page of cards still scrolls by a finger that lands on one.
-        touch && (inCard ? 'touch-pan-y' : 'touch-none'),
-        touch && interactive !== 'in-button' && 'cursor-grab active:cursor-grabbing',
-        className,
-      )}
-      data-interactive={touch ? '' : undefined}
-      data-no-swipe={touch ? '' : undefined}
-      {...(pressable && { role: 'button', tabIndex: 0, 'aria-label': name })}
-      {...touch}
-      style={
-        {
-          '--bot-avatar-base': `${size}px`,
-          width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
-          height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
-          ...(pressable && { borderRadius: radius }),
-        } as CSSProperties
-      }
-    >
-      <span
-        className={cn(
-          'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold tracking-tight transition-opacity',
-          size >= 28 && 'shadow-2xs',
-          paused && !preset && 'opacity-55 grayscale',
-        )}
-        style={{ ...paletteStyle, borderRadius: radius }}
-      >
-        {avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
-          <span role="img" aria-label={name} className="relative block h-full w-full">
-            <BotRig
-              rig={parsedRig}
-              state={packState}
-              animate={animate}
-              assets={rigAssetUrls}
-              className={cn(paused && marks && 'opacity-65')}
-            />
-          </span>
-        ) : (avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
-          <span
-            className={cn(
-              'relative block h-full w-full',
-              avatar.kind === 'pack' && 'kba-pack-live',
-            )}
-            data-state={avatar.kind === 'pack' ? figureState : undefined}
-            data-live={avatar.kind === 'pack' && animate ? '' : undefined}
-          >
-            <img
-              src={resolvedImage}
-              alt={name}
-              draggable={false}
-              className={cn(
-                avatar.kind === 'pack' ? 'kba-pack-live__img' : 'h-full w-full object-cover',
-                paused && marks && 'opacity-65',
-              )}
-              style={
-                avatar.kind === 'image' && avatar.crop
-                  ? {
-                      transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
-                    }
-                  : undefined
-              }
-            />
-          </span>
-        ) : preset ? (
-          <span role="img" aria-label={name} className="relative block h-full w-full">
-            <BotFigure
-              ref={attach}
-              preset={preset}
-              set={set}
-              state={figureState}
-              mood={mood}
-              size={size}
-              marks={marks}
-              quiet={quiet}
-            />
-          </span>
-        ) : (
-          <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
-            {avatar.kind === 'monogram' && typeof avatar.text === 'string' && avatar.text.trim()
-              ? avatar.text.trim().slice(0, 2)
-              : fallbackInitial}
-          </span>
-        )}
+  const picture =
+    avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
+      <span role="img" aria-label={name} className="relative block h-full w-full">
+        <BotRig
+          rig={parsedRig}
+          state={packState}
+          animate={animate}
+          assets={rigAssetUrls}
+          className={cn(paused && marks && 'opacity-65')}
+        />
       </span>
-
-      {figureState === 'working' && !quiet && (
+    ) : (avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
+      <span
+        className={cn('relative block h-full w-full', avatar.kind === 'pack' && 'kba-pack-live')}
+        data-state={avatar.kind === 'pack' ? figureState : undefined}
+        data-live={avatar.kind === 'pack' && animate ? '' : undefined}
+      >
+        <img
+          src={resolvedImage}
+          alt={name}
+          draggable={false}
+          className={cn(
+            avatar.kind === 'pack' ? 'kba-pack-live__img' : 'h-full w-full object-cover',
+            paused && marks && 'opacity-65',
+          )}
+          style={
+            avatar.kind === 'image' && avatar.crop
+              ? {
+                  transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
+                }
+              : undefined
+          }
+        />
+      </span>
+    ) : preset ? (
+      <span role="img" aria-label={name} className="relative block h-full w-full">
+        <BotFigure
+          ref={attach}
+          preset={preset}
+          set={set}
+          state={figureState}
+          mood={mood}
+          size={size}
+          marks={marks}
+          quiet={quiet}
+        />
+      </span>
+    ) : (
+      <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
+        {avatar.kind === 'monogram' && typeof avatar.text === 'string' && avatar.text.trim()
+          ? avatar.text.trim().slice(0, 2)
+          : fallbackInitial}
+      </span>
+    )
+  const showBusy = figureState === 'working' && !quiet
+  const showSleep = mood === 'asleep'
+  const showBurst = particles.length > 0
+  const showBadge = badge !== undefined && badge !== 'idle'
+  const mark = (showBusy || showSleep || showBurst || showBadge) && (
+    <>
+      {showBusy && (
         <span
           ref={watchOnScreen}
           aria-hidden
@@ -407,14 +379,14 @@ export function BotAvatar({
         </span>
       )}
 
-      {mood === 'asleep' && (
+      {showSleep && (
         <span ref={watchOnScreen} aria-hidden className="ym-zz">
           <i>z</i>
           <i>z</i>
         </span>
       )}
 
-      {particles.length > 0 && (
+      {showBurst && (
         <span aria-hidden className="ym-burst">
           {particles.map((p) => (
             <i key={p.id} className="ym-bit" data-kind={p.kind} style={p.style}>
@@ -429,7 +401,7 @@ export function BotAvatar({
       )}
 
       {/* Bottom-right status indicator (needs_you / paused; idle stays clean) */}
-      {badge === 'needs_you' && (
+      {showBadge && badge === 'needs_you' && (
         <span
           aria-hidden
           className={cn(
@@ -439,7 +411,7 @@ export function BotAvatar({
           )}
         />
       )}
-      {badge === 'paused' && (
+      {showBadge && badge === 'paused' && (
         <span
           aria-hidden
           className={cn(
@@ -454,6 +426,74 @@ export function BotAvatar({
           </span>
         </span>
       )}
+    </>
+  )
+  const room = {
+    '--bot-avatar-base': `${size}px`,
+    width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
+    height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
+    ...(pressable && { borderRadius: radius }),
+  } as CSSProperties
+  const rootClassName = cn(
+    // A page of cards still scrolls by a finger that lands on one.
+    touch && (inCard ? 'touch-pan-y' : 'touch-none'),
+    touch && interactive !== 'in-button' && 'cursor-grab active:cursor-grabbing',
+    className,
+  )
+  // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
+  const drawn = (
+    <span
+      data-kettu-slot="avatar"
+      ref={box}
+      className={cn('relative inline-flex shrink-0 select-none', rootClassName)}
+      data-interactive={touch ? '' : undefined}
+      data-no-swipe={touch ? '' : undefined}
+      {...(pressable && { role: 'button', tabIndex: 0, 'aria-label': name })}
+      {...touch}
+      style={room}
+    >
+      <span
+        className={cn(
+          'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold transition-opacity',
+          size >= 28 && 'shadow-2xs',
+          paused && !preset && 'opacity-55 grayscale',
+        )}
+        style={{ ...paletteStyle, borderRadius: radius }}
+      >
+        {picture}
+      </span>
+      {mark}
     </span>
+  )
+  if (!themed) return drawn
+  return (
+    <ThemedAvatar
+      of={themed}
+      data={{ size, kind: 'bot', name, state: status ?? 'idle' }}
+      className={rootClassName}
+      picture={
+        <span
+          className={cn(
+            'grid size-full place-items-center overflow-hidden font-semibold',
+            paused && !preset && 'opacity-55 grayscale',
+          )}
+          style={paletteStyle}
+        >
+          {picture}
+        </span>
+      }
+      mark={mark}
+      render={
+        <span
+          ref={box}
+          data-interactive={touch ? '' : undefined}
+          data-no-swipe={touch ? '' : undefined}
+          {...(pressable && { role: 'button', tabIndex: 0, 'aria-label': name })}
+          {...touch}
+          style={room}
+        />
+      }
+      fallback={drawn}
+    />
   )
 }

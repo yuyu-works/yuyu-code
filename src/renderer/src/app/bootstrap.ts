@@ -20,12 +20,15 @@ import {
 import { tellDamagedRecords } from '@renderer/app/damaged-records' // yuyu: ours
 import { boot } from '@renderer/boot/boot'
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
-import { onAppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { initSessionPages } from '@renderer/app/session-pages'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
+import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
+import { frameTold } from '@renderer/lib/plugin-frame/told'
+import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
 import {
   botHost,
   errorMessage,
@@ -44,20 +47,22 @@ import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncScrollbarStyles } from '@renderer/lib/conditional-styles'
 import { installScrollbars } from '@renderer/lib/scrollbars'
-import { isHosted, isWeb, platform } from '@renderer/lib/platform'
+import { isHosted, isWeb, multiHost, platform } from '@renderer/lib/platform'
 import {
   followPageVisibility,
   followWindowFocus,
-  isWindowBlurred,
+  isWindowUnfocused,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
 import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
+import { initScreenWindows } from '@renderer/stores/screen-windows'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
 import { toast } from '@renderer/components/ui/toast'
 import { identityOf } from '@renderer/features/account/model'
-import { i18n } from '@renderer/lib/i18n'
+import { i18n, loadEnglishWhenIdle } from '@renderer/lib/i18n'
 import { initInstances } from '@renderer/stores/instances'
 import { initTeams } from '@renderer/stores/teams'
 import { initConfigSync } from '@renderer/stores/config-sync'
@@ -67,6 +72,9 @@ import { initBrowser } from '@renderer/stores/browser'
 import { clearPlaceOutlineCache } from '@renderer/features/artifacts/place-outline'
 import { saveBackSyncStopped } from '@renderer/features/artifacts/save-back'
 import { clearArtifactThumbnailsCache } from '@renderer/features/artifacts/thumbnails'
+import { watchDrafts } from '@renderer/stores/artifact-drafts'
+import { watchUnsavedCanvases } from '@renderer/features/artifacts/canvas-unsaved'
+import { watchViewerEdits } from '@renderer/features/artifacts/viewer-edits'
 import { clearWaitingRepliesCache } from '@renderer/features/artifacts/waiting-replies'
 import {
   clearArtifactChangesCache,
@@ -85,6 +93,10 @@ import {
   preparedRemoved,
   receivePrepared,
 } from '@renderer/features/session/new-session/prepared'
+import {
+  isRemovedPrepared,
+  noteRemovedPrepared,
+} from '@renderer/features/session/new-session/removed-prepared'
 import { clearSessionOutputsCache } from '@renderer/features/sidebar/use-outputs'
 import {
   hostAgentChanged,
@@ -129,11 +141,13 @@ import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
   marketKeysChanged,
+  skillProgressed,
   useMarketplaceStore,
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
+import { receivePluginUiEvent } from '@renderer/features/slots/ui-events'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
 import {
   pluginPageInvalidated,
@@ -157,11 +171,26 @@ import {
   receiveSshLeases,
   receiveSshVault,
 } from '@renderer/stores/ssh-vault'
+import {
+  receiveSshSignInAsk,
+  receiveSshSignInEnded,
+  receiveSshSignInOffer,
+  sshSignInHostClosed,
+} from '@renderer/stores/ssh-sign-in'
 import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import {
+  explainStoppedHost,
+  receiveFolderChange,
+  resumeFolderChange,
+} from '@renderer/stores/project-folder'
+import { followProjectMoves } from '@renderer/lib/project-moves'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { loadSiteDomains } from '@renderer/lib/site-domain'
+import { whenIdle } from '@renderer/lib/when-idle'
+import { receiveBotGroups } from '@renderer/stores/bot-groups'
 import {
   botsHostClosed,
   botsHostOpened,
@@ -200,6 +229,13 @@ import {
   agentInboxHostOpened,
   useAgentInboxStore,
 } from '@renderer/stores/agent-inbox'
+import {
+  loadReminders,
+  receiveReminder,
+  remindedSessionsOpened,
+  remindersHostClosed,
+  remindersHostLost,
+} from '@renderer/stores/reminders'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/stores/tasks'
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
@@ -249,6 +285,7 @@ import {
 import {
   keepWatched,
   receiveBatch,
+  registerOpenFailed,
   rewatchAll,
   rewatchHost,
   useThreadsStore,
@@ -288,8 +325,10 @@ import {
   shownBotId,
   shownLayoutSessions,
   shownTaskId,
+  THIS_COMPUTER,
   useViewStore,
 } from '@renderer/stores/view'
+import { takeHomeMoved } from '@renderer/web/home-moved'
 import { noteTaskOpened } from '@renderer/features/tasks/actions'
 import {
   hostRequestEvent,
@@ -298,9 +337,15 @@ import {
 } from '@renderer/features/settings/host-requests'
 import { draftReportHostClosed, draftReportHostOpened } from './draft-report'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
+import { readList, stopLists } from './list-reads'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
+import { openFailed } from './open-failed'
+import { showUnreadableNotices } from './unreadable-notices'
+import { watchUnreadFiles } from './unread-files'
+import { reportPageLoad } from './page-load'
 import { reportWindowContent } from './window-content'
 import { followWindowTitle } from './window-title'
+import { followRunningBeat } from './running-beat'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
 export function refreshHostPlugins(
@@ -340,6 +385,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         }
         return
       }
+      if (isRemovedPrepared(event.summary.id)) return
       observeInboxSessionSummary(event.summary)
       enqueueSessionSummary(
         event.summary,
@@ -375,10 +421,14 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       forgetSessionBrowserTabs(event.sessionId)
       forgetSessionMedia(event.sessionId)
       invalidateFilePreviewCache({ sessionId: event.sessionId })
-      if (!preparedRemoved(event.sessionId) && !botPreparedRemoved(event.sessionId)) {
-        sessionRemoved(event.sessionId)
-      }
+      const wasPrepared = preparedRemoved(event.sessionId) || botPreparedRemoved(event.sessionId)
+      const unlisted = wasPrepared || event.prepared === true
+      if (unlisted) noteRemovedPrepared(event.sessionId)
+      // A host before 0.1.104 could list a prepared session just before it removed it.
+      if (!unlisted || prevSummary) sessionRemoved(event.sessionId)
       if (hostId !== null) forgetSessionHost(event.sessionId)
+      // Every window hears of these, most of a session it never knew.
+      if (event.prepared && !prevSummary) return
       if (!prevSummary || prevSummary.archivedAt !== null) {
         scheduleArchivedStatsRefresh(hostId)
       }
@@ -403,6 +453,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         useProjectsStore.getState().setProjectGroups(hostId, event.projectGroups)
       }
       scheduleArchivedStatsRefresh(hostId)
+      return
+    case 'projects.folderChangeChanged':
+      receiveFolderChange(hostId, event.change)
       return
     case 'projects.deepScanProgress':
       receiveProjectDeepScanProgress(event.progress)
@@ -472,6 +525,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.orderChanged':
       receiveBotOrder(hostId, event.order)
       return
+    case 'bot.groupsChanged':
+      receiveBotGroups(hostId, event.state)
+      return
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
@@ -507,6 +563,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'agentInbox.changed':
       useAgentInboxStore.getState().receive(event, hostId)
       return
+    case 'reminder.changed':
+      receiveReminder(event, hostId)
+      return
     case 'idleRelease.changed':
       useIdleReleaseStore.getState().receive(hostId, event.state)
       return
@@ -534,13 +593,30 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'ssh.forwards':
       receiveSshForwards(hostId, event.forwards)
       return
+    case 'ssh.signInOffer':
+      void receiveSshSignInOffer(hostId, event.askId)
+      return
+    case 'ssh.signInAsk':
+      receiveSshSignInAsk(hostId, event.ask)
+      return
+    case 'ssh.signInEnded':
+      receiveSshSignInEnded(hostId, event.askId, event.reason)
+      return
+    case 'plugins.frameTold':
+      frameTold(event.frames, event.message)
+      return
+    case 'plugins.viewChanged':
+      pluginViewChanged(hostId, event.pluginId, event.views)
+      return
   }
   receiveArtifactEvent(event, hostId)
-  if (receivePluginProjectAddEvent(event, hostId)) return
+  if (receivePluginProjectAddEvent(event, hostId) || receivePluginUiEvent(event, hostId)) return
   receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'usage.externalQuotasChanged') receiveExternalQuotasChanged(hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
-  if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
+  if (event.type === 'artifacts.syncStopped') {
+    saveBackSyncStopped(event.path, event.reason ?? 'changed')
+  }
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'plugins.pageInvalidated') {
     pluginPageInvalidated(hostId, event.pluginId, event.page)
@@ -550,6 +626,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     pluginPagePicked(hostId, event)
     return
   }
+  if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)
     memoryChanged(hostId)
@@ -589,6 +666,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       if (useMarketplaceStore.getState().terminal)
         void useMarketplaceStore.getState().loadTerminal()
       break
+    case 'market.skillProgress':
+      skillProgressed(event)
+      break
     case 'market.skillTerminalChanged':
       if (useMarketplaceStore.getState().skillTerminal)
         void useMarketplaceStore.getState().loadSkillTerminal()
@@ -624,12 +704,14 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
 /** What the shell needs before it can show a session. */
 function loadSessionState(): Promise<unknown> {
   return Promise.allSettled([
-    useProjectsStore.getState().refresh(),
-    useSessionsStore.getState().refresh(),
+    readList(null, 'lists', () =>
+      Promise.all([useProjectsStore.getState().refresh(), useSessionsStore.getState().refresh()]),
+    ),
     useRoutinesStore.getState().load(),
     useBotsStore.getState().load(),
     useTasksStore.getState().load(),
     useAgentInboxStore.getState().load(null),
+    loadReminders(null),
     loadAgentOptions(),
   ])
 }
@@ -639,10 +721,7 @@ function loadSessionState(): Promise<unknown> {
  * each harness's `--version`, so launch does not wait for them.
  */
 function loadAgents(): Promise<void> {
-  return useAgentsStore
-    .getState()
-    .refresh()
-    .catch((error: unknown) => console.warn(`Could not read the agents: ${errorMessage(error)}`))
+  return readList(null, 'agents', () => useAgentsStore.getState().refresh())
 }
 
 const MARKETPLACE_WARMUP_DELAY_MS = 4_000
@@ -680,6 +759,16 @@ function scheduleMarketplaceWarmup(): void {
   }, MARKETPLACE_WARMUP_DELAY_MS)
   if (marketplaceWarmupInterval === null) {
     marketplaceWarmupInterval = setInterval(runMarketplaceWarmup, MARKETPLACE_WARMUP_INTERVAL_MS)
+  }
+}
+
+/** Reads what launch leaves out for being large, so that its first use seldom waits for it. */
+function loadRestWhenIdle(): void {
+  loadEnglishWhenIdle()
+  for (const load of [loadSiteDomains, loadBrandAssets]) {
+    whenIdle(() => {
+      load().catch((error: unknown) => console.warn('Could not read ahead', error))
+    })
   }
 }
 
@@ -781,7 +870,7 @@ function finishLaunch(): void {
     waiting: ({ projectPath }) => {
       const hostId = hostOfPath(projectPath)
       return (
-        !isWeb &&
+        multiHost &&
         hostId !== null &&
         !hostListed(hostId) &&
         goneHosts([hostId], useHostsStore.getState().status?.hosts ?? null).length === 0
@@ -908,13 +997,16 @@ function showFront(again = false): void {
       : layoutIds,
   )
   // With no session in view, only a hidden window has no focus: what it had open stays open.
-  const focused = !windowHidden && (sessionIds.length === 0 || !isWindowBlurred())
+  const focused = !windowHidden && (sessionIds.length === 0 || !isWindowUnfocused())
   const key =
     sessionIds.length === 0
       ? ''
       : `${focused ? '1' : '0'}\n${sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')}`
   const opened = noteOpened()
-  if (opened.length > 0) clearOpenedMarks(opened)
+  if (opened.length > 0) {
+    clearOpenedMarks(opened)
+    remindedSessionsOpened(opened)
+  }
   const sessionsState = useSessionsStore.getState()
   const unreadShownSessions = windowHidden
     ? []
@@ -1017,6 +1109,7 @@ export function bootstrap(): Promise<unknown> {
   document.documentElement.dataset.client = window.kettu.client
   watchPresses() // yuyu
   registerRoutineNameReader((id) => useRoutinesStore.getState().byId[id]?.name)
+  registerOpenFailed(openFailed)
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()
     if (state.main.kind === 'launch') return new Set<string>()
@@ -1041,6 +1134,8 @@ export function bootstrap(): Promise<unknown> {
   })
   const agents = window.kettu.agents
   agents.onEvent((event) => onHostEvent(event))
+  followProjectMoves()
+  resumeFolderChange()
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
@@ -1048,10 +1143,13 @@ export function bootstrap(): Promise<unknown> {
       usePluginPermissions.setState({ pending: [] })
       clearLocalPluginJobs()
     }
+    if (state === 'failed') void explainStoppedHost()
     // The host keeps the session through the drop: nothing is read again.
     if (state === 'resuming') return
     if (state !== 'connected') {
       wasDisconnected = true
+      stopLists(null)
+      remindersHostLost()
       clearHostSessionBrowserTabs(null)
       clearHostPluginProjectAdds(null)
       return
@@ -1067,6 +1165,7 @@ export function bootstrap(): Promise<unknown> {
     void tellDamagedRecords(null) // yuyu: ours
     draftReportHostOpened(null)
     void loadHostState()
+    void showUnreadableNotices(null)
     artifactsChanged()
     refreshHostPlugins(null, { loadSurfaces: true })
     marketPluginsChanged()
@@ -1137,6 +1236,9 @@ export function bootstrap(): Promise<unknown> {
     clearSessionOutputsCache()
     artifactsAccountChanged()
   })
+  watchUnsavedCanvases()
+  watchDrafts()
+  watchViewerEdits()
   followShownSession()
   followUsageHosts()
   // A project list that fills after launch, as after a failed first read, leaves the launch view.
@@ -1156,16 +1258,24 @@ export function bootstrap(): Promise<unknown> {
   // What the desktop app's main does for its windows; the web client has none of it.
   if (!isWeb) {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
+    initScreenWindows()
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initKeyring().catch((error: unknown) => console.error('Could not read the keyring', error))
+    initFleetUpdates()
+    initBrowserExtensionUpdates()
+  }
+  // The computers shown beside the window's own.
+  if (multiHost) {
+    // The sidebar narrowed to the page's own computer shows all of them once that is another one.
+    if (isWeb && takeHomeMoved() && useViewStore.getState().hostFilter === THIS_COMPUTER) {
+      useViewStore.setState({ hostFilter: null })
+    }
     initHosts()
     const knowsRemoteHost = (id: string) =>
       otherHosts(useHostsStore.getState()).some((h) => h.id === id)
     followRemoteHosts(knowsRemoteHost)
     followBotHosts(knowsRemoteHost)
     followComputers()
-    initFleetUpdates()
-    initBrowserExtensionUpdates()
     void loadHosts()
     const pages = initSessionPages()
     initHostSessions({
@@ -1174,6 +1284,7 @@ export function bootstrap(): Promise<unknown> {
       opened: (hostId) => {
         pages?.opened(hostId)
         draftReportHostOpened(hostId)
+        void showUnreadableNotices(hostId)
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
         routinesHostOpened(hostId)
@@ -1182,6 +1293,7 @@ export function bootstrap(): Promise<unknown> {
         suggestionsHostOpened(hostId)
         inboxHostOpened(hostId)
         agentInboxHostOpened(hostId)
+        void loadReminders(hostId)
         hostScopeOpened(hostId)
         void agentProvidersHostOpened(hostId)
         fleetHostOpened(hostId)
@@ -1214,11 +1326,13 @@ export function bootstrap(): Promise<unknown> {
         botsHostClosed(hostId)
         tasksHostClosed(hostId)
         agentInboxHostClosed(hostId)
+        remindersHostClosed(hostId)
         hostLoadClosed(hostId)
         hostShortageClosed(hostId) // yuyu: ours
         fleetHostClosed(hostId)
         gitHostClosed(hostId)
         receiveSshForwards(hostId, [])
+        sshSignInHostClosed(hostId)
         autoFixHostClosed(hostId)
       },
       resync: (hostId) => {
@@ -1259,6 +1373,8 @@ export function bootstrap(): Promise<unknown> {
         }
       }
     })
+  }
+  if (!isWeb) {
     initBrowser()
     initDevices()
     if (TEAM_INSTANCES && window.kettu?.instances) void initInstances()
@@ -1268,6 +1384,7 @@ export function bootstrap(): Promise<unknown> {
     if (CLOUD_SYNC) void initConfigSync()
     followWindowTitle()
     reportWindowContent()
+    reportPageLoad()
   }
   if (isWeb && TEAM_INSTANCES && window.kettu?.instances) void initInstances()
   if (isWeb && TEAM_INSTANCES && window.kettu?.teams) void initTeams()
@@ -1281,9 +1398,17 @@ export function bootstrap(): Promise<unknown> {
       agentId: event.agentId as AgentId,
       force: true,
       afterSignIn: true,
-    }).catch((error: unknown) =>
-      console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`),
-    )
+    })
+      .catch((error: unknown) =>
+        console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`),
+      )
+      .finally(() =>
+        emitAppEvent({
+          kind: 'sign-in-checked',
+          agentId: event.agentId,
+          hostId: event.hostId,
+        }),
+      )
   })
   // Before any composer shows, so each finds its draft's attachments.
   void restoreDraftAttachments()
@@ -1307,11 +1432,15 @@ export function bootstrap(): Promise<unknown> {
     void tellDamagedRecords(null) // yuyu: ours
     return hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
+      void showUnreadableNotices(null)
+      void watchUnreadFiles()
       scheduleMarketplaceWarmup()
+      loadRestWhenIdle()
     })
   })
 
   // 同步页面遮挡/隐藏态到 DOM 属性及主进程，驱动按窗口独立的流式补丁节流。
+  followRunningBeat()
   followPageVisibility((hidden) => {
     window.kettu.app?.setPageVisibility?.(hidden)
   })

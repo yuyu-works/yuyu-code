@@ -1,18 +1,11 @@
 // The calls of the plugin API that upstream Kettu does not have. Their names start with `yuyu.`,
 // so one Kettu adds later cannot take them.
 
-import { PLUGIN_QUOTA_EVENTS } from '@shared/external-quotas'
-import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-channels'
-import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
-import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
+import { PLUGIN_EVENT_PERMISSIONS } from '@shared/plugin-events'
 import { PLUGIN_JOB_EVENTS } from '@shared/plugin-jobs'
 import { PLUGIN_PAGE_EVENTS } from '@shared/plugin-pages'
-import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_PLATFORMS, pluginCapabilities, PLATFORM_LIMITS } from '@shared/plugin-platform'
-import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
-import { PLUGIN_SYNC_EVENTS } from '@shared/plugin-sync'
-import { PLUGIN_VIEW_EVENTS } from '@shared/plugin-views'
-import { appRelease, PLUGIN_API_VERSIONS, PLUGIN_HOOK_EVENTS } from '@shared/plugins'
+import { appRelease, PLUGIN_API_VERSIONS } from '@shared/plugins'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import type { PluginApiCall } from './call'
 
@@ -21,19 +14,12 @@ export const PLUGIN_EVENTS = ['app.locale', 'app.colorMode', 'settings.changed']
 
 /** Every event a script may listen to. */
 export const ALL_PLUGIN_EVENTS: readonly string[] = [
-  ...PLUGIN_EVENTS,
-  ...Object.keys(PLUGIN_HOOK_EVENTS),
-  ...PLUGIN_VIEW_EVENTS,
-  ...PLUGIN_PAGE_EVENTS,
-  ...PLUGIN_JOB_EVENTS,
-  ...PLUGIN_REF_EVENTS,
-  PLUGIN_CHANNEL_EVENT,
-  ...Object.values(PLUGIN_BOT_CHANNEL_EVENTS),
-  ...Object.values(PLUGIN_WS_EVENTS),
-  PLUGIN_REMOTE_MESSAGE_EVENT,
-  ...Object.values(PLUGIN_SYNC_EVENTS),
-  ...Object.values(PLUGIN_MEMORY_EVENTS),
-  ...Object.values(PLUGIN_QUOTA_EVENTS),
+  ...new Set([
+    ...PLUGIN_EVENTS,
+    ...Object.keys(PLUGIN_EVENT_PERMISSIONS),
+    ...PLUGIN_PAGE_EVENTS,
+    ...PLUGIN_JOB_EVENTS,
+  ]),
 ].sort()
 
 export interface PluginInfoDeps {

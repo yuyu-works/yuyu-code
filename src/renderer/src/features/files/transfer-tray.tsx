@@ -15,6 +15,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
+import { Bar } from '@renderer/components/ui/bar'
 import { hostRouteBadge } from '@renderer/features/settings/host-text'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -201,16 +202,10 @@ export function TransferTray() {
                   )}
                 </div>
                 {item.state === 'running' && (
-                  <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-                    {pct !== null ? (
-                      <div
-                        className="h-full rounded-full bg-primary transition-[width] duration-(--duration-fast)"
-                        style={{ width: `${pct}%` }}
-                      />
-                    ) : (
-                      <div className="h-full w-1/3 animate-pulse rounded-full bg-primary" />
-                    )}
-                  </div>
+                  <Bar
+                    className="[--bar-fill:var(--primary)] [--bar-height:--spacing(1)]"
+                    value={pct}
+                  />
                 )}
                 <div className="flex items-center justify-between gap-2 text-caption text-tertiary tabular">
                   <span

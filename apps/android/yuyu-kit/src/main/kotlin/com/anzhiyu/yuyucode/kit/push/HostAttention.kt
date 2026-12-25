@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.push
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.intOrNull
 import com.anzhiyu.yuyucode.kit.core.bool
+import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
@@ -41,6 +42,10 @@ data class HostAttention(
     val deliverableCount: Int? = null,
     /** Optional primary deliverable summary for deep-linking straight to an artifact or file. */
     val primaryDeliverable: PushPrimaryDeliverable? = null,
+    /** How many background tasks still run after the turn that ended. */
+    val backgroundTasks: Int = 0,
+    /** What [title] and [body] are made of; null where only they are known. */
+    val parts: AttentionParts? = null,
 ) {
     val isDestructive: Boolean
         get() = risk == PermissionRisk.DESTRUCTIVE
@@ -97,6 +102,12 @@ data class HostAttention(
                 ?.intOrNull
                 ?.takeIf { it >= 0 }
             val parsedPrimaryDeliverable = PushPrimaryDeliverable.fromJson(attention.obj("primaryDeliverable"))
+            val parsedParts = AttentionParts.fromJson(attention["parts"])?.takeIf {
+                when (it) {
+                    is AttentionParts.Request -> kind == Kind.PERMISSION
+                    is AttentionParts.TurnEnded -> kind == Kind.TURN_ENDED
+                }
+            }
             return HostAttention(
                 kind = kind,
                 sessionId = sessionId,
@@ -112,6 +123,14 @@ data class HostAttention(
                 requestId = parsedRequestId,
                 deliverableCount = parsedDeliverableCount,
                 primaryDeliverable = parsedPrimaryDeliverable,
+                backgroundTasks = if (kind == Kind.TURN_ENDED) {
+                    attention.int("backgroundTasks")?.coerceAtLeast(0)
+                        ?: (parsedParts as? AttentionParts.TurnEnded)?.backgroundTasks
+                        ?: 0
+                } else {
+                    0
+                },
+                parts = parsedParts,
             )
         }
 

@@ -103,7 +103,7 @@ enum class CodeLanguage(val id: String) {
                 "rs", "rust" -> RUST
                 "json", "jsonc", "json5" -> JSON
                 "yml", "yaml" -> YAML
-                "sh", "bash", "zsh", "shell", "console", "terminal" -> BASH
+                "sh", "bash", "zsh", "shell", "console", "shellsession", "shell-session", "terminal" -> BASH
                 "css", "scss", "less" -> CSS
                 "html", "htm", "xml", "svg" -> HTML
                 "md", "markdown", "mdx" -> MARKDOWN

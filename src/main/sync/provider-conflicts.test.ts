@@ -4,10 +4,11 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncConflictItem, ConfigSyncDomain } from '@shared/config-sync'
-import { needsHeldKey, type ProviderModel } from '@shared/providers'
-import { mergeUpstreamModels } from '../../agent-host/providers/library'
+import { needsHeldKey, type ProviderDiscoveredModel, type ProviderModel } from '@shared/providers'
+import { mergeUpstreamModels } from '../../agent-host/providers/upstream-models'
 import * as probe from '../../agent-host/providers/probe'
 import { FakeSyncGateway, type GatewayRequest } from './fake-gateway'
+import { sanitizeModelProviderStructure } from './provider'
 import * as pairs from './provider-pairs'
 import { conflictPreview } from './provider-pairs'
 import { manager, removeDevices, service } from './test-devices'
@@ -34,7 +35,7 @@ async function changeModel(of: TestHost, change: Partial<ProviderModel>): Promis
 /** Adds models as a listing does, which turns them on. */
 async function find(of: TestHost, ...ids: string[]): Promise<void> {
   const found = ids.map((id) => ({ id, contextWindow: null }))
-  const options = { isLocal: true, presetId: null, complete: false }
+  const options = { isLocal: true, presetId: null, complete: false, now: Date.now() }
   const { models } = mergeUpstreamModels(of.providers().get(ID)!.models, found, options)
   await of.providers().update(ID, { models })
 }
@@ -76,7 +77,14 @@ describe('a model missing from a listing', () => {
     return { a, b }
   }
 
-  async function dropUpstream(b: TestHost) {
+  const listedOn = (of: TestHost) =>
+    of
+      .providers()
+      .get(ID)
+      ?.models.find((m) => m.id === listed.id)
+
+  /** A listing of the vendor's that lacks the model. */
+  async function listWithout(b: TestHost) {
     const listing = vi.spyOn(probe, 'fetchProviderModels').mockResolvedValueOnce({
       outcome: 'ok',
       isLocal: false,
@@ -89,6 +97,20 @@ describe('a model missing from a listing', () => {
     } finally {
       listing.mockRestore()
     }
+  }
+
+  /** The model goes with a listing that comes 14 days after the first that lacks it. */
+  async function dropUpstream(b: TestHost) {
+    await listWithout(b)
+    const file = join(b.device.dir, 'state', 'providers.json')
+    const stored = JSON.parse(await readFile(file, 'utf8')) as {
+      providers: { models: ProviderModel[] }[]
+    }
+    const missing = stored.providers[0]!.models.find((m) => m.id === listed.id)
+    missing!.missingSince! -= 14 * 24 * 60 * 60_000
+    await writeFile(file, JSON.stringify(stored))
+    await b.restart()
+    await listWithout(b)
     expect(
       b
         .providers()
@@ -96,6 +118,31 @@ describe('a model missing from a listing', () => {
         ?.models.some((m) => m.id === listed.id),
     ).toBe(false)
   }
+
+  it('stays on both computers until it was missing for long', async () => {
+    const { a, b } = await computers()
+    await listWithout(b)
+    expect(listedOn(b)).toMatchObject({ enabled: true, missingUpstream: true })
+    expect((await b.sync.sync()).pushed).toBe(0)
+    await a.providers().update(ID, { name: 'Renamed' })
+    for (const computer of [a, b, a]) {
+      expect((await computer.sync.sync()).conflicts).toEqual([])
+    }
+    expect(b.providers().get(ID)?.name).toBe('Renamed')
+    expect(listedOn(b)?.enabled).toBe(true)
+    // Only the computer that got the listing says so, also in what it uploads.
+    await listWithout(b)
+    await b.providers().update(ID, { name: 'Renamed again' })
+    expect(listedOn(b)?.missingUpstream).toBe(true)
+    const sent = sanitizeModelProviderStructure(b.providers().get(ID)!)
+    expect(JSON.stringify(sent.models)).not.toContain('missing')
+    expect((await b.sync.sync()).pushed).toBe(1)
+    expect((await a.sync.sync()).conflicts).toEqual([])
+    expect(a.providers().get(ID)?.name).toBe('Renamed again')
+    expect(listedOn(a)).toMatchObject({ enabled: true })
+    expect(listedOn(a)).not.toHaveProperty('missingUpstream')
+    expect(listedOn(a)).not.toHaveProperty('missingSince')
+  })
 
   it('takes a rename over a model the vendor dropped', async () => {
     const { a, b } = await computers()
@@ -159,6 +206,112 @@ describe('a model missing from a listing', () => {
     await b.providers().applyModelSync({ providerId: ID, add: [listed] })
     await dropUpstream(b)
     expect((await b.sync.sync()).pushed).toBe(0)
+  })
+})
+
+describe('a model that its user changed, once a listing refreshes the rest of it', () => {
+  const NEWS: Partial<ProviderDiscoveredModel> = {
+    contextWindow: 64_000,
+    maxOutputTokens: 8_000,
+    price: { input: 1, output: 2, currency: 'USD' },
+    protocols: ['chat'],
+  }
+  const CHANGES = {
+    'took its tick': { enabled: false, userModified: true },
+    'gave it a name': { name: 'Mine', userModified: true },
+  } satisfies Record<string, Partial<ProviderModel>>
+  const names = Object.keys(CHANGES) as (keyof typeof CHANGES)[]
+
+  /** Two computers in sync, on one of which the user made the change. */
+  async function computers(change: Partial<ProviderModel>) {
+    const { a, b } = await hostPair(new FakeSyncGateway())
+    const models: ProviderModel[] = [
+      { id: PRO, source: 'synced', enabled: true, price: null, contextWindow: 1_000 },
+    ]
+    const endpoints = { chat: 'https://example.com/v1' }
+    await a.providers().create({ id: ID, name: 'Example', endpoints, models })
+    await a.sync.sync()
+    await b.sync.sync()
+    await changeModel(b, change)
+    for (const computer of [b, a, b]) await computer.sync.sync()
+    return { a, b }
+  }
+
+  async function list(of: TestHost, news: Partial<ProviderDiscoveredModel>) {
+    const listing = vi.spyOn(probe, 'fetchProviderModels').mockResolvedValueOnce({
+      outcome: 'ok',
+      isLocal: false,
+      latencyMs: 1,
+      message: null,
+      models: [{ id: PRO, contextWindow: null, ...news }],
+    })
+    try {
+      await of.providers().refreshModels({ providerIds: [ID], force: true })
+    } finally {
+      listing.mockRestore()
+    }
+  }
+
+  it.each(names)('uploads nothing and takes a rename after its user %s', async (name) => {
+    const { a, b } = await computers(CHANGES[name])
+    await list(b, NEWS)
+    expect(proOf(b)).toMatchObject({ ...NEWS, ...CHANGES[name] })
+    expect((await b.sync.sync()).pushed).toBe(0)
+    await a.providers().update(ID, { name: 'Renamed' })
+    await a.sync.sync()
+    const { conflicts, pushed } = await b.sync.sync()
+    expect([conflicts, pushed]).toEqual([[], 0])
+    expect(b.providers().get(ID)?.name).toBe('Renamed')
+    expect(proOf(b)).toMatchObject(CHANGES[name])
+  })
+
+  it.each(names)('does not go back and forth after its user %s', async (name) => {
+    const { a, b } = await computers(CHANGES[name])
+    const pushes: number[] = []
+    for (const contextWindow of [2_000, 3_000, 4_000]) {
+      await list(a, { ...NEWS, contextWindow })
+      pushes.push((await a.sync.sync()).pushed)
+      await list(b, { ...NEWS, contextWindow: contextWindow * 10 })
+      pushes.push((await b.sync.sync()).pushed)
+    }
+    expect(pushes).toEqual([0, 0, 0, 0, 0, 0])
+  })
+
+  // Each has to go out, also where the cloud has the same value for want of any.
+  it.each<[string, Partial<ProviderModel>]>([
+    ['another length', { contextWindow: 9_000, edits: { contextWindow: true } }],
+    ['the length as listed, now fixed', { contextWindow: 64_000, edits: { contextWindow: true } }],
+    ['another price', { price: { input: 7, output: 8, currency: 'USD' } }],
+    ['no price', { price: null, priceCleared: true }],
+    ['reasoning', { reasoning: true, reasoningLevels: ['low', 'high'] }],
+    ['another name', { name: 'Other' }],
+    ['its tick again', { enabled: true }],
+  ])('sends %s that its user sets then', async (_what, change) => {
+    const { a, b } = await computers(CHANGES['took its tick'])
+    // The cloud has it from the other computer, so nothing here goes out just to complete it.
+    await a.providers().update(ID, { name: 'Renamed' })
+    for (const computer of [a, b]) await computer.sync.sync()
+    await list(b, NEWS)
+    expect((await b.sync.sync()).pushed).toBe(0)
+    await changeModel(b, { ...change, userModified: true })
+    expect((await b.sync.sync()).pushed).toBe(1)
+    expect((await a.sync.sync()).conflicts).toEqual([])
+    expect(proOf(a)).toMatchObject(change)
+    for (const computer of [b, a]) expect((await computer.sync.sync()).pushed).toBe(0)
+  })
+
+  it('sends that a length set on the other computer is given back', async () => {
+    const { a, b } = await computers(CHANGES['took its tick'])
+    await changeModel(a, { contextWindow: 9_000, userModified: true })
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(proOf(b)).toMatchObject({ contextWindow: 9_000, edits: { contextWindow: true } })
+    const edits = { contextWindow: false }
+    await changeModel(b, { contextWindow: null, userModified: true, edits })
+    expect((await b.sync.sync()).pushed).toBe(1)
+    await a.sync.sync()
+    // Public data has a length for the model, which it goes back to.
+    expect(proOf(a)).toMatchObject({ contextWindow: 1_048_576, edits })
   })
 })
 
@@ -321,7 +474,8 @@ it('ends a kept conflict once only filled-in details differ', async () => {
   await changeModel(b, { contextWindow: 900_000, userModified: true })
   expect((await b.sync.sync()).conflicts).toHaveLength(1)
 
-  await changeModel(b, { userModified: undefined })
+  // Taking an edit back says so by its field; without, an update keeps it.
+  await changeModel(b, { userModified: undefined, edits: { contextWindow: false } })
   await b.sync.sync()
   expect(await b.sync.listConflicts()).toEqual([])
   expect(proOf(b)?.contextWindow).toBe(300_000)

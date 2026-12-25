@@ -13,6 +13,7 @@ const KINDS: readonly DamagedKind[] = ['sessions', 'bot-requests', 'bot-handoffs
 /** The files that tell which work is still open and what waits for the user. */
 const OPEN_WORK = [
   'agent-inbox.json',
+  'bots.db',
   'bots-handoffs.json',
   'bots-requests.json',
   'dispatches.json',

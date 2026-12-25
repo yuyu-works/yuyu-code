@@ -119,16 +119,16 @@ test('changing a model keeps the rest of it and the other models', async (t) => 
   let provider = await read();
   await updateModelProvider(rpc, provider.id, { models: withModelEnabled(provider.models, 'gone', false) });
   assert.deepEqual(stored('kept'), PRICED);
-  assert.deepEqual(stored('gone'), { ...GONE, enabled: false, userModified: true });
+  assert.deepEqual(stored('gone'), { ...GONE, enabled: false, userModified: true, onlyTicked: true });
 
   provider = await read();
   await updateModelProvider(rpc, provider.id, { models: withModelContext(provider.models, 'kept', 1000000) });
-  assert.deepEqual(stored('kept'), { ...PRICED, contextWindow: 1000000, userModified: true });
+  assert.deepEqual(stored('kept'), { ...PRICED, contextWindow: 1000000, userModified: true, edits: { contextWindow: true }, reported: { contextWindow: 200000 } });
 
   provider = await read();
   await updateModelProvider(rpc, provider.id, { models: provider.models.concat([{ id: 'mine', name: 'Mine', enabled: true }]) });
   assert.deepEqual(stored('mine'), { id: 'mine', name: 'Mine', contextWindow: null, price: null, enabled: true, source: 'custom' });
-  assert.deepEqual(stored('gone'), { ...GONE, enabled: false, userModified: true });
+  assert.deepEqual(stored('gone'), { ...GONE, enabled: false, userModified: true, onlyTicked: true });
 });
 
 test('a sync adds and removes only the models picked', async (t) => {

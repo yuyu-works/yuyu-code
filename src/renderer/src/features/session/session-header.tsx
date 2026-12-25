@@ -22,6 +22,7 @@ import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
 import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
+import { HeaderChips } from './header-chip'
 import { BranchNavigator } from './branch-navigator'
 import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
@@ -48,7 +49,8 @@ import { useSessionView } from './use-thread'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
+import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { RemoteHostPill } from '@renderer/features/sidebar/host-pill'
 import type { RemoteHostPillData } from '@renderer/features/sidebar/host-pill-model'
 import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
@@ -418,11 +420,12 @@ export const SessionHeader = memo(function SessionHeader({
       className={cn(compactBar && 'gap-1.5 pr-2.5', compactBar && !pane?.cornered && 'pl-3.5')}
     >
       {/* The session first: its crumbs, mark, title and the chevron of its More menu. */}
-      <NoDrag
+      <BarGroup
         ref={groupRef}
         data-header-tier={layout.tier}
         className={cn(
-          'ks-header-group ks-glide-zone min-w-0 overflow-x-clip',
+          'ks-header-group ks-glide-zone overflow-x-clip',
+          BAR_TITLE,
           compactBar ? 'gap-1' : 'gap-1.5',
         )}
       >
@@ -462,7 +465,7 @@ export const SessionHeader = memo(function SessionHeader({
           <span
             data-step-prefix=""
             title={stepTitleParts.full}
-            className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[11px] font-medium text-(--shell-muted) tabular-nums"
+            className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--shell-muted) tabular-nums"
           >
             {stepTitleParts.prefix}
           </span>
@@ -518,66 +521,70 @@ export const SessionHeader = memo(function SessionHeader({
             className="ml-0.5 max-w-36"
           />
         )}
-      </NoDrag>
-      <span className="flex-1" />
+      </BarGroup>
+      <BarRoom />
       {/* What is happening in it, quiet icons and counts; what does not fit folds into +N. */}
       {hasChips && (
         <>
-          <NoDrag
+          <BarGroup
             ref={chipsRef}
             data-header-tier={layout.tier}
             className="ks-header-group ks-glide-zone ks-header-chips"
           >
             <GlideHighlight className={BAR_GLIDE} />
-            {swarm.hasSwarm && visibleChipSet.has('swarm') && (
-              <SwarmHeaderChip sessionId={summary.id} />
-            )}
-            {session && planEligible && visibleChipSet.has('plan') && (
-              <PlanChip sessionId={summary.id} status={session.status} planState={planState} />
-            )}
-            {family && !family.parent && visibleChipSet.has('family') && (
-              <SessionFamilyMenu family={family} variant="chip" />
-            )}
-            {visibleChipSet.has('pr') && <PrBarChip projectPath={folder} sessionId={summary.id} />}
-            {!botWork && visibleChipSet.has('branch') && (
-              <BranchNavigator
-                summary={summary}
-                session={session}
-                archived={archived}
-                state={branchState}
-                disabled={keptPage}
-              />
-            )}
-            {visibleChipSet.has('viewers') && (
-              <ViewersChip
-                sessionId={summary.id}
-                projectPath={summary.projectPath}
-                viewersState={viewersState}
-              />
-            )}
-            {visibleChipSet.has('workspace') && (
-              <SessionWorkspaceChip
-                summary={summary}
-                session={session}
-                model={workspaceModel}
-                open={workspaceOpen}
-                onOpenChange={setWorkspaceOpen}
-              />
-            )}
-            {layout.hiddenIds.length > 0 && (
-              <SessionHeaderOverflow
-                hiddenIds={layout.hiddenIds}
-                summary={summary}
-                family={family}
-                branchState={branchState}
-                workspaceModel={workspaceModel}
-                pr={pr}
-                planState={planState}
-                viewersState={viewersState}
-                swarmState={swarmOverflowState}
-              />
-            )}
-          </NoDrag>
+            <HeaderChips tier={layout.tier}>
+              {swarm.hasSwarm && visibleChipSet.has('swarm') && (
+                <SwarmHeaderChip sessionId={summary.id} />
+              )}
+              {session && planEligible && visibleChipSet.has('plan') && (
+                <PlanChip sessionId={summary.id} status={session.status} planState={planState} />
+              )}
+              {family && !family.parent && visibleChipSet.has('family') && (
+                <SessionFamilyMenu family={family} variant="chip" />
+              )}
+              {visibleChipSet.has('pr') && (
+                <PrBarChip projectPath={folder} sessionId={summary.id} />
+              )}
+              {!botWork && visibleChipSet.has('branch') && (
+                <BranchNavigator
+                  summary={summary}
+                  session={session}
+                  archived={archived}
+                  state={branchState}
+                  disabled={keptPage}
+                />
+              )}
+              {visibleChipSet.has('viewers') && (
+                <ViewersChip
+                  sessionId={summary.id}
+                  projectPath={summary.projectPath}
+                  viewersState={viewersState}
+                />
+              )}
+              {visibleChipSet.has('workspace') && (
+                <SessionWorkspaceChip
+                  summary={summary}
+                  session={session}
+                  model={workspaceModel}
+                  open={workspaceOpen}
+                  onOpenChange={setWorkspaceOpen}
+                />
+              )}
+              {layout.hiddenIds.length > 0 && (
+                <SessionHeaderOverflow
+                  hiddenIds={layout.hiddenIds}
+                  summary={summary}
+                  family={family}
+                  branchState={branchState}
+                  workspaceModel={workspaceModel}
+                  pr={pr}
+                  planState={planState}
+                  viewersState={viewersState}
+                  swarmState={swarmOverflowState}
+                />
+              )}
+            </HeaderChips>
+          </BarGroup>
           <span aria-hidden className="ks-header-sep" />
         </>
       )}
@@ -634,7 +641,11 @@ function TitleButton({
         }}
         title={`${label} · ${description}`}
         data-unfocused={focused ? undefined : ''}
-        className="ks-title inline-flex h-6.5 min-w-0 shrink-10 items-center px-1 font-sans text-label font-medium text-foreground select-none"
+        className={cn(
+          'ks-title inline-flex h-6.5 min-w-0 shrink-10 items-center px-1 font-sans text-label font-medium text-foreground select-none',
+          // In a pane it drags the pane, not the window.
+          paneId && 'app-region-no-drag',
+        )}
       >
         <span className="truncate">{label}</span>
       </span>

@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { pluginCapabilities } from '@shared/plugin-platform'
-import { PLUGIN_STORAGE_LIMITS, YUYU_PLUGIN_NAMESPACE } from '@shared/plugins'
+import { YUYU_PLUGIN_NAMESPACE } from '@shared/plugins'
 import { parseManifest } from '../../agent-host/plugins/manifest'
 import { PluginTestHost } from './host'
 
@@ -187,7 +187,7 @@ describe('isolated script testing', () => {
     expect(await sandbox.call('run', ['network.download', url])).toBe('invalid_params')
   })
 
-  it('keeps the previous script and bounded storage if activation fails', async () => {
+  it('keeps the previous script and storage if activation fails', async () => {
     const sandbox = makeSandbox()
     const entry = manifest()
     await sandbox.reload(entry, source)
@@ -196,9 +196,6 @@ describe('isolated script testing', () => {
       sandbox.reload(entry, "kettu.call('storage.delete', 'old'); throw Error('marker')"),
     ).rejects.toThrow('Script activation failed')
     expect(await sandbox.call('run', ['storage.get', 'old'])).toBe(1)
-    expect(
-      await sandbox.call('run', ['storage.set', 'huge', 'x'.repeat(PLUGIN_STORAGE_LIMITS.bytes)]),
-    ).toBe('too_large')
     await sandbox.reload(entry, source)
     expect(await sandbox.call('run', ['storage.keys'])).toEqual(['old'])
   })

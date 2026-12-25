@@ -27,6 +27,7 @@ import {
   botDeliveryAwaitsChoice,
   botDeliveryCanHold,
   botDeliveryIsUnfinished,
+  botDeliveryStoppedKind,
   botGrantDisplayName,
   botGrantId,
   botGrantIsFullAccess,
@@ -380,6 +381,35 @@ test('evaluates 3-state BotDelivery, SSH servers, channel modes, and Memory mode
   assert.equal(botDeliveryCanHold(runningRule), true);
   assert.equal(botDeliveryAwaitsAction(runningRule), false);
   assert.deepEqual(botDeliveryAvailableActions(runningRule), ['hold']);
+
+  // What the computer keeps once the user chose to merge and the agent's turn ended without it.
+  const mergeStopped = {
+    summary: 'Ready', checks: [], choice: 'merge', base: 'main', stoppedAt: 1000, reportedAt: 900,
+    steps: [{ kind: 'push', state: 'done' }, { kind: 'merge', state: 'todo', into: 'main' }, { kind: 'cleanup', state: 'todo' }],
+  };
+  const prStopped = { ...mergeStopped, choice: 'push_pr', steps: [{ kind: 'push', state: 'failed' }, { kind: 'pr', state: 'todo' }] };
+  const merging = { ...mergeStopped, stoppedAt: undefined };
+  const held = {
+    summary: 'Held', checks: [], rule: 'push then merge', held: true, stoppedAt: 1000, reportedAt: 900,
+    steps: [{ kind: 'push', state: 'done' }, { kind: 'merge', state: 'todo' }],
+  };
+  const passed = { ...needsPick, passedAt: 950 };
+  assert.equal(botDeliveryStoppedKind(mergeStopped), 'merge');
+  assert.equal(botDeliveryStoppedKind(prStopped), 'pr');
+  assert.equal(botDeliveryStoppedKind(unfinished), 'steps');
+  assert.equal(botDeliveryStoppedKind(needsPick), null);
+  assert.deepEqual(botDeliveryAvailableActions(mergeStopped), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(botDeliveryAvailableActions(prStopped), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(botDeliveryAvailableActions(merging), []);
+  // The computer refuses another way to deliver a held change.
+  assert.deepEqual(botDeliveryAvailableActions(held), ['continue', 'discard']);
+
+  // A delivery listed as waiting always has a way on, and one that is not has none.
+  for (const delivery of [unfinished, needsPick, runningRule, mergeStopped, prStopped, merging, held, passed]) {
+    const ways = botDeliveryAvailableActions(delivery).filter((action) => action !== 'hold');
+    assert.equal(isBotDeliveryPendingDecision(delivery), ways.length > 0, delivery.summary);
+    if (delivery !== held) assert.equal(isBotDeliveryPendingDecision(delivery), botDeliveryAwaitsAction(delivery));
+  }
 
   const vault = {
     enabled: true,

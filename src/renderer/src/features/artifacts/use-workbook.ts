@@ -12,6 +12,8 @@ import { artifactProxyCacheKey, callArtifactFile, type ArtifactReadProxy } from 
 export interface WorkbookOutline {
   version: number
   sheets: string[]
+  /** Which of them, from 0, are hidden. */
+  hidden: number[]
 }
 
 const KEPT = 40
@@ -28,9 +30,13 @@ function readWorkbook(
     found = callArtifactFile(id, version, CONTENT_ENTRIES.sheet, proxy).then(
       ({ bytes }) => {
         const parsed = parseWorkbook(new TextDecoder().decode(bytes))
-        return 'book' in parsed
-          ? { version, sheets: parsed.book.sheets.map((sheet) => sheet.name) }
-          : null
+        if (!('book' in parsed)) return null
+        const { sheets } = parsed.book
+        return {
+          version,
+          sheets: sheets.map((sheet) => sheet.name),
+          hidden: sheets.flatMap((sheet, i) => (sheet.hidden ? [i] : [])),
+        }
       },
       () => {
         read.delete(key)

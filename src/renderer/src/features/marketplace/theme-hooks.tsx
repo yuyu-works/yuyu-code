@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { MarketThemePart, MarketThemeSummary } from '@shared/market-publish'
+import { marketplaceCatalogEnabled, type SettingsFile } from '@shared/settings'
 import {
   themeHasMixPart,
   type InstalledTheme,
@@ -11,7 +12,7 @@ import {
 } from '@shared/themes'
 import { toast } from '@renderer/components/ui/toast'
 import { useReason } from '@renderer/features/settings/theme-reason'
-import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
+import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-replace-dialog'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -23,10 +24,11 @@ import {
   subscribeHostThemes,
   useHostScope,
 } from '@renderer/stores/host-scope'
-import { resolveHostLabel } from '@renderer/stores/hosts'
+import { resolveHostLabel, useResolvedHostLabel } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace } from '@renderer/stores/view'
 import {
+  chooseTheme,
   localThemesPushVersion,
   syncLocalThemesAfterMutation,
   useThemesStore,
@@ -107,44 +109,72 @@ export function summaryContrastTotal(contrast: MarketThemeSummary['contrast'] | 
   return (contrast.light ?? 0) + (contrast.dark ?? 0)
 }
 
-/** Shared Marketplace theme install/update/use action state with conflict dialog handling. */
+type ThemeLook = Pick<SettingsFile['appearance'], 'colorTheme' | 'themeComponents'>
+
+/** What a theme put on takes the place of. */
+function lookNow(): ThemeLook {
+  const { colorTheme, themeComponents } = useSettingsStore.getState().settings.appearance
+  return { colorTheme, themeComponents }
+}
+
 /**
  * Use: the theme is on now. Undo puts the theme before back and keeps this one installed;
  * Customize opens the theme's own page.
  */
-export function themeUsedToast(name: string, themeId: string, before: string): void {
+export function themeUsedToast(name: string, themeId: string, before: ThemeLook): void {
   readyToast(
     tm('get.ready.themeUsed', { name }),
     tm('get.ready.themeWhere'),
     {
       label: tm('get.ready.customize'),
-      onClick: () => openMarketplace({ item: itemKey({ kind: 'theme', id: themeId }) }),
+      onClick: () =>
+        openMarketplace({ item: itemKey({ kind: 'theme', id: themeId }), hostId: null }),
     },
-    before === themeId
+    before.colorTheme === themeId
       ? undefined
       : () =>
           void useSettingsStore
             .getState()
-            .update({ appearance: { colorTheme: before } })
+            .update({ appearance: before })
             .catch((error) => toast(errorMessage(error), undefined, { tone: 'warning' })),
   )
 }
 
-export function useMarketplaceThemeAction(listingId: string, name: string) {
+export type MarketplaceThemeAction = ReturnType<typeof useMarketplaceThemeAction>
+
+/**
+ * Shared Marketplace theme install/update/use action state with conflict dialog handling. The
+ * computer shown is the one installed to and updated; use and `inUse` are about this device, whose
+ * look a theme changes. A null `listingId` is a theme the Marketplace does not have.
+ */
+export function useMarketplaceThemeAction(listingId: string | null, name: string) {
   const { t } = useTranslation('marketplace')
   const reason = useReason()
   const scope = useHostScope()
   const catalogOff = useMarketplaceCatalogOffHere()
   const installed = useInstalledListingTheme(listingId)
+  const installedHere = useThemesStore((s) =>
+    listingId === null
+      ? undefined
+      : s.state.installed.find((item) => item.marketplace?.listingId === listingId),
+  )
+  const catalogOnHere = useSettingsStore((s) => marketplaceCatalogEnabled(s.settings.cloud))
+  const hostLabel = useResolvedHostLabel(scope.hostId)
   const chosen = useThemesStore((s) => s.state.chosen)
   const failed = useThemesStore((s) => s.state.failed)
-  const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[listingId])
+  const standing = scope.useMarketplaceStore((s) =>
+    listingId === null ? undefined : s.communityInstalled?.standings[listingId],
+  )
   const [busy, setBusy] = useState<'install' | 'update' | 'use' | null>(null)
-  const [conflict, setConflict] = useState<{ hostId: string | null; data: Conflict } | null>(null)
+  const [conflict, setConflict] = useState<{
+    hostId: string | null
+    data: Conflict
+    usedOver?: ThemeLook
+  } | null>(null)
   const [replaceOpen, setReplaceOpen] = useState(false)
 
   const isLocal = scope.hostId === null
-  const inUse = Boolean(isLocal && installed && chosen === installed.id && !failed)
+  const inUse = Boolean(installedHere && chosen === installedHere.id && !failed)
   const updateVersion =
     installed?.marketplace && !catalogOff
       ? updateFor(standing, installed.marketplace.version)
@@ -154,10 +184,10 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
     targetHostId: string | null,
     result: ThemeMarketplaceInstallResult,
     mode: 'install' | 'update',
-    usedOver?: string,
+    usedOver?: ThemeLook,
   ) => {
     if (result.status === 'conflict') {
-      setConflict({ hostId: targetHostId, data: result })
+      setConflict({ hostId: targetHostId, data: result, usedOver })
       setReplaceOpen(true)
       return
     }
@@ -185,10 +215,9 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
           {
             label: t('itemPage.theme.toastUseNow'),
             onClick: () => {
-              void useSettingsStore
-                .getState()
-                .update({ appearance: { colorTheme: installedId } })
-                .catch((error) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+              void chooseTheme(installedId).catch((error) =>
+                toast(errorMessage(error), undefined, { tone: 'warning' }),
+              )
             },
           },
           { tone: 'success' },
@@ -200,17 +229,18 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
   const installOnHost = async (
     targetHostId: string | null,
     options?: { update?: boolean; use?: boolean },
+    shownBusy: 'install' | 'update' | 'use' = options?.update ? 'update' : 'install',
   ) => {
-    if (busy) return
+    if (busy || listingId === null) return
     const mode = options?.update ? 'update' : 'install'
-    setBusy(mode)
+    setBusy(shownBusy)
     try {
       // Use installs a theme and puts it on, on this computer; an update keeps the theme in use.
       const effectiveOptions = {
         ...options,
         use: options?.use ?? (!options?.update && targetHostId === null),
       }
-      const before = useSettingsStore.getState().settings.appearance.colorTheme
+      const before = lookNow()
       const result = await installMarketplaceThemeOnHost(targetHostId, listingId, effectiveOptions)
       await handleInstallResult(
         targetHostId,
@@ -247,6 +277,9 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
           toast(t('multiHost.toast.themeInstalledOn', { name, host: remoteHost }), undefined, {
             tone: 'success',
           })
+        } else if (conflict?.usedOver) {
+          await chooseTheme(result.id)
+          themeUsedToast(name, result.id, conflict.usedOver)
         } else {
           const installedId = result.id
           toast(
@@ -254,10 +287,9 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
             {
               label: t('itemPage.theme.toastUseNow'),
               onClick: () => {
-                void useSettingsStore
-                  .getState()
-                  .update({ appearance: { colorTheme: installedId } })
-                  .catch((error) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+                void chooseTheme(installedId).catch((error) =>
+                  toast(errorMessage(error), undefined, { tone: 'warning' }),
+                )
               },
             },
             { tone: 'success' },
@@ -273,13 +305,18 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
     }
   }
 
+  /** Puts the theme on, on this device, which installs it here first when it is not. */
   const useTheme = async () => {
-    if (!isLocal || !installed || busy) return
+    if (busy) return
+    if (!installedHere) {
+      await installOnHost(null, { use: true }, 'use')
+      return
+    }
     setBusy('use')
     try {
-      const before = useSettingsStore.getState().settings.appearance.colorTheme
-      await useSettingsStore.getState().update({ appearance: { colorTheme: installed.id } })
-      themeUsedToast(name, installed.id, before)
+      const before = lookNow()
+      await chooseTheme(installedHere.id)
+      themeUsedToast(name, installedHere.id, before)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
@@ -289,7 +326,11 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
 
   return {
     installed,
+    /** The other computer's name while its Marketplace is shown; null on this one. */
+    hostName: isLocal ? null : hostLabel,
     inUse,
+    /** Whether this device has the theme or may install it. */
+    canUseHere: installedHere !== undefined || (listingId !== null && catalogOnHere),
     updateVersion,
     cloudOff: catalogOff,
     busy,

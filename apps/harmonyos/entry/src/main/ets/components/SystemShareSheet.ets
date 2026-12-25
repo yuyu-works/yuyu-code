@@ -26,6 +26,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { BotAvatarView } from './BotAvatarView';
+import { Scrim } from './Scrim';
 import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
@@ -417,13 +418,12 @@ export struct SystemShareSheet {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick((): void => {
+      Scrim({
+        tint: this.palette.scrim,
+        onBack: (): void => {
           this.onClose('cancelled');
-        });
+        },
+      });
 
       Column({ space: 0 }) {
         Column({ space: 0 }) {

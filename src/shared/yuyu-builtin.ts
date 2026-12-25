@@ -50,9 +50,13 @@ export const BUILTIN_GROUP_SKILL: Readonly<Partial<Record<YuyuBuiltinGroup, stri
 }
 
 /** 内置 `kettu-*` Skill 名称到所属内置 MCP 能力组的反向映射。 */
-export const BUILTIN_SKILL_GROUP: Readonly<Record<string, YuyuBuiltinGroup>> = Object.fromEntries(
-  Object.entries(BUILTIN_GROUP_SKILL).map(([group, skill]) => [skill, group as YuyuBuiltinGroup]),
-)
+export const BUILTIN_SKILL_GROUP: Readonly<Record<string, YuyuBuiltinGroup>> = {
+  ...Object.fromEntries(
+    Object.entries(BUILTIN_GROUP_SKILL).map(([group, skill]) => [skill, group as YuyuBuiltinGroup]),
+  ),
+  // The Marketplace's tools have a second guide of their own, for writing plugins.
+  'kettu-plugins': 'marketplace',
+}
 
 /** Keep the original id in settings and on the wire, including for older clients. */
 export function builtinSkillName(id: string): string {

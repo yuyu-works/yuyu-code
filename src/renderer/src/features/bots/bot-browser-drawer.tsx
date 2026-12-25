@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -16,6 +14,8 @@ import {
   Globe02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { activeBrowserControl } from '@shared/browser'
 import { onAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
@@ -41,7 +41,7 @@ import {
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { BotDrawerHead } from './bot-drawer-head'
 
-const BrowserPane = lazy(() =>
+const BrowserPane = lazyPart(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
     default: module.BrowserPane,
   })),
@@ -444,9 +444,9 @@ export function BotBrowserDrawer({
         </BotDrawerHead>
 
         <div className="kp-pane kbp-browser__pane" data-pane="browser">
-          <Suspense fallback={<div className="min-h-0 flex-1" />}>
+          <PartBoundary fallback={<div className="min-h-0 flex-1" />}>
             <BrowserPane key={sessionId} panel={sessionId} maximized={maximized} />
-          </Suspense>
+          </PartBoundary>
         </div>
       </section>
     </>

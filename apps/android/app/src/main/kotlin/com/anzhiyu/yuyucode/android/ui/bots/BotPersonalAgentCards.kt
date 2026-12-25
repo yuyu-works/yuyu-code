@@ -75,6 +75,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.work
 import com.anzhiyu.yuyucode.android.share.PendingBotShare
 import com.anzhiyu.yuyucode.android.share.PendingBotShareState
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -2006,11 +2007,13 @@ fun PersonalAgentDeliverablesCard(
                                 }
                                 is BotDeliverable.CodeChange -> {
                                     if (hasCodeDelivery) {
+                                        val codeWork = entry.work(host).let { base ->
+                                            val itemReqId = item.requestId.ifBlank { base.requestId }
+                                            if (itemReqId == base.requestId) base else base.copy(requestId = itemReqId)
+                                        }
                                         BotDeliveryDetailBlock(
                                             delivery = liveDelivery,
-                                            requestId = item.requestId.ifBlank { entry.requestId },
-                                            branch = entry.branch,
-                                            host = host,
+                                            work = codeWork,
                                         )
                                     } else {
                                         Row(
@@ -2049,9 +2052,7 @@ fun PersonalAgentDeliverablesCard(
                 } else if (hasCodeDelivery) {
                     BotDeliveryDetailBlock(
                         delivery = liveDelivery,
-                        requestId = entry.requestId,
-                        branch = entry.branch,
-                        host = host,
+                        work = entry.work(host),
                     )
                 }
 

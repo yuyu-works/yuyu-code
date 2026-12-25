@@ -99,6 +99,16 @@ extension View {
     }
   }
 
+  /// The hard top edge on iOS 26+ while `hard`, else the system's own.
+  @ViewBuilder
+  func yuyuScrollEdgeTop(hard: Bool) -> some View {
+    if #available(iOS 26.0, *) {
+      scrollEdgeEffectStyle(hard ? .hard : .automatic, for: .top)
+    } else {
+      self
+    }
+  }
+
   /// Hides the top scroll-edge blur effect on iOS 26+ when no top navigation bar is displayed
   /// (such as vertical-bar mode), leaving older iOS releases unchanged.
   @ViewBuilder

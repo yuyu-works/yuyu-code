@@ -19,6 +19,7 @@ import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
+import { PausedTitle } from '@renderer/components/paused-title'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import {
   BotGrantedFoldersContext,
@@ -27,19 +28,21 @@ import {
   useBotGrantedFileRoots,
 } from '@renderer/features/files/file-refs'
 import { sessionWorkspaceRoots } from '@renderer/features/files/multi-root'
+import { missingProgram } from '@renderer/features/agents/harness-problem'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { FloatingBoardStage } from '@renderer/features/board/floating-board-stage'
 import { ClosePaneButton } from '@renderer/features/shell/header-tools'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { BotWorkRetryActions } from './bot-work-retry-actions'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
+import { RestartBanner } from './restart-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
-import { errorMessage, sessionHost } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
@@ -86,6 +89,7 @@ import {
   ActionErrorRow,
   AgentGoneRow,
   FailedRow,
+  ProgramGoneRow,
   SignInRow,
 } from './session-state-row'
 import { ComposerTray } from './composer-tray'
@@ -109,6 +113,7 @@ import { Thread } from './thread'
 import { ThreadWidthGrips } from './thread-width-grips'
 import { awaitsAnswer } from './turn-phase'
 import { useSessionView } from './use-thread'
+import { useWaitingPause } from './use-waiting-pause'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
@@ -181,10 +186,10 @@ export function SessionView({
           header
         ) : embedded ? null : (
           <TopBar cornered={pane?.cornered}>
-            <span className="flex-1" />
-            <NoDrag className="kp-bar-tools">
+            <BarRoom />
+            <BarGroup className="kp-bar-tools">
               <ClosePaneButton />
-            </NoDrag>
+            </BarGroup>
           </TopBar>
         )}
         <ColumnScroller>
@@ -375,6 +380,11 @@ function SessionBody({
     setActionError(null)
     retrySession(sessionId).catch(fail)
   }
+  const startOver = () => {
+    if (pageIsKept(sessionId)) return
+    setActionError(null)
+    host('sessions.retry', { sessionId, startOver: true }).catch(fail)
+  }
 
   const pane = usePane()
   const focused = embedded ? false : (pane?.focused ?? true)
@@ -382,6 +392,7 @@ function SessionBody({
   const composerGutterRef = useRef<HTMLDivElement>(null)
   useToastFloor('composer', composerGutterRef, focused)
   usePermissionKeys(sessionId, focused, sessionRootRef)
+  const waitingPause = useWaitingPause(sessionId, sessionRootRef)
   useEffect(
     () =>
       onAppEvent((event) => {
@@ -460,6 +471,7 @@ function SessionBody({
         }}
       />
     ) : null
+  const programGone = missingProgram(agentStatus)
   // One state at a time, the one that most stands in the way first.
   const stateRow =
     session && replicaStatus !== 'ready' && !showsKept && !away ? (
@@ -484,6 +496,14 @@ function SessionBody({
           openHarnessSettings(movedTo)
         }}
       />
+    ) : session && status === 'failed' && !agentRemoved && agentStatus && programGone ? (
+      <ProgramGoneRow
+        status={agentStatus}
+        hostId={hostId}
+        missing={programGone}
+        error={actionError}
+        onRetry={isSubagent || isBotWork ? undefined : retry}
+      />
     ) : session && status === 'failed' ? (
       <FailedRow
         title={t('view.stopped', { agent: name })}
@@ -492,6 +512,11 @@ function SessionBody({
         error={actionError}
         switchAction={switchAction}
         onRetry={isSubagent || isBotWork || agentRemoved || keptPage ? undefined : retry}
+        onStartOver={
+          session.error?.canStartOver && !isSubagent && !isBotWork && !agentRemoved && !keptPage
+            ? startOver
+            : undefined
+        }
         missingCopy={missingCopy}
         harness={harnessAtFault(agentStatus) ? { status: agentStatus, hostId } : null}
         report={{ hostId: otherHost?.id ?? null, sessionId, agentId: summary.agentId }}
@@ -619,10 +644,14 @@ function SessionBody({
 
   return (
     <LinkSessionContext value={sessionId}>
+      {/* Its size never comes from what it holds, so a change in the thread is laid out from here and
+          not from the window down. Once the board's width had been read in container units, that
+          restyled the whole thread for every word that changed. */}
       <div
         ref={sessionRootRef}
-        className="ks-session relative flex h-full min-h-0 flex-col"
+        className="ks-session relative flex h-full min-h-0 flex-col [contain:size_layout]"
         {...drop.handlers}
+        {...waitingPause.handlers}
       >
         {header !== undefined ? (
           header
@@ -652,6 +681,9 @@ function SessionBody({
                         sessionId={sessionId}
                         skipped={session?.projectConfigSkipped}
                       />
+                    )}
+                    {!archived && !away && !sessionIsArchived && !archivedProject && (
+                      <RestartBanner summary={summary} session={session} />
                     )}
                     {body}
                     <DropOverlay
@@ -773,6 +805,7 @@ function SessionBody({
           )}
         </AnimatePresence>
         <Announcer summary={summary} name={name} />
+        <PausedTitle pause={waitingPause.keys} />
       </div>
     </LinkSessionContext>
   )
@@ -865,7 +898,7 @@ function usePermissionKeys(
       }
       if (
         !pageIsKept(sessionId) &&
-        pressWaitingCard(sessionId, confirm ? 'confirm' : enter ? 'enter' : n)
+        pressWaitingCard(sessionId, confirm ? 'confirm' : enter ? 'enter' : n, false)
       ) {
         event.preventDefault()
       }
@@ -912,7 +945,7 @@ function useEscapeToCancel({
       if (isEditable(target)) return
       if (firstWaiting(sessionId)) {
         event.preventDefault()
-        pressWaitingCard(sessionId, 'escape')
+        pressWaitingCard(sessionId, 'escape', event.repeat)
         return
       }
       // One Escape does one thing: this one is not also taken as leaving the sidebar's Activity.

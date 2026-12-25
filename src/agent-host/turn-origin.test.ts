@@ -122,6 +122,7 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'host.ts sessions.prompt',
     'host.ts sessions.queue',
     'host.ts sessions.switchAgent',
+    'sessions.ts queue',
   ],
   routine: ['sessions.ts createRun'],
   resume: [
@@ -131,6 +132,7 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'sessions.ts CARRIED_ON',
     'sessions.ts continueSession',
     'sessions.ts launchOneUpdateAutoResume',
+    'sessions.ts queue',
     'sessions.ts resumeInterrupted',
     'sessions.ts retryInternal',
     'sessions.ts retryWithSwitchAgent',
@@ -139,15 +141,15 @@ const NAMED_IN: Record<TurnSource, string[]> = {
   late_resume: [],
   agent: ['sessions.ts BY_AGENT'],
   answer: [
-    'host.ts runReplyCommand',
-    'sessions.ts commitDecisionAnswer',
+    'host/terminal-runs.ts command',
     'sessions.ts completeFileAccessFallback',
-    'sessions.ts deliverInboxAnswer',
     'sessions.ts reconcileFileAccessReopenOnStartup',
     'sessions.ts sendForUser',
     'sessions.ts stopTask',
-    'sessions.ts submitGenUi',
-    'sessions.ts undoDecision',
+    'sessions/decision-cards.ts commitDecisionAnswer',
+    'sessions/decision-cards.ts deliverInboxAnswer',
+    'sessions/decision-cards.ts undoDecision',
+    'sessions/genui-cards.ts submitGenUi',
   ],
   own_report: ['bots/manager.ts reportSource'],
   report: ['bots/manager.ts reportSource', 'sessions.ts deliverReport'],
@@ -164,14 +166,19 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'sessions.ts startFromTool',
     'sessions.ts switchAgentFromTool',
   ],
-  // The first only writes down a call that waits.
-  channel: ['bots/manager.ts handleExternalInbound', 'bots/manager.ts inboundToChat'],
+  // The second only writes down a call that waits.
+  channel: ['bots/channel-inbound.ts toChat', 'bots/manager.ts recordPaused'],
   workflow: ['host.ts send', 'sessions.ts createStep'],
   auto_fix: ['sessions.ts runAutoFixTurn'],
-  plugin: ['sessions.ts sendFromPlugin', 'sessions.ts startFromPlugin'],
+  plugin: [
+    'sessions.ts create',
+    'sessions.ts resumeInterrupted',
+    'sessions.ts sendFromTool',
+    'sessions.ts startFromTool',
+  ],
   notice: [
-    'bots/manager.ts deliverWorkStallNotice',
     'bots/manager.ts handleWorkPermissionRequested',
+    'bots/work-stall.ts deliverWorkStallNotice',
   ],
 }
 
@@ -189,6 +196,7 @@ const PASSED_ON_IN = [
   'sessions.ts deliverCrossHostReport',
   'sessions.ts deliverWorkflowReport',
   'sessions.ts drainInterSessionSync',
+  'sessions.ts queue',
   'sessions.ts reportTurn',
   'sessions.ts sendPrompt',
   'sessions.ts startBotTurn',
@@ -198,7 +206,16 @@ const PASSED_ON_IN = [
 ]
 
 /** The files that hand sessions their messages, and the calls that do. */
-const FILES = ['bots/manager.ts', 'host.ts', 'sessions.ts']
+const FILES = [
+  'bots/channel-inbound.ts',
+  'bots/manager.ts',
+  'bots/work-stall.ts',
+  'host.ts',
+  'host/terminal-runs.ts',
+  'sessions.ts',
+  'sessions/decision-cards.ts',
+  'sessions/genui-cards.ts',
+]
 const FEEDS = [
   'create',
   'deliverBotReport',
@@ -248,7 +265,11 @@ function feedOf(node: ts.CallExpression): string | undefined {
   if (!ts.isPropertyAccessExpression(node.expression)) return undefined
   const { expression: on, name } = node.expression
   const manager = ts.isPropertyAccessExpression(on) ? on.name.text : on.getText()
-  const own = manager === 'this' && node.getSourceFile().fileName === 'sessions.ts'
+  const { fileName } = node.getSourceFile()
+  const own =
+    (manager === 'this' && fileName === 'sessions.ts') ||
+    (manager === 'host' &&
+      (fileName === 'sessions/decision-cards.ts' || fileName === 'sessions/genui-cards.ts'))
   return (own || manager === 'sessions') && FEEDS.includes(name.text) ? name.text : undefined
 }
 
@@ -364,13 +385,26 @@ describe('what starts a turn or joins one', () => {
   it('reaches sessions from no other file', () => {
     const root = import.meta.dirname
     const feeds = new RegExp(`\\bsessions\\??\\.(?:${FEEDS.join('|')})(?:\\?\\.)?\\(`)
+    const callsSession = (file: string): boolean => {
+      const text = readFileSync(path.join(root, file), 'utf8')
+      if (!feeds.test(text)) return false
+      let found = false
+      const walk = (node: ts.Node): void => {
+        if (found) return
+        if (ts.isCallExpression(node) && feedOf(node)) {
+          found = true
+          return
+        }
+        ts.forEachChild(node, walk)
+      }
+      walk(ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true))
+      return found
+    }
     const others = readdirSync(root, { recursive: true, encoding: 'utf8' })
       .map((file) => file.split(path.sep).join('/'))
       .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
       .filter((file) => !/^(?:testing|integration)\//.test(file) && !FILES.includes(file))
     expect(others.length).toBeGreaterThan(0)
-    expect(
-      others.filter((file) => feeds.test(readFileSync(path.join(root, file), 'utf8'))),
-    ).toEqual([])
+    expect(others.filter(callsSession)).toEqual([])
   })
 })

@@ -13,7 +13,8 @@ import type { RemoteHostDeps } from './remote-host'
 import { deviceId } from '@shared/remote/device'
 import { pairingLink } from '@shared/remote/pairing'
 import type { MainToRemoteHost, RemoteHostToMain, DaemonTarget } from '@shared/host-control'
-import type { ClientRelayNodes } from '@shared/remote/hosts'
+import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
+import type { ClientRelayNodes, HostStatus } from '@shared/remote/hosts'
 import { importKeyPair } from '@shared/remote/noise'
 import type { UtilityHostConfig } from './utility-host'
 
@@ -213,7 +214,9 @@ describe('private window ports', () => {
   it('returns an explicit denial, transfers only an authorized live window port and closes failed transfers', async () => {
     const port = new FakeMessagePortMain()
     const connect = vi.fn(() => port as unknown as Electron.MessagePortMain)
-    const unavailable = vi.fn<() => 'remote_disabled' | null>(() => 'remote_disabled')
+    const unavailable = vi.fn<
+      () => 'remote_disabled' | 'locked' | null | Promise<'remote_disabled' | 'locked' | null>
+    >(() => 'remote_disabled')
     const { host } = createRemoteHost({ computerLive: { connect, unavailable } })
     await host.setEnabled(true)
     const child = fakeHosts.instances[0]!
@@ -243,6 +246,32 @@ describe('private window ports', () => {
     child.nextPostResult = false
     child.emit({ ...request, requestId: 4 })
     expect(port.closed).toBe(true)
+    child.nextPostResult = true
+    unavailable.mockReturnValue(Promise.resolve('locked'))
+    child.emit({ ...request, requestId: 5 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(child.posted.at(-1)).toEqual({ type: 'remote-host:port', requestId: 5 })
+    expect(child.postedTransfers.at(-1)?.[0]).toMatchObject({
+      received: [
+        {
+          type: 'status',
+          state: { state: 'unavailable', reason: 'locked', rev: 1, retryable: false },
+        },
+      ],
+    })
+    unavailable.mockReturnValue(Promise.reject(new Error('probe failed')))
+    child.emit({ ...request, requestId: 6 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(child.postedTransfers.at(-1)?.[0]).toMatchObject({
+      received: [
+        {
+          type: 'status',
+          state: { state: 'unavailable', reason: 'locked', rev: 1, retryable: false },
+        },
+      ],
+    })
     await host.stop()
   })
 })
@@ -668,6 +697,60 @@ describe('desktop daemon grant IPC', () => {
     await h.grant({ pairId: id! })
     await h.grant({ pairId: id!, epoch: h.remote.daemonEpoch! })
     expect(h.modes).toEqual([])
+  })
+})
+
+describe('RemoteHost disconnects', () => {
+  interface Internal {
+    enabled: boolean
+    serving: boolean
+    identity: { privateKey: string; plainText: boolean } | null
+    host: { state: string; post(message: MainToRemoteHost): boolean } | null
+    initMessage(): MainToRemoteHost
+  }
+  const id = '0123456789abcdef0123456789abcdef'
+
+  it("passes the owner's disconnect of a device on only while it serves devices", () => {
+    const { host } = createRemoteHost()
+    const internal = host as unknown as Internal
+    const posted: MainToRemoteHost[] = []
+    internal.host = { state: 'ready', post: (message) => posted.push(message) > 0 }
+    expect(host.disconnectDevice(id)).toBe(false)
+    expect(posted).toEqual([])
+    internal.serving = true
+    expect(host.disconnectDevice(id)).toBe(true)
+    expect(posted).toEqual([{ type: 'remote-host:disconnect-device', id }])
+  })
+
+  it('keeps a computer disconnected over a restart of its process', async () => {
+    const { host } = createRemoteHost({ hostsKnown: async () => true })
+    await host.setEnabled(false)
+    await flushChanges(host)
+    const fake = fakeHosts.instances.at(-1)!
+    const known = {
+      id,
+      publicKey: Buffer.alloc(32, 3).toString('base64'),
+      name: 'Studio',
+      platform: 'darwin' as const,
+      version: '0.1.96',
+      addresses: [],
+      deviceName: 'Mac',
+      addedAt: 1,
+      lastOnlineAt: 1,
+      removed: false,
+    }
+    const report = (connection: HostStatus['connection']): void =>
+      fake.emit({ type: 'remote-host:hosts', hosts: [{ ...known, connection }] })
+    const restored = (): unknown => (host as unknown as Internal).initMessage()
+
+    expect(host.disconnectHost(id)).toBe(false)
+    report({ state: 'connecting' })
+    expect(host.disconnectHost(id)).toBe(true)
+    expect(fake.posted).toContainEqual({ type: 'remote-host:disconnect-host', id })
+    report({ state: 'offline', disconnected: true })
+    expect(restored()).toMatchObject({ disconnectedHosts: [id] })
+    report({ state: 'connecting' })
+    expect(restored()).not.toHaveProperty('disconnectedHosts')
   })
 })
 
@@ -1717,5 +1800,37 @@ describe('RemoteHost inbox requests (#8976)', () => {
     await host.stop()
     expect(host.pendingInboxAsks()).toEqual([])
     expect(shown.at(-1)).toEqual([])
+  })
+})
+
+describe('RemoteHost account pairing requests (#10809)', () => {
+  it('ends the open request when its process exits, as the next one numbers from 1 again', async () => {
+    const { host } = createRemoteHost()
+    const events: DiscoveryRequestEvent[] = []
+    const deps = (host as unknown as { deps: { discoveryChanged?: unknown } }).deps
+    deps.discoveryChanged = (event: DiscoveryRequestEvent) => events.push(event)
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const nonce = Buffer.alloc(32).toString('base64url')
+    child.emit({
+      type: 'remote-host:discovery',
+      event: {
+        requestId: 1,
+        request: {
+          state: 'confirm',
+          code: '123456',
+          device: { name: 'Phone', model: 'iPhone', kind: 'ios', platform: 'iOS 27', known: false },
+          startedAt: 1,
+          expiresAt: 60_001,
+          deviceConfirmed: false,
+          transcript: { hash: nonce, hostNonce: nonce, deviceNonce: nonce },
+        },
+      },
+    })
+    expect(events).toMatchObject([{ requestId: 1, request: { state: 'confirm' } }])
+
+    child.config.onExit?.(false)
+    expect(events[1]).toEqual({ requestId: 1, request: { state: 'closed', reason: 'stopped' } })
+    await host.stop()
   })
 })

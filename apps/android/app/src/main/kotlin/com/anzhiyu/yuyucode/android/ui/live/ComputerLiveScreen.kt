@@ -304,6 +304,7 @@ fun ComputerLiveScreen(
                                     togglingSetting = true
                                     scope.launch {
                                         try {
+                                            if (next && !app.lock.mayChooseFullAccess()) return@launch
                                             val updated = host.client.setComputerUseEnabled(next)
                                             computerUseEnabled = updated.computerUse?.enabled ?: next
                                         } catch (e: HostRpcException) {

@@ -46,20 +46,35 @@ async function readSettings(client: { platform: string; client?: 'web' }) {
     removeEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   })
+  const { systemHas } = await import('./model')
   const { useClientParts, useSettingsSections } = await import('./pages')
   const modules: Record<string, unknown>[] = await Promise.all([
-    import('./section-defs'),
+    import('./account-section-def'),
     import('./advanced-section'),
+    import('./agents-section-def'),
+    import('./appearance-section-def'),
+    import('./archived-section-def'),
+    import('./artifacts-section-def'),
+    import('./browser-section-def'),
     import('./computer-section'),
+    import('./conversation-section-def'),
     import('./devices-section'),
+    import('./general-section-def'),
+    import('./hosts-section-def'),
     import('./memory-section'),
+    import('./migration-section'),
+    import('./notifications-section-def'),
     import('./project-config-section'),
     import('./providers/providers-section'),
+    import('./remote-section-def'),
     import('./roles/roles-section'),
+    import('./sharing-section-def'),
     import('./shortcuts-section'),
     import('./ssh-servers/ssh-servers-section'),
     import('./sync-section-def'),
     import('./system-permissions-section'),
+    import('./terminal-section-def'),
+    import('./updates-section-def'),
   ])
   const hooks = modules.flatMap((module) =>
     Object.entries(module)
@@ -80,7 +95,7 @@ async function readSettings(client: { platform: string; client?: 'web' }) {
     return null
   }
   renderToStaticMarkup(createElement(Probe))
-  return { pages, parts }
+  return { pages, parts, systemHas }
 }
 
 const page = (pages: SectionDef[], id: string) => pages.find((p) => p.id === id)!
@@ -101,10 +116,12 @@ describe.each([
   ['the app on macOS', { platform: 'darwin' }],
 ])('Settings in %s', (_name, client) => {
   it('has every row of every part on some page', { timeout: 20_000 }, async () => {
-    const { pages, parts } = await readSettings(client)
+    const { pages, parts, systemHas } = await readSettings(client)
     const shown = new Set(pages.flatMap((p) => p.rows.map((row) => row.setting)))
     const lost = parts.flatMap((part) =>
-      part.rows.filter((row) => !shown.has(row.setting)).map((row) => `${part.id}/${row.id}`),
+      part.rows
+        .filter((row) => systemHas(row.setting) && !shown.has(row.setting))
+        .map((row) => `${part.id}/${row.id}`),
     )
     expect(parts.length).toBeGreaterThan(20)
     expect(lost).toEqual([])
@@ -114,8 +131,9 @@ describe.each([
 it('sets the lock screen on General, in the browser only', { timeout: 20_000 }, async () => {
   const { pages } = await readSettings({ platform: 'linux', client: 'web' })
   const web = page(pages, 'general')
-  expect(ids(web).slice(-2)).toEqual(['web-lock', 'web-lock-timeout'])
-  expect(web.rows.at(-1)!.group).toMatchObject({ id: 'security' })
+  expect(ids(web).slice(0, 2)).toEqual(['web-lock', 'web-lock-timeout'])
+  expect(web.rows[0]!.group).toMatchObject({ id: 'security' })
+  expect(web.rows[1]!.group).toMatchObject({ id: 'security' })
 
   vi.resetModules()
   const app = page((await readSettings({ platform: 'darwin' })).pages, 'general')

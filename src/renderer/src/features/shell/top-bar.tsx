@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useLayoutEffect,
   useRef,
   useState,
@@ -8,8 +6,11 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
-import type { SidebarPage } from '@shared/settings'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import type { OwnSidebarPage } from '@shared/settings'
 import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { useHistoryDialog } from '@renderer/app/history'
@@ -19,7 +20,8 @@ import { BackForward } from '@renderer/features/shell/back-forward'
 import { DebugMarker } from '@renderer/features/shell/debug-mode'
 import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
 import { ToolbarButtonShell, ToolbarItemButton } from '@renderer/features/shell/toolbar-buttons'
-import { useToolbarStore, visibleToolbarItems } from '@renderer/features/shell/toolbar-model'
+import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
+import { useToolbarItems, useWindowAction } from '@renderer/features/shell/window-actions'
 import { useNotices } from '@renderer/features/sidebar/notices'
 import { hasCaptionButtons, isWeb } from '@renderer/lib/platform'
 import { useAriaShortcut, useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -27,13 +29,14 @@ import { cn } from '@renderer/lib/utils'
 import { useWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { toggleSidebar, useViewStore } from '@renderer/stores/view'
-import { PAGE_ICON } from '@renderer/features/sidebar/sidebar-pages'
+import { pageIcon } from '@renderer/features/sidebar/sidebar-pages'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { SHEET_HEAD } from './sheet'
+import { createShellResizeDeferrer } from './shell-resize'
 import { leaveToggle, pointAtToggle } from './sidebar-peek'
 
-const HistoryDialog = lazy(() =>
+const HistoryDialog = lazyPart(() =>
   import('@renderer/features/shell/history-dialog').then((m) => ({ default: m.HistoryDialog })),
 )
 
@@ -58,6 +61,7 @@ export function TopBar({
   return (
     <header
       data-kettu-region="topbar"
+      data-corner-head={(given ?? true) ? '' : undefined}
       className={cn(
         '@container/top-bar app-region-drag flex h-top-bar shrink-0 items-center gap-2.5 pr-3 pl-5',
         SHEET_HEAD,
@@ -78,18 +82,22 @@ export function TopBar({
  */
 export function PageHead({
   page,
+  icon,
   title,
   children,
 }: {
-  page: SidebarPage
   title: string
   children?: ReactNode
-}) {
+} & (
+  | { page: OwnSidebarPage; icon?: undefined }
+  /** A page that is not one of Kettu's own. */
+  | { page?: undefined; icon: IconSvgElement }
+)) {
   if (usePhoneWindow()) return null
   return (
     <TopBar>
       <span className="flex min-w-0 items-center gap-2 text-label font-medium text-primary">
-        <Icon icon={PAGE_ICON[page]} size={16} />
+        <Icon icon={icon ?? pageIcon(page)} size={16} />
         <h1 className="truncate">{title}</h1>
       </span>
       {children}
@@ -140,15 +148,12 @@ export function WindowPinButton({ className }: { className?: string }) {
  * them the history dialog and debug mode's mark in a debug run.
  */
 export function CornerControls() {
-  const toolbarLeft = useSettingsStore((s) => s.settings.appearance.toolbarLeft)
-  const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
-  const toolbarHidden = useSettingsStore((s) => s.settings.appearance.toolbarHidden)
   const folded = useToolbarStore((s) => s.folded)
   const historyOpen = useHistoryDialog((s) => s.open)
   const [historyMounted, setHistoryMounted] = useState(historyOpen)
   if (historyOpen && !historyMounted) setHistoryMounted(true)
 
-  const { left, showHistory } = visibleToolbarItems({ toolbarLeft, toolbarRight, toolbarHidden })
+  const { left, showHistory } = useToolbarItems()
   const foldedSet = new Set(folded)
   const visibleLeft = left.filter((item) => !foldedSet.has(item))
 
@@ -161,9 +166,9 @@ export function CornerControls() {
       ))}
       <DebugMarker />
       {historyMounted && (
-        <Suspense fallback={null}>
+        <PartBoundary>
           <HistoryDialog />
-        </Suspense>
+        </PartBoundary>
       )}
     </>
   )
@@ -175,15 +180,46 @@ export function CornerControls() {
  * would swallow clicks on the controls; this no-drag box comes after the whole frame.
  */
 export function CornerDragHole() {
-  const [rect, setRect] = useState<DOMRect | null>(null)
+  return (
+    <>
+      <DragHole over=".ui-as-corner > .ui-as-corner__tools" />
+      <DragHole over=".ui-as-corner > .kettu-side-head-actions" />
+    </>
+  )
+}
+
+interface HoleRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+function DragHole({ over }: { over: string }) {
+  const [rect, setRect] = useState<HoleRect | null>(null)
+  // The right group closes up to the left one with the sidebar hidden, which resizes neither.
+  const collapsed = useViewStore((s) => s.sidebarCollapsed)
+  const travel = useToolbarStore((s) => s.cornerTravel)
   const fullScreen = useWindowFullScreen()
   const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
+  const uiSize = useSettingsStore((s) => s.settings.appearance.uiSize)
   useLayoutEffect(() => {
-    const tools = document.querySelector('.ui-as-corner__tools')
-    if (!tools) return
+    const group = document.querySelector<HTMLElement>(over)
+    const row = group?.parentElement
+    if (!group || !row) return
+    // While the sidebar's edge is dragged no head is under the row, so its end is soon enough.
+    const drag = createShellResizeDeferrer(row, () => update())
     const update = (): void => {
-      const next = tools.getBoundingClientRect()
+      if (drag.defer()) return
+      // Its place in the row, not on screen: while the sidebar slides it is still on its way there.
+      const origin = row.getBoundingClientRect()
+      const next: HoleRect = {
+        left: origin.left + group.offsetLeft,
+        top: origin.top + group.offsetTop,
+        width: group.offsetWidth,
+        height: group.offsetHeight,
+      }
       setRect((prev) =>
         prev &&
         prev.left === next.left &&
@@ -194,15 +230,17 @@ export function CornerDragHole() {
           : next,
       )
     }
-    update()
+    // Observing measures it first, after the frame's own layout: a toggle never waits for one here.
     const observer = new ResizeObserver(update)
-    observer.observe(tools)
+    observer.observe(group)
+    observer.observe(row)
     window.addEventListener('resize', update)
     return () => {
+      drag.dispose()
       observer.disconnect()
       window.removeEventListener('resize', update)
     }
-  }, [fullScreen, sidebarStyle, zoom])
+  }, [over, collapsed, travel, fullScreen, sidebarStyle, uiSize, zoom])
   if (!rect || rect.width === 0) return null
   return (
     <div
@@ -270,12 +308,37 @@ export function CaptionSpace() {
   return <span aria-hidden data-caption-space="" className="w-(--caption-room) shrink-0" />
 }
 
-/** Something clickable inside the drag region. */
-export function NoDrag({ children, className, ref, ...props }: ComponentProps<'div'>) {
+/**
+ * Things side by side in a title bar. It is no region of its own: the buttons in it take clicks and
+ * what is between them drags the window (globals.css).
+ */
+export function BarGroup({ children, className, ref, ...props }: ComponentProps<'div'>) {
   return (
-    <div ref={ref} {...props} className={cn('app-region-no-drag flex items-center', className)}>
+    <div ref={ref} {...props} className={cn('flex items-center', className)}>
       {children}
     </div>
+  )
+}
+
+/**
+ * Room in a title bar that always drags the window, however long the title before it is. It comes
+ * after that title, so a part of the title cut off over it takes nothing from it. `fixed` is only
+ * the least room, for a bar whose other parts fill it. Beside a side panel, whose tabs keep room as
+ * well, it gives way to a title already as short as BAR_TITLE lets it be.
+ */
+export function BarRoom({ fixed = false, className }: { fixed?: boolean; className?: string }) {
+  // A browser's page has no window to drag, so its bar keeps no room for that.
+  if (isWeb) return fixed ? null : <span className="flex-1" />
+  return (
+    <span
+      aria-hidden
+      data-bar-room=""
+      className={cn(
+        'app-region-drag self-stretch',
+        fixed ? 'w-(--bar-room) flex-none' : 'min-w-3 shrink grow basis-(--bar-room)',
+        className,
+      )}
+    />
   )
 }
 
@@ -313,6 +376,7 @@ export function SidebarToggle({ className }: { className?: string }) {
   const notices = shown ? null : summary
   const label = shown ? t('topBar.hideSidebar') : t('topBar.showSidebar')
   const sidebarShortcut = useFormattedShortcut('toggleSidebar')
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       tooltipDisabled={peeking}
@@ -329,7 +393,7 @@ export function SidebarToggle({ className }: { className?: string }) {
           ))}
         </>
       }
-      button={
+      {...draw(
         <button
           ref={button}
           type="button"
@@ -341,8 +405,16 @@ export function SidebarToggle({ className }: { className?: string }) {
           onPointerEnter={(event) => event.pointerType !== 'touch' && pointAtToggle()}
           onPointerLeave={leaveToggle}
           className={cn(TITLE_BUTTON, className)}
-        />
-      }
+        />,
+        {
+          id: 'sidebar',
+          place: 'left',
+          label,
+          pressed: shown,
+          mark: notices ? 'needs' : undefined,
+        },
+        (size = 16) => <Icon icon={SidebarLeftIcon} size={size} />,
+      )}
     >
       <Icon icon={SidebarLeftIcon} size={16} />
       {notices && (
