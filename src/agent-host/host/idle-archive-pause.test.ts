@@ -1,27 +1,20 @@
+import type { FSWatcher } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { IdleArchivePause, type UnreadSource } from './idle-archive-pause'
 
 function makeWatcher() {
   let closed = false
-  const listeners = new Map<string, (() => void)[]>()
+  const watcher: Pick<FSWatcher, 'close' | 'on'> = {
+    on: () => watcher as FSWatcher,
+    close: () => {
+      closed = true
+    },
+  }
   return {
     get closed() {
       return closed
     },
-    emit(event: string) {
-      for (const fn of listeners.get(event) ?? []) fn()
-    },
-    watcher: {
-      on(event: string, listener: () => void) {
-        const list = listeners.get(event) ?? []
-        list.push(listener)
-        listeners.set(event, list)
-        return this
-      },
-      close() {
-        closed = true
-      },
-    },
+    watcher,
   }
 }
 
