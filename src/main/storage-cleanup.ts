@@ -482,8 +482,6 @@ function isStaleVersion(version: string | null, currentVersion: string): boolean
 
 interface PendingDisposition {
   kind: 'skip' | 'all_stale' | 'per_file'
-  /** True when pending/ holds a valid staged installer newer than currentVersion. */
-  hasNewerPending: boolean
 }
 
 async function inspectPendingDir(
@@ -503,7 +501,7 @@ async function inspectPendingDir(
     false,
     failures,
   )
-  if (!safePending) return { kind: 'skip', hasNewerPending: false }
+  if (!safePending) return { kind: 'skip' }
   const infoPath = path.join(safePending, 'update-info.json')
   const infoStat = await safeLstat(infoPath, fsOps)
   if (infoStat && !infoStat.isSymbolicLink() && infoStat.isFile()) {
@@ -514,15 +512,15 @@ async function inspectPendingDir(
       const cachedVersion = fileName ? versionFromFilename(fileName) : null
       if (cachedVersion) {
         if (!isStaleVersion(cachedVersion, currentVersion)) {
-          return { kind: 'skip', hasNewerPending: true }
+          return { kind: 'skip' }
         }
-        return { kind: updateBusy ? 'skip' : 'all_stale', hasNewerPending: false }
+        return { kind: updateBusy ? 'skip' : 'all_stale' }
       }
     } catch {
       // Unparseable metadata falls back to per-file version/partial checks when idle.
     }
   }
-  return { kind: updateBusy ? 'skip' : 'per_file', hasNewerPending: false }
+  return { kind: updateBusy ? 'skip' : 'per_file' }
 }
 
 export function createStorageCleanupService(options: StorageCleanupOptions): AdminStorage {
@@ -843,16 +841,8 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
             continue
           }
           if (st.kind !== 'ok' || st.stats.isSymbolicLink() || !st.stats.isFile()) continue
-          // Keep macOS differential update baseline files (update.zip / current.blockmap).
-          if (
-            options.platform === 'win32' &&
-            name.toLowerCase() === 'installer.exe' &&
-            !updateBusy &&
-            !disposition.hasNewerPending
-          ) {
-            files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.stats.size })
-            continue
-          }
+          // Keep differential update baseline files: update.zip and current.blockmap on macOS, and
+          // the installed version's installer.exe on Windows.
           if (PARTIAL_EXT_RE.test(name) && !updateBusy) {
             files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.stats.size })
             continue

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -96,6 +96,20 @@ describe("our installers' names", () => {
     expect(() => readFileSync(path.join(cacheDir, 'pending', 'update-info.json'))).toThrow()
     expect(() => readFileSync(path.join(dmgFolder, 'Yuyu-Code-0.1.0-arm64.dmg'))).toThrow()
     expect(readFileSync(path.join(dmgFolder, 'Yuyu-Code-0.3.0-arm64.dmg'), 'utf8')).toBe('newer')
+  })
+
+  it('let an installed Windows update be cleaned up, but not the installer it leaves', async () => {
+    const cacheDir = tempDir()
+    // The installer keeps itself here, and the next update downloads only what differs from it.
+    write(path.join(cacheDir, 'installer.exe'), 'installed')
+    write(
+      path.join(cacheDir, 'pending', 'update-info.json'),
+      JSON.stringify({ fileName: 'Yuyu-Code-0.1.0-x64-setup.exe' }),
+    )
+    write(path.join(cacheDir, 'pending', 'Yuyu-Code-0.1.0-x64-setup.exe'), 'old')
+
+    await cleanupStaleUpdateCache({ platform: 'win32', currentVersion: '0.2.0', cacheDir, log })
+    expect(readdirSync(cacheDir)).toEqual(['installer.exe'])
   })
 
   it('let the Windows installer be looked for while it runs', () => {

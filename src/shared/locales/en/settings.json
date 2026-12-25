@@ -1724,7 +1724,7 @@
         },
         "staleUpdates": {
           "name": "Stale update installers",
-          "description": "Old downloaded installers and partial downloads already superseded by the current version. Pending updates stay intact."
+          "description": "Old downloaded installers and partial downloads already superseded by the current version. Pending updates stay intact, and so does the installer of the current version, which lets the next update download only what changed."
         },
         "searchIndex": {
           "name": "Full-text search index (search.db)",

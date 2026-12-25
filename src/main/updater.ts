@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { access, constants, stat } from 'node:fs/promises'
+import { access, constants, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { app, autoUpdater as squirrel, BrowserWindow, dialog, shell } from 'electron'
 import type { AppUpdater, CancellationToken, ProgressInfo, UpdateFileInfo } from 'electron-updater'
@@ -2987,8 +2987,6 @@ export class Updater {
         autoUpdater.disableWebInstaller = true
         this.loadedUpdater = autoUpdater
         this.applyInstallOnQuit(autoUpdater, settings)
-        // Releases carry no NSIS blockmap, so the Windows installer always downloads whole.
-        autoUpdater.disableDifferentialDownload = this.platform === 'win32'
         autoUpdater.on('checking-for-update', () => {
           if (this.staleCheck()) return
           this.dispatch({ type: 'checking', manual: this.manual })
@@ -3654,6 +3652,16 @@ export class Updater {
     cancellation: CancellationToken | null,
   ): Promise<void> {
     const { run, lastAvailable: version, lastFiles: files } = this
+    const windows = this.platform === 'win32'
+    const cacheDir =
+      this.deps.cacheDir ?? (process.env.VITEST ? null : updaterCacheDir(this.platform))
+    if (windows && cacheDir) {
+      // This is the block map of the version downloaded last, and installer.exe is the installed
+      // one, so they differ once an update waits for a restart. Without it, the updater asks the
+      // source for the block map of the running version.
+      await rm(join(cacheDir, 'current.blockmap'), { force: true }).catch(() => undefined)
+    }
+    const askedForParts = new Set<UpdateSource>()
     if (!run) {
       const stallMs = this.defaultStallMs()
       const result = await this.runDownloadAttempt(updater, cancellation, stallMs)
@@ -3679,6 +3687,12 @@ export class Updater {
           const { current: source, stallMs } = current
           // The provider resolves the files on this run's source.
           this.run = current
+          if (windows) {
+            // A download of the changed parts starts over each time, which a bad line may never let
+            // finish. The whole installer goes on from where it stopped, so it follows a failure.
+            updater.disableDifferentialDownload = askedForParts.has(source)
+            askedForParts.add(source)
+          }
           log.info(`Downloading the update from ${source.id} (${source.url})`)
           const result = await this.runDownloadAttempt(updater, cancellation, stallMs, options)
           if (result.ok) return { ok: true, value: undefined }
