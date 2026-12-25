@@ -1018,6 +1018,7 @@
     "merged": "它的改动已经在 {{base}} 里了。",
     "notMerged": "它的改动还没进 {{base}}，所以保留分支。",
     "conflict": "你查看之后工作树有了变化，请重新检查。",
+    "branchHeadChanged": "工作树已离开 {{commit}}，没有新建分支。",
     "checkAgain": "重新检查",
     "gitRefused": "Git 没能删除它：",
     "inUse": "如果有程序（比如编辑器或开发服务器）打开了这个文件夹里的文件，关掉它再试。",

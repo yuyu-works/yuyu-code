@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { GitStatus } from '@shared/git'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
+import { NewBranchForm } from '@renderer/features/git/git-dialogs'
 import { RemoveWorktreeDialog } from '@renderer/features/worktrees/remove-worktree-dialog'
 import {
   askRemoveWorktree,
@@ -17,6 +19,7 @@ import { seedStores, settle } from './fixtures'
 
 const TREE = '/Users/me/.kettu/worktrees/topic'
 const HEAD = 'abc1234'.padEnd(40, '0')
+const OTHER_HEAD = 'def5678'.padEnd(40, '0')
 
 // happy-dom rejects a promise nobody waits for when an animation is cancelled.
 MotionGlobalConfig.skipAnimations = true
@@ -53,11 +56,17 @@ const SWITCHED: GitStatus = {
 
 let answers: Inspected[] = []
 let switched: unknown[] = []
+let switchError: unknown = null
 
 function request(method: string, params: unknown): Promise<unknown> {
   if (method === 'worktrees.inspect') return Promise.resolve(answers.shift())
   if (method === 'git.switchBranch') {
     switched.push(params)
+    if (switchError !== null) {
+      const error = switchError
+      switchError = null
+      return Promise.reject(error)
+    }
     return Promise.resolve({ status: SWITCHED, log: '' })
   }
   return new Promise(() => {})
@@ -66,6 +75,7 @@ function request(method: string, params: unknown): Promise<unknown> {
 beforeEach(async () => {
   answers = []
   switched = []
+  switchError = null
   const api = window.kettu as unknown as Record<string, unknown>
   api.agents = new Proxy({} as Record<PropertyKey, unknown>, {
     get: (_target, key) => (key === 'request' ? request : () => () => {}),
@@ -106,6 +116,9 @@ describe.each([
     remove: 'Delete worktree',
     branch: 'New branch…',
     from: 'Starts from abc1234',
+    fromOther: 'Starts from def5678',
+    moved: 'The worktree moved away from abc1234, so no branch was created.',
+    checkAgain: 'Check again',
     name: 'Name',
     create: 'Create branch',
   },
@@ -117,6 +130,9 @@ describe.each([
     remove: '删除工作树',
     branch: '新建分支…',
     from: '从 abc1234 开始',
+    fromOther: '从 def5678 开始',
+    moved: '工作树已离开 abc1234，没有新建分支。',
+    checkAgain: '重新检查',
     name: '名称',
     create: '新建分支',
   },
@@ -145,11 +161,81 @@ describe.each([
     answers.push(inspected({ unpushed: 3, unsavedHead: true }))
     act(() => page.getByRole('button', { name: text.create }).click())
     await settle()
-    expect(switched).toEqual([{ projectPath: TREE, branch: 'fix/loose', create: true }])
+    expect(switched).toEqual([
+      { projectPath: TREE, branch: 'fix/loose', create: true, expectedHead: HEAD },
+    ])
 
     // With the commits on a branch it reads as ever, and the worktree can go.
     expect(root.textContent).not.toContain(text.loose)
     expect(root.textContent).toContain(text.after)
     expect(page.queryByRole('button', { name: text.remove })).not.toBeNull()
+  })
+
+  it('re-inspects and keeps deletion blocked when HEAD moved before branch creation (#1222)', async () => {
+    const { root, page } = await ask(
+      inspected({ unpushed: 3, unsavedHead: true, loose: { count: 2, head: HEAD } }),
+    )
+    act(() => page.getByRole('button', { name: text.branch }).click())
+    await settle()
+    fireEvent.change(page.getByLabelText(text.name), { target: { value: 'fix/loose' } })
+    switchError = Object.assign(new Error('HEAD moved'), { code: 'conflict' })
+    answers.push(
+      inspected({ unpushed: 3, unsavedHead: true, loose: { count: 2, head: OTHER_HEAD } }),
+    )
+    act(() => page.getByRole('button', { name: text.create }).click())
+    await settle()
+
+    expect(switched).toEqual([
+      { projectPath: TREE, branch: 'fix/loose', create: true, expectedHead: HEAD },
+    ])
+    expect(root.textContent).toContain(text.moved)
+    expect(root.textContent).toContain(text.loose)
+    expect(page.queryByRole('button', { name: text.remove })).toBeNull()
+
+    // Opening New branch again starts from the freshly inspected commit.
+    act(() => page.getByRole('button', { name: text.branch }).click())
+    await settle()
+    expect(root.textContent).toContain(text.fromOther)
+  })
+
+  it('blocks direct deletion after refusal even if the re-inspected HEAD has no loose commits (#1222)', async () => {
+    const { root, page } = await ask(
+      inspected({ unpushed: 2, unsavedHead: true, loose: { count: 2, head: HEAD } }),
+    )
+    act(() => page.getByRole('button', { name: text.branch }).click())
+    await settle()
+    fireEvent.change(page.getByLabelText(text.name), { target: { value: 'fix/loose' } })
+    switchError = Object.assign(new Error('HEAD moved'), { code: 'conflict' })
+    answers.push(inspected({ unpushed: 0 }))
+    act(() => page.getByRole('button', { name: text.create }).click())
+    await settle()
+
+    expect(root.textContent).toContain(text.moved)
+    expect(page.queryByRole('button', { name: text.remove })).toBeNull()
+    expect(page.queryByRole('button', { name: text.checkAgain })).not.toBeNull()
+  })
+
+  it('keeps the plain Git-pane NewBranchForm unchanged without expectedHead', async () => {
+    const view = render(
+      <TooltipProvider>
+        <Dialog open>
+          <DialogContent>
+            <NewBranchForm
+              status={{
+                projectPath: TREE,
+                head: { branch: 'main', oid: HEAD, detached: false },
+              }}
+              onClose={() => {}}
+            />
+          </DialogContent>
+        </Dialog>
+      </TooltipProvider>,
+    )
+    await settle()
+    fireEvent.change(view.getByLabelText(text.name), { target: { value: 'feat/plain' } })
+    act(() => view.getByRole('button', { name: text.create }).click())
+    await settle()
+
+    expect(switched).toEqual([{ projectPath: TREE, branch: 'feat/plain', create: true }])
   })
 })

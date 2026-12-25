@@ -68,6 +68,7 @@ export interface FailedOperation {
   /** git's or gh's output, or the host's message. */
   log: string
   busy: boolean
+  code?: string | null
 }
 
 /** A write to the repository, with what the host needs to run it. */
@@ -77,7 +78,7 @@ export type GitOperationRequest =
   | { kind: 'push'; remote: string; branch: string; tags?: string[] }
   | { kind: 'publishBranch'; remote: string; tags?: string[] }
   | { kind: 'publishRepo'; name: string; visibility: RepositoryVisibility }
-  | { kind: 'switch'; branch: string; create: boolean }
+  | { kind: 'switch'; branch: string; create: boolean; expectedHead?: string }
   | { kind: 'commit'; message: string; paths: string[] }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
   | { kind: 'stashPush'; message?: string; includeUntracked?: boolean }
@@ -1599,10 +1600,11 @@ export async function runGitOperation(
     receiveGitStatus(result.status)
     return result
   } catch (error) {
+    const code = errorCode(error)
     useGitStore.setState((s) => ({
       failed: {
         ...s.failed,
-        [projectPath]: { kind, log: errorMessage(error), busy: errorCode(error) === 'busy' },
+        [projectPath]: { kind, log: errorMessage(error), busy: code === 'busy', code },
       },
     }))
     return null
@@ -1663,6 +1665,7 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         projectPath,
         branch: request.branch,
         create: request.create,
+        ...(request.expectedHead === undefined ? {} : { expectedHead: request.expectedHead }),
       })
     case 'commit':
       return host('git.commitChanges', {

@@ -777,9 +777,13 @@ function RemoteLabel({ remote }: { remote: GitRemote }) {
 
 export function NewBranchForm({
   status,
+  expectedHead,
+  onConflict,
   onClose,
 }: {
   status: Pick<GitStatus, 'projectPath' | 'head'>
+  expectedHead?: string
+  onConflict?: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['git', 'common'])
@@ -796,13 +800,25 @@ export function NewBranchForm({
     setError(null)
     const done = await runStep(
       status.projectPath,
-      { kind: 'switch', branch: typed, create: true },
+      {
+        kind: 'switch',
+        branch: typed,
+        create: true,
+        ...(expectedHead === undefined ? {} : { expectedHead }),
+      },
       { quietFailure: true },
     )
     setBusy(false)
-    if (done) onClose()
-    else
-      setError(gitFailureText(useGitStore.getState().failed[status.projectPath], t('failure.busy')))
+    if (done) {
+      onClose()
+      return
+    }
+    const failed = useGitStore.getState().failed[status.projectPath]
+    if (failed?.code === 'conflict' && onConflict) {
+      onConflict()
+      return
+    }
+    setError(gitFailureText(failed, t('failure.busy')))
   }
 
   return (

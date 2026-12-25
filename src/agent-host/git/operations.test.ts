@@ -2134,3 +2134,171 @@ describe('pushed branch without upstream tracking (#7707)', () => {
     ).toBe(true)
   })
 })
+
+describe('switchBranch with expectedHead (#1222)', () => {
+  const cleanups: (() => Promise<void> | void)[] = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!()
+    }
+  })
+
+  async function makeDetachedFixture() {
+    const fixture = await createRepoFixture({ a: 'base\n' })
+    cleanups.push(() => fixture.cleanup())
+    const wt = path.join(fixture.root, 'wt')
+    gitSync(fixture.repo, 'worktree', 'add', '-q', '-b', 'wt-branch', wt)
+    const baseHead = gitSync(wt, 'rev-parse', 'HEAD')
+    gitSync(wt, 'checkout', '-q', '--detach')
+    await writeFile(path.join(wt, 'a'), 'loose-1\n')
+    gitSync(wt, 'add', 'a')
+    gitSync(wt, 'commit', '-q', '-m', 'loose 1')
+    await writeFile(path.join(wt, 'a'), 'loose-2\n')
+    gitSync(wt, 'add', 'a')
+    gitSync(wt, 'commit', '-q', '-m', 'loose 2')
+    const looseHead = gitSync(wt, 'rev-parse', 'HEAD')
+    return { fixture, wt, baseHead, looseHead }
+  }
+
+  it('refuses with conflict and leaves branches and working tree untouched when HEAD moved', async () => {
+    const { fixture, wt, baseHead, looseHead } = await makeDetachedFixture()
+    gitSync(wt, 'checkout', '-q', '--detach', baseHead)
+    await writeFile(path.join(wt, 'a'), 'dirty-on-base\n')
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    await expect(service.switchBranch(wt, 'fix/loose', true, looseHead)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+
+    expect(gitSync(wt, 'branch', '--list', 'fix/loose')).toBe('')
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
+    expect(await readFile(path.join(wt, 'a'), 'utf8')).toBe('dirty-on-base\n')
+  })
+
+  it('refuses atomically without gap when HEAD moves after status check and before branch creation', async () => {
+    const { fixture, wt, baseHead, looseHead } = await makeDetachedFixture()
+    let moved = false
+    const exec: Exec = async (file, args, opts) => {
+      if (!moved && file === 'git' && (args[0] === 'switch' || args[0] === 'update-ref')) {
+        moved = true
+        gitSync(wt, 'checkout', '-q', '--detach', baseHead)
+      }
+      return fixture.exec(file, args, opts)
+    }
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec })
+    cleanups.push(() => service.dispose())
+
+    await expect(service.switchBranch(wt, 'fix/race', true, looseHead)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+
+    expect(moved).toBe(true)
+    expect(gitSync(wt, 'branch', '--list', 'fix/race')).toBe('')
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
+  })
+
+  it('creates and switches to the branch at expectedHead in a linked worktree while keeping uncommitted edits', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+    const mainHeadBefore = gitSync(fixture.repo, 'symbolic-ref', 'HEAD')
+    await writeFile(path.join(wt, 'a'), 'dirty-on-loose\n')
+    await writeFile(path.join(wt, 'untracked.txt'), 'keep\n')
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    // Existing branch name fails without misclassifying as a HEAD conflict or moving HEAD.
+    await expect(service.switchBranch(wt, 'wt-branch', true, looseHead)).rejects.toThrow(
+      /already exists/i,
+    )
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(looseHead)
+
+    const result = await service.switchBranch(wt, 'fix/loose', true, looseHead)
+
+    expect(result.status.head).toEqual({ branch: 'fix/loose', oid: looseHead, detached: false })
+    expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/loose')
+    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/loose')).toBe(looseHead)
+    expect(gitSync(fixture.repo, 'symbolic-ref', 'HEAD')).toBe(mainHeadBefore)
+    expect(await readFile(path.join(wt, 'a'), 'utf8')).toBe('dirty-on-loose\n')
+    expect(await readFile(path.join(wt, 'untracked.txt'), 'utf8')).toBe('keep\n')
+  })
+
+  it('supports Git < 2.46 fallback (without symref-update) for match, race rejection, and switch rollback', async () => {
+    const { fixture, wt, baseHead, looseHead } = await makeDetachedFixture()
+    let mode: 'race-before-create' | 'race-before-switch' | 'normal' = 'race-before-create'
+    const fallbackExec: Exec = async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: unknown command: symref-update HEAD\n',
+          failure: null,
+          message: 'unknown command',
+        }
+      }
+      if (
+        mode === 'race-before-create' &&
+        file === 'git' &&
+        args[0] === 'update-ref' &&
+        opts.input?.includes('verify HEAD')
+      ) {
+        mode = 'normal'
+        gitSync(wt, 'checkout', '-q', '--detach', baseHead)
+      }
+      if (mode === 'race-before-switch' && file === 'git' && args[0] === 'rev-parse') {
+        mode = 'normal'
+        gitSync(wt, 'checkout', '-q', '--detach', baseHead)
+      }
+      return fixture.exec(file, args, opts)
+    }
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fallbackExec })
+    cleanups.push(() => service.dispose())
+
+    // 1. Race right before verify+create -> rejected atomically, no branch left behind.
+    await expect(service.switchBranch(wt, 'fix/fb-race', true, looseHead)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(gitSync(wt, 'branch', '--list', 'fix/fb-race')).toBe('')
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
+
+    // 2. Race right after verify+create and before switch -> deletes created branch and rejects.
+    gitSync(wt, 'checkout', '-q', '--detach', looseHead)
+    mode = 'race-before-switch'
+    await expect(
+      service.switchBranch(wt, 'fix/fb-rollback', true, looseHead),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(gitSync(wt, 'branch', '--list', 'fix/fb-rollback')).toBe('')
+    expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
+
+    // 3. Move back to looseHead and verify fallback succeeds when HEAD matches.
+    gitSync(wt, 'checkout', '-q', '--detach', looseHead)
+    await writeFile(path.join(wt, 'a'), 'dirty-fb\n')
+    const ok = await service.switchBranch(wt, 'fix/fb-ok', true, looseHead)
+    expect(ok.status.head).toEqual({ branch: 'fix/fb-ok', oid: looseHead, detached: false })
+    expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/fb-ok')).toBe(looseHead)
+    expect(await readFile(path.join(wt, 'a'), 'utf8')).toBe('dirty-fb\n')
+  })
+
+  it('keeps creating from current HEAD when expectedHead is omitted and rejects malformed commit ids', async () => {
+    const { fixture, wt, looseHead } = await makeDetachedFixture()
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    await expect(service.switchBranch(wt, 'fix/bad-oid', true, '--force')).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(
+      service.switchBranch(wt, 'fix/bad-oid', true, '0'.repeat(40)),
+    ).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    expect(gitSync(wt, 'branch', '--list', 'fix/bad-oid')).toBe('')
+
+    const normal = await service.switchBranch(wt, 'fix/normal', true)
+    expect(normal.status.head).toEqual({ branch: 'fix/normal', oid: looseHead, detached: false })
+  })
+})

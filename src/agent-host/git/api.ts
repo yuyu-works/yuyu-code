@@ -90,7 +90,12 @@ export interface GitServiceApi {
     visibility: RepositoryVisibility,
   ): Promise<GitOperation>
   /** `git switch` to a local branch, or a new one from HEAD; refused amid a merge or conflict. */
-  switchBranch(projectPath: string, branch: string, create: boolean): Promise<GitOperation>
+  switchBranch(
+    projectPath: string,
+    branch: string,
+    create: boolean,
+    expectedHead?: string,
+  ): Promise<GitOperation>
   /** Pushes a branch that has no upstream to `remote` under its own name, and tracks it. */
   publishBranch(projectPath: string, remote: string, tags?: string[]): Promise<GitOperation>
   /**

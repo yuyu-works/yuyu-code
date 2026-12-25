@@ -1134,6 +1134,7 @@
     "merged": "Its changes are already in {{base}}.",
     "notMerged": "Its changes aren’t in {{base}} yet, so the branch is kept.",
     "conflict": "The worktree changed since you looked. Check again.",
+    "branchHeadChanged": "The worktree moved away from {{commit}}, so no branch was created.",
     "checkAgain": "Check again",
     "gitRefused": "Git couldn’t remove it:",
     "inUse": "If a program such as an editor or a dev server has a file in this folder open, close it and try again.",

@@ -4491,8 +4491,9 @@ export interface HostContract {
     result: BranchGraphPage
   }
   // Switches to a local branch, or creates it from HEAD and switches to it.
+  // When `expectedHead` is set with `create: true`, refuses with `conflict` unless HEAD is still that commit.
   'git.switchBranch': {
-    params: { projectPath: string; branch: string; create: boolean }
+    params: { projectPath: string; branch: string; create: boolean; expectedHead?: string }
     result: GitOperation
   }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.

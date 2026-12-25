@@ -41,7 +41,7 @@ import type {
   GitServiceDeps,
   ToolCallOutcome,
 } from './api'
-import { HostError } from '../errors'
+import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { readBranches, readRemoteBranches, readRemotes, remotesFromConfigEntries } from './branches'
@@ -88,10 +88,12 @@ import { createKnownGitlabHostsReader, viewCurrentMergeRequest } from './glab'
 import type { GlabFailureReason } from './gitlab'
 import {
   assertRenameOldPathsSafe,
+  checkCommitOid,
   commitFiles,
   createdPullRequest,
   createPullRequest,
   discardFiles,
+  headChangedError,
   logOf,
   publishRepository,
   pull,
@@ -2556,8 +2558,17 @@ export function createGitService(
       })
     },
 
-    switchBranch(projectPath, branch, create) {
+    switchBranch(projectPath, branch, create, expectedHead) {
       return exclusive(projectPath, (status) => {
+        if (expectedHead !== undefined) {
+          if (!create) throw invalidParams('expectedHead requires create')
+          const expected = checkCommitOid(expectedHead)
+          checkWorkingTree(status)
+          if (status.head.oid?.toLowerCase() !== expected) {
+            throw headChangedError(expected)
+          }
+          return switchBranch(exec, status.projectPath, branch, create, expected)
+        }
         checkWorkingTree(status)
         return switchBranch(exec, status.projectPath, branch, create)
       })

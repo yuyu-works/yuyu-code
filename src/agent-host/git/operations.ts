@@ -7,12 +7,15 @@ import { join } from 'node:path'
 import {
   GITHUB_PULL_REQUEST_URL,
   isRepositoryName,
+  isValidBranchName,
+  isValidStashOid,
   isValidTagName,
   type ChangedFile,
   type ChangeTarget,
   type PullRequest,
   type RepositoryVisibility,
 } from '@shared/git'
+import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
 import { insideRoot } from './details'
 import {
@@ -110,13 +113,125 @@ function checkTagName(tag: string): string {
   return tag
 }
 
+const SYMREF_UPDATE_UNSUPPORTED_RE = /unknown command:\s*symref-update\b/i
+const HEAD_LOCK_MISMATCH_RE =
+  /cannot lock ref 'HEAD':\s*(?:is at .+ but expected|unable to resolve reference)/i
+const MULTIPLE_UPDATES_RE = /multiple updates for/i
+
+/** Validates a full commit OID (SHA-1 or SHA-256) and normalizes it to lowercase. */
+export function checkCommitOid(oid: string): string {
+  if (!isValidStashOid(oid) || /^0+$/.test(oid)) {
+    throw invalidParams('expectedHead must be a full commit id')
+  }
+  return oid.toLowerCase()
+}
+
+export function headChangedError(expected: string): HostError {
+  return new HostError('conflict', t('git.headChanged', { commit: expected.slice(0, 7) }))
+}
+
+async function readHeadOid(exec: Exec, cwd: string): Promise<string | null> {
+  const result = await exec('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], {
+    cwd,
+    timeoutMs: SWITCH_TIMEOUT_MS,
+  })
+  if (result.failure !== null || result.code !== 0) return null
+  const oid = result.stdout.trim().toLowerCase()
+  return isValidStashOid(oid) ? oid : null
+}
+
+async function createBranchAtExpectedHead(
+  exec: Exec,
+  cwd: string,
+  branch: string,
+  expected: string,
+): Promise<string> {
+  const checkedBranch = checkBranchName(branch)
+  if (!isValidBranchName(checkedBranch)) {
+    throw new Error(t('git.unusableBranch', { branch }))
+  }
+  const ref = `refs/heads/${checkedBranch}`
+  const reason = `checkout: moving from ${expected} to ${checkedBranch}`
+
+  const runUpdateRef = (input: string) =>
+    exec('git', ['update-ref', '--create-reflog', '-m', reason, '-z', '--stdin'], {
+      cwd,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+      input,
+    })
+
+  const throwUpdateFailure = async (result: ExecResult): Promise<never> => {
+    const log = logOf(result)
+    if (result.failure !== null) {
+      if (result.failure === 'timeout') {
+        throw new Error(
+          `git update-ref timed out after ${SWITCH_TIMEOUT_MS / 1000} s\n${log}`.trim(),
+        )
+      }
+      throw new Error(log || failureText(result))
+    }
+    if (HEAD_LOCK_MISMATCH_RE.test(log)) {
+      throw headChangedError(expected)
+    }
+    if ((await readHeadOid(exec, cwd)) !== expected) {
+      throw headChangedError(expected)
+    }
+    if (MULTIPLE_UPDATES_RE.test(log)) {
+      throw new Error(`fatal: a branch named '${checkedBranch}' already exists`)
+    }
+    throw new Error(log || failureText(result))
+  }
+
+  // Git >= 2.46 verifies HEAD, creates the branch, and attaches HEAD in one atomic transaction.
+  const atomic = await runUpdateRef(
+    `symref-update HEAD\0${ref}\0oid\0${expected}\0create ${ref}\0${expected}\0`,
+  )
+  if (atomic.failure === null && atomic.code === 0) {
+    return logOf(atomic)
+  }
+  if (atomic.failure !== null || !SYMREF_UPDATE_UNSUPPORTED_RE.test(logOf(atomic))) {
+    await throwUpdateFailure(atomic)
+  }
+
+  // Git < 2.46 fallback: atomically verify HEAD and create the branch, then attach HEAD safely.
+  const created = await runUpdateRef(`verify HEAD\0${expected}\0create ${ref}\0${expected}\0`)
+  if (created.failure !== null || created.code !== 0) {
+    await throwUpdateFailure(created)
+  }
+  if ((await readHeadOid(exec, cwd)) !== expected) {
+    await exec('git', ['update-ref', '-d', ref, expected], {
+      cwd,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+    })
+    throw headChangedError(expected)
+  }
+  try {
+    return await run(exec, cwd, 'git', ['switch', '--no-guess', checkedBranch], SWITCH_TIMEOUT_MS)
+  } catch (error) {
+    await exec('git', ['update-ref', '-d', ref, expected], {
+      cwd,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+    })
+    if ((await readHeadOid(exec, cwd)) !== expected) {
+      throw headChangedError(expected)
+    }
+    throw error
+  }
+}
+
 /** Switches to a local branch, never one made from a remote's, or creates one from HEAD. */
-export function switchBranch(
+export async function switchBranch(
   exec: Exec,
   cwd: string,
   branch: string,
   create: boolean,
+  expectedHead?: string,
 ): Promise<string> {
+  if (expectedHead !== undefined) {
+    if (!create) throw invalidParams('expectedHead requires create')
+    const expected = checkCommitOid(expectedHead)
+    return createBranchAtExpectedHead(exec, cwd, branch, expected)
+  }
   return run(
     exec,
     cwd,
