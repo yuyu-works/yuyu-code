@@ -758,10 +758,9 @@ class BotChangePresentationTest {
             .substringAfter("private fun BotChangeRequestBody(")
             .substringBefore("private fun GenUiRequestBody(")
         assertTrue("botGrantsMissingLookup(" in body)
-        assertTrue("refreshedTargetsOnce = true" in body)
-        assertTrue("h.refreshBotTargets()" in body)
-        assertTrue("refreshedSshOnce = true" in body)
-        assertTrue("h.refreshSshServers()" in body)
+        assertTrue("BotGrantLookupRefresher(" in body)
+        assertTrue("refreshBotTargets()" in body)
+        assertTrue("refreshSshServers()" in body)
     }
 
     @Test

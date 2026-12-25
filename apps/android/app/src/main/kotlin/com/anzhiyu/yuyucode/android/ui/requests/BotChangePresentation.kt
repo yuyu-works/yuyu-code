@@ -447,14 +447,14 @@ internal fun buildBotChangePresentation(
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Model"),
                 beforeText = null,
-                afterText = visibleRequestText(model),
+                afterText = visibleRequestSingleLine(model),
             )
         }
         after.effort?.takeIf { it.isNotBlank() }?.let { effort ->
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Effort"),
                 beforeText = null,
-                afterText = visibleRequestText(effort),
+                afterText = visibleRequestSingleLine(effort),
             )
         }
         if (after.limits != BotLimits.STANDARD) {
@@ -539,15 +539,15 @@ internal fun buildBotChangePresentation(
         if (before.model != after.model) {
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Model"),
-                beforeText = visibleRequestText(before.model?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
-                afterText = visibleRequestText(after.model?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
+                beforeText = visibleRequestSingleLine(before.model?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
+                afterText = visibleRequestSingleLine(after.model?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
             )
         }
         if (before.effort != after.effort) {
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Effort"),
-                beforeText = visibleRequestText(before.effort?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
-                afterText = visibleRequestText(after.effort?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
+                beforeText = visibleRequestSingleLine(before.effort?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
+                afterText = visibleRequestSingleLine(after.effort?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
             )
         }
         if (before.limits != after.limits) {

@@ -4643,20 +4643,14 @@ private fun BotChangeRequestBody(
     val grantLookup = remember(hostState, pairedHosts) { BotGrantLookup.from(hostState, pairedHosts) }
     val allCardGrants = remember(entry) { entry.bot.grants.orEmpty() + entry.before?.grants.orEmpty() }
     val missingLookup = remember(allCardGrants, grantLookup) { botGrantsMissingLookup(allCardGrants, grantLookup) }
-    var refreshedTargetsOnce by remember(request.id, host?.id) { mutableStateOf(false) }
-    var refreshedSshOnce by remember(request.id, host?.id) { mutableStateOf(false) }
-    LaunchedEffect(request.id, host?.id, host?.isOnline, missingLookup.needsBotTargets, missingLookup.needsSshServers) {
-        val h = host ?: return@LaunchedEffect
-        if (!h.isOnline) return@LaunchedEffect
-        if (missingLookup.needsBotTargets && !refreshedTargetsOnce) {
-            refreshedTargetsOnce = true
-            h.refreshBotTargets()
-        }
-        if (missingLookup.needsSshServers && !refreshedSshOnce) {
-            refreshedSshOnce = true
-            h.refreshSshServers()
-        }
-    }
+    BotGrantLookupRefresher(
+        cardKey = request.id,
+        hostId = host?.id,
+        isOnline = host?.isOnline == true,
+        missingLookup = missingLookup,
+        onRefreshBotTargets = { host?.refreshBotTargets() ?: Result.failure<Unit>(IllegalStateException("Host unavailable")) },
+        onRefreshSshServers = { host?.refreshSshServers() ?: Result.failure<Unit>(IllegalStateException("Host unavailable")) },
+    )
     val presentation = remember(entry, grantLookup) { buildBotChangePresentation(entry, grantLookup) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4758,7 +4752,7 @@ private fun BotChangeRequestBody(
 
         if (presentation.toolRows.isNotEmpty()) {
             val maxTools = 4
-            var showAllTools by remember(request.id, presentation.toolRows) { mutableStateOf(false) }
+            var showAllTools by rememberBotChangeListExpanded(request.id, entry)
             RegisterRequestFold(folded = presentation.toolRows.size > maxTools && !showAllTools) {
                 showAllTools = true
             }
@@ -4825,7 +4819,7 @@ private fun BotChangeRequestBody(
 
         if (presentation.grantDiffRows.isNotEmpty()) {
             val maxGrantDiffs = 4
-            var showAllGrantDiffs by remember(request.id, presentation.grantDiffRows) { mutableStateOf(false) }
+            var showAllGrantDiffs by rememberBotChangeListExpanded(request.id, entry)
             RegisterRequestFold(folded = presentation.grantDiffRows.size > maxGrantDiffs && !showAllGrantDiffs) {
                 showAllGrantDiffs = true
             }
@@ -4936,7 +4930,7 @@ private fun BotChangeRequestBody(
         }
 
         if (presentation.showCreateGrantsList && presentation.createGrantRows.isNotEmpty()) {
-            var showAllGrants by remember(request.id, presentation.createGrantRows) { mutableStateOf(false) }
+            var showAllGrants by rememberBotChangeListExpanded(request.id, entry)
             RegisterRequestFold(folded = presentation.createGrantRows.size > 4 && !showAllGrants) { showAllGrants = true }
             val visibleGrants = if (showAllGrants) presentation.createGrantRows else presentation.createGrantRows.take(4)
             Column(
