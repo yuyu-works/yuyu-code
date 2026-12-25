@@ -460,7 +460,7 @@ function ownLocaleEntry(
   locale: string | undefined,
 ): WorkflowLocale | undefined {
   if (locales === undefined || locale === undefined || locale.length === 0) return undefined;
-  return pickLocaleEntry<WorkflowLocale>(locales, locale) ?? undefined;
+  return pickLocaleEntry<WorkflowLocale>(locales, locale, true) ?? undefined;
 }
 
 function ownOutcomeStepMap(

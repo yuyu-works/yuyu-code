@@ -708,11 +708,12 @@ function closestLocaleCandidate<T>(
 
 /**
  * Picks a locale entry in the desktop `pickLocalized` fallback order:
- * exact tag (case/underscore-insensitive) -> same language (same script first) -> English -> null.
+ * exact tag (case/underscore-insensitive) -> same language (same script first) -> optional English -> null.
  */
 export function pickLocaleEntry<T>(
   locales: Record<string, T> | null | undefined,
   language: string | undefined,
+  fallbackToEnglish: boolean = true,
 ): T | null {
   if (locales === null || locales === undefined || language === undefined) return null;
   const wanted = parseLocaleTag(language);
@@ -746,7 +747,7 @@ export function pickLocaleEntry<T>(
   const sameLanguage = closestLocaleCandidate<T>(candidates, wanted);
   if (sameLanguage !== null) return sameLanguage.value;
 
-  if (wanted.language !== 'en') {
+  if (fallbackToEnglish && wanted.language !== 'en') {
     const english = closestLocaleCandidate<T>(candidates, {
       normalized: 'en',
       language: 'en',
@@ -764,7 +765,7 @@ export function resolveMarketplaceLocalizedText(
   locales: Record<string, MarketplaceLocalizedCopy>,
   language: string,
 ): MarketplaceLocalizedText {
-  const picked = pickLocaleEntry(locales, language);
+  const picked = pickLocaleEntry(locales, language, false);
   const localizedName = picked !== null && picked.name !== undefined && picked.name.trim().length > 0
     ? picked.name.trim()
     : name;
