@@ -12,7 +12,7 @@ import type {
   BotWorkspaceEntry, BotWorkspaceFileContent, BotWorkspaceList, BranchList, BuiltReportResult, ClaudeSettings,
   CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
-  DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult,
+  DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult, FileDiffTooLargeReason,
   DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState,
@@ -42,7 +42,7 @@ import type {
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
-  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
   parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
@@ -268,6 +268,8 @@ export interface GitFileDiffResult {
   newText?: string;
   binary: boolean;
   tooLarge: boolean;
+  patch?: string;
+  tooLargeReason?: FileDiffTooLargeReason;
 }
 
 export interface GitPullRequestDetail {
@@ -1195,6 +1197,9 @@ function mapGitFileDiff(value: unknown): GitFileDiffResult {
   };
   if (typeof raw.oldText === 'string') res.oldText = raw.oldText;
   if (typeof raw.newText === 'string') res.newText = raw.newText;
+  if (typeof raw.patch === 'string' && raw.patch.length > 0) res.patch = raw.patch;
+  const reason = normalizeFileDiffTooLargeReason(raw.tooLargeReason);
+  if (reason !== undefined) res.tooLargeReason = reason;
   return res;
 }
 

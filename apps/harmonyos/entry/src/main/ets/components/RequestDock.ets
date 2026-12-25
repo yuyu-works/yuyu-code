@@ -1533,6 +1533,7 @@ export struct RequestDock {
             diff: permissionDiffs(this.current()!.entry!.permission!)[0],
             palette: this.approvalPalette(),
             textSizeIndex: this.textSizeIndex,
+            language: this.lang,
           });
         }
         .width('100%')
@@ -1550,7 +1551,7 @@ export struct RequestDock {
         Scroll() {
           Column({ space: 8 }) {
             ForEach(permissionDiffs(this.current()!.entry!.permission!), (diff: DiffFile, idx: number) => {
-              DiffBlock({ diff, palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex });
+              DiffBlock({ diff, palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex, language: this.lang });
             }, (diff: DiffFile, idx: number): string => `dock-diff-${diff.path}:${idx}`);
           }
           .width('100%');

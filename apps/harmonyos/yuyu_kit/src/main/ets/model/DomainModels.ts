@@ -432,6 +432,7 @@ export interface DiffLine {
   oldLine?: number;
   newLine?: number;
   text: string;
+  noNewline?: boolean;
 }
 
 export interface DiffFile {

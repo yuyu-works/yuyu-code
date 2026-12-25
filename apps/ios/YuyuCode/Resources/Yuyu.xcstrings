@@ -15858,6 +15858,50 @@
           }
         }
       }
+    },
+    "File exceeds 1 MB — showing changed hunks only.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件超过 1 MB，仅展示变更片段。"
+          }
+        }
+      }
+    },
+    "The diff exceeds the 256 KB preview limit.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次改动超过 256 KB 预览上限。"
+          }
+        }
+      }
+    },
+    "This change includes lines over 4,000 characters, such as a minified file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此更改包含超过 4,000 字符的超长单行（如压缩文件）。"
+          }
+        }
+      }
+    },
+    "Show more (%lld lines left)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示更多（剩余 %lld 行）"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

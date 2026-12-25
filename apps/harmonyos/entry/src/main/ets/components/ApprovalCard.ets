@@ -385,7 +385,7 @@ export struct ApprovalCard {
       Scroll() {
         Column({ space: 12 }) {
           ForEach(this.allDiffs(), (diff: DiffFile, idx: number) => {
-            DiffBlock({ diff, palette: (this.request.resolvedOptionId !== undefined ? this.palette : this.approvalPalette()), textSizeIndex: this.textSizeIndex });
+            DiffBlock({ diff, palette: (this.request.resolvedOptionId !== undefined ? this.palette : this.approvalPalette()), textSizeIndex: this.textSizeIndex, language: this.strings.language });
           }, (diff: DiffFile, idx: number): string => `${diff.path}:${idx}`);
         }
         .width('100%')
@@ -434,7 +434,7 @@ export struct ApprovalCard {
                 .width('100%');
             }
             ForEach(this.allDiffs(), (diff: DiffFile, idx: number) => {
-              DiffBlock({ diff, palette: this.palette, textSizeIndex: this.textSizeIndex });
+              DiffBlock({ diff, palette: this.palette, textSizeIndex: this.textSizeIndex, language: this.strings.language });
             }, (diff: DiffFile, idx: number): string => `settled-${diff.path}:${idx}`);
             if (this.request.toolOutput !== undefined && this.request.toolOutput.length > 0) {
               MarkdownText({
@@ -502,7 +502,7 @@ export struct ApprovalCard {
 
               if (this.hasHiddenDiff()) {
                 Column() {
-                  DiffBlock({ diff: this.allDiffs()[0], palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex });
+                  DiffBlock({ diff: this.allDiffs()[0], palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex, language: this.strings.language });
                 }
                 .width('100%')
                 .constraintSize({ maxHeight: 190 })
@@ -510,7 +510,7 @@ export struct ApprovalCard {
               } else {
                 Column({ space: 8 }) {
                   ForEach(this.allDiffs(), (diff: DiffFile, idx: number) => {
-                    DiffBlock({ diff, palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex });
+                    DiffBlock({ diff, palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex, language: this.strings.language });
                   }, (diff: DiffFile, idx: number): string => `open-${diff.path}:${idx}`);
                 }
                 .width('100%');
