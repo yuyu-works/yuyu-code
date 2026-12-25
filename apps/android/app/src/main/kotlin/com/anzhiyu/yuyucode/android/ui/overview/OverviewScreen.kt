@@ -220,8 +220,16 @@ fun OverviewScreen(
         groupOverviewDecisions(filteredReviewItems) { it.group }
     }
 
-    val liveJobs = remember(scopedHostPairs, requestSnapshot.routinesByHost) {
-        buildOverviewLiveJobs(scopedHostPairs, requestSnapshot.routinesByHost)
+    val allHostPairs = remember(ui.hosts, allHostStates) {
+        ui.hosts.mapNotNull { host -> allHostStates[host.id]?.let { host to it } }
+    }
+    val liveJobs = remember(scopedHostPairs, allHostPairs, effectiveHostFilter, requestSnapshot.routinesByHost) {
+        buildOverviewLiveJobs(
+            scopedHosts = scopedHostPairs,
+            routinesByHost = requestSnapshot.routinesByHost,
+            allHosts = allHostPairs,
+            hostFilter = effectiveHostFilter,
+        )
     }
     val runningJobsCount = remember(liveJobs) { runningLiveJobs(liveJobs).size }
     val teams = app.teamsOn(ui.activeInstance)?.teams.orEmpty()

@@ -15,6 +15,7 @@ import {
   botRequestCanArchive,
   botRequestOneLineError,
   botRequestSummary,
+  botTodayCount,
   buildBotTaskSections,
   containsArtifactLink,
   groupDoneBotRequestsByChat,
@@ -36,7 +37,7 @@ import type {
   BotView,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import { botHandoffAskedIn, isBotHandoffCutOff } from '../state/BotHelpers';
+import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
 import { discardQuestion } from '../state/WorktreeQuestions';
 import type { ThemePalette } from '../theme/Palette';
@@ -1413,6 +1414,10 @@ export struct BotTasksView {
     return this.store.botHandoffTasks(this.bot);
   }
 
+  private todayDisplayCount(): number {
+    return botTodayCount(this.sections()) + botHandoffTodayCount(this.handoffs());
+  }
+
   private needsYouTotal(): number {
     return this.grantAsks().length + this.channelReplies().length + this.sections().needsYou.length +
       this.handoffs().needsYou.length;
@@ -1560,7 +1565,7 @@ export struct BotTasksView {
             .replace('{used}', String(this.bot.todayCount))
             .replace('{max}', String(this.bot.limits.maxDaily))
           : botV2Strings(this.lang).todayUsageUnlimited
-            .replace('{used}', String(this.bot.todayCount)))
+            .replace('{used}', String(this.todayDisplayCount())))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.bot.limits.maxDaily !== null && this.bot.todayCount >= this.bot.limits.maxDaily
@@ -2132,7 +2137,7 @@ export struct BotTasksView {
           Column({ space: 0 }) {
             Row({ space: 8 }) {
               Text(botV2Strings(this.lang).todayAndWorkingSummary
-                .replace('{today}', String(this.bot.todayCount + this.handoffs().todayDone.length))
+                .replace('{today}', String(this.todayDisplayCount()))
                 .replace('{working}', String(this.store.botPageActiveCount(this.bot))))
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)

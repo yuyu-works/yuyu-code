@@ -13,6 +13,7 @@ import {
   botMemoryScope,
   botRequestAwaitsDeliveryAction,
   botSpaceTotalFileCount,
+  botTodayCount,
   buildBotTaskSections,
   canWriteMemoryLayer,
   defaultBotChat,
@@ -45,11 +46,12 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { loadStoredStringPref, writeAppearancePref } from '../state/AppearancePrefs';
-import { botHandoffAskedIn, isBotHandoffCutOff } from '../state/BotHelpers';
+import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
+import { sessionStrings } from '../theme/SessionStrings';
 import {
   botChatDisplayTitle,
   botV2Strings,
@@ -712,7 +714,7 @@ export struct BotAVSegmentPreview {
 
       this.FooterAllRow(
         botV2Strings(this.lang).todayAndWorkingSummary
-          .replace('{today}', String(this.bot.todayCount + this.handoffs().todayDone.length))
+          .replace('{today}', String(botTodayCount(this.taskSections()) + botHandoffTodayCount(this.handoffs())))
           .replace('{working}', String(this.store.botPageActiveCount(this.bot))),
         'tasks',
       );
@@ -1257,11 +1259,13 @@ export struct BotChatSwitcherSheet {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  @Prop canFindCurrent: boolean = false;
 
   onDismiss: () => void = () => {};
   onSelectChat: (chatId: string) => void = () => {};
   onNewChat: () => void = () => {};
   onOpenArchived: () => void = () => {};
+  onFindCurrent: () => void = () => {};
   onRenameCurrent: () => void = () => {};
   onSetDefaultCurrent: () => void = () => {};
   onArchiveCurrent: () => void = () => {};
@@ -1501,6 +1505,23 @@ export struct BotChatSwitcherSheet {
                 .padding({ left: 4, top: 6 });
 
               Column({ space: 0 }) {
+                if (this.canFindCurrent) {
+                  Row({ space: 10 }) {
+                    YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink2 });
+                    Text(sessionStrings(this.lang).findInSession)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink)
+                      .layoutWeight(1);
+                  }
+                  .width('100%')
+                  .padding(12)
+                  .onClick((): void => {
+                    this.onDismiss();
+                    this.onFindCurrent();
+                  });
+                  Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 37 });
+                }
+
                 Row({ space: 10 }) {
                   YuyuIcon({ icon: 'edit', iconSize: 15, tint: this.palette.ink2 });
                   Text(botV2Strings(this.lang).renameChat)

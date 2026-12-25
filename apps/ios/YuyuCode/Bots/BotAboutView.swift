@@ -163,7 +163,11 @@ struct BotAboutView: View {
         ? String(localized: "\(waiting) need you")
         : working > 0
           ? String(localized: "\(working) working")
-          : bot.map { String(localized: "\($0.todayCount + host.handedOut(by: $0).todayDone.count) today") },
+          : bot.map {
+            let today = BotTaskSections.build(from: host.requests(forBot: $0.id)).todayCount()
+              + host.handedOut(by: $0).todayCount()
+            return String(localized: "\(today) today")
+          },
       warm: waiting > 0, .tasks)
     tile("Memory", .idea, memory, warm: false, .memory)
     tile("Files", .folder, space.map { $0.totalFileCount.formatted(.number) }, warm: false, .space)

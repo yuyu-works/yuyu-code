@@ -81,7 +81,7 @@ struct BotTasksView: View {
           BotListHeader(title: Text("Last 7 days"), count: 0) { allDone(current.weekCount) }
         }
       }
-      let today = max(bot.todayCount, current.todayDone.count) + handed.todayDone.count
+      let today = current.todayCount() + handed.todayCount()
       BotListFooter(
         text: Text("\(today) today · \(BotDisplay.workingCount(bot, on: host)) working")
       ) {
