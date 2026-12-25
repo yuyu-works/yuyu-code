@@ -101,6 +101,7 @@ import { clearSessionOutputsCache } from '@renderer/features/sidebar/use-outputs
 import {
   hostAgentChanged,
   hostAgentRemoved,
+  receiveSignInAuthorized,
   receiveSignInLink,
   useAgentsStore,
 } from '@renderer/stores/agents'
@@ -497,6 +498,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'agents.signInLink':
       receiveSignInLink(hostId, event.agentId, event.url, event.signInId, event.deviceCode)
+      return
+    case 'agents.signInAuthorized':
+      receiveSignInAuthorized(hostId, event.agentId, event.signInId)
       return
     case 'routine.changed':
       useRoutinesStore.getState().receive(event.routine, hostId)

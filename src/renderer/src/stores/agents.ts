@@ -549,6 +549,10 @@ export interface StartedSignIn {
   methodId: string
   deviceCode?: string
   page: string | null
+  /** The callback pasted here: a sign-in takes only one, so a refused one ends in a new sign-in. */
+  callback?: 'sent' | 'refused'
+  /** The user signed in, and only the account is still to be read. Older hosts do not say so. */
+  authorized?: boolean
   cancelled: boolean
 }
 
@@ -576,38 +580,54 @@ function setStarted(
 }
 
 /**
- * Signs an agent in with one of its own methods. A page it hands over opens on this device; false
- * when the sign-in was cancelled here.
+ * Signs an agent in with one of its own methods. A page it hands over opens on this device.
+ * `signedIn` runs once it went through, before `useStartedSignIn` lets go of it, so that a view
+ * changes over in one frame. A sign-in cancelled here ends without an error.
  */
 export async function signInAgent(
   hostId: string | null,
   agentId: AgentId,
   methodId: string,
-): Promise<boolean> {
+  signedIn?: () => void,
+): Promise<void> {
   const key = signInKey(hostId, agentId)
   const signInId = crypto.getRandomValues(new Uint32Array(4)).join('-')
   setStarted(key, () => ({ hostId, agentId, signInId, methodId, page: null, cancelled: false }))
   try {
     await hostAt(hostId, 'agents.authenticate', { agentId, methodId, signInId })
-    return true
+    signedIn?.()
   } catch (e) {
     const current = useStartedSignIns.getState().started[key]
-    if (current?.signInId !== signInId || current.cancelled) return false
+    if (current?.signInId !== signInId || current.cancelled) return
     throw e
   } finally {
     setStarted(key, (current) => (current?.signInId === signInId ? null : (current ?? null)))
   }
 }
 
+/** Codex mostly ends a sign-in whose callback it refuses, which then says so itself. */
+const SIGN_IN_END_MS = 500
+
 /** The user confirmed a matching callback. Never store it in the sign-in state. */
 export async function submitCodexCallback(
   started: StartedSignIn,
   callbackUrl: string,
-): Promise<boolean> {
+): Promise<void> {
   const { hostId, agentId, signInId } = started
-  const current = useStartedSignIns.getState().started[signInKey(hostId, agentId)]
-  if (current !== started || current.cancelled || current.methodId !== 'chat-gpt') return false
-  return hostAt(hostId, 'agents.submitCodexCallback', { agentId, signInId, callbackUrl })
+  const key = signInKey(hostId, agentId)
+  const current = useStartedSignIns.getState().started[key]
+  if (current !== started || current.cancelled || current.methodId !== 'chat-gpt') return
+  const mark = (callback: StartedSignIn['callback']) =>
+    setStarted(key, (now) => (now?.signInId === signInId ? { ...now, callback } : (now ?? null)))
+  mark('sent')
+  const taken = await hostAt(hostId, 'agents.submitCodexCallback', {
+    agentId,
+    signInId,
+    callbackUrl,
+  }).catch(() => false)
+  if (taken) return
+  await new Promise((resolve) => setTimeout(resolve, SIGN_IN_END_MS))
+  mark('refused')
 }
 
 /** Stops the agent's sign-in this window started. */
@@ -670,6 +690,17 @@ export function receiveSignInLink(
   if (protocol !== 'https:' && protocol !== 'http:') return
   setStarted(key, () => ({ ...current, page: url }))
   openSignInPage(url)
+}
+
+/** The sign-in this window started went through, and the host reads its account. */
+export function receiveSignInAuthorized(
+  hostId: string | null,
+  agentId: AgentId,
+  signInId?: string,
+): void {
+  const key = signInKey(hostId, agentId)
+  if (!signInId || useStartedSignIns.getState().started[key]?.signInId !== signInId) return
+  setStarted(key, (current) => (current ? { ...current, authorized: true } : null))
 }
 
 /** Opens a sign-in page in a new tab of the browser, the system's on the desktop. */
