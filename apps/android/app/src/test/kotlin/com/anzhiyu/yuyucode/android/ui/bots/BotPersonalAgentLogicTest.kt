@@ -17,6 +17,8 @@ import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
 import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
 import com.anzhiyu.yuyucode.kit.model.BotHandoffView
+import com.anzhiyu.yuyucode.kit.model.BotLimits
+import com.anzhiyu.yuyucode.kit.model.BotPermissionCapInfo
 import com.anzhiyu.yuyucode.kit.model.BotReassignRef
 import com.anzhiyu.yuyucode.kit.model.BotReassignResult
 import com.anzhiyu.yuyucode.kit.model.BotReceiptEntry
@@ -651,5 +653,26 @@ class BotPersonalAgentLogicTest {
         assertEquals(own, botProjectsChipText(finance.copy(authorizedHosts = listOf(BotAuthorizedHost(hostId = "h1")))))
         assertEquals(own, botProjectsChipText(finance.copy(targetMode = BotTargetMode.Selected)))
         assertEquals(YuyuStrings.t("This computer"), botProjectsChipText(finance.copy(targetMode = BotTargetMode.Local)))
+    }
+
+    @Test
+    fun quickDispatchCapSummary_hidesTodayWhenNoDailyLimitAndKeepsHostCountWhenLimited() {
+        val unlimited = bot("b-unlim", "Helper").copy(
+            todayCount = 7,
+            limits = BotLimits(maxDaily = null, timeLimitMinutes = 15),
+        )
+        val unlimitedCap = BotPermissionCapInfo(unlimited)
+        val unlimitedText = formatQuickDispatchCapSummary(unlimitedCap)
+        assertEquals(
+            "${YuyuStrings.t(unlimitedCap.canonicalLevelTitle)} · ${YuyuStrings.tf("%lldm limit", 15L)}",
+            unlimitedText,
+        )
+
+        val limited = unlimited.copy(limits = BotLimits(maxDaily = 20, timeLimitMinutes = null))
+        val limitedCap = BotPermissionCapInfo(limited)
+        assertEquals(
+            "${YuyuStrings.t(limitedCap.canonicalLevelTitle)} · ${YuyuStrings.tf("%lld/%lld today", 7L, 20L)}",
+            formatQuickDispatchCapSummary(limitedCap),
+        )
     }
 }
