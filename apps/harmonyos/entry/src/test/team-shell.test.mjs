@@ -199,11 +199,17 @@ test('the inbox counts the devices that wait with everything else, wherever its 
     // The approval opens over the inbox and leaves the underlying computer view in place.
     press(page, 'overview');
     says();
-    overview.onOpenTeam(teamId, requestId);
+    overview.onOpenWaiting(teamId, requestId);
     assert.equal(page.teamStep?.id, `device ${requestId}`);
     assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
     assert.equal(page.onBackPress(), true);
     assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
+    // A device that somebody has seen to is told of among the members, where nothing is to be approved any more.
+    overview.onOpenTeam(teamId);
+    assert.equal(page.teamStep, null);
+    assert.deepEqual(page.navStack.map(({ kind, teamPage }) => [kind, teamPage]),
+      [['overview', undefined], ['team_page', 'members']]);
+    assert.equal(page.onBackPress(), true);
     assert.equal(page.onBackPress(), true);
     assert.equal(count(name), 1);
   }

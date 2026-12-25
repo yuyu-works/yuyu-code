@@ -2904,7 +2904,8 @@ struct Index {
         onOpenDetail: (rowId: string, hId: string): void => {
           this.openOverviewDetail(rowId, hId);
         },
-        onOpenTeam: (teamId: string, requestId: string): void => this.openWaitingDevice(teamId, requestId),
+        onOpenTeam: (teamId: string): void => this.openTeamPage(teamId, 'members'),
+        onOpenWaiting: (teamId: string, requestId: string): void => this.openWaitingDevice(teamId, requestId),
         onOpenUsage: (): void => {
           this.popRoute();
           this.switchToTab(3);
