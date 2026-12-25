@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentsApi, HostMethod, HostRequestParams, HostResult } from '@shared/agent-host'
-import type { CommunityDirectory } from '@shared/market-community'
+import type { CommunityDirectory, CommunityItem } from '@shared/market-community'
 import type { MarketCatalog, MarketSkills } from '@shared/marketplace'
 import { DYNAMIC_ISLAND_PLUGIN_ID, type NativePluginRecord } from '@shared/native-plugins'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -92,8 +92,48 @@ interface MockOptions {
   locale: 'en' | 'zh-CN'
   catalog: MarketCatalog
   community: CommunityDirectory
+  communityHandler?: (params: HostRequestParams<'market.community'>) => Promise<CommunityDirectory>
   skills?: MarketSkills
   nativePlugins?: NativePluginRecord[]
+}
+
+function sampleCommunityItem(
+  kind: 'theme' | 'avatar-pack',
+  id: string,
+  name: string,
+): CommunityItem {
+  return {
+    id,
+    handle: 'yuyu',
+    slug: id,
+    name,
+    kind,
+    description: `${name} description`,
+    visibility: 'public',
+    official: true,
+    version: '1.0.0',
+    installs: 10,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...(kind === 'avatar-pack'
+      ? {
+          avatarPack: {
+            avatarCount: 1,
+            states: ['idle', 'working', 'needs', 'paused', 'done'],
+            previews: [],
+          },
+        }
+      : {
+          theme: {
+            modes: ['light', 'dark'],
+            preview: {
+              light: { bg: '#ffffff', panel: '#f4f4f5', accent: '#2563eb', text: '#111827' },
+            },
+            parts: [],
+            contrast: {},
+            css: false,
+          },
+        }),
+  }
 }
 
 function setupMarketMocks(options: MockOptions) {
@@ -144,7 +184,9 @@ function setupMarketMocks(options: MockOptions) {
   })
 
   const catalogCalls = vi.fn(async () => options.catalog)
-  const communityCalls = vi.fn(async () => options.community)
+  const communityCalls = vi.fn(async (params: HostRequestParams<'market.community'>) =>
+    options.communityHandler ? options.communityHandler(params) : options.community,
+  )
   const skillsResult: MarketSkills = options.skills ?? {
     catalog: [],
     own: [],
@@ -156,7 +198,8 @@ function setupMarketMocks(options: MockOptions) {
     [K in HostMethod]?: (params: HostRequestParams<K>) => Promise<HostResult<K>>
   } = {
     'market.catalog': async () => catalogCalls(),
-    'market.community': async () => communityCalls(),
+    'market.community': async (params) => communityCalls(params),
+    'avatarPacks.list': async () => ({ packs: [] }),
     'market.communityFeatured': async () => [],
     'market.communityInstalled': async () => ({ plugins: [], standings: {} }),
     'market.skills': async () => skillsResult,
@@ -362,6 +405,122 @@ describe.each(['en', 'zh-CN'] as const)(
         expect(view.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
         cleanup()
       }
+    })
+    it('distinguishes loading, failed, partial failure, and truly empty Bot avatar packs on Appearance', async () => {
+      const emptyDiscoverText = isZh
+        ? '市场暂未上架 Bot 头像包'
+        : 'No Marketplace Bot avatar packs published yet'
+      const sampleTheme = sampleCommunityItem('theme', 'sunset-theme', 'Sunset Theme')
+      const sampleAvatarPack = sampleCommunityItem('avatar-pack', 'fox-pack', 'Fox Pack')
+
+      // 1. Both theme and avatar-pack fail offline: never claim empty, top Retry reloads both.
+      const bothFail = setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: null, error: null },
+        community: { signedIn: false, items: [], yours: [], next: null, error: communityRawError },
+      })
+      const view1 = render(<MarketplacePage item={null} tab="themes" />)
+      await settle()
+      expect(view1.container.textContent).not.toContain(emptyDiscoverText)
+      expect(view1.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
+      const topNote1 = view1.container.querySelector('.k-mkt-notes')
+      expect(topNote1).not.toBeNull()
+      bothFail.communityCalls.mockClear()
+      const retryButtons1 = screen.getAllByRole('button', { name: isZh ? '重试' : 'Retry' })
+      expect(retryButtons1.length).toBeGreaterThanOrEqual(2)
+      const [firstRetry1] = retryButtons1
+      if (!firstRetry1) throw new Error('Expected top Retry button')
+      fireEvent.click(firstRetry1)
+      await settle()
+      const retriedKinds1 = bothFail.communityCalls.mock.calls.map(([p]) => p?.kind)
+      expect(retriedKinds1).toContain('theme')
+      expect(retriedKinds1).toContain('avatar-pack')
+      cleanup()
+
+      // 2. Theme succeeds, only avatar-pack fails: themes list normally, top Retry reloads only avatar-pack,
+      // and Bot avatars sub-tab shows unreachable + Retry + folded Details without emptyDiscover.
+      const avatarOnlyFail = setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: null, error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        communityHandler: async (params) =>
+          params?.kind === 'avatar-pack'
+            ? { signedIn: false, items: [], yours: [], next: null, error: communityRawError }
+            : { signedIn: true, items: [sampleTheme], yours: [], next: null, error: null },
+      })
+      const view2 = render(<MarketplacePage item={null} tab="themes" />)
+      await settle()
+      expect(view2.container.textContent).toContain('Sunset Theme')
+      expect(view2.container.textContent).not.toContain(emptyDiscoverText)
+      avatarOnlyFail.communityCalls.mockClear()
+      const [topRetry2] = screen.getAllByRole('button', { name: isZh ? '重试' : 'Retry' })
+      if (!topRetry2) throw new Error('Expected Retry button for failed avatar-pack')
+      fireEvent.click(topRetry2)
+      await settle()
+      expect(avatarOnlyFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual([
+        'avatar-pack',
+      ])
+
+      // Switch to Bot avatars sub-tab: still unreachable with Retry and folded Details, no emptyDiscover.
+      fireEvent.click(
+        screen.getByRole('button', { name: new RegExp(isZh ? 'Bot 头像' : 'Bot avatars') }),
+      )
+      await settle()
+      expect(view2.container.textContent).not.toContain(emptyDiscoverText)
+      expect(view2.container.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
+      expect(view2.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
+      avatarOnlyFail.communityCalls.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      await settle()
+      expect(avatarOnlyFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual([
+        'avatar-pack',
+      ])
+      fireEvent.click(screen.getByRole('button', { name: isZh ? '详情' : 'Details' }))
+      expect(view2.container.textContent).toContain('net::ERR_NAME_NOT_RESOLVED')
+      // Reset sub-tab memory back to All for subsequent renders.
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${isZh ? '全部' : 'All'}`) }))
+      cleanup()
+
+      // 3. Avatar-pack succeeds, only theme fails: avatar packs list normally, top Retry reloads only theme.
+      const themeOnlyFail = setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: null, error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        communityHandler: async (params) =>
+          params?.kind === 'theme'
+            ? { signedIn: false, items: [], yours: [], next: null, error: communityRawError }
+            : { signedIn: true, items: [sampleAvatarPack], yours: [], next: null, error: null },
+      })
+      const view3 = render(<MarketplacePage item={null} tab="themes" />)
+      await settle()
+      expect(view3.container.textContent).toContain('Fox Pack')
+      themeOnlyFail.communityCalls.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      await settle()
+      expect(themeOnlyFail.communityCalls.mock.calls.map(([p]) => p?.kind)).toEqual(['theme'])
+      cleanup()
+
+      // 4. Avatar-pack loading shows skeleton (never emptyDiscover), then truly empty shows emptyDiscover.
+      let resolveAvatars: ((dir: CommunityDirectory) => void) | null = null
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: null, error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        communityHandler: async (params) => {
+          if (params?.kind === 'avatar-pack') {
+            return new Promise<CommunityDirectory>((resolve) => {
+              resolveAvatars = resolve
+            })
+          }
+          return { signedIn: true, items: [sampleTheme], yours: [], next: null, error: null }
+        },
+      })
+      const view4 = render(<MarketplacePage item={null} tab="themes" />)
+      await settle()
+      expect(view4.container.textContent).not.toContain(emptyDiscoverText)
+      resolveAvatars?.({ signedIn: true, items: [], yours: [], next: null, error: null })
+      await settle()
+      expect(view4.container.textContent).toContain(emptyDiscoverText)
     })
   },
 )

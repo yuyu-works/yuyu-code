@@ -35,6 +35,11 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
+import {
+  avatarPackHostKey,
+  EMPTY_AVATAR_PACKS,
+  useAvatarPacksStore,
+} from '@renderer/stores/avatar-packs'
 import { AppearanceDiscoverView, type AppearanceFilter } from './avatar-packs-ui'
 import { LocalCatalogOffCard } from './catalog-off-card'
 import {
@@ -325,18 +330,22 @@ export function Directory({
 
 function AppearanceKindPage({
   src,
+  avatarPackPage,
   communityAvatarPacks,
-  notes,
 }: {
   src: DiscoverSources
+  avatarPackPage: DiscoverSources['communityPages'][string] | null
   communityAvatarPacks: DiscoverSources['communityPages'][string]['items']
-  notes?: ReactNode
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const [filter, setFilter] = useListMemory<AppearanceFilter>('themes.filter', 'all')
   const [sort, setSort] = useListMemory<CatalogSort>('themes.sort', 'popular')
   const [mode, setMode] = useListMemory<ThemeModeFilter>('themes.mode', 'all')
+  const installedAvatarCount = useAvatarPacksStore(
+    (s) => (s.packsByHost[avatarPackHostKey(scope.hostId)] ?? EMPTY_AVATAR_PACKS).length,
+  )
 
   const themesSummary = useMemo(() => {
     const model = buildThemesGalleryModel(
@@ -347,6 +356,14 @@ function AppearanceKindPage({
     return { count: model.modeCounts.all, isOpen: model.totalIsOpen }
   }, [src, sort, scope.hostId, i18n.language])
 
+  const hideTopNotes =
+    filter === 'avatars' &&
+    !catalogOff &&
+    Boolean(avatarPackPage?.error) &&
+    !avatarPackPage?.loading &&
+    (avatarPackPage?.items.length ?? 0) === 0 &&
+    installedAvatarCount === 0
+
   return (
     <>
       <MarketPageHead
@@ -354,11 +371,24 @@ function AppearanceKindPage({
         subtitle={t('kindIntro.themes')}
         end={filter !== 'avatars' ? <SortDropdown sort={sort} onChange={setSort} /> : undefined}
       />
-      {notes}
+      {!hideTopNotes && (
+        <DiscoverNotes
+          kind="themes"
+          registry={null}
+          query=""
+          searchFailed={false}
+          src={src}
+          appearanceFilter={filter}
+        />
+      )}
       <AppearanceDiscoverView
         filter={filter}
         onFilterChange={setFilter}
         communityAvatarPacks={communityAvatarPacks}
+        avatarPackPage={catalogOff ? undefined : avatarPackPage}
+        onRetryAvatarPacks={() =>
+          scope.useMarketplaceStore.getState().loadCommunity({ kind: 'avatar-pack' }, true)
+        }
         themesCount={themesSummary.count}
         themesCountOpen={themesSummary.isOpen}
         themesContent={
@@ -413,11 +443,13 @@ function DiscoverBody({
     }
   }, [kind, catalogOff, useMarketplaceStore, generation])
 
-  const communityAvatarPacks = useMemo(() => {
-    if (catalogOff) return []
+  const avatarPackPage = useMemo(() => {
+    if (catalogOff) return null
     const scopeKey = communityScopeKey({ kind: 'avatar-pack' })
-    return src.communityPages[scopeKey]?.items ?? []
+    return src.communityPages[scopeKey] ?? null
   }, [catalogOff, src.communityPages])
+
+  const communityAvatarPacks = useMemo(() => avatarPackPage?.items ?? [], [avatarPackPage])
 
   const sections = useMemo(() => {
     if (isSearching || kind !== 'all') return []
@@ -488,8 +520,8 @@ function DiscoverBody({
       ) : kind === 'themes' ? (
         <AppearanceKindPage
           src={src}
+          avatarPackPage={avatarPackPage}
           communityAvatarPacks={communityAvatarPacks}
-          notes={discoverNotes}
         />
       ) : expandedSection ? (
         <section className="mx-dsec">
@@ -654,6 +686,7 @@ function DiscoverNotes({
   communityScope,
   searchFailed,
   src,
+  appearanceFilter = 'all',
 }: {
   kind: DiscoverKind
   registry: string | null
@@ -662,6 +695,7 @@ function DiscoverNotes({
   /** The page itself says that the search failed, and why. */
   searchFailed: boolean
   src: DiscoverSources
+  appearanceFilter?: AppearanceFilter
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -748,18 +782,64 @@ function DiscoverNotes({
       </QuietNote>,
     )
   }
-  const community = communityScope ?? communityScopeFor(kind, query)
-  const communityFailure = src.communityPages[communityScopeKey(community)]?.error ?? null
-  if (communityFailure && !searchFailed) {
-    notes.push(
-      <QuietNote
-        key="community"
-        detail={extractMarketErrorDetail(communityFailure)}
-        action={<Retry onRetry={() => store().loadCommunity(community, true)} />}
-      >
-        {t('notes.communityBrief')}
-      </QuietNote>,
-    )
+  if (kind === 'themes' && !query) {
+    const themeScope: CommunityScope = { kind: 'theme' }
+    const avatarScope: CommunityScope = { kind: 'avatar-pack' }
+    const themeError =
+      appearanceFilter === 'avatars'
+        ? null
+        : (src.communityPages[communityScopeKey(themeScope)]?.error ?? null)
+    const avatarError =
+      appearanceFilter === 'themes'
+        ? null
+        : (src.communityPages[communityScopeKey(avatarScope)]?.error ?? null)
+    const failedScopes: { scope: CommunityScope; label: string; error: string }[] = []
+    if (themeError) {
+      failedScopes.push({ scope: themeScope, label: t('appearance.subThemes'), error: themeError })
+    }
+    if (avatarError) {
+      failedScopes.push({
+        scope: avatarScope,
+        label: t('appearance.avatarPacksHeading'),
+        error: avatarError,
+      })
+    }
+    if (failedScopes.length > 0) {
+      const retryAppearance = async () => {
+        await Promise.all(failedScopes.map((entry) => store().loadCommunity(entry.scope, true)))
+      }
+      const message =
+        failedScopes.length === 2
+          ? t('notes.communityBrief')
+          : themeError
+            ? t('notes.themesBrief')
+            : t('notes.avatarPacksBrief')
+      notes.push(
+        <QuietNote
+          key="community"
+          detail={combineMarketErrorDetails(
+            failedScopes.map((entry) => ({ label: entry.label, error: entry.error })),
+          )}
+          action={<Retry onRetry={retryAppearance} />}
+        >
+          {message}
+        </QuietNote>,
+      )
+    }
+  } else {
+    const community = communityScope ?? communityScopeFor(kind, query)
+    const communityFailure = src.communityPages[communityScopeKey(community)]?.error ?? null
+    if (communityFailure && !searchFailed) {
+      notes.push(
+        <QuietNote
+          key="community"
+          detail={extractMarketErrorDetail(communityFailure)}
+          action={<Retry onRetry={() => store().loadCommunity(community, true)} />}
+        >
+          {t('notes.communityBrief')}
+        </QuietNote>,
+      )
+    }
   }
   const search = registry !== null && src.search?.query === registry ? src.search : null
   const searchError = search?.error ?? search?.result?.error ?? null

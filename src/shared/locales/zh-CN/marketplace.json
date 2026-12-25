@@ -474,7 +474,9 @@
     "skillRepositoryBrief": "无法读取 {{repository}}。",
     "skillRepositoryStaleBrief": "无法重新读取 {{repository}}，下面的可能不是最新的。",
     "skillRepositoriesBrief_other": "有 {{count}} 个技能仓库没能读到，部分技能可能缺失或不是最新的。",
-    "searchBrief": "无法搜索 MCP Registry。"
+    "searchBrief": "无法搜索 MCP Registry。",
+    "themesBrief": "没能加载市场里的主题。",
+    "avatarPacksBrief": "没能加载市场里的 Bot 头像包。"
   },
   "empty": {
     "skillsTitle": "没有可显示的技能",
@@ -4903,7 +4905,8 @@
     "appliedToast": "已将「{{avatar}}」应用到 {{bot}}。",
     "installFailed": "安装头像包失败。",
     "emptyInstalled": "尚未安装 Bot 头像包。可前往「发现 › 外观」浏览，或点「+」从文件夹添加。",
-    "emptyDiscover": "市场暂未上架 Bot 头像包，可以点「+」从文件夹添加试用。"
+    "emptyDiscover": "市场暂未上架 Bot 头像包，可以点「+」从文件夹添加试用。",
+    "failedTitle": "连不上 Bot 头像包"
   },
   "rail": {
     "updates": "更新",

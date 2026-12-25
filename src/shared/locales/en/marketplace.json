@@ -482,7 +482,9 @@
     "skillRepositoryStaleBrief": "Couldn’t read {{repository}} again, so these may be out of date.",
     "skillRepositoriesBrief_one": "Couldn’t read {{count}} skill repository, so some skills may be missing or out of date.",
     "skillRepositoriesBrief_other": "Couldn’t read {{count}} skill repositories, so some skills may be missing or out of date.",
-    "searchBrief": "Couldn’t search the MCP Registry."
+    "searchBrief": "Couldn’t search the MCP Registry.",
+    "themesBrief": "Couldn’t load Marketplace themes.",
+    "avatarPacksBrief": "Couldn’t load Marketplace Bot avatar packs."
   },
   "empty": {
     "skillsTitle": "No skills to show",
@@ -5082,7 +5084,8 @@
     "appliedToast": "Applied {{avatar}} to {{bot}}.",
     "installFailed": "Could not install avatar pack.",
     "emptyInstalled": "No Bot avatar packs installed yet. Browse Discover > Appearance, or use + to add one from a folder.",
-    "emptyDiscover": "No Marketplace Bot avatar packs published yet. You can still use + to add one from a folder."
+    "emptyDiscover": "No Marketplace Bot avatar packs published yet. You can still use + to add one from a folder.",
+    "failedTitle": "Couldn’t reach Bot avatar packs"
   },
   "rail": {
     "updates": "Updates",
