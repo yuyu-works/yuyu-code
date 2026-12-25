@@ -1534,6 +1534,18 @@ export class ArtifactService {
       sessionId,
       pluginNames,
     )
+    const canStartSession =
+      sessionId === null
+        ? undefined
+        : (() => {
+            const role = this.sessionRoleOf(sessionId)
+            if (sessionRoleRestrictionNote(role) !== null) return false
+            const roleTools = sessionToolsForRole({
+              ...role,
+              personalAgentV1: this.deps.personalAgentV1 ?? PERSONAL_AGENT_V1,
+            })
+            return roleTools.some((tool) => tool.name === 'start_session')
+          })()
     return {
       computer: this.computerOn,
       market: this.marketOn,
@@ -1549,6 +1561,7 @@ export class ArtifactService {
       ...(disabledTools.length > 0 ? { disabledTools } : {}),
       ...(disabledSkills && disabledSkills.length > 0 ? { disabledSkills } : {}),
       ...(browserNavigateOff ? { browserNavigateOff: true } : {}),
+      ...(canStartSession === false ? { canStartSession: false } : {}),
     }
   }
 
