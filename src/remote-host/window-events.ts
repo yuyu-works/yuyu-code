@@ -20,6 +20,7 @@ import { DEVICE_ID } from '@shared/remote/device'
 /** Main handles these events, including routing sign-in prompts to their one requesting window. */
 const MAIN_ONLY_EVENTS = new Set([
   'agents.signInLink',
+  'agents.signInAuthorized',
   'attention',
   'browser.call',
   'browser.originDecided',

@@ -1166,6 +1166,11 @@ export interface AgentStatus {
   release?: { version: string; registry: boolean } | null
   signIn: 'unknown' | 'signed-in' | 'required'
   /**
+   * Its process keeps the account from before the last sign-in, which it takes up once no session
+   * is busy.
+   */
+  signInWaits?: true
+  /**
    * True once a live request (such as `session/prompt`) failed with 401/`auth_required`,
    * blocking local-only probes like `session/new` or cached user info from flipping `signIn`
    * back to `'signed-in'` until real authentication or a prompt succeeds.
@@ -6472,6 +6477,9 @@ export type HostEvent =
       signInId?: string
       deviceCode?: string
     }
+  // To that port too, from Codex: the user signed in, and only the account is still to be read.
+  // Older hosts do not say so.
+  | { type: 'agents.signInAuthorized'; agentId: AgentId; signInId?: string }
   // `noProject` is absent from hosts that cannot pin No project; `projectGroups` is absent from
   // older hosts that do not support named project groups.
   | {

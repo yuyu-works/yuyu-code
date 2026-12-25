@@ -955,6 +955,12 @@ export class ConfigWatch {
     slot.codexRestartPending = true
   }
 
+  /** After a sign-in: app-server is only sure to have one it read as it started. */
+  async replaceCodexProcess(slot: Slot): Promise<void> {
+    const check = await this.inspectCodexConfig(slot)
+    await this.reconcileCodexRuntime(slot, { ...check, runtimeStale: true, stale: true })
+  }
+
   recordCodexOptionsObserved(slot: Slot, check: CodexConfigCheck | null): void {
     if (slot.def.id !== 'codex') return
     if (check && slot.codexRestartPending) {
