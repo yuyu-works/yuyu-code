@@ -1,8 +1,8 @@
 // How a session's turn gets its origin, and how the origins of several turns come together.
 //
 // Two are kept. The turn's own origin follows its last prompt, and Kettu's confirmations ask it
-// whether someone else's text set the turn off. What a Bot sends out and lets through in Full
-// access goes by the second, which names a prompt's source and trusts none it does not know.
+// whether someone else's text set the turn off. What a Bot sends out and lets through as the user's
+// own goes by the second, which names a prompt's source and trusts none it does not know.
 
 import { lowestGrantLevel } from '@shared/bot-grants'
 import type { BotGrantLevel } from '@shared/bots'
@@ -168,58 +168,61 @@ export function joinedOrigin(running: TurnOrigin, added: TurnOrigin): TurnOrigin
 /**
  * Whose a prompt of each source is: `turn` for the turn it starts or joins, whose origin the work
  * sent out from it gets, and `work` for a Bot's work that receives it. `kept` is what that turn or
- * work was before, `sender` the turn that wrote the message, and `unknown` a source whose text may
- * come from outside the user's own session chain (PR comments, plugins, chat channels) so it leaves
- * the origin unknown and still asks.
+ * work was before, `after` continues the previous turn (no more trusted than `continued`), `from`
+ * continues the sending turn in `from.turnOrigin` (unknown when omitted), and `sender` is that
+ * turn's origin directly.
+ *
+ * Only two are the user's own: what they wrote in the app, and a Routine's run as it starts.
  */
 export const SOURCE_ORIGINS: Record<
   TurnSource,
   {
-    turn: TurnOrigin | 'kept' | 'unknown'
-    work: TurnOrigin | 'kept' | 'sender' | 'unknown'
+    turn: TurnOrigin | 'kept' | 'after' | 'from'
+    work: TurnOrigin | 'kept' | 'sender' | 'from'
   }
 > = {
   user: { turn: 'owner', work: 'owner' },
   routine: { turn: 'routine', work: 'routine' },
   resume: { turn: 'kept', work: 'kept' },
-  late_resume: { turn: 'unattended', work: 'kept' },
-  // What woke it may be left from any turn before, also from one that was not the user's.
-  agent: { turn: 'unattended', work: 'kept' },
-  // The words are the agent's, maybe of an earlier turn that was not the user's. The user picked
-  // among them, so to the work that asked they bring nothing new.
-  answer: { turn: 'unattended', work: 'kept' },
+  late_resume: { turn: 'after', work: 'kept' },
+  // Continues the previous turn as `continued` unless it was less trusted or unknown.
+  agent: { turn: 'after', work: 'kept' },
+  // The words are the agent's, so it continues the previous turn; to work that asked it brings
+  // nothing new.
+  answer: { turn: 'after', work: 'kept' },
   own_report: { turn: 'report', work: 'report' },
-  report: { turn: 'unattended', work: 'unattended' },
-  session: { turn: 'unattended', work: 'sender' },
-  channel: { turn: 'unknown', work: 'unknown' },
+  report: { turn: 'from', work: 'from' },
+  session: { turn: 'from', work: 'sender' },
+  channel: { turn: 'unattended', work: 'unattended' },
   workflow: { turn: 'unattended', work: 'unattended' },
-  auto_fix: { turn: 'unknown', work: 'unknown' },
-  plugin: { turn: 'unknown', work: 'unknown' },
-  notice: { turn: 'unattended', work: 'unattended' },
+  auto_fix: { turn: 'unattended', work: 'unattended' },
+  plugin: { turn: 'unattended', work: 'unattended' },
+  notice: { turn: 'from', work: 'from' },
 }
 
 /**
  * The origin that work sent out from the turn `prompt` starts gets, undefined when unknown. One
- * without a source, or from an `unknown` source, counts as unknown. `turnOrigin` is the prompt's
- * own origin, which someone else's text or a chat channel lowers this one to; `kept` is this one
- * of the session's last turn. A session message, or a report or notice carrying `from`, also keeps
- * its sender's origin so unknown, channel or outside origins never turn into `unattended` in transit.
+ * without a source counts as unattended. `turnOrigin` is the prompt's own origin, which someone
+ * else's text or a chat channel lowers this one to; `kept` is this one of the session's last turn.
+ * A message counts as someone else's text too when that is what its sender went by, be it only in
+ * what else still ran there.
  */
 export function workOriginOfPrompt(
   prompt: TurnPrompt,
   turnOrigin: TurnOrigin,
   kept: TurnOrigin | undefined,
 ): TurnOrigin | undefined {
-  const own = prompt.source ? SOURCE_ORIGINS[prompt.source]?.turn : undefined
-  const resolved = own === 'kept' ? kept : own === 'unknown' ? undefined : own
-  const carried =
-    prompt.source === 'session' ||
-    (prompt.from !== undefined && (prompt.source === 'report' || prompt.source === 'notice'))
-      ? prompt.from?.turnOrigin
-      : prompt.from?.turnOrigin === 'outside'
-        ? 'outside'
-        : 'owner'
-  return leastTrusted(resolved, carried, notOwnersText(turnOrigin))
+  const own = (prompt.source && SOURCE_ORIGINS[prompt.source]?.turn) ?? 'unattended'
+  const resolved =
+    own === 'kept'
+      ? kept
+      : own === 'after'
+        ? leastTrusted('continued', kept)
+        : own === 'from'
+          ? leastTrusted('continued', prompt.from?.turnOrigin)
+          : own
+  const sent = prompt.from?.turnOrigin === 'outside' ? 'outside' : notOwnersText(turnOrigin)
+  return leastTrusted(resolved, sent)
 }
 
 /**
@@ -231,20 +234,16 @@ export function receivedWithPrompt(
   turnOrigin: TurnOrigin,
   received: TurnOrigin | undefined,
 ): TurnOrigin | undefined {
-  const own = prompt.source ? SOURCE_ORIGINS[prompt.source]?.work : undefined
+  const own = (prompt.source && SOURCE_ORIGINS[prompt.source]?.work) ?? 'unattended'
   const added =
     own === 'kept'
       ? received
       : own === 'sender'
         ? prompt.from?.turnOrigin
-        : own === 'unknown'
-          ? undefined
+        : own === 'from'
+          ? leastTrusted('continued', prompt.from?.turnOrigin)
           : own
-  const carried =
-    prompt.from !== undefined && (prompt.source === 'report' || prompt.source === 'notice')
-      ? prompt.from.turnOrigin
-      : 'owner'
-  return leastTrusted(received, added, carried, notOwnersText(turnOrigin))
+  return leastTrusted(received, added, notOwnersText(turnOrigin))
 }
 
 /** A prompt's own origin, as far as it tells that others or a chat channel had a part in it. */
@@ -265,9 +264,17 @@ export function leastTrusted(...origins: (TurnOrigin | undefined)[]): TurnOrigin
   return LEAST_TRUSTED_FIRST.find((origin) => origins.includes(origin))
 }
 
-/** The source a prompt has once it waits behind others in the session's queue. */
-export function queuedSource(source: TurnSource | undefined): TurnSource | undefined {
-  return source === 'resume' ? 'late_resume' : source
+/**
+ * The source a prompt has once it waits behind others in the session's queue. A `resume` queued
+ * when the session's turn still had to ask drops its source (becoming `unattended`) so an owner
+ * turn ahead of it cannot turn it into `continued`.
+ */
+export function queuedSource(
+  source: TurnSource | undefined,
+  workOrigin?: TurnOrigin,
+): TurnSource | undefined {
+  if (source !== 'resume') return source
+  return fullAccessHolds(workOrigin) ? 'late_resume' : undefined
 }
 
 /**
@@ -279,13 +286,13 @@ export function isOwnOrigin(origin: TurnOrigin | undefined): boolean {
 }
 
 /**
- * Whether Full access holds for work of that origin without asking: once Full access is granted,
- * what the user or their Bot goes on with (`owner`, `routine`, `report`, `unattended`) runs
- * without asking; only text from outside, from a chat channel, or of an unknown origin still asks.
+ * Whether Full access holds for work of that origin without asking: the user's own work, a report
+ * of it, or a verified continuation (`continued`). Unattended, channel, outside, and unknown
+ * origins still ask.
  */
 export function fullAccessHolds(origin: TurnOrigin | undefined): boolean {
   return (
-    origin === 'owner' || origin === 'routine' || origin === 'report' || origin === 'unattended'
+    origin === 'owner' || origin === 'routine' || origin === 'report' || origin === 'continued'
   )
 }
 

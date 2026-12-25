@@ -2438,8 +2438,10 @@ interface Live {
   channelTurn: boolean
   /** Set while an origin that got less trusted is being written; no prompt goes out before. */
   originSaved: Promise<void> | null
-  /** The origin of work sent out from the turn before the last one. */
-  workOriginBefore: TurnOrigin | undefined
+  /** Whether this session had a turn before the current one (true for reopened sessions). */
+  hadTurn: boolean
+  /** The origin of work sent out from the turn before the last one; null when no turn came before. */
+  workOriginBefore: { origin: TurnOrigin | undefined } | null
   /** That of the running turn without what its agent went on with by itself; null before that. */
   workOriginAsked: { origin: TurnOrigin | undefined } | null
   /**
@@ -14246,7 +14248,10 @@ export class SessionManager {
     )
     // What an earlier turn left running may send out work in the middle of this one.
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
-    if (!joins) live.workOriginBefore = kept
+    if (!joins) {
+      live.workOriginBefore = live.hadTurn ? { origin: kept } : null
+      live.hadTurn = true
+    }
     const root = this.live.get(record.id) ?? live
     const asked = root === live && !options?.joins ? null : root.workOriginAsked
     root.workOriginAsked = asked && { origin: leastTrusted(asked.origin, added) }
@@ -17814,7 +17819,8 @@ export class SessionManager {
       userTurn: false,
       channelTurn: false,
       originSaved: null,
-      workOriginBefore: undefined,
+      hadTurn: saved,
+      workOriginBefore: saved ? { origin: undefined } : null,
       workOriginAsked: null,
       askedBy: undefined,
       titlePrompt: null,
@@ -22974,7 +22980,7 @@ export class SessionManager {
       ...(options?.onDropped ? { onDropped: options.onDropped } : {}),
     }
     if (Object.keys(meta).length > 0) live.kettuQueued.set(id, meta)
-    const source = queuedSource(options?.source)
+    const source = queuedSource(options?.source, this.workOrigin(live.id))
     this.update(live, {
       queue: [
         ...queue,
@@ -35561,6 +35567,7 @@ export class SessionManager {
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
       if (!isAutoReport) this.refuseAboveTurn(live.record, live.thread.session.config, from)
+      const queued = queuedSource(source, this.workOrigin(sessionId))
       const item: QueuedPrompt = {
         id: randomUUID(),
         content,
@@ -35571,7 +35578,7 @@ export class SessionManager {
         ...(kettu ? { kettu } : {}),
         ...(channel ? { channel } : {}),
         ...(isAutoReport ? { interSessionKind: 'notification' as const } : {}),
-        ...(source ? { source: queuedSource(source) } : {}),
+        ...(queued ? { source: queued } : {}),
       }
       if (
         canSend(status) &&
@@ -36916,8 +36923,9 @@ export class SessionManager {
 
   /** The running turn goes on with the one before it too, and counts as no more trusted. */
   private joinTurnBefore(live: Live): void {
+    if (!live.workOriginBefore) return
     const { record } = live
-    const joined = leastTrusted(record.workOrigin, live.workOriginBefore)
+    const joined = leastTrusted(record.workOrigin, live.workOriginBefore.origin)
     if (setOrigin(record, 'workOrigin', joined)) this.saveOrigin(live, record, true, undefined)
   }
 
@@ -36927,6 +36935,8 @@ export class SessionManager {
    */
   private followAgentTurn(live: Live): void {
     if (!live.agentTurn || live.turn || live.closing) return
+    // What woke it may be left from the turn before the last one.
+    this.joinTurnBefore(live)
     this.openTurn(live, [BY_AGENT], this.now(), [], null, null, true)
   }
 
@@ -46618,7 +46628,7 @@ export class SessionManager {
   /**
    * Whether Antigravity work a Bot handed out runs in Full access, so that Kettu answers the tool
    * requests agy still sends there: only while everything it ever received holds Full access
-   * (excluding outside, chat-channel, and unknown origins). It widens no other gate:
+   * (`owner`, `routine`, `report`, or `continued`). It widens no other gate:
    * `isSessionFullAccess` stays the owner's own turns. On another computer than the Bot's it says
    * only what the session knows; the Bot's home computer holds the grant and answers.
    */
@@ -54148,7 +54158,6 @@ export class SessionManager {
     retryAt?: number
     pendingWork?: ReportPendingWork | null
     outside?: boolean
-    turnOrigin?: TurnOrigin
   }): Promise<void> {
     const completedAt = this.now()
     const endedFailure =
@@ -54174,7 +54183,6 @@ export class SessionManager {
       hostId: params.targetHostId,
       hostName: params.targetHostName,
       ...(params.outside ? { outside: true as const } : {}),
-      ...(params.turnOrigin ? { turnOrigin: params.turnOrigin } : {}),
       ended: {
         agent: params.targetAgentName,
         stopReason: params.stopReason,

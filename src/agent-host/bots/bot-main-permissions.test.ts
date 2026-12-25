@@ -721,7 +721,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ['main', 'owner'],
       ['routine', 'routine'],
       ['main', 'report'],
-      ['main', 'unattended'],
+      ['main', 'continued'],
     ] as const)(
       'answers its tool requests for work from %s sent in %s, and leaves other gates alone',
       async (sourceKind, sentIn) => {
@@ -754,7 +754,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       expect(await answerOf(work, request)).toBe('waits')
     })
 
-    it.each(['owner_channel', 'outside', null] as const)(
+    it.each(['unattended', 'owner_channel', 'outside', null] as const)(
       'asks in work that a turn of the origin %s sent out',
       async (sentIn) => {
         const work = await startWork({ sentIn })
@@ -823,7 +823,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
 
     it.each([
       ['a turn that a report set off', fromBot('full', 'report')],
-      ['a turn that nobody wrote', fromBot('full', 'unattended')],
+      ['a verified continuation', fromBot('full', 'continued')],
     ])('goes on without asking once it heard from %s', async (_name, from) => {
       const work = await startWork()
       expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
@@ -835,6 +835,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
 
     it.each([
       ["the user's private chat", fromBot('full', 'owner_channel')],
+      ['a turn that nobody wrote', fromBot('full', 'unattended')],
       ['a message that does not say who set it off', fromBot('full', null)],
       ['a turn beside something from outside', { ...fromBot('full', 'outside'), ceiling: null }],
       ['another session without a turn origin', { sessionId: 's-2', title: 'Other' }],
@@ -962,9 +963,12 @@ describe("A Bot main chat's permissions in its workspace", () => {
         const { record } = (
           work.sessions as unknown as { live: Map<string, { record: Partial<SessionRecord> }> }
         ).live.get(work.id)!
+        record.received = 'continued'
+        const continued = await work.sessions.requests(work.id)
+        expect([continued.fullAccess, continued.received]).toEqual([fullAccess, 'continued'])
         record.received = 'unattended'
         const unattended = await work.sessions.requests(work.id)
-        expect([unattended.fullAccess, unattended.received]).toEqual([fullAccess, 'unattended'])
+        expect([unattended.fullAccess, unattended.received]).toEqual([undefined, 'unattended'])
         record.received = 'owner_channel'
         const channel = await work.sessions.requests(work.id)
         expect([channel.fullAccess, channel.received]).toEqual([undefined, 'owner_channel'])

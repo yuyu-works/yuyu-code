@@ -4284,7 +4284,8 @@ describe('What a Bot may do with the work it sent out itself', () => {
     ['asks about a plan', true, 'full', 'plan', false, 'owner'],
     ['asks a question', true, 'full', 'questions', false, 'owner'],
     ['shows a form', true, 'full', 'elicitation', false, 'owner'],
-    ['allows once the work received an unattended prompt', true, 'full', null, true, 'unattended'],
+    ['allows once the work received a continued prompt', true, 'full', null, true, 'continued'],
+    ['asks once the work received an unattended prompt', true, 'full', null, false, 'unattended'],
     [
       'asks once the work received a private chat message',
       true,
@@ -4386,17 +4387,18 @@ describe('What a Bot may do with the work it sent out itself', () => {
     const otherMain = await manager.ensureMainSession(other.id)
     expect(manager.readRoots(other.id, otherMain)).not.toContain(tree)
 
-    for (turn of ['owner_channel', 'outside', undefined] as const) {
+    for (turn of ['unattended', 'owner_channel', 'outside', undefined] as const) {
       expect(manager.readRoots(bot.id, mainId)).not.toContain(tree)
     }
-    for (turn of ['unattended', 'report', 'routine', 'owner'] as const) {
+    for (turn of ['continued', 'report', 'routine', 'owner'] as const) {
       expect(manager.readRoots(bot.id, mainId)).toContain(tree)
       expect(manager.writeRoots(bot.id, mainId)).toEqual(writable)
     }
-    // Below Full access, unattended turns still cannot read worktrees of the Bot's own work.
+    // Below Full access, continued and unattended turns cannot read worktrees of the Bot's own work.
     await manager.update(bot.id, { grants: grantsAt('commands') })
-    turn = 'unattended'
-    expect(manager.readRoots(bot.id, mainId)).not.toContain(tree)
+    for (turn of ['continued', 'unattended'] as const) {
+      expect(manager.readRoots(bot.id, mainId)).not.toContain(tree)
+    }
     for (turn of ['report', 'routine', 'owner'] as const) {
       expect(manager.readRoots(bot.id, mainId)).toContain(tree)
     }
@@ -4499,9 +4501,10 @@ describe('What a Bot may do with the work it sent out itself', () => {
 
     it.each([
       ['outside', 'owner', false],
+      ['owner', 'unattended', false],
       ['owner', 'owner_channel', false],
       ['owner', undefined, false],
-      ['owner', 'unattended', true],
+      ['owner', 'continued', true],
       ['owner', 'owner', true],
     ] as const)(
       'goes by the origin %s of work, and %s of its turn, in what it starts',
@@ -4605,7 +4608,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
       expect([job.turnOrigin, later.turnOrigin]).toEqual(['owner_channel', 'owner_channel'])
     })
 
-    it.each(['owner_channel', 'outside', undefined] as const)(
+    it.each(['unattended', 'owner_channel', 'outside', undefined] as const)(
       'asks from then on once a message of the origin %s reaches the work',
       async (origin) => {
         const { manager, work } = await setUp()
@@ -4618,7 +4621,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
         await write('owner')
         await write('routine')
         await write('report')
-        await write('unattended')
+        await write('continued')
         expect(isLetThrough(manager, request)).toBe(true)
         await write(origin)
         expect(isLetThrough(manager, request)).toBe(false)
@@ -4658,7 +4661,8 @@ describe('What a Bot may do with the work it sent out itself', () => {
     it.each([
       ['owner', true],
       ['report', true],
-      ['unattended', true],
+      ['continued', true],
+      ['unattended', false],
       ['owner_channel', false],
       ['outside', false],
       [undefined, false],
@@ -4691,11 +4695,12 @@ describe('What a Bot may do with the work it sent out itself', () => {
         manager.noteWorkReceived(request.sessionId!, ref, origin)
       await receive('owner')
       expect(isLetThrough(manager, request)).toBe(true)
+      await receive('continued')
+      expect(await savedOrigin(request)).toBe('continued')
+      expect(isLetThrough(manager, request)).toBe(true)
       await receive('unattended')
       expect(await savedOrigin(request)).toBe('unattended')
-      expect(isLetThrough(manager, request)).toBe(true)
-      await receive('owner_channel')
-      expect(await savedOrigin(request)).toBe('owner_channel')
+      expect(isLetThrough(manager, request)).toBe(false)
       await receive('owner')
       expect(isLetThrough(manager, request)).toBe(false)
       await receive(undefined)
@@ -4704,15 +4709,18 @@ describe('What a Bot may do with the work it sent out itself', () => {
     })
 
     it.each([
-      ['owner', 'own_report', true],
-      ['unattended', 'report', true],
-      ['owner_channel', 'report', false],
-      ['someone', 'report', false],
-      [null, 'report', false],
-      ['nothing', 'report', true],
+      ['owner', 'owner', 'own_report', true, 'owner'],
+      ['continued', 'continued', 'report', true, 'continued'],
+      ['owner', 'continued', 'report', true, 'continued'],
+      ['owner', 'unattended', 'report', false, 'unattended'],
+      ['owner', 'owner_channel', 'report', false, 'owner_channel'],
+      ['owner', 'someone', 'report', false, undefined],
+      ['owner', null, 'report', false, undefined],
+      ['owner', 'nothing', 'report', true, undefined],
+      ['continued', 'nothing', 'report', true, undefined],
     ] as const)(
-      'asks another computer again what ended work received there: %s',
-      async (received, source, allowed) => {
+      'asks another computer again what ended work of %s received there (%s)',
+      async (sentOrigin, received, source, allowed, reportedOrigin) => {
         const far = farComputer()
         const { remote } = far.deps
         const { manager, bot, work } = await setUp({
@@ -4727,6 +4735,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
           targetHostId: 'far',
           projectPath: FAR,
           source: { kind: 'main', sessionId: mainId },
+          turnOrigin: sentOrigin,
         })
         if (received !== 'nothing') far.received = received
         await manager.onRemoteEvent({
@@ -4737,10 +4746,11 @@ describe('What a Bot may do with the work it sent out itself', () => {
           permissionCount: 0,
           lastTurnEndedAt: Date.now(),
           lastTurnReason: 'end_turn',
-          received: 'owner',
+          received: sentOrigin,
         })
         await vi.waitFor(() => expect(h.sentMessages).toHaveLength(1))
         expect(h.sentMessages[0]!.options!.source).toBe(source)
+        expect(h.sentMessages[0]!.options!.from!.turnOrigin).toBe(reportedOrigin)
         expect(isLetThrough(manager, request)).toBe(allowed)
       },
     )
@@ -4786,6 +4796,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
       ['owner', 'own_report'],
       ['routine', 'own_report'],
       ['report', 'report'],
+      ['continued', 'report'],
       ['unattended', 'report'],
       ['owner_channel', 'report'],
       ['outside', 'report'],
@@ -4801,15 +4812,22 @@ describe('What a Bot may do with the work it sent out itself', () => {
       expect([options!.from!.outside, options!.from!.turnOrigin]).toEqual(marks)
     })
 
-    it('tells the main chat that what is asked comes from work from outside', async () => {
+    it('tells the main chat the ledger origin when work asks a question before ending', async () => {
       const question = { header: 'Q', question: 'Which?', options: [], multiSelect: false }
-      const far = farComputer({ permission: { questions: [question] } })
-      const { manager, work } = await setUp(far.deps)
-      await work({ targetHostId: 'far', projectPath: FAR, turnOrigin: 'outside' })
-      await far.asks(manager)
-      expect(h.workReports.map(({ from, source }) => [from.outside, source])).toEqual([
-        [true, 'notice'],
-      ])
+      for (const [turnOrigin, outside] of [
+        ['outside', true],
+        ['owner', undefined],
+        ['continued', undefined],
+      ] as const) {
+        h.workReports.length = 0
+        const far = farComputer({ permission: { questions: [question] } })
+        const { manager, work } = await setUp(far.deps)
+        await work({ targetHostId: 'far', projectPath: FAR, turnOrigin })
+        await far.asks(manager)
+        expect(
+          h.workReports.map(({ from, source }) => [from.outside, from.turnOrigin, source]),
+        ).toEqual([[outside, turnOrigin, 'notice']])
+      }
     })
 
     it.each([
@@ -4897,30 +4915,37 @@ describe('What a Bot may do with the work it sent out itself', () => {
       const readable = (sessionId: string) =>
         manager.readRoots(bot.id, sessionId).filter((dir) => dir === mine || dir === theirs)
       const mainId = await manager.ensureMainSession(bot.id)
-      for (turn of ['owner', 'report', 'unattended'] as const) {
+      for (turn of ['owner', 'report', 'continued'] as const) {
         expect(readable(mainId)).toEqual([mine])
         expect(readable(own.sessionId!)).toEqual([mine])
         expect(readable('work-outside')).toEqual([])
       }
-      for (const origin of ['owner_channel', 'outside', undefined] as const) {
+      for (const origin of ['unattended', 'owner_channel', 'outside', undefined] as const) {
         ledger(manager).get(outside.id)!.turnOrigin = origin
         expect(readable(mainId)).toEqual([mine])
       }
-      for (const origin of ['report', 'unattended', 'routine'] as const) {
+      for (const origin of ['report', 'continued', 'routine'] as const) {
         ledger(manager).get(outside.id)!.turnOrigin = origin
         expect(readable(mainId).sort()).toEqual([mine, theirs])
       }
-      // Below Full access, only the user's own worktrees are readable, and not in unattended turns.
+      // Below Full access, only the user's own worktrees are readable, and not in continued or unattended turns.
       await manager.update(bot.id, { grants: grantsAt('commands') })
       turn = 'owner'
-      for (const origin of ['report', 'unattended', 'owner_channel', undefined] as const) {
+      for (const origin of [
+        'report',
+        'continued',
+        'unattended',
+        'owner_channel',
+        undefined,
+      ] as const) {
         ledger(manager).get(outside.id)!.turnOrigin = origin
         expect(readable(mainId)).toEqual([mine])
       }
       ledger(manager).get(outside.id)!.turnOrigin = 'routine'
       expect(readable(mainId).sort()).toEqual([mine, theirs])
-      turn = 'unattended'
-      expect(readable(mainId)).toEqual([])
+      for (turn of ['continued', 'unattended'] as const) {
+        expect(readable(mainId)).toEqual([])
+      }
     })
 
     it('stays on this computer', async () => {

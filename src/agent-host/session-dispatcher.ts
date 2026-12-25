@@ -138,8 +138,6 @@ export interface SessionDispatcherDeps {
     pendingWork?: ReportPendingWork | null
     /** The report counts as someone else's text, as the turn it reports on did. */
     outside?: boolean
-    /** Origin carried by the remote session when known; absent when unknown. */
-    turnOrigin?: TurnOrigin
   }): Promise<void>
   /** Creates a local session, for a manual delegation to another local project. */
   createLocalSession(params: {
@@ -1984,13 +1982,6 @@ export class SessionDispatcher {
     if (options?.deliverReport !== false && item.kind === 'agent' && item.report) {
       const failure = stopReason === null ? (options?.failure ?? null) : null
       const outside = await this.reportsOutside(item, inspected)
-      const turnOrigin: TurnOrigin | undefined = outside
-        ? 'outside'
-        : latestSummary?.origin === 'bot_work'
-          ? latestSummary.botReceived
-          : latestSummary
-            ? 'unattended'
-            : undefined
       await this.deps
         .deliverRemoteReport({
           originSessionId: item.originSessionId,
@@ -2009,7 +2000,6 @@ export class SessionDispatcher {
             : {}),
           ...(pendingWork ? { pendingWork } : {}),
           ...(outside ? { outside: true } : {}),
-          ...(turnOrigin ? { turnOrigin } : {}),
         })
         .catch((error: unknown) => {
           this.deps.log(

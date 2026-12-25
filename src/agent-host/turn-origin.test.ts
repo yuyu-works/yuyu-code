@@ -1,6 +1,6 @@
 // What a Bot's work may do without asking goes by the origins kept with it. Full access holds
-// across the user's own and unattended Bot continuations; only outside, chat-channel, and unknown
-// origins (including PR auto-fix, plugins, and unnamed sources) still ask.
+// across the user's own turns, own-work reports, and verified continuations (`continued`);
+// unattended, chat-channel, outside, and unknown origins still ask.
 
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -33,6 +33,7 @@ const ORIGINS = [
   undefined,
   'owner_channel',
   'unattended',
+  'continued',
   'report',
   'routine',
   'owner',
@@ -73,9 +74,9 @@ describe('the origin of work that goes back to several turns', () => {
     ])
   })
 
-  it('holds Full access for own, report, and unattended origins, and asks for channel, outside, or unknown', () => {
+  it('holds Full access for own, report, and continued origins, and asks for unattended, channel, outside, or unknown', () => {
     expect(ORIGINS.filter((origin) => fullAccessHolds(origin))).toEqual([
-      'unattended',
+      'continued',
       'report',
       'routine',
       'owner',
@@ -350,81 +351,115 @@ describe('what starts a turn or joins one', () => {
     expect(isOwnOrigin(receivedWithPrompt(prompt(undefined), 'owner', 'owner'))).toBe(false)
   })
 
-  it('declares Full access behavior for every turn source as opening and follow-up prompt', () => {
+  it('declares Full access behavior for every turn source x origin as opening and joining prompt', () => {
     // Exhaustive table covering every TurnSource; adding a source without declaring its
     // expectations here must fail this test.
-    const expected: Record<
-      TurnSource,
-      {
-        startTurn: boolean
-        joinTurn: boolean
-        startWork: boolean
-        joinWork: boolean
-      }
-    > = {
-      user: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
-      routine: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
-      resume: { startTurn: false, joinTurn: true, startWork: true, joinWork: true },
-      late_resume: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
-      agent: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
-      answer: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
-      own_report: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
-      report: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
-      session: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
-      channel: { startTurn: false, joinTurn: false, startWork: false, joinWork: false },
-      workflow: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
-      auto_fix: { startTurn: false, joinTurn: false, startWork: false, joinWork: false },
-      plugin: { startTurn: false, joinTurn: false, startWork: false, joinWork: false },
-      notice: { startTurn: true, joinTurn: true, startWork: true, joinWork: true },
+    // - `allow`: holds Full access regardless of prior/sender origin when opening a turn or work.
+    // - `prior`: continues the previous turn/work origin (holds iff `fullAccessHolds(prior)`).
+    // - `from`: continues `from.turnOrigin` (holds iff `fullAccessHolds(sender)`; unknown when omitted).
+    // - `ask`: always unattended and asks.
+    type Rule = 'allow' | 'prior' | 'from' | 'ask'
+    const expected: Record<TurnSource, { turn: Rule; work: Rule }> = {
+      user: { turn: 'allow', work: 'allow' },
+      routine: { turn: 'allow', work: 'allow' },
+      resume: { turn: 'prior', work: 'prior' },
+      late_resume: { turn: 'prior', work: 'prior' },
+      agent: { turn: 'prior', work: 'prior' },
+      answer: { turn: 'prior', work: 'prior' },
+      own_report: { turn: 'allow', work: 'allow' },
+      report: { turn: 'from', work: 'from' },
+      session: { turn: 'from', work: 'from' },
+      channel: { turn: 'ask', work: 'ask' },
+      workflow: { turn: 'ask', work: 'ask' },
+      auto_fix: { turn: 'ask', work: 'ask' },
+      plugin: { turn: 'ask', work: 'ask' },
+      notice: { turn: 'from', work: 'from' },
     }
     expect(Object.keys(expected).sort()).toEqual([...TURN_SOURCES].sort())
+
+    const evalRule = (rule: Rule, origin: TurnOrigin | undefined): boolean =>
+      rule === 'allow' ? true : rule === 'ask' ? false : fullAccessHolds(origin)
+
     for (const source of TURN_SOURCES) {
       const row = expected[source]
       expect(row, source).toBeDefined()
-      const got = source === 'session' ? prompt(source, 'owner') : prompt(source)
-      expect(
-        fullAccessHolds(workOriginOfPrompt(got, 'owner', undefined)),
-        `${source} startTurn`,
-      ).toBe(row.startTurn)
-      expect(
-        fullAccessHolds(leastTrusted('owner', workOriginOfPrompt(got, 'owner', 'owner'))),
-        `${source} joinTurn`,
-      ).toBe(row.joinTurn)
-      expect(
-        fullAccessHolds(receivedWithPrompt(got, 'owner', 'owner')),
-        `${source} startWork`,
-      ).toBe(row.startWork)
-      expect(
-        fullAccessHolds(leastTrusted('owner', receivedWithPrompt(got, 'owner', 'owner'))),
-        `${source} joinWork`,
-      ).toBe(row.joinWork)
+      for (const origin of ORIGINS) {
+        // Opening a turn: `origin` is the previous turn (`kept`) or sending turn (`from.turnOrigin`).
+        const openingPrompt: TurnPrompt =
+          row.turn === 'from'
+            ? { own: false, source, from: { ...from, ...(origin ? { turnOrigin: origin } : {}) } }
+            : prompt(source)
+        const keptForOpen = row.turn === 'from' ? 'outside' : origin
+        expect(
+          fullAccessHolds(workOriginOfPrompt(openingPrompt, 'owner', keptForOpen)),
+          `${source} startTurn (${String(origin)})`,
+        ).toBe(evalRule(row.turn, origin))
+
+        // Joining a running turn: `running` is `origin` (with a trusted sender when `from` applies).
+        const joiningPrompt = row.turn === 'from' ? prompt(source, 'owner') : prompt(source)
+        const joinedTurn = leastTrusted(
+          origin,
+          workOriginOfPrompt(joiningPrompt, 'owner', origin),
+        )
+        const expectedJoinTurn =
+          fullAccessHolds(origin) && (row.turn === 'from' ? true : evalRule(row.turn, origin))
+        expect(fullAccessHolds(joinedTurn), `${source} joinTurn (${String(origin)})`).toBe(
+          expectedJoinTurn,
+        )
+
+        // First prompt into Bot work (initial received is `owner`); `origin` is sender when `from`.
+        const firstWorkPrompt: TurnPrompt =
+          row.work === 'from'
+            ? { own: false, source, from: { ...from, ...(origin ? { turnOrigin: origin } : {}) } }
+            : prompt(source)
+        const expectedStartWork =
+          row.work === 'from' ? fullAccessHolds(origin) : evalRule(row.work, 'owner')
+        expect(
+          fullAccessHolds(receivedWithPrompt(firstWorkPrompt, 'owner', 'owner')),
+          `${source} startWork (${String(origin)})`,
+        ).toBe(expectedStartWork)
+
+        // Follow-up prompt joining Bot work that already received `origin` (trusted sender if `from`).
+        const followWorkPrompt = row.work === 'from' ? prompt(source, 'owner') : prompt(source)
+        const expectedJoinWork =
+          fullAccessHolds(origin) && (row.work === 'from' ? true : evalRule(row.work, origin))
+        expect(
+          fullAccessHolds(receivedWithPrompt(followWorkPrompt, 'owner', origin)),
+          `${source} joinWork (${String(origin)})`,
+        ).toBe(expectedJoinWork)
+      }
     }
 
-    // Prompts without a source always count as unknown and ask.
-    expect(workOriginOfPrompt(prompt(undefined), 'owner', 'owner')).toBeUndefined()
-    expect(receivedWithPrompt(prompt(undefined), 'owner', 'owner')).toBeUndefined()
+    // `answer` carrying Kettu's fileAccessAllowedFrom (which has `from` with no `turnOrigin`)
+    // follows the previous turn (`kept`), not `from`.
+    const fileAccessAnswer: TurnPrompt = {
+      own: false,
+      kettu: true,
+      source: 'answer',
+      from: {
+        sessionId: '',
+        title: 'notes.txt',
+        report: false,
+        event: { kind: 'file_access_allowed', label: 'notes.txt' },
+      },
+    }
+    for (const kept of ORIGINS) {
+      expect(
+        fullAccessHolds(workOriginOfPrompt(fileAccessAnswer, 'owner', kept)),
+        `fileAccess answer kept=${String(kept)}`,
+      ).toBe(fullAccessHolds(kept))
+    }
+
+    // Prompts without a source default to `unattended` and still ask.
+    expect(workOriginOfPrompt(prompt(undefined), 'owner', 'owner')).toBe('unattended')
+    expect(receivedWithPrompt(prompt(undefined), 'owner', 'owner')).toBe('unattended')
     expect(fullAccessHolds(workOriginOfPrompt(prompt(undefined), 'owner', 'owner'))).toBe(false)
     expect(fullAccessHolds(receivedWithPrompt(prompt(undefined), 'owner', 'owner'))).toBe(false)
 
-    // Inter-session prompts, reports, and notices carrying `from` never launder channel, outside,
-    // or unknown sender origins into `unattended`.
-    for (const sender of ORIGINS) {
-      const holds = fullAccessHolds(sender)
-      for (const source of ['session', 'report', 'notice'] as const) {
-        const msg: TurnPrompt = {
-          own: false,
-          source,
-          from: { ...from, ...(sender ? { turnOrigin: sender } : {}) },
-        }
-        expect(
-          fullAccessHolds(workOriginOfPrompt(msg, 'owner', 'owner')),
-          `${source}<- ${String(sender)} turn`,
-        ).toBe(holds)
-        expect(
-          fullAccessHolds(receivedWithPrompt(msg, 'owner', 'owner')),
-          `${source}<- ${String(sender)} work`,
-        ).toBe(holds)
-      }
+    // `report`, `session`, and `notice` without `from` (or without `from.turnOrigin`) are unknown.
+    for (const source of ['report', 'session', 'notice'] as const) {
+      expect(workOriginOfPrompt(prompt(source), 'owner', 'owner'), `${source} no from turn`).toBeUndefined()
+      expect(receivedWithPrompt(prompt(source), 'owner', 'owner'), `${source} no from work`).toBeUndefined()
     }
   })
 
@@ -441,9 +476,15 @@ describe('what starts a turn or joins one', () => {
   })
 
   it('goes on with the last turn only while it did not wait behind another', () => {
-    expect(TURN_SOURCES.filter((source) => queuedSource(source) !== source)).toEqual(['resume'])
-    expect(queuedSource('resume')).toBe('late_resume')
-    expect(queuedSource(undefined)).toBeUndefined()
+    expect(TURN_SOURCES.filter((source) => queuedSource(source, 'owner') !== source)).toEqual([
+      'resume',
+    ])
+    for (const origin of ORIGINS) {
+      expect(queuedSource('resume', origin), String(origin)).toBe(
+        fullAccessHolds(origin) ? 'late_resume' : undefined,
+      )
+    }
+    expect(queuedSource(undefined, 'owner')).toBeUndefined()
   })
 
   // Parsing the largest files of the host takes seconds on a busy computer.

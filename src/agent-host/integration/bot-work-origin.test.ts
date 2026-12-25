@@ -1,7 +1,7 @@
-// What a Bot sends out runs without cards in Full access while it stays within what the user or
-// their Bot goes on with; text from outside, a chat channel, PR auto-fix, a plugin, or an unknown
-// origin still asks. Whole hosts here: the Bot lives on one computer, and some of its work runs on
-// another.
+// What a Bot sends out runs without cards in Full access while it stays within the user's own
+// work or a verified continuation of it; text from outside, a chat channel, unattended sources
+// (such as PR auto-fix, plugins, or unnamed prompts), or an unknown origin still asks. Whole
+// hosts here: the Bot lives on one computer, and some of its work runs on another.
 // Antigravity asks for a command that deletes files and then for an ordinary edit, whatever it is
 // told, so each test shows whether the user is still asked about both (#1087).
 import { execFile } from 'node:child_process'
@@ -594,9 +594,9 @@ it('runs what the user asks for in the app without a card, on both computers', a
   const next = await startWork(h, chat, 'next', { prompt: '/cancel' })
   await tell(h.home, chat, { id: next })
   expect(await askedFor(h, next, 2)).toEqual([])
-  expect(await reported(h, chat, 'next')).toBe('unattended')
+  expect(await reported(h, chat, 'next')).toBe('continued')
   expect(await askedFor(h, await startWork(h, chat, 'follow'))).toEqual([])
-  expect(await reported(h, chat, 'follow')).toBe('unattended')
+  expect(await reported(h, chat, 'follow')).toBe('continued')
   await h.say('Go on')
   expect(await askedFor(h, await startWork(h, chat, 'again'))).toEqual([])
   expect(await reported(h, chat, 'again')).toBe('report')
@@ -615,7 +615,7 @@ it('runs what a Routine sends out as it starts without a card, on both computers
     await startWork(h, run, 'there', { there: true, prompt: '/cancel' }),
   ]
   await tell(h.home, run, { id: works[0] })
-  await tell(h.home, run, { id: works[1], host: FAR })
+  await tell(h.home, run, { id: works[1], host: FAR, report: false })
   for (const work of works) expect(await askedFor(h, work, 2)).toEqual([])
   // Full access still holds once the Routine receives a report of its own work.
   await expect.poll(() => sessions.workOrigin(run), PATIENT).toBe('report')
@@ -744,7 +744,7 @@ it('asks after the report of a workflow, whose first step heard from outside', a
       )
     await expect.poll(done, PATIENT).toBe(true)
   }
-  expect(await reported(h, chat, 'Ship')).toBe('outside')
+  expect(await reported(h, chat, 'Ship')).toBeUndefined()
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
 })
 
@@ -905,7 +905,7 @@ describe.each([
   })
 })
 
-it('asks once an agent that waited for a command goes on by itself, until the user writes', async () => {
+it('holds Full access once an agent that waited for a command goes on by itself, while still asking for Bot changes', async () => {
   const h = await setUp({ agentId: 'antigravity', steers: true })
   const chat = await h.say('/requests')
   await turnsEnded(h.home, chat, 1)
@@ -933,7 +933,8 @@ it('asks once an agent that waited for a command goes on by itself, until the us
   expect(await goesBy('first')).toEqual(['done', 'owner'])
   waits(true)
   waits(false)
-  expect(await goesBy('second')).toEqual(['asked', 'unattended'])
+  expect(await goesBy('second')).toEqual(['asked', 'continued'])
+  expect(await askedFor(h, await startWork(h, chat, 'after-command'))).toEqual([])
   await writes()
   expect(await goesBy('third')).toEqual(['done', 'owner'])
   expect(await askedFor(h, await startWork(h, chat, 'fourth'))).toEqual([])
@@ -965,7 +966,7 @@ it("asks in work that the user's private chat wrote to through another session",
   await tell(h.home, (await privateChat(h)).sessionId, { id: mine })
   await tell(h.home, mine, { id: work })
   expect(await askedFor(h, work, 3)).toEqual(BOTH)
-  expect(await reported(h, chat, 'here')).toBeUndefined()
+  expect(await reported(h, chat, 'here')).toBe('owner_channel')
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
 })
 
@@ -994,9 +995,9 @@ describe('what a session does once one it started has written to it', () => {
   }
 
   it.each([
-    ['the user', 'unattended'],
+    ['the user', 'continued'],
     ['the user beside something from outside', 'outside'],
-  ] as const)('asks, though that was a turn of %s', async (who, origin) => {
+  ] as const)('carries the origin of %s, and non-Bot writes to work still ask', async (who, origin) => {
     const { h, chat, work, mine, part, tellStarter, handOff } = await start()
     if (origin === 'outside') await leaveSubagent(h.home, part)
     await write(h.home, h.window, part)
@@ -1055,7 +1056,7 @@ it('asks in work that the agent which fixes a pull request wrote to', async () =
   expect(await askedFor(h, work, 2)).toEqual(BOTH)
   stop.abort()
   await fixed
-  expect(await reported(h, chat, 'here')).toBeUndefined()
+  expect(await reported(h, chat, 'here')).toBe('unattended')
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
 })
 
@@ -1064,7 +1065,7 @@ it('asks in work that a plugin-written turn messaged or started', async () => {
   const chat = await h.say('Look at the queue')
   const work = await startWork(h, chat, 'here', { prompt: '/cancel' })
 
-  // A session started or prompted by a plugin keeps an unknown origin, never unattended.
+  // A session started or prompted by a plugin stays unattended and asks.
   const plug = await h.home.host.sessions.startFromPlugin('plugin-ext', {
     agentId: 'fake-agent',
     projectPath: await addProject(h.home, h.window, 'plug'),
@@ -1072,55 +1073,390 @@ it('asks in work that a plugin-written turn messaged or started', async () => {
     prompt: 'Look at the diff',
   })
   await turnsEnded(h.home, plug, 1)
-  expect(h.home.host.sessions.workOrigin(plug)).toBeUndefined()
-  expect(h.home.host.bots.originOf(plug)).toBeUndefined()
+  expect(h.home.host.sessions.workOrigin(plug)).toBe('unattended')
+  expect(h.home.host.bots.originOf(plug)).toBe('unattended')
   await write(h.home, h.window, plug)
   await turnsEnded(h.home, plug, 2)
   expect(h.home.host.sessions.workOrigin(plug)).toBe('owner')
   await h.home.host.sessions.sendFromPlugin('plugin-ext', plug, 'Apply plugin suggestion')
   await turnsEnded(h.home, plug, 3)
-  expect(h.home.host.sessions.workOrigin(plug)).toBeUndefined()
-  expect(h.home.host.bots.originOf(plug)).toBeUndefined()
+  expect(h.home.host.sessions.workOrigin(plug)).toBe('unattended')
+  expect(h.home.host.bots.originOf(plug)).toBe('unattended')
 
-  // When a plugin writes into the Bot's chat, messages and work sent from that turn carry an
-  // unknown origin and still ask.
+  // When a plugin writes into the Bot's chat, messages and work sent from that turn stay
+  // unattended and still ask.
   await h.home.host.sessions.sendFromTool(chat, 'Plugin follow-up', undefined, false, 'plugin')
   await turnsEnded(h.home, chat, 2)
-  expect(h.home.host.sessions.workOrigin(chat)).toBeUndefined()
-  expect(h.home.host.bots.originOf(chat)).toBeUndefined()
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('unattended')
+  expect(h.home.host.bots.originOf(chat)).toBe('unattended')
   await tell(h.home, chat, { id: work })
   expect(await askedFor(h, work, 2)).toEqual(BOTH)
-  expect(await reported(h, chat, 'here')).toBeUndefined()
+  expect(await reported(h, chat, 'here')).toBe('unattended')
   expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
 })
 
-it('runs remote work sent after a report without a card, unless the remote omits received', async () => {
+it('runs remote work sent after a report without a card, unless the remote omits received or reports unattended', async () => {
   const h = await setUp()
   const chat = await h.say('Look at the queue')
-  const first = await startWork(h, chat, 'first')
+  const first = await startWork(h, chat, 'first', { there: true })
   expect(await askedFor(h, first)).toEqual([])
   expect(await reported(h, chat, 'first')).toBe('report')
 
   // In the report turn, work dispatched to the other computer runs both rm and edit without cards.
   const remote = await startWork(h, chat, 'remote-after-report', { there: true })
   expect(await askedFor(h, remote)).toEqual([])
+  // Its proved outcome reports back as continued, so the next dispatch still runs without cards.
+  expect(await reported(h, chat, 'remote-after-report')).toBe('continued')
+  const afterSecond = await startWork(h, chat, 'after-second-remote')
+  expect(await askedFor(h, afterSecond)).toEqual([])
+  expect(await reported(h, chat, 'after-second-remote')).toBe('continued')
 
-  // An older remote host that omits received/botReceived still triggers confirmation cards.
+  // An older remote host that reports unattended still triggers confirmation cards and its report asks.
   const farSessions = h.far.host.sessions
   const origRequests = farSessions.requests.bind(farSessions)
   const origSummary = farSessions.summary.bind(farSessions)
-  vi.spyOn(farSessions, 'requests').mockImplementation(async (sessionId) => {
+  const reqSpy = vi.spyOn(farSessions, 'requests').mockImplementation(async (sessionId) => ({
+    ...(await origRequests(sessionId)),
+    received: 'unattended',
+  }))
+  const sumSpy = vi.spyOn(farSessions, 'summary').mockImplementation((sessionId) => ({
+    ...origSummary(sessionId),
+    botReceived: 'unattended',
+  }))
+  const legacyUnattended = await startWork(h, chat, 'remote-legacy-unattended', { there: true })
+  expect(await askedFor(h, legacyUnattended)).toEqual(BOTH)
+  expect(await reported(h, chat, 'remote-legacy-unattended')).toBe('unattended')
+  expect(await askedFor(h, await startWork(h, chat, 'after-legacy-unattended'))).toEqual(BOTH)
+
+  // An older remote host that omits received/botReceived also triggers confirmation cards.
+  await h.say('Go on')
+  reqSpy.mockImplementation(async (sessionId) => {
     const legacy = { ...(await origRequests(sessionId)) }
     delete legacy.received
     return legacy
   })
-  vi.spyOn(farSessions, 'summary').mockImplementation((sessionId) => {
+  sumSpy.mockImplementation((sessionId) => {
     const legacy = { ...origSummary(sessionId) }
     delete legacy.botReceived
     return legacy
   })
   const legacy = await startWork(h, chat, 'remote-legacy', { there: true })
   expect(await askedFor(h, legacy)).toEqual(BOTH)
+})
+
+it('runs without a card after answering a card, waking on a work question, or resuming after a restart', async () => {
+  const h = await setUp({ userDataPath: await tempFolder('kettu-origin-continue-') })
+  const { sessions } = h.home.host
+  const chat = await h.say('Look at the queue')
+  await turnsEnded(h.home, chat, 1)
+
+  // 1. User answers a fallback file-access card (source: answer carrying fileAccessAllowedFrom).
+  const { live } = sessions as unknown as { live: Map<string, { target: SessionTarget }> }
+  live.get(chat)!.target.apply({
+    patches: [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'file_access',
+          id: 'fa-1',
+          paths: ['/tmp/notes.txt'],
+          access: 'read',
+          reason: 'Read notes',
+          source: 'fallback',
+          outcome: null,
+        },
+      },
+    ],
+    effects: [],
+  })
+  expect(await sessions.completeFileAccessFallback(chat, 'fa-1', { mode: 'fda' })).toBe(true)
+  await turnsEnded(h.home, chat, 2)
+  expect(sessions.workOrigin(chat)).toBe('continued')
+  expect(await askedFor(h, await startWork(h, chat, 'after-card'))).toEqual([])
+  expect(await reported(h, chat, 'after-card')).toBe('continued')
+
+  // 2. Woken by a work session asking a question (source: notice on local and remote work).
+  await h.say('Check both')
+  await turnsEnded(h.home, chat, 4)
+  for (const [label, there] of [
+    ['local-ask', false],
+    ['remote-ask', true],
+  ] as const) {
+    const asking = await startWork(h, chat, label, { there, prompt: '/cancel' })
+    const beforeTurns = (await sessions.snapshot(chat)).entries.filter(
+      (entry) => entry.kind === 'turn_end',
+    ).length
+    const answered = askTheUser(there ? h.far : h.home, asking)
+    if (there) h.tellHome(asking)
+    const requestId = await vi.waitFor(async () => {
+      const { entries } = await sessions.snapshot(chat)
+      const matches = [...JSON.stringify(entries).matchAll(/requestId=([w-]+)/g)]
+      const id = matches.at(-1)?.[1]
+      if (!id) throw new Error('Chat was not woken by question')
+      return id
+    }, PATIENT)
+    await turnsEnded(h.home, chat, beforeTurns + 1)
+    expect(sessions.workOrigin(chat)).toBe('continued')
+    expect(await askedFor(h, await startWork(h, chat, `after-${label}`))).toEqual([])
+    await callTool(h.home, chat, 'answer_work_request', {
+      sessionId: asking,
+      requestId,
+      answers: [{ question: 0, choices: [], text: 'First' }],
+    })
+    await answered
+    await tell(h.home, chat, { id: asking, ...(there ? { host: FAR } : {}) })
+    expect(await askedFor(h, asking, 2)).toEqual([])
+    await reported(h, chat, label)
+  }
+
+  // 3. Resuming an interrupted owner turn after a restart holds Full access.
+  await h.say('/cancel')
+  await vi.waitFor(async () => {
+    const { entries } = await sessions.snapshot(chat)
+    const last = (kind: string) => entries.findLastIndex((entry) => entry.kind === kind)
+    expect(last('agent')).toBeGreaterThan(last('user'))
+  }, PATIENT)
+  await sessions.flush()
+  const left = path.join(await tempFolder('kettu-origin-resume-'), 'data')
+  await promisify(execFile)('cp', ['-R', h.home.dir, left])
+  const home = await h.startHome(left)
+  const again = { ...h, home, window: home.connect() }
+  const { resumed } = await again.window.request('sessions.resumeInterrupted', { sessionId: chat })
+  expect(resumed).toBe(true)
+  await vi.waitFor(() => callTool(home, chat, 'list_sessions', {}), PATIENT)
+  expect(await askedFor(again, await startWork(again, chat, 'after-restart'))).toEqual([])
+})
+
+it('runs without a card when a brand-new session continues from a background command in its first turn', async () => {
+  const h = await setUp({ scenario: 'cancel' })
+  const { sessions } = h.home.host
+  const { live } = sessions as unknown as { live: Map<string, { target: SessionTarget }> }
+
+  // 1. In the very first turn of a fresh Routine run, waitingBackground ends -> goesOnByItself.
+  const run1 = await runNow(h, (await addRoutine(h)).id)
+  leaveCommand(h.home, run1, { kind: 'waitingBackground', waiting: true })
+  leaveCommand(h.home, run1, {
+    kind: 'waitingBackground',
+    waiting: false,
+    reason: 'activity',
+  })
+  expect(sessions.workOrigin(run1)).toBe('continued')
+  expect(await askedFor(h, await startWork(h, run1, 'first-turn-wait'))).toEqual([])
+
+  // 2. After the first turn of a brand-new chat ends, agentTurn wakes it -> followAgentTurn.
+  const h2 = await setUp()
+  const chat = await h2.say('Start a command')
+  await turnsEnded(h2.home, chat, 1)
+  const { live: live2 } = h2.home.host.sessions as unknown as {
+    live: Map<string, { target: SessionTarget }>
+  }
+  live2.get(chat)!.target.apply({
+    patches: [],
+    effects: [{ kind: 'agentTurn', phase: 'started' }],
+  })
+  expect(h2.home.host.sessions.workOrigin(chat)).toBe('continued')
+  expect(await askedFor(h2, await startWork(h2, chat, 'first-turn-agent'))).toEqual([])
+})
+
+it('asks after an outside turn leaves an untold command, the user says Thanks, and the agent wakes', async () => {
+  const h = await setUp()
+  const { sessions } = h.home.host
+  const chat = await h.say('Hello')
+  await turnsEnded(h.home, chat, 1)
+  await hearFromOutside(h.home, chat)
+  await turnsEnded(h.home, chat, 2)
+  await h.say('Thanks')
+  await turnsEnded(h.home, chat, 3)
+  expect(sessions.workOrigin(chat)).toBe('owner')
+  const { live } = sessions as unknown as { live: Map<string, { target: SessionTarget }> }
+  live.get(chat)!.target.apply({
+    patches: [],
+    effects: [{ kind: 'agentTurn', phase: 'started' }],
+  })
+  expect(sessions.workOrigin(chat)).toBe('outside')
+  expect(await askedFor(h, await startWork(h, chat, 'woken-after-outside'))).toEqual(BOTH)
+})
+
+it('asks after an unnamed, auto_fix, or plugin turn, including follow-up agent wakes, card answers, and queued resumes', async () => {
+  const h = await setUp()
+  const { sessions } = h.home.host
+  const { live } = sessions as unknown as { live: Map<string, { target: SessionTarget }> }
+  const chat = await h.say('Hello')
+  await turnsEnded(h.home, chat, 1)
+  let faSeq = 0
+
+  for (const [label, source] of [
+    ['unnamed', undefined],
+    ['auto-fix', 'auto_fix'],
+    ['plugin', 'plugin'],
+  ] as const) {
+    const before = (await sessions.snapshot(chat)).entries.filter(
+      (entry) => entry.kind === 'turn_end',
+    ).length
+    await sessions.queue(
+      chat,
+      [{ type: 'text', text: `Turn from ${label}` }],
+      undefined,
+      undefined,
+      undefined,
+      source ? { source } : {},
+    )
+    await turnsEnded(h.home, chat, before + 1)
+    expect(sessions.workOrigin(chat), label).toBe('unattended')
+    expect(await askedFor(h, await startWork(h, chat, `direct-${label}`)), label).toEqual(BOTH)
+    await reported(h, chat, `direct-${label}`)
+
+    // Restore the unattended turn, then wake by agentTurn: must still ask.
+    const beforeWake = (await sessions.snapshot(chat)).entries.filter(
+      (entry) => entry.kind === 'turn_end',
+    ).length
+    await sessions.queue(
+      chat,
+      [{ type: 'text', text: `Wake after ${label}` }],
+      undefined,
+      undefined,
+      undefined,
+      source ? { source } : {},
+    )
+    await turnsEnded(h.home, chat, beforeWake + 1)
+    live.get(chat)!.target.apply({
+      patches: [],
+      effects: [{ kind: 'agentTurn', phase: 'started' }],
+    })
+    expect(sessions.workOrigin(chat), `agent-${label}`).toBe('unattended')
+    expect(await askedFor(h, await startWork(h, chat, `agent-${label}`)), `agent-${label}`).toEqual(
+      BOTH,
+    )
+    live.get(chat)!.target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'ended',
+          result: { stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
+    })
+    await reported(h, chat, `agent-${label}`)
+
+    // Restore the unattended turn, then answer a card: must still ask.
+    const beforeAnswer = (await sessions.snapshot(chat)).entries.filter(
+      (entry) => entry.kind === 'turn_end',
+    ).length
+    await sessions.queue(
+      chat,
+      [{ type: 'text', text: `Answer after ${label}` }],
+      undefined,
+      undefined,
+      undefined,
+      source ? { source } : {},
+    )
+    await turnsEnded(h.home, chat, beforeAnswer + 1)
+    const entryId = `fa-unattended-${++faSeq}`
+    live.get(chat)!.target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'file_access',
+            id: entryId,
+            paths: ['/tmp/notes.txt'],
+            access: 'read',
+            reason: 'Read notes',
+            source: 'fallback',
+            outcome: null,
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(await sessions.completeFileAccessFallback(chat, entryId, { mode: 'fda' })).toBe(true)
+    await turnsEnded(h.home, chat, beforeAnswer + 2)
+    expect(sessions.workOrigin(chat), `answer-${label}`).toBe('unattended')
+    expect(
+      await askedFor(h, await startWork(h, chat, `answer-${label}`)),
+      `answer-${label}`,
+    ).toEqual(BOTH)
+    await reported(h, chat, `answer-${label}`)
+
+    // Queue a resume while the unattended turn is running; even if an owner turn runs ahead of it,
+    // the queued resume stays unattended and asks.
+    await sessions.queue(
+      chat,
+      [{ type: 'text', text: '/cancel' }],
+      undefined,
+      undefined,
+      undefined,
+      source ? { source } : {},
+    )
+    await vi.waitFor(() => expect(sessions.summary(chat).status).toBe('running'), PATIENT)
+    expect(sessions.workOrigin(chat)).toBe('unattended')
+    const queuedResume = await sessions.queue(
+      chat,
+      [{ type: 'text', text: 'Continue' }],
+      undefined,
+      undefined,
+      undefined,
+      { kettu: true, source: 'resume' },
+    )
+    expect(queuedResume.itemId).toBeTruthy()
+    // Put an owner turn ahead of the queued resume so `kept` is `owner` when the resume runs;
+    // because it was queued during an unattended turn, it still stays unattended and asks.
+    const beforeOwner = (await sessions.snapshot(chat)).entries.filter(
+      (entry) => entry.kind === 'turn_end',
+    ).length
+    const ownerAhead = await sessions.queue(
+      chat,
+      [{ type: 'text', text: 'Owner ahead of resume' }],
+      undefined,
+      undefined,
+      undefined,
+      { source: 'user' },
+    )
+    expect(ownerAhead.itemId).toBeTruthy()
+    await sessions.moveQueued(chat, ownerAhead.itemId!, queuedResume.itemId!)
+    await sessions.cancel(chat)
+    await turnsEnded(h.home, chat, beforeOwner + 3)
+    expect(sessions.workOrigin(chat), `resume-${label}`).toBe('unattended')
+    expect(
+      await askedFor(h, await startWork(h, chat, `resume-${label}`)),
+      `resume-${label}`,
+    ).toEqual(BOTH)
+    await reported(h, chat, `resume-${label}`)
+  }
+})
+
+it('asks after a report from a plain session on another computer or persisted legacy unattended origins', async () => {
+  const h = await setUp({ userDataPath: await tempFolder('kettu-origin-legacy-') })
+  const { sessions } = h.home.host
+  const chat = await h.say('Look at the queue')
+  await turnsEnded(h.home, chat, 1)
+
+  // 1. Report back from a plain (non-Bot) session on another computer carries no turnOrigin -> asks.
+  const farPlain = await ownSession(h.far, h.farWindow)
+  const beforeCross = (await sessions.snapshot(chat)).entries.filter(
+    (entry) => entry.kind === 'turn_end',
+  ).length
+  await tell(h.home, chat, { id: farPlain, host: FAR, now: false, text: 'Report back' })
+  await turnsEnded(h.home, chat, beforeCross + 1)
+  expect(sessions.workOrigin(chat)).toBeUndefined()
+  expect(await askedFor(h, await startWork(h, chat, 'after-far-plain'))).toEqual(BOTH)
+  await reported(h, chat, 'after-far-plain')
+
+  // 2. Persisted legacy unattended origin in session received and Bot ledger turnOrigin still asks.
+  await h.say('Fresh owner turn')
+  await turnsEnded(h.home, chat, (await sessions.snapshot(chat)).entries.filter((e) => e.kind === 'turn_end').length + 1)
+  const legacyWork = await startWork(h, chat, 'legacy-unattended-work', { prompt: '/cancel' })
+  await sessions.flush()
+  const { requests } = h.home.host.bots as unknown as { requests: Map<string, BotRequest> }
+  const req = [...requests.values()].find((item) => item.sessionId === legacyWork)!
+  req.turnOrigin = 'unattended'
+  const { live } = sessions as unknown as {
+    live: Map<string, { record: { received?: TurnOrigin } }>
+  }
+  live.get(legacyWork)!.record.received = 'unattended'
+  await tell(h.home, chat, { id: legacyWork })
+  expect(await askedFor(h, legacyWork, 2)).toEqual(BOTH)
 })
 
 it('asks after a crash about what a turn from outside goes on to send out', async () => {

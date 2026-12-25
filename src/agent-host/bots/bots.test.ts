@@ -9154,6 +9154,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
         completedAt: clock,
       },
       ceiling: null,
+      turnOrigin: 'owner',
     })
 
     // 2. Single remote failed work session includes host attribution and null stopReason.
@@ -9254,6 +9255,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
         completedAt: clock,
       },
       ceiling: null,
+      turnOrigin: 'owner',
     })
   })
 })

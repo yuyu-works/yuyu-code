@@ -15238,6 +15238,24 @@ export class BotManager {
   }
 
   /**
+   * The same for an outcome report: a remote work whose outcome was not proved carries no origin
+   * unless it is already known to be `outside`.
+   */
+  private outcomeOutsideMark(
+    ...requests: (BotRequest | undefined)[]
+  ): OutsideMark & Pick<FromSession, 'turnOrigin'> {
+    const mark = this.outsideMark(...requests)
+    const unproved = requests.some(
+      (request) =>
+        request !== undefined &&
+        request.targetHostId !== null &&
+        !this.provenOutcomes.has(request.id),
+    )
+    if (unproved && mark.turnOrigin !== 'outside') delete mark.turnOrigin
+    return mark
+  }
+
+  /**
    * The source of a report on `works`, asked for as it is written: `own_report` only when the
    * ledger shows each of them to have been the user's own throughout, and work on another computer
    * said so once its outcome was read.
@@ -15259,7 +15277,7 @@ export class BotManager {
    */
   private async proveRemoteOutcome(request: BotRequest): Promise<void> {
     this.provenOutcomes.delete(request.id)
-    if (request.targetHostId === null || !isOwnOrigin(this.originOfRequest(request))) return
+    if (request.targetHostId === null || !fullAccessHolds(this.originOfRequest(request))) return
     const probe = await this.readWorkStateProbe(request)
     if (probe.kind === 'found') this.provenOutcomes.add(request.id)
   }
@@ -25950,7 +25968,7 @@ export class BotManager {
           stopReason: stopReasonOf(item.status),
           completedAt: item.endedAt ?? this.now(),
         },
-        ...this.outsideMark(item),
+        ...this.outcomeOutsideMark(item),
       }
     }
 
@@ -25973,7 +25991,7 @@ export class BotManager {
         stopReason,
         completedAt,
       },
-      ...this.outsideMark(...items),
+      ...this.outcomeOutsideMark(...items),
     }
   }
 
@@ -27014,7 +27032,7 @@ export class BotManager {
           stopReason: request.status === 'delivered' ? 'end_turn' : cancelled ? 'cancelled' : null,
           completedAt: this.now(),
         },
-        ...this.outsideMark(request),
+        ...this.outcomeOutsideMark(request),
       }
       try {
         const source = this.reportSource([request])
@@ -27354,7 +27372,7 @@ export class BotManager {
           : {}),
         ...(deliverables.length > 0 ? { deliverables } : {}),
       },
-      ...this.outsideMark(...this.worksOfHandoff(handoff)),
+      ...this.outcomeOutsideMark(...this.worksOfHandoff(handoff)),
     }
 
     const sourceMainBotId = this.botIdOfMainSession(handoff.sourceSessionId)
