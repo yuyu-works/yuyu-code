@@ -297,8 +297,6 @@ export function receiveBotPrepared(summary: SessionSummary, hostId: string | nul
     receiveBotPreparedCommands(hostId, botId, summary.agentId, commands)
   } else if (commandsHash) {
     void loadBotPreparedCommands(hostId, botId, summary.agentId, summary.id, commandsHash)
-  } else {
-    void loadBotCommands(hostId, botId, summary.agentId, summary.model)
   }
   const current = useBotPreparedStore.getState().prepared
   if (!current || current.hostId !== hostId || current.botId !== botId) return
@@ -358,7 +356,7 @@ export function noteBotPreparedActivity(): void {
   }
 }
 
-/** Host restarted or reconnected: re-warm if a blank Bot chat is visible. */
+/** Host restarted or reconnected: forget stale handles and re-warm if a blank Bot chat is visible. */
 export function botPreparedHostRestarted(hostId: string | null = null): void {
   unsupportedHosts.delete(hostKeyOf(hostId))
   const current = useBotPreparedStore.getState().prepared

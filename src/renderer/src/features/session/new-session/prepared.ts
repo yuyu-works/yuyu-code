@@ -746,7 +746,7 @@ export function refreshOnMenu(hostId: string | null, runningAgents: readonly Age
   }
 }
 
-/** The host came back: its prepared session was lost, so New session in front prepares again. */
+/** The host came back: what it held went with it, so New session in front prepares again. */
 export function hostRestarted(hostId: string | null = null): void {
   // Only the host New session's folder is on lost the prepared session.
   if ((target?.hostId ?? null) !== hostId) return

@@ -86,15 +86,7 @@ describe('Bot prepared command lists', () => {
   })
 
   it('keeps loaded commands when an empty prepared summary arrives', async () => {
-    let resolveList!: (value: { commands: SlashCommand[] }) => void
-    hostAtMock.mockImplementation((_hostId: string, method: string) => {
-      if (method === 'bots.listCommands') {
-        return new Promise<{ commands: SlashCommand[] }>((resolve) => {
-          resolveList = resolve
-        })
-      }
-      throw new Error(`Unexpected method ${method}`)
-    })
+    hostAtMock.mockResolvedValue({ commands })
     useBotCommandsStore.setState({
       byKey: {
         [botCommandsKey(hostId, botId, agentId)]: { commands, loaded: true, loading: false },
@@ -107,16 +99,9 @@ describe('Bot prepared command lists', () => {
     ).toMatchObject({
       commands,
       loaded: true,
-      loading: true,
+      loading: false,
     })
-    expect(hostAtMock).toHaveBeenCalledWith(hostId, 'bots.listCommands', {
-      botId,
-      agentId,
-      model: null,
-    })
-
-    resolveList({ commands })
-    await loadBotCommands(hostId, botId, agentId)
+    expect(hostAtMock).not.toHaveBeenCalled()
   })
 
   it('keeps a list request in flight when an empty prepared summary arrives', async () => {
