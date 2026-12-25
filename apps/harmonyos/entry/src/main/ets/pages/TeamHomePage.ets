@@ -273,13 +273,42 @@ export struct TeamHomePage {
     void teamDesk()?.remove(this.team()?.teamId ?? '');
   }
 
+  /** For a team that its server does not have. The keys here may be the last ones, so the user is asked about them. */
+  private askToRemove(): void {
+    if (!this.isApproved()) {
+      this.removeFromList();
+      return;
+    }
+    const teamId = this.team()?.teamId ?? '';
+    try {
+      this.getUIContext().showAlertDialog({
+        title: this.aboutTeam(this.words().removeMissingTitle),
+        message: this.words().removeMissingBody,
+        autoCancel: true,
+        primaryButton: {
+          value: this.serverWords().serverCancel,
+          action: (): void => {},
+        },
+        secondaryButton: {
+          value: this.serverWords().serverRemoveConfirm,
+          fontColor: this.palette.danger,
+          action: (): void => this.onJoinAction(teamId, 'remove'),
+        },
+      });
+    } catch {
+      // Nobody was asked, so nothing goes.
+    }
+  }
+
   /** What is kept free at the bottom, where the bar with what the computers ask for lies. */
   private footSpace(): number {
     return this.bottomSpace + this.store.requestBarHeight;
   }
 
+  /** Whether the server has no such team, and is not being restored, which may bring it back. */
   private isGoneFromServer(): boolean {
-    return this.team()?.pauses.get('')?.reason === 'team_missing';
+    const team = this.team();
+    return team !== null && !team.isRestoring && team.pauses.get('')?.reason === 'team_missing';
   }
 
   private cardIcon(card: TeamCard): string {
@@ -651,13 +680,14 @@ export struct TeamHomePage {
           action: this.serverWords().actionCopyDetails,
           second: this.words().viewSaved,
           third: this.isGoneFromServer() ? this.words().removeFromList : '',
+          isThirdOff: this.team()?.isChecking === true,
           topSpace: this.topSpace,
           bottomInset: this.footSpace(),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onAction: (): void => this.copyStop(),
           onSecond: (): void => this.viewSaved(),
-          onThird: (): void => this.removeFromList(),
+          onThird: (): void => this.askToRemove(),
         });
       }
     }

@@ -338,8 +338,13 @@ export class TeamSync {
   }
 
   /** Takes a team off this device: one the account is not in any more, or one that its server no longer has. */
-  remove(teamId: string): Promise<void> {
-    return this.inTurn(teamId, async (): Promise<void> => {
+  async remove(teamId: string): Promise<void> {
+    const known = this.entries.get(teamId);
+    if (known !== undefined && teamFaultOf(known.work, '') === TEAM_MISSING) {
+      // The server may have it again by now, or get it back. The keys here may be the last ones.
+      await this.resync(teamId);
+    }
+    await this.inTurn(teamId, async (): Promise<void> => {
       const entry = this.entries.get(teamId);
       if (entry !== undefined && this.mayRemove(entry)) {
         await this.forget(entry);
@@ -1368,7 +1373,8 @@ export class TeamSync {
 
   private mayRemove(entry: Entry): boolean {
     const { work } = entry;
-    return work.saved.farewell !== null || teamFaultOf(work, '') === TEAM_MISSING || isOver(entry);
+    return work.saved.farewell !== null || isOver(entry) ||
+      (teamFaultOf(work, '') === TEAM_MISSING && !this.isRestoring(entry));
   }
 
   /**

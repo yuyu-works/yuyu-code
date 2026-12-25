@@ -146,6 +146,8 @@ export interface YuyuTeamCopy {
   removedTitle: string;
   removedBody: string;
   removeFromList: string;
+  removeMissingTitle: string;
+  removeMissingBody: string;
   suspendedTitle: string;
   suspendedBody: string;
   revokedTitle: string;
@@ -302,6 +304,8 @@ const ZH: YuyuTeamCopy = {
   removedTitle: '你已被移出「{team}」',
   removedBody: '这台手机上的团队密钥和缓存已经清理干净。你自己的电脑、会话和技能都没有受影响。',
   removeFromList: '从列表中移除',
+  removeMissingTitle: '从这台手机移除「{team}」？',
+  removeMissingBody: '这台手机上的团队密钥会删掉。要是没有别的设备或恢复码留着，团队内容就再也打不开了。',
   suspendedTitle: '你在{team}的权限停用了',
   suspendedBody: '这台手机上的团队密钥已经清掉。问问所有者或管理员。恢复以后，要重新核准这台手机。',
   revokedTitle: '这台手机被注销了',
@@ -458,6 +462,8 @@ const EN: YuyuTeamCopy = {
   removedTitle: 'You were removed from {team}',
   removedBody: 'This phone’s team keys and saved content were cleared. Your own computers, sessions and skills weren’t touched.',
   removeFromList: 'Remove from list',
+  removeMissingTitle: 'Remove {team} from this phone?',
+  removeMissingBody: 'The team keys on this phone are deleted. Unless another device or a recovery code still has them, the team’s content can never be opened again.',
   suspendedTitle: 'Your access to {team} is suspended',
   suspendedBody: 'This phone’s team keys were cleared. Ask the owner or an admin. Once you’re back, approve this phone again.',
   revokedTitle: 'This phone was revoked',

@@ -8,7 +8,8 @@ import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import { settingsBack } from '../main/ets/state/SettingsTrail.ts';
-import { has, hasNot, look, openTeam, press } from './team-pages.mjs';
+import { calm } from './team-flows.mjs';
+import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
 import { hexOf } from '../../../yuyu_kit/src/test/team-ids.mjs';
 import { readTeamInvitation } from '../../../yuyu_kit/src/main/ets/index.ts';
 
@@ -17,11 +18,11 @@ const TABLET = { windowWidthVp: 1200, windowHeightVp: 800 };
 const SESSION = 'macbook/s-1';
 
 /**
- * The app's main page on 陈默's phone, or on a larger screen, with 支付组 open. `before` can change what there is before
- * the page comes up.
+ * The app's main page on 陈默's phone or that of `name`, or on a larger screen, with 支付组 open. `before` can change
+ * what there is before the page comes up.
  */
-async function mainPage({ server = OFFICIAL, screen = PHONE, before = () => {} } = {}) {
-  const team = await openTeam(server);
+async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, before = () => {} } = {}) {
+  const team = await openTeam(server, name);
   const { app, pages, world } = team;
   const store = {
     ...pages.store, reduceMotion: true, activeSessionId: null, activeThread: { entries: [] }, newlyPairedHostId: '',
@@ -411,4 +412,32 @@ test('the devices page revokes the selected device only after confirmation', asy
   await until(() => isRevoked(chenComputer) && page.teamStep === null);
   assert.equal(isRevoked(device), false);
   assert.deepEqual(verified, ['确认是你本人，再注销这台设备']);
+});
+
+test('the keys of a team that its server lacks go once the user has said so, and not behind the lock', async () => {
+  const { app, world, page, says } = await mainPage({ server: SHANQUE, name: 'lin' });
+  world.isMember = () => false;
+  await app.desk.refresh();
+  has(says(), '团队记录对不上，已经停下');
+  const dialogs = [];
+  page.getUIContext = () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) });
+  press(page, '从列表中移除');
+  await calm();
+  assert.deepEqual([dialogs.length, app.safe.keys.size], [1, 1]);
+  // A dialog of the system stays there while the app locks.
+  page.security = { locked: true };
+  dialogs[0].secondaryButton.action();
+  await calm();
+  assert.equal(app.safe.keys.size, 1);
+  page.security = { locked: false };
+  // The server is asked once more before they go, and one tap is enough for that.
+  const answer = Promise.withResolvers();
+  app.delay = () => answer.promise;
+  dialogs[0].secondaryButton.action();
+  await calm();
+  has(says(), '从列表中移除');
+  assert.ok(!labels(page).includes('从列表中移除'));
+  answer.resolve();
+  await until(() => app.desk.state().servers.length === 0);
+  assert.equal(app.safe.keys.size, 0);
 });

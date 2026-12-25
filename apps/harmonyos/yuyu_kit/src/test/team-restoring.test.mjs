@@ -150,6 +150,27 @@ test('an owner waits as well, and hears that the team is gone as soon as the res
   assert.deepEqual(stateOf(phone), [false, 'online', '', {}, 1]);
 });
 
+test('a team is not taken off while its server may get it back, nor once it is there again', async () => {
+  const { phone, world } = await approvedPhone('lin');
+  forgetEverybody(world);
+  await phone.sync.refresh();
+  assert.deepEqual(stateOf(phone), [false, 'online', '', { team: 'team_missing' }, 1]);
+  // The phone has heard of neither yet. The keys may be the last ones, so it asks before they go.
+  world.isRestoring = true;
+  await phone.sync.remove(world.teamId);
+  assert.deepEqual(stateOf(phone), [true, 'online', '', { team: 'team_missing' }, 1]);
+  world.isRestoring = false;
+  rememberEverybody(world);
+  await phone.sync.remove(world.teamId);
+  assert.deepEqual([stateOf(phone), phone.team.isChecking], [[false, 'online', '', {}, 1], false]);
+  // A server that cannot be reached holds nobody up.
+  forgetEverybody(world);
+  await phone.sync.refresh();
+  world.answer = () => { throw new AccountError('network'); };
+  await phone.sync.remove(world.teamId);
+  assert.deepEqual([phone.team, phone.files.all.size, phone.safe.keys.size], [undefined, 0, 0]);
+});
+
 test('a phone without an approval waits in the same way, and tells an owner what it tells there', async () => {
   for (const [name, end] of [['chen', ['removed', {}]], ['lin', ['', { team: 'team_missing' }]]]) {
     const { world, [name]: who } = await paymentsTeam();

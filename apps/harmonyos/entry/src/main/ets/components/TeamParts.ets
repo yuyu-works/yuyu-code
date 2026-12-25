@@ -390,6 +390,7 @@ export struct TeamFullNote {
   @Prop action: string = '';
   @Prop second: string = '';
   @Prop third: string = '';
+  @Prop isThirdOff: boolean = false;
   @Prop topSpace: number = 0;
   @Prop bottomInset: number = 0;
   @Prop palette: ThemePalette;
@@ -446,7 +447,7 @@ export struct TeamFullNote {
         if (this.third.length > 0) {
           YuyuButton({
             text: this.third, buttonStyle: 'ghost', palette: this.palette, textSizeIndex: this.textSizeIndex,
-            onTap: (): void => this.onThird(),
+            enabledState: !this.isThirdOff, onTap: (): void => this.onThird(),
           });
         }
       }

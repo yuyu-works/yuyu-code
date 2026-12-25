@@ -4,15 +4,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AccountError } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER, newDevice, person, PROMPT } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { has, hasNot, labels, loadingRows, look, openTeam, press } from './team-pages.mjs';
 
 const MINUTE = 60_000;
 
 /** The home of 支付组 the way 陈默 sees it, or 林晓. */
-async function chensHome(server = SHANQUE, name = 'chen') {
-  const team = await openTeam(server, name);
+async function chensHome(server = SHANQUE, name = 'chen', before = undefined) {
+  const team = await openTeam(server, name, before);
   return { ...team, page: team.pages.open('TeamHomePage') };
 }
 
@@ -344,7 +344,7 @@ test('a project that is paused says so in its row, and the team goes on', async 
   hasNot(textOn(page), '暂停以保护安全', '重新同步');
 });
 
-test('an owner whose server no longer has the team may keep it or take it off the list', async () => {
+test('an owner whose server no longer has the team may keep it, and is asked before its keys go', async () => {
   const { app, world, pages, page } = await chensHome(SHANQUE, 'lin');
   world.isMember = () => false;
   await app.desk.refresh();
@@ -353,8 +353,58 @@ test('an owner whose server no longer has the team may keep it or take it off th
   press(page, '先看存下的内容');
   has(textOn(page), '结算服务');
   assert.ok(app.team().content !== null);
-  press(pages.open('TeamHomePage'), '从列表中移除');
+  for (const [language, remove, title, message, buttons] of [
+    ['zh-CN', '从列表中移除', '从这台手机移除「支付组」？',
+      '这台手机上的团队密钥会删掉。要是没有别的设备或恢复码留着，团队内容就再也打不开了。', ['取消', '移除']],
+    ['en', 'Remove from list', 'Remove 支付组 from this phone?',
+      'The team keys on this phone are deleted. Unless another device or a recovery code still has them, ' +
+      'the team’s content can never be opened again.', ['Cancel', 'Remove']],
+  ]) {
+    pages.language = language;
+    const dialogs = [];
+    const asked = [];
+    const stopped = pages.open('TeamHomePage', {
+      getUIContext: () => ({ showAlertDialog: (options) => dialogs.push(options) }),
+      onJoinAction: (...args) => asked.push(args),
+    });
+    press(stopped, remove);
+    const [{ primaryButton, secondaryButton, ...dialog }] = dialogs;
+    assert.deepEqual([dialog.title, dialog.message, [primaryButton.value, secondaryButton.value]],
+      [title, message, buttons]);
+    primaryButton.action();
+    await soon();
+    assert.deepEqual([asked, app.safe.keys.size], [[], 1]);
+    secondaryButton.action();
+    assert.deepEqual(asked, [[world.teamId, 'remove']]);
+    // Without a dialog there is no answer, and nothing goes.
+    stopped.getUIContext = () => ({ showAlertDialog: () => { throw new Error('No window'); } });
+    press(stopped, remove);
+    assert.equal(asked.length, 1);
+  }
+});
+
+test('where there are no keys a team that its server lacks goes at once', async () => {
+  const { app, world, pages, page } = await chensHome(SHANQUE, 'lin', ({ app }) => {
+    app.files.all.clear();
+    app.safe.keys.clear();
+  });
+  world.isMember = () => false;
+  await app.desk.refresh();
+  has(look(pages, page), '团队记录对不上，已经停下');
+  press(page, '从列表中移除');
   await until(() => app.desk.state().servers.length === 0);
+});
+
+test('while the server is restored a team that it lacks stays on the list', async () => {
+  const { app, world, pages, page } = await chensHome(SHANQUE, 'lin');
+  world.isMember = () => false;
+  await app.desk.refresh();
+  look(pages, page);
+  assert.ok(labels(page).includes('从列表中移除'));
+  world.isRestoring = true;
+  await app.desk.refresh();
+  has(look(pages, page), '团队记录对不上，已经停下');
+  assert.deepEqual(labels(page), ['复制详情', '先看存下的内容']);
 });
 
 test('many projects are shown in steps', async () => {
