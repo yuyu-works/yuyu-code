@@ -8,6 +8,7 @@ import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { ROUTINE_KEEP_ALL_RUNS_FEATURE } from '@shared/remote/protocol'
 import { scopedRoutineBotId } from '@shared/routine-bot'
+import { hostSendsRoutineResults, type RoutineDelivery } from '@shared/routine-delivery'
 import {
   BOT_ROUTINE_LEVELS,
   keptRunsOf,
@@ -24,7 +25,9 @@ import { GlideList } from '@renderer/components/glide-list'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
 import { applyMenuModelChoice } from '@renderer/features/session/new-session/start-options'
+import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { basename } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
 import {
   optionsOn,
   picksOf,
@@ -36,7 +39,9 @@ import { useHostWelcomes } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { hostTimeZoneOf, useRoutinesStore } from '@renderer/stores/routines'
 import { useHostName } from '@renderer/stores/window-host'
+import { DeliveryField } from './delivery-field'
 import { permissionCaption } from './detail-model'
+import { useHoldText } from './hold-text'
 import { keptRunsChosen, keptRunsOptions, minutesLabel, routineOptions } from './model'
 import { PromptCard } from './prompt-card'
 import { AddReadRoot, ReadRootField, ReadRootList } from './read-roots'
@@ -210,6 +215,9 @@ function levelOf(routine: RoutineView) {
 function PermissionLine({ routine, edits, agent }: Omit<LineProps, 'owner'> & { agent: RunAgent }) {
   const { t } = useTranslation('routines')
   const { bound, full, level } = levelOf(routine)
+  const holdText = useHoldText(routine)
+  const fullWarning =
+    level === 'full' ? t(bound ? 'detail.set.fullBot' : 'permission.mode.fullAccessWarning') : null
   return (
     <Choice
       title={t('routine.permissions')}
@@ -224,11 +232,7 @@ function PermissionLine({ routine, edits, agent }: Omit<LineProps, 'owner'> & { 
         danger: value === 'full',
       }))}
       head={t('routine.permissionsHint')}
-      warning={
-        level === 'full'
-          ? t(bound ? 'detail.set.fullBot' : 'permission.mode.fullAccessWarning')
-          : null
-      }
+      warning={paragraph([holdText, fullWarning]) || null}
       also={
         full && !bound
           ? t('detail.set.fullLeave', {
@@ -340,6 +344,15 @@ export function RoutineSettings({
   const keepsAll = useHostWelcomes(hostId, ROUTINE_KEEP_ALL_RUNS_FEATURE) || kept === 'all'
   const { schedule } = routine.trigger
   const when = plainWords(schedule, { withTime: true })
+  const delivers = hostSendsRoutineResults(useProjectHostVersion(hostId))
+  const deliveryBotId = scopedRoutineBotId(hostId, routine.botId) ?? routine.botId ?? null
+  const saveDelivery = (next: RoutineDelivery | null) => {
+    edits.setError(null)
+    useRoutinesStore
+      .getState()
+      .setDelivery(routine.id, next)
+      .catch((error: unknown) => edits.setError(errorMessage(error)))
+  }
   const line = { routine, owner, edits }
 
   return (
@@ -381,6 +394,15 @@ export function RoutineSettings({
             <ProjectLine {...line} />
             <AgentLine owner={owner} edits={edits} agent={agent} />
             <BotLine {...line} />
+            {deliveryBotId !== null && (delivers || routine.deliverTo) && (
+              <DeliveryField
+                variant="line"
+                hostId={hostId}
+                botId={deliveryBotId}
+                value={routine.deliverTo ?? null}
+                onChange={saveDelivery}
+              />
+            )}
           </div>
           <div className="k-set__group">
             <PermissionLine routine={routine} edits={edits} agent={agent} />

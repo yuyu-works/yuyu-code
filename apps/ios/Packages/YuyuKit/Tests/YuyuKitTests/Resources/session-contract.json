@@ -12,7 +12,8 @@
           "prs": [], "cache": {"lastRequestAt": 5500, "ttl": null}, "model": "balanced", "effort": "medium",
           "provider": null, "pinnedAt": null, "archivedAt": null, "acpSessionId": "acp-1",
           "plan": null, "turnStartedAt": null, "activity": null, "phase": null, "modelWait": null,
-          "lastTurn": {"reason": "cancelled", "endedAt": 6000, "workedMs": 700}, "stillRunning": null
+          "lastTurn": {"reason": "cancelled", "endedAt": 6000, "workedMs": 700}, "userTurnAt": 5200,
+          "stillRunning": null
         }
       ],
       "removed": []
@@ -41,7 +42,7 @@
       "missing": false, "branch": null, "pr": null, "prs": [], "cache": null, "model": "balanced",
       "effort": "medium", "provider": null, "pinnedAt": null, "archivedAt": null,
       "acpSessionId": "acp-2", "plan": null, "turnStartedAt": null, "activity": null, "phase": null,
-      "modelWait": null, "lastTurn": null, "stillRunning": null
+      "modelWait": null, "lastTurn": null, "userTurnAt": null, "stillRunning": null
     },
     "olderResult": {
       "id": "session-2", "agentId": "fake-agent", "projectPath": "/work/app", "scratch": false, "title": null,
@@ -123,7 +124,7 @@
           "description": "Runs the login tests"
         }
       ],
-      "seq": 8, "older": null, "plan": null, "hostNow": 7000
+      "seq": 8, "epoch": "epoch-1", "older": null, "plan": null, "hostNow": 7000
     },
     "olderResult": {
       "session": {

@@ -61,6 +61,7 @@ import { formatThemeInstallError } from '../state/ThemesProtocol';
 import { yuyuEnglishOriginal } from '../yuyu/YuyuMarketText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { BackArrow } from '../components/BackStep';
 
 interface ItemFactCell {
   label: string;
@@ -725,7 +726,7 @@ export struct MarketplaceItemPage {
       // Top navigation bar (56vp, circular Back and Overflow buttons)
       Row({ space: 10 }) {
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+          BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
         }
         .width(40)
         .height(40)
@@ -1345,6 +1346,7 @@ export struct MarketplaceItemPage {
           .width('100%')
           .padding({ left: 16, right: 16, top: 4, bottom: 32 + this.bottomInset });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .scrollBar(BarState.Off);
       }

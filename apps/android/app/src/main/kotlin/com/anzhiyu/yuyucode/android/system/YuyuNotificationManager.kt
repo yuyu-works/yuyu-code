@@ -27,9 +27,109 @@ import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.SessionWork
+import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.concurrent.ConcurrentHashMap
+import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+
+/** Resolved body text and permission actions for a standard approval notification. */
+internal data class ApprovalNotificationContent(
+    val shownSummary: String,
+    val body: String,
+    val gatedAllowOnce: HostAttention.AllowOnce?,
+    val actions: PermissionNotificationActionsSpec,
+)
+
+/**
+ * Resolves the text and action buttons of a standard approval notification.
+ * Uses [kept]'s loaded request summary over the raw push [summary], and only offers Allow once
+ * when the request is loaded and [shownSummary] shows the whole request without truncation or
+ * hidden characters; otherwise falls back to Open.
+ */
+/**
+ * How a broadcast notification action should be handled:
+ * - [SEND]: dispatch immediately (never used when App Lock or approval verification blocks it).
+ * - [OPEN_APP]: open the session activity directly (allowed from broadcasts below Android 12).
+ * - [NOTIFY_OPEN_IN_APP]: Android 12+ forbids activity trampolines from notification broadcasts;
+ *   do not send and do not call `startActivity`, instead post the "open app to answer" prompt.
+ */
+internal enum class NotificationActionDisposition {
+    SEND,
+    OPEN_APP,
+    NOTIFY_OPEN_IN_APP,
+}
+
+/**
+ * Receiver-side gate re-checked when the user taps an action on an already-posted notification
+ * or widget: turning on App Lock (or approval verification for Allow once) blocks stale external
+ * allow/question actions while Deny always goes through. On Android 12+ (API 31+), broadcasts
+ * cannot launch activities so blocked actions post the open-in-app prompt instead.
+ */
+internal fun resolveNotificationActionDisposition(
+    action: String?,
+    appLockEnabled: Boolean,
+    requireBiometricForAllow: Boolean,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): NotificationActionDisposition {
+    val blocked = when (action) {
+        YuyuNotificationManager.ACTION_ALLOW_ONCE ->
+            NotificationReplySupport.blocksExternalAllow(appLockEnabled, requireBiometricForAllow)
+        YuyuNotificationManager.ACTION_QUESTION_REPLY,
+        YuyuNotificationManager.ACTION_QUESTION_CHOICE,
+        ->
+            NotificationReplySupport.blocksExternalQuestionReply(appLockEnabled)
+        else -> false
+    }
+    if (!blocked) return NotificationActionDisposition.SEND
+    return if (sdkInt >= Build.VERSION_CODES.S) {
+        NotificationActionDisposition.NOTIFY_OPEN_IN_APP
+    } else {
+        NotificationActionDisposition.OPEN_APP
+    }
+}
+
+internal fun blockedNotificationPrompt(action: String?): String = when (action) {
+    YuyuNotificationManager.ACTION_QUESTION_REPLY,
+    YuyuNotificationManager.ACTION_QUESTION_CHOICE,
+    -> YuyuStrings.t("Open Yuyu Code to answer this question.")
+    else -> YuyuStrings.t("Open Kettu to allow this request.")
+}
+
+internal fun resolveApprovalNotificationContent(
+    summary: String,
+    allowOnce: HostAttention.AllowOnce?,
+    denyRequestId: String?,
+    showsDetails: Boolean,
+    isDestructive: Boolean,
+    requireBiometricForAllow: Boolean,
+    kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
+    requestLoaded: Boolean = false,
+    appLockEnabled: Boolean = false,
+): ApprovalNotificationContent {
+    val shownSummary = McpCall.permissionBody(kept.shownSummary?.takeIf { it.isNotBlank() } ?: summary)
+    val gatedAllowOnce = kept.allowOnce?.takeIf { requestLoaded && saysRequestWhole(shownSummary) }
+    val waiting = YuyuStrings.t("Waiting for your answer")
+    val body = if (showsDetails) visibleRequestText(shownSummary) else waiting
+    val actions = NotificationReplySupport.resolvePermissionActions(
+        allowOnce = gatedAllowOnce,
+        denyRequestId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId,
+        showsDetails = showsDetails,
+        isDestructive = isDestructive,
+        requireBiometricForAllow = requireBiometricForAllow,
+        opensWithoutAllow = (allowOnce != null || kept.allowOnce != null) && gatedAllowOnce == null,
+        appLockEnabled = appLockEnabled,
+    )
+    return ApprovalNotificationContent(
+        shownSummary = shownSummary,
+        body = body,
+        gatedAllowOnce = gatedAllowOnce,
+        actions = actions,
+    )
+}
 
 /**
  * Android 原生通知与 Live Updates 管理器（对应 iOS Notifications + Live Activity）。
@@ -183,7 +283,15 @@ class YuyuNotificationManager(
             }
     }
 
-    private class Shown(val kind: HostAttention.Kind, var applied: Boolean = false)
+    private class Shown(
+        val kind: HostAttention.Kind,
+        var applied: Boolean = false,
+        /** The request it shows, for one that waits. */
+        val requestId: String? = null,
+    ) {
+        /** Shows it again without its background tasks, once the last one ended. */
+        @Volatile var settle: (() -> Unit)? = null
+    }
 
     private val prefs = context.getSharedPreferences("kettu_notify_prefs", Context.MODE_PRIVATE)
     private val shown = ConcurrentHashMap<String, Shown>()
@@ -358,7 +466,9 @@ class YuyuNotificationManager(
     }
 
     /**
-     * A request that waits for the user.
+     * A request that waits for the user. The computer decides which answers it offers, so what they
+     * go by is [sentText], the text as the computer sent it, and not [summary], its words in the
+     * app's language. [kept] is what the widgets and the live notification go by.
      * - For permission approvals, buttons follow Android system order: **Deny** first, then
      *   **Allow once** (requiring unlock). Destructive or biometric-gated approvals withhold Allow
      *   once and offer **Deny** + **Open**.
@@ -380,36 +490,47 @@ class YuyuNotificationManager(
         agentName: String? = null,
         questionSpec: QuestionNotificationSpec? = null,
         soundScenario: YuyuNotificationSoundScenario = YuyuNotificationSoundScenario.APPROVAL,
+        silent: Boolean = false,
+        kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
+        sentText: String = summary,
+        requestLoaded: Boolean = false,
+        appLockEnabled: Boolean = false,
     ) {
-        val shownSummary = McpCall.permissionBody(summary)
-        val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
+        val showsDetails = details && showLockScreenDetails
+        val content = resolveApprovalNotificationContent(
+            summary = summary,
+            allowOnce = allowOnce,
+            denyRequestId = denyRequestId,
+            showsDetails = showsDetails,
+            isDestructive = isDestructive,
+            requireBiometricForAllow = requireBiometricForAllow,
+            kept = kept,
+            requestLoaded = requestLoaded,
+            appLockEnabled = appLockEnabled,
+        )
+        val resolvedDenyId = content.actions.denyRequestId
         if (resolvedDenyId != null) {
             PendingWidgetApprovalCache.put(
                 CachedPendingApproval(
                     hostId = hostId,
                     sessionId = sessionId,
                     requestId = resolvedDenyId,
-                    allowOptionId = if (isDestructive) null else allowOnce?.optionId,
-                    summary = shownSummary.trim(),
+                    allowOptionId = if (isDestructive) null else content.gatedAllowOnce?.optionId,
+                    summary = content.shownSummary.trim(),
                     isDestructive = isDestructive,
                     requireBiometricForAllow = requireBiometricForAllow,
+                    appLockEnabled = appLockEnabled,
                 ),
             )
         }
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = PendingIntent.getActivity(
-            context,
-            notifId,
-            sessionIntent(context, hostId, sessionId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
 
-        val showsDetails = details && showLockScreenDetails
         val waiting = YuyuStrings.t("Waiting for your answer")
         val title = if (showsDetails) sessionTitle.ifBlank { hostName } else hostName
-        val body = if (showsDetails) shownSummary else waiting
+        val body = content.body
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
 
         val attentionChannelId = resolveChannelForScenario(
@@ -429,10 +550,11 @@ class YuyuNotificationManager(
             .setContentIntent(contentPi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(attentionChannelId, hostName, waiting, contentPi))
+            .setSilent(silent)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
         val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
-            NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, summary)
+            NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, sentText)
         } else {
             null
         }
@@ -445,17 +567,12 @@ class YuyuNotificationManager(
                 spec = effectiveQuestion,
                 showsDetails = showsDetails,
                 isDestructive = isDestructive,
+                appLockEnabled = appLockEnabled,
                 notifId = notifId,
                 contentPi = contentPi,
             )
         } else {
-            val permSpec = NotificationReplySupport.resolvePermissionActions(
-                allowOnce = allowOnce,
-                denyRequestId = resolvedDenyId,
-                showsDetails = showsDetails,
-                isDestructive = isDestructive,
-                requireBiometricForAllow = requireBiometricForAllow,
-            )
+            val permSpec = content.actions
             for (actionKind in permSpec.orderedActions) {
                 when (actionKind) {
                     PermissionActionKind.DENY -> {
@@ -485,8 +602,12 @@ class YuyuNotificationManager(
             }
         }
 
-        post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build())
+        post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build(), resolvedDenyId)
     }
+
+    /** The request a session's posted notification shows; null when there is none, or it was put away. */
+    fun shownRequestId(hostId: String, sessionId: String): String? =
+        shown[key(hostId, sessionId)]?.requestId?.takeIf { isPosted(notificationId(hostId, sessionId)) }
 
     /**
      * Posts a question notification with concise option-name buttons and an inline `RemoteInput`
@@ -501,6 +622,7 @@ class YuyuNotificationManager(
         spec: QuestionNotificationSpec,
         details: Boolean = true,
         agentName: String? = null,
+        appLockEnabled: Boolean = false,
     ) {
         showApprovalNotification(
             hostId = hostId,
@@ -515,6 +637,7 @@ class YuyuNotificationManager(
             denyRequestId = spec.requestId,
             agentName = agentName,
             questionSpec = spec,
+            appLockEnabled = appLockEnabled,
         )
     }
 
@@ -525,6 +648,7 @@ class YuyuNotificationManager(
         spec: QuestionNotificationSpec,
         showsDetails: Boolean,
         isDestructive: Boolean,
+        appLockEnabled: Boolean,
         notifId: Int,
         contentPi: PendingIntent,
     ) {
@@ -532,6 +656,7 @@ class YuyuNotificationManager(
             spec = spec,
             showsDetails = showsDetails,
             isDestructive = isDestructive,
+            appLockEnabled = appLockEnabled,
         )
         actionsSpec.optionActions.forEachIndexed { idx, option ->
             val choicePi = questionChoicePendingIntent(
@@ -581,12 +706,7 @@ class YuyuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = PendingIntent.getActivity(
-            context,
-            notifId,
-            sessionIntent(context, hostId, sessionId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
         val notification = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(YuyuStrings.t("Your answer wasn't sent"))
@@ -611,20 +731,17 @@ class YuyuNotificationManager(
         details: Boolean = true,
         agentName: String? = null,
         soundScenario: YuyuNotificationSoundScenario = ThemeSoundManager.scenarioFor(kind),
+        backgroundTasks: Int = 0,
+        silent: Boolean = false,
     ) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val pi = PendingIntent.getActivity(
-            context,
-            notifId,
-            sessionIntent(context, hostId, sessionId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val pi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
         val showsDetails = details && showLockScreenDetails
         val activity = YuyuStrings.t("Activity on your computer")
         val finalTitle = if (showsDetails) title.ifBlank { hostName } else hostName
-        val finalBody = if (showsDetails) body else activity
+        val finalBody = if (showsDetails) BackgroundWords.notification(backgroundTasks, body) else activity
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
         val updatesChannelId = resolveChannelForScenario(
             defaultChannelId = CHANNEL_UPDATES,
@@ -642,9 +759,17 @@ class YuyuNotificationManager(
             .setContentIntent(pi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(updatesChannelId, hostName, activity, pi))
+            .setSilent(silent)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
             .build()
         post(hostId, sessionId, kind, notif)
+        if (backgroundTasks > 0) {
+            shown[key(hostId, sessionId)]?.settle = {
+                showSessionNotification(
+                    hostId, hostName, sessionId, title, body, kind, details, agentName, soundScenario, silent = true,
+                )
+            }
+        }
     }
 
     /**
@@ -741,21 +866,39 @@ class YuyuNotificationManager(
 
     /**
      * Withdraws a session's notification once the session leaves the state it was shown for: its
-     * requests answered, or its turn seen, elsewhere.
+     * requests answered, or its turn seen, elsewhere. Archiving the session withdraws any.
      */
     fun sessionChanged(hostId: String, summary: SessionSummary) {
-        val notice = shown[key(hostId, summary.id)] ?: return
-        val applies = when (notice.kind) {
-            HostAttention.Kind.PERMISSION -> summary.permissionCount > 0
-            HostAttention.Kind.TURN_ENDED, HostAttention.Kind.ROUTINE_ENDED -> summary.attention == SessionAttention.UNREAD
-            HostAttention.Kind.ERROR -> summary.attention == SessionAttention.ERROR
-        }
-        if (applies) {
-            notice.applied = true
-        } else if (notice.applied) {
-            cancelForSession(hostId, summary.id)
+        val notice = shown[key(hostId, summary.id)]
+        when (noticeStep(notice?.kind, notice?.applied == true, summary)) {
+            NoticeStep.WITHDRAW -> cancelForSession(hostId, summary.id)
+            NoticeStep.WAIT -> Unit
+            NoticeStep.KEEP -> {
+                notice ?: return
+                notice.applied = true
+                val settle = notice.settle
+                if (settle != null && summary.work == SessionWork.Ended) {
+                    notice.settle = null
+                    // One the user put away does not come back.
+                    if (isPosted(notificationId(hostId, summary.id))) settle()
+                }
+            }
         }
     }
+
+    /** Withdraws what is still shown for sessions archived while the app was not connected. */
+    fun sessionsArchived(hostId: String, sessionIds: Collection<String>) {
+        if (sessionIds.isEmpty()) return
+        val posted = runCatching {
+            NotificationManagerCompat.from(context).activeNotifications.mapTo(HashSet()) { it.id }
+        }.getOrDefault(emptySet())
+        if (posted.isEmpty()) return
+        sessionIds.filter { notificationId(hostId, it) in posted }.forEach { cancelForSession(hostId, it) }
+    }
+
+    private fun isPosted(id: Int): Boolean = runCatching {
+        NotificationManagerCompat.from(context).activeNotifications.any { it.id == id }
+    }.getOrDefault(false)
 
     /** 撤回指定会话已处理的通知。 */
     fun cancelForSession(hostId: String, sessionId: String) {
@@ -774,12 +917,7 @@ class YuyuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = discoveryNotificationId(hostId, requestId)
-        val contentPi = PendingIntent.getActivity(
-            context,
-            notifId,
-            discoveryIntent(context, hostId, requestId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val contentPi = openAppPendingIntent(context, notifId, discoveryIntent(context, hostId, requestId))
         val genericTitle = hostName
         val genericBody = YuyuStrings.t("A new device wants to connect")
         val title = if (showLockScreenDetails) {
@@ -824,6 +962,7 @@ class YuyuNotificationManager(
         latestSummary: String? = null,
         details: Boolean = true,
         requireBiometricForAllow: Boolean = false,
+        appLockEnabled: Boolean = false,
     ) {
         val nm = NotificationManagerCompat.from(context)
         if (!enabled || !liveUpdatesEnabled || waitingCount <= 0 || !hasPermission()) {
@@ -846,12 +985,7 @@ class YuyuNotificationManager(
                 if (latestSessionId != null) putExtra(EXTRA_SESSION_ID, latestSessionId)
             }
         }
-        val pi = PendingIntent.getActivity(
-            context,
-            LIVE_NOTIFICATION_ID,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val pi = openAppPendingIntent(context, LIVE_NOTIFICATION_ID, openIntent)
         val title = NotificationReplySupport.formatWaitingCountHeadline(
             count = waitingCount,
             singleText = YuyuStrings.t("1 needs you"),
@@ -866,7 +1000,8 @@ class YuyuNotificationManager(
         }
         val detailSummary = cached?.summary?.takeIf { it.isNotBlank() } ?: latestSummary?.takeIf { it.isNotBlank() }
         val body = if (showsDetails && detailSummary != null) {
-            listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, detailSummary).joinToString(" · ")
+            listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, visibleRequestLine(detailSummary))
+                .joinToString(" · ")
         } else {
             tapToAnswer
         }
@@ -874,6 +1009,7 @@ class YuyuNotificationManager(
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setWhen(waitingSince)
@@ -889,14 +1025,19 @@ class YuyuNotificationManager(
             }
 
         if (showsDetails && cached != null && latestHostId != null && latestSessionId != null) {
-            val allowOnce = cached.allowOptionId?.let { HostAttention.AllowOnce(cached.requestId, it) }
+            val allowOnce = cached.allowOptionId
+                ?.takeIf { saysRequestWhole(cached.summary) }
+                ?.let { HostAttention.AllowOnce(cached.requestId, it) }
             val effectiveBiometric = requireBiometricForAllow || cached.requireBiometricForAllow
+            val effectiveAppLock = appLockEnabled || cached.appLockEnabled
             val permSpec = NotificationReplySupport.resolvePermissionActions(
                 allowOnce = allowOnce,
                 denyRequestId = cached.requestId,
                 showsDetails = true,
                 isDestructive = cached.isDestructive,
                 requireBiometricForAllow = effectiveBiometric,
+                opensWithoutAllow = true,
+                appLockEnabled = effectiveAppLock,
             )
             for (kind in permSpec.orderedActions) {
                 when (kind) {
@@ -933,8 +1074,14 @@ class YuyuNotificationManager(
 
     private fun notificationId(hostId: String, sessionId: String) = sessionNotificationId(hostId, sessionId)
 
-    private fun post(hostId: String, sessionId: String, kind: HostAttention.Kind, notification: Notification) {
-        shown[key(hostId, sessionId)] = Shown(kind)
+    private fun post(
+        hostId: String,
+        sessionId: String,
+        kind: HostAttention.Kind,
+        notification: Notification,
+        requestId: String? = null,
+    ) {
+        shown[key(hostId, sessionId)] = Shown(kind, requestId = requestId)
         runCatching { NotificationManagerCompat.from(context).notify(notificationId(hostId, sessionId), notification) }
     }
 
@@ -1133,6 +1280,25 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val notifId = intent.getIntExtra(YuyuNotificationManager.EXTRA_NOTIFICATION_ID, 0)
 
         val appContext = context.applicationContext
+        val app = (appContext as? YuyuApplication)?.appModel
+        val appLockOn = app?.lock?.lockApp?.value ?: AppLockController.isAppLockEnabled(appContext)
+        val confirmApprovalsOn = app?.lock?.confirmApprovals?.value ?: AppLockController.isConfirmApprovalsEnabled(appContext)
+        when (resolveNotificationActionDisposition(intent.action, appLockOn, confirmApprovalsOn)) {
+            NotificationActionDisposition.OPEN_APP -> {
+                context.startActivity(
+                    YuyuNotificationManager.sessionIntent(context, hostId, sessionId)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                return
+            }
+            NotificationActionDisposition.NOTIFY_OPEN_IN_APP -> {
+                val notifier = app?.notifications ?: YuyuNotificationManager(appContext)
+                notifier.showAnswerNotSent(hostId, sessionId, blockedNotificationPrompt(intent.action))
+                return
+            }
+            NotificationActionDisposition.SEND -> Unit
+        }
+
         val dismiss = { dismissNotificationAfterAction(appContext, hostId, sessionId, notifId) }
 
         when (intent.action) {
@@ -1221,5 +1387,27 @@ class NotificationActionReceiver : BroadcastReceiver() {
             answer = answer,
             onAccepted = onAccepted,
         )
+    }
+}
+
+internal enum class NoticeStep { KEEP, WITHDRAW, WAIT }
+
+/**
+ * What a change of its session means for a notification of [kind], null when this run of the app
+ * showed none. One whose session has not reached its state yet ([applied]) waits for it.
+ */
+internal fun noticeStep(kind: HostAttention.Kind?, applied: Boolean, summary: SessionSummary): NoticeStep {
+    // An archived session keeps its attention. One shown before the app was last started goes too.
+    if (summary.archivedAt != null) return NoticeStep.WITHDRAW
+    val applies = when (kind) {
+        null -> return NoticeStep.WAIT
+        HostAttention.Kind.PERMISSION -> summary.permissionCount > 0
+        HostAttention.Kind.TURN_ENDED, HostAttention.Kind.ROUTINE_ENDED -> summary.attention == SessionAttention.UNREAD
+        HostAttention.Kind.ERROR -> summary.attention == SessionAttention.ERROR
+    }
+    return when {
+        applies -> NoticeStep.KEEP
+        applied -> NoticeStep.WITHDRAW
+        else -> NoticeStep.WAIT
     }
 }

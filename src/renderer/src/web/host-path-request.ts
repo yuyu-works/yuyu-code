@@ -6,18 +6,26 @@ import { create } from 'zustand'
 import type { Platform } from '@shared/platform'
 import type { HostPathKind } from './host-path'
 
-/** What the picker is for, which names it and decides whether it takes folders or programs. */
+/** What the picker is for, which names it and decides whether it takes folders, programs or files. */
 export type HostPathPurpose =
-  'project' | 'folder' | 'agentFolder' | 'shell' | 'agentProgram' | 'worktreeRoot' | 'scratchRoot'
+  | 'project'
+  | 'agentFolder'
+  | 'shell'
+  | 'agentProgram'
+  | 'worktreeRoot'
+  | 'scratchRoot'
+  | 'folder'
+  | 'file'
 
 export const PATH_KINDS: Record<HostPathPurpose, HostPathKind> = {
   project: 'folder',
-  folder: 'folder',
   agentFolder: 'folder',
   shell: 'program',
   agentProgram: 'program',
   worktreeRoot: 'folder',
   scratchRoot: 'folder',
+  folder: 'folder',
+  file: 'file',
 }
 
 export interface HostPathRequest {

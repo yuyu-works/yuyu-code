@@ -530,20 +530,16 @@ export struct ConnectionSettings {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .layoutWeight(1);
-                Row({ space: 6 }) {
-                  Column()
-                    .width(7)
-                    .height(7)
-                    .borderRadius(4)
-                    .backgroundColor(host.connection === 'offline' ? this.palette.faint : this.palette.online);
-                  Text(this.reachLabel(host))
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink2)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: '45%' });
-                }
-                .alignItems(VerticalAlign.Center);
+                Text(this.reachLabel(host))
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(host.connection === 'offline' ? this.palette.ink3 : this.palette.success)
+                  .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+                  .backgroundColor(host.connection === 'offline' ? this.palette.subtle : this.palette.successTint)
+                  .borderRadius(999)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: '45%' });
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 13, bottom: 13 });

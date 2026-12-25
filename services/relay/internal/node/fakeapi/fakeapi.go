@@ -106,12 +106,13 @@ type Failure struct {
 type Server struct {
 	key ed25519.PrivateKey
 
-	mu     sync.Mutex
-	now    func() time.Time
-	source func(*http.Request) string
-	nodes  map[string]*Node
-	fail   map[string]Failure
-	seen   []string
+	mu               sync.Mutex
+	now              func() time.Time
+	source           func(*http.Request) string
+	allowSameAddress bool
+	nodes            map[string]*Node
+	fail             map[string]Failure
+	seen             []string
 }
 
 // New makes an account service without nodes.
@@ -142,6 +143,13 @@ func (s *Server) SetSource(source func(*http.Request) string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.source = source
+}
+
+// SetAllowSameAddress lets distinct nodes share an IP address on different ports, for local tests.
+func (s *Server) SetAllowSameAddress(allow bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.allowSameAddress = allow
 }
 
 func encode(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -354,7 +362,9 @@ func (s *Server) match(code string, key ed25519.PublicKey, pin, source string, p
 	}
 	for _, n := range s.nodes {
 		if n != found && n.Address == source && (n.Status == "online" || n.Status == "offline") {
-			return nil, 409, "address_in_use"
+			if !s.allowSameAddress || n.Port == port {
+				return nil, 409, "address_in_use"
+			}
 		}
 	}
 	return found, 0, ""

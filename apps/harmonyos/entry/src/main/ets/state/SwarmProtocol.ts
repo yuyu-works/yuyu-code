@@ -3,7 +3,16 @@
 
 import {
   DEFAULT_SWARM_CHANNEL,
+  agentWordsText,
   asksForAccess,
+  isDestructivePermission,
+  isPlanApproval,
+  permissionArrivedWhole,
+  permissionFitsLine,
+  permissionNotes,
+  permissionTarget,
+  permissionTargetText,
+  visibleText,
   assignSwarmMemberColors,
   computeSwarmTimelineSpan,
   countSwarmActivity,
@@ -23,7 +32,6 @@ import {
   parseSwarmMentions,
   parseSwarmRefs,
   parseSwarmTimestamp,
-  permissionReasons,
   permissionTitle,
   rawSessionIdOf,
   stripSwarmPostTitle,
@@ -620,10 +628,7 @@ export function deriveSwarmSidebarMembers(
 
 function pickAllowOptionId(options: ReadonlyArray<PermissionOption>): string | null {
   for (let i = 0; i < options.length; i++) {
-    if (options[i].kind === 'allow_once') return options[i].optionId;
-  }
-  for (let i = 0; i < options.length; i++) {
-    if (options[i].kind === 'allow_always') return options[i].optionId;
+    if (options[i].kind === 'allow_once' && options[i].takesNote !== true) return options[i].optionId;
   }
   return null;
 }
@@ -654,8 +659,10 @@ export interface SwarmMemberApprovalSource {
 export function extractSwarmPendingApprovals(
   sources: ReadonlyArray<SwarmMemberApprovalSource>,
   fallbackTitle: string,
-  shown: string,
+  shown: string = 'en',
 ): SwarmPendingApproval[] {
+  const language = shown;
+  const zh = shown.toLowerCase().startsWith('zh');
   const out: SwarmPendingApproval[] = [];
   for (let i = 0; i < sources.length; i++) {
     const src = sources[i];
@@ -670,12 +677,16 @@ export function extractSwarmPendingApprovals(
         entry?.createdAt ?? src.summary.updatedAt;
       if (req.kind === 'permission' && entry?.permission !== undefined) {
         const perm = entry.permission;
-        const title = permissionTitle(perm, shown).trim() ||
+        const title = permissionTitle(perm, language).trim() ||
           (entry.tool?.name?.trim() ?? '') ||
           (entry.tool?.summary?.trim() ?? '') ||
           fallbackTitle;
-        const ask = [perm.command?.trim() ?? ''].concat(permissionReasons(perm, ''))
-          .filter((part: string): boolean => part.length > 0 && part !== title).join('\n');
+        const target = permissionTarget(perm);
+        const notes = permissionNotes(perm, target);
+        const rawDetail = [permissionTargetText(target, zh), notes.reason,
+          notes.agentWords.length > 0 ? agentWordsText(notes.agentWords, zh) : '']
+          .filter((part: string): boolean => part.length > 0).join('\n');
+        const hasDiff = perm.diff !== undefined || (perm.diffs !== undefined && perm.diffs.length > 0);
         const approval: SwarmPendingApproval = {
           memberName: src.memberName,
           sessionId: src.sessionId,
@@ -683,16 +694,21 @@ export function extractSwarmPendingApprovals(
           requestId: perm.requestId,
           title,
           requestedAt: askedAt,
-          approveOptionId: asksForAccess(perm) ? null : pickAllowOptionId(perm.options),
+          // Without the whole request, when asked access or diffs are not shown here, on plans, or on
+          // destructive commands, the button opens the session instead of approving in one tap.
+          approveOptionId: !asksForAccess(perm) && !isDestructivePermission(perm) &&
+            !isPlanApproval(perm) && perm.elicitation === undefined && !hasDiff && permissionArrivedWhole(perm)
+            ? pickAllowOptionId(perm.options)
+            : null,
           rejectOptionId: pickRejectOptionId(perm.options),
         };
-        if (ask.length > 0) {
-          approval.ask = ask;
+        if (rawDetail.length > 0 && (rawDetail !== title || visibleText(title) !== title || !permissionFitsLine(perm))) {
+          approval.ask = rawDetail;
         }
         out.push(approval);
         added++;
       } else {
-        const title = (entry?.permission !== undefined ? permissionTitle(entry.permission, shown).trim() : '') ||
+        const title = (entry?.permission !== undefined ? permissionTitle(entry.permission, language).trim() : '') ||
           entry?.tool?.name?.trim() ||
           entry?.tool?.summary?.trim() ||
           entry?.text?.trim() ||
@@ -772,9 +788,10 @@ export function buildSessionsSnapshotParams(rawSessionId: string): Object {
   return { sessionId: rawSessionId };
 }
 
-export function buildSwarmDirectMessageParams(rawMemberSessionId: string, text: string): Object {
+export function buildSwarmDirectMessageParams(rawMemberSessionId: string, text: string, requestId: string): Object {
   return {
     sessionId: rawMemberSessionId,
     content: [{ type: 'text', text: text.trim() }],
+    requestId,
   };
 }

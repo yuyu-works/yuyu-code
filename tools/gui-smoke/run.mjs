@@ -1,21 +1,33 @@
 // @ts-check
+/* global window */
 // Opens a built Kettu in a throwaway profile and clicks through the first run, every page of the
 // sidebar, the composer's menus and every Settings section. Any crash fails the run: the
 // error boundary showing, the renderer or the app exiting, an uncaught exception in the page, or
-// React reporting an update loop. A release is only made from builds that pass it.
+// React reporting an update loop. It also counts the frames of a running session (beat.mjs).
+// A release is only made from builds that pass it.
 //
 //   node tools/gui-smoke/run.mjs --app <executable> [--arg <app argument>]... [--locale en|zh-CN]
 //     [--sidebar classic|activity] [--out <folder>] [--no-sandbox]
 //
 // The app gets its own temporary HOME and data folder, a mock keychain and a free debugging port,
-// so it never touches the data of the user or of another Kettu on the machine.
+// so it never touches the data of the user or of another Kettu on the machine. On Windows it keeps
+// the user's HOME, since Electron finds no appData folder with another USERPROFILE.
 /// <reference lib="dom" />
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, createWriteStream } from 'node:fs'
+import {
+  createWriteStream,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright-core'
+import { checkBeat } from './beat.mjs'
+import { checkTitleBars } from './title-bar.mjs'
 
 const { values } = parseArgs({
   options: {
@@ -37,6 +49,7 @@ if (!values.app) {
 const locale = values.locale === 'zh-CN' ? 'zh-CN' : 'en'
 const sidebar = values.sidebar === 'activity' ? 'activity' : 'classic'
 const out = resolve(values.out ?? join('gui-smoke-results', `${locale}-${sidebar}`))
+const onWindows = process.platform === 'win32'
 const settleMs = Number(values['settle-ms'])
 const deadline = Date.now() + Number(values['timeout-ms'])
 
@@ -96,10 +109,10 @@ const child = spawn(
     ...(values['no-sandbox'] ? ['--no-sandbox'] : []),
   ],
   {
-    env: { ...process.env, HOME: home, USERPROFILE: home },
+    env: onWindows ? process.env : { ...process.env, HOME: home, USERPROFILE: home },
     stdio: ['ignore', 'pipe', 'pipe'],
     // Its own process group, so the helpers and hosts it starts go with it at the end.
-    detached: process.platform !== 'win32',
+    detached: !onWindows,
   },
 )
 /** @type {string | null} */
@@ -123,6 +136,23 @@ const endpoint = await new Promise((resolveEndpoint, reject) => {
       clearTimeout(timer)
       resolveEndpoint(match[1])
     }
+  }
+  // A packaged Windows app may print nothing, so its port is read from the file Chromium leaves in
+  // the profile: the port, then the path of the browser's address.
+  if (onWindows) {
+    const poll = setInterval(() => {
+      let text = ''
+      try {
+        text = readFileSync(join(data, 'DevToolsActivePort'), 'utf8')
+      } catch {
+        // Not written yet.
+      }
+      const match = /^(\d+)\r?\n(\/devtools\/browser\/\S+)/.exec(text)
+      if (!match) return
+      clearInterval(poll)
+      clearTimeout(timer)
+      resolveEndpoint(`ws://127.0.0.1:${match[1]}${match[2]}`)
+    }, 250)
   }
   child.stdout?.on('data', read)
   child.stderr?.on('data', read)
@@ -150,9 +180,12 @@ try {
   await walkOnboarding()
   await walkPages()
   await walkMarketplace()
+  await walkBotSettings()
   await walkSessionImport()
   await walkComposerMenus()
   await walkSettings()
+  await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
+  await walkTitleBars()
 } catch (error) {
   steps.push({ name: 'walk', ok: false, error: describe(error), ms: 0 })
   await shoot('walk-error').catch(() => {})
@@ -238,6 +271,33 @@ async function walkMarketplace() {
   }
 }
 
+/** A Bot's skills and MCP page and its add dialog, which only a Bot has. */
+async function walkBotSettings() {
+  await step('bot settings: skills and MCP', async () => {
+    await page.evaluate(() =>
+      /** @type {any} */ (window).kettu.agents.request('bots.create', {
+        name: 'Smoke',
+        handle: 'smoke',
+        agentId: 'claude-code',
+      }),
+    )
+    await page.locator('[data-bot-id]').first().click()
+    await page.locator('.kbw-ident').first().click()
+    await page.locator('[data-bot-settings-page="tools"]').click()
+    await page.locator('.kbt-row [role="switch"]').waitFor()
+  })
+  await step('bot settings: add skills and MCP', async () => {
+    await page.locator('.kbs-head--act button').click()
+    await page.locator('.kbt-dialog').waitFor()
+  })
+  await step('bot settings: close the add dialog', async () => {
+    // The first Escape only leaves the search field.
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await page.locator('.kbt-dialog').waitFor({ state: 'detached' })
+  })
+}
+
 async function walkSessionImport() {
   await step('session-import: open', async () => {
     // Import sessions… lives in the Projects heading's More menu.
@@ -306,9 +366,66 @@ async function walkSettings() {
       await page.locator(`[data-settings-section="${id}"][aria-current="page"]`).waitFor()
     })
     if (id === 'remote') await walkTopology()
+    if (id === 'advanced') await walkToast()
   }
   await walkSshAddDialog(ids)
   await step('settings: close', () => page.keyboard.press('Escape'))
+}
+
+/** Every title bar keeps room to drag the window by, and no control in it drags the window. */
+async function walkTitleBars() {
+  await step('title bar: drag regions', async () => {
+    const sessionId = await fakeSession()
+    if (sessionId) await page.locator(`[data-session-id="${sessionId}"]`).first().click()
+    await sleep(settleMs)
+    // The pointer opens the hover card of the row it is on, which was seen over the sidebar's toggle
+    // once the sidebar was hidden, where it took the next press.
+    await page.mouse.move(0, 0)
+    await page.locator('[data-slot="hover-card-content"]').first().waitFor({ state: 'detached' })
+    const problems = await checkTitleBars(page, { sessionId })
+    if (problems.length > 0) throw new Error(problems.join('; '))
+  })
+}
+
+/**
+ * A session with the fake agent, which only an unpackaged build has: a packaged one is measured with
+ * the page it shows, whose title is short.
+ * @returns {Promise<string | undefined>}
+ */
+async function fakeSession() {
+  const project = join(root, 'project')
+  mkdirSync(project, { recursive: true })
+  return page.evaluate(async (path) => {
+    const { agents } = /** @type {any} */ (window).kettu
+    await agents.request('projects.add', { path })
+    const made = await agents
+      .request('sessions.create', {
+        agentId: 'fake-agent',
+        projectPath: path,
+        prompt: [{ type: 'text', text: 'hello' }],
+      })
+      .catch(() => null)
+    return made?.id
+  }, project)
+}
+
+/**
+ * A toast raised from Settings shows above its window, and its button takes the click without
+ * closing Settings.
+ */
+async function walkToast() {
+  // Deleting the detailed records, of which this profile has none, always answers with a toast.
+  const remove = page.locator('[data-setting-row="detailed-records"] button:not([role="switch"])')
+  await step('settings: advanced › toast', async () => {
+    await remove.first().click()
+    const toast = page.locator('[data-toast-id]:not([data-removing])').first()
+    // Playwright clicks only what no other element covers, so a toast under the window fails here.
+    await toast.locator('button').last().click()
+    await toast.waitFor({ state: 'detached' })
+    if (!(await page.locator('[data-settings-dialog]').isVisible())) {
+      throw new Error('clicking a toast closed Settings')
+    }
+  })
 }
 
 /** Network topology over Settings: opened from its card, in both of its views. */
@@ -318,6 +435,10 @@ async function walkTopology() {
   await step('settings: remote › network topology', async () => {
     await expand.click()
     await page.locator('.topo-sheet').first().waitFor()
+  })
+  await step('settings: remote › network topology › details', async () => {
+    await page.locator('[data-topology-details]').click()
+    await page.locator('.topo-side').waitFor()
   })
   const fleet = page.locator('.topo-head [role="radio"]').nth(1)
   if ((await fleet.count()) > 0) {
@@ -429,7 +550,7 @@ async function findMainWindow() {
   while (Date.now() < until) {
     for (const context of browser.contexts()) {
       for (const candidate of context.pages()) {
-        if (/\/renderer\/index\.html/.test(candidate.url())) return candidate
+        if (/(?:\/renderer|^kettu-app:\/\/app)\/index\.html/.test(candidate.url())) return candidate
       }
     }
     if (appExit) break
@@ -472,7 +593,7 @@ function fail(name, error) {
 function stop() {
   if (child.exitCode === null && child.pid) {
     try {
-      if (process.platform === 'win32') {
+      if (onWindows) {
         spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'])
       } else {
         process.kill(-child.pid, 'SIGKILL')
@@ -490,7 +611,13 @@ function stop() {
     )
   }
   appLog.end()
-  rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: onWindows ? 10 : 3 })
+  } catch (error) {
+    // Windows can hold files of a process that just ended; a folder left behind is no crash.
+    if (!onWindows) throw error
+    console.warn(`left ${root} behind: ${describe(error)}`)
+  }
 }
 
 /** @param {unknown} error */

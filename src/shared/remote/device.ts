@@ -112,12 +112,20 @@ export interface PortDevice {
   browser?: true
   /** The device reads stored images by their hash (`IMAGE_REFS_FEATURE`). */
   imageRefs?: true
+  /** The device reads prepared slash commands by their hash (`COMMAND_REFS_FEATURE`). */
+  commandRefs?: true
   /** The device's pages hold long tool outputs and inputs as digests (`TOOL_DIGESTS_FEATURE`). */
   toolDigests?: true
   /** 设备支持增量命令输出补丁（`TOOL_OUTPUT_APPEND_FEATURE`）。 */
   toolOutputAppend?: true
   /** The device natively consumes structured diff hunks (`STRUCTURED_DIFF_FEATURE`). */
   structuredDiff?: true
+  /** The device draws the pages of plugins (`PLUGIN_PAGES_FEATURE`). */
+  pluginPages?: true
+  /** The device draws plugins' own pages in a frame (`PLUGIN_FRAMES_FEATURE`). */
+  pluginFrames?: true
+  /** The device takes the agents plugins added (`PLUGIN_AGENTS_FEATURE`). */
+  pluginAgents?: true
   /** The device opts into explicit `devices.watchList` / `devices.unwatchList` polling (`DEVICE_LIST_WATCH_FEATURE`). */
   deviceListWatch?: true
 }
@@ -174,9 +182,13 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     hostId,
     browser,
     imageRefs,
+    commandRefs,
     toolDigests,
     toolOutputAppend,
     structuredDiff,
+    pluginPages,
+    pluginFrames,
+    pluginAgents,
     deviceListWatch,
     livePortId,
   } = value as Record<string, unknown>
@@ -188,9 +200,13 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(typeof livePortId === 'string' && /^[a-f0-9-]{36}$/.test(livePortId) ? { livePortId } : {}),
     ...(browser === true ? { browser } : {}),
     ...(imageRefs === true ? { imageRefs } : {}),
+    ...(commandRefs === true ? { commandRefs } : {}),
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(structuredDiff === true ? { structuredDiff } : {}),
+    ...(pluginPages === true ? { pluginPages } : {}),
+    ...(pluginFrames === true ? { pluginFrames } : {}),
+    ...(pluginAgents === true ? { pluginAgents } : {}),
     ...(deviceListWatch === true ? { deviceListWatch } : {}),
   }
 }

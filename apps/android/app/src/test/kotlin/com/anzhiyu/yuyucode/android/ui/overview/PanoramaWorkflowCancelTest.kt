@@ -461,14 +461,14 @@ class PanoramaWorkflowCancelTest {
             )
             val jobA = jobs.first { it.sessionId == "s-work-a" }
             assertEquals(hostB.id, jobA.host.id)
-            assertEquals(hostA.id, jobA.botHomeHost?.id)
-            assertEquals("Alpha Bot", jobA.resolvedBot()?.name)
+            assertEquals(hostA.id, jobA.botHost?.id)
+            assertEquals("Alpha Bot", jobA.botId?.let { jobA.botHostState?.bot(it)?.name })
             assertTrue(jobA.title.startsWith("Alpha Bot"))
 
             val jobUnknown = jobs.first { it.sessionId == "s-work-unknown" }
             assertEquals(hostB.id, jobUnknown.host.id)
-            assertNull(jobUnknown.botHomeHost)
-            assertNull(jobUnknown.resolvedBot())
+            assertNull(jobUnknown.botHost)
+            assertNull(jobUnknown.botHostState)
             assertTrue(jobUnknown.title.startsWith("Unknown Bot"))
 
             // When hostA is unpaired by the computer, avatar/Bot resolution no longer targets hostA or falls back to hostB.
@@ -481,8 +481,8 @@ class PanoramaWorkflowCancelTest {
             )
             val jobUnpaired = jobsUnpaired.first { it.sessionId == "s-work-a" }
             assertEquals(hostB.id, jobUnpaired.host.id)
-            assertNull(jobUnpaired.botHomeHost)
-            assertNull(jobUnpaired.resolvedBot())
+            assertNull(jobUnpaired.botHost)
+            assertNull(jobUnpaired.botHostState)
         } finally {
             hostA.stop()
             hostB.stop()

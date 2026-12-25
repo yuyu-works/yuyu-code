@@ -15,6 +15,7 @@ import {
   MODEL_MENTION_LIMIT,
   type ModelMentionRef,
 } from '@shared/model-mentions'
+import { isPendingSend, type PendingSend } from '@shared/pending-send'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import {
   isAttachedArtifact,
@@ -40,6 +41,7 @@ import {
   NEW_SESSION_DRAFT_PREFIX,
 } from '@shared/sidebar-drafts'
 import { normalizeLineBreaks } from './editor-selection'
+import { noteDraftText } from './returned-text'
 
 // Unsent composer text, attachments, attached artifact references, browser element references,
 // passage comments, delegated agent recipient, and the items mentioned from plugins per session,
@@ -110,6 +112,8 @@ interface Draft {
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
+  /** The send of this draft that got no answer; kept only as long as the draft holds something. */
+  pendingSend: PendingSend | null
 }
 
 const WRITE_DELAY_MS = 300
@@ -126,6 +130,7 @@ const EMPTY: Draft = {
   artifacts: [],
   browserAnnotations: [],
   delegateTarget: null,
+  pendingSend: null,
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -201,6 +206,7 @@ export function parseDraft(raw: string): Draft {
           artifacts,
           browserAnnotations,
           delegateTarget,
+          pendingSend: isPendingSend(value.pendingSend) ? value.pendingSend : null,
         }
       }
     } catch {
@@ -218,6 +224,7 @@ export function parseDraft(raw: string): Draft {
     artifacts: [],
     browserAnnotations: [],
     delegateTarget: null,
+    pendingSend: null,
   }
 }
 
@@ -269,6 +276,13 @@ const store = createDebouncedDraftStore<Draft>({
   },
 })
 
+// A window that closes or reloads within the write delay would lose the last words typed.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', () => {
+    for (const sessionId of store.draftIds()) store.flush(sessionId)
+  })
+}
+
 function read(sessionId: string): Draft {
   return store.read(sessionId)
 }
@@ -313,6 +327,10 @@ export function readDraftDelegateTarget(sessionId: string): DelegateTarget | nul
   return read(sessionId).delegateTarget
 }
 
+export function readPendingSend(sessionId: string): PendingSend | null {
+  return read(sessionId).pendingSend
+}
+
 /**
  * Whether a draft holds what Send takes: text other than white space, an attachment, an artifact,
  * or a browser element reference.
@@ -336,7 +354,9 @@ function write(sessionId: string, draft: Draft): void {
 }
 
 export function writeDraft(sessionId: string, text: string): void {
-  write(sessionId, { ...read(sessionId), text: normalizeLineBreaks(text) })
+  const next = normalizeLineBreaks(text)
+  noteDraftText(sessionId, next)
+  write(sessionId, { ...read(sessionId), text: next })
 }
 
 export function writeDraftAttachments(sessionId: string, attachments: SavedAttachment[]): void {
@@ -384,6 +404,10 @@ export function writeDraftDelegateTarget(
   write(sessionId, { ...read(sessionId), delegateTarget })
 }
 
+export function writePendingSend(sessionId: string, pendingSend: PendingSend | null): void {
+  write(sessionId, { ...read(sessionId), pendingSend })
+}
+
 /** Writes a pending draft now, for example when the composer unmounts. */
 export function flushDraft(sessionId: string): void {
   store.flush(sessionId)
@@ -403,6 +427,7 @@ export function draftedSessions(): string[] {
 }
 
 export function clearDraft(sessionId: string): void {
+  noteDraftText(sessionId, '')
   store.clear(sessionId)
 }
 
@@ -447,15 +472,56 @@ export function subscribeDraftedIds(listener: () => void): () => void {
   }
 }
 
+// The latest the marks hear of a change: a busy window has no idle time, a hidden one no frame.
+const LATEST_MS = 100
+const shownListeners = new Set<() => void>()
+let stopListening: (() => void) | null = null
+let telling: { frame: number; idle?: number; timer: ReturnType<typeof setTimeout> } | null = null
+
+function tellShown(): void {
+  if (telling) {
+    cancelAnimationFrame(telling.frame)
+    if (telling.idle !== undefined) cancelIdleCallback(telling.idle)
+    clearTimeout(telling.timer)
+    telling = null
+  }
+  for (const listener of [...shownListeners]) listener()
+}
+
+/**
+ * Tells of a change in `draftedIds()` once a frame is drawn and nothing waits, for the marks that
+ * show it: the character that starts a draft comes first.
+ */
+function subscribeShownDraftedIds(listener: () => void): () => void {
+  shownListeners.add(listener)
+  stopListening ??= subscribeDraftedIds(() => {
+    telling ??= {
+      // After the frame, once nothing waits, so the marks hold back no key typed right after.
+      frame: requestAnimationFrame(() => {
+        if (telling && typeof requestIdleCallback === 'function') {
+          telling.idle = requestIdleCallback(tellShown)
+        }
+      }),
+      timer: setTimeout(tellShown, LATEST_MS),
+    }
+  })
+  return () => {
+    shownListeners.delete(listener)
+    if (shownListeners.size > 0) return
+    stopListening?.()
+    stopListening = null
+  }
+}
+
 /** React hook returning the live `ReadonlySet<string>` of drafted session IDs. */
 export function useDraftedIds(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribeDraftedIds, draftedIds, draftedIds)
+  return useSyncExternalStore(subscribeShownDraftedIds, draftedIds, draftedIds)
 }
 
 /** Narrow React subscription deriving a stable primitive value from `draftedIds()`. */
 export function useDraftedSelector<T>(selector: (ids: ReadonlySet<string>) => T, fallback: T): T {
   return useSyncExternalStore(
-    subscribeDraftedIds,
+    subscribeShownDraftedIds,
     () => selector(draftedIds()),
     () => fallback,
   )

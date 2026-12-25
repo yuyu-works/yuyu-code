@@ -28,6 +28,8 @@ Development builds also list a **Fake agent**, which needs no account or network
 
 Computer use runs Cua Driver's `cua-driver` program, which is not an npm package: `pnpm fetch:cua-driver` downloads the pinned release for your platform into `resources/cua-driver/` and checks its SHA-256. Without it, Settings › Computer use says the build has no driver. The Fake agent's `/computer` scenario calls the `computer_*` tools, for trying the checks, cards and label without a model: calls separated by `;` run in turn, and `wait <ms>` holds the turn between them, such as `/computer computer_get_window_state {"pid": 123, "window_id": 4} ; wait 20000`. Turn computer use off in Settings to see the setup card.
 
+Remote Desktop captures the screen and sends input with a program of its own, `yuyu-remote-desktop`: `pnpm fetch:remote-desktop` downloads the pinned release into `resources/remote-desktop/` and checks its SHA-256. There is one for macOS and one for Windows on x64; without it, Settings › Remote control says the build cannot share the screen, and other computers can still be viewed. `KETTU_REMOTE_DESKTOP_BIN` runs another build of it. On macOS the program counts as the app that started it, so its permissions are that app's.
+
 | Command                                               | What it does                                         |
 | ----------------------------------------------------- | ---------------------------------------------------- |
 | `pnpm dev`                                            | Start the app in development mode with hot reload    |
@@ -64,7 +66,12 @@ With remote access enabled, use Settings → Remote access → Add device → Br
 
 ### Accounts and notifications
 
-Use **Fake agent** for local sessions without an account. Settings → Account and `yuyu login` use Yuyu Code sign-in. The hosted web client and push notifications for paired iOS devices depend on hosted services. Building the desktop app does not provision those services. For relay testing without an account, use the [local relay](./tools/yuyu/README.md#optional-local-relay).
+Use **Fake agent** for local sessions without an account. Settings → Account and `yuyu login` use Yuyu Code sign-in. The hosted web client and push notifications for paired iOS devices depend on hosted services. Building the desktop app does not provision those services. For relay testing without an account, use the [local relay](./tools/yuyu/README.md#optional-local-relay). To run the real 0.2.2 relay node compatibility test locally (Linux x64 or Apple Silicon macOS), fetch the pinned binary and run Vitest with `YUYU_OLD_RELAY_BIN`:
+
+```sh
+node tools/install/old-relay.mjs
+YUYU_OLD_RELAY_BIN=out/old-relay/0.2.2/yuyu-relay pnpm exec vitest run src/remote-host/old-node.test.ts
+```
 
 ## Project work
 

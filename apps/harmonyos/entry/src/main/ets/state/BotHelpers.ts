@@ -11,12 +11,22 @@ import {
   isPairedBotHomeHost,
   resolveBotHomeHost,
   handoffJobState,
+  handoffTitleText,
   isBotRequestAwaitingApproval,
   isBotRequestCutOff,
   isBotRequestInterrupted,
+  isDestructivePermission,
+  isPlanApproval,
+  permissionArrivedWhole,
+  permissionDiffs,
+  permissionEditContentMissing,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   localStartOfDayMs,
+  permissionHeadline,
+  permissionNotes,
   permissionReasons,
+  permissionTarget,
+  permissionTargetLine,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChangeEntry,
@@ -99,6 +109,8 @@ export interface PendingBotAsk {
   /** What approving it runs, to show whole. */
   command?: string;
   requestId: string;
+  /** What a permission request asks for, drawn in full by the cards that answer it. */
+  permission?: PermissionRequest;
   approveOptionId?: string;
   approve?: PermissionOption;
   botMcpOptionId?: string;
@@ -113,10 +125,29 @@ export interface PendingBotAsk {
 
 /** What approves it beside its headline; a request for more access is approved in its session, which lists it. */
 function quickApproval(perm: PermissionRequest): PermissionOption | undefined {
-  if (asksForAccess(perm)) return undefined;
-  return perm.options.find((o): boolean => o.kind === 'allow_once') ??
-    perm.options.find((o): boolean => o.tone === 'primary') ??
-    perm.options.find((o): boolean => o.tone !== 'danger');
+  if (asksForAccess(perm) ||
+    isDestructivePermission(perm) ||
+    permissionDiffs(perm).length > 0 ||
+    permissionEditContentMissing(perm) ||
+    !permissionArrivedWhole(perm) ||
+    isPlanApproval(perm) ||
+    perm.elicitation !== undefined) {
+    return undefined;
+  }
+  return perm.options.find((o): boolean => o.kind === 'allow_once' && o.takesNote !== true);
+}
+
+function botMcpApproval(perm: PermissionRequest): PermissionOption | undefined {
+  if (asksForAccess(perm) ||
+    isDestructivePermission(perm) ||
+    permissionDiffs(perm).length > 0 ||
+    permissionEditContentMissing(perm) ||
+    !permissionArrivedWhole(perm) ||
+    isPlanApproval(perm) ||
+    perm.elicitation !== undefined) {
+    return undefined;
+  }
+  return perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID && o.takesNote !== true);
 }
 
 interface AskWords {
@@ -126,10 +157,14 @@ interface AskWords {
 }
 
 /** The title and what is said of it. A command has a place of its own, so a title that repeats it goes. */
-function askWords(perm: PermissionRequest, said: string): AskWords {
-  const command = perm.command?.trim() || undefined;
+function askWords(perm: PermissionRequest): AskWords {
+  const target = permissionTarget(perm);
+  const command = target.kind === 'command' && !target.missing ? target.text : undefined;
   const title = perm.title.trim() === command ? '' : perm.title;
-  const detail = command !== undefined ? permissionReasons(perm, '')[0] ?? '' : said;
+  const notes = permissionNotes(perm, target);
+  const detail = command !== undefined
+    ? (permissionReasons(perm, '')[0] ?? '')
+    : ((!target.missing ? permissionTargetLine(target, false) : '') || notes.reason || notes.agentWords);
   if (title.length === 0) return { headline: detail, command };
   if (detail.length === 0 || detail === title) return { headline: title, headlineMessage: perm.titleMessage, command };
   return {
@@ -152,18 +187,21 @@ export function extractPendingAsk(
     if (entry.kind === 'permission' && entry.permission !== undefined && entry.permission.resolvedOptionId === undefined) {
       const perm: PermissionRequest = entry.permission;
       const approve = quickApproval(perm);
-      const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
+      const botMcp = botMcpApproval(perm);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
-      const words = askWords(perm, perm.filePath ?? perm.summary);
+      const words = askWords(perm);
+      const useHostTitle = words.command === undefined && perm.titleMessage !== undefined;
+      const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', false);
       return {
         kind: 'permission',
         hostId,
         sessionId,
         fullSessionId,
-        headline: words.headline,
-        headlineMessage: words.headlineMessage,
+        headline,
+        headlineMessage: useHostTitle ? words.headlineMessage : undefined,
         command: words.command,
         requestId: perm.requestId,
+        permission: perm,
         approveOptionId: approve?.optionId,
         approve,
         botMcpOptionId: botMcp?.optionId,
@@ -189,9 +227,11 @@ export function extractPendingAsk(
       entry.botTargetAccess.outcome === undefined) {
       const ta = entry.botTargetAccess;
       const target = ta.requestedProjectName ?? ta.hostName;
-      const headline = ta.registerProjectOnly === true
-        ? (target.length > 0 ? `Register ${target} as project` : 'Register folder as project')
-        : (target.length > 0 ? `Allow ${ta.botName} access to ${target}` : `Allow ${ta.botName} target access`);
+      const headline = ta.handoff !== undefined
+        ? handoffTitleText(ta.handoff, 'en')
+        : (ta.registerProjectOnly === true
+          ? (target.length > 0 ? `Register ${target} as project` : 'Register folder as project')
+          : (target.length > 0 ? `Allow ${ta.botName} access to ${target}` : `Allow ${ta.botName} target access`));
       return {
         kind: 'bot_target_access',
         hostId,
@@ -234,9 +274,9 @@ export function extractPendingAsk(
       const wr = entry.botWorkRequest;
       const perm = wr.permission!;
       const approve = quickApproval(perm);
-      const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
+      const botMcp = botMcpApproval(perm);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
-      const words = askWords(perm, '');
+      const words = askWords(perm);
       return {
         kind: 'bot_work_request',
         hostId,
@@ -246,6 +286,7 @@ export function extractPendingAsk(
         headlineMessage: words.headlineMessage,
         command: words.command,
         requestId: perm.requestId,
+        permission: perm,
         approveOptionId: approve?.optionId,
         approve,
         botMcpOptionId: botMcp?.optionId,
@@ -356,6 +397,25 @@ export function botHandoffTasks(bot: BotView, requests: BotRequest[], nowMs: num
     }
   }
   return tasks;
+}
+
+/** How many of the handed-off jobs listed in a Bot's Tasks view came in or ended today. */
+export function botHandoffTodayCount(tasks: BotHandoffTasks, nowMs: number = Date.now()): number {
+  const today = localStartOfDayMs(nowMs);
+  const listed: BotHandoffView[] = tasks.needsYou.concat(
+    tasks.running,
+    tasks.queued,
+    tasks.waitingHost,
+    tasks.todayDone,
+  );
+  let count = 0;
+  for (let i = 0; i < listed.length; i++) {
+    const ho = listed[i];
+    if (ho.createdAt >= today || (ho.status === 'completed' && (ho.endedAt ?? ho.createdAt) >= today)) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /** The chat of `bot` that asks for a job it handed out, as the assistant's does; undefined when it asks nothing there. */

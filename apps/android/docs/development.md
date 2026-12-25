@@ -133,6 +133,18 @@ and writes their names into `ui/bots/BotFigureText.kt`. `bot-felt.mjs` paints th
 `host-messages.mjs` writes the words for what a computer sends into the iPhone kit, from where the
 build of `yuyu-kit` copies them.
 
+## Texts with a Count
+
+Pass the count to `YuyuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt`. CI refuses a text without one, and a count put into a text by hand:
+
+```sh
+node tools/l10n/check-counts.mjs
+```
+
+## Terminals
+
+[terminals.md](./terminals.md) has the rule for joining a terminal's replay with the output that follows it.
+
 ## Release & Signing
 
 The nested upstream workflow does not publish Yuyu Code. For a local signed build, `tools/sign.sh`

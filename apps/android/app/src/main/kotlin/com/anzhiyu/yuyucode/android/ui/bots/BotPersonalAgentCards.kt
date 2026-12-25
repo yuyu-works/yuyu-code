@@ -75,6 +75,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.work
 import com.anzhiyu.yuyucode.android.share.PendingBotShare
 import com.anzhiyu.yuyucode.android.share.PendingBotShareState
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -391,7 +392,19 @@ internal data class HandedOffJobs(
     val queued: List<BotHandoffView> = emptyList(),
     val waitingHost: List<BotHandoffView> = emptyList(),
     val todayDone: List<BotHandoffView> = emptyList(),
-)
+) {
+    /** How many of the handed-off jobs listed in a Bot's Tasks view came in or ended today. */
+    fun todayCount(
+        nowMs: Double = System.currentTimeMillis().toDouble(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Int {
+        val dayStart = startOfDayMs(nowMs, zoneId)
+        return (needsYou + running + queued + waitingHost + todayDone).count { ho ->
+            ho.createdAt >= dayStart ||
+                (ho.status == BotHandoffStatus.COMPLETED && (ho.endedAt ?: ho.createdAt) >= dayStart)
+        }
+    }
+}
 
 /**
  * Sorts the jobs [bot] handed on by how they really stand, as the desktop does: a hand-off runs from the start,
@@ -2006,11 +2019,13 @@ fun PersonalAgentDeliverablesCard(
                                 }
                                 is BotDeliverable.CodeChange -> {
                                     if (hasCodeDelivery) {
+                                        val codeWork = entry.work(host).let { base ->
+                                            val itemReqId = item.requestId.ifBlank { base.requestId }
+                                            if (itemReqId == base.requestId) base else base.copy(requestId = itemReqId)
+                                        }
                                         BotDeliveryDetailBlock(
                                             delivery = liveDelivery,
-                                            requestId = item.requestId.ifBlank { entry.requestId },
-                                            branch = entry.branch,
-                                            host = host,
+                                            work = codeWork,
                                         )
                                     } else {
                                         Row(
@@ -2049,9 +2064,7 @@ fun PersonalAgentDeliverablesCard(
                 } else if (hasCodeDelivery) {
                     BotDeliveryDetailBlock(
                         delivery = liveDelivery,
-                        requestId = entry.requestId,
-                        branch = entry.branch,
-                        host = host,
+                        work = entry.work(host),
                     )
                 }
 

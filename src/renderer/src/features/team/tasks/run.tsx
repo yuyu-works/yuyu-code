@@ -25,7 +25,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { RowEndContext } from '@renderer/features/shell/corner'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { runningFor, timeLeft } from '@renderer/lib/format'
@@ -97,7 +97,7 @@ export function RunPage({
           <TaskSheet>
             <div className="flex h-full flex-col">
               <TopBar>
-                <NoDrag className="yy-task-run__place">
+                <BarGroup className="yy-task-run__place">
                   <Crumb wide>{team.summary.instanceName}</Crumb>
                   <Crumb wide>{team.summary.name}</Crumb>
                   <Crumb onClick={() => openTeamTasks(task.teamId, { projectId: task.projectId })}>
@@ -111,9 +111,9 @@ export function RunPage({
                     <Icon icon={Shield01Icon} size={14} />
                     {t('run.onlyTeam')}
                   </span>
-                </NoDrag>
-                <span className="flex-1" />
-                <NoDrag className="shrink-0 gap-1.5">
+                </BarGroup>
+                <BarRoom />
+                <BarGroup className="shrink-0 gap-1.5">
                   {!isOver && (
                     <Button variant="outline" size="xs" disabled={isStopping} onClick={stop}>
                       {isStopping ? (
@@ -135,7 +135,7 @@ export function RunPage({
                   >
                     <Icon icon={SidebarRightIcon} size={15} />
                   </Button>
-                </NoDrag>
+                </BarGroup>
               </TopBar>
               <div className="yy-task-run__scroll">
                 <div className="yy-task-run__column ui-ss kettu-settings">

@@ -27,6 +27,8 @@ import {
   botDeliveryAwaitsChoice,
   botDeliveryCanHold,
   botDeliveryIsUnfinished,
+  botDeliveryStoppedKind,
+  botDoneTodayCount,
   botGrantDisplayName,
   botGrantId,
   botGrantIsFullAccess,
@@ -37,6 +39,7 @@ import {
   botRequestCanArchive,
   botRequestNotDoneCategory,
   botRequestOneLineError,
+  botTodayCount,
   buildBotTaskSections,
   cleanBotWebhookAuthHeader,
   defaultBotChat,
@@ -380,6 +383,35 @@ test('evaluates 3-state BotDelivery, SSH servers, channel modes, and Memory mode
   assert.equal(botDeliveryCanHold(runningRule), true);
   assert.equal(botDeliveryAwaitsAction(runningRule), false);
   assert.deepEqual(botDeliveryAvailableActions(runningRule), ['hold']);
+
+  // What the computer keeps once the user chose to merge and the agent's turn ended without it.
+  const mergeStopped = {
+    summary: 'Ready', checks: [], choice: 'merge', base: 'main', stoppedAt: 1000, reportedAt: 900,
+    steps: [{ kind: 'push', state: 'done' }, { kind: 'merge', state: 'todo', into: 'main' }, { kind: 'cleanup', state: 'todo' }],
+  };
+  const prStopped = { ...mergeStopped, choice: 'push_pr', steps: [{ kind: 'push', state: 'failed' }, { kind: 'pr', state: 'todo' }] };
+  const merging = { ...mergeStopped, stoppedAt: undefined };
+  const held = {
+    summary: 'Held', checks: [], rule: 'push then merge', held: true, stoppedAt: 1000, reportedAt: 900,
+    steps: [{ kind: 'push', state: 'done' }, { kind: 'merge', state: 'todo' }],
+  };
+  const passed = { ...needsPick, passedAt: 950 };
+  assert.equal(botDeliveryStoppedKind(mergeStopped), 'merge');
+  assert.equal(botDeliveryStoppedKind(prStopped), 'pr');
+  assert.equal(botDeliveryStoppedKind(unfinished), 'steps');
+  assert.equal(botDeliveryStoppedKind(needsPick), null);
+  assert.deepEqual(botDeliveryAvailableActions(mergeStopped), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(botDeliveryAvailableActions(prStopped), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(botDeliveryAvailableActions(merging), []);
+  // The computer refuses another way to deliver a held change.
+  assert.deepEqual(botDeliveryAvailableActions(held), ['continue', 'discard']);
+
+  // A delivery listed as waiting always has a way on, and one that is not has none.
+  for (const delivery of [unfinished, needsPick, runningRule, mergeStopped, prStopped, merging, held, passed]) {
+    const ways = botDeliveryAvailableActions(delivery).filter((action) => action !== 'hold');
+    assert.equal(isBotDeliveryPendingDecision(delivery), ways.length > 0, delivery.summary);
+    if (delivery !== held) assert.equal(isBotDeliveryPendingDecision(delivery), botDeliveryAwaitsAction(delivery));
+  }
 
   const vault = {
     enabled: true,
@@ -902,4 +934,49 @@ test('resolves bot_work direct approval routing, restricted fallback, and execut
   assert.equal(banner.kind, 'fallback_banner');
   assert.equal(banner.targetHostId, 'h1');
   assert.equal(banner.targetSessionId, 's-main');
+});
+
+test('botTodayCount leaves cancelled and repeated work out, matching the Tasks list (#1250)', () => {
+  const now = new Date(2026, 11, 23, 15, 0, 0).getTime();
+  const yesterday = now - 24 * 60 * 60 * 1000;
+
+  // Desktop #1237 example: one running, one delivered, one cancelled -> 2.
+  const desktopExample = [
+    makeRequest({ id: 'works', status: 'running', createdAt: now - 60_000, startedAt: now - 50_000, updatedAt: now }),
+    makeRequest({ id: 'done', status: 'delivered', createdAt: now - 60_000, endedAt: now, updatedAt: now }),
+    makeRequest({ id: 'cancelled', status: 'cancelled', createdAt: now - 60_000, endedAt: now, updatedAt: now }),
+  ];
+  assert.equal(botTodayCount(buildBotTaskSections(desktopExample, now), now), 2);
+
+  // Two delivered and one cancelled today -> Today is 2, matching the two listed below.
+  const twoDoneOneCancelled = [
+    makeRequest({ id: 'd1', status: 'delivered', createdAt: now - 120_000, endedAt: now - 60_000, updatedAt: now - 60_000 }),
+    makeRequest({ id: 'd2', status: 'delivered', createdAt: now - 90_000, endedAt: now - 30_000, updatedAt: now - 30_000 }),
+    makeRequest({ id: 'c1', status: 'cancelled', createdAt: now - 80_000, endedAt: now - 10_000, updatedAt: now - 10_000 }),
+  ];
+  const sections = buildBotTaskSections(twoDoneOneCancelled, now);
+  assert.equal(sections.todayDone.length, 2);
+  assert.equal(botTodayCount(sections, now), 2);
+  assert.equal(botDoneTodayCount(twoDoneOneCancelled, now), 2);
+
+  // Yesterday's still-running work is not counted in Today; yesterday's work delivered today is;
+  // retried attempts count once; archived delivered work is out of Tasks' Today count but in doneToday.
+  const mixed = [
+    makeRequest({ id: 'old-running', status: 'running', createdAt: yesterday, startedAt: yesterday, updatedAt: now }),
+    makeRequest({ id: 'old-done-today', status: 'delivered', createdAt: yesterday, endedAt: now - 5_000, updatedAt: now - 5_000 }),
+    makeRequest({
+      id: 'retry-1', taskId: 'task-retry', attempt: 1, supersededBy: 'retry-2',
+      status: 'failed', createdAt: now - 40_000, endedAt: now - 35_000, updatedAt: now - 35_000,
+    }),
+    makeRequest({
+      id: 'retry-2', taskId: 'task-retry', attempt: 2,
+      status: 'delivered', createdAt: now - 30_000, endedAt: now - 20_000, updatedAt: now - 20_000,
+    }),
+    makeRequest({
+      id: 'archived-done', status: 'delivered',
+      createdAt: now - 50_000, endedAt: now - 45_000, updatedAt: now - 45_000, archivedAt: now - 1_000,
+    }),
+  ];
+  assert.equal(botTodayCount(buildBotTaskSections(mixed, now), now), 2);
+  assert.equal(botDoneTodayCount(mixed, now), 3);
 });

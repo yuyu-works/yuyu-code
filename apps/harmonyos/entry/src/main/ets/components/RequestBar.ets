@@ -43,7 +43,7 @@ export struct NeedSourceMark {
   private botAvatarUrl(): string {
     const bot = this.matchedBot();
     if (bot === undefined) return '';
-    return this.store.botAvatars[`${bot.hostId}/${bot.id}`] ?? '';
+    return this.store.botAvatarUrl(bot.hostId, bot.id);
   }
 
   build() {

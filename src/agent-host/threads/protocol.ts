@@ -8,6 +8,7 @@ import type { HostMessage } from '../i18n'
 import type { RoutineCall } from '../routines/calls'
 import type { TaskCall } from '../workflow/model'
 import type { AutoFixCall } from '../autofix/calls'
+import type { BotRecordCall } from '../bots/records/calls'
 import type { ThreadEntry } from '@shared/thread'
 import type {
   ImageMode,
@@ -110,7 +111,15 @@ export type ThreadRequest =
   | { id: number; op: 'usages'; sessionIds: string[] }
   | { id: number; op: 'billedTurns'; after: string | null }
   | { id: number; op: 'search'; words: string[] }
-  | { id: number; op: 'find'; sessionId: string; words: string[]; limit: number }
+  | {
+      id: number
+      op: 'find'
+      sessionId: string
+      words: string[]
+      limit: number
+      /** Only what the user and the agent wrote, without tool calls, thoughts and cards. */
+      messagesOnly?: boolean
+    }
   | { id: number; op: 'snippets'; words: string[]; picks: { sessionId: string; pos: number }[] }
   | { id: number; op: 'outputs'; sessionId: string; accountId?: string | null }
   | { id: number; op: 'setOutlineTitles'; sessionId: string; titles: OutlineTitle[] }
@@ -121,12 +130,13 @@ export type ThreadRequest =
   | { id: number; op: 'routine'; call: RoutineCall }
   | { id: number; op: 'task'; call: TaskCall }
   | { id: number; op: 'autofix'; call: AutoFixCall }
+  // The Bots' own database, answered whether or not the threads' opened.
+  | { id: number; op: 'bots'; call: BotRecordCall }
   | { id: number; op: 'closeSearchReader' }
   | { id: number; op: 'setSearchExcluded'; sessionIds: string[] }
   | { id: number; op: 'excludeSearchSessions'; sessionIds: string[] }
   | { id: number; op: 'includeSearchSessions'; sessionIds: string[] }
   | { id: number; op: 'rebuildSearchIndex'; excludedSessionIds?: string[] }
-  | { id: number; op: 'reclaimSpace' }
   | { id: number; op: 'close' }
 
 /** 大线程 `load` 响应的分片原始 UTF-8 JSON 数组载荷，经 Transferable 零拷贝回传后在宿主侧逐片解析。 */

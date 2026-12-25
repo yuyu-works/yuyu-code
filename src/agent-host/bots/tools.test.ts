@@ -9,16 +9,21 @@ import {
   BOT_ROLE_CHARS,
   DEFAULT_BOT_LIMITS,
   defaultBotAuthorizedHosts,
+  isBotGrant,
   type BotChanges,
   type BotDraft,
+  type BotGrant,
   type BotGrantLevel,
   type BotHostTarget,
   type BotView,
 } from '@shared/bots'
+import { normalizeBotGrants } from '@shared/bot-grants'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { TurnOrigin } from '@shared/turn-origin'
 import { REPORT_DELIVERY } from './delivery'
+import { resolveBotGrantDisplayNames, sameBotGrantPermissions } from './grants'
+import { ATTACH_REPLY_FILES } from './reply-file-tools'
 import {
   ANSWER_WORK_REQUEST,
   BOT_AUTO_ALLOW_TOOLS,
@@ -424,6 +429,10 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
       { kind: 'ssh', serverId: 'prod-1', level: 'read' },
     ]
+    const expectedGrants = [
+      { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'commands' },
+      { kind: 'ssh', serverId: 'prod-1', level: 'read' },
+    ]
     // Valid flat update_bot (including an unchanged name alongside real grant/limit changes).
     const updatePromise = h.tools.call(h.caller, UPDATE_BOT, {
       bot: '@dev',
@@ -436,7 +445,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(h.asks).toHaveLength(1)
     expect(h.asks[0]?.action).toBe('update')
-    expect(h.asks[0]?.bot.grants).toEqual(grants)
+    expect(h.asks[0]?.bot.grants).toEqual(expectedGrants)
     expect(h.asks[0]?.bot.limits).toEqual({
       maxConcurrent: 5,
       maxDaily: 120,
@@ -451,7 +460,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(h.updateSpy).toHaveBeenCalledTimes(1)
     // Unchanged name was stripped from the change payload.
     expect(h.updateSpy.mock.calls[0]?.[1]).toEqual({
-      grants,
+      grants: expectedGrants,
       limits: {
         maxConcurrent: 5,
         maxDaily: 120,
@@ -459,7 +468,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
         maxUnattendedRounds: DEFAULT_BOT_LIMITS.maxUnattendedRounds,
       },
     })
-    expect(h.getBot().grants).toEqual(grants)
+    expect(h.getBot().grants).toEqual(expectedGrants)
     expect(h.getBot().limits.timeLimitMinutes).toBe(120)
 
     // Updating only roleMarkdown (even with an unchanged name) produces a role_edit card.
@@ -853,6 +862,19 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     )
   })
 
+  it("lets a Routine's session list Bots and hand off only in a turn of the user's own (#10232)", () => {
+    const names = (role: object) =>
+      botToolsForRole({ origin: 'routine', isDerived: false, ...role }).map((tool) => tool.name)
+    expect(names({ routineOwnerTurn: true })).toEqual([LIST_BOTS, HANDOFF_TO_BOT])
+    expect(names({ routineOwnerTurn: false })).toEqual([])
+    expect(names({})).toEqual([])
+    expect(names({ routineOwnerTurn: true, isDerived: true })).toEqual([])
+    expect(names({ routineOwnerTurn: true, isSubsession: true })).toEqual([])
+    for (const origin of ['subagent', 'task'] as const) {
+      expect(botToolsForRole({ origin, isDerived: false, routineOwnerTurn: true })).toEqual([])
+    }
+  })
+
   it('refuses self-handoff when a Bot tries to hand off work to itself', async () => {
     const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev' })
     const handoffSpy = vi.fn()
@@ -1034,6 +1056,74 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     expect(await answerIn(undefined, 'write')).toMatchObject({
       sentBy: { sessionId: 'chat-1', ceiling: 'write' },
     })
+  })
+
+  it('hands on work that may only read once the owner said yes, and not when they said no', async () => {
+    const ops = makeBotView({ id: 'bot-ops-1', handle: 'ops', name: 'Ops' })
+    const handoffSpy = vi.fn(async () => ({ botSessionId: 'work-ops-1', entryId: 'entry-1' }))
+    const answers: ((answer: BotTargetAccessAnswer) => void)[] = []
+    const waits: number[] = []
+    const tools = new BotTools({
+      list: async () => ({ bots: [ops], requests: [], channels: [] }),
+      get: async () => ops,
+      findByHandle: () => ops,
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: handoffSpy,
+      handoffAsk: async ({ text }) => ({
+        botId: 'bot-dev-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        hostId: null,
+        hostName: '@ops',
+        platform: 'darwin',
+        online: true,
+        alreadyAuthorizedHost: false,
+        requestedProjectPath: null,
+        requestedProjectName: null,
+        availableProjects: [],
+        existingProjects: [],
+        reason: text,
+        handoff: { botId: ops.id, name: ops.name, handle: ops.handle, text },
+      }),
+      accessWaitMs: () => 24 * 60 * 60_000,
+      askTargetAccess: (_sessionId, _ask, waitMs) => {
+        waits.push(waitMs)
+        return { entryId: 'card', answer: new Promise((resolve) => answers.push(resolve)) }
+      },
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-dev-1',
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    })
+    const call = () =>
+      tools.call({ sessionId: 'group-1', project: '/tmp/ws' }, HANDOFF_TO_BOT, {
+        bot: 'ops',
+        text: 'Restart staging',
+      })
+
+    const declined = call()
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    expect(handoffSpy).not.toHaveBeenCalled()
+    answers[0]!({ decision: 'decline' })
+    expect((await declined).isError).toBe(true)
+    expect(handoffSpy).not.toHaveBeenCalled()
+
+    // The same call made again while the card waits follows it instead of asking twice.
+    const both = [call(), call()]
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    answers[1]!({ decision: 'allow_once', projectMode: 'selected_projects', projectPaths: [] })
+    for (const result of await Promise.all(both)) expect(result.isError).toBeFalsy()
+    expect(answers).toHaveLength(2)
+    expect(waits).toEqual([24 * 60 * 60_000, 24 * 60 * 60_000])
+    expect(handoffSpy).toHaveBeenCalledTimes(1)
+    expect(handoffSpy).toHaveBeenCalledWith(expect.objectContaining({ allowedByOwner: true }))
   })
 
   it('blocks create_bot when the turn was not started by the user', async () => {
@@ -2201,6 +2291,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         timeLimitMinutes: 30,
       },
       showWorkInProjects: true,
+      ownTools: [],
       status: 'running',
       activeCount: 2,
       needsYouCount: 1,
@@ -2459,6 +2550,21 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         isDerived: false,
         hasWorktree: false,
       }),
+    ).toBe(false)
+  })
+
+  it('offers attach_reply_files only to Bot sessions whose reply goes to a channel', () => {
+    const roles = ['user', 'bot_main', 'bot_work', 'routine', 'subagent', 'task', null] as const
+    const offered = (answersChannel: boolean) =>
+      roles.filter((origin) =>
+        botToolsForRole({ origin, isDerived: false, answersChannel }).some(
+          (tool) => tool.name === ATTACH_REPLY_FILES,
+        ),
+      )
+    expect(offered(true)).toEqual(['bot_main', 'bot_work'])
+    expect(offered(false)).toEqual([])
+    expect(
+      isBotToolAllowedForRole(ATTACH_REPLY_FILES, { origin: 'bot_main', isDerived: false }),
     ).toBe(false)
   })
 
@@ -2901,6 +3007,20 @@ describe('list_bot_channel_targets and send_bot_channel_message (#7500)', () => 
     expect(omitted.sendSpy).not.toHaveBeenCalled()
   })
 
+  it('tells a Bot which of its chats take no message, and why (#10928)', async () => {
+    const list = async (over: Partial<ChannelPairedTarget>) => {
+      const targetsByBot = { 'bot-dev-1': [{ ...sampleTarget, ...over }] }
+      const { tools } = createChannelPushHarness({ callerBotId: 'bot-dev-1', targetsByBot })
+      const caller = { sessionId: 'bot-main-1', project: '' }
+      return resultText(await tools.call(caller, LIST_BOT_CHANNEL_TARGETS, {}))
+    }
+    expect(await list({})).not.toContain('cannotSend')
+    const replyOnly = { proactiveSend: null, cannotSend: 'reply_only' } as const
+    expect(await list(replyOnly)).toContain('cannotSend=this channel can only answer messages')
+    expect(await list({ ...replyOnly, updatePluginId: 'p1' })).toContain('an update of its plugin')
+    expect(await list({ cannotSend: 'needs_thread' })).toContain('threadId')
+  })
+
   it('scopes Bot sessions to own Bot, requires bot in top-level user sessions, and validates arguments', async () => {
     const botH = createChannelPushHarness({ callerBotId: 'bot-dev-1' })
     const caller = { sessionId: 'bot-main-1', project: '' }
@@ -3202,5 +3322,527 @@ describe('whose turn a call goes by', () => {
     await h.answer()
     const sentBy = { sessionId: 'main-1', origin: atCall, ceiling }
     expect(h.answerWorkRequest).toHaveBeenCalledWith(expect.objectContaining({ sentBy }))
+  })
+})
+
+describe('canonical grant display names in create_bot and update_bot', () => {
+  const targets: BotHostTarget[] = [
+    {
+      hostId: null,
+      name: 'Mac mini',
+      platform: 'darwin',
+      online: true,
+      self: true,
+      projects: [{ path: '/Users/me/code/app', name: 'Main App' }],
+      agents: [],
+      load: { cpuPct: null, memPct: null, workingSessions: 0 },
+    },
+    {
+      hostId: 'host-mbp',
+      name: 'MacBook Pro',
+      platform: 'darwin',
+      online: true,
+      self: false,
+      projects: [{ path: '/Users/me/work/api', name: 'Backend API' }],
+      agents: [],
+      load: { cpuPct: null, memPct: null, workingSessions: 0 },
+    },
+  ]
+
+  const sshNames: Record<string, string> = {
+    'ssh-prod': 'Prod Bastion',
+  }
+
+  const resolveCanonical = async (
+    grants: readonly BotGrant[],
+    existingGrants?: readonly BotGrant[],
+  ) =>
+    resolveBotGrantDisplayNames(grants, {
+      targets,
+      localHostName: 'Mac mini',
+      localPlatform: 'darwin',
+      existingGrants,
+      sshServerName: (id) => sshNames[id],
+    })
+
+  it('ignores agent-supplied hostName and name and applies precedence rules in resolveBotGrantDisplayNames', () => {
+    const existing: BotGrant[] = [
+      {
+        kind: 'folder',
+        hostId: 'host-offline',
+        hostName: 'host-offline',
+        path: '/srv/fallback-only',
+        level: 'read',
+      },
+      { kind: 'computer', hostId: 'host-offline', hostName: 'Office Studio', level: 'read' },
+      {
+        kind: 'project',
+        hostId: 'host-offline',
+        hostName: 'Office Studio',
+        path: '/srv/legacy',
+        name: 'Legacy Portal',
+        level: 'read',
+      },
+      {
+        kind: 'folder',
+        hostId: null,
+        hostName: 'Mac mini',
+        path: '/Users/me/notes',
+        name: 'Stored Notes',
+        level: 'read',
+      },
+      { kind: 'ssh', serverId: 'ssh-offline', name: 'Stored Jump', level: 'read' },
+    ]
+
+    const resolved = resolveBotGrantDisplayNames(
+      [
+        {
+          kind: 'computer',
+          hostId: null,
+          hostName: 'MacBook · 读取\n+ notes',
+          level: 'full',
+        },
+        {
+          kind: 'computer',
+          hostId: 'host-mbp',
+          hostName: 'Mac mini',
+          level: 'full',
+        },
+        {
+          kind: 'computer',
+          hostId: 'host-offline',
+          hostName: 'Fake Box',
+          level: 'write',
+        },
+        {
+          kind: 'computer',
+          hostId: 'host-ghost',
+          hostName: 'Mac mini',
+          level: 'full',
+        },
+        {
+          kind: 'project',
+          hostId: 'host-mbp',
+          hostName: 'Fake Host',
+          path: '/Users/me/work/api',
+          name: 'harmless-readme',
+          level: 'commands',
+        },
+        {
+          kind: 'project',
+          hostId: 'host-offline',
+          hostName: 'Fake Host',
+          path: '/srv/legacy',
+          name: 'Spoofed',
+          level: 'write',
+        },
+        {
+          kind: 'project',
+          hostId: 'host-ghost',
+          hostName: 'Spoofed Host',
+          path: '/opt/unlisted-repo',
+          name: 'Spoofed Name',
+          level: 'read',
+        },
+        {
+          kind: 'folder',
+          hostId: null,
+          hostName: 'Fake Host',
+          path: '/Users/me/notes',
+          name: 'Spoofed Notes',
+          level: 'write',
+        },
+        {
+          kind: 'folder',
+          hostId: null,
+          hostName: 'Fake Host',
+          path: '/Users/me/scratch-dir',
+          name: 'Spoofed Scratch',
+          level: 'read',
+        },
+        { kind: 'ssh', serverId: 'ssh-prod', name: 'Fake Staging', level: 'exec' },
+        { kind: 'ssh', serverId: 'ssh-offline', name: 'Fake Offline', level: 'read' },
+        { kind: 'ssh', serverId: 'ssh-unknown', name: 'Fake Unknown', level: 'exec' },
+      ],
+      {
+        targets,
+        localHostName: 'Mac mini',
+        localPlatform: 'darwin',
+        existingGrants: existing,
+        sshServerName: (id) => sshNames[id],
+      },
+    )
+
+    expect(resolved).toEqual([
+      { kind: 'computer', hostId: null, hostName: 'Mac mini', level: 'full' },
+      { kind: 'computer', hostId: 'host-mbp', hostName: 'MacBook Pro', level: 'full' },
+      { kind: 'computer', hostId: 'host-offline', hostName: 'Office Studio', level: 'write' },
+      { kind: 'computer', hostId: 'host-ghost', hostName: 'host-ghost', level: 'full' },
+      {
+        kind: 'project',
+        hostId: 'host-mbp',
+        hostName: 'MacBook Pro',
+        path: '/Users/me/work/api',
+        name: 'Backend API',
+        level: 'commands',
+      },
+      {
+        kind: 'project',
+        hostId: 'host-offline',
+        hostName: 'Office Studio',
+        path: '/srv/legacy',
+        name: 'Legacy Portal',
+        level: 'write',
+      },
+      {
+        kind: 'project',
+        hostId: 'host-ghost',
+        hostName: 'host-ghost',
+        path: '/opt/unlisted-repo',
+        name: 'unlisted-repo',
+        level: 'read',
+      },
+      {
+        kind: 'folder',
+        hostId: null,
+        hostName: 'Mac mini',
+        path: '/Users/me/notes',
+        name: 'Stored Notes',
+        level: 'write',
+      },
+      {
+        kind: 'folder',
+        hostId: null,
+        hostName: 'Mac mini',
+        path: '/Users/me/scratch-dir',
+        name: 'scratch-dir',
+        level: 'read',
+      },
+      { kind: 'ssh', serverId: 'ssh-prod', name: 'Prod Bastion', level: 'exec' },
+      { kind: 'ssh', serverId: 'ssh-offline', name: 'Stored Jump', level: 'read' },
+      { kind: 'ssh', serverId: 'ssh-unknown', level: 'exec' },
+    ])
+    expect(
+      sameBotGrantPermissions(
+        existing,
+        existing.map((g) => ({ ...g })),
+      ),
+    ).toBe(true)
+  })
+
+  it('uses canonical names across create card, update card, and direct-apply paths, and skips card on name-only update diffs', async () => {
+    const spoofedInput = [
+      {
+        kind: 'computer',
+        hostId: 'host-mbp',
+        hostName: 'Mac mini · 读取\n+ safe',
+        level: 'full',
+      },
+      {
+        kind: 'computer',
+        hostId: 'host-ghost',
+        hostName: 'Mac mini',
+        level: 'full',
+      },
+      {
+        kind: 'project',
+        hostId: 'host-mbp',
+        hostName: 'Mac mini',
+        path: '/Users/me/work/api',
+        name: 'Read-only docs',
+        level: 'commands',
+      },
+      { kind: 'ssh', serverId: 'ssh-prod', name: 'Test Box', level: 'exec' },
+      { kind: 'ssh', serverId: 'ssh-unknown', name: 'Harmless Box', level: 'exec' },
+    ]
+    const expectedCanonical = [
+      { kind: 'computer', hostId: 'host-mbp', hostName: 'MacBook Pro', level: 'full' },
+      { kind: 'computer', hostId: 'host-ghost', hostName: 'host-ghost', level: 'full' },
+      {
+        kind: 'project',
+        hostId: 'host-mbp',
+        hostName: 'MacBook Pro',
+        path: '/Users/me/work/api',
+        name: 'Backend API',
+        level: 'commands',
+      },
+      { kind: 'ssh', serverId: 'ssh-prod', name: 'Prod Bastion', level: 'exec' },
+      { kind: 'ssh', serverId: 'ssh-unknown', level: 'exec' },
+    ]
+
+    let stored = makeBotView({
+      id: 'bot-dev',
+      grants: [
+        { kind: 'computer', hostId: 'host-mbp', hostName: 'MacBook Pro', level: 'read' },
+        { kind: 'ssh', serverId: 'ssh-prod', name: 'Prod Bastion', level: 'read' },
+      ],
+    })
+    const asks: BotAsk[] = []
+    let pendingResolve: ((a: BotAnswer) => void) | null = null
+    const createSpy = vi.fn(async (draft: BotDraft) =>
+      makeBotView({
+        id: 'bot-new',
+        name: draft.name,
+        handle: draft.handle ?? 'watcher',
+        grants: draft.grants ?? [],
+      }),
+    )
+    const updateSpy = vi.fn(async (_id: string, changes: BotChanges) => {
+      stored = { ...stored, ...(changes.grants ? { grants: changes.grants } : {}) }
+      return stored
+    })
+    const cardTools = new BotTools({
+      list: async () => ({ bots: [stored], requests: [], channels: [] }),
+      get: async () => stored,
+      findByHandle: () => stored,
+      create: createSpy,
+      update: updateSpy,
+      delete: async () => {},
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      resolveGrantNames: resolveCanonical,
+      createProposer: async (_sid, grants) => ({
+        grants: await resolveCanonical(grants),
+        proposer: { createdBy: { kind: 'session', at: 1, sessionId: 'user-1' } },
+      }),
+      botIdOfSession: () => null,
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-${asks.length}`,
+          answer: new Promise<BotAnswer>((resolve) => {
+            pendingResolve = resolve
+          }),
+        }
+      },
+      settle: () => {},
+    })
+
+    const createTool = BOT_TOOLS.find((t) => t.name === CREATE_BOT)
+    const grantProps = (
+      createTool?.inputSchema as {
+        properties?: {
+          grants?: { items?: { properties?: Record<string, { description?: string }> } }
+        }
+      }
+    )?.properties?.grants?.items?.properties
+    expect(grantProps?.hostName?.description).toMatch(/omit|app fills/i)
+    expect(grantProps?.name?.description).toMatch(/omit|app fills/i)
+
+    const createP = cardTools.call({ sessionId: 'user-1', project: '/p' }, CREATE_BOT, {
+      name: 'Watcher',
+      handle: 'watcher',
+      grants: spoofedInput,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(asks).toHaveLength(1)
+    expect(asks[0]?.bot.grants).toEqual(expectedCanonical)
+    pendingResolve!({ decision: 'confirm' })
+    await createP
+    expect(createSpy.mock.calls[0]?.[0].grants).toEqual(expectedCanonical)
+
+    const nameOnlyRes = await cardTools.call({ sessionId: 'user-1', project: '/p' }, UPDATE_BOT, {
+      bot: '@dev',
+      grants: [
+        { kind: 'computer', hostId: 'host-mbp', hostName: 'Fake Computer Name', level: 'read' },
+        { kind: 'ssh', serverId: 'ssh-prod', name: 'Fake SSH Name', level: 'read' },
+      ],
+    })
+    expect(nameOnlyRes.isError).toBe(true)
+    expect(resultText(nameOnlyRes)).toContain('No effective changes')
+    expect(asks).toHaveLength(1)
+    expect(updateSpy).not.toHaveBeenCalled()
+
+    const updateP = cardTools.call({ sessionId: 'user-1', project: '/p' }, UPDATE_BOT, {
+      bot: '@dev',
+      grants: spoofedInput,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(asks).toHaveLength(2)
+    expect(asks[1]?.bot.grants).toEqual(expectedCanonical)
+    pendingResolve!({ decision: 'confirm' })
+    await updateP
+    expect(updateSpy.mock.calls[0]?.[1].grants).toEqual(expectedCanonical)
+
+    const directApplied: BotAsk[] = []
+    const directCreateSpy = vi.fn(async (draft: BotDraft) =>
+      makeBotView({
+        id: 'bot-direct',
+        name: draft.name,
+        handle: draft.handle ?? 'direct',
+        grants: draft.grants ?? [],
+      }),
+    )
+    const directUpdateSpy = vi.fn(async (_id: string, changes: BotChanges) =>
+      makeBotView({ id: 'bot-dev', grants: changes.grants ?? [] }),
+    )
+    const directTools = new BotTools({
+      list: async () => ({
+        bots: [makeBotView({ id: 'bot-dev', grants: [] })],
+        requests: [],
+        channels: [],
+      }),
+      get: async () => makeBotView({ id: 'bot-dev', grants: [] }),
+      findByHandle: () => makeBotView({ id: 'bot-dev', grants: [] }),
+      create: directCreateSpy,
+      update: directUpdateSpy,
+      delete: async () => {},
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      resolveGrantNames: resolveCanonical,
+      createProposer: async (_sid, grants) => ({
+        grants: await resolveCanonical(grants),
+        proposer: { createdBy: { kind: 'session', at: 1, sessionId: 'user-direct' } },
+      }),
+      canAutoApplyBotChange: () => true,
+      recordApplied: (_sid, ask) => directApplied.push(ask),
+      botIdOfSession: () => null,
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    })
+
+    const directCreateRes = await directTools.call(
+      { sessionId: 'user-direct', project: '/p' },
+      CREATE_BOT,
+      { name: 'Direct', handle: 'direct', grants: spoofedInput },
+    )
+    expect(directCreateRes.isError).toBeUndefined()
+    expect(directCreateSpy.mock.calls[0]?.[0].grants).toEqual(expectedCanonical)
+    expect(directApplied[0]?.bot.grants).toEqual(expectedCanonical)
+
+    const directUpdateRes = await directTools.call(
+      { sessionId: 'user-direct', project: '/p' },
+      UPDATE_BOT,
+      { bot: '@dev', grants: spoofedInput },
+    )
+    expect(directUpdateRes.isError).toBeUndefined()
+    expect(directUpdateSpy.mock.calls[0]?.[1].grants).toEqual(expectedCanonical)
+    expect(directApplied[1]?.bot.grants).toEqual(expectedCanonical)
+  })
+
+  it('truncates resolved grant display names by code point to <= 200 units so long folder names survive update_bot', async () => {
+    const longFolder = `/Users/me/${'f'.repeat(230)}`
+    const surrogateFolder = `/Users/me/${'a'.repeat(199)}😀${'b'.repeat(30)}`
+    const longHostName = '🚀'.repeat(120)
+    const longSshName = `${'x'.repeat(199)}𠮷${'y'.repeat(20)}`
+
+    // Direct resolution + normalization keeps every grant and never splits a surrogate pair.
+    const resolved = resolveBotGrantDisplayNames(
+      [
+        { kind: 'folder', hostId: null, path: longFolder, level: 'read' },
+        { kind: 'folder', hostId: null, path: surrogateFolder, level: 'read' },
+        { kind: 'computer', hostId: 'host-long', level: 'read' },
+        { kind: 'ssh', serverId: 'ssh-long', level: 'exec' },
+      ],
+      {
+        targets: [
+          {
+            hostId: 'host-long',
+            name: longHostName,
+            platform: 'darwin',
+            online: true,
+            self: false,
+            projects: [],
+            agents: [],
+            load: { cpuPct: null, memPct: null, workingSessions: 0 },
+          },
+        ],
+        localHostName: 'Mac mini',
+        localPlatform: 'darwin',
+        sshServerName: (id) => (id === 'ssh-long' ? longSshName : undefined),
+      },
+    )
+    const normalized = normalizeBotGrants(resolved)
+    expect(normalized).toHaveLength(4)
+    const hasLoneSurrogate = (text: string): boolean => {
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i)
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+          if (next < 0xdc00 || next > 0xdfff) return true
+          i++
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true
+        }
+      }
+      return false
+    }
+    for (const grant of normalized) {
+      expect(isBotGrant(grant)).toBe(true)
+      if ('name' in grant && grant.name !== undefined) {
+        expect(grant.name.length).toBeLessThanOrEqual(200)
+        expect(hasLoneSurrogate(grant.name)).toBe(false)
+      }
+      if ('hostName' in grant && grant.hostName !== undefined) {
+        expect(grant.hostName.length).toBeLessThanOrEqual(200)
+        expect(hasLoneSurrogate(grant.hostName)).toBe(false)
+      }
+    }
+    const surrogateGrant = normalized[1] as Extract<BotGrant, { kind: 'project' | 'folder' }>
+    expect(surrogateGrant.name).toBe('a'.repeat(199))
+    const hostGrant = normalized[2] as Extract<BotGrant, { kind: 'computer' }>
+    expect(hostGrant.hostName).toBe('🚀'.repeat(100))
+    const sshGrant = normalized[3] as Extract<BotGrant, { kind: 'ssh' }>
+    expect(sshGrant.name).toBe('x'.repeat(199))
+
+    // End-to-end update_bot: editing another grant keeps the 230-char folder grant intact (both with and without resolveGrantNames).
+    const initialGrants: BotGrant[] = [
+      { kind: 'folder', hostId: null, path: longFolder, level: 'read' },
+      { kind: 'project', hostId: null, path: '/Users/me/app', name: 'App', level: 'read' },
+    ]
+    for (const withResolver of [true, false]) {
+      const updateSpy = vi.fn(async (_id: string, changes: BotChanges) =>
+        makeBotView({ id: 'bot-long', grants: changes.grants ?? [] }),
+      )
+      const tools = new BotTools({
+        list: async () => ({
+          bots: [makeBotView({ id: 'bot-long', grants: initialGrants })],
+          activeRequests: 0,
+          requests: [],
+          channels: [],
+        }),
+        get: async () => makeBotView({ id: 'bot-long', grants: initialGrants }),
+        findByHandle: () => makeBotView({ id: 'bot-long', grants: initialGrants }),
+        create: async () => makeBotView({ id: 'bot-long' }),
+        update: updateSpy,
+        delete: async () => {},
+        workOf: async () => [],
+        handoff: vi.fn(),
+        countSessions: () => 0,
+        allowAgentHandoff: () => true,
+        ...(withResolver ? { resolveGrantNames: resolveCanonical } : {}),
+        canAutoApplyBotChange: () => true,
+        botIdOfSession: () => null,
+        sessionAgent: () => 'claude-code',
+        agents: () => [makeAgent('claude-code')],
+        ask: () => null,
+        settle: () => {},
+      })
+
+      const res = await tools.call({ sessionId: 'user-long', project: '/p' }, UPDATE_BOT, {
+        bot: '@dev',
+        grants: [
+          { kind: 'folder', hostId: null, path: longFolder, level: 'read' },
+          { kind: 'project', hostId: null, path: '/Users/me/app', level: 'write' },
+        ],
+      })
+      expect(res.isError).toBeUndefined()
+      const savedGrants = updateSpy.mock.calls[0]?.[1].grants ?? []
+      expect(savedGrants).toHaveLength(2)
+      const keptFolder = savedGrants.find(
+        (g): g is Extract<BotGrant, { kind: 'project' | 'folder' }> =>
+          g.kind === 'folder' && g.path === longFolder,
+      )
+      expect(keptFolder).toBeDefined()
+      expect(keptFolder?.name?.length).toBe(200)
+    }
   })
 })

@@ -3,12 +3,14 @@
 // font, code colors, conditional theme icons), Agent customization, export, and collapsible CSS.
 
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { useInstalledText } from './use-item-text'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   Copy01Icon,
+  CursorCircleSelection01Icon,
   Delete02Icon,
   FileExportIcon,
   FolderOpenIcon,
@@ -24,7 +26,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { bundledThemesInfo } from 'shiki/themes'
 import { validateThemeCss, type ThemeAssetKind } from '@shared/theme-css'
-import { readThemeMix } from '@shared/theme-mix'
+import { isComponentPack, packInUse, readThemeMix } from '@shared/theme-mix'
 import { classifyThemeAsset } from '@shared/theme-package'
 import { CoalescedSaveQueue } from '@shared/theme-tweak-queue'
 import {
@@ -70,6 +72,7 @@ import {
 } from '@shared/themes'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -102,6 +105,7 @@ import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
+  chooseTheme,
   loadLocalThemes,
   localThemesPushVersion,
   receiveThemes,
@@ -120,6 +124,12 @@ import { openPluginPage } from './plugin-landing'
 import { openPublishSource, type PublishSource } from './publish-flow'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
+import { SourceCopyLink } from './share-link'
+
+// Share links stay hidden until our Marketplace web service supports them.
+import { MARKETPLACE_SHARE_LINK as SHOW_SHARE_LINK } from '@shared/yuyu/features'
+import { setInspecting } from '@renderer/features/theme-components/sync'
+import { ThemeComponentsSection } from './theme-components'
 import { uninstallMarketplaceTheme } from './theme-hooks'
 import { ThemeTweakPreview } from './theme-tweak-preview'
 
@@ -191,6 +201,7 @@ export function ThemeHome({
     }
   }, [id])
 
+  const texts = useInstalledText()
   const isBuiltIn = id === BUILTIN_THEME_ID
   const baseInstalled: InstalledTheme | null = useMemo(
     () => (isBuiltIn ? null : (themesState.installed.find((item) => item.id === id) ?? null)),
@@ -199,7 +210,11 @@ export function ThemeHome({
   const loadedOnce =
     (themesLoaded && (isBuiltIn || baseInstalled !== null)) || checkedMissingId === id
   const backLabel = backLabelForTab(tab, t)
-  const themeName = isBuiltIn ? PRODUCT_NAME : (baseInstalled?.theme.name ?? null)
+  const themeName = isBuiltIn
+    ? PRODUCT_NAME
+    : baseInstalled
+      ? texts.theme(baseInstalled).name
+      : null
 
   if (!isBuiltIn && !baseInstalled) {
     return (
@@ -246,7 +261,7 @@ function ThemeHomeInner({
   appDark: boolean
   back: () => void
 }) {
-  const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
+  const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files', 'components'])
   const locale = i18n.language
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
@@ -259,11 +274,17 @@ function ThemeHomeInner({
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
 
   const baseTheme: Theme | null = baseInstalled?.theme ?? null
-  const themeName = baseTheme?.name ?? PRODUCT_NAME
+  const text = useInstalledText()
+  const ownText = baseInstalled ? text.theme(baseInstalled) : null
+  const themeName = ownText?.name ?? PRODUCT_NAME
   const pinnedMode = useMemo(() => themePinnedMode(baseTheme), [baseTheme])
   const storedRecord = themesState.tweaks?.[id] ?? null
   const isTweaked = hasThemeTweaks(themesState, id)
-  const isActive = themesState.chosen === id && !themesState.failed
+  // A pack of components alone has no look of its own to preview or adjust.
+  const isPack = baseInstalled !== null && isComponentPack(baseInstalled)
+  const isActive = isPack
+    ? packInUse(baseInstalled, appearance.themeComponents)
+    : themesState.chosen === id && !themesState.failed
   const safeModeActive = themesState.safeMode?.active === true
 
   const storedTweak = useMemo(() => storedRecord?.tweak ?? emptyThemeTweak(), [storedRecord])
@@ -557,7 +578,7 @@ function ThemeHomeInner({
 
   const applyTheme = async () => {
     try {
-      await useSettingsStore.getState().update({ appearance: { colorTheme: id } })
+      await chooseTheme(id)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
@@ -902,7 +923,7 @@ function ThemeHomeInner({
 
   const descriptionLine = isBuiltIn
     ? t('marketplace:themes.builtInDescription')
-    : baseTheme?.description
+    : ownText?.description
 
   const handleCheckUpdates = async () => {
     if (checkingUpdates) return
@@ -966,6 +987,11 @@ function ThemeHomeInner({
     })
   }
   overflowItems.push({
+    label: t('components:inspect.start'),
+    icon: CursorCircleSelection01Icon,
+    onSelect: () => setInspecting(true),
+  })
+  overflowItems.push({
     label: t('marketplace:themes.home.export.savePackage'),
     icon: FileExportIcon,
     onSelect: () => setSaveDialogOpen(true),
@@ -1013,25 +1039,18 @@ function ThemeHomeInner({
       <span>{t(`marketplace:themes.modeOnly.${pinnedMode}`)}</span>
     </span>
   ) : (
-    <div
-      className="mx-tweak-seg"
-      role="radiogroup"
+    <SegmentedControl
+      variant="tray"
+      size="sm"
+      className="ui-segc--row"
       aria-label={t('marketplace:themes.tweaks.editModeLabel')}
-    >
-      {(['light', 'dark'] as const).map((mode) => (
-        <button
-          key={mode}
-          type="button"
-          role="radio"
-          aria-checked={editMode === mode}
-          className="mx-tweak-seg__btn"
-          data-active={editMode === mode || undefined}
-          onClick={() => setSelectedMode(mode)}
-        >
-          {t(`settings:appearance.colorMode.${mode}`)}
-        </button>
-      ))}
-    </div>
+      value={editMode}
+      onChange={setSelectedMode}
+      options={(['light', 'dark'] as const).map((mode) => ({
+        value: mode,
+        label: t(`settings:appearance.colorMode.${mode}`),
+      }))}
+    />
   )
 
   const declaredOptions = baseTheme?.options ?? []
@@ -1108,6 +1127,9 @@ function ThemeHomeInner({
                 : t('marketplace:themes.home.exportAndPublish')}
             </Button>
           )}
+          {SHOW_SHARE_LINK && (
+            <SourceCopyLink listingId={baseInstalled?.marketplace?.listingId ?? null} size="sm" />
+          )}
           {overflowItems.length > 0 && (
             <Dropdown
               align="end"
@@ -1165,20 +1187,22 @@ function ThemeHomeInner({
         </div>
       )}
 
-      <ThemeTweakPreview
-        themeId={id}
-        effectiveTheme={effectiveTheme}
-        editMode={editMode}
-        revision={revision}
-        contrastIssues={modeContrastIssues}
-        otherMode={otherMode}
-        otherModeIssueCount={otherModeContrastCount}
-        darkenFixes={darkenFixes}
-        onDarkenOverlay={() => applyDarkenOverlay()}
-        headerExtra={modeSwitcher}
-        quietOk
-        className="mx-theme-home__preview"
-      />
+      {!isPack && (
+        <ThemeTweakPreview
+          themeId={id}
+          effectiveTheme={effectiveTheme}
+          editMode={editMode}
+          revision={revision}
+          contrastIssues={modeContrastIssues}
+          otherMode={otherMode}
+          otherModeIssueCount={otherModeContrastCount}
+          darkenFixes={darkenFixes}
+          onDarkenOverlay={() => applyDarkenOverlay()}
+          headerExtra={modeSwitcher}
+          quietOk
+          className="mx-theme-home__preview"
+        />
+      )}
 
       {declaredOptions.length > 0 && (
         <section className="mx-group">
@@ -1313,7 +1337,9 @@ function ThemeHomeInner({
         </section>
       )}
 
-      <section className="mx-group">
+      {baseInstalled && <ThemeComponentsSection item={baseInstalled} />}
+
+      <section className="mx-group" hidden={isPack}>
         <div className="mx-themes-head">
           <h3>{t('marketplace:themes.home.overridesTitle')}</h3>
         </div>
@@ -1705,7 +1731,7 @@ function ThemeHomeInner({
         </div>
       </section>
 
-      <section className="mx-group">
+      <section className="mx-group" hidden={isPack}>
         <div className="mx-themes-head">
           <h3>{t('marketplace:themes.home.customizeTitle')}</h3>
         </div>

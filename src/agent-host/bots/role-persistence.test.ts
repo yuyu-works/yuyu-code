@@ -1,16 +1,18 @@
 // 验证 Bot 的 bot.json 与 ROLE.md 解耦落盘、磁盘新鲜度刷新及外部编辑冲突保护（#4639）。
 
-import { mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { blockFileWrites, clearBlockedFileWrites } from '../../main/testing/block-write'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import { DEFAULT_BOT_LIMITS, type BotChangeOutcome } from '@shared/bots'
 import type { HostSyncBotPersonaItem, SyncUnavailableItem } from '@shared/config-sync-bridge'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { HostError } from '../errors'
-import { BotManager, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotSessionBridge } from './manager-deps'
 import { BotRoleConflictError, BotStorage, hashRoleMarkdown } from './storage'
 import { BotTools, UPDATE_BOT, type BotAnswer, type BotAsk } from './tools'
 
@@ -153,6 +155,8 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     await manager.load()
   }
 
+  afterEach(clearBlockedFileWrites)
+
   afterEach(async () => {
     await manager.dispose()
     await rm(dir, { recursive: true, force: true })
@@ -168,11 +172,11 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     const config = botJsonOf(bot.id)
     const role = roleFileOf(bot.id)
     await rm(path.dirname(config), { recursive: true })
-    await mkdir(`${config}.tmp`, { recursive: true })
+    const unblock = blockFileWrites(config)
     await expect(manager.restoreSyncedBots()).rejects.toThrow()
     expect(await readFile(role, 'utf8')).toBe('original role')
     await manager.dispose()
-    await rm(`${config}.tmp`, { recursive: true })
+    unblock()
     await writeFile(role, 'edited locally before replay')
     await startManager()
     const unavailable: SyncUnavailableItem[] = []
@@ -240,11 +244,10 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     expect(JSON.parse(await readFile(botJsonOf(older.id), 'utf8')).mainSessionId).toBe(otherSession)
     // Interrupt the restore between saving the role and saving the config.
     await rm(path.dirname(botJsonOf(bot.id)), { recursive: true })
-    const blocked = `${botJsonOf(bot.id)}.tmp`
-    await mkdir(blocked, { recursive: true })
+    const unblock = blockFileWrites(botJsonOf(bot.id))
     await expect(manager.restoreSyncedBots()).rejects.toThrow()
     expect(await readFile(roleFileOf(bot.id), 'utf8')).toBe('keep this role')
-    await rm(blocked, { recursive: true })
+    unblock()
     await writeFile(roleFileOf(bot.id), 'role edited between attempts')
     await manager.restoreSyncedBots()
     expect(JSON.parse(await readFile(botJsonOf(bot.id), 'utf8')).mainSessionId).toBe(session)
@@ -426,6 +429,51 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     })
     expect(saved.roleMarkdown).toBe('# V3 基于最新快照写回')
     expect(await readFile(rolePath, 'utf8')).toBe('# V3 基于最新快照写回')
+  })
+
+  it('keeps a description through every role change, and drafts one only where none was written (#9965)', async () => {
+    const role = 'Compiles the daily report.\n\nOnly checked facts.'
+    const bot = await manager.create({
+      name: 'Reporter',
+      handle: 'reporter',
+      agentId: 'claude-code',
+      description: 'Ask it for reports',
+      roleMarkdown: role,
+    })
+    const description = async () => (await manager.get(bot.id)).description
+    for (const roleMarkdown of [
+      `# Reporter\n\n${role}`,
+      `# Reporter\n\n${role}\nMore.`,
+      'Other work.',
+    ]) {
+      await manager.update(bot.id, { roleMarkdown })
+      expect(await description()).toBe('Ask it for reports')
+    }
+    await manager.update(bot.id, { description: 'Daily reports' })
+    expect((await manager.get(bot.id)).roleMarkdown).toBe('Other work.')
+
+    // Emptied on purpose, it stays empty, also once read back from disk.
+    await manager.update(bot.id, { description: '' })
+    await manager.update(bot.id, { roleMarkdown: role })
+    expect(await description()).toBe('')
+    expect(JSON.parse(await readFile(botJsonOf(bot.id), 'utf8'))).toMatchObject({
+      description: '',
+      descriptionCleared: true,
+    })
+    const [stored] = await new BotStorage(dir, () => {}).loadAllBots()
+    expect(stored?.bot.descriptionCleared).toBe(true)
+
+    const drafted = await manager.create({
+      name: 'Drafted',
+      handle: 'drafted',
+      agentId: 'claude-code',
+      roleMarkdown: '\n# Drafted\n\n- Tags v1.2 builds. Then rests.',
+    })
+    expect(drafted.description).toBe('Tags v1.2 builds.')
+    const bare = await manager.create({ name: 'Bare', handle: 'bare', agentId: 'claude-code' })
+    expect(bare.description).toBe('')
+    await manager.update(bare.id, { roleMarkdown: '## Role\n\n负责汇总日报和周报。其余不管。' })
+    expect((await manager.get(bare.id)).description).toBe('负责汇总日报和周报。')
   })
 
   it('传入与磁盘完全一致的 roleMarkdown 时跳过重写 ROLE.md 并保持原 mtime 与 roleChangedAt', async () => {

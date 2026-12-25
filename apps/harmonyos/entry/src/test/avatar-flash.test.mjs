@@ -6,7 +6,9 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
@@ -56,6 +58,9 @@ function createAppStoreForAvatarTest() {
     .replace(/^export /gm, '');
   const factory = new Function(
     ...Object.keys(kit),
+    ...Object.keys(drafts),
+    ...Object.keys(sends),
+    'PreferencesDraftStorage', 'currentHostStorageScope',
     'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation',
     'writeAppearancePref', 'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
@@ -64,6 +69,9 @@ function createAppStoreForAvatarTest() {
   );
   const Store = factory(
     ...Object.values(kit),
+    ...Object.values(drafts),
+    ...Object.values(sends),
+    class { read() { return ''; } async write() {} }, () => 'official',
     HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true,
     () => {}, 'hostFilter', 'homeBotOrder',
@@ -470,7 +478,7 @@ test('AppStore uploadBotAvatar seeds with updatedAt, refreshBots reconciles, and
   // Upload seeds asynchronously with fixed filename + updatedAt and retains the data URL.
   const uploaded = await store.uploadBotAvatar('h1', 'bot-dev', 'image/png', 'VVBMT0FE', { x: 0.1, y: 0, scale: 1.5 });
   assert.equal(uploaded.updatedAt, 5500);
-  assert.equal(store.botAvatars['h1/bot-dev'], 'data:image/png;base64,VVBMT0FE');
+  assert.equal(store.botAvatarUrl('h1', 'bot-dev'), 'data:image/png;base64,VVBMT0FE');
   assert.deepEqual(
     events.find((e) => e[0] === 'seedFromBase64'),
     ['seedFromBase64', 'h1', 'bot-dev', 'avatar.png', 5500, 'VVBMT0FE'],
@@ -914,4 +922,67 @@ test('BotAvatarImageStore: concurrent inline decodes survive without false inval
 
   assert.equal(fs.files.size, 0);
   assert.equal(fs.dirs.has(root), false);
+});
+
+
+test('AppStore: botAvatars consistently uses 3-part botAvatarKey for fetch, upload, switch-away, and bot removal', async () => {
+  const store = createAppStoreForAvatarTest();
+  store.hosts = [{ id: 'h1', name: 'Studio', signal: 'connected', connection: 'direct' }];
+  const bot = parseBotView(sampleBotWire({
+    id: 'bot-dev',
+    avatar: { kind: 'image', file: 'v1.png', crop: { x: 0, y: 0, scale: 1 } },
+  }), 'h1');
+  store.bots = [bot];
+
+  let fetchFn = null;
+  store.attachBotAvatarImages({
+    setFetcher(fn) { fetchFn = fn; },
+    prefetch() {},
+    evictBot() {},
+    reconcileHost() {},
+    seedFromBase64: async () => {},
+  });
+  const wire = new LiveSessions('h1', 'Studio');
+  store.clients.set('h1', {
+    wire,
+    close() { wire.reset(); },
+    async call(req) {
+      if (req.method === 'bots.readAvatar') {
+        return { botAvatarDataUrl: 'data:image/png;base64,QUJD' };
+      }
+      if (req.method === 'bots.uploadAvatar') {
+        return {
+          botChanged: parseBotView(sampleBotWire({
+            id: 'bot-dev',
+            avatar: { kind: 'image', file: 'v2.png', crop: { x: 0, y: 0, scale: 1 } },
+            updatedAt: 3000,
+          }), 'h1'),
+        };
+      }
+      return {};
+    },
+  });
+  assert.ok(fetchFn, 'fetcher registered');
+
+  // 1. Fetch stores under 3-part key (never 2-part) and botAvatarUrl reads it
+  const res = await fetchFn('h1', 'bot-dev', 'v1.png');
+  assert.equal(res.kind, 'ok');
+  assert.equal(store.botAvatarUrl('h1', 'bot-dev'), 'data:image/png;base64,QUJD');
+  assert.equal(store.botAvatars['h1/bot-dev'], undefined);
+  assert.deepEqual(Object.keys(store.botAvatars), [kit.botAvatarKey('h1', 'bot-dev', 'v1.png')]);
+
+  // 2. Upload replaces old 3-part key with new 3-part key
+  await store.uploadBotAvatar('h1', 'bot-dev', 'image/png', 'REVG');
+  assert.equal(store.botAvatarUrl('h1', 'bot-dev'), 'data:image/png;base64,REVG');
+  assert.deepEqual(Object.keys(store.botAvatars), [kit.botAvatarKey('h1', 'bot-dev', 'v2.png')]);
+
+  // 3. Switching avatar away from picture evicts the 3-part key cleanly
+  const monsterBot = parseBotView(sampleBotWire({
+    id: 'bot-dev',
+    avatar: { kind: 'monster', shape: 'round', eyes: 'dots', palette: 'amber' },
+  }), 'h1');
+  store.bots = [monsterBot];
+  store.syncBotAvatarForBot(monsterBot);
+  assert.deepEqual(Object.keys(store.botAvatars), []);
+  assert.equal(store.botAvatarUrl('h1', 'bot-dev'), '');
 });

@@ -5,11 +5,12 @@ import { useRef, useState } from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { fontStack, userFontStack } from '@shared/font-stack'
+import { BUNDLED_INTER, fontStack, userFontStack } from '@shared/font-stack'
 import {
   CODE_SIZE_NUMBER_FIELD,
   TERMINAL_SIZE_NUMBER_FIELD,
   TEXT_SIZE_NUMBER_FIELD,
+  UI_SIZE_NUMBER_FIELD,
   ZOOM_NUMBER_FIELD,
 } from '@shared/number-field'
 import {
@@ -30,6 +31,7 @@ import {
 } from '@renderer/components/ui/combobox'
 import { terminalFontStack } from '@renderer/features/terminal/font-stack'
 import { listInstalledFonts, type FontList } from '@renderer/features/terminal/local-fonts'
+import { formatShortcut } from '@renderer/lib/platform'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -89,6 +91,7 @@ export function TextCard() {
   const { useSettingsStore } = useHostScope()
   const fonts = useSettingsStore((s) => s.settings.appearance.fonts)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
+  const uiSize = useSettingsStore((s) => s.settings.appearance.uiSize)
   const textSize = useSettingsStore((s) => s.settings.appearance.textSize)
   const codeSize = useSettingsStore((s) => s.settings.appearance.codeSize)
   const codeLigatures = useSettingsStore((s) => s.settings.appearance.codeLigatures)
@@ -138,6 +141,7 @@ export function TextCard() {
                   family={primary}
                   defaultLabel={t('appearance.fonts.default')}
                   monospace={role === 'code'}
+                  bundled={role === 'code' ? undefined : BUNDLED_INTER}
                   fallback={ROLE_FALLBACK[role]}
                   triggerClassName="k-select--full"
                   error={null}
@@ -165,30 +169,24 @@ export function TextCard() {
               <span
                 role="cell"
                 data-setting-row={
-                  role === 'ui' ? 'zoom' : role === 'prose' ? 'text-size' : 'code-size'
+                  role === 'ui' ? 'ui-size' : role === 'prose' ? 'text-size' : 'code-size'
                 }
                 className="k-row k-text-table__cell"
               >
                 <FlashMark
-                  id={role === 'ui' ? 'zoom' : role === 'prose' ? 'text-size' : 'code-size'}
+                  id={role === 'ui' ? 'ui-size' : role === 'prose' ? 'text-size' : 'code-size'}
                 />
                 {role === 'ui' ? (
-                  isWeb ? (
-                    <span className="k-text-table__muted" aria-hidden>
-                      —
-                    </span>
-                  ) : (
-                    <NumberField
-                      label={t('appearance.zoom.name')}
-                      value={Math.round(zoom * 100)}
-                      spec={ZOOM_NUMBER_FIELD}
-                      fullWidth
-                      data-number-field="zoom"
-                      onChange={(percent) => {
-                        if (percent !== null) apply({ appearance: { zoom: percent / 100 } })
-                      }}
-                    />
-                  )
+                  <NumberField
+                    label={t('appearance.uiSize.name')}
+                    value={uiSize}
+                    spec={UI_SIZE_NUMBER_FIELD}
+                    fullWidth
+                    data-number-field="ui-size"
+                    onChange={(next) => {
+                      if (next !== null) apply({ appearance: { uiSize: next } })
+                    }}
+                  />
                 ) : role === 'prose' ? (
                   <NumberField
                     label={t('appearance.textSize.name')}
@@ -252,6 +250,32 @@ export function TextCard() {
           </span>
         </div>
       </div>
+
+      {!isWeb && (
+        <RowFrame
+          id="zoom"
+          text={
+            <RowText
+              name={t('appearance.zoom.name')}
+              description={t('appearance.zoom.description', {
+                zoomIn: formatShortcut('Mod+='),
+                zoomOut: formatShortcut('Mod+-'),
+                mod: formatShortcut('Mod'),
+              })}
+            />
+          }
+        >
+          <NumberField
+            label={t('appearance.zoom.name')}
+            value={Math.round(zoom * 100)}
+            spec={ZOOM_NUMBER_FIELD}
+            data-number-field="zoom"
+            onChange={(percent) => {
+              if (percent !== null) apply({ appearance: { zoom: percent / 100 } })
+            }}
+          />
+        </RowFrame>
+      )}
 
       <RowFrame
         id="code-ligatures"
@@ -329,6 +353,7 @@ function FontPicker({
   family,
   defaultLabel,
   monospace,
+  bundled,
   fallback,
   sample,
   triggerClassName,
@@ -340,6 +365,8 @@ function FontPicker({
   defaultLabel: string
   /** Lists only monospace faces, though any typed name is still taken. */
   monospace: boolean
+  /** A face Kettu ships, listed whether or not the computer has it. */
+  bundled?: string
   /** The stack each face is drawn over in the menu. */
   fallback: string
   /** Optional short sample shown on the right of each menu item (e.g. CJK characters). */
@@ -369,6 +396,7 @@ function FontPicker({
 
   const defaultChoice: FontChoice = { id: null, label: defaultLabel }
   const names = new Set(fonts?.state === 'ready' ? fonts.families : [])
+  if (bundled) names.add(bundled)
   // A face chosen before and no longer listed stays in the menu, so it can be seen and kept.
   if (family) names.add(family)
   const installed: FontChoice[] = [...names]

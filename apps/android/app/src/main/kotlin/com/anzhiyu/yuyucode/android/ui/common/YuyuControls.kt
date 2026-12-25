@@ -819,9 +819,10 @@ fun YuyuButton(
     val shape = RoundedCornerShape(buttonRadius)
     val press = rememberAskingPress()
     val busy = loading || press.shows
-    val interactive = enabled && !busy
-    val effectiveAlpha = if (enabled) 1f else 0.45f
-    val allowMultiLine = maxLines > 1
+    val interactive = enabled && !busy && !answersPaused()
+    val effectiveAlpha = if (enabled) answerPauseAlpha() else 0.45f
+    val labelLines = if (LocalWholeButtonLabels.current) Int.MAX_VALUE else maxLines
+    val allowMultiLine = labelLines > 1
 
     Surface(
         modifier = modifier
@@ -862,7 +863,7 @@ fun YuyuButton(
                 color = fg.copy(alpha = effectiveAlpha),
                 textAlign = textAlign,
                 softWrap = allowMultiLine,
-                maxLines = maxLines,
+                maxLines = labelLines,
                 overflow = if (allowMultiLine) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
         }
@@ -1455,6 +1456,8 @@ data class YuyuToast(
     val onAction: (() -> Unit)? = null,
     /** Says what is going on, so whoever shows it takes it away when that is over. */
     val staysUp: Boolean = false,
+    /** Whether a tap anywhere on the message does [onAction], instead of putting the message away. */
+    val actsOnTap: Boolean = false,
 )
 
 @Composable
@@ -1466,6 +1469,13 @@ fun YuyuToastBar(
     val colors = Palette.colors
     var upwardDrag by remember(toast.id) { mutableFloatStateOf(0f) }
     var actionTriggered by remember(toast.id) { mutableStateOf(false) }
+    val act: () -> Unit = {
+        if (!actionTriggered) {
+            actionTriggered = true
+            onDismiss()
+            toast.onAction?.invoke()
+        }
+    }
     val shape = RoundedCornerShape(16.dp)
     Surface(
         modifier = modifier
@@ -1490,7 +1500,7 @@ fun YuyuToastBar(
                     upwardDrag = 0f
                 },
             )
-            .clickable(onClick = onDismiss),
+            .clickable(onClick = if (toast.actsOnTap) act else onDismiss),
         shape = shape,
         color = colors.toast,
         shadowElevation = 0.dp,
@@ -1518,13 +1528,7 @@ fun YuyuToastBar(
                     color = colors.toastInk,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            if (!actionTriggered) {
-                                actionTriggered = true
-                                onDismiss()
-                                toast.onAction.invoke()
-                            }
-                        }
+                        .clickable(onClick = act)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }

@@ -12,6 +12,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { useNow } from '@renderer/lib/use-now'
+import { botIdOfSession } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -45,7 +46,9 @@ export interface BotTaskExtra {
 
 /** 收集由该 Bot 的对话或工作会话发起、当前仍在运行的工作流任务。 */
 export function useBotRunningWorkflowTasks(bot: BotView, requests: readonly BotRequest[]) {
-  return useTasksStore(useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries)))
+  return useTasksStore(
+    useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries, botIdOfSession)),
+  )
 }
 
 /** Subscribes to waiting SessionSummary entries for open non-archived chats of `bot`. */
@@ -84,7 +87,8 @@ export function useAskedHere(bot: BotView): BotRequest[] {
           req.botId !== bot.id &&
           !req.supersededBy &&
           isBotRequestAwaitingApproval(req) &&
-          botChatOfSession(bot, req.escalatedSessionId) !== null,
+          (botChatOfSession(bot, req.escalatedSessionId) !== null ||
+            (req.escalatedSessionId != null && botIdOfSession(req.escalatedSessionId) === bot.id)),
       ),
     ),
   )

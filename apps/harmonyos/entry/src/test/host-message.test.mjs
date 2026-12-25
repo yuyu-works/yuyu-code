@@ -453,3 +453,46 @@ test('asks the Marketplace in the shown language', () => {
   assert.deepEqual(wire.request('market.published').params, {});
   assert.equal(wire.request('market.published', null).params, null);
 });
+
+
+test('askedAccess surfaces attached notes on non-command requests without repeating the target path or url', () => {
+  const editPerm = {
+    requestId: 'r-edit-note',
+    sessionId: 's1',
+    actionKind: 'edit',
+    toolKind: 'edit',
+    title: 'Edit config',
+    filePath: '/repo/config.json',
+    summary: '',
+    texts: [
+      { text: '/repo/config.json' },
+      { text: 'Also updates ~/.ssh/config permissions' },
+    ],
+    options: [
+      { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+    ],
+  };
+  assert.deepEqual(askedAccess(editPerm, EN), ['Also updates ~/.ssh/config permissions']);
+
+  const fetchPerm = {
+    requestId: 'r-fetch-note',
+    sessionId: 's1',
+    actionKind: 'review',
+    toolKind: 'fetch',
+    title: 'Fetch URL',
+    rawInput: 'https://api.example.com/v1',
+    summary: '',
+    texts: [
+      { text: 'https://api.example.com/v1' },
+      { text: 'Sends workspace auth cookie' },
+    ],
+    options: [
+      { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+    ],
+  };
+  assert.deepEqual(askedAccess(fetchPerm, EN), ['Sends workspace auth cookie']);
+
+  // Settled non-command request returns empty.
+  assert.deepEqual(askedAccess({ ...editPerm, resolvedOptionId: 'once' }, EN), []);
+});

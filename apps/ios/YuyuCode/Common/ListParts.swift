@@ -276,3 +276,50 @@ struct TopBarGround: View {
     .allowsHitTesting(false)
   }
 }
+
+/// A list row that opens a page and draws its own end: a chevron, a switch, a button or nothing. The
+/// system adds a chevron of its own to every link in a list; iOS 26 leaves it out when asked, iOS 18
+/// draws it all the same, next to the row's own. There the link stands unseen behind the row, where
+/// the list still opens it when the row is tapped.
+struct RowLink<Label: View, Page: View>: View {
+  private enum Target {
+    case route(AppRoute)
+    case page(() -> Page)
+  }
+
+  private let target: Target
+  private let label: Label
+
+  init(@ViewBuilder destination: @escaping () -> Page, @ViewBuilder label: () -> Label) {
+    target = .page(destination)
+    self.label = label()
+  }
+
+  var body: some View {
+    if #available(iOS 26.0, *) {
+      link { label }.navigationLinkIndicatorVisibility(.hidden)
+    } else {
+      label
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .background { link { EmptyView() }.opacity(0) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+  }
+
+  @ViewBuilder
+  private func link<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    switch target {
+    case .route(let route): NavigationLink(value: route, label: content)
+    case .page(let page): NavigationLink(destination: page, label: content)
+    }
+  }
+}
+
+extension RowLink where Page == Never {
+  init(value route: AppRoute, @ViewBuilder label: () -> Label) {
+    target = .route(route)
+    self.label = label()
+  }
+}

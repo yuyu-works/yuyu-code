@@ -11,10 +11,11 @@ import {
   gitDirtyCount,
   gitPushesToDefault,
   pullRequestStateLabel,
+  resolveGitFileDiffView,
 } from '@yuyu/kit';
 import type {
   DiffFile,
-  DiffLine,
+  GitFileDiffView,
   GitChangedFileItem,
   GitCommitDetails,
   GitCommitSummary,
@@ -41,38 +42,8 @@ import {
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { TurnDots } from './TurnDots';
-import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-
-function buildMultiHunkDiff(result: GitFileDiffResult): DiffFile {
-  const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
-  const newLines = result.newText !== undefined ? result.newText.split('\n') : [];
-  let prefix = 0;
-  let suffix = 0;
-  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
-  while (suffix < oldLines.length - prefix && suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) suffix++;
-  const removed = oldLines.length - prefix - suffix;
-  const added = newLines.length - prefix - suffix;
-  const lines: DiffLine[] = [];
-  for (let i = Math.max(0, prefix - 3); i < prefix; i++) {
-    lines.push({ kind: 'context', oldLine: i + 1, newLine: i + 1, text: oldLines[i] });
-  }
-  for (let i = prefix; i < prefix + removed; i++) {
-    lines.push({ kind: 'remove', oldLine: i + 1, text: oldLines[i] });
-  }
-  for (let i = prefix; i < prefix + added; i++) {
-    lines.push({ kind: 'add', newLine: i + 1, text: newLines[i] });
-  }
-  for (let i = 0; i < Math.min(suffix, 3); i++) {
-    lines.push({
-      kind: 'context',
-      oldLine: prefix + removed + 1 + i,
-      newLine: prefix + added + 1 + i,
-      text: newLines[prefix + added + i],
-    });
-  }
-  return { path: result.path, added, removed, lines };
-}
+import { formatFileCount, gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { BackArrow } from './BackStep';
 
 @Component
 export struct ChangesPage {
@@ -90,6 +61,7 @@ export struct ChangesPage {
   @State private files: GitChangedFileItem[] = [];
   @State private unticked: string[] = [];
   @State private selectedDiff: GitFileDiffResult | null = null;
+  @State private selectedDiffView: GitFileDiffView | null = null;
   @State private selectedDiffIndex: number = -1;
   @State private selectedDiffList: GitChangedFileItem[] = [];
   @State private selectedDiffRef: string | null = null;
@@ -193,7 +165,7 @@ export struct ChangesPage {
     const f = list[index];
     this.busy = true;
     try {
-      this.selectedDiff = await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref);
+      this.setSelectedDiff(await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref));
       this.selectedDiffIndex = index;
       this.selectedDiffList = list;
       this.selectedDiffRef = ref;
@@ -559,6 +531,28 @@ export struct ChangesPage {
     }
   }
 
+  private setSelectedDiff(diff: GitFileDiffResult | null): void {
+    this.selectedDiff = diff;
+    this.selectedDiffView = diff !== null ? resolveGitFileDiffView(diff) : null;
+  }
+
+  private selectedDiffKind(): string {
+    return this.selectedDiffView !== null ? this.selectedDiffView.kind : '';
+  }
+
+  private selectedDiffFile(): DiffFile {
+    const view = this.selectedDiffView;
+    if (view !== null && (view.kind === 'patch' || view.kind === 'full')) {
+      return view.diff;
+    }
+    return { path: this.selectedDiff?.path ?? '', added: 0, removed: 0, lines: [] };
+  }
+
+  private selectedDiffNotice(): string {
+    const view = this.selectedDiffView;
+    return view !== null ? gitFileDiffNoticeText(view, this.language) : '';
+  }
+
   build() {
     Column({ space: 0 }) {
       if (this.loading) {
@@ -567,10 +561,10 @@ export struct ChangesPage {
       } else if (this.selectedDiff !== null) {
         Column({ space: 0 }) {
           Row({ space: 8 }) {
-            Row() { YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink }); }
+            Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => { this.setSelectedDiff(null); } }); }
               .width(30).height(30).borderRadius(15).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
-              .onClick((): void => { this.selectedDiff = null; });
+              .onClick((): void => { this.setSelectedDiff(null); });
             Text(this.selectedDiff.path)
               .fontSize(13.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
@@ -589,19 +583,36 @@ export struct ChangesPage {
           }
           .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
           Scroll() {
-            Column() {
-              DiffBlock({
-                diff: buildMultiHunkDiff(this.selectedDiff),
-                palette: this.palette,
-                textSizeIndex: this.store.textSizeIndex,
-              });
+            Column({ space: 10 }) {
+              if (this.selectedDiffKind() === 'patch' || this.selectedDiffKind() === 'full') {
+                if (this.selectedDiffKind() === 'patch') {
+                  Text(yuyuUiCopy(this.language).diffPartialPatchNotice)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3)
+                    .width('100%')
+                    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                    .borderRadius(8)
+                    .backgroundColor(this.palette.subtle);
+                }
+                DiffBlock({
+                  diff: this.selectedDiffFile(),
+                  palette: this.palette,
+                  textSizeIndex: this.store.textSizeIndex,
+                  language: this.language,
+                });
+              } else {
+                Text(this.selectedDiffNotice())
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%');
+              }
             }.padding(12);
-          }.layoutWeight(1).width('100%');
+          }.align(Alignment.Top).layoutWeight(1).width('100%');
         }.layoutWeight(1).width('100%');
       } else if (this.selectedCommit !== null) {
         Column({ space: 0 }) {
           Row({ space: 8 }) {
-            Row() { YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink }); }
+            Row() { BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => { this.selectedCommit = null; } }); }
               .width(30).height(30).borderRadius(15).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
               .onClick((): void => { this.selectedCommit = null; });
@@ -632,7 +643,7 @@ export struct ChangesPage {
                 .onClick((): void => { void this.openDiffAt(idx, this.selectedCommit?.oid ?? null); });
               }, (f: GitChangedFileItem): string => f.path);
             }.padding(14);
-          }.layoutWeight(1).width('100%');
+          }.align(Alignment.Top).layoutWeight(1).width('100%');
         }.layoutWeight(1).width('100%');
       } else if (this.status === null || this.status.repo === null) {
         Column({ space: 8 }) {
@@ -879,6 +890,7 @@ export struct ChangesPage {
           .padding(14)
           .alignItems(HorizontalAlign.Start);
         }
+        .align(Alignment.Top)
         .layoutWeight(1).width('100%');
 
         // Sticky NextStepDock

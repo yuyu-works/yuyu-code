@@ -361,11 +361,18 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
       && bounds.height > 0
     cursorPin.isHidden = !showPin
     guard showPin else { return }
+    // Draw the pointer at its real size relative to how large the desktop is drawn on this device.
+    let rect = viewport.videoRect(videoSize: video, containerSize: container)
+    let scale = RemoteDesktopCursorMetrics.scale(
+      videoRectWidth: rect.width,
+      desktopLogicalWidth: stream.activeDisplayLogicalSize.width
+    )
     cursorPin.configure(
       shape: cursor.shape,
       dragging: isTrackpadDragging || stream.holdsMouseKey,
       modifiersActive: hasStickyModifiers,
-      readOnly: !canControl
+      readOnly: !canControl,
+      scale: scale
     )
     cursorPin.positionHotspot(at: pointerPosition)
   }
@@ -787,6 +794,7 @@ private final class RemoteDesktopCursorOverlayView: UIView {
   private let ringLayer = CAShapeLayer()
   private var currentShape: RemoteDesktopCursorState.Shape = .arrow
   private var pointer = RemoteDesktopPointer(.arrow)
+  private var currentScale: Double = 1
 
   override init(frame: CGRect) {
     super.init(frame: CGRect(x: 0, y: 0, width: RemoteDesktopPointer.side, height: RemoteDesktopPointer.side))
@@ -794,7 +802,6 @@ private final class RemoteDesktopCursorOverlayView: UIView {
     backgroundColor = .clear
 
     ringLayer.fillColor = UIColor.clear.cgColor
-    ringLayer.lineWidth = 2.0
     ringLayer.isHidden = true
     layer.addSublayer(ringLayer)
 
@@ -802,9 +809,6 @@ private final class RemoteDesktopCursorOverlayView: UIView {
     edgeLayer.strokeColor = UIColor.white.cgColor
     edgeLayer.shadowColor = UIColor.black.cgColor
     edgeLayer.shadowOpacity = 0.45
-    edgeLayer.shadowRadius = 3
-    edgeLayer.shadowOffset = CGSize(width: 0, height: 1.5)
-    inkLayer.lineWidth = 1.8
     for shape in [edgeLayer, inkLayer] {
       shape.lineJoin = .round
       shape.lineCap = .round
@@ -820,10 +824,13 @@ private final class RemoteDesktopCursorOverlayView: UIView {
     shape: RemoteDesktopCursorState.Shape,
     dragging: Bool,
     modifiersActive: Bool,
-    readOnly: Bool
+    readOnly: Bool,
+    scale: Double
   ) {
-    if currentShape != shape {
+    let factor = RemoteDesktopCursorMetrics.clamp(scale)
+    if currentShape != shape || currentScale != factor {
       currentShape = shape
+      currentScale = factor
       pointer = RemoteDesktopPointer(shape)
       draw(pointer)
     }
@@ -833,12 +840,13 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       let ringColor = dragging ? UIColor(Palette.switchOn) : UIColor(Palette.paneYou)
       ringLayer.strokeColor = ringColor.withAlphaComponent(0.9).cgColor
       ringLayer.fillColor = ringColor.withAlphaComponent(0.18).cgColor
-      let radius: CGFloat = dragging ? 13 : 11
+      let radius = (dragging ? 13 : 11) * CGFloat(factor)
+      ringLayer.lineWidth = CGFloat(RemoteDesktopCursorMetrics.lineWidth(base: 2.0, scale: factor))
       ringLayer.path =
         UIBezierPath(
           ovalIn: CGRect(
-            x: pointer.hotspot.x - radius,
-            y: pointer.hotspot.y - radius,
+            x: pointer.hotspot.x * CGFloat(factor) - radius,
+            y: pointer.hotspot.y * CGFloat(factor) - radius,
             width: radius * 2,
             height: radius * 2
           )
@@ -851,17 +859,30 @@ private final class RemoteDesktopCursorOverlayView: UIView {
   func positionHotspot(at point: CGPoint) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    frame.origin = CGPoint(x: point.x - pointer.hotspot.x, y: point.y - pointer.hotspot.y)
+    let factor = CGFloat(currentScale)
+    let side = RemoteDesktopPointer.side * factor
+    frame = CGRect(
+      x: point.x - pointer.hotspot.x * factor,
+      y: point.y - pointer.hotspot.y * factor,
+      width: side,
+      height: side
+    )
     CATransaction.commit()
   }
 
   private func draw(_ pointer: RemoteDesktopPointer) {
     let ink = UIColor(white: 0.08, alpha: 0.96).cgColor
+    let factor = CGFloat(currentScale)
+    var transform = CGAffineTransform(scaleX: factor, y: factor)
+    let scaledPath = pointer.path.copy(using: &transform) ?? pointer.path
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    edgeLayer.path = pointer.path
-    edgeLayer.lineWidth = pointer.solid ? 3.2 : 4.4
-    inkLayer.path = pointer.path
+    edgeLayer.path = scaledPath
+    edgeLayer.lineWidth = CGFloat(RemoteDesktopCursorMetrics.lineWidth(base: pointer.solid ? 3.2 : 4.4, scale: currentScale))
+    edgeLayer.shadowRadius = 3 * factor
+    edgeLayer.shadowOffset = CGSize(width: 0, height: 1.5 * factor)
+    inkLayer.path = scaledPath
+    inkLayer.lineWidth = CGFloat(RemoteDesktopCursorMetrics.lineWidth(base: 1.8, scale: currentScale))
     inkLayer.fillColor = pointer.solid ? ink : UIColor.clear.cgColor
     inkLayer.strokeColor = pointer.solid ? UIColor.clear.cgColor : ink
     CATransaction.commit()

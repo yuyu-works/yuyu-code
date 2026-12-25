@@ -22,6 +22,7 @@ import {
 } from '@shared/marketplace-item'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { asksFirst, oauthFlow } from './model'
+import { RUNS_PROGRAMS } from './plugin-model'
 
 /** Where a need sits in "What happens after you install". */
 export type NeedGroup = 'adds' | 'prepare' | 'can' | 'who'
@@ -204,15 +205,32 @@ export function pluginSandboxNeeds(
   script: boolean,
   permissions: readonly string[],
   t: TFunction<'marketplace'>,
-  extra?: { hasBotChannels?: boolean; hasSettings?: boolean },
+  extra?: { hasBotChannels?: boolean; hasSettings?: boolean; ownProgram?: boolean },
 ): NeedItem[] {
   const items: NeedItem[] = []
-  if (!script) {
+  if (extra?.ownProgram) {
     items.push({
-      icon: Tick02Icon,
-      title: t('redesign.needs.nothingToSetUp'),
-      detail: t('plugin.script.noneNote'),
-      tone: 'ok',
+      icon: Shield01Icon,
+      title: t('redesign.needs.ownProgram'),
+      detail: t('plugin.permission.native.description'),
+      tone: 'warn',
+    })
+  }
+  if (!script) {
+    // It says that nothing runs, which its own program does.
+    if (!extra?.ownProgram)
+      items.push({
+        icon: Tick02Icon,
+        title: t('redesign.needs.nothingToSetUp'),
+        detail: t('plugin.script.noneNote'),
+        tone: 'ok',
+      })
+  } else if (permissions.includes(RUNS_PROGRAMS)) {
+    items.push({
+      icon: Shield01Icon,
+      title: t('redesign.needs.programsOutsideSandbox'),
+      detail: t('plugin.permission.processRun.description'),
+      tone: 'warn',
     })
   } else {
     const sandbox = pluginSandboxDetail(permissions)
@@ -233,7 +251,9 @@ export function pluginSandboxNeeds(
     }
     items.push({
       icon: Shield01Icon,
-      title: t('redesign.needs.runsInSandbox'),
+      title: t(
+        extra?.ownProgram ? 'redesign.needs.scriptInSandbox' : 'redesign.needs.runsInSandbox',
+      ),
       detail,
     })
   }

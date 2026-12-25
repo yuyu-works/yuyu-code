@@ -31,8 +31,6 @@ final class HostMemory {
   /// What the agents' own memories hold not imported yet, read while the overview says there is some.
   private(set) var scan: MemoryImportScan?
   private(set) var scanError: String?
-  /// The project the list shows, as the user chose it; nil takes the default.
-  var chosenProject: String?
 
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var following: Task<Void, Never>?
@@ -72,7 +70,7 @@ final class HostMemory {
 
   func backendDisplayName(_ backendId: String) -> String {
     if backendId == MemoryProvidersConfig.builtinBackendId {
-      return String(localized: "Kettu built-in (Markdown)")
+      return String(localized: "Built-in")
     }
     if let info = backendInfo(backendId) { return info.name }
     if let parsed = MemoryProvidersConfig.parsePluginBackendId(backendId) { return parsed.backendId }
@@ -102,23 +100,7 @@ final class HostMemory {
     canDelete(sourceLayer, entry: entry) && canWrite(.global)
   }
 
-  func hasSemanticSearch(for layer: MemoryLayer) -> Bool {
-    let status = layerStatus(layer)
-    return status.isReady && status.resolvedCapabilities.semanticSearch
-  }
-
-  /// True when any ready layer visible in Settings › Memory (Global or Project) supports semantic search.
-  var hasActiveSemanticSearch: Bool {
-    hasSemanticSearch(for: .global) || hasSemanticSearch(for: .project)
-  }
-
   // MARK: Layer accessors
-
-  /// The project the list shows: the one chosen, else the first that holds entries, else the first.
-  var project: MemoryProject? {
-    guard let projects = overview?.projects else { return nil }
-    return projects.first { $0.path == chosenProject } ?? projects.first { $0.count > 0 } ?? projects.first
-  }
 
   /// A layer's entries, newest updated first; nil until read.
   func entries(_ scope: MemoryScope) -> [MemoryEntry]? {
@@ -165,7 +147,7 @@ final class HostMemory {
       switch update {
       case .connected, .foreground: await load()
       case .event(let json)
-        where json["type"]?.stringValue == "memory.changed" || json["type"]?.stringValue == "plugins.changed":
+      where json["type"]?.stringValue == "memory.changed" || json["type"]?.stringValue == "plugins.changed":
         await load()
       default: break
       }
@@ -314,6 +296,11 @@ final class HostMemory {
   func setEnabled(_ enabled: Bool) async throws {
     try await host.client.setMemoryEnabled(enabled)
     overview?.enabled = enabled
+  }
+
+  func setBotEnabled(_ enabled: Bool) async throws {
+    try await host.client.setBotMemoryEnabled(enabled)
+    overview?.botEnabled = enabled
   }
 
   /// Updates per-layer memory provider routing and refreshes the overview and active layers.
@@ -489,27 +476,6 @@ enum MemoryText {
         localized:
           "Check the plugin\u{2019}s status and settings, or switch this layer back to Kettu built-in. Your local Markdown files are untouched."
       )
-    }
-  }
-}
-
-/// The writer's mark in one color: the agent's, or a person for the user.
-struct MemoryWriterMark: View {
-  let agentId: String?
-  var size: CGFloat = 12
-
-  var body: some View {
-    // A harness without a mark shows its letter on a tile, already gray.
-    if let agentId, AgentMark.hasMark(agentId) {
-      AgentMark(agentId, size: size, mono: true).foregroundStyle(.secondary)
-    } else if let agentId {
-      AgentMark(agentId, size: size)
-    } else {
-      Image(icon: .user)
-        .font(.system(size: size * 0.8))
-        .foregroundStyle(.secondary)
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
     }
   }
 }

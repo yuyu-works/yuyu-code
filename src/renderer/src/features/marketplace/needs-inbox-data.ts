@@ -1,6 +1,7 @@
 // Reactive data aggregation for the Marketplace Needs you inbox and app-level blocking toast,
 // snooze expiration, count-pulse, and 7-day handled resolution monitoring.
 
+import { installedTextOf } from './installed-text'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   collectNeedsYou,
@@ -29,6 +30,7 @@ import {
 import { resolveMarketplaceTargetHosts } from '@shared/marketplace-multi-host'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
 import { nativePluginLocaleText } from '@shared/native-plugins'
+import { recallText } from '@shared/plugin-recalls'
 import { missingSettings, pluginState } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
 import { showToast } from '@renderer/components/ui/toast'
@@ -39,16 +41,17 @@ import { agentName } from '@renderer/stores/agents'
 import { cachedHostScopeOf, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { useThemesStore } from '@renderer/stores/themes'
-import { useViewStore } from '@renderer/stores/view'
+import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import { useHostName, useWindowHosts } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { failureId, useInstallFailures, type InstallFailure } from './computer-failures'
 import { useComputerThings, type ThingRead } from './computer-things'
+import { itemKey } from './model'
 import { readScope, useMarketplaceScopeInfo } from './multi-host'
-import { useNativePluginsStore } from './native-plugin-hooks'
+import { nativePluginItemKey, useNativePluginsStore } from './native-plugin-hooks'
 import { openMarketInbox, useMarketInboxStore } from './needs-inbox-store'
-import { pluginTitle } from './plugin-model'
-import { awaitsApproval, workflowName } from './workflow-model'
+import { programDown } from './plugin-model'
+import { awaitsApproval } from './workflow-model'
 
 const tm = i18n.getFixedT(null, 'marketplace')
 
@@ -301,7 +304,14 @@ function formatBlockingToastCopy(
   const useSingleName = count === 1 && multiComputer && singleHost.length > 0
 
   let title: string
-  if (item.category === 'sign-in') {
+  if (item.category === 'recalled') {
+    title =
+      count > 1
+        ? tm('recall.toastMany', { name: item.name, count })
+        : useSingleName
+          ? tm('recall.toastOneHost', { name: item.name, host: singleHost })
+          : tm('recall.toast', { name: item.name })
+  } else if (item.category === 'sign-in') {
     title =
       count > 1
         ? tm('inbox.toast.signInMany', { name: item.name, count })
@@ -325,7 +335,7 @@ function formatBlockingToastCopy(
   }
 
   const description =
-    item.notInstalled && item.reason
+    (item.notInstalled || item.category === 'recalled') && item.reason
       ? item.reason
       : count > 1
         ? tm('inbox.toast.agentsCantUseMany')
@@ -334,6 +344,13 @@ function formatBlockingToastCopy(
           : tm('inbox.toast.agentsCantUse')
 
   return { title, description }
+}
+
+/** Where a reminder leads: the thing's own page when it names one, or Installed. */
+function openToastItem(thing: InboxThing): void {
+  const lead = thing.occurrences.find((occurrence) => occurrence.item)
+  if (!lead?.item) return openMarketInbox()
+  openMarketplace({ item: lead.item, tab: 'installed', hostId: lead.hostId })
 }
 
 /**
@@ -356,6 +373,7 @@ function readCachedBlockingAndWaiting(
     const here = new Set<string>()
     if (scope) {
       const settings = scope.useSettingsStore.getState().settings
+      const texts = installedTextOf(scope, locale)
       const market = scope.useMarketplaceStore.getState()
 
       for (const server of settings.marketplace.mcp) {
@@ -373,7 +391,7 @@ function readCachedBlockingAndWaiting(
             hostId: computer.id,
             hostName: computer.name,
             kind: 'mcp',
-            name: server.title,
+            name: texts.server(server).name,
             meta: '',
             why: check.held ? 'setup' : 'failed',
             category: check.held ? 'setup' : 'not-installed',
@@ -390,7 +408,7 @@ function readCachedBlockingAndWaiting(
             hostId: computer.id,
             hostName: computer.name,
             kind: 'mcp',
-            name: server.title,
+            name: texts.server(server).name,
             meta: '',
             why: 'sign-in',
             category: 'sign-in',
@@ -403,7 +421,7 @@ function readCachedBlockingAndWaiting(
             hostId: computer.id,
             hostName: computer.name,
             kind: 'mcp',
-            name: server.title,
+            name: texts.server(server).name,
             meta: '',
             why: 'review',
             category: 'review',
@@ -420,11 +438,25 @@ function readCachedBlockingAndWaiting(
             ? `plugins:${plugin.source.id}`
             : `plugins:${plugin.source.kind}:${plugin.source.kind === 'github' ? plugin.source.url : plugin.source.path}`
         here.add(key)
-        const name = pluginTitle(plugin.contents, locale)
+        const name = texts.plugin(plugin).name
         const pState = pluginState(plugin)
-        const isError = plugin.enabled && pState === 'error'
+        const isError = (plugin.enabled && pState === 'error') || programDown(plugin)
         const missing = plugin.enabled && missingSettings(plugin).length > 0
-        if (isError) {
+        if (plugin.recall?.stopped) {
+          occurrences.push({
+            thingKey: key,
+            hostId: computer.id,
+            hostName: computer.name,
+            kind: 'plugins',
+            name,
+            meta: '',
+            why: 'recalled',
+            category: 'recalled',
+            notInstalled: false,
+            reason: recallText(plugin.recall.reason, locale),
+            item: itemKey({ kind: 'plugin', id: plugin.id }),
+          })
+        } else if (isError) {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -490,7 +522,7 @@ function readCachedBlockingAndWaiting(
         const listingId = entry.origin?.kind === 'community' ? entry.origin.listingId : null
         const key = listingId ? `workflows:${listingId}` : `workflows:${entry.id}`
         here.add(key)
-        const name = workflowName(entry, locale)
+        const name = texts.workflow(entry).name
         const needsApproval = entry.approval === 'pending' || entry.approval === 'changed'
         const hasProblems = !entry.workflow || entry.problems.length > 0
         if (needsApproval) {
@@ -542,7 +574,21 @@ function readCachedBlockingAndWaiting(
         if (record.installState === 'not-installed') continue
         const key = `native:${record.id}`
         here.add(key)
-        if (record.runState.state === 'failed') {
+        if (record.recall?.stopped) {
+          occurrences.push({
+            thingKey: key,
+            hostId: computer.id,
+            hostName: computer.name,
+            kind: 'plugins',
+            name: nativePluginLocaleText(record.manifest, locale).title,
+            meta: '',
+            why: 'recalled',
+            category: 'recalled',
+            notInstalled: false,
+            reason: recallText(record.recall.reason, locale),
+            item: nativePluginItemKey(record.id),
+          })
+        } else if (record.runState.state === 'failed') {
           occurrences.push({
             thingKey: key,
             hostId: computer.id,
@@ -620,8 +666,7 @@ export function useMarketInboxMonitor(): void {
   const inboxOpen = useMarketInboxStore((s) => s.open)
 
   const computers = useMemo<ComputerFacts[]>(() => {
-    const visibleHostIds =
-      pinnedHostId !== undefined ? [pinnedHostId] : isWeb ? [null] : windowHostIds
+    const visibleHostIds = pinnedHostId !== undefined ? [pinnedHostId] : windowHostIds
     const hosts = resolveMarketplaceTargetHosts({
       visibleHostIds,
       localHost: { name: localName, platform: localPlatform },
@@ -808,7 +853,7 @@ export function useMarketInboxMonitor(): void {
       title,
       {
         label: tm('inbox.toast.goToIt'),
-        onClick: () => openMarketInbox(),
+        onClick: () => openToastItem(candidate),
       },
       {
         tone: 'warning',

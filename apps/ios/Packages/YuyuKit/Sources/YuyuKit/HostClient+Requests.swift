@@ -159,6 +159,7 @@ extension HostClient {
     if let projectPaths { params["projectPaths"] = .array(projectPaths.map(JSONValue.string)) }
     if let level { params["level"] = .string(level.rawValue) }
     if registerProject == true { params["registerProject"] = .bool(true) }
+    params["shown"] = .array([.string("handoff")])
     try await send("sessions.answerBotTargetAccess", .object(params))
   }
 

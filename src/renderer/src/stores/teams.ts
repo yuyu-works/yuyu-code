@@ -3,6 +3,7 @@
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import type { TeamDetailSnapshot, TeamsSnapshot, TeamSummary } from '@shared/teams'
+import { errorMessage } from '@renderer/lib/host'
 import { isPageHidden } from '@renderer/lib/page-visibility'
 import { retryInstanceAccess } from './instances'
 
@@ -77,7 +78,7 @@ export async function syncAllTeams(): Promise<TeamsSnapshot | null> {
     applyTeamsSnapshot(snap)
     return snap
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
+    const msg = errorMessage(error)
     useTeamsStore.setState({ error: msg })
     return null
   } finally {
@@ -100,7 +101,7 @@ export async function syncSingleTeam(instanceId: string, teamId: string): Promis
     applyTeamsSnapshot(snap)
     return true
   } catch (error) {
-    useTeamsStore.setState({ error: error instanceof Error ? error.message : String(error) })
+    useTeamsStore.setState({ error: errorMessage(error) })
     return false
   } finally {
     useTeamsStore.setState({ syncing: false })

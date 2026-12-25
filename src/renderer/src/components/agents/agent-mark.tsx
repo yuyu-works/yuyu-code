@@ -9,6 +9,8 @@ import { AgentPicture, PICTURE_VIEW_BOX } from './agent-picture'
 import { useAgentDot } from './use-agent-dot'
 import { AGENT_MARKS, type AgentMarkModule } from './marks'
 import { PRESET_MARKS } from './marks/presets'
+import { PluginAgentIcon } from './plugin-agent-icon'
+import { usePluginAgentIcon } from './use-plugin-agent-icon'
 
 interface AgentMarkProps {
   agent: AgentId
@@ -158,15 +160,24 @@ export function AgentMark({
   )
   const own = useAgentDot(id, hostId)
   const color = dot === undefined ? own : dot
-  const mark = (
-    <AgentIcon
-      agent={id}
-      icon={icon}
-      size={size}
-      mono={mono}
-      className={color ? undefined : className}
-    />
-  )
+  const pluginIcon = usePluginAgentIcon(id, hostId)
+  const mark =
+    !icon && pluginIcon ? (
+      <PluginAgentIcon
+        src={pluginIcon}
+        size={size}
+        mono={mono}
+        className={color ? '' : className}
+      />
+    ) : (
+      <AgentIcon
+        agent={id}
+        icon={icon}
+        size={size}
+        mono={mono}
+        className={color ? undefined : className}
+      />
+    )
   if (!color) return mark
   return (
     <span aria-hidden data-agent-mark="" className={cn('relative block shrink-0', className)}>

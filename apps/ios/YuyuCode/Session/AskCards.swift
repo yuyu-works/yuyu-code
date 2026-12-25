@@ -425,7 +425,7 @@ struct PlanApprovalCard: View {
         Button(action: send) {
           AnswerLabel(title: keepsPlanning ? Text("Send feedback") : Text("Approve plan"), icon: .check)
         }
-        .buttonStyle(RequestButtonStyle(primary: true, fill: false))
+        .buttonStyle(RequestButtonStyle(kind: keepsPlanning ? .primary : .allow, fill: false))
         .disabled(chosen == nil)
       }
       .padding(.leading, 12)

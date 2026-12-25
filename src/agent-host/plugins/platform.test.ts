@@ -231,7 +231,7 @@ describe('Yuyu platform negotiation', () => {
       permissions: ['yuyu.pages'],
       optionalPermissions: ['yuyu.pages'],
     },
-    { optionalPermissions: ['network:*'] },
+    { optionalPermissions: ['network:https://a.example.com'] },
     { optionalPermissions: ['usage.read'] },
     { pages },
     { requires: ['yuyu.pages@1'], pages: [...pages, ...pages] },

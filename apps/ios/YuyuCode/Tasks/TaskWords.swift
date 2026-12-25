@@ -4,6 +4,13 @@ import SwiftUI
 /// What a task's page says about it in words, as the desktop's task model says it: names in the
 /// language shown, who picked whom, why a step is stuck or cannot start, and where an outcome leads.
 enum TaskWords {
+  /// When a task ended, at its row's end: the time today, else the date.
+  static func day(_ ms: Double) -> String {
+    let date = Date(timeIntervalSince1970: ms / 1000)
+    return Calendar.current.isDateInToday(date)
+      ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.month(.abbreviated).day())
+  }
+
   /// The workflow's locale key for the language shown, as the desktop's i18n names it.
   static var locale: String? {
     let code = ShownLanguage.code ?? Bundle.main.preferredLocalizations.first

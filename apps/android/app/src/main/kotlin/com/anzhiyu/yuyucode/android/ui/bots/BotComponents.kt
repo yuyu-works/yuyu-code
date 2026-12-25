@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.BotSortMode
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -962,16 +963,19 @@ fun BotChangeTimelineCard(
     onJumpToPending: (() -> Unit)? = null,
     onEditFirst: ((NewBotPrefill) -> Unit)? = null,
     sessionId: String? = null,
+    hostState: HostUiState? = null,
+    host: HostModel? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val waiting = entry.outcome == null
     val shape = RoundedCornerShape(14.dp)
+    val safeBotName = com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine(entry.bot.name)
     val actionTitle = when (entry.action) {
-        BotChangeEntry.Action.CREATE -> YuyuStrings.tf("Create Bot %@", entry.bot.name)
-        BotChangeEntry.Action.UPDATE -> YuyuStrings.tf("Update Bot %@", entry.bot.name)
-        BotChangeEntry.Action.DELETE -> YuyuStrings.tf("Delete Bot %@", entry.bot.name)
-        BotChangeEntry.Action.ROLE_EDIT -> YuyuStrings.tf("Update role for %@", entry.bot.name)
+        BotChangeEntry.Action.CREATE -> YuyuStrings.tf("Create Bot %@", safeBotName)
+        BotChangeEntry.Action.UPDATE -> YuyuStrings.tf("Update Bot %@", safeBotName)
+        BotChangeEntry.Action.DELETE -> YuyuStrings.tf("Delete Bot %@", safeBotName)
+        BotChangeEntry.Action.ROLE_EDIT -> YuyuStrings.tf("Update role for %@", safeBotName)
     }
     val statusText = when (val out = entry.outcome) {
         null -> YuyuStrings.t("Waiting for confirmation")
@@ -989,6 +993,27 @@ fun BotChangeTimelineCard(
     }
 
     val grants = entry.bot.grants.orEmpty()
+    val pairedHosts = host?.app?.state?.collectAsState()?.value?.hosts.orEmpty()
+    val grantLookup = remember(hostState, pairedHosts) {
+        com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup.from(hostState, pairedHosts)
+    }
+    val missingLookup = remember(grants, grantLookup) {
+        com.anzhiyu.yuyucode.android.ui.requests.botGrantsMissingLookup(grants, grantLookup)
+    }
+    var refreshedTargetsOnce by remember(entry.id, host?.id) { mutableStateOf(false) }
+    var refreshedSshOnce by remember(entry.id, host?.id) { mutableStateOf(false) }
+    LaunchedEffect(entry.id, host?.id, host?.isOnline, missingLookup.needsBotTargets, missingLookup.needsSshServers) {
+        val h = host ?: return@LaunchedEffect
+        if (!h.isOnline) return@LaunchedEffect
+        if (missingLookup.needsBotTargets && !refreshedTargetsOnce) {
+            refreshedTargetsOnce = true
+            h.refreshBotTargets()
+        }
+        if (missingLookup.needsSshServers && !refreshedSshOnce) {
+            refreshedSshOnce = true
+            h.refreshSshServers()
+        }
+    }
     val widerIndices = entry.proposer?.widerGrantIndices.orEmpty().toSet()
     val widerThanProposer = widerIndices.isNotEmpty()
 
@@ -1035,7 +1060,10 @@ fun BotChangeTimelineCard(
                     val proposerName = entry.proposer?.botName?.takeIf { it.isNotBlank() }
                     if (proposerName != null) {
                         Text(
-                            text = YuyuStrings.tf("Proposed by %@", proposerName),
+                            text = YuyuStrings.tf(
+                                "Proposed by %@",
+                                com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine(proposerName),
+                            ),
                             style = YuyuType.tag,
                             color = colors.ink3,
                             maxLines = 1,
@@ -1092,14 +1120,28 @@ fun BotChangeTimelineCard(
                                 size = 13.dp,
                                 tint = colors.ink2,
                             )
-                            Text(
-                                text = BotV2Labels.grantTitle(grant),
-                                style = YuyuType.facts,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            val display = com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay(grant, grantLookup)
+                            Column(
                                 modifier = Modifier.weight(1f),
-                            )
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Text(
+                                    text = display.title,
+                                    style = YuyuType.facts,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                display.detail?.let { detail ->
+                                    Text(
+                                        text = detail,
+                                        style = YuyuType.code.copy(fontSize = 11.sp),
+                                        color = colors.ink3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                             when (grant) {
                                 is com.anzhiyu.yuyucode.kit.model.BotGrant.Ssh -> BotSshLevelPill(grant.level)
                                 is com.anzhiyu.yuyucode.kit.model.BotGrant.Project -> BotGrantLevelPill(grant.level)
@@ -1123,13 +1165,18 @@ fun BotChangeTimelineCard(
                 }
             }
 
-            if (waiting && (onEditFirst != null && entry.action == BotChangeEntry.Action.CREATE || onJumpToPending != null)) {
+            val canEditFromTimeline = onEditFirst != null &&
+                entry.action == BotChangeEntry.Action.CREATE &&
+                entry.bot.ownTools.orEmpty().isEmpty() &&
+                entry.bot.installedTools != false &&
+                !entry.hasUnknownFieldDiff
+            if (waiting && (canEditFromTimeline || onJumpToPending != null)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (onEditFirst != null && entry.action == BotChangeEntry.Action.CREATE) {
+                    if (canEditFromTimeline) {
                         Text(
                             text = YuyuStrings.t("Edit first"),
                             style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),

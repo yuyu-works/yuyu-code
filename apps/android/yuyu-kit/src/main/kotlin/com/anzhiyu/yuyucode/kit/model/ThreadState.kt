@@ -145,6 +145,8 @@ data class SessionSnapshot(
     val older: Int? = null,
     /** Latest plan entry when it falls before the current page. */
     val plan: JsonObject? = null,
+    /** The computer's clock when it took this; null for a session that is not live. */
+    val hostNow: Double? = null,
 )
 
 /** One older page of historical thread entries returned by `sessions.page`. */

@@ -113,6 +113,7 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
 interface LinkRequest {
   message: Record<string, unknown>;
   upload?: Uint8Array;
+  onRawResponse?: (bytes: Uint8Array) => void;
   wire: number;
   sentOn: HostConnection | null;
   resolve(): void;
@@ -612,7 +613,11 @@ export class HostLink {
     this.useEnded();
   }
 
-  async send(raw: string, upload?: Uint8Array): Promise<void> {
+  async send(
+    raw: string,
+    upload?: Uint8Array,
+    onRawResponse?: (bytes: Uint8Array) => void,
+  ): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
     if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');
     requireOrdinaryMessage(message);
@@ -622,7 +627,7 @@ export class HostLink {
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
-      this.requests.set(id, { message, upload: upload?.slice(), wire: 0, sentOn: null, resolve, reject });
+      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
   }
@@ -756,17 +761,10 @@ export class HostLink {
     const officialBlocked = this.options.isOfficialRelayAllowed !== undefined &&
       !this.options.isOfficialRelayAllowed();
     // Sever any disallowed standby relay immediately (e.g. official standby while on direct LAN).
-    if (this.standby !== null) {
-      const standbyOrigin = this.standby.origin ??
-        (this.standby.pathKey.startsWith('relay ') ? this.standby.pathKey.slice(6) : undefined);
-      const standbyDisallowed = (officialBlocked && !this.standby.isOwnRelay) ||
-        host?.relay === undefined ||
-        (standbyOrigin !== undefined && !this.isRelayOriginAllowed(standbyOrigin, host.relay));
-      if (standbyDisallowed) {
-        const standby = this.standby;
-        this.standby = null;
-        standby.disconnect();
-      }
+    if (this.standby !== null && !this.isStandbyAllowed(this.standby)) {
+      const standby = this.standby;
+      this.standby = null;
+      standby.disconnect();
     }
     for (const link of Array.from(this.candidates)) {
       if (this.isBarred(link)) link.disconnect();
@@ -805,6 +803,18 @@ export class HostLink {
       }
     }
     this.compareSoon();
+  }
+
+  /** Whether a relay may be kept as the standby by the choices as they are now. */
+  private isStandbyAllowed(standby: HostConnection): boolean {
+    if (this.isBarred(standby)) return false;
+    const relay = this.host?.relay;
+    if (relay === undefined) return false;
+    if (!standby.isOwnRelay && this.options.isOfficialRelayAllowed !== undefined &&
+      !this.options.isOfficialRelayAllowed()) return false;
+    const origin = standby.origin ??
+      (standby.pathKey.startsWith('relay ') ? standby.pathKey.slice(6) : undefined);
+    return origin === undefined || this.isRelayOriginAllowed(origin, relay);
   }
 
   private currentNow(): number {
@@ -1161,8 +1171,17 @@ export class HostLink {
         this.nextWire = 1;
       } else {
         for (const id of this.legacyOpens) if (id > read) this.legacyOpens.delete(id);
-        for (const request of this.requests.values()) {
-          if (request.sentOn !== null) request.sentOn = request.wire <= read ? link : null;
+        for (const [id, request] of this.requests.entries()) {
+          if (request.sentOn === null) continue;
+          const previous = request.sentOn;
+          if (request.wire <= read) {
+            if (previous !== link) previous.clearRawResponse(request.wire);
+            request.sentOn = link;
+            this.bindRawResponse(link, id, request);
+          } else {
+            previous.clearRawResponse(request.wire);
+            request.sentOn = null;
+          }
         }
       }
       this.resume = link.resumeCursor;
@@ -1685,7 +1704,8 @@ export class HostLink {
           preferredTried = true;
         }
         attempted = true;
-        if (!active) {
+        // The official relay may have been turned off, or the account signed out, while this one joined.
+        if (!active || !this.isStandbyAllowed(candidate)) {
           this.candidates.delete(candidate);
           candidate.disconnect();
           return;
@@ -1695,7 +1715,7 @@ export class HostLink {
             resume: current.resumeCursor, cellularOnly: this.cellularOnly, standby: 'join',
           });
           if (candidate.isStandby && generation === this.pathGeneration && this.connection === current && !this.moving &&
-            !this.isBarred(candidate)) {
+            !this.isBarred(candidate) && this.isStandbyAllowed(candidate)) {
             this.standby = candidate;
             candidate.setForeground(this.foreground);
             return;
@@ -1880,6 +1900,20 @@ export class HostLink {
     }
   }
 
+  private bindRawResponse(link: HostConnection, id: number, request: LinkRequest): void {
+    const onRaw = request.onRawResponse;
+    if (onRaw === undefined) return;
+    const wireId = request.wire;
+    link.expectRawResponse(wireId, (bytes: Uint8Array): void => {
+      if (this.connection !== link || this.inFlight.get(wireId) !== id) return;
+      this.inFlight.delete(wireId);
+      this.requests.delete(id);
+      request.resolve();
+      this.connection?.setWaiting(this.requests.size > 0);
+      onRaw(bytes);
+    });
+  }
+
   private async flush(): Promise<void> {
     const link = this.connection;
     if (!this.welcomed || link === null || this.sending === link || this.moving) return;
@@ -1893,12 +1927,14 @@ export class HostLink {
         request.wire = this.nextWire++;
         request.sentOn = link;
         this.inFlight.set(request.wire, id);
+        this.bindRawResponse(link, id, request);
         const message: Record<string, unknown> = { ...request.message, id: request.wire };
         try {
           await link.send(JSON.stringify(message), request.upload);
         } catch (error) {
           if (this.connection !== link) break;
           if (!(error instanceof ChannelMessageTooLarge) && !(error instanceof HostUploadError)) throw error;
+          link.clearRawResponse(request.wire);
           this.requests.delete(id);
           this.inFlight.delete(request.wire);
           request.reject(error);
@@ -2026,6 +2062,7 @@ export class HostLink {
       if (sentOnly && request.sentOn === null) continue;
       this.requests.delete(id);
       this.inFlight.delete(request.wire);
+      request.sentOn?.clearRawResponse(request.wire);
       request.reject(new Error(reason));
     }
   }

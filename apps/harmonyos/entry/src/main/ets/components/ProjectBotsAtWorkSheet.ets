@@ -2,6 +2,7 @@
 // Shows each Bot currently working on this project with live avatar, status, session title,
 // "View work session" button, and "Open <Bot>" button.
 
+import { botFaceKey } from '@yuyu/kit';
 import type { BotHomeHostSnapshot, BotView, SessionSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -13,6 +14,7 @@ import { BotAvatarView } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from './Scrim';
 
 interface ResolvedProjectBotWork {
   session: SessionSummary;
@@ -57,18 +59,14 @@ export struct ProjectBotsAtWorkSheet {
 
   private workItemKey(item: ResolvedProjectBotWork): string {
     const botKey = item.bot !== undefined
-      ? `${item.bot.id}:${item.bot.name}:${item.bot.updatedAt}:${this.store.botAvatars[`${item.homeHostId}/${item.bot.id}`] ?? ''}`
+      ? `${item.bot.id}:${item.bot.updatedAt}:${botFaceKey(item.bot)}:${this.store.botAvatarUrl(item.homeHostId, item.bot.id)}`
       : '';
     return `pbw-${item.session.id}-${item.session.updatedAt}-${item.session.phase}-${item.homeHostId}-${item.canOpenBot ? 1 : 0}-${botKey}`;
   }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#55000000')
-        .onClick((): void => this.onDismiss());
+      Scrim({ tint: '#55000000', onBack: (): void => this.onDismiss() });
 
       Column({ space: 10 }) {
         Column()
@@ -117,7 +115,7 @@ export struct ProjectBotsAtWorkSheet {
                       botHostId: item.homeHostId,
                       botId: item.bot.id,
                       botUpdatedAt: item.bot.updatedAt,
-                      customImageUrl: this.store.botAvatars[`${item.homeHostId}/${item.bot.id}`] ?? '',
+                      customImageUrl: this.store.botAvatarUrl(item.homeHostId, item.bot.id),
                       palette: this.palette,
                       isDark: this.isDark,
                       listItem: true,

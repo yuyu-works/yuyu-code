@@ -1071,6 +1071,8 @@ data class RoutineChangeEntry(
     val before: CardFields? = null,
     /** Number of run sessions deleted with the routine (delete action only); else null. */
     val sessions: Int? = null,
+    /** Turn origin metadata when a non-owner/outside message initiated the routine change. */
+    val hold: Hold? = null,
     /** Expiry timestamp (ms) after which an unanswered card counts as declined. */
     val expiresAt: Double = 0.0,
     val outcome: Outcome? = null,
@@ -1133,6 +1135,8 @@ data class RoutineChangeEntry(
         val schedule: Schedule = Schedule.STANDARD,
         /** Null for the routine's own scratch folder. */
         val projectPath: String? = null,
+        /** Extra folders the routine may read outside its project without asking. */
+        val readRoots: List<String>? = null,
         val agentId: String = "claude-code",
         /** The model's and effort's display names; null for the agent's own default. */
         val model: String? = null,
@@ -1142,6 +1146,13 @@ data class RoutineChangeEntry(
         val allowSubsessions: Boolean? = null,
         val timeLimitMinutes: Int = 60,
         val enabled: Boolean = true,
+    )
+
+    /** Who initiated this routine change when it came from outside the owner's private chat. */
+    @Serializable
+    data class Hold(
+        val outside: Boolean = false,
+        val level: String? = null,
     )
 
     /** What became of a routine card once answered, timed out, or ended. */
@@ -1231,6 +1242,7 @@ private object RoutineChangeEntrySerializer : KSerializer<RoutineChangeEntry> {
             put("routine", ModelJson.encodeToJsonElement(value.routine))
             put("before", value.before?.let { ModelJson.encodeToJsonElement(it) } ?: JsonNull)
             put("sessions", value.sessions?.let(::JsonPrimitive) ?: JsonNull)
+            value.hold?.let { put("hold", ModelJson.encodeToJsonElement(it)) }
             put("expiresAt", value.expiresAt)
             put("outcome", value.outcome?.let { ModelJson.encodeToJsonElement(it) } ?: JsonNull)
             value.device?.let { put("device", ModelJson.encodeToJsonElement(it)) }
@@ -1258,6 +1270,12 @@ private object RoutineChangeEntrySerializer : KSerializer<RoutineChangeEntry> {
             decodeCardFields(beforeObj)
         }
         val sessions = obj.int("sessions")
+        val hold = obj.obj("hold")?.let { h ->
+            RoutineChangeEntry.Hold(
+                outside = h.bool("outside") == true,
+                level = h.str("level"),
+            )
+        }
         val expiresAt = obj.double("expiresAt") ?: 0.0
         val device = obj["device"]?.takeIf { it !is JsonNull }
             ?.let { ModelJson.decodeFromJsonElement<FromDevice>(it) }
@@ -1283,6 +1301,7 @@ private object RoutineChangeEntrySerializer : KSerializer<RoutineChangeEntry> {
             routine = routine,
             before = before,
             sessions = sessions,
+            hold = hold,
             expiresAt = expiresAt,
             outcome = outcome,
             device = device,
@@ -1299,11 +1318,15 @@ private object RoutineChangeEntrySerializer : KSerializer<RoutineChangeEntry> {
             ?: PermissionScope.STANDARD
         val permissionMode = obj.str("permissionMode")
             ?.let { RoutineChangeEntry.PermissionMode.fromRaw(it) }
+        val readRoots = (obj["readRoots"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.takeIf { s -> s.isNotBlank() } }
+            ?.takeIf { it.isNotEmpty() }
         return RoutineChangeEntry.CardFields(
             name = obj.str("name") ?: "",
             prompt = obj.str("prompt") ?: "",
             schedule = schedule,
             projectPath = obj.str("projectPath"),
+            readRoots = readRoots,
             agentId = obj.str("agentId") ?: "claude-code",
             model = obj.str("model"),
             effort = obj.str("effort"),

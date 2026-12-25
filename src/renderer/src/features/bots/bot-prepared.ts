@@ -7,7 +7,11 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { BotChatStart, BotGrantLevel } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
-import { loadBotCommands, receiveBotPreparedCommands } from '@renderer/stores/bot-commands'
+import {
+  loadBotCommands,
+  loadBotPreparedCommands,
+  receiveBotPreparedCommands,
+} from '@renderer/stores/bot-commands'
 
 export interface BotPrepareTarget {
   /** The home host of the Bot, null for this computer. */
@@ -149,7 +153,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
       start: startPayloadOf(t),
       ...(replace ? { replace: true } : {}),
     })
-    const { preparedId, commands } = result
+    const { preparedId, commands, commandsHash } = result
     const claimed = claimedInFlight.get(token)
     if (claimed) {
       claimedInFlight.delete(token)
@@ -186,6 +190,8 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
     })
     if (commands && commands.length > 0) {
       receiveBotPreparedCommands(t.hostId, t.botId, t.agentId, commands)
+    } else if (commandsHash && preparedId !== null) {
+      void loadBotPreparedCommands(t.hostId, t.botId, t.agentId, preparedId, commandsHash)
     } else {
       void loadBotCommands(t.hostId, t.botId, t.agentId, t.model)
     }
@@ -286,8 +292,11 @@ export function receiveBotPrepared(summary: SessionSummary, hostId: string | nul
   const botId = summary.bot?.botId
   if (!botId) return
   const commands = summary.prepared?.commands
+  const commandsHash = summary.prepared?.commandsHash
   if (commands && commands.length > 0) {
     receiveBotPreparedCommands(hostId, botId, summary.agentId, commands)
+  } else if (commandsHash) {
+    void loadBotPreparedCommands(hostId, botId, summary.agentId, summary.id, commandsHash)
   }
   const current = useBotPreparedStore.getState().prepared
   if (!current || current.hostId !== hostId || current.botId !== botId) return

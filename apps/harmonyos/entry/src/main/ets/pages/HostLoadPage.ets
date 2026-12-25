@@ -91,16 +91,13 @@ export struct HostLoadPage {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
-                Row({ space: 5 }) {
-                  Column().width(7).height(7).borderRadius(4).backgroundColor(this.palette.online);
-                  Text(providersThemesStrings(this.strings.language).liveBadge)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.success);
-                }
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                .borderRadius(999)
-                .backgroundColor(this.palette.successTint);
+                Text(providersThemesStrings(this.strings.language).liveBadge)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.success)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .borderRadius(999)
+                  .backgroundColor(this.palette.successTint);
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
@@ -165,6 +162,7 @@ export struct HostLoadPage {
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
         .width('100%');
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
     }

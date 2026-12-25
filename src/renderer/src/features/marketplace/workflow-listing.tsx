@@ -3,6 +3,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // and its file; the approval for one the user has not approved, or that changed since, and Update
 // for one from the Kettu Marketplace whose listing has a newer version.
 
+import { useInstalledText } from './use-item-text'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -46,6 +47,7 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { IconAction, SettingSwitch } from '@renderer/features/settings/controls'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { PlaceAction } from '@renderer/features/settings/places'
@@ -54,6 +56,8 @@ import {
   useMarketplaceCatalogOffHere,
 } from '@renderer/features/settings/use-cloud-off-here'
 import { splitName } from '@renderer/features/session/composer/levels'
+import { useStepSpeedName } from '@renderer/features/session/new-session/step-speed-name'
+import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
 import { Diff } from '@renderer/features/session/markdown'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
@@ -65,6 +69,7 @@ import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
+import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   openMarketplace,
@@ -72,9 +77,12 @@ import {
   openWorkflowEditor,
   type MarketplaceTab,
 } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { compareVersions } from '@shared/market-publish'
 import { settledVersion } from '@shared/marketplace-updates'
+import { extractMarketErrorDetail } from '@shared/marketplace-discover'
 import { cleanItemCopy } from '@shared/marketplace-item'
+import { CatalogFailedState } from './catalog-failure'
 import { ConfirmDialog } from './dialogs'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { useChoosableAgents } from './hooks'
@@ -86,6 +94,14 @@ import { useCanPublishNow } from './published-hooks'
 import { openPublishFolder } from './publish-flow'
 import { ReportDialog } from './report-dialog'
 import { YuyuMark, KindTag } from './rows'
+import { useInstalledLine } from './share-hooks'
+import { SourceCopyLink } from './share-link'
+
+// Share links and reporting stay hidden until our Marketplace service supports them.
+import {
+  MARKETPLACE_REPORT as SHOW_REPORT,
+  MARKETPLACE_SHARE_LINK as SHOW_SHARE_LINK,
+} from '@shared/yuyu/features'
 import {
   awaitsApproval,
   backArrowsOf,
@@ -101,7 +117,6 @@ import {
   pinOf,
   pinValues,
   runsSteps,
-  workflowDescription,
   workflowGroup,
   workflowName,
   workflowState,
@@ -137,8 +152,9 @@ export function WorkflowListing({
 }) {
   const { t, i18n } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
-  const { entries, loaded, error } = useWorkflows()
+  const { entries, loaded, loading, error } = useWorkflows()
   const entry = entries.find((e) => e.id === id) ?? null
+  const texts = useInstalledText()
   const locale = i18n.language
   const [duplicating, setDuplicating] = useState(false)
   const [toggling, setToggling] = useState(false)
@@ -148,24 +164,21 @@ export function WorkflowListing({
   if (!entry) {
     return (
       <ListingFrame back={back} label={backLabel}>
-        {!loaded ? (
+        {!loaded || Boolean(loading) ? (
           <ListingSkeleton />
+        ) : error ? (
+          <CatalogFailedState
+            title={t('workflow.readFailedTitle')}
+            text={t('catalog.failedText')}
+            detail={extractMarketErrorDetail(error)}
+            onRetry={() => retryWorkflows(scope)}
+          />
         ) : (
-          <div className="ui-as-empty">
-            <b className="ui-as-empty__title">
-              {error ? t('workflow.readFailedTitle') : t('workflow.missingTitle')}
-            </b>
-            <p className="ui-as-empty__text">
-              {error ? t('workflow.readFailed', { error }) : t('workflow.missingText')}
-            </p>
-            <Button
-              size="md"
-              variant="secondary"
-              onClick={error ? () => void retryWorkflows(scope) : back}
-            >
-              {error ? t('common:actions.retry') : t('listing.backToDirectory')}
+          <EmptyNote title={t('workflow.missingTitle')} text={t('workflow.missingText')}>
+            <Button size="md" variant="secondary" onClick={back}>
+              {t('listing.backToDirectory')}
             </Button>
-          </div>
+          </EmptyNote>
         )}
       </ListingFrame>
     )
@@ -175,8 +188,9 @@ export function WorkflowListing({
   const state = workflowState(entry)
   const listed = listingOrigin(entry)
   const kettu = kettuPublisher(entry)
-  const name = workflowName(entry, locale)
-  const description = cleanItemCopy(workflowDescription(entry, locale))
+  const text = texts.workflow(entry)
+  const { name } = text
+  const description = cleanItemCopy(text.description)
   const related = entries
     .filter((e) => e.id !== entry.id && workflowGroup(e) === workflowGroup(entry))
     .slice(0, RELATED)
@@ -204,6 +218,7 @@ export function WorkflowListing({
             )}
           </span>
           {workflow && <span className="k-mkt-head__line">{flowLine(workflow, locale)}</span>}
+          <WorkflowUpdateLine entry={entry} />
         </span>
         <span className="k-mkt-head__act">
           <HeadUpdate entry={entry} name={name} tab={tab} />
@@ -253,6 +268,7 @@ export function WorkflowListing({
           ) : (
             <WorkflowStateBadge state={state} />
           )}
+          {SHOW_SHARE_LINK && <SourceCopyLink listingId={listed?.listingId ?? null} />}
           <WorkflowMenu entry={entry} name={name} onRemoved={back} />
         </span>
       </header>
@@ -293,6 +309,13 @@ export function WorkflowListing({
       )}
     </ListingFrame>
   )
+}
+
+/** The version installed and the newer one its listing has; nothing while it is current. */
+function WorkflowUpdateLine({ entry }: { entry: WireWorkflowEntry }) {
+  const { update } = useWorkflowStanding(entry)
+  const line = useInstalledLine()(settledVersion(entry), update)
+  return update && line ? <span className="k-mkt-head__line">{line}</span> : null
 }
 
 /**
@@ -1110,6 +1133,7 @@ function Problems({
 
 function Facts({ entry }: { entry: WireWorkflowEntry }) {
   const { t } = useTranslation('marketplace')
+  const pluginName = usePluginNames(useHostScope().hostId)
   const agents = useChoosableAgents()
   const workflow = entry.workflow
   const origin = entry.origin
@@ -1124,7 +1148,9 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
           : origin?.kind === 'file'
             ? origin.name
             : origin?.kind === 'agent'
-              ? t('workflow.from.agent', { agent: agentName(origin.agentId) })
+              ? t('workflow.from.agent', {
+                  agent: pluginName(origin.sessionId) ?? agentName(origin.agentId),
+                })
               : t('workflow.from.you')
   const backs = workflow ? workflow.steps.flatMap((step) => backArrowsOf(workflow, step)) : []
   const marks = agents.slice(0, 6).map((agent) => agent.id)
@@ -1387,6 +1413,8 @@ function PinLabel({ pick }: { pick: StepPick }) {
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[pick.agentId])
   const { providers } = useHostModelProviders(hostId)
   const names = pinNames(entry, pick, providers)
+  const levelName = useLevelName()
+  const speed = useStepSpeedName(pick, hostId)
   const hostName = pick.host
     ? (others.find((h) => h.id === pick.host || h.name === pick.host)?.name ?? pick.host)
     : null
@@ -1396,7 +1424,12 @@ function PinLabel({ pick }: { pick: StepPick }) {
       <span className="k-workflow-agent__model">
         {names.model ? splitName(names.model)[1] : agentName(pick.agentId, hostId)}
       </span>
-      {names.effort && <span className="k-workflow-agent__effort">{names.effort}</span>}
+      {names.effort && (
+        <span className="k-workflow-agent__effort">
+          {levelName(pick.effort ?? names.effort, names.effort)}
+        </span>
+      )}
+      {speed && <span className="k-workflow-agent__effort">{speed}</span>}
       {hostName && <span className="k-workflow-agent__effort">@{hostName}</span>}
     </span>
   )
@@ -1413,6 +1446,8 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
   const saved = entry.pins[step.id] ?? null
   // What was just chosen, shown until the library says it was kept.
   const [wanted, setWanted] = useState<{ pick: StepPick | null } | null>(null)
+  // The last choice; an older computer keeps it without its speed, which the note then explains.
+  const [asked, setAsked] = useState<StepPick | null>(null)
   const [seen, setSeen] = useState(saved)
   if (seen !== saved) {
     setSeen(saved)
@@ -1422,6 +1457,10 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const pin = wanted ? wanted.pick : saved
+  const noted =
+    !pin?.serviceTier && asked?.agentId === pin?.agentId && asked?.model === pin?.model
+      ? asked
+      : pin
   const stepTitle = entry.workflow ? stepName(entry.workflow, step.id, i18n.language) : step.name
 
   if (awaitsApproval(entry) || !entry.workflow) {
@@ -1446,6 +1485,7 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
       return
     }
     setWanted({ pick })
+    setAsked(pick)
     setBusy(true)
     setError(null)
     try {
@@ -1523,6 +1563,7 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
           />
         )}
       </span>
+      <StepSpeedNote pick={noted} taskHostId={hostId} className="w-0 min-w-full" />
       {error && (
         <small className="k-mkt-error" role="alert">
           {error}
@@ -1744,6 +1785,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
   const session = useSessionsStore((s) =>
     origin?.kind === 'agent' ? (s.byId[origin.sessionId] ?? null) : null,
   )
+  const pluginName = usePluginNames(useHostScope().hostId)
   const none = t('workflow.side.none')
   return (
     <aside className="k-mkt-side">
@@ -1815,13 +1857,13 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
                   <span>{session.title || t('workflow.approval.untitled')}</span>
                 </button>
               ) : (
-                t('workflow.side.sessionGone')
+                (pluginName(origin.sessionId) ?? t('workflow.side.sessionGone'))
               )}
             </dd>
           </>
         )}
       </dl>
-      {origin?.kind === 'community' && (
+      {SHOW_REPORT && origin?.kind === 'community' && (
         <>
           <button type="button" className="k-mkt-report" onClick={() => setReporting(true)}>
             <Icon icon={Flag02Icon} size={13} />

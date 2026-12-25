@@ -35,6 +35,7 @@ import com.anzhiyu.yuyucode.android.system.YuyuLockCoverScreen
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
 import com.anzhiyu.yuyucode.android.system.LiveUpdatesController
 import com.anzhiyu.yuyucode.android.system.RecentsPrivacyBlurOverlay
+import com.anzhiyu.yuyucode.android.system.SplashThemeSync
 import com.anzhiyu.yuyucode.android.system.Traces
 import com.anzhiyu.yuyucode.android.theme.YuyuTheme
 import com.anzhiyu.yuyucode.android.theme.Palette
@@ -99,6 +100,7 @@ class MainActivity : AppCompatActivity() {
 
         setContent {
             val ui by appModel.state.collectAsState()
+            LaunchedEffect(ui.appIcon) { SplashThemeSync.sync(this@MainActivity, ui.appIcon) }
 
             YuyuTheme(
                 appearance = ui.appearance,

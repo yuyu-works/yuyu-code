@@ -12,6 +12,7 @@ import {
   ServerStack02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { randomId } from '@shared/random-id'
 import {
   applySshLoginChange,
   findDuplicateSshServer,
@@ -39,6 +40,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { CopyAction, Segmented } from '../controls'
 import { clearAddDraft, readAddDraft, writeAddDraft, type SshAddFormDraft } from './ssh-add-draft'
@@ -129,12 +131,6 @@ export function SshAddDialog({
   )
 }
 
-function newRequestId(): string {
-  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-}
-
 function SshAddDialogBody({
   initialTab,
   onClose,
@@ -205,6 +201,8 @@ function SshAddDialogBody({
     discovery.state === 'ok'
       ? discovery.candidates.filter((c) => !c.alreadyAdded && !c.gitOnly).length
       : 0
+  const canImport =
+    importable > 0 || (discovery.state === 'ok' && discovery.nonAsciiHosts.length > 0)
 
   const port = Number(draft.port.trim() || '22')
   const portValid = /^\d+$/.test(draft.port.trim() || '22') && isValidSshPort(port)
@@ -281,7 +279,7 @@ function SshAddDialogBody({
     if (confirmedKey) trustedRef.current = { target, key: confirmedKey }
     const trustedKey =
       confirmedKey ?? (trustedRef.current?.target === target ? trustedRef.current.key : undefined)
-    const requestId = newRequestId()
+    const requestId = randomId()
     requestRef.current = requestId
     setProblem(null)
     setPhase({ kind: 'connecting', requestId })
@@ -295,6 +293,7 @@ function SshAddDialogBody({
         ...(draft.jumpServerId ? { jumpServerId: draft.jumpServerId } : {}),
         login: probeLogin,
         ...(trustedKey ? { trustedKey } : {}),
+        ...(isWeb ? {} : { signIn: true }),
       })
     } catch (error) {
       if (requestRef.current !== requestId) return
@@ -548,28 +547,28 @@ function SshAddDialogBody({
     )
   }
 
-  const tabs =
-    importable > 0 ? (
-      <Segmented
-        label={t('sshServers.addDialog.title')}
-        value={tab}
-        size="md"
-        disabled={busy}
-        options={[
-          { value: 'manual', label: t('sshServers.addDialog.tabManual') },
-          { value: 'import', label: t('sshServers.addDialog.tabImport', { count: importable }) },
-        ]}
-        onChange={setTab}
-      />
-    ) : null
+  const tabs = canImport ? (
+    <Segmented
+      label={t('sshServers.addDialog.title')}
+      value={tab}
+      size="md"
+      disabled={busy}
+      options={[
+        { value: 'manual', label: t('sshServers.addDialog.tabManual') },
+        { value: 'import', label: t('sshServers.addDialog.tabImport', { count: importable }) },
+      ]}
+      onChange={setTab}
+    />
+  ) : null
 
-  if (tab === 'import' && importable > 0 && discovery.state === 'ok') {
+  if (tab === 'import' && canImport && discovery.state === 'ok') {
     return (
       <DialogContent data-ssh-add-dialog="" showCloseButton size="wide">
         <DialogHeader>{title}</DialogHeader>
         {tabs}
         <SshImportTab
           candidates={discovery.candidates}
+          nonAsciiHosts={discovery.nonAsciiHosts}
           allGroups={allGroups}
           onCancel={onClose}
           onImported={(ids) => {

@@ -8,6 +8,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -56,6 +57,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -158,6 +160,9 @@ private val AmberBannerAccent = Color(0xFFFBBF24)
 private const val HINT_MS = 4_000L
 private const val CHROME_ANIMATION_MS = 200
 
+/** How long the computer may still say where the pointer was before the finger went up. */
+private const val CURSOR_ECHO_MS = 400L
+
 /**
  * Full-screen native Remote Desktop viewer backed by binary Data Lane (`rd/control` + `rd/video`),
  * WebRTC ICE/DataChannel P2P NAT traversal, dedicated video relay fallback,
@@ -200,6 +205,7 @@ fun RemoteDesktopScreen(
 
     var viewport by remember(host.id) { mutableStateOf(TrackpadViewportState()) }
     var isLocalDragging by remember(host.id) { mutableStateOf(false) }
+    var lastTouchEndMs by remember(host.id) { mutableLongStateOf(0L) }
     var stickyModifiers by remember(host.id) { mutableStateOf(StickyModifierState()) }
 
     val confirmNode = rememberRelayConsent(host.id)
@@ -208,7 +214,9 @@ fun RemoteDesktopScreen(
             host = host,
             scope = scope,
             onRemoteCursorUpdate = { cursor ->
-                if (!isLocalDragging) {
+                // What the computer says while a finger moves the pointer, and just after, is where it was.
+                val echo = SystemClock.uptimeMillis() - lastTouchEndMs < CURSOR_ECHO_MS
+                if (!isLocalDragging && !echo) {
                     viewport = viewport.withRemoteCursor(
                         x = cursor.x.toFloat(),
                         y = cursor.y.toFloat(),
@@ -218,6 +226,7 @@ fun RemoteDesktopScreen(
             },
             onToast = { message -> app.showToast(message) },
             confirmRdRelay = confirmNode,
+            phoneClipboard = AndroidPhoneClipboard(context.applicationContext),
         )
     }
     val session by controller.uiState.collectAsState()
@@ -230,7 +239,6 @@ fun RemoteDesktopScreen(
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
 
     val latestCanControl = rememberUpdatedState(canControl)
-    val latestDesktopSize = rememberUpdatedState(session.videoWidth to session.videoHeight)
     val latestIsMac = rememberUpdatedState(isMacHost)
     val input = remember(controller) {
         RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendInput)
@@ -486,14 +494,16 @@ fun RemoteDesktopScreen(
                         getViewport = { viewport },
                         setViewport = { viewport = it },
                         getVideoRect = { latestVideoRect.value },
-                        getDesktopSize = { latestDesktopSize.value },
                         getDisplay = { controller.uiState.value.activeDisplay },
                         isMac = { latestIsMac.value },
                         getActiveModifiers = { stickyModifiers.activeModifiers() },
                         onConsumeOneShotModifiers = {
                             stickyModifiers = stickyModifiers.consumeOneShot()
                         },
-                        onSetLocalDragging = { isLocalDragging = it },
+                        onSetLocalDragging = { dragging ->
+                            if (isLocalDragging && !dragging) lastTouchEndMs = SystemClock.uptimeMillis()
+                            isLocalDragging = dragging
+                        },
                         onHapticTick = { haptics.segmentTick() },
                         onReadOnlyTouchAttempt = {
                             if (localTouchLocked) {
@@ -657,7 +667,11 @@ fun RemoteDesktopScreen(
                         mouseKeysShown = shown
                         prefs.setMouseKeysShown(touchMode, shown)
                     },
-                    onShortcut = { sendKey(shortcutKey(it, isMacHost)) },
+                    onShortcut = { shortcut ->
+                        if (shortcut != RemoteDesktopShortcut.PASTE || !controller.pasteFromPhone()) {
+                            sendKey(shortcutKey(shortcut, isMacHost))
+                        }
+                    },
                     onQuality = { controller.setQuality(it) },
                     onLocalCursor = { enabled ->
                         haptics.toggle(enabled)
@@ -949,7 +963,8 @@ private fun AmberBanner(icon: YuyuIcon, text: String, onDismiss: (() -> Unit)? =
             text = text,
             style = YuyuType.facts,
             color = HudInk,
-            maxLines = 3,
+            // Enough for the longest notice in English at the largest text size.
+            maxLines = 6,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
@@ -1476,7 +1491,20 @@ internal sealed interface RemoteDesktopFailure {
     }
 }
 
-internal fun localizedNoticeMessage(code: String, rawMessage: String): String = when (code) {
+internal fun localizedNoticeMessage(code: String, hostName: String): String = when (code) {
+    "screen_saver_view_only" -> YuyuStrings.tf(
+        "The screen saver on %@ is on. This phone only watches, so Kettu leaves it on. The picture appears by itself when it ends.",
+        hostName,
+    )
+    "screen_saver_protected" -> YuyuStrings.tf(
+        "The screen saver on %@ is on and asks for a sign-in there, so Kettu can’t close it. The picture appears by itself once someone signs in.",
+        hostName,
+    )
+    "screen_saver_active" -> YuyuStrings.tf(
+        "The screen saver on %@ is on and Kettu couldn’t close it. The picture appears by itself when it ends.",
+        hostName,
+    )
+    "screen_locked" -> YuyuStrings.tf("%@ is locked. Unlock it at the computer itself.", hostName)
     "uipi_blocked" -> YuyuStrings.t(
         "Windows blocked input to an elevated administrator window. Interact with it on the computer directly.",
     )
@@ -1494,7 +1522,10 @@ internal fun localizedNoticeMessage(code: String, rawMessage: String): String = 
         "No active display is available on the host computer.",
         "电脑上没有可用的活动显示器。",
     )
-    else -> rawMessage.ifBlank { code }
+    "display_waiting" -> YuyuStrings.t("Waiting for this display's picture…")
+    else -> YuyuStrings.t(
+        "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.",
+    )
 }
 
 private fun localizedWithChineseFallback(key: String, zhFallback: String): String {

@@ -1,0 +1,307 @@
+import YuyuKit
+import SwiftUI
+
+/// What a Bot is and can do, opened from its picture: its tasks, memory and files, then every
+/// setting on one page, each row opening one page of its own. Beside its chat on a wide screen it
+/// stands in the third column, where `close` puts the column away.
+struct BotAboutView: View {
+  let host: HostModel
+  let botId: String
+  var close: (() -> Void)?
+
+  @Environment(AppModel.self) private var app
+  @Environment(\.openBotPage) private var openPage
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var space: BotSpaceList?
+  @State private var routinesOn: Int?
+  @State private var dispatching = false
+  @State private var turnedAway = false
+  @State private var pokeToken = 0
+
+  private var bot: BotView? { host.bot(botId) }
+  private var online: Bool { host.state.isConnected }
+
+  var body: some View {
+    Group {
+      if let bot { page(bot) } else { BotMissing() }
+    }
+    .task(id: "\(host.id)/\(botId)/\(online)") { await read() }
+    .drawer(isPresented: $dispatching) {
+      if let bot { BotJobDrawer(host: host, bot: bot) }
+    }
+    .drawer(isPresented: $turnedAway) {
+      if let bot { BotPausedCallsDrawer(bot: bot) }
+    }
+    .trackBotVisibility(host: host, botId: botId)
+  }
+
+  private func page(_ bot: BotView) -> some View {
+    Form {
+      Section { head(bot) }
+      Section { tiles(bot).formBareRow() }
+      Section("Who it is") {
+        row("Identity", .user, roleValue(bot), .identity)
+        row("Agent", .cpu, agentValue(bot), .agent)
+      }
+      Section("What it can touch") {
+        row("Projects and computers", .laptop, count(places(bot)), .projects)
+        row("SSH servers", .server, count(servers(bot)), .servers)
+        row("Workspace", .home, space.map { BotV2Labels.byteSizeText($0.totalBytes) }, .workspace)
+      }
+      Section("Who can give it work") {
+        row("Channels", .chat, channelsValue(bot), .channels)
+        row("Webhooks", .webhook, count(bot.webhooks?.count ?? 0), .webhooks)
+        row("Routines", .routines, routinesOn.map { String(localized: "\($0) on") }, .routines)
+        row("Other Bots", .bot, othersValue(bot), .others)
+        row("Guardrails", .shield, nil, .guardrails)
+      }
+      Section("How it runs") {
+        row("Notifications", .bell, notifyValue(bot), .notifications)
+        row("Limits", .speed, limitsValue(bot), .limits)
+        row("Home computer", .computer, host.displayName, .home)
+        row("Pause and delete", .pause, bot.paused ? String(localized: "Paused") : nil, .lifecycle)
+      }
+    }
+    .formPage(Text(verbatim: ""))
+    .contentMargins(.top, 0, for: .scrollContent)
+    .shrinkingHead(Text(verbatim: bot.name), note: bot.handle.isEmpty ? nil : Text(verbatim: "@\(bot.handle)")) {
+      BotAvatarView(
+        avatar: bot.avatar, size: 76, status: bot.status, unread: bot.unread, isPrivate: bot.isPrivate,
+        offline: !online, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.desk,
+        showStatusDot: false, surface: .hero, interactive: true, pokeTrigger: pokeToken)
+    }
+    .refreshable { await read() }
+    .toolbar {
+      if let close {
+        ToolbarItem(placement: .topBarLeading) {
+          Button(action: close) { Image(icon: .close) }.accessibilityLabel("Close")
+        }
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        PopButton(items: { menu(bot) }) { Image(icon: .more) }.accessibilityLabel("More")
+      }
+    }
+  }
+
+  // MARK: - Head
+
+  private func head(_ bot: BotView) -> some View {
+    let state = BotDisplay.stateLine(for: bot, on: host, computers: 1)
+    let role = BotDisplay.roleFirstSentence(for: bot)
+    let isPreset: Bool =
+      if case .preset = bot.avatar { true } else { false }
+    let canPoke = !reduceMotion && online && isPreset
+    return VStack(spacing: 0) {
+      ShrinkingHeadRoom(name: Text(verbatim: bot.name))
+      if host.isPersonalBot(bot.id) {
+        PersonalAgentBadgePill()
+          .padding(.top, 5)
+      }
+      HStack(spacing: 6) {
+        if online {
+          if state.working { DotMatrix(phase: .chase, size: 11, tint: Palette.fox) }
+          if !state.text.isEmpty {
+            Text(state.working ? "Working on \(BotDisplay.workingCount(bot, on: host))" : "\(state.text)")
+              .foregroundStyle(state.warm ? Palette.att : Palette.ink2)
+            Text(verbatim: "·")
+          }
+          HostIcon(host.info, size: 12, relativeTo: .subheadline)
+          Text(verbatim: host.displayName)
+        } else {
+          HostIcon(host.info, size: 12, relativeTo: .subheadline)
+          Text(verbatim: state.text)
+        }
+      }
+      .lineLimit(1)
+      .font(Typography.scaled(14.5, relativeTo: .subheadline))
+      .foregroundStyle(Palette.ink2)
+      .padding(.top, 3)
+      if !role.isEmpty {
+        Text(verbatim: role)
+          .font(Typography.scaled(14.5, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink3)
+          .lineSpacing(2)
+          .lineLimit(3)
+          .multilineTextAlignment(.center)
+          .padding(.top, 6)
+      }
+      if let calls = bot.pausedCalls?.count, calls > 0 {
+        Button("\(calls) calls turned away") { turnedAway = true }
+          .buttonStyle(.secondary(.small))
+          .padding(.top, 10)
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.top, -48)
+    .padding(.bottom, -4)
+    .modifier(
+      BotPokeAccessibilityActionModifier(enabled: canPoke) {
+        pokeToken &+= 1
+      }
+    )
+    .formBareRow()
+  }
+
+  /// Tasks, Memory and Files (`.tg`), each saying what waits in it.
+  private func tiles(_ bot: BotView) -> some View {
+    let waiting = BotDisplay.waitingCount(bot, on: host)
+    let working = BotDisplay.workingCount(bot, on: host)
+    let check = host.botMemoryProposals[bot.id]?.count ?? 0
+    let memory: String =
+      check > 0
+      ? String(localized: "\(bot.memoryCount) · \(check) to check") : bot.memoryCount.formatted(.number)
+    return ViewThatFits(in: .horizontal) {
+      HStack(alignment: .top, spacing: 9) { tileList(waiting: waiting, working: working, memory: memory) }
+      VStack(spacing: 9) { tileList(waiting: waiting, working: working, memory: memory) }
+    }
+  }
+
+  @ViewBuilder private func tileList(waiting: Int, working: Int, memory: String) -> some View {
+    tile(
+      "Tasks", .taskDaily,
+      waiting > 0
+        ? String(localized: "\(waiting) need you")
+        : working > 0
+          ? String(localized: "\(working) working")
+          : bot.map {
+            let today = BotTaskSections.build(from: host.requests(forBot: $0.id)).todayCount()
+              + host.handedOut(by: $0).todayCount()
+            return String(localized: "\(today) today")
+          },
+      warm: waiting > 0, .tasks)
+    tile("Memory", .idea, memory, warm: false, .memory)
+    tile("Files", .folder, space.map { $0.totalFileCount.formatted(.number) }, warm: false, .space)
+  }
+
+  private func tile(
+    _ name: LocalizedStringKey, _ icon: ImageResource, _ note: String?, warm: Bool, _ tab: BotPanelRoute.Tab
+  ) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+    return Button {
+      go(.botPanel(BotPanelRoute(hostId: host.id, botId: botId, tab: tab)))
+    } label: {
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(alignment: .top) {
+          Image(icon: icon).font(Typography.icon(21)).foregroundStyle(Palette.iconInk).frame(height: 21)
+          Spacer(minLength: 0)
+          if warm { WaitDot(size: 8).frame(width: 8, height: 8).padding(.top, 1) }
+        }
+        .padding(.bottom, 11)
+        Text(name).font(Typography.scaled(14.5, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink)
+        Text(verbatim: note ?? " ")
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(warm ? Palette.att : Palette.ink3)
+          .padding(.top, 1)
+      }
+      .lineLimit(1)
+      .minimumScaleFactor(0.85)
+      .frame(minWidth: 72, maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
+      .padding(12)
+      .background { Color.clear.raised(.card, in: shape) }
+      .contentShape(shape)
+    }
+    .buttonStyle(.plain)
+  }
+
+  // MARK: - Rows
+
+  private func row(
+    _ name: LocalizedStringKey, _ icon: ImageResource, _ value: String?, _ page: BotSettingsRoute.Tab
+  ) -> some View {
+    NavigationLink(value: AppRoute.botSettings(BotSettingsRoute(hostId: host.id, botId: botId, tab: page))) {
+      LabeledContent {
+        if let value { Text(verbatim: value) }
+      } label: {
+        Label(name, image: icon)
+      }
+    }
+  }
+
+  private func go(_ route: AppRoute) {
+    if let openPage { openPage(route) } else { app.open(route) }
+  }
+
+  private func count(_ number: Int) -> String? { number > 0 ? number.formatted(.number) : nil }
+
+  private func roleValue(_ bot: BotView) -> String? {
+    let role = bot.roleMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !role.isEmpty else { return String(localized: "No role yet") }
+    return String(counted: "Role, ^[\(role.components(separatedBy: .newlines).count) line](inflect: true)")
+  }
+
+  private func agentValue(_ bot: BotView) -> String {
+    [BotDisplay.modelDisplayName(for: bot, on: host), BotDisplay.effortDisplayName(for: bot, on: host)]
+      .compactMap { $0 }.joined(separator: " · ")
+  }
+
+  private func places(_ bot: BotView) -> Int { bot.effectiveGrants.count { $0.isPlaceGrant } }
+
+  private func servers(_ bot: BotView) -> Int {
+    bot.effectiveGrants.count { if case .ssh = $0 { true } else { false } }
+  }
+
+  private func channelsValue(_ bot: BotView) -> String? {
+    if bot.isPrivate { return String(localized: "Off, private") }
+    let names = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
+      .map { $0.shownTitle(locale: WorkflowLocale.code) }
+    return names.isEmpty ? nil : names.formatted(.list(type: .and, width: .narrow))
+  }
+
+  private func othersValue(_ bot: BotView) -> String {
+    let collab = bot.collab ?? .standard
+    if collab.isPrivate { return String(localized: "Private") }
+    return collab.acceptHandoffs ? String(localized: "Allowed") : String(localized: "Off")
+  }
+
+  private func notifyValue(_ bot: BotView) -> String {
+    let notify = bot.notify ?? .standard
+    let on = [notify.waiting, notify.done, notify.failed].count { $0 }
+    return on == 0 ? String(localized: "Off") : String(localized: "\(on) on")
+  }
+
+  private func limitsValue(_ bot: BotView) -> String {
+    let limits = bot.limits
+    let set = [limits.maxConcurrent, limits.maxDaily, limits.timeLimitMinutes, limits.maxUnattendedRounds]
+      .count { $0 != nil }
+    return set == 0 ? String(localized: "Unlimited") : String(localized: "\(set) set")
+  }
+
+  // MARK: - Menu and reading
+
+  private func menu(_ bot: BotView) -> [PopItem] {
+    [
+      .row(String(localized: "New chat"), icon: .newSession, disabled: !online) { newChat(bot) },
+      .row(String(localized: "Give it a job"), icon: .taskDaily, disabled: !online) { dispatching = true },
+      .line,
+      .row(
+        bot.paused ? String(localized: "Resume") : String(localized: "Pause"), icon: bot.paused ? .play : .pause,
+        disabled: !online
+      ) { host.setBotPaused(bot.id, paused: !bot.paused) },
+    ]
+  }
+
+  private func newChat(_ bot: BotView) {
+    Task {
+      do {
+        let result = try await host.newBotChat(bot.id)
+        app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: result.chatId)))
+      } catch {
+        host.actionError = host.words(for: error)
+      }
+    }
+  }
+
+  private func read() async {
+    guard online else { return }
+    async let files = try? host.botSpaceList(botId)
+    async let routines = try? host.client.routines()
+    async let proposals: Void = host.refreshBotMemoryProposals(botId)
+    async let targets: Void = host.refreshBotTargets()
+    async let servers: Void = host.refreshSshServers()
+    if let files = await files { space = files }
+    if let routines = await routines {
+      routinesOn = routines.routines.count { $0.botId == botId && $0.enabled }
+    }
+    _ = await (proposals, targets, servers)
+  }
+}

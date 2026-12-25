@@ -25,6 +25,97 @@ function headerGlassOptions(isDark: boolean, fallback: string): BackgroundBlurSt
 }
 
 @Component
+export struct SessionFindBar {
+  @Prop findQuery: string = '';
+  @Prop findIndex: number = 0;
+  @Prop findTotal: number = 0;
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop textSizeIndex: number = 2;
+  @Prop isDark: boolean = false;
+  onFindQueryChange: (val: string) => void = () => {};
+  onFindStep: (delta: number) => void = () => {};
+  onCloseFind: () => void = () => {};
+
+  private glassBorder(): string {
+    return this.isDark ? '#30FFFFFF' : this.palette.line;
+  }
+
+  private glassShadow(): ShadowOptions {
+    return { radius: 8, color: this.isDark ? '#3A000000' : '#16000000', offsetY: 2 };
+  }
+
+  private findCounterText(): string {
+    if (this.findTotal <= 0) return '0';
+    const shown = Math.max(1, this.findTotal - Math.min(this.findIndex, this.findTotal - 1));
+    return `${shown} / ${this.findTotal}`;
+  }
+
+  build() {
+    Row({ space: 6 }) {
+      YuyuIcon({ icon: 'search', iconSize: 16, tint: this.palette.ink3 });
+      TextInput({ text: this.findQuery, placeholder: sessionStrings(this.strings.language).findInSession })
+        .fontSize(scaledFont(15, this.textSizeIndex))
+        .fontColor(this.palette.ink)
+        .placeholderColor(this.palette.faint)
+        .backgroundColor(Color.Transparent)
+        .padding({ left: 2, right: 2 })
+        .layoutWeight(1)
+        .height(34)
+        .enterKeyType(EnterKeyType.Search)
+        .defaultFocus(true)
+        .onChange((val: string): void => this.onFindQueryChange(val))
+        .onSubmit((): void => this.onFindStep(1));
+      if (this.findQuery.trim().length >= 2) {
+        Text(this.findCounterText())
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.ink3);
+      }
+      Row() {
+        YuyuIcon({ icon: 'chevron-up', iconSize: 17, tint: this.palette.ink2 });
+      }
+      .width(30)
+      .height(30)
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(15)
+      .opacity(this.findTotal === 0 || this.findIndex >= this.findTotal - 1 ? 0.35 : 1)
+      .accessibilityText(sessionStrings(this.strings.language).earlierMatch)
+      .onClick((): void => {
+        if (this.findTotal > 0 && this.findIndex < this.findTotal - 1) this.onFindStep(1);
+      });
+      Row() {
+        YuyuIcon({ icon: 'chevron-down', iconSize: 17, tint: this.palette.ink2 });
+      }
+      .width(30)
+      .height(30)
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(15)
+      .opacity(this.findTotal === 0 || this.findIndex <= 0 ? 0.35 : 1)
+      .accessibilityText(sessionStrings(this.strings.language).laterMatch)
+      .onClick((): void => {
+        if (this.findTotal > 0 && this.findIndex > 0) this.onFindStep(-1);
+      });
+      Row() {
+        YuyuIcon({ icon: 'close', iconSize: 17, tint: this.palette.ink2 });
+      }
+      .width(30)
+      .height(30)
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(15)
+      .accessibilityText(sessionStrings(this.strings.language).closeLabel)
+      .onClick((): void => this.onCloseFind());
+    }
+    .height(40)
+    .padding({ left: 12, right: 6 })
+    .margin({ left: 16, right: 16, bottom: 4 })
+    .borderRadius(20)
+    .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, headerGlassOptions(this.isDark, this.palette.raised))
+    .border({ width: 0.5, color: this.glassBorder() })
+    .shadow(this.glassShadow());
+  }
+}
+
+@Component
 export struct SessionHeader {
   @Prop session: SessionSummary | undefined = undefined;
   @Prop @Watch('syncRestored') host: HostSummary | undefined = undefined;
@@ -148,12 +239,6 @@ export struct SessionHeader {
 
   private glassShadow(): ShadowOptions {
     return { radius: 8, color: this.isDark ? '#3A000000' : '#16000000', offsetY: 2 };
-  }
-
-  private findCounterText(): string {
-    if (this.findTotal <= 0) return '0';
-    const shown = Math.max(1, this.findTotal - Math.min(this.findIndex, this.findTotal - 1));
-    return `${shown} / ${this.findTotal}`;
   }
 
   build() {
@@ -480,66 +565,18 @@ export struct SessionHeader {
       }
 
       if (this.finding) {
-        Row({ space: 6 }) {
-          YuyuIcon({ icon: 'search', iconSize: 16, tint: this.palette.ink3 });
-          TextInput({ text: this.findQuery, placeholder: sessionStrings(this.strings.language).findInSession })
-            .fontSize(scaledFont(15, this.textSizeIndex))
-            .fontColor(this.palette.ink)
-            .placeholderColor(this.palette.faint)
-            .backgroundColor(Color.Transparent)
-            .padding({ left: 2, right: 2 })
-            .layoutWeight(1)
-            .height(34)
-            .enterKeyType(EnterKeyType.Search)
-            .defaultFocus(true)
-            .onChange((val: string): void => this.onFindQueryChange(val))
-            .onSubmit((): void => this.onFindStep(1));
-          if (this.findQuery.trim().length >= 2) {
-            Text(this.findCounterText())
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.palette.ink3);
-          }
-          Row() {
-            YuyuIcon({ icon: 'chevron-up', iconSize: 17, tint: this.palette.ink2 });
-          }
-          .width(30)
-          .height(30)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(15)
-          .opacity(this.findTotal === 0 || this.findIndex >= this.findTotal - 1 ? 0.35 : 1)
-          .accessibilityText(sessionStrings(this.strings.language).earlierMatch)
-          .onClick((): void => {
-            if (this.findTotal > 0 && this.findIndex < this.findTotal - 1) this.onFindStep(1);
-          });
-          Row() {
-            YuyuIcon({ icon: 'chevron-down', iconSize: 17, tint: this.palette.ink2 });
-          }
-          .width(30)
-          .height(30)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(15)
-          .opacity(this.findTotal === 0 || this.findIndex <= 0 ? 0.35 : 1)
-          .accessibilityText(sessionStrings(this.strings.language).laterMatch)
-          .onClick((): void => {
-            if (this.findTotal > 0 && this.findIndex > 0) this.onFindStep(-1);
-          });
-          Row() {
-            YuyuIcon({ icon: 'close', iconSize: 17, tint: this.palette.ink2 });
-          }
-          .width(30)
-          .height(30)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(15)
-          .accessibilityText(sessionStrings(this.strings.language).closeLabel)
-          .onClick((): void => this.onCloseFind());
-        }
-        .height(40)
-        .padding({ left: 12, right: 6 })
-        .margin({ left: 16, right: 16, bottom: 4 })
-        .borderRadius(20)
-        .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, headerGlassOptions(this.isDark, this.palette.raised))
-        .border({ width: 0.5, color: this.glassBorder() })
-        .shadow(this.glassShadow());
+        SessionFindBar({
+          findQuery: this.findQuery,
+          findIndex: this.findIndex,
+          findTotal: this.findTotal,
+          palette: this.palette,
+          strings: this.strings,
+          textSizeIndex: this.textSizeIndex,
+          isDark: this.isDark,
+          onFindQueryChange: (val: string): void => this.onFindQueryChange(val),
+          onFindStep: (delta: number): void => this.onFindStep(delta),
+          onCloseFind: (): void => this.onCloseFind(),
+        });
       }
 
       if (this.signal() === 'connected' && this.slowNotice.length > 0) {

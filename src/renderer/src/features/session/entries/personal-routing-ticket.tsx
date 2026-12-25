@@ -446,7 +446,7 @@ export function PersonalWorkTicket({
   job: BotReceiptJob
 }) {
   const { t } = useTranslation('yuyu')
-  const { job: live, request } = useLiveJob(stored)
+  const { job: live, request } = useLiveJob(botId, stored)
   const bot = useBotsStore((s) => s.byId[botId])
   const home = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const retryPending = useBotsStore((s) => s.retryPending)

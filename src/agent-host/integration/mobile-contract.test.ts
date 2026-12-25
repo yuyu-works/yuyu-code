@@ -22,6 +22,7 @@ const STEADY: Record<string, number> = {
   at: 5000,
   endedAt: 6000,
   workedMs: 700,
+  userTurnAt: 5200,
   lastRequestAt: 5500,
   hostNow: 7000,
   revision: 9,
@@ -74,7 +75,8 @@ it('answers an ordinary session as the phones read it', async () => {
     await phone.request('sessions.queue', { sessionId, content })
     await phone.until(() => phone.summary(sessionId)?.permissionCount === 1)
     const { itemId } = await ask('sessions.queue', { sessionId, content })
-    const { session, entries } = await ask('sessions.open', { sessionId })
+    const opened = await ask('sessions.open', { sessionId })
+    const { session, entries } = opened
     // One of each is enough to read.
     session.config.splice(1)
     session.commands.splice(1)
@@ -102,6 +104,7 @@ it('answers an ordinary session as the phones read it', async () => {
       [itemId!, 'queued-1'],
       [tool!.id, 'tool-1'],
       [requestId, 'request-1'],
+      [opened.epoch!, 'epoch-1'],
     ])
     const results = Object.entries(samples).map(([method, { result }]) => [method, result])
     expect(steady(answers, names)).toEqual(Object.fromEntries(results))

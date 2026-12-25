@@ -164,7 +164,12 @@ function isChineseLanguage(language: string): boolean {
 }
 
 export function usageLimitsBalanceLabel(label: string, language: string): string {
-  if (!isChineseLanguage(language)) return label;
+  if (!isChineseLanguage(language)) {
+    switch (label) {
+      case 'Paid overage on': return 'Paid overage on · charges so far';
+      default: return label;
+    }
+  }
   switch (label) {
     case 'Balance': return '余额';
     case 'Prepaid balance': return '预付余额';
@@ -175,6 +180,8 @@ export function usageLimitsBalanceLabel(label: string, language: string): string
     case 'Workspace AI Credits': return 'Workspace AI 积分';
     case 'Recharge balance': return '充值余额';
     case 'Bonus balance': return '赠送余额';
+    case 'Bonus credits': return '赠送积分';
+    case 'Paid overage on': return '已开启超额付费 · 目前费用';
     default: return label;
   }
 }

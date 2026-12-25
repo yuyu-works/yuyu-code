@@ -18,11 +18,14 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
     guard let sealed = request.content.userInfo["sealed"] as? String else { return contentHandler(request.content) }
     let now = Date.now
     guard let opener = PushOpener.shared(), let push = opener.open(sealed),
-      let shown = PushPresentation(push, now: now)
+      var shown = PushPresentation(push, now: now)
     else {
       Logger.notifications.info("A notification did not open; it shows the fallback")
       return contentHandler(request.content)
     }
+    let container = AppGroup.container
+    let faces = container.flatMap { AppGroupFile.faces(in: $0).read() }
+    if let faces { shown.tellWhose(faces, content: push) }
     let content = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
     content.title = shown.title
     content.subtitle = shown.subtitle
@@ -31,7 +34,16 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
     content.categoryIdentifier = shown.category
     content.relevanceScore = shown.relevanceScore
 
-    let container = AppGroup.container
+    if let container, let key = shown.notice.botKey, let face = faces?.faces[key],
+      let picture = BotPicture.attachment(face, mood: shown.notice.kind.mood, in: container)
+    {
+      content.attachments = [picture]
+    }
+    let isQuiet =
+      shown.notice.botKey.flatMap { key in
+        container.flatMap { AppGroupFile.quietBots(in: $0).read() }?.isQuiet(key, now: now)
+      } ?? false
+
     let preferences =
       container.flatMap { AppGroupFile.notificationSounds(in: $0).read() } ?? NotificationSoundPreferences()
     let themeSounds =
@@ -62,7 +74,7 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
       content.sound = UNNotificationSound(named: UNNotificationSoundName(soundFile))
     }
 
-    if !decision.sound.isSilent,
+    if !decision.sound.isSilent, !isQuiet,
       let container,
       let dedupeKey = NotificationSoundDedupeKey(notice: shown.notice)
     {
@@ -72,12 +84,27 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
       try? ledgerFile.write(ledger)
     }
 
+    if isQuiet {
+      content.interruptionLevel = .passive
+      content.sound = nil
+    }
     content.userInfo = shown.notice.userInfo
     contentHandler(content)
   }
 
   override func serviceExtensionTimeWillExpire() {
     if let contentHandler, let fallback { contentHandler(fallback) }
+  }
+}
+
+extension PushNotice.Kind {
+  /// The face a Bot makes about it.
+  nonisolated fileprivate var mood: BotMood {
+    switch self {
+    case .permission, .error: .needs
+    case .turnEnded, .routineEnded: .done
+    default: .idle
+    }
   }
 }
 

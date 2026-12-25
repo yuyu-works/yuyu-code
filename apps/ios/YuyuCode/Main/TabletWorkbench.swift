@@ -9,16 +9,17 @@ import SwiftUI
 @MainActor
 final class TabletWorkbenchState {
   var isOpen = false
-  /// True when `SplitMain` is wide enough (`>= 820 pt`) to dock Column 3 beside Column 2.
+  /// True when `SplitMain` is wide enough to dock Column 3 beside Column 2.
   private(set) var canDock = false
+  /// Opening and closing Column 3 leaves the page's width as it is, so it moves in and out instead
+  /// of appearing in one step.
+  @ObservationIgnored var slides = true
   /// Whether Column 3 is currently docked beside Column 2 rather than presented as a floating card.
   /// Computed synchronously from `canDock && isOpen` so detail-pane toolbars never suffer a
   /// second-frame invalidation from a deferred `.onChange` mutation.
   var isDocked: Bool { canDock && isOpen }
   /// The tool page open inside Column 3 (`nil` shows the Workbench grid).
   var selectedPanel: WorkbenchPanel? = nil
-  /// Active Bot panel tab when viewing a Bot in Column 2.
-  var selectedBotTab: BotPanelRoute.Tab = .tasks
   /// Active Inbox item displayed in Column 3 when Inbox is open in Column 2.
   var overviewDetail: InboxDetailRoute? = nil
 
@@ -30,7 +31,7 @@ final class TabletWorkbenchState {
     let transition = TabletWorkbenchPanelMachine.toggle(
       isOpen: isOpen,
       selectedPanel: selectedPanel,
-      canDock: canDock
+      canDock: !slides
     )
     apply(transition, duration: 0.22)
   }
@@ -44,7 +45,7 @@ final class TabletWorkbenchState {
       currentOpen: isOpen,
       currentPanel: selectedPanel,
       targetPanel: panel,
-      canDock: canDock
+      canDock: !slides
     )
     apply(transition, duration: 0.22)
   }
@@ -57,7 +58,7 @@ final class TabletWorkbenchState {
     let transition = TabletWorkbenchPanelMachine.close(
       isOpen: isOpen,
       selectedPanel: selectedPanel,
-      canDock: canDock
+      canDock: !slides
     )
     apply(transition, duration: 0.22)
   }
@@ -74,7 +75,7 @@ final class TabletWorkbenchState {
     let openChanged = !isOpen
     let detailChanged = overviewDetail != route
     guard openChanged || detailChanged else { return }
-    let animate = openChanged && !canDock
+    let animate = openChanged && slides
     perform(animated: animate, duration: 0.22) {
       if detailChanged { overviewDetail = route }
       if openChanged { isOpen = true }
@@ -206,7 +207,7 @@ struct TabletWorkbenchToggleButton: View {
 /// iPad Column 3 (402pt wide in landscape, floating card in portrait / half split):
 /// - For a session: Workbench 3-column tile grid + quick actions, drilling into any `SessionPanelPage`
 ///   with a `<` back button returning to the grid.
-/// - For a Bot: Tasks / Memory / Space panel via `BotPanelView`.
+/// - For a Bot: its About page and what it opens, on a stack of their own.
 /// - For Inbox: `InboxDetailPage` side-by-side with the inbox list.
 struct TabletWorkbenchColumn: View {
   let context: TabletColumn3Context
@@ -214,15 +215,18 @@ struct TabletWorkbenchColumn: View {
   var floating = false
   @Environment(AppModel.self) private var app
   @Environment(\.tabletWorkbenchGridBuilder) private var customGridBuilder
-  @State private var botPath: [BotSidebarRoute] = []
+  @State private var botPath: [AppRoute] = []
 
   /// When drilling into a concrete Workbench panel (`Files`, `Changes`, `Terminal`, etc.),
   /// `SessionPanelPage` already renders a native `NavigationStack` bar with its title, subtitle,
   /// and panel actions; fold `< Workbench` and the close toggle directly into that bar so two
   /// stacked headers never appear.
   private var usesPanelNavigationBar: Bool {
-    if case .session = context, state.selectedPanel != nil { return true }
-    return false
+    switch context {
+    case .session: state.selectedPanel != nil
+    case .bot: true
+    default: false
+    }
   }
 
   var body: some View {
@@ -286,18 +290,7 @@ struct TabletWorkbenchColumn: View {
           }
           Spacer(minLength: 8)
         }
-      case .bot(let hostId, let botId):
-        let botName = app.host(hostId)?.bot(botId)?.name ?? String(localized: "Bot")
-        VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: botName)
-            .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(1)
-          Text(state.selectedBotTab.title)
-            .font(Typography.scaled(12, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-        }
-        Spacer(minLength: 8)
+      case .bot: EmptyView()
       case .overview:
         Text("Details")
           .font(Typography.scaled(16, .semibold, relativeTo: .callout))
@@ -386,51 +379,12 @@ struct TabletWorkbenchColumn: View {
 
     case .bot(let hostId, let botId):
       if let host = app.host(hostId) {
-        VStack(spacing: 0) {
-          Segmented(
-            selection: $state.selectedBotTab,
-            options: [BotPanelRoute.Tab.tasks, .memory, .space],
-            small: true
-          ) { tab in
-            Text(tab.title)
-          }
-          .padding(.horizontal, 14)
-          .padding(.vertical, 10)
-          .background(Palette.card)
-          Rectangle().fill(Palette.line).frame(height: 0.5)
-          NavigationStack(path: $botPath) {
-            BotPanelView(
-              host: host,
-              botId: botId,
-              initialTab: state.selectedBotTab,
-              embedded: true,
-              onNavigate: { route in botPath.append(route) }
-            )
-            .navigationDestination(for: BotSidebarRoute.self) { route in
-              if let bot = host.bot(botId) {
-                switch route {
-                case .task(let requestId):
-                  BotTaskDetailView(host: host, bot: bot, requestId: requestId)
-                case .doneIssues:
-                  BotDoneIssuesView(host: host, bot: bot) { requestId in
-                    botPath.append(.task(requestId))
-                  }
-                case .workRecord:
-                  BotWorkRecordView(host: host, bot: bot) { requestId in
-                    botPath.append(.task(requestId))
-                  }
-                case .memoryEntry(let entryId):
-                  BotMemoryEntryView(host: host, bot: bot, entryId: entryId)
-                case .spaceFile(let entry):
-                  BotSpaceFilePreview(host: host, bot: bot, entry: entry)
-                }
-              }
-            }
-          }
-          .onChange(of: "\(hostId)/\(botId)/\(state.selectedBotTab.rawValue)") {
-            if !botPath.isEmpty { botPath = [] }
-          }
+        NavigationStack(path: $botPath) {
+          BotAboutView(host: host, botId: botId) { state.close() }
+            .navigationDestination(for: AppRoute.self) { RouteView(route: $0) }
         }
+        .environment(\.openBotPage) { botPath.append($0) }
+        .onChange(of: "\(hostId)/\(botId)") { botPath = [] }
       } else {
         placeholder(icon: .bot, text: "Bot unavailable")
       }

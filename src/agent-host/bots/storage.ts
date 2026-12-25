@@ -1,5 +1,5 @@
 // Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
-// empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
+// empty isolated workspace); its chats, requests and webhook calls live in the Bots' database.
 
 import messages from '@shared/message-templates.json'
 import { createHash } from 'node:crypto'
@@ -50,7 +50,6 @@ import {
   normalizeBotAvatar,
   isBotFolderAccess,
   isBotGrantLevel,
-  upgradeBotGrantLevel,
   isBotHandle,
   isBotId,
   isBotLimits,
@@ -85,12 +84,15 @@ import {
   botChats,
   botDefaultChat,
   normalizeBotChats,
+  parseBotChat,
   type Bot,
+  type BotChat,
   type BotAuthorizedHost,
   type BotAvatarMimeType,
   type BotGrant,
   type BotGrantHold,
   type BotGrantLevel,
+  type BotWorkOrigin,
   type BotHandoffView,
   type BotMemoryProposal,
   type BotMoveFile,
@@ -102,6 +104,10 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
+import { storedBotTools } from '@shared/bot-tools'
+import { isRequestCause } from '@shared/bot-webhook-answers'
+import { botChatCursor, botPageOf } from '@shared/bot-paging'
+import { startsWithSvg } from '@shared/leading-markup'
 import { mediaKindOfName, type MediaFile, type MediaGrant } from '@shared/media'
 import {
   grantLevelOfScope,
@@ -115,10 +121,23 @@ import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { isTurnOrigin } from '@shared/turn-origin'
-import type { DamagedKind } from '../damaged-records'
+import { cutText } from '@shared/whole-text'
+import { avatarFileName } from './avatar-files'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
-import { DamagedOriginal, writeFileAtomic, type DamagedFile, type LogFn } from '../storage'
+import { writeFileAtomic, type LogFn } from '../storage'
+import { UnreadableEntries } from '../unreadable'
+import { UnreadableRows } from '../unreadable-rows'
+import { BotRecords, localBotRecords, type BotListEntry } from './bot-records'
+import type { BotRecordStore } from './records/calls'
+import { BOT_RECORDS_FILE } from './records/db'
+import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
+import { RequestStore } from './request-store'
+import { sweepTempFolder, type TempSweep, type TempSweepOptions } from './temp-sweep'
+import { parseResume } from './remote-resume'
+import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
+import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
+import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
 
 /** Bot ID validation pattern preventing path traversal. */
 export { BOT_ID_RE }
@@ -253,8 +272,8 @@ export interface BotHandoffRecord {
   title: string
   /** Every Bot the work passed through, `botId` last; none may be handed it again. */
   chain: string[]
-  /** Who the work began with: the user in person or the user's own Routine. */
-  origin: 'owner' | 'routine'
+  /** Who the work began with: the user in person, the user's own Routine, or someone outside. */
+  origin: BotWorkOrigin
   /**
    * The work request the hand-off runs as, in a session of its own, when an agent handed it over
    * through the tools; absent when the Bot's main chat answers it, as for the user's `@handle`.
@@ -307,6 +326,8 @@ export interface BotStoredChannelReply {
   createdAt: number
   /** The work whose result it is, for a shared app's thread that has no chat of its own. */
   requestId?: string
+  /** The files that go with it once the owner sends it. */
+  files?: HeldReplyFile[]
 }
 
 /** A server allowed just once in one session, until that session's work ends. */
@@ -343,6 +364,10 @@ export interface BotRuntimeState {
   memoryProposals: Record<string, BotMemoryProposal[]>
   /** The latest calls of each Bot's webhook entries, the newest first. */
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
+  /** The sessions each Bot's webhook calls go on in by their key, and the calls waiting for them. */
+  webhookSessions: Record<string, WebhookSessionsState>
+  /** Messages of shared apps whose work is busy with an earlier one, by Bot, in order. */
+  channelWaiting: Record<string, ChannelWaitingMessage[]>
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
   pausedCalls: Record<string, BotPausedCall[]>
   /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
@@ -351,6 +376,8 @@ export interface BotRuntimeState {
   siblingBriefs: Record<string, BotSiblingBrief>
   /** Sibling chat session IDs currently running their auto-started opening turn (`start_turn: true`). */
   siblingOpeningTurns: string[]
+  /** Requests whose worktree is cleaned up once nothing holds it any more. */
+  heldCleanups: string[]
 }
 
 export function emptyBotRuntimeState(): BotRuntimeState {
@@ -366,10 +393,13 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     mainTurnArmed: [],
     memoryProposals: {},
     webhookDeliveries: {},
+    webhookSessions: {},
+    channelWaiting: {},
     pausedCalls: {},
     temporarySshGrants: {},
     siblingBriefs: {},
     siblingOpeningTurns: [],
+    heldCleanups: [],
   }
 }
 
@@ -415,6 +445,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
   const platformChatId = text(raw.platformChatId)
   if (!id || !chatId || !sessionId || !entryId || !channelKey || !platformChatId) return null
   if (typeof raw.body !== 'string') return null
+  const files = parseHeldReplyFiles(raw.files)
   return {
     id,
     chatId,
@@ -430,6 +461,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
     body: raw.body,
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
     ...(text(raw.requestId) ? { requestId: text(raw.requestId)! } : {}),
+    ...(files.length > 0 ? { files } : {}),
   }
 }
 
@@ -442,9 +474,9 @@ function parsePausedCall(raw: unknown): BotPausedCall | null {
     at: raw.at,
     source: raw.source,
     ...(typeof raw.channelKey === 'string' && raw.channelKey ? { channelKey: raw.channelKey } : {}),
-    title: typeof raw.title === 'string' ? raw.title.slice(0, 200) : '',
-    chatTitle: typeof raw.chatTitle === 'string' ? raw.chatTitle.slice(0, 200) : null,
-    text: typeof raw.text === 'string' ? raw.text.slice(0, 500) : '',
+    title: typeof raw.title === 'string' ? cutText(raw.title, 200) : '',
+    chatTitle: typeof raw.chatTitle === 'string' ? cutText(raw.chatTitle, 200) : null,
+    text: typeof raw.text === 'string' ? cutText(raw.text, 500) : '',
   }
 }
 
@@ -497,6 +529,8 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     const kept = normalizeBotWebhookDeliveries(v)
     return kept.length > 0 ? kept : null
   })
+  state.webhookSessions = botKeyed(raw.webhookSessions, parseWebhookSessionsState)
+  state.channelWaiting = botKeyed(raw.channelWaiting, list(parseChannelWaiting))
   state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
     const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []
     return kept.length > 0 ? kept : null
@@ -510,12 +544,13 @@ function parseRuntime(raw: unknown): BotRuntimeState {
       state.siblingBriefs[sessionId] = {
         brief: item.brief.slice(0, 12_000),
         ...(typeof item.sourceTitle === 'string' && item.sourceTitle.trim()
-          ? { sourceTitle: item.sourceTitle.trim().slice(0, 120) }
+          ? { sourceTitle: cutText(item.sourceTitle.trim(), 120) }
           : {}),
       }
     }
   }
   state.siblingOpeningTurns = stringList(raw.siblingOpeningTurns)
+  state.heldCleanups = stringList(raw.heldCleanups)
   return state
 }
 
@@ -530,12 +565,6 @@ function parseMemoryProposal(raw: unknown): BotMemoryProposal | null {
     description: typeof raw.description === 'string' ? raw.description : '',
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
   }
-}
-
-/** On-disk dispatch ledger envelope. */
-interface RequestsEnvelope {
-  version: 1
-  requests: BotRequest[]
 }
 
 /** On-disk active handoffs envelope, with the latest hand-offs that ended. */
@@ -554,20 +583,10 @@ export const MAX_HANDOFF_HISTORY = 300
 /** Maximum length of a hand-off result summary carried in reports and nested outcomes. */
 export const BOT_HANDOFF_RESULT_CHARS = 20_000
 
-/** Bot 临时目录默认最大体积配额（256 MiB）。 */
-export const DEFAULT_TEMP_MAX_BYTES = 256 * 1024 * 1024
-/** Bot 临时目录默认热文件保护窗口（10 分钟），避免淘汰正在写入的临时产物。 */
-export const DEFAULT_TEMP_HOT_PROTECT_MS = 10 * 60 * 1000
-
-/** Bot 临时目录清理的可选体积配额与热保护参数。 */
-export interface SweepTempOptions {
-  /** 允许保留的最大总字节数，默认 256 MiB。 */
-  maxBytes?: number
-  /** 近期活跃文件/目录保护窗口（毫秒），默认 10 分钟。 */
-  hotProtectMs?: number
-}
-
-const MAX_STORED_REQUESTS = 500
+/** The most chats bot.json has when it is left for an older version, which is what those keep. */
+const OLDER_CHATS = 500
+/** Chats in bot.json while the host runs, the default one besides. */
+const RECENT_CHATS = 10
 /** Preview caps applied only when persisting settled/non-retryable terminal records to disk. */
 export const STORED_TERMINAL_PROMPT_CHARS = 1024
 export const STORED_TERMINAL_SUMMARY_CHARS = 1024
@@ -576,12 +595,12 @@ export const STORED_TERMINAL_ASKED_CHARS = 512
 
 function clipStoredText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars - 1)}…`
+  return `${cutText(text, maxChars - 1)}…`
 }
 
 /**
- * Compacts terminal records before serializing `bots-requests.json` without mutating in-memory
- * objects. Active, queued, waiting, pinned, and retryable records (`failed`, `expired`, and
+ * Compacts terminal records for the `bots-requests.json` left for older versions, without mutating
+ * in-memory objects. Active, queued, waiting, pinned, and retryable records (`failed`, `expired`, and
  * unarchived `cancelled` without `supersededBy`) preserve their full `prompt` so retry/resume
  * never loses user prompt content.
  */
@@ -664,8 +683,8 @@ export interface BotStorageOptions {
   now?: () => number
   /** Optional directory reader override for deterministic concurrency tests. */
   readWorkspaceDir?: (dir: string) => Promise<Dirent[]>
-  /** Told what of a ledger did not read; the ledger is written again once this gives true. */
-  onDamaged?: (kind: DamagedKind, damaged: DamagedFile) => Promise<boolean>
+  /** The Bots' database; one in this process when absent. */
+  records?: BotRecordStore
 }
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
@@ -815,9 +834,6 @@ async function listWorkspaceDir(
 const SPACE_FILE_NAME_MAX_CHARS = 200
 /** 视为已包含有效文件扩展名的格式（至少含 1 个 ASCII 字母，避免将版本号 `.2` 或尾随 `.` 误判为后缀）。 */
 const VALID_FILE_EXTENSION_RE = /^\.[a-z0-9]*[a-z][a-z0-9]{0,15}$/i
-/** 前导 BOM / XML 声明 / 注释 / DOCTYPE 之后以 `<svg` 开头的矢量图识别正则。 */
-const SVG_MAGIC_RE =
-  /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?(?:(?:<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(?:\[[\s\S]*?\])?\s*>)\s*)*<svg[\s/>]/i
 /** PDF 文件头 `%PDF-` 允许出现在前 1 KiB 内。 */
 const PDF_MAGIC_PROBE_BYTES = 1024
 /** SVG 魔数检测读取的最大前缀字节数。 */
@@ -965,7 +981,7 @@ export function sniffSpaceFileExtension(bytes: Uint8Array): string | null {
     bytes.byteOffset,
     Math.min(bytes.byteLength, SVG_MAGIC_PROBE_BYTES),
   )
-  if (!svgProbe.includes(0) && SVG_MAGIC_RE.test(svgProbe.toString('utf8'))) return '.svg'
+  if (!svgProbe.includes(0) && startsWithSvg(svgProbe.toString('utf8'))) return '.svg'
   return null
 }
 
@@ -1153,63 +1169,6 @@ async function workspaceTopLevelFingerprint(rootReal: string): Promise<string> {
   return stats.join('|')
 }
 
-/** 临时目录中单个顶层条目的扫描快照，用于配额统计与 LRU 淘汰。 */
-interface TempEntryStats {
-  name: string
-  fullPath: string
-  isSymbolicLink: boolean
-  bytes: number
-  /** 条目有效活跃时间：普通文件/软链接取自身 mtime，目录取目录及内部所有子项的最新 mtime。 */
-  effectiveMtimeMs: number
-}
-
-/** 递归统计临时子目录的真实普通文件字节数与最新活跃时间；绝不跟随任何符号链接。 */
-async function inspectTempDir(
-  dir: string,
-  dirMtimeMs: number,
-  depth = 0,
-): Promise<{ bytes: number; latestMtimeMs: number }> {
-  let bytes = 0
-  let latestMtimeMs = dirMtimeMs
-  if (depth > MAX_WORKSPACE_WALK_DEPTH) return { bytes, latestMtimeMs }
-  let entries
-  try {
-    entries = await readdir(dir, { withFileTypes: true })
-  } catch {
-    return { bytes, latestMtimeMs }
-  }
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name)
-    const info = await lstat(full).catch(() => null)
-    if (!info) continue
-    // 绝不跟随符号链接计算外部目标大小或进入外部目录。
-    if (info.isSymbolicLink()) continue
-    if (info.mtimeMs > latestMtimeMs) latestMtimeMs = info.mtimeMs
-    if (info.isDirectory()) {
-      const sub = await inspectTempDir(full, info.mtimeMs, depth + 1)
-      bytes += sub.bytes
-      if (sub.latestMtimeMs > latestMtimeMs) latestMtimeMs = sub.latestMtimeMs
-    } else if (info.isFile()) {
-      bytes += info.size
-    }
-  }
-  return { bytes, latestMtimeMs }
-}
-
-/** 安全移除单个临时条目：软链接仅删除链接本身，并发被删或权限异常时安全降级不抛错。 */
-async function removeTempEntry(
-  fullPath: string,
-  isSymbolicLink: boolean,
-): Promise<'removed' | 'missing' | 'failed'> {
-  try {
-    await rm(fullPath, { recursive: !isSymbolicLink, force: true })
-    return 'removed'
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
-    return 'failed'
-  }
-}
-
 /** A folder's direct children, links that leave the workspace not counted. */
 async function countDirectWorkspaceItems(
   dir: string,
@@ -1244,16 +1203,6 @@ async function readText(file: string): Promise<string | null> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
-  }
-}
-
-/** A ledger, or null when the file does not hold the list it is for. */
-function parseLedger(text: string, list: string): Record<string, unknown> | null {
-  try {
-    const raw: unknown = JSON.parse(text)
-    return isRecord(raw) && Array.isArray(raw[list]) ? raw : null
-  } catch {
-    return null
   }
 }
 
@@ -1323,7 +1272,7 @@ function parseBotJson(raw: unknown): Bot | null {
     return null
   }
   const description =
-    typeof o.description === 'string' ? o.description.slice(0, BOT_DESCRIPTION_CHARS) : ''
+    typeof o.description === 'string' ? cutText(o.description, BOT_DESCRIPTION_CHARS) : ''
   const avatar = normalizeBotAvatar(o.avatar) ?? {
     kind: 'preset' as const,
     preset: 'fox' as const,
@@ -1357,7 +1306,8 @@ function parseBotJson(raw: unknown): Bot | null {
   const homeClaimedAt = isTime(o.homeClaimedAt) ? o.homeClaimedAt : undefined
   const syncMode = isBotSyncMode(o.syncMode) ? o.syncMode : undefined
   const rawRelocatedTo = normalizeBotRelocation(o.relocatedTo)
-  const relocatedTo = syncMode === 'replica' ? undefined : rawRelocatedTo
+  const relocatedTo =
+    syncMode === 'replica' && !rawRelocatedTo?.leaving ? undefined : rawRelocatedTo
   const notify = normalizeBotNotify(o.notify)
   const collab = normalizeBotCollab(o.collab)
   const routing = normalizeBotRoutingProfile(o.routing, { private: collab.private })
@@ -1372,6 +1322,7 @@ function parseBotJson(raw: unknown): Bot | null {
     name: o.name,
     handle: o.handle,
     description,
+    ...(o.descriptionCleared === true ? { descriptionCleared: true } : {}),
     avatar,
     agentId: o.agentId,
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
@@ -1385,7 +1336,7 @@ function parseBotJson(raw: unknown): Bot | null {
     mainSessionId: resolvedDefault?.sessionId ?? mainSessionId,
     ...(defaultChatId ? { defaultChatId } : {}),
     chats,
-    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: upgradeBotGrantLevel(o.chatLevel) } : {}),
+    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
     // Kept only once a switch is off, so a Bot with every one on stores none.
     ...(Object.values(notify).includes(false) ? { notify } : {}),
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
@@ -1394,6 +1345,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(isDefaultBotRoutingProfile(routing, { private: collab.private }) ? {} : { routing }),
     // Kept only when explicitly turned on so new and legacy Bots default to `bot_private`.
     ...(o.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+    ...storedBotTools(o),
     // Kept only when non-default (`replica`), so absent defaults to `single_host`.
     ...(syncMode === 'replica' ? { syncMode } : {}),
     ...(homeClaimedAt !== undefined ? { homeClaimedAt } : {}),
@@ -1408,6 +1360,28 @@ function parseBotJson(raw: unknown): Bot | null {
   })
 }
 
+const chatEntries = (bot: Bot): BotListEntry<BotChat>[] =>
+  botChats(bot).map((chat) => ({ id: chat.id, at: chat.updatedAt, value: chat }))
+
+/**
+ * What bot.json holds with the chats of the database put to its own. A chat both have is the
+ * file's unless that is older: a version from before the database changes it only there.
+ */
+function withSavedChats(raw: unknown, saved: readonly BotChat[]): unknown {
+  if (!isRecord(raw) || saved.length === 0) return raw
+  const inFile = new Map<string, BotChat>()
+  for (const item of Array.isArray(raw.chats) ? raw.chats : []) {
+    const chat = parseBotChat(item)
+    if (chat && !inFile.has(chat.id)) inFile.set(chat.id, chat)
+  }
+  const chats = saved.map((chat) => {
+    const other = inFile.get(chat.id)
+    inFile.delete(chat.id)
+    return other && other.updatedAt >= chat.updatedAt ? other : chat
+  })
+  return { ...raw, chats: [...chats, ...inFile.values()] }
+}
+
 const LEGACY_BOT_KEYS = [
   'authorizedHosts',
   'unassignedTargetPolicy',
@@ -1418,8 +1392,15 @@ const LEGACY_BOT_KEYS = [
   'ownerPermissionMode',
 ] as const
 
-/** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
-function storedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
+/**
+ * A Bot as written to bot.json, without the fields grants replaced, its main chat in step. Of its
+ * chats it has the default one, the `recent` newest and those `unsaved` in the database.
+ */
+function storedBot(
+  bot: Bot,
+  recent: number,
+  unsaved: ReadonlySet<string>,
+): Bot & { limitsVersion: number; grantsVersion: number } {
   const copy = movedBot(bot) as Bot & {
     limitsVersion: number
     grantsVersion: number
@@ -1427,12 +1408,22 @@ function storedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: numb
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
   const chats = botChats(bot)
   const def = botDefaultChat({ ...bot, chats })
-  copy.chats = chats
+  const newest = new Set(botPageOf(chats, botChatCursor, null, recent).items)
+  copy.chats = chats.filter(
+    (chat) => chat.id === def?.id || newest.has(chat) || unsaved.has(chat.id),
+  )
   copy.mainSessionId = def?.sessionId ?? null
   if (def && def.sessionId !== null) copy.defaultChatId = def.id
   else if (bot.defaultChatId) copy.defaultChatId = bot.defaultChatId
   else delete copy.defaultChatId
   return copy
+}
+
+function parseErrorCause(raw: unknown): Pick<BotRequest, 'errorCause'> {
+  if (typeof raw !== 'object' || raw === null) return {}
+  const { cause, error } = raw as Record<string, unknown>
+  if (!isRequestCause(cause)) return {}
+  return typeof error === 'string' ? { errorCause: { cause, error } } : {}
 }
 
 function parseRequest(raw: unknown): BotRequest | null {
@@ -1491,6 +1482,9 @@ function parseRequest(raw: unknown): BotRequest | null {
     targetPlatform: platform,
     projectPath: o.projectPath,
     projectName: o.projectName,
+    ...(Array.isArray(o.missingTools) && o.missingTools.every((item) => typeof item === 'string')
+      ? { missingTools: o.missingTools }
+      : {}),
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
     ...(Array.isArray(o.authorizedRoots) &&
@@ -1505,10 +1499,14 @@ function parseRequest(raw: unknown): BotRequest | null {
       : {}),
     ...(isTurnOrigin(o.turnOrigin) ? { turnOrigin: o.turnOrigin } : {}),
     ...(o.handedOff === true ? { handedOff: true as const } : {}),
+    ...(o.fromChannel === true ? { fromChannel: true as const } : {}),
+    ...(o.askedByOthers === true ? { askedByOthers: true as const } : {}),
     ...(Array.isArray(o.handoffChain) && o.handoffChain.length > 0
       ? { handoffChain: parseChain(o.handoffChain, null, o.botId) }
       : {}),
-    ...(o.handoffOrigin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
+    ...(o.handoffOrigin === 'routine' || o.handoffOrigin === 'outside'
+      ? { handoffOrigin: o.handoffOrigin }
+      : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
     ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),
@@ -1568,6 +1566,8 @@ function parseRequest(raw: unknown): BotRequest | null {
             : {}),
         }
       : {}),
+    ...parseErrorCause(o.errorCause),
+    ...(typeof o.failureSeen === 'boolean' ? { failureSeen: o.failureSeen } : {}),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
     ...(joinedDedupKeys.length > 0 ? { joinedDedupKeys } : {}),
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
@@ -1588,6 +1588,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     o.interruptions > 0
       ? { interruptions: o.interruptions }
       : {}),
+    ...parseResume(o.resume),
     archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
     ...(isTime(o.restoredAt) ? { restoredAt: o.restoredAt } : {}),
     ...(typeof o.taskId === 'string' && o.taskId.length > 0 ? { taskId: o.taskId } : {}),
@@ -1605,6 +1606,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
     ...(o.currentBranch === true ? { currentBranch: true as const } : {}),
+    ...(typeof o.cardSessionId === 'string' ? { cardSessionId: o.cardSessionId } : {}),
     ...(delivery ? { delivery } : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
     ...(routingReason ? { routingReason } : {}),
@@ -1727,12 +1729,12 @@ function parseChildHandoffOutcome(raw: unknown): BotChildHandoffOutcome | null {
   }
   const summary =
     typeof raw.summary === 'string' && raw.summary.length > 0
-      ? raw.summary.slice(0, BOT_HANDOFF_RESULT_CHARS)
+      ? cutText(raw.summary, BOT_HANDOFF_RESULT_CHARS)
       : null
   return {
     id: raw.id,
     botId: raw.botId,
-    title: raw.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
+    title: cutText(raw.title, BOT_HANDOFF_TITLE_CHARS),
     status: raw.status,
     summary,
   }
@@ -1820,7 +1822,7 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     fromBotId,
     title: botHandoffTitle(typeof o.title === 'string' ? o.title : null, prompt),
     chain: parseChain(o.chain, fromBotId, o.botId),
-    origin: o.origin === 'routine' ? 'routine' : 'owner',
+    origin: o.origin === 'routine' || o.origin === 'outside' ? o.origin : 'owner',
     ...(typeof o.requestId === 'string' && o.requestId.length > 0
       ? { requestId: o.requestId }
       : {}),
@@ -1897,7 +1899,7 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     toBotId: o.toBotId,
     fromSessionId: o.fromSessionId,
     ...(entryId ? { entryId } : {}),
-    title: o.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
+    title: cutText(o.title, BOT_HANDOFF_TITLE_CHARS),
     chain: parseChain(o.chain, fromBotId, o.toBotId),
     // A hand-off kept only once it ended never stays running.
     status: o.status === 'running' ? 'failed' : o.status,
@@ -1946,8 +1948,11 @@ export class BotStorage {
   private readonly workspaceBytesCache = new Map<string, WorkspaceBytesCacheEntry>()
   private readonly workspaceBytesInFlight = new Map<string, WorkspaceBytesInFlightEntry>()
   private readonly workspaceBytesGeneration = new Map<string, number>()
-  private readonly requestsOriginal: DamagedOriginal
-  private readonly handoffsOriginal: DamagedOriginal
+  readonly records: BotRecords
+  readonly requests: RequestStore
+  /** What did not read of the requests and of the hand-offs, and of the rows of the database. */
+  readonly unreadable: readonly [UnreadableEntries, UnreadableEntries, UnreadableRows]
+  private handoffsStuck = false
 
   constructor(
     userDataPath: string,
@@ -1966,15 +1971,26 @@ export class BotStorage {
     this.workspaceScanOptions = options?.workspaceScanOptions
     this.now = options?.now ?? (() => Date.now())
     this.readWorkspaceDir = options?.readWorkspaceDir ?? defaultReadWorkspaceDir
-    const originalOf = (file: string, kind: DamagedKind): DamagedOriginal =>
-      new DamagedOriginal({
-        file,
-        log,
-        now: this.now,
-        onDamaged: async (damaged) => options?.onDamaged?.(kind, damaged) ?? true,
-      })
-    this.requestsOriginal = originalOf(this.requestsFile, 'bot-requests')
-    this.handoffsOriginal = originalOf(this.handoffsFile, 'bot-handoffs')
+    const requests = new UnreadableEntries(this.requestsFile, 'botRequests', log, this.now)
+    const handoffs = new UnreadableEntries(this.handoffsFile, 'botHandoffs', log, this.now)
+    const rows = new UnreadableRows(
+      path.join(userDataPath, 'state', BOT_RECORDS_FILE),
+      'botRecords',
+      log,
+      (values) => requests.noteLive('requests', values),
+      this.now,
+    )
+    this.unreadable = [requests, handoffs, rows]
+    this.records = new BotRecords(
+      options?.records ?? localBotRecords(userDataPath, log),
+      log,
+      parseRequest,
+      this.now,
+      () => requests.noteDatabase(BOT_RECORDS_FILE, 'botRecords'),
+      (entries) => rows.note(entries),
+    )
+    const { records, requestsFile } = this
+    this.requests = new RequestStore(requestsFile, records, log, requests, parseRequest, rows)
   }
 
   /** 失效指定 Bot 的工作区体积缓存并单调递增代际，防止在途旧扫描结果回写污染缓存。 */
@@ -2289,96 +2305,27 @@ export class BotStorage {
   }
 
   /**
-   * 清理 Bot 临时目录（workspace/tmp）：
-   * 1. 先按 `keepMs` 移除已过期顶层条目；
-   * 2. 若剩余总字节数超过 `maxBytes`（默认 256 MiB），跳过热保护窗口内的条目并按有效 mtime 从旧到新 LRU 淘汰。
-   * 返回本次实际移除的顶层条目数量。
+   * Clears the Bot's temporary folder of what nothing changed in for `keepMs`, and of nothing that
+   * may still hold work: see `sweepTempFolder`.
    */
   async sweepTemp(
     botId: string,
     now: number,
     keepMs: number,
     platform: Platform,
-    options?: SweepTempOptions,
-  ): Promise<number> {
+    options?: TempSweepOptions,
+  ): Promise<TempSweep> {
+    const nothing: TempSweep = { removed: [], kept: [] }
     const rootReal = await realpath(await this.ensureWorkspace(botId))
     const tempPath = path.join(rootReal, BOT_SPACE_FOLDERS.temp)
     const tempInfo = await lstat(tempPath).catch(() => null)
-    // 绝不跟随被替换为符号链接的 tmp 目录，防止越界删除外部数据。
-    if (!tempInfo || tempInfo.isSymbolicLink() || !tempInfo.isDirectory()) return 0
+    // A temporary folder that is itself a link is left alone.
+    if (!tempInfo?.isDirectory()) return nothing
     const tempReal = await realpath(tempPath)
-    if (!withinWorkspaceRoot(tempReal, rootReal, platform)) return 0
-
-    const maxBytes =
-      options?.maxBytes === undefined || Number.isNaN(options.maxBytes)
-        ? DEFAULT_TEMP_MAX_BYTES
-        : Math.max(0, options.maxBytes)
-    const hotProtectMs =
-      options?.hotProtectMs === undefined || !Number.isFinite(options.hotProtectMs)
-        ? DEFAULT_TEMP_HOT_PROTECT_MS
-        : Math.max(0, options.hotProtectMs)
-
-    const items = await readdir(tempReal, { withFileTypes: true }).catch(() => [])
-    let removed = 0
-    let totalBytes = 0
-    const remaining: TempEntryStats[] = []
-
-    // 阶段 1：保留原有按 keepMs 清理过期条目的行为，并统计剩余条目的体积与有效活跃时间。
-    for (const item of items) {
-      const fullPath = path.join(tempReal, item.name)
-      const info = await lstat(fullPath).catch(() => null)
-      if (!info) continue
-      const isSymbolicLink = info.isSymbolicLink()
-      if (now - info.mtimeMs >= keepMs) {
-        const outcome = await removeTempEntry(fullPath, isSymbolicLink)
-        if (outcome === 'removed') removed++
-        continue
-      }
-
-      let bytes = 0
-      let effectiveMtimeMs = info.mtimeMs
-      if (!isSymbolicLink) {
-        if (info.isDirectory()) {
-          const stats = await inspectTempDir(fullPath, info.mtimeMs)
-          bytes = stats.bytes
-          effectiveMtimeMs = stats.latestMtimeMs
-        } else if (info.isFile()) {
-          bytes = info.size
-        }
-      }
-      totalBytes += bytes
-      remaining.push({
-        name: item.name,
-        fullPath,
-        isSymbolicLink,
-        bytes,
-        effectiveMtimeMs,
-      })
-    }
-
-    // 阶段 2：剩余体积超配额时，仅对非热条目按有效活跃时间从旧到新执行 LRU 淘汰。
-    if (totalBytes > maxBytes) {
-      const candidates = remaining
-        .filter((entry) => now - entry.effectiveMtimeMs >= hotProtectMs)
-        .sort(
-          (a, b) =>
-            a.effectiveMtimeMs - b.effectiveMtimeMs ||
-            (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-        )
-      for (const entry of candidates) {
-        if (totalBytes <= maxBytes) break
-        const outcome = await removeTempEntry(entry.fullPath, entry.isSymbolicLink)
-        if (outcome === 'removed') {
-          removed++
-          totalBytes -= entry.bytes
-        } else if (outcome === 'missing') {
-          totalBytes -= entry.bytes
-        }
-      }
-    }
-
-    if (removed > 0) this.invalidateWorkspaceBytesCache(botId)
-    return removed
+    if (!withinWorkspaceRoot(tempReal, rootReal, platform)) return nothing
+    const swept = await sweepTempFolder(tempReal, now - keepMs, platform, options)
+    if (swept.removed.length + swept.kept.length > 0) this.invalidateWorkspaceBytesCache(botId)
+    return swept
   }
 
   /**
@@ -2629,7 +2576,51 @@ export class BotStorage {
   unreadableBotIds: string[] = []
 
   /** yuyu: The ledger of the work or of the hand-offs is there but could not all be read. */
-  workUnread = false
+  get workUnread(): boolean {
+    return (
+      this.handoffsStuck ||
+      !this.requests.readWhole ||
+      this.unreadable[0].any ||
+      this.unreadable[1].any
+    )
+  }
+
+  /** Whether the hand-offs ledger did not all read or could not be backed up. */
+  get handoffsUnread(): boolean {
+    return this.handoffsStuck || this.unreadable[1].any
+  }
+
+  /** Whether an unreadable hand-off record may be a child of `parentId`. */
+  mayHaveChildHandoff(parentId: string): boolean {
+    return this.handoffsStuck || this.unreadable[1].mayName('parentHandoffId', parentId, 'handoffs')
+  }
+
+  /** Whether an unreadable request record may be a child of `parentId`. */
+  mayHaveChildRequest(parentId: string, mayBeFolderParent = true): boolean {
+    if (mayBeFolderParent) {
+      if (!this.requests.windowLoaded || this.requests.isStuck) return true
+      return this.unreadable[0].mayName('parentRequestId', parentId, 'requests')
+    }
+    return this.unreadable[0].namesField('parentRequestId', parentId, 'requests')
+  }
+
+  /** Whether an unreadable hand-off record may have been started by this request. */
+  mayHaveOutgoingHandoff(requestId: string, sessionId: string | null): boolean {
+    if (this.handoffsStuck) return true
+    if (!this.unreadable[1].any) return false
+    return this.unreadable[1].mayMatch('handoffs', (value) => {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return true
+      const record = value as Record<string, unknown>
+      const srcReq = record.sourceRequestId
+      if (typeof srcReq === 'string' && srcReq !== '') return srcReq === requestId
+      if (srcReq !== undefined && srcReq !== null) return true
+      const srcSess = record.sourceSessionId
+      if (typeof srcSess === 'string' && srcSess !== '') {
+        return sessionId !== null && srcSess === sessionId
+      }
+      return true
+    })
+  }
 
   /** Loads all persisted Bots and their ROLE.md files from disk. */
   async loadAllBots(): Promise<StoredBot[]> {
@@ -2642,6 +2633,7 @@ export class BotStorage {
       throw error
     }
     const result: StoredBot[] = []
+    const savedChats = await this.records.readLists('chat', parseBotChat)
     for (const entry of entries) {
       if (!BOT_ID_RE.test(entry)) continue
       const dir = path.join(this.botsRoot, entry)
@@ -2653,7 +2645,7 @@ export class BotStorage {
           if ((await this.statRole(entry)).exists) this.unreadableBotIds.push(entry)
           continue
         }
-        const raw: unknown = JSON.parse(jsonText)
+        const raw = withSavedChats(JSON.parse(jsonText), savedChats.get(entry) ?? [])
         const parsed = parseBotJson(raw)
         if (!parsed) {
           this.log('warn', `Skipping malformed bot config in ${entry}`)
@@ -2661,6 +2653,7 @@ export class BotStorage {
           continue
         }
         const roleSnapshot = await this.readRole(entry)
+        await this.records.saveList('chat', entry, chatEntries(parsed))
         result.push({
           bot: parsed,
           roleMarkdown: roleSnapshot.markdown,
@@ -2682,12 +2675,16 @@ export class BotStorage {
   }
 
   /** 仅原子写入 bot.json 并确保隔离工作区存在，绝不重写或触碰 ROLE.md。 */
-  async saveBotConfig(bot: Bot): Promise<void> {
+  async saveBotConfig(bot: Bot, recentChats = RECENT_CHATS): Promise<void> {
     const dir = this.botDir(bot.id)
-    await mkdir(this.workspaceDir(bot.id), { recursive: true })
+    const workspace = this.workspaceDir(bot.id)
+    await mkdir(dir, { recursive: true })
+    if (!(await isLink(workspace))) await mkdir(workspace, { recursive: true })
+    // The database first, so a chat is never in neither.
+    const unsaved = await this.records.saveList('chat', bot.id, chatEntries(bot))
     await writeFileAtomic(
       path.join(dir, 'bot.json'),
-      `${JSON.stringify(storedBot(bot), null, 2)}\n`,
+      `${JSON.stringify(storedBot(bot, recentChats, unsaved), null, 2)}\n`,
     )
     const index = this.unreadableBotIds.indexOf(bot.id)
     if (index !== -1) this.unreadableBotIds.splice(index, 1)
@@ -2730,6 +2727,7 @@ export class BotStorage {
   async deleteBotDir(botId: string): Promise<void> {
     this.invalidateWorkspaceBytesCache(botId)
     await rm(this.botDir(botId), { recursive: true, force: true })
+    await this.records.removeBot(botId)
   }
 
   /**
@@ -2802,16 +2800,8 @@ export class BotStorage {
     }
     const dir = this.botDir(botId)
     await mkdir(dir, { recursive: true })
-    const fileName = `avatar.${AVATAR_EXT[mimeType]}`
-    const target = path.join(dir, fileName)
-    await writeFile(target, bytes)
-    // Remove stale avatar files left behind under other extensions.
-    for (const ext of Object.values(AVATAR_EXT)) {
-      const other = `avatar.${ext}`
-      if (other !== fileName) {
-        await rm(path.join(dir, other), { force: true }).catch(() => {})
-      }
-    }
+    const fileName = avatarFileName('avatar', AVATAR_EXT[mimeType], bytes)
+    await writeFile(path.join(dir, fileName), bytes)
     return fileName
   }
 
@@ -2837,7 +2827,6 @@ export class BotStorage {
     }
     const dir = this.botDir(botId)
     await mkdir(dir, { recursive: true })
-    const written = new Set<string>()
     const stateFiles: Partial<Record<AvatarPackState, string>> = {}
     for (const st of AVATAR_PACK_STATES) {
       const entry = files[st]
@@ -2849,9 +2838,8 @@ export class BotStorage {
       }
       const ext = PACK_AVATAR_EXT[entry.mime]
       if (!ext) throw new Error(`Unsupported avatar image format: ${entry.mime}`)
-      const fileName = `avatar-${st}.${ext}`
+      const fileName = avatarFileName(`avatar-${st}`, ext, entry.bytes)
       await writeFile(path.join(dir, fileName), entry.bytes)
-      written.add(fileName)
       stateFiles[st] = fileName
     }
     let rigFile: string | undefined
@@ -2865,24 +2853,16 @@ export class BotStorage {
         }
         const ext = PACK_AVATAR_EXT[entry.mime]
         if (!ext) throw new Error(`Unsupported avatar rig sprite format: ${entry.mime}`)
-        const localName = `avatar-rig-${idx++}.${ext}`
+        const localName = avatarFileName(`avatar-rig-${idx++}`, ext, entry.bytes)
         await writeFile(path.join(dir, localName), entry.bytes)
-        written.add(localName)
         assetMap[rel] = localName
         rigAssets.push(localName)
       }
       const rewritten = rewriteAvatarRigAssets(rigBundle.rig, assetMap)
       const rigJson = Buffer.from(JSON.stringify(rewritten), 'utf8')
       if (rigJson.byteLength <= AVATAR_RIG_MAX_BYTES) {
-        rigFile = 'avatar-rig.json'
+        rigFile = avatarFileName('avatar-rig', 'json', rigJson)
         await writeFile(path.join(dir, rigFile), rigJson)
-        written.add(rigFile)
-      }
-    }
-    const existing = await readdir(dir).catch(() => [])
-    for (const name of existing) {
-      if ((name.startsWith('avatar.') || name.startsWith('avatar-')) && !written.has(name)) {
-        await rm(path.join(dir, name), { force: true }).catch(() => {})
       }
     }
     return {
@@ -2909,61 +2889,39 @@ export class BotStorage {
     }
   }
 
-  /** Loads the Home Host local dispatch ledger and offline pending queue. */
+  /** The open and recent requests, as `requests.load` gives them with where older ones go on. */
   async loadRequests(): Promise<BotRequest[]> {
-    const text = await readText(this.requestsFile)
-    if (text === null) return []
-    const ledger = parseLedger(text, 'requests')
-    const damaged: unknown[] = []
-    const requests = readRecords(ledger?.requests ?? [], parseRequest, damaged)
-    if (!ledger || damaged.length > 0) {
-      const all = new Set(requests.map((request) => request.id))
-      await this.leaveOut(this.requestsOriginal, ledger && damaged, () =>
-        this.saveRequests(requests, all),
-      )
-    }
-    return requests
+    return (await this.requests.load()).requests
   }
 
-  /** Writes a ledger with only what read, so that the next start finds one that does. */
-  private async leaveOut(
-    original: DamagedOriginal,
-    damaged: readonly unknown[] | null,
-    save: () => Promise<void>,
-  ): Promise<void> {
-    this.workUnread = true
-    await original.found(damaged)
-    await save().catch((error: Error) =>
-      this.log('error', `Could not write a Bot ledger without its damage: ${error.message}`),
-    )
+  saveRequests(requests: readonly BotRequest[], removed?: readonly string[]): Promise<boolean> {
+    return this.requests.save(requests, removed)
   }
 
-  /** Atomically persists the dispatch ledger (keeps all active/waiting/pinned items plus up to 500 recent). */
-  async saveRequests(
+  /**
+   * Leaves what a version from before the database can go on with: each Bot's file with its newest
+   * chats, and the newest requests.
+   */
+  async leaveForOlder(
+    bots: readonly Bot[],
     requests: readonly BotRequest[],
-    pinnedIds?: ReadonlySet<string>,
+    pinned: ReadonlySet<string>,
   ): Promise<void> {
-    const active = requests.filter(
-      (r) =>
-        r.status === 'received' ||
-        r.status === 'queued' ||
-        r.status === 'waiting_host' ||
-        r.status === 'running' ||
-        r.status === 'waiting_user' ||
-        r.status === 'approval_timeout' ||
-        pinnedIds?.has(r.id) === true,
-    )
-    const activeSet = new Set(active)
-    const rest = requests
-      .filter((r) => !activeSet.has(r))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, Math.max(0, MAX_STORED_REQUESTS - active.length))
-    const kept = [...active, ...rest]
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map((r) => compactRequestForStorage(r, pinnedIds?.has(r.id) === true))
-    const payload: RequestsEnvelope = { version: 1, requests: kept }
-    await this.requestsOriginal.keep()
-    await writeFileAtomic(this.requestsFile, `${JSON.stringify(payload)}\n`)
+    try {
+      await this.requests.leaveForOlder(requests, pinned, compactRequestForStorage)
+      await Promise.all(
+        bots
+          .filter((bot) => botChats(bot).length > RECENT_CHATS)
+          .map((bot) => this.saveBotConfig(bot, OLDER_CHATS)),
+      )
+    } catch (error) {
+      this.log('warn', `Could not leave the Bots' files for older versions: ${String(error)}`)
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.records.close()
+    await this.unreadable[2].settled()
   }
 
   /** Loads in-flight @Bot handoffs persisted across host restarts. */
@@ -2972,33 +2930,44 @@ export class BotStorage {
   }
 
   /** Loads in-flight hand-offs and the latest ones that ended, the newest of those first. */
-  async loadHandoffLedger(): Promise<{
-    handoffs: BotHandoffRecord[]
-    history: BotHandoffView[]
-    requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
-  }> {
-    const text = await readText(this.handoffsFile)
-    if (text === null) return { handoffs: [], history: [], requestChildHandoffs: {} }
-    const ledger = parseLedger(text, 'handoffs')
-    const damaged: unknown[] = []
-    const handoffs = readRecords(ledger?.handoffs ?? [], parseHandoff, damaged)
-    const history = readRecords(ledger?.history ?? [], parseHandoffView, damaged)
-      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
-      .slice(0, MAX_HANDOFF_HISTORY)
-    const requestChildHandoffs: Record<string, BotChildHandoffOutcome[]> = {}
-    const children = ledger?.requestChildHandoffs ?? {}
-    if (!isRecord(children)) damaged.push(children)
-    for (const [reqId, rawOutcomes] of Object.entries(isRecord(children) ? children : {})) {
-      if (!reqId) continue
-      const outcomes = parseChildHandoffOutcomes(rawOutcomes, damaged)
-      if (outcomes.length > 0) requestChildHandoffs[reqId] = outcomes
-    }
-    if (!ledger || damaged.length > 0) {
-      await this.leaveOut(this.handoffsOriginal, ledger && damaged, () =>
-        this.saveHandoffs(handoffs, history, requestChildHandoffs),
+  async loadHandoffLedger(): Promise<HandoffLedger> {
+    const [, unreadable] = this.unreadable
+    try {
+      await unreadable.load()
+    } catch (error) {
+      this.handoffsStuck = true
+      this.log(
+        'error',
+        `Could not keep ${this.handoffsFile}, so it is not written: ${String(error)}`,
       )
     }
-    return { handoffs, history, requestChildHandoffs }
+    const text = await readText(this.handoffsFile)
+    const { ledger, left, whole } = readHandoffLedger(text, unreadable, {
+      handoff: parseHandoff,
+      view: parseHandoffView,
+      outcome: parseChildHandoffOutcome,
+    })
+    ledger.history = ledger.history
+      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
+      .slice(0, MAX_HANDOFF_HISTORY)
+    if (this.handoffsStuck) return ledger
+    try {
+      if (!whole) await unreadable.lose()
+      const { changed, finish } = await unreadable.settle(left)
+      if (!changed && whole) return ledger
+      const { handoffs, history, requestChildHandoffs } = ledger
+      const written = this.saveHandoffs(handoffs, history, requestChildHandoffs)
+      await written.then(finish, (error: unknown) =>
+        this.log('warn', `Could not write the bot handoffs ledger: ${String(error)}`),
+      )
+    } catch (error) {
+      this.handoffsStuck = true
+      this.log(
+        'error',
+        `Could not keep ${this.handoffsFile}, so it is not written: ${String(error)}`,
+      )
+    }
+    return ledger
   }
 
   /** Atomically persists in-flight @Bot handoffs ordered by creation time, and those that ended. */
@@ -3007,6 +2976,7 @@ export class BotStorage {
     history: readonly BotHandoffView[] = [],
     requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>,
   ): Promise<void> {
+    if (this.handoffsStuck) return
     const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
     const ended = [...history]
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
@@ -3019,7 +2989,6 @@ export class BotStorage {
       history: ended,
       ...(hasChildOutcomes ? { requestChildHandoffs } : {}),
     }
-    await this.handoffsOriginal.keep()
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload)}\n`)
   }
 

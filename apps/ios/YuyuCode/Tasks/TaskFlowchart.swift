@@ -570,7 +570,7 @@ private struct TaskFlowNode: View {
           .foregroundStyle(idle ? Palette.ink3 : Palette.ink)
           .lineLimit(1)
           .frame(maxWidth: .infinity, alignment: .leading)
-        TaskFlowState(view: view, facts: facts)
+        TaskFlowState(view: view, facts: facts, host: host)
       }
       .frame(height: 24)
       Text(picked(facts))
@@ -707,6 +707,7 @@ private struct TaskFlowNode: View {
 private struct TaskFlowState: View {
   let view: TaskView
   let facts: TaskStepFacts
+  let host: HostModel
 
   var body: some View {
     switch facts.state {
@@ -719,7 +720,7 @@ private struct TaskFlowState: View {
       TimelineView(.periodic(from: .now, by: 30)) { context in
         pill(.blue) {
           WaitDot(size: 5, color: Palette.primaryInk)
-          if let round = facts.round, let time = TaskWords.short(round, now: context.date) {
+          if let round = facts.round, let time = TaskWords.short(round, now: host.clock.hostTime(context.date)) {
             Text(time)
           } else {
             Text("Working")

@@ -46,7 +46,7 @@ struct ServerListView: View {
           AddServerFlow.open(in: app)
         } label: {
           Label {
-            Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
+            Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu").shown)
           } icon: {
             Image(icon: .plus)
           }

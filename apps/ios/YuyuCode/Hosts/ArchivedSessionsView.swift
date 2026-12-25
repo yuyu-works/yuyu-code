@@ -551,7 +551,7 @@ struct ArchivedSessionsView: View {
       host.unarchive(id)
     }
     exitSelection()
-    app.toast = Toast(message: String(localized: "Restored ^[\(ids.count) session](inflect: true)")) {
+    app.toast = Toast(message: String(counted: "Restored ^[\(ids.count) session](inflect: true)")) {
       for id in ids { host.archive(id) }
     }
   }

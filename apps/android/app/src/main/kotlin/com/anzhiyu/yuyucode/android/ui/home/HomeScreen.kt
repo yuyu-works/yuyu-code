@@ -121,7 +121,6 @@ import com.anzhiyu.yuyucode.android.ui.bots.PersonalAgentBadgePill
 import com.anzhiyu.yuyucode.android.ui.bots.botMotionEnabled
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
-import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
@@ -146,9 +145,9 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceD
 import com.anzhiyu.yuyucode.android.ui.common.yuyuRaised
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.rememberLazyListScrolledState
+import com.anzhiyu.yuyucode.android.ui.hosts.DamagedPairingsCard
 import com.anzhiyu.yuyucode.android.ui.hosts.PendingPairingBanner
 import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerHome
-import com.anzhiyu.yuyucode.android.ui.main.ComputerDot
 import com.anzhiyu.yuyucode.android.ui.main.pickerConnection
 import com.anzhiyu.yuyucode.android.ui.overview.computeOverviewReadyCountForNodes
 import com.anzhiyu.yuyucode.android.ui.overview.nextOverviewReadyExpiryMs
@@ -766,6 +765,10 @@ fun HomeScreen(
             item(key = "home_sidebar_sections", contentType = "home_sidebar_sections") {
                 topHeaderContent()
             }
+        }
+
+        item(key = "home_damaged_pairings", contentType = "home_damaged_pairings") {
+            DamagedPairingsCard(app.knownHostStore, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         }
 
         item(key = "home_pairing_banner", contentType = "home_pairing_banner") {
@@ -1489,7 +1492,6 @@ private fun HomeGreetingHeader(
                 reachingPairs.isNotEmpty() && chosenState == null -> {
                     val first = reachingPairs.first().second
                     val firstVisual = first.effectiveLinkVisual(nowMs)
-                    ConnectionStatusDot(state = firstVisual, size = 8.dp)
                     val reachingText = when {
                         reachingPairs.size == 1 -> {
                             if (firstVisual == HostLinkVisual.Connecting || firstVisual == HostLinkVisual.Reconnecting) {
@@ -1550,7 +1552,6 @@ private fun HomeGreetingHeader(
                     }
                     if (chosenState != null) {
                         if (hasCounts) Text("·", style = YuyuType.facts, color = colors.ink3)
-                        ComputerDot(hostState = chosenState, size = 8.dp)
                         Text(
                             text = chosenState.pickerConnection(regionSnapshot, relayMain, nowMs),
                             style = YuyuType.facts,
@@ -1802,7 +1803,6 @@ private fun HomeBotsStrip(
             if (collapsed && waitingBotsCount > 0) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable {
@@ -1811,7 +1811,6 @@ private fun HomeBotsStrip(
                         }
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                 ) {
-                    AttentionDot(size = 7.dp)
                     Text(
                         text = YuyuStrings.tf("%lld waiting", waitingBotsCount),
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
@@ -2282,11 +2281,7 @@ private fun HomeBotsStrip(
 
                 // 30-day idle Bots suggestion banner
                 if (idleBots.isNotEmpty()) {
-                    val idleLabel = if (idleBots.size == 1) {
-                        YuyuStrings.t("1 Bot idle for 30+ days")
-                    } else {
-                        YuyuStrings.tf("%d Bots idle for 30+ days", idleBots.size)
-                    }
+                    val idleLabel = YuyuStrings.tf("%d Bots idle for 30+ days", idleBots.size)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2450,11 +2445,7 @@ private fun IdleBotsCleanupSheet(
             )
 
             val deleteCount = selectedKeys.size
-            val deleteLabel = if (deleteCount == 1) {
-                YuyuStrings.t("Delete 1 selected Bot")
-            } else {
-                YuyuStrings.tf("Delete %d selected Bots", deleteCount)
-            }
+            val deleteLabel = YuyuStrings.tf("Delete %d selected Bots", deleteCount)
             val deleteInteractive = deleteCount > 0 && !working
             Surface(
                 modifier = Modifier
@@ -2688,7 +2679,7 @@ private fun HomeProjectRowItem(
         onOpenedKeyChange = onOpenedSwipeKeyChange,
         trailingActions = trailingSwipe,
         contentBackground = colors.app,
-        idleBackground = colors.app,
+        idleBackground = Color.Transparent,
         modifier = modifier,
     ) { isRevealed, close ->
         Box(
@@ -2881,19 +2872,13 @@ private fun HomeProjectSecondLine(
     val colors = Palette.colors
     when {
         visual == HostLinkVisual.Connecting -> {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                ConnectionStatusDot(state = visual, size = 7.dp)
-                Text(
-                    text = YuyuStrings.tf("Connecting to %@…", item.hostState.name),
-                    style = YuyuType.facts,
-                    color = colors.ink3,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = YuyuStrings.tf("Connecting to %@…", item.hostState.name),
+                style = YuyuType.facts,
+                color = colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         several && visual == HostLinkVisual.Offline -> {
             Text(
