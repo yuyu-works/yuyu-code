@@ -205,7 +205,7 @@ export struct TaskStepsCard {
     const pick = this.effectivePick(step);
     if (pick === undefined) return workflowCopy(this.lang).taskStepsAuto;
     const name = this.store.agentDisplayName(this.hostId, pick.agentId);
-    const modelLabel = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model);
+    const modelLabel = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model, false);
     const effortLabel = this.store.formatEffortChoiceLabel(this.hostId, pick.agentId, pick.model, pick.effort);
     const parts: string[] = [name];
     if (modelLabel !== null) parts.push(modelLabel);

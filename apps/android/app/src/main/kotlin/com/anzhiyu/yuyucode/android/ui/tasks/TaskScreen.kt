@@ -641,7 +641,7 @@ fun TaskScreen(
                 currentPin = currentView.pins[pickStep.id],
                 agents = hostUi.agents.menuAgents(),
                 agentOptions = hostUi.agentOptions,
-                formatModelLabel = hostUi::formatModelChoiceLabel,
+                formatModelLabel = { agentId, model -> hostUi.formatModelChoiceLabel(agentId, model, includeProvider = false) },
                 onSelect = { pick ->
                     pickingStepId = null
                     runTaskAction(

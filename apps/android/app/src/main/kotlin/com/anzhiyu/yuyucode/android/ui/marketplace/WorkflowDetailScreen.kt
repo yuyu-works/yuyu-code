@@ -575,7 +575,7 @@ fun WorkflowDetailScreen(
                                         val pin = entry.pins[step.id]
                                         val pinnedName = pin?.let { p ->
                                             val agName = hostUi.agents.firstOrNull { it.id == p.agentId }?.name ?: p.agentId
-                                            val modelLabel = hostUi.formatModelChoiceLabel(p.agentId, p.model)
+                                            val modelLabel = hostUi.formatModelChoiceLabel(p.agentId, p.model, includeProvider = false)
                                             val effortLabel = hostUi.formatEffortChoiceLabel(p.agentId, p.model, p.effort)
                                             listOfNotNull(agName, modelLabel, effortLabel).joinToString(" · ")
                                         } ?: YuyuStrings.t("Auto pick")

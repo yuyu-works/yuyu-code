@@ -586,11 +586,12 @@ data class HostUiState(
             for (entry in candidates) {
                 val encoded = AgentProviderRouting.encodeProviderModelChoice(bound.provider.id, entry.id)
                 val display = AgentProviderRouting.displayModelName(entry.id, entry.name)
+                val provName = bound.provider.name.trim()
                 add(
                     ConfigOption.Choice(
                         value = encoded,
-                        name = "$display · ${bound.provider.name}",
-                        description = bound.provider.name,
+                        name = if (provName.isNotEmpty()) "$provName · $display" else display,
+                        description = provName.takeIf { it.isNotEmpty() },
                     ),
                 )
             }
@@ -614,7 +615,11 @@ data class HostUiState(
     }
 
     /** Formats a stored model value (official id or `kettu-provider:...`) for display. */
-    fun formatModelChoiceLabel(agentId: String, rawValue: String?): String? {
+    fun formatModelChoiceLabel(
+        agentId: String,
+        rawValue: String?,
+        includeProvider: Boolean = true,
+    ): String? {
         val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val listed = agentOptions
             .firstOrNull { it.agentId == agentId }
@@ -635,7 +640,7 @@ data class HostUiState(
                 prov?.models?.firstOrNull { it.id == modelId }?.name,
             )
             val provName = prov?.name?.trim()?.takeIf { it.isNotEmpty() }
-            return if (provName != null) "$display · $provName" else display
+            return if (includeProvider && provName != null) "$provName · $display" else display
         }
         return trimmed
     }

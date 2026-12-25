@@ -141,7 +141,7 @@ export struct WorkflowDetailPage {
     if (pick === undefined) return workflowCopy(this.lang).taskStepsAuto;
     const agName = this.store.agentDisplayName(this.hostId, pick.agentId);
     const parts: string[] = [agName];
-    const modelLabel = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model);
+    const modelLabel = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model, false);
     if (modelLabel !== null) parts.push(modelLabel);
     const effortLabel = this.store.formatEffortChoiceLabel(this.hostId, pick.agentId, pick.model, pick.effort);
     if (effortLabel !== null) parts.push(effortLabel);

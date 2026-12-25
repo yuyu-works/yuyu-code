@@ -68,7 +68,7 @@ export struct TaskTimeline {
     const parts: string[] = [];
     if (r.by !== undefined) {
       parts.push(this.store.agentDisplayName(this.hostId, r.by.agentId));
-      const modelLabel = this.store.formatModelChoiceLabel(this.hostId, r.by.agentId, r.by.model);
+      const modelLabel = this.store.formatModelChoiceLabel(this.hostId, r.by.agentId, r.by.model, false);
       if (modelLabel !== null) parts.push(modelLabel);
       const effortLabel = this.store.formatEffortChoiceLabel(
         this.hostId,

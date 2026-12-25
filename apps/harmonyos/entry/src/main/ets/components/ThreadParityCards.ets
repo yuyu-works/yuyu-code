@@ -832,6 +832,7 @@ export struct StepCheckCard {
       item.model,
       this.agentOptions,
       this.providers,
+      false,
     );
     const effortLabel = formatEffortChoiceLabel(
       item.agentId,

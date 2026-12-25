@@ -270,6 +270,7 @@ export struct TaskFlowchart {
           this.hostId,
           facts.pick.agentId,
           facts.pick.model,
+          false,
         );
         if (modelLabel !== null) {
           return `${name} · ${modelLabel}`;

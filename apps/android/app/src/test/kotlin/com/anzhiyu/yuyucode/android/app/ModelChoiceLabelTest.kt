@@ -82,7 +82,8 @@ class ModelChoiceLabelTest {
         val encodedDeleted = AgentProviderRouting.encodeProviderModelChoice("prov-removed", "deepseek-reasoner")
 
         val activeLabel = state.formatModelChoiceLabel("claude-code", encodedActive)
-        assertEquals("DeepSeek V3 · DeepSeek", activeLabel)
+        assertEquals("DeepSeek · DeepSeek V3", activeLabel)
+        assertEquals("DeepSeek V3", state.formatModelChoiceLabel("claude-code", encodedActive, includeProvider = false))
         assertNotNull(activeLabel)
         assertFalse(activeLabel!!.contains("kettu-provider:"))
 
@@ -130,8 +131,8 @@ class ModelChoiceLabelTest {
 
         val formatted = state.formatProviderChoicesInText(raw)
         assertEquals(
-            "Claude Code with \"DeepSeek V3 · DeepSeek\" is not in this task's Auto candidate pool " +
-                "(allowed: claude-code:DeepSeek V3 · DeepSeek, opencode:qwen-max).",
+            "Claude Code with \"DeepSeek · DeepSeek V3\" is not in this task's Auto candidate pool " +
+                "(allowed: claude-code:DeepSeek · DeepSeek V3, opencode:qwen-max).",
             formatted,
         )
         assertFalse(formatted.contains("kettu-provider:"))
@@ -177,27 +178,27 @@ class ModelChoiceLabelTest {
         val dollarToken = AgentProviderRouting.encodeProviderModelChoice("prov-dollar", "m1")
 
         assertEquals(
-            "DeepSeek V3 · DeepSeek不在候选池中",
+            "DeepSeek · DeepSeek V3不在候选池中",
             state.formatProviderChoicesInText("${active}不在候选池中"),
         )
         assertEquals(
-            "\u201CDeepSeek V3 · DeepSeek\u201D不在候选池中",
+            "\u201CDeepSeek · DeepSeek V3\u201D不在候选池中",
             state.formatProviderChoicesInText("\u201C${active}\u201D不在候选池中"),
         )
         assertEquals(
-            "（可用：DeepSeek V3 · DeepSeek，qwen-max）",
+            "（可用：DeepSeek · DeepSeek V3，qwen-max）",
             state.formatProviderChoicesInText("（可用：${active}，${deleted}）"),
         )
         assertEquals(
-            "可用：DeepSeek V3 · DeepSeek、qwen-max。",
+            "可用：DeepSeek · DeepSeek V3、qwen-max。",
             state.formatProviderChoicesInText("可用：${active}、${deleted}。"),
         )
         assertEquals(
-            "[DeepSeek V3 · DeepSeek] {qwen-max} `DeepSeek V3 · DeepSeek`",
+            "[DeepSeek · DeepSeek V3] {qwen-max} `DeepSeek · DeepSeek V3`",
             state.formatProviderChoicesInText("[$active] {$deleted} `$active`"),
         )
         assertEquals(
-            "DeepSeek V3 · DeepSeekqwen-max",
+            "DeepSeek · DeepSeek V3qwen-max",
             state.formatProviderChoicesInText("$active$deleted"),
         )
         assertEquals(
@@ -205,7 +206,7 @@ class ModelChoiceLabelTest {
             state.formatProviderChoicesInText("($complex.) $complex: $complex! $complex?"),
         )
         assertEquals(
-            "Using Model${'$'}&Pro · Pay${'$'}1.",
+            "Using Pay${'$'}1 · Model${'$'}&Pro.",
             state.formatProviderChoicesInText("Using $dollarToken."),
         )
     }
