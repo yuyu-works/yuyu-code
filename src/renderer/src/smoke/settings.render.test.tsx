@@ -147,7 +147,7 @@ describe.each(['en', 'zh-CN'] as const)(
       try {
         const view = render(<SettingsContent />, guard.rootOptions)
         const expectedBySection = [
-          ['appearance', ['zoom', 'text-size', 'code-size', 'terminal-size']],
+          ['appearance', ['ui-size', 'zoom', 'text-size', 'code-size', 'terminal-size']],
           [
             'agents',
             ['started-working', 'started-reports', 'started-unarchived', 'routine-pause-percent'],
@@ -192,6 +192,8 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'general.marketplace-catalog',
   'conversation.restore-attachments-on-cancel',
   'appearance.sidebar-remoteDesktop',
+  'appearance.sidebar-plugin-pages',
+  'appearance.toolbar-plugin-buttons',
   'account.plan',
   'account.devices',
   'account.storage',

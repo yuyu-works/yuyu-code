@@ -2135,28 +2135,18 @@ private fun WelcomeStepComputers(
                                     } else {
                                         YuyuStrings.t("Kettu app")
                                     }
-                                    Row(
-                                        verticalAlignment = if (state == AccountComputer.State.RemoteOff) Alignment.Top else Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        ConnectionStatusDot(
-                                            state = if (online) HostLinkVisual.Online else HostLinkVisual.Offline,
-                                            size = 6.dp,
-                                            modifier = if (state == AccountComputer.State.RemoteOff) Modifier.padding(top = 6.dp) else Modifier,
-                                        )
-                                        Text(
-                                            text = when (state) {
-                                                is AccountComputer.State.Connect, is AccountComputer.State.Added ->
-                                                    "${YuyuStrings.t("Online")} · $kindText"
-                                                AccountComputer.State.RemoteOff -> remoteOffNote()
-                                                is AccountComputer.State.Offline -> offlineStatus(state)
-                                            },
-                                            style = YuyuType.facts,
-                                            color = colors.ink3,
-                                            maxLines = if (state == AccountComputer.State.RemoteOff) 4 else 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    Text(
+                                        text = when (state) {
+                                            is AccountComputer.State.Connect, is AccountComputer.State.Added ->
+                                                "${YuyuStrings.t("Online")} · $kindText"
+                                            AccountComputer.State.RemoteOff -> remoteOffNote()
+                                            is AccountComputer.State.Offline -> offlineStatus(state)
+                                        },
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                        maxLines = if (state == AccountComputer.State.RemoteOff) 4 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 if (state is AccountComputer.State.Added) {
                                     YuyuTag(

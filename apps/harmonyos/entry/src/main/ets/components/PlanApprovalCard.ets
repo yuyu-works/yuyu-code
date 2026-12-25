@@ -5,10 +5,13 @@ import {
   diffPlanLines,
   parseMarkdown,
   permissionAllows,
+  permissionOpenKey,
   planBuildOptions,
   planDiffStats,
   planFeedbackOption,
   preferredPlanOptionId,
+  SIGHT_STEPS,
+  TargetSight,
   wordedText,
 } from '@yuyu/kit';
 import type { PermissionOption, PermissionRequest, PlanDiffLine } from '@yuyu/kit';
@@ -27,7 +30,7 @@ import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 @Component
 export struct PlanApprovalCard {
-  @Prop request: PermissionRequest;
+  @Prop @Watch('syncSight') request: PermissionRequest;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
@@ -40,6 +43,7 @@ export struct PlanApprovalCard {
   @State fullPlanOpen: boolean = false;
   @State expandedSettled: boolean = false;
   @State private pendingRev: number = 0;
+  private sight: TargetSight = new TargetSight();
   private pending: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingRev++;
   });
@@ -52,6 +56,12 @@ export struct PlanApprovalCard {
 
   aboutToDisappear(): void {
     this.pending.dispose();
+    this.sight.forget();
+  }
+
+  syncSight(): void {
+    if (this.request.resolvedOptionId !== undefined) this.sight.forget();
+    else this.sight.sync(permissionOpenKey(this.request), true);
   }
 
   private isBusy(): boolean {
@@ -255,6 +265,7 @@ export struct PlanApprovalCard {
         .alignItems(HorizontalAlign.Start)
         .padding(16);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
     }
@@ -489,6 +500,12 @@ export struct PlanApprovalCard {
       .backgroundColor(this.palette.planPaper)
       .borderRadius(16)
       .border({ width: 1, color: this.palette.attRing })
+      .onAreaChange((_old: Area, next: Area): void => {
+        this.sight.setCardHeight(Number(next.height));
+      })
+      .onVisibleAreaChange(SIGHT_STEPS, (_visible: boolean, part: number): void => {
+        this.sight.report(permissionOpenKey(this.request), part, true);
+      })
       .bindSheet($$this.fullPlanOpen, this.FullPlanSheet, {
         height: SheetSize.LARGE,
         dragBar: true,

@@ -8,6 +8,7 @@ import {
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   Delete02Icon,
+  Flag02Icon,
   InformationCircleIcon,
   MoreHorizontalIcon,
   PuzzleIcon,
@@ -15,7 +16,9 @@ import {
   Upload01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { authorLinks, sameLink } from '@shared/listing-links'
 import { hasPermission, PLUGIN_FORMAT, pluginState } from '@shared/plugins'
+import { MARKETPLACE_REPORT } from '@shared/yuyu/features'
 import type { InstalledYuyuPlugin, PluginContents } from '@shared/plugins'
 import { communityName, type CommunityItem } from '@shared/market-community'
 import { toHandle, type MarketListing } from '@shared/market-publish'
@@ -44,13 +47,15 @@ import {
   pluginBusy,
   reloadPlugin,
   rollBackPlugin,
-  setPluginOn,
   uninstallPlugin,
 } from './plugin-actions'
+import { AllowanceSection } from './plugin-allowances'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
+import { PluginNeededBy } from './plugin-needs'
 import { RemovesList } from './uninstall-parts'
 import { usePluginRemovedRows } from './uninstall-rows'
 import { openPluginPage } from './plugin-landing'
+import { usePluginSwitch } from './plugin-recall-hooks'
 import { PluginStateMark } from './plugin-state'
 import {
   openPlugin,
@@ -66,6 +71,7 @@ import {
   SCRIPT_ICON,
   addsRows,
   addsTags,
+  heldWords,
   contentsRows,
   permissionRows,
   pluginTitle,
@@ -74,6 +80,7 @@ import {
 } from './plugin-model'
 import { openPublishFolder } from './publish-flow'
 import { usePublishedStore } from './published-hooks'
+import { ReportDialog } from './report-dialog'
 import { ItemFactsStrip } from './item-page-parts'
 import { ExternalLink } from './parts'
 import { InstalledCheck, ItemRow } from './rows'
@@ -116,12 +123,11 @@ export function PluginTags({ tags, limit }: { tags: PluginTag[]; limit?: number 
 
 /** "<version> asks for more", the mark of an update that waits for the user. */
 function AsksForMore({ plugin }: { plugin: InstalledYuyuPlugin }) {
-  const { t } = useTranslation('marketplace')
-  const version = plugin.held?.version
+  useTranslation('marketplace')
   return (
     <span className="k-plug-asks">
       <Icon icon={Alert02Icon} size={11} />
-      {version ? t('plugin.row.asksForMore', { version }) : t('plugin.row.asksForMoreNoVersion')}
+      {heldWords(plugin).title}
     </span>
   )
 }
@@ -140,6 +146,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledYuyuPlugin }) 
   const { contents } = plugin
   const title = pluginTitle(contents, locale)
   const busy = useBusy(pluginBusy(plugin.id))
+  const { setOn, dialog } = usePluginSwitch(plugin)
   const state = pluginState(plugin)
   const path = plugin.source.kind === 'local' ? homeShort(plugin.source.path) : null
   const tools = hasPermission(contents.permissions, 'tools') ? contents.tools.length : 0
@@ -216,7 +223,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledYuyuPlugin }) 
               label={t('listing.switch', { name: title })}
               checked={plugin.enabled}
               disabled={busy || offline}
-              onChange={(on) => void setPluginOn(scope, plugin, on)}
+              onChange={setOn}
             />
           </>
         }
@@ -224,6 +231,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledYuyuPlugin }) 
       {plugin.held && (
         <PluginUpdateDialog plugin={plugin} open={updating} onOpenChange={setUpdating} />
       )}
+      {dialog}
     </>
   )
 }
@@ -232,9 +240,12 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledYuyuPlugin }) 
 export function PluginControls({
   plugin,
   onRemoved,
+  share,
 }: {
   plugin: InstalledYuyuPlugin
   onRemoved: () => void
+  /** Copy link, right before the menu as on every listing's page. */
+  share?: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -245,10 +256,18 @@ export function PluginControls({
   const publishedStore = usePublishedStore()
   const published = publishedStore((s) => s.published)
   const [removing, setRemoving] = useState(false)
+  const [reporting, setReporting] = useState(false)
+  // A host older than recalls reports a listing only.
+  const canReport =
+    MARKETPLACE_REPORT &&
+    !cloudOff &&
+    (plugin.source.kind === 'kettu' || plugin.recall !== undefined)
   const title = pluginTitle(plugin.contents, currentLocale())
   const busy = useBusy(pluginBusy(plugin.id))
+  const { setOn, dialog } = usePluginSwitch(plugin)
   const rollBackTo = plugin.previous?.version
-  const localPath = plugin.source.kind === 'local' ? plugin.source.path : null
+  // One added from a .zip is no plugin its user develops: nothing to publish or load again.
+  const localPath = plugin.source.kind === 'local' && plugin.development ? plugin.source.path : null
   const isPublished = Boolean(
     localPath &&
     (Object.values(published?.origins ?? {}).some((origin) => origin.path === localPath) ||
@@ -284,24 +303,32 @@ export function PluginControls({
         label={t('listing.switch', { name: title })}
         checked={plugin.enabled}
         disabled={busy || offline}
-        onChange={(on) => void setPluginOn(scope, plugin, on)}
+        onChange={setOn}
       />
+      {share}
       <Dropdown
         align="end"
         items={[
-          plugin.source.kind === 'local'
-            ? {
-                label: t('plugin.menu.reload'),
-                icon: ArrowReloadHorizontalIcon,
-                disabled: busy || offline,
-                onSelect: () => void reloadPlugin(scope, plugin),
-              }
-            : {
-                label: busy ? t('updates.checking') : t('plugin.menu.checkUpdates'),
-                icon: ArrowReloadHorizontalIcon,
-                disabled: busy || offline,
-                onSelect: handleCheckUpdates,
-              },
+          ...(localPath
+            ? [
+                {
+                  label: t('plugin.menu.reload'),
+                  icon: ArrowReloadHorizontalIcon,
+                  disabled: busy || offline,
+                  onSelect: () => void reloadPlugin(scope, plugin),
+                },
+              ]
+            : []),
+          ...(plugin.source.kind !== 'local'
+            ? [
+                {
+                  label: busy ? t('updates.checking') : t('plugin.menu.checkUpdates'),
+                  icon: ArrowReloadHorizontalIcon,
+                  disabled: busy || offline,
+                  onSelect: handleCheckUpdates,
+                },
+              ]
+            : []),
           ...(plugin.previous
             ? [
                 {
@@ -311,6 +338,16 @@ export function PluginControls({
                   icon: Undo02Icon,
                   disabled: busy || offline,
                   onSelect: () => void rollBackPlugin(scope, plugin),
+                },
+              ]
+            : []),
+          ...(canReport
+            ? [
+                {
+                  label: t('redesign.item.reportProblem'),
+                  icon: Flag02Icon,
+                  disabled: offline,
+                  onSelect: () => setReporting(true),
                 },
               ]
             : []),
@@ -342,6 +379,8 @@ export function PluginControls({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
+      {dialog}
+      <ReportDialog plugin={plugin} open={reporting} onOpenChange={setReporting} />
     </>
   )
 }
@@ -371,7 +410,12 @@ export function PluginUninstallDialog({
         kind: t('kind.plugin'),
         host: resolveHostLabel(scope.hostId),
       })}
-      note={<RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />}
+      note={
+        <>
+          <PluginNeededBy plugin={plugin} />
+          <RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />
+        </>
+      }
       confirm={t('get.uninstall.confirm')}
       action={async () => {
         await uninstallPlugin(scope, plugin, { undoable: true })
@@ -383,9 +427,12 @@ export function PluginUninstallDialog({
 
 /** "In this plugin": one row for each item the package holds, clickable when installed. */
 export function PluginItemsSection({
+  heading,
   rows,
   resolveOpen,
 }: {
+  /** What it says in place of "In this plugin". */
+  heading?: string
   rows: PluginItemRow[]
   resolveOpen?: (row: PluginItemRow) => (() => void) | null
 }) {
@@ -394,7 +441,7 @@ export function PluginItemsSection({
   return (
     <section className="k-plug-sec">
       <h3>
-        {t('plugin.item.heading')}
+        {heading ?? t('plugin.item.heading')}
         <span className="k-plug-sec__count">{rows.length}</span>
       </h3>
       <div className="k-mkt-list">
@@ -571,7 +618,8 @@ export function PluginInstalledSide({ plugin }: { plugin: InstalledYuyuPlugin })
 
 /**
  * The facts of an installed plugin, as its listing has them: its version,
- * where it is from, its license, whether it runs a script and the format it is in.
+ * where it is from, its license, whether it runs a script, the format it is in and the links its
+ * author filled in.
  */
 function installedSide(
   plugin: InstalledYuyuPlugin,
@@ -615,16 +663,19 @@ function installedSide(
     label: t('plugin.side.format'),
     value: t('plugin.side.formatValue', { version: PLUGIN_FORMAT }),
   })
-  if (contents.homepage) {
-    rows.push({
-      label: t('listing.side.website'),
-      value: <ExternalLink href={contents.homepage} />,
-    })
+  const { homepage, repository, feedback } = authorLinks(contents)
+  // "From" links the address it was installed from already.
+  const shown = (link: string) => source.kind === 'github' && sameLink(source.url, link)
+  if (homepage && !shown(homepage)) {
+    rows.push({ label: t('listing.side.website'), value: <ExternalLink href={homepage} /> })
   }
-  if (contents.repository && contents.repository !== contents.homepage) {
+  if (repository && !shown(repository)) {
+    rows.push({ label: t('listing.side.repository'), value: <ExternalLink href={repository} /> })
+  }
+  if (feedback) {
     rows.push({
-      label: t('listing.side.repository'),
-      value: <ExternalLink href={contents.repository} />,
+      label: t('itemPage.v5.facts.feedback'),
+      value: <ExternalLink href={feedback} />,
     })
   }
   return rows
@@ -787,6 +838,7 @@ export function PluginListingBody({
     return (
       <>
         <PluginItemsSection rows={contentsRows(plugin.contents)} />
+        <AllowanceSection allows={plugin.contents.allows} />
         <PluginRunsSection contents={plugin.contents} />
       </>
     )

@@ -3,10 +3,11 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // current color mode (the package's image for that mode, else the interface drawn in its colors),
 // publisher-zero meta, mode filter chips, and the dashed "Make your own" card at the end.
 
+import { useListingText } from './use-item-text'
 import { useMemo, useRef, type KeyboardEvent } from 'react'
 import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { communityName, type CommunityItem } from '@shared/market-community'
+import { type CommunityItem } from '@shared/market-community'
 import { resolveThemeColors } from '@shared/theme-style'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
@@ -21,8 +22,10 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { BUILTIN_COLORS, themeColors } from '@renderer/features/settings/theme-colors'
+import { toast } from '@renderer/components/ui/toast'
+import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useThemesStore } from '@renderer/stores/themes'
+import { chooseTheme, useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
 import {
   buildThemesGalleryModel,
@@ -33,6 +36,7 @@ import {
 } from './discover-model'
 import { GetPill } from './discover-views'
 import { useInstallsLabel } from './hooks'
+import { MarketCardPart } from './item-parts'
 import { PublisherField } from './market-card'
 import { itemKey } from './model'
 import { MarketPagination } from './pagination'
@@ -40,6 +44,7 @@ import { useMarketPagination } from './pagination-model'
 import { askAgent } from './published-model'
 import { SummaryContrastBadge } from './theme-cards'
 import { useMarketplaceThemeAction } from './theme-hooks'
+import { UseHerePill } from './theme-use-here'
 import { useColorMode, useFirstLoadable, useThemePreviewImages } from './theme-preview-image'
 
 interface MiniPalette {
@@ -203,8 +208,7 @@ function BuiltinThemeGalleryCard() {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const themesState = useThemesStore((s) => s.state)
-  const active =
-    scope.hostId === null && themesState.chosen === BUILTIN_THEME_ID && !themesState.failed
+  const active = themesState.chosen === BUILTIN_THEME_ID && !themesState.failed
   const effectiveTheme = resolveEffectiveTheme(themesState, BUILTIN_THEME_ID)
   const colorMode = useColorMode()
   const open = () =>
@@ -213,45 +217,79 @@ function BuiltinThemeGalleryCard() {
       tab: 'themes',
     })
 
-  return (
-    <article
-      className="mk4-tc"
-      data-inuse={active ? '' : undefined}
-      role="link"
-      tabIndex={0}
+  const picture = (
+    <ThemeGalleryPreview modes={['light', 'dark']} fullTheme={effectiveTheme} mode={colorMode} />
+  )
+  const remote = scope.hostId !== null
+  const button = remote ? (
+    <UseHerePill
+      action={{
+        inUse: active,
+        canUseHere: true,
+        busy: null,
+        useTheme: () =>
+          chooseTheme(BUILTIN_THEME_ID).catch((error: unknown) => {
+            toast(errorMessage(error), undefined, { tone: 'warning' })
+          }),
+      }}
+      name={PRODUCT_NAME}
+      onOpen={open}
+    />
+  ) : active ? (
+    <span className="mk4-inuse">
+      <Icon icon={Tick02Icon} size={14} />
+      <span>{t('themes.inUse')}</span>
+    </span>
+  ) : (
+    <GetPill
+      state="done"
+      label={t('listing.installed')}
+      ariaLabel={t('mcp.openNamed', { name: PRODUCT_NAME })}
       onClick={open}
-      onKeyDown={cardKeyDown(open)}
+    />
+  )
+
+  return (
+    <MarketCardPart
+      kind="theme"
+      kindName={null}
+      name={PRODUCT_NAME}
+      publisher={PRODUCT_NAME}
+      verified
+      description={null}
+      fact={t('themes.gallery.builtInFact')}
+      used={active}
+      picture={picture}
+      action={button}
+      onOpen={open}
     >
-      <ThemeGalleryPreview modes={['light', 'dark']} fullTheme={effectiveTheme} mode={colorMode} />
-      <div className="mk4-tc__b">
-        <div className="mk4-tc__id">
-          <div className="mk4-tc__n">{PRODUCT_NAME}</div>
-          <div className="mk4-tc__m">
-            <PublisherField name={PRODUCT_NAME} verified size={12} />
-            <span> · {t('themes.gallery.builtInFact')}</span>
+      <article
+        className="mk4-tc"
+        data-inuse={active ? '' : undefined}
+        role="link"
+        tabIndex={0}
+        onClick={open}
+        onKeyDown={cardKeyDown(open)}
+      >
+        {picture}
+        <div className="mk4-tc__b">
+          <div className="mk4-tc__id">
+            <div className="mk4-tc__n">{PRODUCT_NAME}</div>
+            <div className="mk4-tc__m">
+              <PublisherField name={PRODUCT_NAME} verified size={12} />
+              <span> · {t('themes.gallery.builtInFact')}</span>
+            </div>
+          </div>
+          <div
+            className="mk4-tc__act"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {button}
           </div>
         </div>
-        <div
-          className="mk4-tc__act"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          {active ? (
-            <span className="mk4-inuse">
-              <Icon icon={Tick02Icon} size={14} />
-              <span>{t('themes.inUse')}</span>
-            </span>
-          ) : (
-            <GetPill
-              state="done"
-              label={t('listing.installed')}
-              ariaLabel={t('mcp.openNamed', { name: PRODUCT_NAME })}
-              onClick={open}
-            />
-          )}
-        </div>
-      </div>
-    </article>
+      </article>
+    </MarketCardPart>
   )
 }
 
@@ -262,9 +300,8 @@ function MarketplaceThemeGalleryCard({
   item: CommunityItem
   modes: readonly ('light' | 'dark')[]
 }) {
-  const { t, i18n } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const name = communityName(item, i18n.language)
+  const { t } = useTranslation('marketplace')
+  const { name } = useListingText(item)
   const publisher = formatPublisherLabel(item.handle, item.official)
   const installsLabel = useInstallsLabel()
   const action = useMarketplaceThemeAction(item.id, name)
@@ -289,87 +326,102 @@ function MarketplaceThemeGalleryCard({
   const hasLight = modes.includes('light')
   const hasDark = modes.includes('dark')
   const fact =
-    hasLight && !hasDark
-      ? t('themes.gallery.lightOnly')
-      : !hasLight && hasDark
-        ? t('themes.gallery.darkOnly')
-        : item.installs !== null && item.installs > 0
-          ? installsLabel(item.installs)
-          : t('themes.gallery.lightAndDarkFact')
+    action.hostName !== null && action.installed
+      ? t('themes.installedOnHost', { host: action.hostName })
+      : hasLight && !hasDark
+        ? t('themes.gallery.lightOnly')
+        : !hasLight && hasDark
+          ? t('themes.gallery.darkOnly')
+          : item.installs !== null && item.installs > 0
+            ? installsLabel(item.installs)
+            : t('themes.gallery.lightAndDarkFact')
+
+  const picture = (
+    <ThemeGalleryPreview
+      images={previewImages}
+      modes={modes}
+      lightColors={lightColors}
+      darkColors={darkColors}
+      fullTheme={installedTheme}
+      mode={colorMode}
+    />
+  )
+  const button =
+    action.hostName !== null ? (
+      <UseHerePill action={action} name={name} onOpen={open} />
+    ) : action.inUse ? (
+      <span className="mk4-inuse">
+        <Icon icon={Tick02Icon} size={14} />
+        <span>{t('themes.inUse')}</span>
+      </span>
+    ) : action.updateVersion ? (
+      <GetPill
+        state={action.busy === 'update' ? 'busy' : 'update'}
+        label={action.busy === 'update' ? t('row.updating') : t('themes.update')}
+        ariaLabel={t('row.action', { action: t('themes.update'), name })}
+        onClick={() => void action.install({ update: true })}
+      />
+    ) : action.installed ? (
+      <GetPill
+        state={action.busy === 'use' ? 'busy' : 'install'}
+        label={t('get.verb.use')}
+        ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+        onClick={() => void action.useTheme()}
+      />
+    ) : (
+      <GetPill
+        state={action.busy === 'install' ? 'busy' : 'install'}
+        label={action.busy === 'install' ? t('row.installing') : t('get.verb.use')}
+        ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+        onClick={() => void action.install()}
+      />
+    )
 
   return (
     <>
-      <article
-        className="mk4-tc"
-        data-inuse={action.inUse ? '' : undefined}
-        role="link"
-        tabIndex={0}
-        onClick={open}
-        onKeyDown={cardKeyDown(open)}
+      <MarketCardPart
+        kind="theme"
+        kindName={null}
+        name={name}
+        publisher={publisher}
+        verified={item.official}
+        description={null}
+        fact={fact}
+        used={action.inUse}
+        picture={picture}
+        action={button}
+        onOpen={open}
       >
-        <ThemeGalleryPreview
-          images={previewImages}
-          modes={modes}
-          lightColors={lightColors}
-          darkColors={darkColors}
-          fullTheme={installedTheme}
-          mode={colorMode}
-        />
-        <div className="mk4-tc__b">
-          <div className="mk4-tc__id">
-            <div className="mk4-tc__n">
-              <span title={name}>{name}</span>
-              <SummaryContrastBadge contrast={summary?.contrast} />
+        <article
+          className="mk4-tc"
+          data-inuse={action.inUse ? '' : undefined}
+          role="link"
+          tabIndex={0}
+          onClick={open}
+          onKeyDown={cardKeyDown(open)}
+        >
+          {picture}
+          <div className="mk4-tc__b">
+            <div className="mk4-tc__id">
+              <div className="mk4-tc__n">
+                <span title={name}>{name}</span>
+                <SummaryContrastBadge contrast={summary?.contrast} />
+              </div>
+              <div className="mk4-tc__m">
+                <PublisherField name={publisher} verified={item.official} size={12} />
+                <span> · {fact}</span>
+              </div>
             </div>
-            <div className="mk4-tc__m">
-              <PublisherField name={publisher} verified={item.official} size={12} />
-              <span> · {fact}</span>
+            <div
+              className="mk4-tc__act"
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
+            >
+              {button}
             </div>
           </div>
-          <div
-            className="mk4-tc__act"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            {action.inUse ? (
-              <span className="mk4-inuse">
-                <Icon icon={Tick02Icon} size={14} />
-                <span>{t('themes.inUse')}</span>
-              </span>
-            ) : action.updateVersion ? (
-              <GetPill
-                state={action.busy === 'update' ? 'busy' : 'update'}
-                label={action.busy === 'update' ? t('row.updating') : t('themes.update')}
-                ariaLabel={t('row.action', { action: t('themes.update'), name })}
-                onClick={() => void action.install({ update: true })}
-              />
-            ) : action.installed ? (
-              scope.hostId === null ? (
-                <GetPill
-                  state={action.busy === 'use' ? 'busy' : 'install'}
-                  label={t('get.verb.use')}
-                  ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
-                  onClick={() => void action.useTheme()}
-                />
-              ) : (
-                <GetPill
-                  state="done"
-                  label={t('listing.installed')}
-                  ariaLabel={t('mcp.openNamed', { name })}
-                  onClick={open}
-                />
-              )
-            ) : (
-              <GetPill
-                state={action.busy === 'install' ? 'busy' : 'install'}
-                label={action.busy === 'install' ? t('row.installing') : t('get.verb.use')}
-                ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
-                onClick={() => void action.install()}
-              />
-            )}
-          </div>
-        </div>
-      </article>
+        </article>
+      </MarketCardPart>
       {action.conflictDialog}
     </>
   )
@@ -441,6 +493,7 @@ export function ThemesGalleryView({
   )
 
   const pager = useMarketPagination({
+    list: 'themes',
     scopeKey: `${mode}|${sort}`,
     entries: model.entries,
     totalCount: model.totalCount,

@@ -143,11 +143,7 @@ internal fun NewSessionComputerSheet(
         ) {
             SheetHeaderRow(
                 title = YuyuStrings.t("Computer"),
-                note = if (pairedHosts.size == 1) {
-                    YuyuStrings.t("1 computer")
-                } else {
-                    YuyuStrings.tf("%lld computers", pairedHosts.size)
-                },
+                note = YuyuStrings.tf("%lld computers", pairedHosts.size),
                 onClose = onDismiss,
             )
 
@@ -612,11 +608,7 @@ internal fun NewSessionAgentSheet(
         ) {
             SheetHeaderRow(
                 title = YuyuStrings.t("Agent"),
-                note = if (allListed.size == 1) {
-                    YuyuStrings.tf("1 agent on %@", hostState.name)
-                } else {
-                    YuyuStrings.tf("%lld agents on %@", allListed.size, hostState.name)
-                },
+                note = YuyuStrings.tf("%lld agents on %@", allListed.size, hostState.name),
                 onClose = onDismiss,
             )
 

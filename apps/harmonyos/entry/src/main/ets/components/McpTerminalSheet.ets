@@ -2,8 +2,17 @@
 // Supports Turn On (plan + file diff preview), Turn Off (restore plan), Drift Resolution, and Backups Restore.
 
 import { pasteboard } from '@kit.BasicServicesKit';
-import { mcpTerminalSwitchDisabled, terminalTargetDisplayName } from '@yuyu/kit';
+import {
+  areMcpDriftsDecided,
+  firstMcpDriftChoices,
+  isMcpDriftReadable,
+  mcpSpecCommandLine,
+  mcpTerminalSwitchDisabled,
+  terminalTargetDisplayName,
+} from '@yuyu/kit';
 import type {
+  McpDriftChoice,
+  McpLibraryServer,
   McpTerminalBackup,
   McpTerminalDrift,
   McpTerminalFileChange,
@@ -19,15 +28,11 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
+import { MarketRadioDot } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import { mcpBackupSummaryText } from '../yuyu/YuyuServerCopy';
 
 export type McpTerminalSheetMode = 'manage' | 'on' | 'off' | 'drift' | 'restore';
-
-interface DriftChoiceItem {
-  name: string;
-  choice: 'file' | 'kettu';
-}
 
 function copyTerminalPath(text: string): void {
   try {
@@ -56,7 +61,10 @@ export struct McpTerminalSheet {
   @State private onPlan: McpTerminalPlan | null = null;
   @State private offPlan: McpTerminalOffPlan | null = null;
   @State private drifts: McpTerminalDrift[] = [];
-  @State private driftChoices: DriftChoiceItem[] = [];
+  @State private driftChoices: McpDriftChoice[] = [];
+  /** The file the entries are in, and Kettu's side of each; both only shown. */
+  @State private driftFile: string = '';
+  @State private kettuServers: McpLibraryServer[] = [];
   @State private backups: McpTerminalBackup[] = [];
   onChanged: () => void = () => {};
   onClose: () => void = () => {};
@@ -123,11 +131,15 @@ export struct McpTerminalSheet {
         this.offPlan = await this.store.fetchMcpTerminalOffPlan(this.hostId, this.activeTarget);
       } else if (this.activeMode === 'drift') {
         const list = await this.store.fetchMcpTerminalDrift(this.hostId, this.activeTarget);
+        try {
+          const rows = await this.store.fetchMcpTerminalRows(this.hostId);
+          this.driftFile = rows.find((row: McpTerminalRow): boolean => row.target === this.activeTarget)?.file ?? '';
+          this.kettuServers = await this.store.fetchMcpLibraryServers(this.hostId);
+        } catch {
+          // The choice is there without them.
+        }
+        this.driftChoices = firstMcpDriftChoices(list);
         this.drifts = list;
-        this.driftChoices = list.map((d: McpTerminalDrift): DriftChoiceItem => ({
-          name: d.name,
-          choice: 'kettu',
-        }));
       } else {
         this.backups = await this.store.fetchMcpTerminalBackups(this.hostId, this.activeTarget);
       }
@@ -138,19 +150,32 @@ export struct McpTerminalSheet {
     }
   }
 
-  private choiceFor(name: string): 'file' | 'kettu' {
-    for (let i = 0; i < this.driftChoices.length; i++) {
-      if (this.driftChoices[i].name === name) return this.driftChoices[i].choice;
-    }
-    return 'kettu';
+  /** Undefined while nothing is picked, for an entry that cannot be read. */
+  private choiceFor(name: string): 'file' | 'kettu' | undefined {
+    return this.driftChoices.find((c: McpDriftChoice): boolean => c.name === name)?.choice;
   }
 
   private setChoice(name: string, choice: 'file' | 'kettu'): void {
-    const next = this.driftChoices.map((c: DriftChoiceItem): DriftChoiceItem => ({
-      name: c.name,
-      choice: c.name === name ? choice : c.choice,
-    }));
-    this.driftChoices = next;
+    const picked: McpDriftChoice = { name, choice };
+    this.driftChoices = this.driftChoices.filter((c: McpDriftChoice): boolean => c.name !== name).concat([picked]);
+  }
+
+  private fileSide(d: McpTerminalDrift): string {
+    const name = terminalTargetDisplayName(this.activeTarget);
+    if (d.kind === 'removed') {
+      const gone = this.activeTarget.startsWith('app:') ? this.ms().terminalDriftAppGone : this.ms().terminalDriftTerminalGone;
+      return gone.replace('{name}', name);
+    }
+    if (!isMcpDriftReadable(d)) return this.ms().terminalDriftUnreadable;
+    const command = d.keys ? `${d.command} · ${this.ms().terminalDriftHasKey}` : `${d.command}`;
+    return `${command}\n${this.ms().terminalDriftFileRuns.replace('{name}', name)}`;
+  }
+
+  private kettuSide(d: McpTerminalDrift): string {
+    const server = this.kettuServers.find((s: McpLibraryServer): boolean => s.name === d.name);
+    const command = server === undefined ? '' : mcpSpecCommandLine(server.spec);
+    const words = this.ms().terminalDriftThroughKettu.replace('{name}', terminalTargetDisplayName(this.activeTarget));
+    return command.length > 0 ? `${command}\n${words}` : words;
   }
 
   private async applyOn(): Promise<void> {
@@ -182,7 +207,7 @@ export struct McpTerminalSheet {
   }
 
   private async applyDrift(): Promise<void> {
-    if (this.submitting) return;
+    if (this.submitting || !areMcpDriftsDecided(this.drifts, this.driftChoices)) return;
     this.submitting = true;
     this.errorText = '';
     try {
@@ -229,6 +254,60 @@ export struct McpTerminalSheet {
       if (this.rows[i].on) count++;
     }
     return count;
+  }
+
+  /** What the file has now and what Kettu would put back, one of them picked. */
+  @Builder
+  private DriftCard(d: McpTerminalDrift) {
+    Column({ space: 4 }) {
+      Row({ space: 8 }) {
+        Text(d.name)
+          .fontSize(scaledFont(14, this.textSizeIndex))
+          .fontWeight(600)
+          .fontColor(this.palette.ink)
+          .layoutWeight(1);
+        Text(d.kind === 'removed' ? this.ms().terminalDriftRemoved : this.ms().terminalDriftChanged)
+          .fontSize(scaledFont(11, this.textSizeIndex))
+          .fontColor(this.palette.warning)
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .borderRadius(6)
+          .backgroundColor(this.palette.warningTint);
+      }
+      .width('100%');
+      this.DriftSide(d, 'file', d.kind === 'removed' ? this.ms().terminalDriftLeaveOut : this.ms().terminalDriftKeepFile,
+        this.fileSide(d));
+      this.DriftSide(d, 'kettu', this.ms().terminalDriftUseKettu, this.kettuSide(d));
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line });
+  }
+
+  @Builder
+  private DriftSide(d: McpTerminalDrift, choice: 'file' | 'kettu', title: string, about: string) {
+    Row({ space: 10 }) {
+      Column({ space: 3 }) {
+        Text(title)
+          .fontSize(scaledFont(13.5, this.textSizeIndex))
+          .fontColor(this.palette.ink);
+        Text(about)
+          .fontSize(scaledFont(12, this.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .wordBreak(WordBreak.BREAK_WORD);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+      MarketRadioDot({ selected: this.choiceFor(d.name) === choice, palette: this.palette });
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ top: 6, bottom: 6 })
+    .accessibilityGroup(true)
+    .accessibilityRole(AccessibilityRoleType.RADIO)
+    .accessibilitySelected(this.choiceFor(d.name) === choice)
+    .onClick((): void => this.setChoice(d.name, choice));
   }
 
   @Builder
@@ -560,57 +639,21 @@ export struct McpTerminalSheet {
             } else if (this.activeMode === 'off' && this.offPlan !== null) {
               this.OffBody(this.offPlan);
             } else if (this.activeMode === 'drift') {
+              if (this.driftFile.length > 0 && this.drifts.length > 0) {
+                Text(this.ms().terminalDriftIntro.replace('{file}', this.driftFile))
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.ink2)
+                  .width('100%');
+              }
               ForEach(this.drifts, (d: McpTerminalDrift) => {
-                Column({ space: 8 }) {
-                  Row({ space: 8 }) {
-                    Text(d.name)
-                      .fontSize(scaledFont(14, this.textSizeIndex))
-                      .fontWeight(600)
-                      .fontColor(this.palette.ink)
-                      .layoutWeight(1);
-                    Text(d.kind)
-                      .fontSize(scaledFont(11, this.textSizeIndex))
-                      .fontColor(this.palette.warning)
-                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                      .borderRadius(6)
-                      .backgroundColor(this.palette.warningTint);
-                  }
-                  .width('100%');
-
-                  if (d.command !== undefined && d.command.length > 0) {
-                    Text(d.command)
-                      .fontSize(scaledFont(11.5, this.textSizeIndex))
-                      .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.ink3)
-                      .width('100%');
-                  }
-
-                  Row({ space: 8 }) {
-                    Button(this.ms().terminalDriftKeepFile)
-                      .layoutWeight(1)
-                      .height(34)
-                      .fontSize(scaledFont(12.5, this.textSizeIndex))
-                      .fontColor(this.choiceFor(d.name) === 'file' ? this.palette.primaryInk : this.palette.ink)
-                      .backgroundColor(this.choiceFor(d.name) === 'file' ? this.palette.primaryBg : this.palette.subtle)
-                      .borderRadius(9)
-                      .onClick((): void => this.setChoice(d.name, 'file'));
-                    Button(this.ms().terminalDriftUseKettu)
-                      .layoutWeight(1)
-                      .height(34)
-                      .fontSize(scaledFont(12.5, this.textSizeIndex))
-                      .fontColor(this.choiceFor(d.name) === 'kettu' ? this.palette.primaryInk : this.palette.ink)
-                      .backgroundColor(this.choiceFor(d.name) === 'kettu' ? this.palette.primaryBg : this.palette.subtle)
-                      .borderRadius(9)
-                      .onClick((): void => this.setChoice(d.name, 'kettu'));
-                  }
-                  .width('100%');
-                }
-                .width('100%')
-                .padding(12)
-                .borderRadius(12)
-                .backgroundColor(this.palette.card)
-                .border({ width: 0.5, color: this.palette.line });
+                this.DriftCard(d);
               }, (d: McpTerminalDrift): string => `${d.name}:${this.choiceFor(d.name)}`);
+              if (this.drifts.length > 0) {
+                Text(this.ms().terminalDriftBackup)
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%');
+              }
             } else if (this.activeMode === 'restore') {
               if (this.backups.length === 0) {
                 Text(this.ms().terminalNoBackups)
@@ -655,6 +698,7 @@ export struct McpTerminalSheet {
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 16 });
         }
+        .align(Alignment.Top)
         .layoutWeight(1)
         .width('100%');
       }
@@ -707,7 +751,7 @@ export struct McpTerminalSheet {
             .fontColor(this.palette.primaryInk)
             .backgroundColor(this.palette.primaryBg)
             .borderRadius(12)
-            .enabled(!this.loading && !this.submitting && this.drifts.length > 0)
+            .enabled(!this.loading && !this.submitting && areMcpDriftsDecided(this.drifts, this.driftChoices))
             .onClick((): void => { void this.applyDrift(); });
         }
       }

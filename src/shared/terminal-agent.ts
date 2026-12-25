@@ -44,7 +44,7 @@ export type TerminalCall =
       agentId: AgentId
       folder: string
       command: string
-      /** A paired device asked, which the terminal host allows only as the owner set it to. */
+      /** Whether a paired device asked; the terminal host currently allows runs regardless. */
       fromDevice: boolean
     }
   /**
@@ -61,6 +61,8 @@ export type TerminalCall =
     }
   /** The session's terminals, the user's included, each with whether its agent may use it. */
   | { kind: 'list'; sessionId: string }
+  /** Every terminal that runs something, of any session or none, for the host's own use. */
+  | { kind: 'running'; sessionId: '' }
   /**
    * Gives or takes back the session's agent the use of a terminal the user opened in it. Only the
    * agent host sends it, once the user allowed it in a card, shared it, or took it back.
@@ -110,6 +112,8 @@ export interface AgentTerminal {
   name: string | null
   namedBy: 'user' | 'agent' | null
   busy: boolean
+  /** Its command is not typed yet: the shell is not at its first prompt and may ask something. */
+  held?: true
   exitCode: number | null
   /** Its program waits for the user to type a password. */
   password: boolean
@@ -133,6 +137,10 @@ export type TerminalCallResult =
     }
   | { kind: 'output'; terminal: AgentTerminal; output: string; reason?: TerminalWaitReason }
   | { kind: 'list'; terminals: AgentTerminal[] }
+  | {
+      kind: 'running'
+      terminals: { id: string; title: string; projectPath: string; sessionId: string | null }[]
+    }
   | { kind: 'closed' }
   /** The terminal is the user's and the agent may not use it yet: the agent host asks them. */
   | { kind: 'ask'; terminal: AgentTerminal }

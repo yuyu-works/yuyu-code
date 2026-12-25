@@ -2,7 +2,7 @@ import { Children, isValidElement, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProxyTestResult } from '@shared/ipc'
 import { SetButton, SetInput } from './controls'
-import { Proxy } from './sections'
+import { Proxy } from './proxy-control'
 
 let proxy = { mode: 'custom', url: 'http://localhost:7890', noProxy: '' }
 const testProxy = vi.fn<(url: string) => Promise<ProxyTestResult>>()

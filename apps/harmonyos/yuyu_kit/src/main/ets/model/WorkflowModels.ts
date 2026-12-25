@@ -3,6 +3,7 @@
 // Pure ArkTS-strict TypeScript with zero Node/DOM globals.
 
 import type { HostMessage } from '../yuyu/HostMessage';
+import type { TaskKeptWorktree } from './WorktreeRemoval';
 import { pickLocaleEntry } from './MarketplaceModels';
 
 export type TaskStatus = 'running' | 'done' | 'dropped' | 'cancelled' | 'unknown';
@@ -394,6 +395,8 @@ export interface TaskViewSummary {
   needs: TaskNeedSummary[];
   from?: TaskFromRef;
   deliverables?: TaskDeliverable[];
+  /** Worktrees of its parallel branches that were not removed when it ended; absent from an older host. */
+  keptWorktrees?: TaskKeptWorktree[];
 }
 
 export interface TaskStartWorktree {
@@ -765,6 +768,19 @@ export function latestStepNeed(
     }
   }
   return undefined;
+}
+
+/** Identifies what a need asks by its kind, step and round, so it can be found again when the list changes. */
+export function taskNeedKey(need: TaskNeedSummary): string {
+  return `${need.kind}/${need.stepId ?? ''}/${need.roundId ?? ''}`;
+}
+
+/** Position of the need shown before, or the first one once that no longer waits. */
+export function shownTaskNeedIndex(needs: TaskNeedSummary[], shownKey: string): number {
+  for (let i = 0; i < needs.length; i++) {
+    if (taskNeedKey(needs[i]) === shownKey) return i;
+  }
+  return 0;
 }
 
 export function workflowToolsUsed(workflow: WorkflowDefinition): string[] {

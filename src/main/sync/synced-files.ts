@@ -6,7 +6,7 @@ import { lstat, readdir, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { stamped, stampOf } from '@shared/file-stamp'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile, UnreadFileError, writeFileAtomic } from '../json-file'
 import { createLogger } from '../log'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
 
@@ -97,14 +97,30 @@ const unwritten = new Map<string, Ledger>()
 /** The missing files this process has counted as lost, which the ledger keeps for the next start. */
 const counted = new Set<string>()
 
+/** How the synced files were at a start, or which one that start moved aside. */
+interface Seen {
+  missing: string[]
+  stamps: Record<string, number>
+  setAside: string[]
+}
+/**
+ * What a start could not note because the ledger did not read, by data path. It is noted once the
+ * ledger reads: by then the app may have written new files in place of the lost ones.
+ */
+const unnoted = new Map<string, Seen>()
+
 async function readLedger(dataPath: string): Promise<Ledger | null> {
   const waiting = unwritten.get(dataPath)
   if (waiting) return waiting
   const read = await readJsonFile(ledgerPath(dataPath))
+  // It may well be whole, so it is neither taken for a damaged one nor written over.
+  if (read.kind === 'failed') throw new UnreadFileError(ledgerPath(dataPath), read.reason)
+  const seen = unnoted.get(dataPath)
+  unnoted.delete(dataPath)
   if (read.kind === 'missing') return null
   const value = read.kind === 'ok' ? (read.value as Partial<Ledger> | null) : null
   if (value && Array.isArray(value.present) && Array.isArray(value.losses)) {
-    return {
+    const ledger: Ledger = {
       version: 1,
       present: namesIn(value.present),
       ...(typeof value.pluginClearRevision === 'string'
@@ -127,6 +143,10 @@ async function readLedger(dataPath: string): Promise<Ledger | null> {
         : {}),
       awaited: namesIn(value.awaited),
     }
+    const noted = seen && withSeen(ledger, seen)
+    if (!noted) return ledger
+    unwritten.set(dataPath, noted)
+    return noted
   }
   // Nothing tells what else was lost with it, so that counts as a loss.
   log.warn('The list of synced files is damaged and starts over')
@@ -147,6 +167,38 @@ function withLoss(ledger: Ledger, files: LostFiles | null): Ledger {
     losses: [...ledger.losses, at],
     ...(files ? { lost: { ...ledger.lost, [at]: files } } : {}),
   }
+}
+
+/** The ledger with the files that were gone or older than it knows them, or null when none was. */
+function withSeen(ledger: Ledger, { missing, stamps, setAside }: Seen): Ledger | null {
+  const gone = ledger.present.filter((name) => missing.includes(name))
+  const present = ledger.present.filter((name) => !gone.includes(name))
+  const known = ledger.stamps ?? {}
+  // A folder on an older client has no baseline. Its first stamp is not a loss.
+  const replaced = present.filter(
+    (name) => known[name] && stamps[name] !== undefined && stamps[name] < known[name],
+  )
+  const awaited = [...new Set([...(ledger.awaited ?? []), ...gone, ...replaced, ...setAside])]
+  if (gone.length + replaced.length === 0) {
+    return awaited.length > (ledger.awaited?.length ?? 0) ? { ...ledger, awaited } : null
+  }
+  if (gone.length > 0) log.warn(`Gone since the last sync: ${gone.join(', ')}`)
+  if (replaced.length > 0) log.warn(`Older than at the last sync: ${replaced.join(', ')}`)
+  const kept = Object.entries(known).filter(([name]) => !gone.includes(name))
+  const next = {
+    ...ledger,
+    present,
+    // Counted once: from now on the older copy is the one to compare with.
+    stamps: {
+      ...Object.fromEntries(kept),
+      ...Object.fromEntries(replaced.map((name) => [name, stamps[name]!])),
+    },
+    awaited,
+  }
+  if (gone.includes('market-keys.json') || replaced.includes('market-keys.json')) {
+    delete next.pluginClearRevision
+  }
+  return withLoss(next, { gone, replaced })
 }
 
 // A folder backup carries this file even when copying it gives the folder a new mtime.
@@ -233,7 +285,8 @@ export function rememberSettings(
 
 export function savedChoices(dataPath: string): Promise<Record<string, unknown> | undefined> {
   return inTurn(async () => {
-    const ledger = await readLedger(dataPath)
+    // One that does not read keeps its copy for a later start.
+    const ledger = await readLedger(dataPath).catch(unlessUnread(null))
     if (!ledger?.awaited?.includes('settings.json')) return undefined
     // Editing a setting removes it from the store's pending choices. The ledger can still
     // be waiting for a retry, so do not hand out its own copy.
@@ -244,40 +297,27 @@ export function savedChoices(dataPath: string): Promise<Record<string, unknown> 
 /** Notes what is gone since sync last ran. Called at start, before anything writes a new file. */
 export function noteLostFiles(dataPath: string): Promise<void> {
   return inTurn(async () => {
-    let ledger = await readLedger(dataPath)
+    let ledger: Ledger | null
+    try {
+      ledger = await readLedger(dataPath)
+    } catch (error) {
+      if (!unnoted.has(dataPath)) unnoted.set(dataPath, await seenIn(dataPath, SYNCED_FILES))
+      throw error
+    }
     if (!ledger) {
       // A version without the ledger synced here: only settings.json is sure to have been there.
       if (!(await exists(join(dataPath, 'sync', 'owner.json')))) return
       ledger = { version: 1, present: ['settings.json'], losses: [] }
     }
-    const gone = await missingFrom(dataPath, ledger.present)
-    const present = ledger.present.filter((name) => !gone.includes(name))
-    const known = ledger.stamps ?? {}
-    // A folder on an older client has no baseline. Its first stamp is not a loss.
-    const { stamps } = await stampsOf(
-      dataPath,
-      present.filter((name) => known[name]),
-    )
-    const replaced = Object.keys(stamps).filter((name) => stamps[name]! < known[name]!)
-    if (gone.length + replaced.length === 0) return
-    if (gone.length > 0) log.warn(`Gone since the last sync: ${gone.join(', ')}`)
-    if (replaced.length > 0) log.warn(`Older than at the last sync: ${replaced.join(', ')}`)
-    const kept = Object.entries(known).filter(([name]) => !gone.includes(name))
-    const next = {
-      ...ledger,
-      present,
-      // Counted once: from now on the older copy is the one to compare with.
-      stamps: {
-        ...Object.fromEntries(kept),
-        ...Object.fromEntries(replaced.map((name) => [name, stamps[name]!])),
-      },
-      awaited: [...new Set([...(ledger.awaited ?? []), ...gone, ...replaced])],
-    }
-    if (gone.includes('market-keys.json') || replaced.includes('market-keys.json')) {
-      delete next.pluginClearRevision
-    }
-    await write(dataPath, withLoss(next, { gone, replaced }))
+    const next = withSeen(ledger, await seenIn(dataPath, ledger.present))
+    if (next) await write(dataPath, next)
   }).catch((error: unknown) => log.error('Could not note the lost files', error))
+}
+
+async function seenIn(dataPath: string, names: readonly string[]): Promise<Seen> {
+  const missing = await missingFrom(dataPath, names)
+  const found = names.filter((name) => !missing.includes(name))
+  return { missing, stamps: (await stampsOf(dataPath, found)).stamps, setAside: [] }
 }
 
 /** A live store has reloaded this particular backup. Only lower the baseline for that
@@ -402,15 +442,31 @@ export function removeEmptiedFile(dataPath: string, name: SyncedFile): Promise<v
 /** Notes a file that the start moves aside as corrupt, if this computer ever synced. */
 export function noteSetAside(dataPath: string, name: SyncedFile): Promise<void> {
   return inTurn(async () => {
-    const ledger = await readLedger(dataPath)
+    let ledger: Ledger | null
+    try {
+      ledger = await readLedger(dataPath)
+    } catch (error) {
+      unnoted.get(dataPath)?.setAside.push(name)
+      throw error
+    }
     if (!ledger || ledger.awaited?.includes(name)) return
     await write(dataPath, { ...ledger, awaited: [...(ledger.awaited ?? []), name] })
   }).catch((error: unknown) => log.error(`Could not note that ${name} was set aside`, error))
 }
 
-/** Whether a file was lost and a sync may still bring its content back. */
-export async function isAwaited(dataPath: string, name: SyncedFile): Promise<boolean> {
-  return (await inTurn(() => readLedger(dataPath)))?.awaited?.includes(name) ?? false
+/** Whether a file was lost and a sync may still bring its content back; true while nothing tells. */
+export function isAwaited(dataPath: string, name: SyncedFile): Promise<boolean> {
+  return inTurn(async () => (await readLedger(dataPath))?.awaited?.includes(name) ?? false).catch(
+    unlessUnread(true),
+  )
+}
+
+/** What to go by while the ledger does not read. */
+function unlessUnread<T>(value: T): (error: unknown) => T {
+  return (error) => {
+    if (error instanceof UnreadFileError) return value
+    throw error
+  }
 }
 
 /** A missing or quarantined vault cannot be used to restore a proof later. */
@@ -435,7 +491,8 @@ export function reservePluginClearRevision(
   revision: string | undefined,
 ): Promise<boolean> {
   return inTurn(async () => {
-    const ledger = await readLedger(dataPath)
+    // Keys are saved without the ledger, too, only with no proof. The next start ends an older one.
+    const ledger = await readLedger(dataPath).catch(unlessUnread(null))
     if (!ledger?.present.includes('market-keys.json')) return false
     const next = { ...ledger }
     if (revision) next.pluginClearRevision = revision

@@ -11,7 +11,11 @@ import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.SignedInAccount
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.core.HostChannel
+import com.anzhiyu.yuyucode.kit.core.HostEvent
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPalette
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
@@ -20,6 +24,7 @@ import com.anzhiyu.yuyucode.kit.model.BotList
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.io.File
 import java.nio.file.Path
@@ -38,11 +43,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -50,6 +59,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -1273,5 +1283,63 @@ class BotAvatarImageStoreTest {
         )
         assertEquals(setOf("id", "width", "height"), parsed?.byId?.get("r")?.attrs?.keys)
         assertFalse("https://" in parsed?.root.toString())
+    }
+
+    @Test
+    fun avatarDataUrlKeepsRasterBytesAndRefusesOtherSchemesOrMimeTypes() {
+        assertArrayEquals(byteArrayOf(0, 1, 2), extractBotAvatarDataUrlBytes("data:image/webp;base64,AAEC"))
+        assertNull(extractBotAvatarDataUrlBytes("data:text/html;base64,AAEC"))
+        assertNull(extractBotAvatarDataUrlBytes("https://example.com/a.png"))
+    }
+
+    @Test
+    fun transformOriginMovesTheCentreOfATransform() {
+        assertEquals(
+            listOf(SvgTransform.Translate(64f, 54f), SvgTransform.Scale(2f, 2f), SvgTransform.Translate(-64f, -54f)),
+            ProjectIconSvgParser.parseNodeTransforms(mapOf("transform" to "scale(2)", "transform-origin" to "64 54")),
+        )
+    }
+
+    @Test
+    fun hostAvatarDataUrlIsReadOncePerFileAndRetriedAfterOfflineOrFailure() = runBlocking {
+        val channel = object : HostChannel {
+            var reads = 0
+            var failing = false
+            override val events: Flow<HostEvent> = emptyFlow()
+
+            override suspend fun request(method: String, params: JsonObject): JsonElement? {
+                if (method != "bots.readAvatar") return JsonArray(emptyList())
+                reads += 1
+                yield()
+                if (failing) throw HostRpcException("internal", "busy")
+                return jsonObj("dataUrl" to "data:image/png;base64,AAA$reads")
+            }
+        }
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32)),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+            assertNull(host.loadBotAvatarDataUrl("bot-1", "a.svg"))
+            assertEquals(0, channel.reads)
+
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            channel.failing = true
+            assertNull(host.loadBotAvatarDataUrl("bot-1", "a.svg"))
+            channel.failing = false
+
+            val first = List(3) { async { host.loadBotAvatarDataUrl("bot-1", "a.svg") } }.awaitAll()
+            assertEquals(1, first.toSet().size)
+            assertEquals(2, channel.reads)
+            assertEquals(first.first(), host.cachedBotAvatarDataUrl("bot-1", "a.svg"))
+
+            assertNotEquals(first.first(), host.loadBotAvatarDataUrl("bot-1", "b.svg"))
+            assertEquals(3, channel.reads)
+        } finally {
+            host.stop()
+        }
     }
 }

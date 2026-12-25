@@ -13,7 +13,13 @@ import {
   closedShareSheet,
   COMPACT_SPLIT_MIN_VP,
   initialAccountState,
+  asksForAccess,
+  isDestructivePermission,
+  isQuietTurnNotice,
   parseArtifactLink,
+  botWorkEditMissing,
+  permissionNotice,
+  permissionRiskOf,
   planExternalSession,
   resolveAdaptiveLayout,
   resolveArtifactDeepLinkTarget,
@@ -37,7 +43,7 @@ import type {
   OpenRequest,
   PairingQueueNotificationSummary,
   PendingPairingCard,
-  QuestionAnswer,
+  PermissionOption,
   RecordedSpan,
   Routine,
   RoutineExample,
@@ -92,10 +98,12 @@ import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { deviceCache } from '../state/DeviceCacheStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { hasPhoneScreen } from '../state/MainWindow';
-import { resolveNotificationPermission } from '../state/NotificationActions';
+import { notificationPermissionOption } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
 import { openTeam, showComputers, TEAM_STATE_KEY } from '../state/TeamState';
+import { noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
+import type { NoticePress } from '../state/NotificationAnswers';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
@@ -149,11 +157,15 @@ import { cleanupStagedShareFiles } from '../state/OfflineShareStore';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
+import { WorktreeRemovalHost } from '../components/WorktreeRemovalSheet';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
-import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { appUpdateStore } from '../state/AppUpdateStore';
+import { SettingsScroll } from '../state/SettingsScroll';
+import { settingsBack } from '../state/SettingsTrail';
+import { backSteps } from '../state/BackSteps';
 import { ArchivedSessionsPage } from './ArchivedSessionsPage';
 import { ArtifactsTabView } from './ArtifactsTabView';
 import { ArtifactViewerPage } from './ArtifactViewerPage';
@@ -217,6 +229,7 @@ import { WorkflowLibraryPage } from './WorkflowLibraryPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { teamForPage, teamInFront, TeamPageKind } from '../yuyu/YuyuTeamPageText';
 import { teamOverviewRows } from '../yuyu/YuyuTeamViewText';
+import { BackArrow } from '../components/BackStep';
 
 type NavRouteKind =
   | 'project'
@@ -296,6 +309,8 @@ interface NavRoute {
   draftQuote?: string;
   revealRequestId?: string;
   panelTab?: BotPanelTab;
+  /** The job the Bot's tasks open on. */
+  requestId?: string;
   settingsTab?: BotSettingsTab;
   channelKey?: string;
   webhookId?: string;
@@ -398,8 +413,12 @@ struct Index {
     (view: ShareSheetView): void => { this.shareView = view; },
   );
   @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
+  private lastPairingRequest: PendingPairingCard | null = null;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
+  @State settingsTrail: YouSubPage[] = [];
+  @State settingsNotifHostId: string = '';
+  private readonly settingsScroll: SettingsScroll<YouSubPage> = new SettingsScroll<YouSubPage>();
   @State hostsRemoteAccessHostId: string = '';
   @State private certOverlayOpen: boolean = false;
   @State private certOverlayOrigin: string = '';
@@ -407,7 +426,8 @@ struct Index {
   @State private certOverlayReverify: boolean = false;
   // Folds to one glass circle while scrolling down; unfolds at the top or when tapped.
   @State dockExpanded: boolean = true;
-  private routeSeq: number = 1;
+  // When the workbench opened, in the order of `backSteps`: what opened inside it since closes before it does.
+  private workbenchOpened: number = 0;
   private sessionActionSeq: number = 1;
   private themeEventUnsub: HostEventUnsubscribe | null = null;
 
@@ -512,7 +532,8 @@ struct Index {
       return this.showsDockedSidebarNow() &&
         this.settingsSubPage !== 'themeLibrary' &&
         this.settingsSubPage !== 'report' &&
-        this.settingsSubPage !== 'appIcon';
+        this.settingsSubPage !== 'hostNotifications' &&
+        settingsBack<YouSubPage>(this.settingsTrail, true) === undefined;
     }
     return false;
   }
@@ -611,11 +632,13 @@ struct Index {
       if (target === null && this.workbenchOpen && this.workbenchTarget === null) {
         this.workbenchOpen = false;
       } else {
+        if (!this.workbenchOpen) this.workbenchOpened = backSteps.tick();
         this.workbenchTarget = target;
         this.workbenchOpen = true;
       }
       return;
     }
+    if (!this.phoneWorkbenchOpen) this.workbenchOpened = backSteps.tick();
     this.phoneWorkbenchTarget = target;
     this.phoneWorkbenchOpen = true;
   }
@@ -658,6 +681,7 @@ struct Index {
     // The first one is home, which may be that of a team. The others are about computers.
     if (index > 0) showComputers();
     this.currentTab = index;
+    backSteps.tab = index;
     this.tabScrolled = false;
     if (index === 1) {
       this.store.showArtifactLibrary(true);
@@ -675,7 +699,7 @@ struct Index {
   }
 
   private nextRouteId(): number {
-    return this.routeSeq++;
+    return backSteps.tick();
   }
 
   private pushRoute(route: NavRoute): void {
@@ -692,6 +716,7 @@ struct Index {
     this.activeBotHostId = '';
     this.activeBotId = '';
     this.settingsSubPage = 'none';
+    this.settingsTrail = [];
     this.hostsRemoteAccessHostId = '';
     this.phoneWorkbenchOpen = false;
     this.phoneWorkbenchTarget = null;
@@ -726,6 +751,7 @@ struct Index {
       this.store.closeSession();
     } else if (popped.kind === 'settings') {
       this.settingsSubPage = 'none';
+      this.settingsTrail = [];
     } else if (popped.kind === 'hosts') {
       this.hostsRemoteAccessHostId = '';
     }
@@ -787,7 +813,7 @@ struct Index {
       return true;
     }
     if (this.phoneWorkbenchOpen) {
-      this.phoneWorkbenchOpen = false;
+      if (!backSteps.back(this.workbenchOpened)) this.phoneWorkbenchOpen = false;
       return true;
     }
     if (this.store.requestSheetOpen) {
@@ -806,6 +832,7 @@ struct Index {
       this.store.closePairingSheet();
       return true;
     }
+    if (this.store.showsOnboarding && backSteps.back()) return true;
     if (this.store.showsOnboarding && this.store.onboardingStep === 'pair') {
       this.store.onboardingStep = 'welcome';
       return true;
@@ -815,26 +842,32 @@ struct Index {
       return true;
     }
     if (this.isSplitLayout() && !this.layoutMetrics().canDockSidebar && this.workbenchOpen) {
-      this.workbenchOpen = false;
+      if (!backSteps.back(this.workbenchOpened)) this.workbenchOpen = false;
       return true;
     }
+    // The arrow of the page that shows, or what opened inside that page: back does what a tap on it does.
+    if (backSteps.back(this.topRoute()?.id)) return true;
     const top = this.topRoute();
     if (top?.kind === 'hosts' && this.hostsRemoteAccessHostId.length > 0) {
       this.hostsRemoteAccessHostId = '';
       return true;
     }
-    if (top?.kind === 'settings' && this.settingsSubPage !== 'none') {
+    if (top?.kind === 'settings') {
       if (this.settingsSubPage === 'certVerify') {
         if (handleActiveCertVerifyBackPress()) {
           return true;
         }
-        this.settingsSubPage = 'server';
-      } else if (this.settingsSubPage === 'themeLibrary' || this.settingsSubPage === 'appIcon') {
-        this.settingsSubPage = 'appearance';
-      } else {
-        this.settingsSubPage = 'none';
       }
-      return true;
+      const place = settingsBack<YouSubPage>(this.settingsTrail, this.showsDockedSidebarNow());
+      if (place !== undefined) {
+        this.settingsTrail = place.trail;
+        this.settingsSubPage = place.page;
+        return true;
+      }
+      if (this.settingsSubPage === 'certVerify') {
+        this.settingsSubPage = 'server';
+        return true;
+      }
     }
     if (this.popRoute()) {
       return true;
@@ -877,6 +910,8 @@ struct Index {
 
   private openSettings(subPage: YouSubPage = 'none'): void {
     this.settingsSubPage = subPage;
+    this.settingsTrail = [];
+    this.settingsScroll.clear();
     this.pushRoute({ id: this.nextRouteId(), kind: 'settings' });
   }
 
@@ -890,6 +925,7 @@ struct Index {
     instanceStore.prepareUpdateCheck();
     this.store.finishOnboarding();
     this.openSettings('about');
+    this.settingsTrail = ['none'];
     void appUpdateStore.checkForUpdates(true, true);
   }
 
@@ -1131,6 +1167,7 @@ struct Index {
     showComputers();
     this.navStack = [];
     this.currentTab = 0;
+    backSteps.tab = 0;
   }
 
   private openBot(hostId: string, botId: string): void {
@@ -1179,13 +1216,14 @@ struct Index {
     this.openBotChat(hostId, botId, this.store.botDefaultChatId(hostId, botId));
   }
 
-  private openBotPanel(hostId: string, botId: string, panelTab: BotPanelTab): void {
+  private openBotPanel(hostId: string, botId: string, panelTab: BotPanelTab, requestId: string = ''): void {
     this.pushRoute({
       id: this.nextRouteId(),
       kind: 'bot_panel',
       hostId,
       botId,
       panelTab,
+      requestId,
     });
   }
 
@@ -1513,7 +1551,8 @@ struct Index {
       foreground: boolean,
       activeSessionId: string | null,
     ): void => {
-      if (foreground && activeSessionId !== null && ev.sessionId === activeSessionId) {
+      const quiet = ev.notice !== undefined && isQuietTurnNotice(ev.notice);
+      if (!quiet && foreground && activeSessionId !== null && ev.sessionId === activeSessionId) {
         return;
       }
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
@@ -1525,6 +1564,8 @@ struct Index {
         agentName: ev.agentName,
         summaryText: ev.summaryText,
         isError: ev.isError,
+        notice: ev.notice,
+        backgroundTasks: ev.backgroundTasks,
         isRoutine: ev.isRoutine,
         isSubtask: ev.isSubtask,
         isBot: ev.isBot,
@@ -1899,9 +1940,18 @@ struct Index {
     if (this.security.locked || this.pendingNotificationAction.length === 0) return;
     const raw = this.pendingNotificationAction;
     this.pendingNotificationAction = '';
+    const press = resolvePendingPressEnvelope(raw, securityLock.nowMs());
+    if (press !== undefined) {
+      void this.handleNoticePress(press);
+      return;
+    }
+    // Pre-upgrade envelopes without a NoticeSubjects press only open the session.
     const link = this.parsePendingEnvelope(raw);
-    if (link === null) return;
-    void this.handleNotificationActionLink(link);
+    if (link !== null) {
+      const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+      if (fullId.length > 0) this.openSessionWithExternalPlan(fullId, link.entryId ?? '');
+      else this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+    }
   }
 
   consumeSystemShare(): void {
@@ -1953,7 +2003,14 @@ struct Index {
   }
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
+    if (this.security.locked) return;
     this.store.dropArtifactLink();
+    if (link.kind === 'notification_action') {
+      const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+      if (fullId.length > 0) this.openSessionWithExternalPlan(fullId, link.entryId ?? '');
+      else this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+      return;
+    }
     if (link.kind === 'team_unsupported') {
       this.teamUnsupportedTarget = link.teamTarget ?? 'team';
       return;
@@ -2014,10 +2071,6 @@ struct Index {
       this.openNewSession(link.hostId);
       return;
     }
-    if (link.kind === 'artifact' && link.rawUri !== undefined && link.rawUri.length > 0) {
-      void this.openArtifactLink(link.rawUri);
-      return;
-    }
     if (link.kind === 'pairing_requests') {
       if (this.store.frontPairingRequest !== null) {
         this.store.reopenPairingRequestSheet();
@@ -2027,63 +2080,70 @@ struct Index {
     }
   }
 
-  private async handleNotificationActionLink(link: ExternalDeepLink): Promise<void> {
-    const action = link.action ?? 'open';
-    const fullSessionId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
-    if (action === 'mute' && fullSessionId.length > 0) {
-      if (await this.store.setSessionMuted(fullSessionId, true)) return;
-      // Not muted: open the session, where the user can try again.
-      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
+  /** Does what a button of a notification says to the request it shows; otherwise its session opens. */
+  private async handleNoticePress(press: NoticePress): Promise<void> {
+    if (this.security.locked) return;
+    const sessionId = press.sessionId;
+    if (sessionId.length === 0) {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
       return;
     }
-    if ((action === 'allow' || action === 'deny') && fullSessionId.length > 0) {
-      try {
-        const resolved = await resolveNotificationPermission(
-          link, this.store.globalNeedItems(), notificationController.snapshot().prefs,
-          (sessionId: string, requestId: string, optionId: string): Promise<void> =>
-            this.store.resolvePermission(sessionId, requestId, optionId),
-        );
-        if (resolved) return;
-      } catch {
-        // Fall through to open the session so the user can retry interactively.
-      }
-      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
-      return;
-    }
-    if (action === 'reply' && fullSessionId.length > 0) {
-      const replyText = (link.replyText ?? '').trim();
-      if (replyText.length > 0) {
-        const items = this.store.globalNeedItems();
-        const asked = items
-          .filter((it: NeedItem): boolean => it.hostId === link.hostId && it.sessionId === fullSessionId)
-          .map((it: NeedItem): OpenRequest | undefined => it.request?.asks ?? it.request)
-          .find((req: OpenRequest | undefined): boolean =>
-            req?.kind === 'questions' && !!link.requestId && req.entry?.question?.requestId === link.requestId);
-        const q = asked?.entry?.question;
-        if (q !== undefined) {
-          const answers: QuestionAnswer[] = [{ question: 0, choices: [], text: replyText }];
-          try {
-            await this.store.submitQuestion(fullSessionId, q.requestId, answers);
-            return;
-          } catch {
-            // Fall through to open the session with the reply preserved.
-          }
-        }
-        this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
-        this.store.setDraft(fullSessionId, replyText);
+    if (press.action === 'mute') {
+      if (this.store.isHostConnected(sessionId.split('/')[0]) &&
+        await this.store.setSessionMuted(sessionId, true)) {
         return;
       }
+      this.openSessionWithExternalPlan(sessionId, press.entryId);
+      return;
     }
-    if (fullSessionId.length > 0) {
-      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
-    } else if (link.taskId !== undefined && link.hostId !== undefined) {
-      this.openTask(link.hostId, link.taskId);
-    } else if (link.botId !== undefined && link.hostId !== undefined) {
-      this.openBot(link.hostId, link.botId);
-    } else if (link.routineId !== undefined && link.hostId !== undefined) {
-      this.openRoutine(link.hostId, link.routineId);
-    } else {
-      this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+    const items = this.store.globalNeedItems();
+    const target = noticedRequest(items, sessionId, press.requestId);
+    const asked = target?.hostOnline === true ? (target.request?.asks ?? target.request) : undefined;
+    const entry = asked?.entry;
+    if (press.action === 'allow' || press.action === 'deny') {
+      const perm = asked?.kind === 'permission' ? entry?.permission : undefined;
+      const prefs = notificationController.snapshot().prefs;
+      // The request may have changed since the notification was posted, so recheck both rules here.
+      const chosen = perm !== undefined ? notificationPermissionOption(perm, press.action, prefs) : undefined;
+      const noticeAllows = perm !== undefined && (press.action === 'deny' || (
+        !isDestructivePermission(perm) &&
+        !botWorkEditMissing(target?.request, target?.kind === 'bot_work') &&
+        permissionNotice(perm, target?.folder ?? '', this.strings().language === 'zh-CN').allowOnce
+      ));
+      if (perm !== undefined && chosen !== undefined && noticeAllows) {
+        try {
+          await this.store.resolvePermission(sessionId, perm.requestId, chosen.optionId);
+          return;
+        } catch {
+          // Fall through to open the session so the user can retry interactively.
+        }
+      }
+    }
+    if (press.action === 'reply' && entry?.question !== undefined) {
+      if (press.replyText.length > 0) {
+        try {
+          if (await this.store.submitTypedReply(sessionId, entry.question.requestId, press.replyText)) {
+            return;
+          }
+        } catch {
+          // Fall through to open the session with the reply preserved.
+        }
+      } else if (press.optionIndex !== undefined) {
+        const choiceAnswer = noticeQuestionChoiceAnswer(press, entry.question);
+        if (choiceAnswer !== undefined) {
+          try {
+            await this.store.submitQuestion(sessionId, entry.question.requestId, [choiceAnswer]);
+            return;
+          } catch {
+            // Fall through to open the session so the user can retry interactively.
+          }
+        }
+      }
+    }
+    this.openSessionWithExternalPlan(sessionId, press.entryId);
+    if (press.replyText.length > 0) {
+      const draft = this.store.draftText(sessionId);
+      this.store.setDraft(sessionId, draft.length > 0 ? `${draft}\n${press.replyText}` : press.replyText);
     }
   }
 
@@ -2573,7 +2633,6 @@ struct Index {
         isDark: this.isDark(),
         textScaleIndex: this.store.textSizeIndex,
         onBack: (): void => { this.popRoute(); },
-        onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
       });
     } else if (route.kind === 'host_ssh') {
       SshServersPage({
@@ -2666,7 +2725,7 @@ struct Index {
       Column() {
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette().ink });
+            BackArrow({ iconSize: 18, tint: this.palette().ink, onBack: (): void => { this.popRoute(); } });
           }
           .width(36)
           .height(36)
@@ -2828,6 +2887,9 @@ struct Index {
         palette: this.palette(),
         strings: this.strings(),
         subPage: $settingsSubPage,
+        trail: $settingsTrail,
+        notifHostId: $settingsNotifHostId,
+        scroll: this.settingsScroll,
         splitRole: this.showsDockedSidebarNow() ? 'detail' : 'full',
         onBack: (): void => { this.popRoute(); },
         onOpenHosts: (): void => this.openHosts(),
@@ -2879,7 +2941,8 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
-        onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
+        onOpenPanel: (hId: string, bId: string, tab: BotPanelTab, reqId?: string): void =>
+          this.openBotPanel(hId, bId, tab, reqId),
         onOpenSettings: (hId: string, bId: string, tab: BotSettingsTab): void => this.openBotSettings(hId, bId, tab),
         onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
@@ -2890,6 +2953,7 @@ struct Index {
         hostId: route.hostId ?? '',
         botId: route.botId,
         tab: route.panelTab ?? 'tasks',
+        requestId: route.requestId ?? '',
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),
@@ -3011,7 +3075,8 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
-        onOpenBotTasks: (hId: string, bId: string): void => this.openBotPanel(hId, bId, 'tasks'),
+        onOpenBotTasks: (hId: string, bId: string, reqId?: string): void =>
+          this.openBotPanel(hId, bId, 'tasks', reqId),
         onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
@@ -3094,7 +3159,10 @@ struct Index {
               }
             },
             onDismissDrawerSidebar: (): void => { this.sidebarOpenCompact = false; },
-            onToggleWorkbench: (): void => { this.workbenchOpen = !this.workbenchOpen; },
+            onToggleWorkbench: (): void => {
+              this.workbenchOpen = !this.workbenchOpen;
+              if (this.workbenchOpen) this.workbenchOpened = backSteps.tick();
+            },
             onSelectTab: (idx: number): void => {
               if (this.navStack.length > 0 && idx !== this.currentTab) {
                 this.navStack = [];
@@ -3284,6 +3352,12 @@ struct Index {
           bottomOffset: this.toastBottomOffset(),
         });
 
+        WorktreeRemovalHost({
+          store: this.store,
+          palette: this.protectedPalette(),
+          lang: this.strings().language,
+        });
+
         LinkConfirmationOverlay({
           palette: this.protectedPalette(),
           language: this.strings().language,
@@ -3310,7 +3384,7 @@ struct Index {
       InlineMathHost();
 
       if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed && !this.security.locked) {
-        this.PairingRequestOverlay(this.store.frontPairingRequest);
+        this.PairingRequestOverlay();
       }
 
       if (this.teamUnsupportedTarget !== null) {
@@ -3471,6 +3545,9 @@ struct Index {
         palette: this.palette(),
         strings: this.strings(),
         subPage: $settingsSubPage,
+        trail: $settingsTrail,
+        notifHostId: $settingsNotifHostId,
+        scroll: this.settingsScroll,
         splitRole: 'sidebar',
         onBack: (): void => { this.popRoute(); },
         onOpenHosts: (): void => { this.openHosts(); },
@@ -3954,7 +4031,8 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
-        onOpenBotTasks: (hId: string, bId: string): void => this.openBotPanel(hId, bId, 'tasks'),
+        onOpenBotTasks: (hId: string, bId: string, reqId?: string): void =>
+          this.openBotPanel(hId, bId, 'tasks', reqId),
         onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
@@ -4104,8 +4182,18 @@ struct Index {
     }
   }
 
+  /**
+   * The request the sheet shows, or the last one once none waits: a theme change draws the sheet again
+   * before the `if` around it is checked (#267).
+   */
+  private shownPairingRequest(): PendingPairingCard {
+    if (this.store.frontPairingRequest !== null) this.lastPairingRequest = this.store.frontPairingRequest;
+    return this.lastPairingRequest!;
+  }
+
+  /** Reads the request itself: handed over, it would stay the first one after that was answered. */
   @Builder
-  private PairingRequestOverlay(request: PendingPairingCard) {
+  private PairingRequestOverlay() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column()
         .width('100%')
@@ -4117,7 +4205,7 @@ struct Index {
 
       PairingRequestSheet({
         store: this.store,
-        request: request,
+        request: this.shownPairingRequest(),
         palette: this.protectedPalette(),
         strings: this.strings(),
         bottomInset: this.bottomInset,
@@ -4251,6 +4339,7 @@ struct Index {
           .animationDuration(0)
           .onChange((index: number) => {
             this.currentTab = index;
+            backSteps.tab = index;
             this.tabScrolled = false;
           })
           .width('100%')

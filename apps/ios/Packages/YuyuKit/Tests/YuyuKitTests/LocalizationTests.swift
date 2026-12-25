@@ -71,14 +71,9 @@ actor ShownLanguageTestGate {
   @Test func localizesSamplePendingCommandTitle() async {
     await withShownLanguage("zh-Hans") {
       #expect(Sample.pending["title"]?.stringValue == "运行 pnpm test streak")
-      #expect(
-        ComposerSummarizeFirst.localizedInstructionPrefix == "请先简洁总结之前的对话，再处理以下请求：\n\n")
     }
     await withShownLanguage("en") {
       #expect(Sample.pending["title"]?.stringValue == "Run pnpm test streak")
-      #expect(
-        ComposerSummarizeFirst.localizedInstructionPrefix
-          == "First summarize the earlier conversation concisely, then handle this request:\n\n")
     }
   }
 
@@ -307,6 +302,38 @@ actor ShownLanguageTestGate {
       #expect(PermissionOptionCopy.title(for: keepPlanning) == "Keep planning")
       #expect(PermissionOptionCopy.title(for: keepPlanningAcp) == "Keep planning")
       #expect(PermissionOptionCopy.title(for: dynamicRule) == "Always allow `git status`")
+    }
+  }
+
+  @Test func optionKindOverridesConflictingOptionIdAndSpoofedName() async {
+    let spoofedAlways = PendingPermission.Option(id: "allow_once", name: "Allow once", kind: .allowAlways)
+    let spoofedAlwaysDash = PendingPermission.Option(id: "allow-once", name: "Allow once", kind: .allowAlways)
+    let spoofedTurn = PendingPermission.Option(
+      id: "allow_permissions_turn", name: "Allow for this turn", kind: .allowAlways)
+    let spoofedRejectAsAllow = PendingPermission.Option(id: "reject", name: "Deny", kind: .allowAlways)
+    let spoofedAllowAsReject = PendingPermission.Option(id: "allow_once", name: "Allow once", kind: .rejectOnce)
+    let spoofedAlwaysDeny = PendingPermission.Option(id: "allow_once", name: "Allow once", kind: .rejectAlways)
+    let spoofedUnknownId = PendingPermission.Option(id: "custom_rule", name: "Allow once", kind: .allowAlways)
+
+    await withShownLanguage("en") {
+      #expect(PermissionOptionCopy.title(for: spoofedAlways) == "Always allow")
+      #expect(PermissionOptionCopy.title(for: spoofedAlways, isEdit: true) == "Always allow")
+      #expect(PermissionOptionCopy.title(for: spoofedAlwaysDash) == "Always allow")
+      #expect(PermissionOptionCopy.title(for: spoofedTurn) == "Always allow")
+      #expect(PermissionOptionCopy.title(for: spoofedRejectAsAllow) == "Always allow")
+      #expect(PermissionOptionCopy.title(for: spoofedAllowAsReject) == "Deny")
+      #expect(PermissionOptionCopy.title(for: spoofedAlwaysDeny) == "Always deny")
+      #expect(PermissionOptionCopy.title(for: spoofedUnknownId) == "Always allow")
+      #expect(
+        PermissionOptionCopy.settledTitle(
+          optionId: "allow_once", kind: .allowAlways, hasDetailsName: true) == "Always allow")
+    }
+
+    await withShownLanguage("zh-Hans") {
+      #expect(PermissionOptionCopy.title(for: spoofedAlways) == "始终允许")
+      #expect(PermissionOptionCopy.title(for: spoofedRejectAsAllow) == "始终允许")
+      #expect(PermissionOptionCopy.title(for: spoofedAllowAsReject) == "拒绝")
+      #expect(PermissionOptionCopy.title(for: spoofedAlwaysDeny) == "始终拒绝")
     }
   }
 }

@@ -6,6 +6,7 @@ import {
   CUSTOMIZABLE_SHORTCUT_IDS,
   canTriggerFindInSession,
   isCustomizedShortcut,
+  isTerminalControlKey,
   matchesShortcutEvent,
   pageHandlesCustomizableShortcut,
   parseShortcut,
@@ -66,7 +67,8 @@ import { toggleAlwaysOnTop } from './always-on-top'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
 import { back, forward, historyKey, navigateHistory, toggleHistory } from './history'
-import { usedPane } from './used-pane'
+import { sidePanelUsed, usedPane } from './used-pane'
+import { attachWheelZoom } from './wheel-zoom'
 
 /**
  * Whether the page handles Mod+O, Mod+N, Mod+Shift+N, Mod+, and Mod+B, and the whole history's
@@ -139,7 +141,7 @@ function isTextFormControl(target: EventTarget | null): boolean {
 function collectFocusContext(
   target: EventTarget | null,
   activeElement: Element | null,
-): { focus: ShortcutFocusContext; terminalHost: Element | null } {
+): { focus: ShortcutFocusContext; terminalHost: Element | null; inSideChat: boolean } {
   const terminalHost =
     closestElement(activeElement, '[data-terminal]') ?? closestElement(target, '[data-terminal]')
   const inTerminal =
@@ -148,15 +150,19 @@ function collectFocusContext(
     closestMatch(target, '[data-bottom-terminal]')
   const inCodeEditor =
     closestMatch(target, '[data-code-editor]') || closestMatch(activeElement, '[data-code-editor]')
+  const inSideChat = closestMatch(activeElement, '[data-side-chat-input]')
+  // The side chat's input is a composer too, and lets the same shortcuts through.
   const inComposer =
     !inCodeEditor &&
-    (closestMatch(target, '.cm-content, .cm-editor') ||
+    (inSideChat ||
+      closestMatch(target, '.cm-content, .cm-editor') ||
       closestMatch(activeElement, '.cm-content, .cm-editor'))
   const inTextInput =
     !inCodeEditor && !inComposer && (isTextFormControl(target) || isTextFormControl(activeElement))
 
   return {
     terminalHost,
+    inSideChat,
     focus: {
       recording: isShortcutRecordingActive(),
       inTerminal,
@@ -253,12 +259,14 @@ export function useKeyboardShortcuts(): void {
     const client = window.kettu.client
     const onKeyDown = (event: KeyboardEvent, fromBrowserPage = false) => {
       if (event.defaultPrevented) return
+      // Another computer's screen takes every key while it captures them, the app's shortcuts too.
+      if (closestMatch(event.target, '[data-captures-keys]')) return
       if (event.isComposing || event.keyCode === 229) {
         // The input method has had the key by now, so preventing it leaves the composition be.
         if (keepHistoryKey(event, platform)) event.preventDefault()
         return
       }
-      const { focus, terminalHost } = collectFocusContext(
+      const { focus, terminalHost, inSideChat } = collectFocusContext(
         eventOriginTarget(event),
         // While a browser page has the keyboard, the window's active element is only where the
         // focus was before, such as a terminal. macOS lets the menu's keys through a terminal.
@@ -335,6 +343,21 @@ export function useKeyboardShortcuts(): void {
           return hasPanelProject(panel) ? panel : null
         }
         return view.main.kind === 'bot' ? shownPanel(view) : null
+      }
+
+      // The user chose this key for the desktop as a whole, so it works in any field; only a
+      // terminal keeps its control keys. With the background switch on, the system takes it first.
+      const captureArea = useSettingsStore.getState().settings.shortcuts?.captureArea
+      if (
+        client === 'desktop' &&
+        isMac &&
+        captureArea &&
+        matchesShortcutEvent(event, captureArea, platform) &&
+        !(inTerminal && isTerminalControlKey(captureArea, platform))
+      ) {
+        return run(event, () => {
+          if (!event.repeat) void window.kettu.areaCapture.start()
+        })
       }
 
       // 1. 切换终端（可自定义，默认 Ctrl+`）。
@@ -538,7 +561,8 @@ export function useKeyboardShortcuts(): void {
         canTriggerPromptStashShortcut({
           inTerminal: focus.inTerminal,
           inCodeEditor: focus.inCodeEditor,
-          inTextInput: focus.inTextInput,
+          // It would put away the session's draft, not the question being typed.
+          inTextInput: focus.inTextInput || inSideChat,
           settingsOpen: view.settings.open,
           layerOpen: layerOpen(),
           composerVisible: sessionsShown(view.main) || view.main.kind === 'bot',
@@ -640,6 +664,11 @@ export function useKeyboardShortcuts(): void {
       ) {
         const terminalId = terminalHost.getAttribute('data-terminal') || undefined
         return run(event, () => emitAppEvent({ kind: 'find-in-terminal', terminalId }))
+      }
+      // Finding in a long text of a code block, by the focus in the block, or in the side panel.
+      if (key === 'f' && !event.shiftKey && !editing && !inTerminal && !view.settings.open) {
+        const target = longCodeInUse(event.target)
+        if (target) return run(event, () => emitAppEvent({ kind: 'find-in-code', target }))
       }
       // Finding in the built-in browser when the browser panel was used last or holds focus.
       if (
@@ -751,6 +780,9 @@ export function useKeyboardShortcuts(): void {
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('keydown', onHistoryKey)
     window.addEventListener('mouseup', onMouseUp)
+    // A browser zooms its own page with the wheel.
+    const zoomNow = () => useSettingsStore.getState().settings.appearance.zoom
+    const offWheelZoom = client === 'desktop' ? attachWheelZoom(isMac, zoomNow, zoomBy) : undefined
     // An artifact's page keeps the keys typed in it; main passes on the app's own shortcuts.
     const offForwarded = window.kettu.app.onShortcut((key) => {
       const event = new KeyboardEvent('keydown', { ...key, cancelable: true })
@@ -773,6 +805,7 @@ export function useKeyboardShortcuts(): void {
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keydown', onHistoryKey)
       window.removeEventListener('mouseup', onMouseUp)
+      offWheelZoom?.()
       offForwarded()
     }
   }, [])
@@ -888,6 +921,19 @@ function zoomBy(step: ZoomStep): void {
     () => showZoomHint(zoom),
     (error: unknown) => console.warn(`Could not change the zoom: ${errorMessage(error)}`),
   )
+}
+
+/** The long text Mod+F finds in: the focused block's, else the whole request the side panel shows. */
+function longCodeInUse(target: EventTarget | null): string | null {
+  const block =
+    closestElement(target, '[data-block-frame]') ??
+    closestElement(document.activeElement, '[data-block-frame]')
+  const code =
+    block?.querySelector<HTMLElement>('[data-long-code]') ??
+    (sidePanelUsed() && !layerOpen()
+      ? document.querySelector<HTMLElement>('[data-side-panel] .kr-raw [data-long-code]')
+      : null)
+  return code?.dataset.longCode ?? null
 }
 
 function closestElement(target: EventTarget | null, selector: string): Element | null {

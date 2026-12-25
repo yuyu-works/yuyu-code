@@ -9,8 +9,9 @@ dist
 .worktrees
 *.tsbuildinfo
 
-# Cua Driver for computer use, fetched by tools/install/cua-driver.mjs
+# The programs for computer use and Remote Desktop, fetched by tools/install/
 resources/cua-driver/
+resources/remote-desktop/
 # Single-window capture helper, built from native/computer-window on macOS
 resources/computer-window/
 

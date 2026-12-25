@@ -1,5 +1,12 @@
 import type { TFunction } from 'i18next'
-import { showsFailure, type StillRunning } from '@shared/agent-host'
+import {
+  isActivelyRunning,
+  isWaitingBackground,
+  showsFailure,
+  type SessionSummary,
+  type StillRunning,
+} from '@shared/agent-host'
+import type { BotOpenWork } from '@shared/bot-open-work'
 import type { KnownExpiry } from '@shared/prompt-cache'
 import type { SessionNode } from '@renderer/stores/sessions'
 
@@ -23,7 +30,7 @@ export function hasNamedBackground(background: Background): boolean {
 
 /** What a row's status slot can show. */
 export interface RowStatus {
-  /** Permission requests waiting for an answer. */
+  /** Permission requests waiting for an answer, and a folder's question as one. */
   waiting: number
   failed: boolean
   running: boolean
@@ -78,7 +85,7 @@ const sumBackground = (nodes: readonly SessionNode[]): Background | null =>
  */
 export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
   const own: RowStatus = {
-    waiting: node.own.permissionCount,
+    waiting: node.own.permissionCount || (node.summary.folderAsk ? 1 : 0),
     failed: failed(node),
     running: node.own.running,
     interrupted: interrupted(node),
@@ -88,13 +95,69 @@ export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
   }
   if (!rolledUp || node.children.length === 0) return own
   return {
-    waiting: node.permissionCount,
+    waiting:
+      node.permissionCount ||
+      own.waiting ||
+      (node.children.some((c) => c.summary.folderAsk) ? 1 : 0),
     failed: own.failed || node.children.some(failed),
     running: node.running,
     interrupted: own.interrupted || node.children.some(interrupted),
     background: sumBackground([node, ...node.children]),
     starting: own.starting,
     unread: own.unread || node.children.some((child) => child.summary.attention === 'unread'),
+  }
+}
+
+/** What a Bot's session runs on with between turns, the work and reports owed to it included. */
+export function pendingBackground(summary: SessionSummary | undefined): Background | null {
+  if (!summary) return null
+  const owed =
+    summary.workPending === true ||
+    (summary.stillRunning === undefined && isWaitingBackground(summary))
+  return joinBackground([
+    summary.stillRunning,
+    owed ? { commands: 0, subagents: 0, unnamed: true } : null,
+  ])
+}
+
+/** The status of a Bot's chat, by the same marks as a session's; none while its computer is away. */
+export function botChatStatus(
+  summary: SessionSummary | undefined,
+  chat: {
+    waiting: boolean
+    /** Requests of its sub-agents, which wait on this row too. */
+    agentsWaiting: number
+    working: boolean
+    unread: boolean
+    away: boolean
+  },
+): RowStatus {
+  const live = chat.away ? undefined : summary
+  const own = chat.waiting ? Math.max(1, live?.permissionCount ?? 0) : 0
+  return {
+    waiting: chat.away ? 0 : own + chat.agentsWaiting,
+    failed: live !== undefined && showsFailure(live),
+    running: !chat.away && (chat.working || (live !== undefined && isActivelyRunning(live))),
+    interrupted: Boolean(live?.interrupted),
+    background: pendingBackground(live),
+    starting: live?.status === 'starting',
+    unread: chat.unread,
+  }
+}
+
+/** The status of a Bot's work session in the Bot's own list. */
+export function botWorkStatus({ summary, state }: BotOpenWork): RowStatus {
+  return {
+    waiting: state === 'waiting' ? Math.max(1, summary.directPermissionCount ?? 0) : 0,
+    failed: showsFailure(summary),
+    running: state === 'running' && !summary.interrupted,
+    interrupted: Boolean(summary.interrupted),
+    background:
+      state === 'background'
+        ? (pendingBackground(summary) ?? { commands: 0, subagents: 0, unnamed: true })
+        : null,
+    starting: false,
+    unread: false,
   }
 }
 

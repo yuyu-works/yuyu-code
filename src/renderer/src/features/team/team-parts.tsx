@@ -474,7 +474,12 @@ export function ServerAsideCards({
   ): TeamMarkEntry[] => {
     const allowed = policy?.[list]
     // Settings that cannot be read do not say that nothing is allowed.
-    if (!allowed || policy.blockedReason === 'managed-policy-unreadable') return []
+    if (
+      !allowed ||
+      policy.blockedReason === 'managed-policy-unreadable' ||
+      policy.blockedReason === 'registry-unreadable'
+    )
+      return []
     if (allowed.length) return [{ kind: 'info', text, note: allowed.join(', '), glyph }]
     // The server allows some, so this computer has a list too.
     const note = serverPolicy?.[list]?.length

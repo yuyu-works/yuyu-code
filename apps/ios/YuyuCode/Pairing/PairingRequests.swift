@@ -270,7 +270,7 @@ final class PairingRequests {
     let message =
       joined.count == 1
       ? String(localized: "\(device.name) joined \(host.displayName)")
-      : String(localized: "\(device.name) joined ^[\(joined.count) computer](inflect: true)")
+      : String(counted: "\(device.name) joined ^[\(joined.count) computer](inflect: true)")
     offerRemove(message, joined)
   }
 
@@ -306,7 +306,7 @@ final class PairingRequests {
     Task {
       let reason =
         place.map { String(localized: "Remove \(name) from \($0)") }
-        ?? String(localized: "Remove \(name) from ^[\(joined.count) computer](inflect: true)")
+        ?? String(counted: "Remove \(name) from ^[\(joined.count) computer](inflect: true)")
       switch await AppLock.confirm(reason: reason) {
       case .confirmed: break
       case .cancelled: return
@@ -324,7 +324,7 @@ final class PairingRequests {
       if let failure { return note(failure) }
       note(
         place.map { String(localized: "Removed \(name) from \($0)") }
-          ?? String(localized: "Removed \(name) from ^[\(joined.count) computer](inflect: true)"))
+          ?? String(counted: "Removed \(name) from ^[\(joined.count) computer](inflect: true)"))
     }
   }
 

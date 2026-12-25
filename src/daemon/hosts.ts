@@ -11,6 +11,7 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
+import type { PluginRecallList } from '@shared/plugin-recalls'
 // The daemon's side of the hosts, as main's AgentHost, TerminalHost and RemoteHost are the app's:
 // their init, what they ask of main, and what is left after a crash. The daemon has no windows,
 // notifications, tray or browser, so what serves those is not answered; remote access is always on,
@@ -18,10 +19,6 @@ import type {
 
 import type { HostEvent } from '@shared/agent-host'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
-import type {
-  ArchivedBotWorkPruneOptions,
-  ArchivedBotWorkPruneSummary,
-} from '@shared/storage-cleanup'
 import {
   DEVICE_CALL_TIMEOUT_MS,
   type DeviceCall,
@@ -30,7 +27,9 @@ import {
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
+import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
+import { withoutDesktop } from '@shared/plugin-system'
 import {
   TERMINAL_CALL_TIMEOUT_MS,
   type TerminalCall,
@@ -73,6 +72,8 @@ import {
   parseDiscoveredHosts,
   parseDiscoveryEvent,
   type DiscoveredHosts,
+  discoveryNow,
+  type DiscoveryApprover,
   type DiscoveryRequestEvent,
   type ReverseGrant,
   type ReverseHost,
@@ -134,9 +135,11 @@ import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-re
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
+import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
 import type { MarketKeysPush } from '../main/market-keys'
+import { ChangeHandover } from '../main/sync/change-handover'
 import {
   hostSettings,
   reachesHost,
@@ -256,6 +259,8 @@ export interface HostsOptions {
   onSshAudit?(record: SshAuditRecord): void
   /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
   onSshProbeResults?(results: SshTestResult[]): void
+  /** Something cloud sync covers may have changed in the agent host's stores. */
+  onSyncedDataChanged?(): void
   /** The agent host asks to keep or clear a server's OAuth sign-in, checked against the settings. */
   marketOAuth?(serverId: unknown, state: unknown): void
   /** 可选：宿主外部浏览器打开回调；无头 daemon 默认不提供并返回 false。 */
@@ -264,6 +269,8 @@ export interface HostsOptions {
   marketAccount(): MarketAccount | null
   /** Makes a Marketplace API call of the agent host's with the account's access token. */
   marketCall?(call: MarketCall): Promise<MarketCallAnswer>
+  /** Projects given another folder, for what the settings hold by the old one. */
+  projectMoves?(moves: ProjectFolderMove[]): void
   /** An agent's settings tool reads or changes the daemon's settings. */
   settingsCall?(call: unknown): SettingsCallAnswer | Promise<SettingsCallAnswer>
   /** An agent's extension tools list, install, or undo themes via the daemon's ThemeStore. */
@@ -286,8 +293,12 @@ export interface HostsOptions {
   providerKey?(providerId: unknown, value: unknown, addresses: unknown): Promise<string | null>
   /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
   firstStart?(harnesses: unknown): void
+  /** The user started a session with this agent, or switched one to it. */
+  agentUsed?(agentId: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
   pluginThemes?(): void
+  /** The recalls of malicious plugins, for the native ones the daemon runs. */
+  pluginRecalls?(list: PluginRecallList): void
   /** The host's X25519 private key, in base64, for the remote host alone. */
   privateKey: string
   /** daemon 出向连接其他主机使用的独立设备 X25519 私钥（base64）；缺失时不启用出向客户端。 */
@@ -314,6 +325,8 @@ export interface HostsOptions {
   pushUrl: string
   /** Whether the daemon is signed in to a Kettu account now. */
   signedIn(): boolean
+  /** Why no Kettu account can be used here, null when one can. */
+  accountProblem?: string | null
   /** The id of the Kettu account the daemon is signed in to now, null for none. */
   accountId?(): string | null
   /** The system's name for this computer, which devices show unless the owner names it. */
@@ -473,6 +486,9 @@ export class Hosts {
     (snapshot: HostSyncSnapshot | null, unwritten?: boolean) => void
   >()
   private nextSyncSnapshotId = 1
+  readonly syncedChanges = new ChangeHandover((requestId) =>
+    this.agent.post({ type: 'host:sync-changes-request', requestId }),
+  )
   private readonly syncApplyRequests = new Map<
     number,
     (result: HostSyncApplyResult | null) => void
@@ -488,11 +504,6 @@ export class Hosts {
     (result: { ok: boolean; error?: string }) => void
   >()
   private nextRebuildSearchId = 1
-  private readonly pruneBotWorkRequests = new Map<
-    number,
-    (result: { ok: boolean; summary?: ArchivedBotWorkPruneSummary; error?: string }) => void
-  >()
-  private nextPruneBotWorkId = 1
   private readonly ownRelayCaps: OwnRelayCapabilities
 
   constructor(private readonly options: HostsOptions) {
@@ -555,6 +566,9 @@ export class Hosts {
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',
+      renewingType: 'host:renewing',
+      slowStartType: 'host:slow-start',
+      stuckType: 'host:stuck',
       onReady: () => {
         if (this.logLevel) this.agent.post({ type: 'host:log-level', ...this.logLevel })
         this.flushDeferredDeviceReconciles()
@@ -960,6 +974,7 @@ export class Hosts {
       // The daemon has no switch for Kettu's services.
       cloud: true,
       signedIn: this.options.signedIn(),
+      accountProblem: this.options.accountProblem ?? null,
       relays: this.remoteStatus?.relays ?? [],
       ...(this.remoteStatus?.officialRelays
         ? { officialRelays: this.remoteStatus.officialRelays }
@@ -1131,41 +1146,6 @@ export class Hosts {
           error: 'Agent host is not ready',
         })
         this.rebuildSearchRequests.delete(requestId)
-      }
-    })
-  }
-
-  /** Asks agent-host to prune expired archived `bot_work` history safely beyond retention. */
-  pruneArchivedBotWork(
-    options?: ArchivedBotWorkPruneOptions,
-    timeoutMs = 120_000,
-  ): Promise<ArchivedBotWorkPruneSummary> {
-    if (this.agent.state !== 'ready') {
-      return Promise.reject(new Error('Agent host is not ready'))
-    }
-    const requestId = this.nextPruneBotWorkId++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pruneBotWorkRequests.delete(requestId)
-        reject(new Error(`Archived bot_work retention prune timed out after ${timeoutMs} ms`))
-      }, timeoutMs)
-      this.pruneBotWorkRequests.set(requestId, (result) => {
-        clearTimeout(timer)
-        if (result.ok && result.summary) resolve(result.summary)
-        else reject(new Error(result.error ?? 'Failed to prune archived bot_work history'))
-      })
-      if (
-        !this.agent.post({
-          type: 'host:storage-prune-bot-work-request',
-          requestId,
-          ...(options ? { options } : {}),
-        })
-      ) {
-        this.pruneBotWorkRequests.get(requestId)?.({
-          ok: false,
-          error: 'Agent host is not ready',
-        })
-        this.pruneBotWorkRequests.delete(requestId)
       }
     })
   }
@@ -1665,7 +1645,7 @@ export class Hosts {
 
   /** The request of a device of the account that waits now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null {
-    return this.discoveryRequest
+    return discoveryNow(this.discoveryRequest)
   }
 
   /** Whether the owner already said add to the request that waits, so only its device is left. */
@@ -1687,7 +1667,7 @@ export class Hosts {
     discoveryId: number,
     add: boolean,
     name: string,
-    by: string | null = null,
+    by: DiscoveryApprover | null = null,
   ): Promise<boolean> {
     if (this.discoveryRequest?.requestId !== discoveryId) return false
     const answer = await this.request((requestId) => ({
@@ -1737,6 +1717,11 @@ export class Hosts {
   /** The Marketplace's key store changed; all of it goes to the agent host. */
   marketKeysChanged(contents: MarketKeysPush): void {
     this.agent.post({ type: 'host:market-keys', ...contents })
+  }
+
+  /** Ends the protocol bridge the host runs, whose component was recalled. */
+  stopProtocolBridge(): void {
+    this.agent.post({ type: 'protocol-bridge-stop' })
   }
 
   /** Pushes updated Managed SSH topology snapshot to agent-host. */
@@ -2733,6 +2718,12 @@ export class Hosts {
           )
         }
         break
+      case 'host:sync-local-changed':
+        this.options.onSyncedDataChanged?.()
+        break
+      case 'host:sync-changes':
+        this.syncedChanges.answered(message.requestId)
+        break
       case 'host:projects':
         if (isStringList(message.paths)) {
           this.projects = message.paths
@@ -2754,6 +2745,9 @@ export class Hosts {
         break
       case 'host:first-start':
         this.options.firstStart?.(message.harnesses)
+        break
+      case 'host:agent-used':
+        this.options.agentUsed?.(message.agentId)
         break
       case 'host:sessions-ended':
         if (isStringList(message.sessionIds)) {
@@ -2786,6 +2780,11 @@ export class Hosts {
       case 'host:plugin-themes':
         this.options.pluginThemes?.()
         break
+      case 'host:plugin-recalls': {
+        const list = readRecallList(message.list)
+        if (list) this.options.pluginRecalls?.(list)
+        break
+      }
       case 'host:plugin-state':
         this.pluginSyncBackends = Array.isArray(message.syncBackends)
           ? message.syncBackends.filter(
@@ -3071,6 +3070,12 @@ export class Hosts {
           )
         }
         break
+      case 'host:plugin-system':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId, call } = message
+          this.agent.post({ type: 'plugin-system-result', callId, answer: withoutDesktop(call) })
+        }
+        break
       case 'host:profile-owners':
         break
       case 'host:profile-request':
@@ -3157,6 +3162,12 @@ export class Hosts {
       case 'host:busy-changed':
         for (const listener of this.busyListeners) listener()
         break
+      case 'host:project-moves':
+        if (isProjectMoves(message.moves)) {
+          this.options.projectMoves?.(message.moves)
+          this.terminal.post({ type: 'terminal-host:project-moves', moves: message.moves })
+        }
+        break
       // The app's badge, tray, power saving, media and artifacts; the answers to requests only
       // main sends.
       case 'host:badge':
@@ -3203,18 +3214,6 @@ export class Hosts {
         if (resolve) {
           this.rebuildSearchRequests.delete(message.requestId)
           resolve({ ok: message.ok, ...(message.error ? { error: message.error } : {}) })
-        }
-        break
-      }
-      case 'host:storage-prune-bot-work': {
-        const resolve = this.pruneBotWorkRequests.get(message.requestId)
-        if (resolve) {
-          this.pruneBotWorkRequests.delete(message.requestId)
-          resolve({
-            ok: message.ok,
-            ...(message.summary ? { summary: message.summary } : {}),
-            ...(message.error ? { error: message.error } : {}),
-          })
         }
         break
       }
@@ -3354,6 +3353,7 @@ export class Hosts {
     for (const answer of [...this.externalMcpRequests.values()]) answer(null)
     for (const answer of [...this.syncSnapshotRequests.values()]) answer(null)
     this.syncSnapshotRequests.clear()
+    this.syncedChanges.end()
     for (const answer of [...this.syncApplyRequests.values()]) answer(null)
     this.syncApplyRequests.clear()
     for (const answer of [...this.syncBackendRequests.values()]) {
@@ -3364,10 +3364,6 @@ export class Hosts {
       answer({ ok: false, error: 'Agent host exited' })
     }
     this.rebuildSearchRequests.clear()
-    for (const answer of [...this.pruneBotWorkRequests.values()]) {
-      answer({ ok: false, error: 'Agent host exited' })
-    }
-    this.pruneBotWorkRequests.clear()
     if (this.pluginSyncBackends.length > 0) {
       this.pluginSyncBackends = []
       this.options.pluginSyncBackendsChanged?.()

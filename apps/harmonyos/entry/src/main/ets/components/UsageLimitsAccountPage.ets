@@ -275,7 +275,7 @@ export struct UsageLimitsAccountPage {
             }.width('100%').backgroundColor(this.palette.card).borderRadius(16)
               .onClick(() => { if (this.card) this.onOpenUsage(this.card.hostId, this.card.agentId); });
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 32 });
-        }.width('100%').layoutWeight(1);
+        }.align(Alignment.Top).width('100%').layoutWeight(1);
       }
     }.width('100%').height('100%').backgroundColor(this.palette.desk);
   }

@@ -22,6 +22,7 @@ export function compile(api: string, name: string, source: string): string {
   const files = new Map([
     ['/' + name, source],
     ['/index.d.ts', readFileSync(join(api, 'index.d.ts'), 'utf8')],
+    ['/files.d.ts', readFileSync(join(api, 'files.d.ts'), 'utf8')],
     ['/v2.d.ts', readFileSync(join(api, 'v2.d.ts'), 'utf8')],
   ])
   const lib = dirname(ts.getDefaultLibFilePath(options))

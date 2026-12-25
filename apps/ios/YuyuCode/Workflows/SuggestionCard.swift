@@ -143,7 +143,7 @@ struct SuggestionCard: View {
         WorkLine(steps: [.tool(tool)], model: model)
       }
     }
-    .sheet(isPresented: $details) {
+    .drawer(isPresented: $details) {
       SuggestionDetails(card: card, model: model, cards: cards)
     }
   }
@@ -421,7 +421,7 @@ private struct SuggestionProgress: View {
               Group {
                 if case .add(_, let version) = progress.item {
                   let note = Text("· version \(version)")
-                    .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.threadMuted)
+                    .yuyuFont(.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.threadMuted)
                   Text("\(Text(verbatim: text)) \(note)")
                 } else {
                   Text(verbatim: text)
@@ -490,7 +490,7 @@ struct SuggestionAnswers: View {
   var body: some View {
     VStack(spacing: 0) {
       if let error {
-        Text(verbatim: error).font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.dangerStrong)
+        Text(verbatim: error).yuyuFont(.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.dangerStrong)
           .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.bottom, 8)
       }
       DockActions {
@@ -531,7 +531,7 @@ struct SuggestionAnswers: View {
       .disabled(starting || busy != nil || !model.host.state.isConnected)
       if let note {
         note
-          .font(Typography.scaled(13, relativeTo: .footnote))
+          .yuyuFont(.scaled(13, relativeTo: .footnote))
           .foregroundStyle(blocked.isEmpty ? Palette.ink3 : Palette.warning)
           .multilineTextAlignment(.center)
           .frame(maxWidth: .infinity, minHeight: 20)
@@ -595,7 +595,7 @@ struct SuggestionDock: View {
               Image(icon: .keyboard).font(Typography.icon(16))
               Text("Reply instead")
             }
-            .font(Typography.scaled(13, relativeTo: .footnote))
+            .yuyuFont(.scaled(13, relativeTo: .footnote))
             .foregroundStyle(Palette.ink3)
             .frame(minHeight: 32)
             .contentShape(Rectangle())
@@ -623,19 +623,22 @@ private struct SuggestionDetails: View {
   let model: SessionModel
   let cards: SuggestionCards
   @State private var file = false
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
 
   private var agent: String { model.host.harnessName(card.agentId) }
 
   var body: some View {
-    FittedSheet {
-      SheetHeader(
-        title: Text("Details"),
-        note: Text(verbatim: "\(SuggestionText.name(card)) · \(SuggestionText.steps(card))"))
-    } content: {
+    VStack(spacing: 0) {
+      DrawerBar(title: Text("Details"))
       VStack(alignment: .leading, spacing: 0) {
+        Text(verbatim: "\(SuggestionText.name(card)) · \(SuggestionText.steps(card))")
+          .yuyuFont(.scaled(16, .semibold, relativeTo: .callout))
+          .foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 4)
+          .padding(.bottom, 4)
         Text(verbatim: SuggestionText.source(card, agent: agent))
-          .font(Typography.scaled(14.5, relativeTo: .subheadline))
+          .yuyuFont(.scaled(14.5, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink2)
           .lineSpacing(2)
           .fixedSize(horizontal: false, vertical: true)
@@ -659,7 +662,7 @@ private struct SuggestionDetails: View {
                 String(localized: "version \(version)"),
               ].compactMap(\.self).joined(separator: " · ")
             )
-            .font(Typography.scaled(13, relativeTo: .footnote))
+            .yuyuFont(.scaled(13, relativeTo: .footnote))
             .foregroundStyle(Palette.ink3)
           }
         }
@@ -670,7 +673,7 @@ private struct SuggestionDetails: View {
               .accessibilityValue(Text(verbatim: card.pace.name))
             if let reason = card.paceReason {
               Text(verbatim: reason)
-                .font(Typography.scaled(13.5, relativeTo: .footnote))
+                .yuyuFont(.scaled(13.5, relativeTo: .footnote))
                 .foregroundStyle(Palette.ink3)
                 .padding(.top, 7)
             }
@@ -680,7 +683,7 @@ private struct SuggestionDetails: View {
         link(icon: .sourceCode, Text("View workflow file")) { file = true }
         if card.purpose == .start && card.answer.isWaiting {
           link(icon: .flow, Text("Another way")) {
-            dismiss()
+            putAway()
             Task {
               do {
                 try await cards.answer(card, .another, session: model.session)
@@ -695,6 +698,8 @@ private struct SuggestionDetails: View {
       .padding(.horizontal, 16)
       .padding(.bottom, 16)
     }
+    .drawerHeight(.fit, fill: Palette.card)
+    .yuyuProtectedSurface()
     .sheet(isPresented: $file) { SuggestionFileSheet(host: model.host, card: card) }
   }
 
@@ -705,7 +710,7 @@ private struct SuggestionDetails: View {
         .foregroundStyle(Palette.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .font(Typography.scaled(14.5, relativeTo: .subheadline))
+    .yuyuFont(.scaled(14.5, relativeTo: .subheadline))
     .fixedSize(horizontal: false, vertical: true)
     .padding(.vertical, 10)
     .padding(.horizontal, 4)
@@ -719,7 +724,7 @@ private struct SuggestionDetails: View {
     let model = self.model.session?.config.first { $0.category == .model }?.valueName
     return VStack(alignment: .leading, spacing: 0) {
       Text("Who does each step")
-        .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
+        .yuyuFont(.scaled(13.5, .medium, relativeTo: .footnote))
         .foregroundStyle(Palette.ink3)
         .padding(.horizontal, 4)
         .padding(.top, 14)
@@ -729,17 +734,17 @@ private struct SuggestionDetails: View {
       ForEach(Array(workflow.steps.enumerated()), id: \.element.id) { index, step in
         HStack(spacing: 10) {
           Text(index + 1, format: .number)
-            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .yuyuFont(.scaled(12.5, relativeTo: .caption))
             .monospacedDigit()
             .foregroundStyle(Palette.faint)
             .frame(width: 12, alignment: .leading)
           HStack(spacing: 8) {
             Text(verbatim: workflow.shownName(step.id)).foregroundStyle(Palette.ink).lineLimit(1)
             if step.by == .agent && step.youReview {
-              Text("You review").font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.warning)
+              Text("You review").yuyuFont(.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.warning)
             } else if !step.reviewOf.isEmpty {
               Text("Reviews \(TaskWords.list(step.reviewOf.map(workflow.shownName)))")
-                .font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineLimit(1)
+                .yuyuFont(.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineLimit(1)
             }
           }
           Spacer(minLength: 6)
@@ -750,17 +755,17 @@ private struct SuggestionDetails: View {
             } else if index == 0 {
               AgentMark(card.agentId, size: 15)
               Text(verbatim: model ?? agent).lineLimit(1)
-              Text("First step").font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
+              Text("First step").yuyuFont(.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
             } else {
               AutoSpark(size: 14)
               Text("Auto")
             }
           }
-          .font(Typography.scaled(14, relativeTo: .subheadline))
+          .yuyuFont(.scaled(14, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink2)
           .fixedSize()
         }
-        .font(Typography.scaled(15, relativeTo: .callout))
+        .yuyuFont(.scaled(15, relativeTo: .callout))
         .padding(.horizontal, 4)
         .frame(minHeight: 36)
         .accessibilityElement(children: .combine)
@@ -772,7 +777,7 @@ private struct SuggestionDetails: View {
     Button(action: action) {
       HStack(spacing: 12) {
         Image(icon: icon).font(Typography.icon(20)).foregroundStyle(Palette.iconInk)
-        title.font(Typography.body).foregroundStyle(Palette.ink)
+        title.yuyuFont(.body).foregroundStyle(Palette.ink)
         Spacer(minLength: 4)
         Image(icon: .chevronRight).font(Typography.icon(16)).foregroundStyle(Palette.faint)
       }

@@ -253,7 +253,7 @@ import Testing
       ready["capabilities"] = list
       open["capabilities"] = list
       guard
-        case .sessionReady(_, _, _, _, _, _, _, _, _, _, let capabilities)? = RemoteDesktopHostToViewerControl(
+        case .sessionReady(_, _, _, _, _, _, _, _, _, _, _, let capabilities)? = RemoteDesktopHostToViewerControl(
           json: .object(ready))
       else {
         Issue.record("no session.ready with \(String(describing: list))")
@@ -274,7 +274,7 @@ import Testing
       var ready: JSONObject = ["type": "session.ready", "viewerId": "v"]
       ready["capabilities"] = list
       guard
-        case .sessionReady(_, _, _, _, _, _, _, _, _, _, let capabilities)? = RemoteDesktopHostToViewerControl(
+        case .sessionReady(_, _, _, _, _, _, _, _, _, _, _, let capabilities)? = RemoteDesktopHostToViewerControl(
           json: .object(ready))
       else {
         Issue.record("no session.ready")

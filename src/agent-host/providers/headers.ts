@@ -32,9 +32,16 @@ export function maskProviderSecretsInLogs(provider: ProviderFields): void {
   for (const secret of providerSecrets(provider)) addLogSecret(secret)
 }
 
-export function providerErrorRedactor(apiKey: string | null, provider: ProviderFields) {
+export function providerErrorRedactor(
+  apiKey: string | null,
+  provider: ProviderFields,
+  /** Masks a key of any length, for an error that a plugin gets. */
+  shortKey = false,
+) {
   // The process log ignores short secrets. An upstream error can echo even a short token.
-  const secrets = [...providerSecrets(provider)].sort((a, b) => b.length - a.length)
+  const secrets = [...providerSecrets(provider), ...(shortKey && apiKey ? [apiKey] : [])].sort(
+    (a, b) => b.length - a.length,
+  )
   const redact = createRedactor({ secrets: () => (apiKey ? [apiKey] : []) })
   return (text: string) => {
     text = text.replace(/https?:\/\/[^\s"']+/gi, (raw) =>

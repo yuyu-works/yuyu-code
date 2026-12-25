@@ -8,9 +8,9 @@ import { macControlPermission } from '@shared/yuyu/mac-permissions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
-import { hostPlatform, isMac, isWeb, isWindows, platform } from '@renderer/lib/platform'
+import { useHostPlatform } from '@renderer/lib/host-platform'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useOtherHost } from '@renderer/stores/hosts'
 import { useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Pill } from './controls'
@@ -24,10 +24,8 @@ import {
   RemoteAgentAutomationControl,
   StopShortcut,
 } from './computer-rows'
-import type { GroupDef, RowDef, SectionDef } from './model'
+import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
 import { GroupNote } from './rows'
-
-const isLinux = platform === 'linux'
 
 export type ComputerSupport = 'loading' | 'supported' | 'unsupported' | 'older'
 
@@ -105,7 +103,6 @@ export interface ComputerSectionInput {
   hostName: string
   hostParams: { context?: 'web'; host?: string }
   targetPlatform: Platform
-  knownRemotePlatform: Platform | null
   allowedApps: readonly ComputerApp[]
   status: ComputerUseStatus | null
   statusFailed: boolean
@@ -123,7 +120,6 @@ export function buildComputerUseSection({
   hostName,
   hostParams,
   targetPlatform,
-  knownRemotePlatform,
   allowedApps,
   status,
   statusFailed,
@@ -162,13 +158,10 @@ export function buildComputerUseSection({
   }
 
   const showMacPermissions =
-    Boolean(status?.accessibility && status.screenRecording) && (remote || isMac)
-  const showWindows = remote ? knownRemotePlatform === 'win32' : isWindows
-  const showLinux = remote
-    ? Boolean(status) &&
-      !showMacPermissions &&
-      (knownRemotePlatform === 'linux' || status!.sessionType !== null || status!.desktop !== null)
-    : isLinux && Boolean(status)
+    systemHas('computer-use.accessibility', targetPlatform) &&
+    Boolean(status?.accessibility && status.screenRecording)
+  const showWindows = systemHas('computer-use.windows', targetPlatform)
+  const showLinux = systemHas('computer-use.desktop', targetPlatform) && Boolean(status)
 
   const main = group('computer-use', t('computer.groups.use'), {
     unlabeled: true,
@@ -358,12 +351,7 @@ export function useComputerUseSection(): SectionDef {
   const { status, failed, reload } = useComputerStatus(support === 'supported')
   const enabled = scope.useSettingsStore((s) => s.settings.computerUse.enabled)
   const allowedApps = scope.useSettingsStore((s) => s.settings.computerUse.allowedApps)
-  const webPlatform = useWebHostStore((s) => s.host?.platform ?? null)
-  const otherPlatform = useOtherHost(scope.hostId)?.platform ?? null
-  const knownRemotePlatform = scope.hostId !== null ? otherPlatform : webPlatform
-  const targetPlatform: Platform = !remote
-    ? platform
-    : (knownRemotePlatform ?? (isWeb ? hostPlatform() : 'linux'))
+  const targetPlatform = useHostPlatform()
   const [removeError, setRemoveError] = useState<string | null>(null)
   const remove = (id: string) => {
     setRemoveError(null)
@@ -381,7 +369,6 @@ export function useComputerUseSection(): SectionDef {
     hostName,
     hostParams,
     targetPlatform,
-    knownRemotePlatform,
     allowedApps,
     status,
     statusFailed: failed,

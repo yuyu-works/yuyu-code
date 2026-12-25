@@ -127,7 +127,8 @@ export type ResolvedProviderImport =
 
 /** True when `raw` starts with the `kettu://` custom URL scheme (case-insensitive). */
 export function isYuyuDeepLink(raw: string): boolean {
-  return raw.trim().toLowerCase().startsWith(YUYU_URL_PREFIX)
+  const lower = raw.trim().toLowerCase()
+  return lower.startsWith(YUYU_URL_PREFIX) || lower.startsWith('kettu://')
 }
 
 /** Finds the first `kettu://` argument in a process `argv` array, or null when none is present. */
@@ -156,6 +157,8 @@ export function redactYuyuDeepLink(raw: string): string {
     const parsed = new URL(trimmed)
     const host = parsed.hostname.toLowerCase()
     const pathname = parsed.pathname.replace(/\/+$/, '') || ''
+    // Whoever has the code of a Marketplace listing can see it, so logs leave the listing out.
+    if (host === 'marketplace') return `${YUYU_URL_PREFIX}marketplace/[listing]`
     // A session link can name a computer before the id, which logs leave out like `?host=`, and an
     // artifact's a place in it after the id, such as a section by its heading.
     const safePath =
@@ -367,7 +370,7 @@ function sanitizeCurrency(raw: string | null | undefined): string | undefined {
 }
 
 function isProviderImportUrl(parsed: URL): boolean {
-  if (parsed.protocol !== `${YUYU_URL_SCHEME}:`) return false
+  if (parsed.protocol !== `${YUYU_URL_SCHEME}:` && parsed.protocol !== 'kettu:') return false
   const host = parsed.hostname.toLowerCase()
   const path = parsed.pathname.toLowerCase().replace(/\/+$/, '')
   return host === 'provider' && path === '/import'

@@ -17,6 +17,7 @@ import { BotMemoryView } from '../components/BotMemoryView';
 import { BotSpaceView } from '../components/BotSpaceView';
 import { BotTasksView } from '../components/BotTasksView';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { BackArrow } from '../components/BackStep';
 
 let botPanelScreenSeq: number = 0;
 
@@ -26,6 +27,8 @@ export struct BotPanelPage {
   @Prop hostId: string;
   @Prop botId: string;
   @Prop @Watch('onTabPropChanged') tab: BotPanelTab = 'tasks';
+  /** The job to open the tasks on; empty for none. */
+  @Prop requestId: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -46,6 +49,7 @@ export struct BotPanelPage {
   @State memoryAddTrigger: number = 0;
   @State botMemoryWritable: boolean = true;
   @State spaceUploadTrigger: number = 0;
+  private requestShown: boolean = false;
   private screenId: string = '';
 
   aboutToAppear(): void {
@@ -126,7 +130,7 @@ export struct BotPanelPage {
               colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
               inactiveColor: this.palette.card,
             });
-          YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+          BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
         }
         .width(38)
         .height(38)
@@ -144,7 +148,7 @@ export struct BotPanelPage {
               botHostId: this.hostId,
               botId: this.liveBot()!.id,
               botUpdatedAt: this.liveBot()!.updatedAt,
-              customImageUrl: this.store.botAvatars[`${this.hostId}/${this.liveBot()!.id}`] ?? '',
+              customImageUrl: this.store.botAvatarUrl(this.hostId, this.liveBot()!.id),
               palette: this.palette,
               isDark: this.isDark,
               quiet: true,
@@ -295,6 +299,8 @@ export struct BotPanelPage {
             palette: this.palette,
             lang: this.lang(),
             isDark: this.isDark,
+            openRequestId: this.requestShown ? '' : this.requestId,
+            onRequestShown: (): void => { this.requestShown = true; },
             onOpenSession: (fid: string): void => this.onOpenSession(fid),
             onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
             onOpenChat: (hId: string, bId: string, cId: string): void => this.onOpenChat(hId, bId, cId),
@@ -319,6 +325,7 @@ export struct BotPanelPage {
             onOpenHostMemory: (hId: string): void => this.onOpenHostMemory(hId),
             onOpenPlugin: (hId: string, pId: string): void => this.onOpenPlugin(hId, pId),
             onBrowseMemoryPlugins: (hId: string): void => this.onBrowseMemoryPlugins(hId),
+            onOpenSession: (fid: string): void => this.onOpenSession(fid),
             onWriteCapabilityChanged: (canWrite: boolean): void => { this.botMemoryWritable = canWrite; },
             onOpenArtifactLink: (rawUrl: string): void => {
               if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);

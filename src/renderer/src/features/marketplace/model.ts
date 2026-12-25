@@ -3,6 +3,7 @@
 // its pages build.
 
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { installedTextOf, listedItem } from './installed-text'
 import {
   displayTitle,
   MARKET_NAME,
@@ -16,12 +17,7 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import type { TFunction } from 'i18next'
-import {
-  communityName,
-  listingIdOf,
-  type CommunityItem,
-  type CommunityStanding,
-} from '@shared/market-community'
+import { communityName, listingIdOf, type CommunityStanding } from '@shared/market-community'
 import { resolveCatalogServerEntry } from '@shared/marketplace-discover'
 import { compareVersions } from '@shared/market-publish'
 import { BUILTIN_THEME_ID } from '@shared/themes'
@@ -30,10 +26,8 @@ import { currentLocale } from '@renderer/lib/i18n'
 import type { HostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
 import { workflowsKey, useWorkflowsStore } from '@renderer/stores/workflows'
-import { workflowName } from './workflow-model'
 import { publishedStore } from '@renderer/stores/market-published'
 import { publishedTitle } from './published-keys'
-import { pluginTitle } from './plugin-model'
 
 /** A server as its listing shows it; what only the catalog knows is null for one added by hand. */
 export interface Listing {
@@ -161,47 +155,30 @@ export function listingTitle(scope: HostScope, key: string): string | null {
   if (own !== undefined) return own
   const ref = parseItem(key)
   if (!ref) return null
+  const texts = installedTextOf(scope, currentLocale())
   if (ref.kind === 'theme') {
     if (ref.id === BUILTIN_THEME_ID) return PRODUCT_NAME
-    return (
-      useThemesStore.getState().state.installed.find((item) => item.id === ref.id)?.theme.name ??
-      null
-    )
+    const theme = useThemesStore.getState().state.installed.find((item) => item.id === ref.id)
+    return theme ? texts.theme(theme).name : null
   }
   if (ref.kind === 'plugin') {
     const plugin = scope.useMarketplaceStore.getState().plugins?.find((p) => p.id === ref.id)
-    return plugin ? pluginTitle(plugin.contents, currentLocale()) : null
+    return plugin ? texts.plugin(plugin).name : null
   }
   if (ref.kind === 'workflow') {
     const entry = useWorkflowsStore
       .getState()
       .byHost[workflowsKey(scope.hostId)]?.entries.find((e) => e.id === ref.id)
-    return entry ? workflowName(entry, currentLocale()) : null
+    return entry ? texts.workflow(entry).name : null
   }
   const { mcp, skills } = scope.useSettingsStore.getState().settings.marketplace
   if (ref.kind === 'community') {
-    const item = communityItem(scope, ref.id)
+    const item = listedItem(scope.useMarketplaceStore.getState(), ref.id)
     return item ? communityName(item, currentLocale()) : null
   }
   if (ref.kind === 'mcp') return findListing(scope, ref.id, mcp)?.title ?? null
   const name = catalogSkill(scope, ref.id)?.name ?? skills.find((s) => s.id === ref.id)?.name
   return name ? displayTitle(name) : null
-}
-
-/** A listing of the Kettu Marketplace, from its page or the directory the host last gave. */
-export function communityItem(
-  scope: HostScope,
-  id: string,
-): Pick<CommunityItem, 'name' | 'kind' | 'locales'> | null {
-  const { communityPages, communityListings } = scope.useMarketplaceStore.getState()
-  const page = communityListings[id]?.listing
-  if (page?.state === 'listed') return page.listing
-  for (const pages of Object.values(communityPages)) {
-    const found =
-      pages.items.find((item) => item.id === id) ?? pages.yours.find((item) => item.id === id)
-    if (found) return found
-  }
-  return null
 }
 
 /**
@@ -252,7 +229,12 @@ export function matchesText(parts: (string | null | undefined)[], query: string)
 
 export function skillMatches(skill: CatalogSkill | MarketSkill, query: string): boolean {
   return matchesText(
-    [skill.name, 'publisher' in skill ? skill.publisher : null, skill.description],
+    [
+      skill.name,
+      'displayName' in skill ? skill.displayName : null,
+      'publisher' in skill ? skill.publisher : null,
+      skill.description,
+    ],
     query,
   )
 }

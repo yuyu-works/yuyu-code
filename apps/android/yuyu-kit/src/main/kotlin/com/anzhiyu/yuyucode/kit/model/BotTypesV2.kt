@@ -978,10 +978,7 @@ data class BotDelivery(
     val cleanedAt: Double? = null,
     val empty: Boolean? = null,
     val stoppedAt: Double? = null,
-    /**
-     * When the user moved on in chat instead of picking an action on the card. An older computer never
-     * sends it.
-     */
+    /** When the user moved on in chat, or its session went back to work, so the delivery stops waiting. */
     val passedAt: Double? = null,
     val reportedAt: Double = 0.0,
 ) {
@@ -996,6 +993,13 @@ data class BotDelivery(
     /** True when it records any delivery step: push, pull request, checks or merge. */
     val hasSteps: Boolean
         get() = steps.any { it.kind != BotDeliveryStepKind.CLEANUP }
+    /** Nothing is decided yet: the user has not gone on in chat, and it is not merged, discarded or cleaned up. */
+    private val isOpen: Boolean
+        get() = empty != true && choice != BotDeliveryChoice.DISCARD && cleanedAt == null && passedAt == null && !isMerged
+
+    /** The user went on in chat, or its session is back at work, so nothing is answered on it any more. */
+    val isPassed: Boolean
+        get() = passedAt != null && choice != BotDeliveryChoice.DISCARD && cleanedAt == null && !isMerged
 
     /**
      * First non-cleanup step that failed, or (once `stoppedAt` is set) remains unfinished while
@@ -1003,8 +1007,7 @@ data class BotDelivery(
      */
     val stuck: BotDeliveryStuck?
         get() {
-            if (empty == true || choice == BotDeliveryChoice.DISCARD) return null
-            if (cleanedAt != null || passedAt != null || isMerged) return null
+            if (!isOpen) return null
             val nonCleanup = steps.filter { it.kind != BotDeliveryStepKind.CLEANUP }
             val failed = nonCleanup.firstOrNull { it.state == BotDeliveryStepState.FAILED }
             if (failed != null) return BotDeliveryStuck(step = failed, failed = true)
@@ -1019,38 +1022,38 @@ data class BotDelivery(
     val isUnfinished: Boolean
         get() = stuck != null
 
-    /**
-     * True while the user still picks what happens to the change. The steps tell, not `rule`: a work
-     * session can push and open a pull request in a project whose role file says nothing.
-     */
+    /** True when no step delivers the change by itself and the user has not picked what happens to it. */
     val awaitsChoice: Boolean
-        get() = !hasSteps && choice == null && empty != true && cleanedAt == null && passedAt == null
+        get() = isOpen && choice == null && !hasSteps
+
+    /**
+     * Whether it waits for the user, matching desktop `botDeliveryWaits`. Its card in the thread, the
+     * Bot's page and the timeline all go by this.
+     */
+    val waits: Boolean
+        get() = awaitsChoice || isUnfinished
 
     /** True while the delivery waits for the user, by the computer's own rule (`botDeliveryWaits`). */
     val waitsForUser: Boolean
-        get() = awaitsChoice || isUnfinished
+        get() = waits
+
+    /** True while the user holds it before its merge. */
+    val isHeld: Boolean
+        get() = isOpen && held == true
 
     /**
      * Whether this delivery is waiting on a user decision (`Merge` / `Push & open PR` / `Discard` / `Continue`),
      * matching desktop `isBotDeliveryPendingDecision`.
      */
     val isPendingDecision: Boolean
-        get() {
-            if (empty == true) return false
-            if (cleanedAt != null || passedAt != null || choice == BotDeliveryChoice.DISCARD) return false
-            if (isMerged) return false
-            return held == true || waitsForUser
-        }
+        get() = isHeld || waits
 
     /** True while an automatic delivery rule is progressing and can still be held. */
     val canHold: Boolean
-        get() = !isMerged &&
+        get() = isOpen &&
             rule != null &&
             held != true &&
             stoppedAt == null &&
-            cleanedAt == null &&
-            passedAt == null &&
-            empty != true &&
             steps.any { it.state == BotDeliveryStepState.TODO || it.state == BotDeliveryStepState.RUNNING }
 }
 
@@ -1216,6 +1219,21 @@ data class BotChannelConnectionSpec(
     fun shownHelp(locale: String): String? {
         val map = help?.takeIf { it.isNotEmpty() } ?: return null
         return PluginText.pick(map, "", locale).takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * What each field of the form starts at: the value the connection keeps, else the plugin's own
+     * default. A secret starts empty, and a kept choice the
+     * plugin no longer offers falls back to the default.
+     */
+    fun startingValues(existing: BotChannelConnectionView?): Map<String, String> = fields.associate { field ->
+        val start = if (field.isSecret) {
+            null
+        } else {
+            existing?.fields?.get(field.key)?.takeIf(field::offers)
+                ?: (field.defaultValue as? PluginSettingValue.TextVal)?.value
+        }
+        field.key to start.orEmpty()
     }
 }
 
@@ -1867,6 +1885,7 @@ data class BotTargetAccessEntry(
     val existingProjects: List<String> = emptyList(),
     val reason: String = "",
     val level: BotGrantLevel? = null,
+    val handoff: HandoffAsk? = null,
     val expiresAt: Double = 0.0,
     val outcome: BotTargetAccessOutcome? = null,
     val device: FromDevice? = null,
@@ -1878,6 +1897,26 @@ data class BotTargetAccessEntry(
         val name: String,
     ) {
         val id: String get() = path
+    }
+
+    @Serializable
+    data class HandoffAsk(
+        val botId: String = "",
+        val name: String = "",
+        val handle: String = "",
+        val text: String = "",
+    ) {
+        val targetLabel: String
+            get() {
+                val n = name.trim()
+                val h = handle.trim()
+                return when {
+                    n.isNotEmpty() && h.isNotEmpty() -> "$n (@$h)"
+                    n.isNotEmpty() -> n
+                    h.isNotEmpty() -> "@$h"
+                    else -> botId
+                }
+            }
     }
 
     val requestedLevel: BotGrantLevel get() = level ?: BotGrantLevel.READ
@@ -2042,6 +2081,7 @@ data class BotChannelReplyEntry(
     val sendAs: String? = null,
     val ask: Ask? = null,
     val body: String = "",
+    val files: List<ReplyFile>? = null,
     val state: State = State.WAITING,
     val report: Boolean? = null,
     val by: SentBy? = null,
@@ -2056,6 +2096,33 @@ data class BotChannelReplyEntry(
         val senderLabel: String? = null,
         val text: String,
     )
+
+    @Serializable
+    data class ReplyFile(
+        val name: String,
+        val size: Long = 0L,
+        val kind: FileKind = FileKind.FILE,
+        val problem: String? = null,
+    ) {
+        val canSend: Boolean get() = problem.isNullOrBlank()
+
+        object Problem {
+            const val UNSUPPORTED = "unsupported"
+            const val MISSING = "missing"
+            const val CHANGED = "changed"
+        }
+    }
+
+    @Serializable(with = FileKindSerializer::class)
+    enum class FileKind(val rawValue: String) {
+        IMAGE("image"),
+        FILE("file");
+
+        companion object {
+            fun fromRaw(raw: String?): FileKind =
+                entries.firstOrNull { it.rawValue == raw } ?: FILE
+        }
+    }
 
     @Serializable(with = StateSerializer::class)
     enum class State(val rawValue: String) {
@@ -2079,6 +2146,17 @@ data class BotChannelReplyEntry(
             fun fromRaw(raw: String?): SentBy =
                 entries.firstOrNull { it.rawValue == raw } ?: AUTO
         }
+    }
+
+    private object FileKindSerializer : KSerializer<FileKind> {
+        override val descriptor: SerialDescriptor =
+            PrimitiveSerialDescriptor("BotChannelReplyFileKind", PrimitiveKind.STRING)
+
+        override fun serialize(encoder: Encoder, value: FileKind) =
+            encoder.encodeString(value.rawValue)
+
+        override fun deserialize(decoder: Decoder): FileKind =
+            FileKind.fromRaw(decoder.decodeString())
     }
 
     private object StateSerializer : KSerializer<State> {

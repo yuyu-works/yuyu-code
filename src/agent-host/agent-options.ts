@@ -4,8 +4,15 @@
 // model offered, the values the user last chose, and the models the user pinned or last used.
 
 import path from 'node:path'
-import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
 import {
+  MAX_PINNED_MODELS,
+  mergePinnedModels,
+  MAX_RECENT_MODELS,
+  reorderPinnedModels,
+  type AgentOptions,
+} from '@shared/agent-host'
+import {
+  decodeProviderModelChoice,
   isKettuManagedModelChoice,
   isKettuManagedModelValue,
   moveProviderRefs,
@@ -29,7 +36,9 @@ import {
   type SlashCommand,
 } from '@shared/thread'
 import { hasEmptyAgyModelTable, isSuspiciousAgyModelShrink } from './acp/agy-model'
+import { missingCursorModels } from './acp/cursor-models'
 import { nameDevinModels } from './acp/devin-models'
+import { afterProviderRun, hasAgentOptions } from './agent-manager/provider-run-options'
 import { fallbackClaudeEffortOption, resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
@@ -49,6 +58,8 @@ export interface AgentOptionsFile {
   agents: Partial<Record<AgentId, AgentOptions>>
   /** Last observed external config fingerprint per agent (host-only, never broadcast). */
   configFingerprints?: Partial<Record<AgentId, string>>
+  /** The program, by version and file, each agent's options were read from (host-only). */
+  programs?: Partial<Record<AgentId, string>>
   /** Last observed agent-native slash commands per agent and folder (host-only, never broadcast). */
   commands?: Partial<Record<AgentId, CachedAgentCommands>>
 }
@@ -72,6 +83,7 @@ const FOLDER_DEFAULT_CATEGORIES: ReadonlySet<ConfigOption['category']> = new Set
 
 // Models whose levels are kept per agent; OpenCode lists dozens.
 const MAX_LEVELS = 200
+const MAX_NEW_MODELS = 100
 // Folders whose own values are kept per agent, the latest first to stay.
 const MAX_FOLDERS = 50
 // Folders whose observed slash commands are kept per agent, newest last.
@@ -87,6 +99,7 @@ export function stripKettuToolSkills(commands: readonly SlashCommand[]): SlashCo
       description: command.description,
       ...(command.inputHint !== undefined ? { inputHint: command.inputHint } : {}),
       ...(command.kind !== undefined ? { kind: command.kind } : {}),
+      ...(command.stackable ? { stackable: true } : {}),
       ...(command.source !== undefined ? { source: { ...command.source } } : {}),
     })
   }
@@ -729,27 +742,43 @@ export function sanitizeAgentOptionsEntry(entry: AgentOptions): {
   })
 
   if (!changed) return { entry, changed: false }
-  if (finalConfig.length === 0) return { entry: null, changed: true }
 
   const provisional = entry.provisional === true || (hadModelOption && droppedModelOption)
-  return {
-    changed: true,
-    entry: {
-      agentId: entry.agentId,
-      config: finalConfig,
-      levels: nextLevels,
-      ...(nextNoLevels && nextNoLevels.length > 0 ? { noLevels: nextNoLevels } : {}),
-      ...(nextSpeeds ? { speeds: nextSpeeds } : {}),
-      ...(nextNoSpeeds && nextNoSpeeds.length > 0 ? { noSpeeds: nextNoSpeeds } : {}),
-      remembered: nextRemembered,
-      ...(nextDefaults ? { defaults: nextDefaults } : {}),
-      observedAt: entry.observedAt,
-      ...(provisional ? { provisional: true } : {}),
-      ...(nextPinned && nextPinned.length > 0 ? { pinned: nextPinned } : {}),
-      ...(nextRecent && nextRecent.length > 0 ? { recent: nextRecent } : {}),
-      ...(entry.startMode !== undefined ? { startMode: entry.startMode } : {}),
-    },
+  const next: AgentOptions = {
+    agentId: entry.agentId,
+    config: finalConfig,
+    levels: nextLevels,
+    ...(nextNoLevels && nextNoLevels.length > 0 ? { noLevels: nextNoLevels } : {}),
+    ...(nextSpeeds ? { speeds: nextSpeeds } : {}),
+    ...(nextNoSpeeds && nextNoSpeeds.length > 0 ? { noSpeeds: nextNoSpeeds } : {}),
+    remembered: nextRemembered,
+    ...(nextDefaults ? { defaults: nextDefaults } : {}),
+    observedAt: entry.observedAt,
+    ...(provisional ? { provisional: true } : {}),
+    ...(nextPinned && nextPinned.length > 0 ? { pinned: nextPinned } : {}),
+    ...(nextRecent && nextRecent.length > 0 ? { recent: nextRecent } : {}),
+    ...(entry.newModels ? { newModels: entry.newModels } : {}),
+    ...(entry.passedModels ? { passedModels: entry.passedModels } : {}),
+    ...(entry.startMode !== undefined ? { startMode: entry.startMode } : {}),
   }
+  return { entry: holdsNothing(next) ? null : next, changed: true }
+}
+
+/** Whether an entry has neither options of the agent nor anything the user chose, as its pins. */
+function holdsNothing(entry: AgentOptions): boolean {
+  return (
+    entry.config.length === 0 &&
+    [
+      entry.levels,
+      entry.noLevels,
+      entry.speeds,
+      entry.noSpeeds,
+      entry.remembered,
+      entry.defaults,
+      entry.pinned,
+      entry.recent,
+    ].every((kept) => Object.keys(kept ?? {}).length === 0)
+  )
 }
 
 /** 根据最新会话配置（及可选按模型预上报的思考等级映射）同步更新每个模型的思考等级缓存与无思考等级列表。 */
@@ -907,6 +936,7 @@ function withModelSpeeds<T extends Pick<AgentOptions, 'speeds' | 'noSpeeds'>>(
 export class AgentOptionsStore {
   private readonly byAgent = new Map<AgentId, AgentOptions>()
   private readonly fingerprints = new Map<AgentId, string>()
+  private readonly programs = new Map<AgentId, string>()
   private readonly commands = new Map<AgentId, CachedAgentCommands>()
 
   constructor(
@@ -932,6 +962,9 @@ export class AgentOptionsStore {
       if (typeof fingerprint === 'string' && fingerprint.length > 0) {
         this.fingerprints.set(agentId, fingerprint)
       }
+    }
+    for (const [agentId, program] of Object.entries(file.programs ?? {}) as [AgentId, string][]) {
+      this.programs.set(agentId, program)
     }
     for (const [agentId, entry] of Object.entries(file.commands ?? {}) as [
       AgentId,
@@ -970,6 +1003,58 @@ export class AgentOptionsStore {
     return true
   }
 
+  /**
+   * The agent's program names the models `ids`, while the options kept are a session's, which stay.
+   * The base models they lack are noted, but for those a session was opened without since.
+   */
+  modelsNamed(agentId: AgentId, ids: readonly string[]): void {
+    const current = this.byAgent.get(agentId)
+    if (!current || !hasModelOption(current.config)) return
+    const passed = (current.passedModels ?? []).map((id) => ({ value: id, name: id }))
+    const missing = missingCursorModels(ids, [...modelChoicesOf(current.config), ...passed])
+    this.put({
+      ...withoutNewModels(current),
+      ...(missing.length > 0 ? { newModels: missing.slice(0, MAX_NEW_MODELS) } : {}),
+    })
+  }
+
+  /** The levels a session on a model provider's model has, by the model's encoded choice. */
+  providerLevelsSeen(agentId: AgentId, choice: string, level: ConfigOption | null): void {
+    const current = this.byAgent.get(agentId) ?? {
+      agentId,
+      config: [],
+      levels: {},
+      remembered: {},
+      observedAt: this.now(),
+      // The agent's own options are still to be read.
+      provisional: true,
+    }
+    this.put(withModelLevels(current, [], { [choice]: level }))
+  }
+
+  /** Forgets the levels kept for the model providers' models that `gone` names. */
+  dropProviderLevels(gone: (model: { providerId: string; modelId: string }) => boolean): void {
+    const stays = (choice: string): boolean => {
+      const model = decodeProviderModelChoice(choice)
+      return model === null || !gone(model)
+    }
+    for (const entry of [...this.byAgent.values()]) {
+      const levels = Object.entries(entry.levels).filter(([choice]) => stays(choice))
+      const noLevels = entry.noLevels?.filter(stays)
+      if (
+        levels.length === Object.keys(entry.levels).length &&
+        noLevels?.length === entry.noLevels?.length
+      ) {
+        continue
+      }
+      this.put({
+        ...entry,
+        levels: Object.fromEntries(levels),
+        ...(noLevels ? { noLevels } : {}),
+      })
+    }
+  }
+
   /** Points remembered model choices at a provider's new id. */
   moveProvider(fromId: string, toId: string): void {
     for (const entry of [...this.byAgent.values()]) {
@@ -990,6 +1075,12 @@ export class AgentOptionsStore {
     return this.byAgent.get(agentId) ?? null
   }
 
+  /** The agent's entry when it has options the agent gave, not only what the user chose. */
+  withConfig(agentId: AgentId): AgentOptions | null {
+    const entry = this.get(agentId)
+    return entry && hasAgentOptions(entry) ? entry : null
+  }
+
   /** Last persisted external config fingerprint for `agentId`, or null when none was recorded. */
   configFingerprint(agentId: AgentId): string | null {
     return this.fingerprints.get(agentId) ?? null
@@ -1001,6 +1092,17 @@ export class AgentOptionsStore {
     if (before === fingerprint) return
     if (fingerprint === null) this.fingerprints.delete(agentId)
     else this.fingerprints.set(agentId, fingerprint)
+    this.saveFile()
+  }
+
+  /** The program `agentId`'s cached options were read from, or null when it was not noted. */
+  programOf(agentId: AgentId): string | null {
+    return this.programs.get(agentId) ?? null
+  }
+
+  setProgram(agentId: AgentId, program: string): void {
+    if (this.programs.get(agentId) === program) return
+    this.programs.set(agentId, program)
     this.saveFile()
   }
 
@@ -1025,7 +1127,8 @@ export class AgentOptionsStore {
    * The options of a new session in the folder `folderKey`, at the agent's own values, before any
    * start value is set. A remembered value whose option's own value in that folder changed since
    * it was last seen there is dropped and returned: the change outside Kettu came after the
-   * user's choice, so it wins.
+   * user's choice, so it wins. With `keepChoices` none is dropped: the list was only read again.
+   * With `onProvider` the session runs on a model provider of Kettu's, whose models stay out.
    */
   started(
     agentId: AgentId,
@@ -1033,9 +1136,19 @@ export class AgentOptionsStore {
     folderKey?: string,
     modelLevels?: Readonly<Record<string, ConfigOption | null>>,
     modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
-    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean },
+    options?: {
+      allowAgyShrink?: boolean
+      externalConfigChanged?: boolean
+      keepChoices?: boolean
+      onProvider?: boolean
+    },
   ): ReplacedValue[] {
     if (config.length === 0) return []
+    if (options?.onProvider) {
+      const next = afterProviderRun(agentId, this.byAgent.get(agentId), config)
+      if (next) this.put(next)
+      return []
+    }
     const stripped = stripSyntheticModelsFromConfig(config, modelLevels, modelSpeeds)
     if (stripped.onlySyntheticModels) return []
     config = stripped.config
@@ -1067,7 +1180,7 @@ export class AgentOptionsStore {
     const replaced: ReplacedValue[] = []
     const before = folderKey === undefined ? undefined : current?.defaults?.[folderKey]
     const checkExternalSpeed = before !== undefined || options?.externalConfigChanged === true
-    for (const [id, wanted] of Object.entries(remembered)) {
+    for (const [id, wanted] of options?.keepChoices ? [] : Object.entries(remembered)) {
       if (isSpeedOptionId(id)) {
         if (!checkExternalSpeed) continue
         const option = representativeSpeedOption(config, modelSpeeds, id)
@@ -1118,6 +1231,7 @@ export class AgentOptionsStore {
             ...(current?.noSpeeds ? { noSpeeds: current.noSpeeds } : {}),
             remembered,
             ...(defaults ? { defaults } : {}),
+            ...passedModelsAfter(current, config),
             ...(current?.pinned ? { pinned: current.pinned } : {}),
             ...(current?.recent ? { recent: current.recent } : {}),
             observedAt: this.now(),
@@ -1156,7 +1270,12 @@ export class AgentOptionsStore {
     modelLevels = stripped.modelLevels
     modelSpeeds = stripped.modelSpeeds
     const current = this.byAgent.get(agentId)
-    if (current) {
+    // What Cursor's CLI named gives way to a session's options, which hold more than models.
+    const namesOnly =
+      harnessOf(agentId) === 'cursor' &&
+      current?.config.every(({ category }) => category === 'model') === true &&
+      config.some(({ category }) => category !== 'model')
+    if (current && hasAgentOptions(current) && !namesOnly) {
       // Do not let an old pre-upgrade session update or a transient degraded Antigravity response
       // clobber an existing cached model catalog with an empty or single-model fallback list.
       if (
@@ -1181,7 +1300,8 @@ export class AgentOptionsStore {
         withModelSpeeds(
           withModelLevels(
             {
-              ...current,
+              ...withoutNewModels(current),
+              ...passedModelsAfter(current, config),
               config: withModels(current.config, config),
               observedAt: this.now(),
             },
@@ -1200,9 +1320,11 @@ export class AgentOptionsStore {
     if (kept.length === 0) return
     const provisional: AgentOptions = {
       agentId,
-      config: kept,
       levels: {},
       remembered: {},
+      // What the user chose before any options were kept.
+      ...current,
+      config: namesOnly ? kept : [...(current?.config ?? []), ...kept],
       observedAt: this.now(),
       provisional: true,
     }
@@ -1356,14 +1478,15 @@ export class AgentOptionsStore {
 
   /**
    * Sets the agent's pins to `models`, in their order, or clears them with none. Throws when the
-   * agent has no options kept, or when they are more than `MAX_PINNED_MODELS`.
+   * agent has no options kept, or when they are more than `MAX_PINNED_MODELS`. Pins an older client
+   * does not show stay, as `mergePinnedModels` says.
    */
   setPinned(agentId: AgentId, models: readonly string[]): void {
-    if (models.length > MAX_PINNED_MODELS) {
+    const current = this.byAgent.get(agentId)
+    const unique = mergePinnedModels(current?.pinned ?? [], models)
+    if (models.length > MAX_PINNED_MODELS || unique.length > MAX_PINNED_MODELS) {
       throw new HostError('conflict', t('agent.pinsFull', { count: MAX_PINNED_MODELS }))
     }
-    const unique = [...new Set(models)]
-    const current = this.byAgent.get(agentId)
     if (!current) {
       if (unique.length === 0) return
       this.put({
@@ -1373,10 +1496,19 @@ export class AgentOptionsStore {
         levels: {},
         pinned: unique,
         observedAt: this.now(),
+        // The agent's own options are still to be read.
+        provisional: true,
       })
       return
     }
     this.put(withList(current, 'pinned', unique))
+  }
+
+  /** Puts the agent's pins in the order `models` names them, adding and dropping none. */
+  reorderPinned(agentId: AgentId, models: readonly string[]): void {
+    const current = this.byAgent.get(agentId)
+    if (!current?.pinned) return
+    this.put(withList(current, 'pinned', reorderPinnedModels(current.pinned, models)))
   }
 
   /** A session of the agent with these options is used, so its model leads the recent ones. */
@@ -1417,6 +1549,7 @@ export class AgentOptionsStore {
       ...(this.fingerprints.size > 0
         ? { configFingerprints: Object.fromEntries(this.fingerprints) }
         : {}),
+      ...(this.programs.size > 0 ? { programs: Object.fromEntries(this.programs) } : {}),
       ...(this.commands.size > 0 ? { commands: Object.fromEntries(this.commands) } : {}),
     })
   }
@@ -1441,7 +1574,30 @@ const contentOf = (o: AgentOptions): string =>
     o.provisional === true,
     o.pinned ?? [],
     o.recent ?? [],
+    o.newModels ?? [],
+    o.passedModels ?? [],
   ])
+
+const modelChoicesOf = (config: readonly ConfigOption[]): NonNullable<ConfigOption['choices']> =>
+  config.find((o) => o.category === 'model' && o.type === 'select')?.choices ?? []
+
+function withoutNewModels(entry: AgentOptions): AgentOptions {
+  const next = { ...entry }
+  delete next.newModels
+  return next
+}
+
+/** The models still to be passed over once a session listed `config`: those it lacks as well. */
+function passedModelsAfter(
+  entry: AgentOptions | undefined,
+  config: readonly ConfigOption[],
+): Pick<AgentOptions, 'passedModels'> {
+  const waiting = [...(entry?.passedModels ?? []), ...(entry?.newModels ?? [])]
+  if (waiting.length === 0) return {}
+  return {
+    passedModels: missingCursorModels(waiting, modelChoicesOf(config)).slice(-MAX_NEW_MODELS),
+  }
+}
 
 /** Whether `config` lists at least one selectable model choice. */
 export function hasModelOption(config: readonly ConfigOption[]): boolean {
@@ -1700,6 +1856,7 @@ function slashCommandOf(value: unknown): SlashCommand | null {
     description: value.description,
     ...(typeof value.inputHint === 'string' ? { inputHint: value.inputHint } : {}),
     ...(kind !== undefined ? { kind } : {}),
+    ...(value.stackable === true ? { stackable: true } : {}),
     ...(source !== undefined ? { source } : {}),
   }
 }
@@ -1707,6 +1864,16 @@ function slashCommandOf(value: unknown): SlashCommand | null {
 function slashCommandList(value: unknown): SlashCommand[] {
   if (!Array.isArray(value)) return []
   return value.map(slashCommandOf).filter((entry): entry is SlashCommand => entry !== null)
+}
+
+function stringsByAgent(data: unknown): Partial<Record<AgentId, string>> {
+  const found: Partial<Record<AgentId, string>> = {}
+  if (!isRecord(data)) return found
+  for (const agentId of Object.keys(data).filter(isAgentId)) {
+    const value = data[agentId]
+    if (typeof value === 'string' && value.length > 0) found[agentId] = value
+  }
+  return found
 }
 
 // A cache of what the agents offered: an entry that does not parse is dropped, not the file.
@@ -1717,7 +1884,6 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
     const entry = data.agents[agentId]
     if (!isRecord(entry) || !Array.isArray(entry.config)) continue
     const config = entry.config.map(optionOf).filter((o): o is ConfigOption => o !== null)
-    if (config.length === 0) continue
     const levels: Record<string, ConfigOption> = {}
     if (isRecord(entry.levels)) {
       for (const [model, option] of Object.entries(entry.levels)) {
@@ -1752,6 +1918,8 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
     }
     const pinned = modelList(entry.pinned, MAX_PINNED_MODELS)
     const recent = modelList(entry.recent, MAX_RECENT_MODELS)
+    const newModels = modelList(entry.newModels, MAX_NEW_MODELS)
+    const passedModels = modelList(entry.passedModels, MAX_NEW_MODELS)
     // 剔除已出现在 levels / speeds 中的模型，保持持久化数据一致。
     const noLevels = modelList(entry.noLevels, MAX_LEVELS).filter((m) => !(m in levels))
     const noSpeeds = modelList(entry.noSpeeds, MAX_LEVELS).filter((m) => !(m in speeds))
@@ -1765,20 +1933,17 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
       remembered,
       ...(Object.keys(defaults).length > 0 ? { defaults } : {}),
       observedAt,
-      ...(entry.provisional === true ? { provisional: true } : {}),
+      ...(entry.provisional === true || config.length === 0 ? { provisional: true } : {}),
       ...(pinned.length > 0 ? { pinned } : {}),
       ...(recent.length > 0 ? { recent } : {}),
+      ...(newModels.length > 0 ? { newModels } : {}),
+      ...(passedModels.length > 0 ? { passedModels } : {}),
     }
     const sanitized = sanitizeAgentOptionsEntry(rawEntry).entry
-    if (sanitized) agents[agentId] = sanitized
+    if (sanitized && !holdsNothing(sanitized)) agents[agentId] = sanitized
   }
-  const configFingerprints: Partial<Record<AgentId, string>> = {}
-  if (isRecord(data.configFingerprints)) {
-    for (const agentId of Object.keys(data.configFingerprints).filter(isAgentId)) {
-      const value = data.configFingerprints[agentId]
-      if (typeof value === 'string' && value.length > 0) configFingerprints[agentId] = value
-    }
-  }
+  const configFingerprints = stringsByAgent(data.configFingerprints)
+  const programs = stringsByAgent(data.programs)
   const commands: Partial<Record<AgentId, CachedAgentCommands>> = {}
   if (isRecord(data.commands)) {
     for (const agentId of Object.keys(data.commands).filter(isAgentId)) {
@@ -1807,6 +1972,7 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
     version: 1,
     agents,
     ...(Object.keys(configFingerprints).length > 0 ? { configFingerprints } : {}),
+    ...(Object.keys(programs).length > 0 ? { programs } : {}),
     ...(Object.keys(commands).length > 0 ? { commands } : {}),
   }
 }

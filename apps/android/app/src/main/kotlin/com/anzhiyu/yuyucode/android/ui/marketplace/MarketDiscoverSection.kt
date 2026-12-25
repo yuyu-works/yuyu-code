@@ -59,8 +59,7 @@ internal fun LazyListScope.discoverSectionItems(
     community: CommunityDirectory?,
     communityItems: List<CommunityItem>,
     communityYours: List<CommunityItem>,
-    communityNext: String?,
-    loadingMoreCommunity: Boolean,
+    communityFooter: CommunityFooter?,
     communityInstalled: CommunityInstalled?,
     settings: MarketSettings,
     installedPlugins: List<InstalledYuyuPlugin>,
@@ -277,12 +276,9 @@ internal fun LazyListScope.discoverSectionItems(
                     }
                 }
             }
-            if (target.id == DiscoverSectionId.FromTheCommunity && !communityNext.isNullOrBlank()) {
+            if (target.id == DiscoverSectionId.FromTheCommunity && communityFooter != null) {
                 item(key = "discover_see_all_load_more") {
-                    CommunityLoadMoreButton(
-                        loadingMore = loadingMoreCommunity,
-                        onLoadMore = onLoadMoreCommunity,
-                    )
+                    CommunityLoadMore(footer = communityFooter, onLoadMore = onLoadMoreCommunity)
                 }
             }
             return
@@ -409,7 +405,9 @@ internal fun LazyListScope.discoverSectionItems(
 
         if (workflowEntries.isEmpty() && workflowYours.isEmpty()) {
             item(key = "discover_workflows_empty") {
-                DiscoverCatalogErrorCard(
+                CommunityEmptyCard(
+                    footer = communityFooter,
+                    onLoadMore = onLoadMoreCommunity,
                     message = community?.error ?: YuyuStrings.t("No workflows available yet."),
                     onRetry = onRetryCatalog,
                 )
@@ -487,9 +485,9 @@ internal fun LazyListScope.discoverSectionItems(
             }
         }
 
-        if (!communityNext.isNullOrBlank()) {
+        if (communityFooter != null) {
             item(key = "discover_workflows_more") {
-                CommunityLoadMoreButton(loadingMore = loadingMoreCommunity, onLoadMore = onLoadMoreCommunity)
+                CommunityLoadMore(footer = communityFooter, onLoadMore = onLoadMoreCommunity)
             }
         }
         return
@@ -517,7 +515,9 @@ internal fun LazyListScope.discoverSectionItems(
 
         if (themeEntries.isEmpty() && themeYours.isEmpty()) {
             item(key = "discover_themes_empty") {
-                DiscoverCatalogErrorCard(
+                CommunityEmptyCard(
+                    footer = communityFooter,
+                    onLoadMore = onLoadMoreCommunity,
                     message = community?.error ?: YuyuStrings.t("No themes available yet."),
                     onRetry = onRetryCatalog,
                 )
@@ -607,9 +607,9 @@ internal fun LazyListScope.discoverSectionItems(
             }
         }
 
-        if (!communityNext.isNullOrBlank()) {
+        if (communityFooter != null) {
             item(key = "discover_themes_more") {
-                CommunityLoadMoreButton(loadingMore = loadingMoreCommunity, onLoadMore = onLoadMoreCommunity)
+                CommunityLoadMore(footer = communityFooter, onLoadMore = onLoadMoreCommunity)
             }
         }
         return
@@ -662,7 +662,9 @@ internal fun LazyListScope.discoverSectionItems(
 
     if (kindEntries.isEmpty() && kindYoursEntries.isEmpty()) {
         item(key = "discover_kind_empty_${kindFilter.name}") {
-            DiscoverCatalogErrorCard(
+            CommunityEmptyCard(
+                footer = communityFooter,
+                onLoadMore = onLoadMoreCommunity,
                 message = kindError ?: YuyuStrings.t("No listings match this filter."),
                 onRetry = onRetryCatalog,
             )
@@ -683,10 +685,10 @@ internal fun LazyListScope.discoverSectionItems(
                     }
                 }
             }
-            if (!communityNext.isNullOrBlank()) {
-                item(key = "discover_kind_load_more_${kindFilter.name}") {
-                    CommunityLoadMoreButton(loadingMore = loadingMoreCommunity, onLoadMore = onLoadMoreCommunity)
-                }
+        }
+        if (communityFooter != null) {
+            item(key = "discover_kind_load_more_${kindFilter.name}") {
+                CommunityLoadMore(footer = communityFooter, onLoadMore = onLoadMoreCommunity)
             }
         }
         if (kindYoursEntries.isNotEmpty()) {
@@ -770,19 +772,34 @@ private fun DiscoverManualAddHintCard(onAddManually: () -> Unit) {
 }
 
 @Composable
-private fun CommunityLoadMoreButton(
-    loadingMore: Boolean,
+private fun CommunityLoadMore(
+    footer: CommunityFooter,
     onLoadMore: () -> Unit,
 ) {
-    if (loadingMore) {
-        MarketLoadingCard(YuyuStrings.t("Loading more…"))
-    } else {
-        YuyuButton(
+    when (footer) {
+        CommunityFooter.Loading -> MarketLoadingCard(YuyuStrings.t("Loading more…"))
+        CommunityFooter.More -> YuyuButton(
             text = YuyuStrings.t("Load more"),
             style = YuyuButtonStyle.Subtle,
             modifier = Modifier.fillMaxWidth(),
             onClick = onLoadMore,
         )
+        is CommunityFooter.Failed -> DiscoverCatalogErrorCard(message = footer.message, onRetry = onLoadMore)
+    }
+}
+
+/** A category with nothing in it, which is not said while its first page is missing or more can be read. */
+@Composable
+private fun CommunityEmptyCard(
+    footer: CommunityFooter?,
+    onLoadMore: () -> Unit,
+    message: String,
+    onRetry: () -> Unit,
+) {
+    if (footer != null) {
+        CommunityLoadMore(footer = footer, onLoadMore = onLoadMore)
+    } else {
+        DiscoverCatalogErrorCard(message = message, onRetry = onRetry)
     }
 }
 

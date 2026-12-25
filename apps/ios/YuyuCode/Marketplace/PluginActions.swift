@@ -30,12 +30,15 @@ extension MarketplaceModel {
   }
 
   /// Installs the package a plan held. Throws why it could not, which the consent shows.
-  func installPlan(_ plan: PluginPlan) async throws {
+  @discardableResult
+  func installPlan(_ plan: PluginPlan, verified: Bool = false) async throws -> Bool {
+    if !verified, !(await AppLock.mayAllow()) { return false }
     let plugin = try await host.client.installPlugin(token: plan.token)
     kettuPlugins.keep(plugin)
     await loadKept()
     await loadCommunityInstalled(refresh: true)
     show(String(localized: "\(pluginName(plugin)) is installed."))
+    return true
   }
 
   /// Runs one change of an installed plugin; a failure shows as a toast. Answers whether it held.
@@ -143,13 +146,16 @@ extension MarketplaceModel {
   }
 
   /// Installs the update the user agreed to. Throws why it could not, which the card shows.
-  func applyHeldUpdate(_ plugin: InstalledYuyuPlugin) async throws {
+  @discardableResult
+  func applyHeldUpdate(_ plugin: InstalledYuyuPlugin, verified: Bool = false) async throws -> Bool {
+    if !verified, !(await AppLock.mayAllow()) { return false }
     do {
       let next = try await host.client.applyPluginUpdate(id: plugin.id)
       kettuPlugins.keep(next)
       await loadKept()
       await loadCommunityInstalled(refresh: true)
       show(String(localized: "\(pluginName(next)) updated to \(next.contents.version ?? "")."))
+      return true
     } catch {
       // The update may have grown since it was shown; read again so the card says so.
       await kettuPlugins.load()

@@ -57,6 +57,7 @@ public enum ProviderSelectionDecision: Hashable, Sendable {
 public enum AgentProviderRouting {
   private static let providerChoicePrefix = "kettu-provider:"
 
+  /// The protocols each harness speaks on its own, the ones it prefers first.
   private static let supportedProtocolsByHarness: [String: [ProviderProtocol]] = [
     "claude-code": [.anthropic],
     "codex": [.responses],
@@ -64,14 +65,54 @@ public enum AgentProviderRouting {
     "pi": [.anthropic, .chat, .responses],
     "deepseek": [.chat, .responses, .anthropic],
     "gemini": [.gemini],
+    "goose": [.chat, .responses, .anthropic, .gemini],
+    "fast-agent": [.chat, .responses, .anthropic],
+    "codewhale": [.chat, .responses, .anthropic],
+    "deepagents": [.anthropic, .responses],
+    "poolside": [.chat],
+    "dirac": [.chat],
+    "sigit": [.chat],
+    "glm": [.chat],
+    "kilo": [.anthropic, .chat, .responses],
+    "junie": [.chat, .responses, .anthropic, .gemini],
+    "mistral-vibe": [.chat, .responses, .anthropic],
+    "codebuddy": [.chat, .responses],
+    "minion": [.chat],
+    "omp": [.anthropic, .chat, .responses, .gemini],
+    "vtcode": [.chat, .responses, .anthropic, .gemini],
+    "qoder": [.chat, .responses, .anthropic, .gemini],
+    "qoder-cn": [.chat, .responses, .anthropic, .gemini],
+    "crow-cli": [.chat],
+    "dimcode": [.chat, .responses, .anthropic, .gemini],
+    "kimchi": [.chat, .responses, .anthropic, .gemini],
+    "muse": [.responses],
+    "trae": [.chat, .responses, .anthropic, .gemini],
+    "zcode": [.chat, .responses, .anthropic],
+    "cline": [.chat, .responses, .anthropic, .gemini],
+    "antigravity": [.gemini, .chat],
+    "copilot": [.chat, .responses, .anthropic],
+    "qwen": [.chat, .responses, .anthropic, .gemini],
+    "stakpak": [.anthropic, .chat],
+    "grok": [.chat, .responses, .anthropic],
+    "minimax": [.anthropic, .chat, .responses, .gemini],
+    "kimi": [.anthropic, .chat, .responses, .gemini],
+    "droid": [.anthropic, .responses, .chat],
+    "hermes": [.chat, .responses],
   ]
 
-  private static let conversionPreferenceByHarness: [String: (agent: ProviderProtocol, upstreams: [ProviderProtocol])] =
-    [
-      "claude-code": (.anthropic, [.gemini, .chat, .responses]),
-      "codex": (.responses, [.gemini, .chat, .anthropic]),
-      "gemini": (.gemini, [.chat, .anthropic, .responses]),
-    ]
+  /// Which of a provider's protocols is converted when it lacks the one the agent speaks.
+  private static let conversionOrder: [ProviderProtocol: [ProviderProtocol]] = [
+    .anthropic: [.gemini, .chat, .responses],
+    .responses: [.gemini, .chat, .anthropic],
+    .gemini: [.chat, .anthropic, .responses],
+    .chat: [.anthropic, .responses, .gemini],
+  ]
+
+  /// Harnesses that never convert: a provider must offer one of their own protocols.
+  private static let directOnlyHarnesses: Set<String> = ["opencode", "pi", "deepseek"]
+
+  /// Harnesses that reach every provider through the converter.
+  private static let bridgedHarnesses: Set<String> = ["glm"]
 
   private static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
   private static let codexDefaultEffortLevels = ["low", "medium", "high", "xhigh"]
@@ -89,6 +130,19 @@ public enum AgentProviderRouting {
 
   public static func supportedProtocols(for agentOrHarnessId: String) -> [ProviderProtocol] {
     supportedProtocolsByHarness[harnessId(of: agentOrHarnessId)] ?? []
+  }
+
+  /// The protocols the agent takes this model on. Stakpak picks one by the model's name.
+  private static func supportedProtocols(for harness: String, modelId: String?) -> [ProviderProtocol] {
+    guard harness == "stakpak", let modelId else { return supportedProtocols(for: harness) }
+    if modelId.hasPrefix("anthropic/") || modelId.contains("claude") { return [.anthropic] }
+    if modelId.hasPrefix("openai/") || modelId.contains("gpt") { return [.chat] }
+    return []
+  }
+
+  /// Whether the agent can run a model of this name at all.
+  public static func takesModel(_ modelId: String, agentId: String) -> Bool {
+    !supportedProtocols(for: harnessId(of: agentId), modelId: modelId).isEmpty
   }
 
   public static func supportsModelProviders(_ agentOrHarnessId: String) -> Bool {
@@ -118,26 +172,27 @@ public enum AgentProviderRouting {
     model: ProviderModel? = nil
   ) -> ProviderRoute {
     let harness = harnessId(of: agentId)
-    let supported = supportedProtocols(for: harness)
-    if supported.isEmpty {
-      return .unavailable(reason: .unsupportedAgent)
-    }
+    guard supportsModelProviders(harness) else { return .unavailable(reason: .unsupportedAgent) }
+    let supported = supportedProtocols(for: harness, modelId: model?.id)
     let available = modelProtocols(provider, model: model)
-    for proto in supported where available.contains(proto) {
-      return .direct(protocol: proto)
+    if supported.isEmpty { return .unavailable(reason: .noCompatibleProtocol) }
+    if available.isEmpty { return .unavailable(reason: .noEndpoints) }
+    if let shared = supported.first(where: available.contains) {
+      return bridgedHarnesses.contains(harness)
+        ? .convert(agentProtocol: shared, upstreamProtocol: shared) : .direct(protocol: shared)
     }
-    if available.isEmpty {
-      return .unavailable(reason: .noEndpoints)
-    }
-    if let pref = conversionPreferenceByHarness[harness] {
-      for upstream in pref.upstreams where available.contains(upstream) {
-        if !isConversionEnabled(binding) {
-          return .unavailable(reason: .conversionDisabled)
-        }
-        return .convert(agentProtocol: pref.agent, upstreamProtocol: upstream)
-      }
-    }
-    return .unavailable(reason: .noCompatibleProtocol)
+    guard !directOnlyHarnesses.contains(harness), let own = supported.first,
+      let upstream = conversionOrder[own]?.first(where: available.contains)
+    else { return .unavailable(reason: .noCompatibleProtocol) }
+    guard isConversionEnabled(binding) else { return .unavailable(reason: .conversionDisabled) }
+    return .convert(agentProtocol: own, upstreamProtocol: upstream)
+  }
+
+  /// Whether the provider is on for the agent and can be reached.
+  public static func isOn(_ provider: HostModelProvider, for agentId: String, in config: AgentProvidersConfig?) -> Bool
+  {
+    guard let binding = config?.bindings.first(where: { $0.providerId == provider.id }) else { return false }
+    return resolveRoute(agentId: agentId, provider: provider, binding: binding).upstreamProtocol != nil
   }
 
   /// Returns whether `agentId` has at least one bound provider with a usable route.
@@ -450,5 +505,51 @@ public enum AgentProviderRouting {
       return trimmed
     }
     return modelId
+  }
+}
+
+extension [ConfigOption] {
+  /// The model option whose choices are the agent's own account's. On a model provider a session's
+  /// list names the provider's models in their place, so `own`, the agent's options without a
+  /// provider, goes first; the session's stands in while there are none.
+  public func officialModel(own: [ConfigOption]?, onProvider: Bool) -> ConfigOption? {
+    let model = first { $0.category == .model }
+    guard onProvider else { return model }
+    return own?.first { $0.category == .model && $0.choices?.isEmpty == false } ?? model
+  }
+
+  /// The options as they show while a custom provider serves the model: the level is the one the
+  /// provider's model offers, at the value picked, else the nearest to the one the options hold.
+  /// Without a provider they stay as they are, and so do the ones a session reported on it: a
+  /// session takes no other level than its own.
+  public func served(
+    by view: SessionProviderView?, agentId: String, record: HostModelProvider?, levels: [String: ConfigOption]?,
+    picks: [String: ConfigValue], reportedOn session: SessionProviderView? = nil
+  ) -> [ConfigOption] {
+    guard let view else { return self }
+    if let session, session.providerId == view.providerId, session.model == view.model,
+      contains(where: { $0.category == .model || $0.category == .thoughtLevel })
+    {
+      return self
+    }
+    let at = firstIndex { $0.category == .thoughtLevel && !$0.isBoolean }
+    var picked: String?
+    if let id = AgentProviderRouting.effortOptionId(for: agentId), case .string(let value)? = picks[id] {
+      picked = value
+    }
+    let level = AgentProviderRouting.resolveEffortOption(
+      agentId: agentId, providerView: view, providerRecord: record, knownLevels: levels,
+      fallbackOption: at.map { self[$0] }, pickedValue: picked)
+    var shown = self
+    if let level {
+      if let at {
+        shown[at] = level
+      } else {
+        shown.insert(level, at: shown.firstIndex { $0.category == .model }.map { $0 + 1 } ?? shown.count)
+      }
+    } else if record?.models.first(where: { $0.id == view.model })?.reasoning == false {
+      shown.removeAll { $0.category == .thoughtLevel && !$0.isBoolean }
+    }
+    return shown
   }
 }

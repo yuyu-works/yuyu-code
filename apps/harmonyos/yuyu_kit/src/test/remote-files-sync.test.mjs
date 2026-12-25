@@ -129,7 +129,7 @@ test('HostAdminProtocol & RemoteFilesSyncProtocol parse and encode unlocked remo
   assert.equal(parseHostInboxStatus({ dir: '/tmp/inbox', requireConfirm: false, recent: [] }).dir, '/tmp/inbox');
 });
 
-test('LiveSessions builds exact wire requests for file.read, file.archive, fs.*, forwards.*, inbox.status, and sync.*', () => {
+test('LiveSessions builds exact wire requests for file.read, file.archive, fs.*, forwards.*, and inbox.status', () => {
   const live = new LiveSessions();
   assert.equal(live.readRawFile('a.pdf', '/proj').method, 'file.read');
   assert.equal(live.archiveFiles(['docs'], '/proj', 'docs.zip').method, 'file.archive');
@@ -373,4 +373,27 @@ test('inbox.status and inbox.changed decode host resolvedDir, isCustomDir, freeB
   assert.equal(remoteTunnelViaLabel('zh-CN', 'relay', 'Tokyo'), '中继 · Tokyo');
   assert.equal(remoteTunnelViaLabel('en', 'relay', undefined), 'Relay');
   assert.equal(remoteTunnelViaLabel('zh-CN', undefined, undefined), '');
+});
+
+test('Requests about plugins, agents and the shell use the names the computer reads', () => {
+  const live = new LiveSessions();
+  const sent = (request) => [request.method, request.params];
+  assert.deepEqual(sent(live.setPluginEnabled('p1', false)), ['plugins.setEnabled', { pluginId: 'p1', enabled: false }]);
+  assert.deepEqual(sent(live.setPluginSetting('p1', 'k', 'v')), ['plugins.setSetting', { pluginId: 'p1', key: 'k', value: 'v' }]);
+  assert.deepEqual(sent(live.setPluginSecret('p1', 'k', null)), ['plugins.setSecret', { pluginId: 'p1', key: 'k', value: null }]);
+  assert.deepEqual(sent(live.applyPluginUpdate('p1')), ['plugins.applyUpdate', { pluginId: 'p1' }]);
+  assert.deepEqual(sent(live.declinePluginUpdate('p1')), ['plugins.declineUpdate', { pluginId: 'p1' }]);
+  assert.deepEqual(sent(live.rollBackPlugin('p1')), ['plugins.rollBack', { pluginId: 'p1' }]);
+  assert.deepEqual(sent(live.uninstallPlugin('p1')), ['plugins.uninstall', { pluginId: 'p1' }]);
+  assert.deepEqual(sent(live.setShellPath('/bin/zsh')), ['settings.setShellPath', { path: '/bin/zsh' }]);
+  assert.deepEqual(sent(live.removeCustomAgent('a1')), ['settings.removeAgent', { agentId: 'a1', trash: false }]);
+  assert.deepEqual(sent(live.installAgentMethod('a1', 'npm')), ['agents.install', { agentId: 'a1', method: 'npm' }]);
+  assert.deepEqual(live.pinWorkflowStep('w1', 's1', { agentId: 'a1' }).params, {
+    workflowId: 'w1', stepId: 's1', pick: { agentId: 'a1', model: null, effort: null },
+  });
+  assert.deepEqual(sent(live.setAgentApiKey('a1', 'k')), ['agents.setApiKey', { agentId: 'a1', key: 'k' }]);
+  // A key for one of the agent's providers must not become the key of the agent itself.
+  assert.deepEqual(sent(live.setAgentApiKey('a1', 'k', 'openrouter')), [
+    'agents.providerAction', { agentId: 'a1', providerId: 'openrouter', action: 'set-key', key: 'k' },
+  ]);
 });

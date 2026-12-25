@@ -7,13 +7,17 @@ import { retrySession } from '@renderer/app/actions'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { errorMessage } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { ProviderSettingsButton } from '../provider-settings-button'
 import { splitName } from './levels'
 import { splitChoiceName } from './model-list'
-import { modelOption, type Notice } from './use-out-of-credit'
+import { modelOption, type Notice as CreditNotice } from './use-out-of-credit'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { Notice } from './notice'
 
 /** The strip at the top of the composer's box after a turn the provider refused for want of credit. */
 export function OutOfCreditStrip({
@@ -23,14 +27,21 @@ export function OutOfCreditStrip({
   onSwitchModel,
 }: {
   sessionId: string
-  notice: Notice
+  notice: CreditNotice
   config: readonly ConfigOption[]
   onSwitchModel: () => void
 }) {
-  const { t } = useTranslation(['composer', 'common'])
+  const { t } = useTranslation(['composer', 'common', 'yuyu'])
   const keptPage = useKeptPage(sessionId)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const providerId = useThreadsStore(
+    (s) => s.replicas[sessionId]?.state?.session.provider?.providerId,
+  )
+  const hostId = useSessionsStore((s) => {
+    const summary = s.byId[sessionId]
+    return summary ? hostOfSession(summary) : null
+  })
   const option = modelOption(config)
   const choice = option?.choices?.find((c) => c.value === notice.model)
   const name = notice.model && (choice ? splitChoiceName(choice)[1] : splitName(notice.model)[1])
@@ -47,29 +58,72 @@ export function OutOfCreditStrip({
   }
 
   return (
-    <motion.div
-      exit={fadeExit}
-      className="kettu-credit flex w-full animate-in flex-wrap items-center gap-x-2.5 gap-y-1.5 fade-in animation-duration-(--duration-fast)"
+    <Notice
+      kind="out-of-credit"
+      place="box"
+      tone="warning"
+      icon={Wallet01Icon}
+      title={name ? t('outOfCredit.strip', { model: name }) : t('outOfCredit.stripNoModel')}
+      error={error}
+      busy={sending}
+      buttons={[
+        ...(!keptPage
+          ? [
+              {
+                id: 'retry',
+                label: t('common:actions.retry'),
+                main: true,
+                disabled: sending,
+                onPress: retry,
+              },
+            ]
+          : []),
+        ...(option
+          ? [
+              {
+                id: 'switch-model',
+                label: t('outOfCredit.switchModel'),
+                disabled: keptPage,
+                onPress: onSwitchModel,
+              },
+            ]
+          : []),
+        ...(providerId
+          ? [
+              {
+                id: 'provider-settings',
+                label: t('yuyu:turnFailure.openSettings'),
+                disabled: keptPage,
+                onPress: () => openHostSettingsItem(hostId, 'providers', providerId),
+              },
+            ]
+          : []),
+      ]}
     >
-      <Glyph icon={Wallet01Icon} className="size-4 shrink-0 text-warning" />
-      <div className="min-w-0 flex-[1_1_12rem] text-primary">
-        <p>{name ? t('outOfCredit.strip', { model: name }) : t('outOfCredit.stripNoModel')}</p>
-        {error && <p className="text-xs text-danger">{error}</p>}
-      </div>
-      <div className="ml-auto flex shrink-0 gap-1.5">
-        {!keptPage && (
-          <Button size="xs" variant="outline" disabled={sending} onClick={retry}>
-            {sending ? <Spinner className="size-3" /> : <Glyph icon={RefreshIcon} />}
-            {t('common:actions.retry')}
-          </Button>
-        )}
-        {option && (
-          <Button size="xs" variant="outline" disabled={keptPage} onClick={onSwitchModel}>
-            {t('outOfCredit.switchModel')}
-          </Button>
-        )}
-        <ProviderSettingsButton sessionId={sessionId} size="xs" disabled={keptPage} />
-      </div>
-    </motion.div>
+      <motion.div
+        exit={fadeExit}
+        className="kettu-credit flex w-full animate-in flex-wrap items-center gap-x-2.5 gap-y-1.5 fade-in animation-duration-(--duration-fast)"
+      >
+        <Glyph icon={Wallet01Icon} className="size-4 shrink-0 text-warning" />
+        <div className="min-w-0 flex-[1_1_12rem] text-primary">
+          <p>{name ? t('outOfCredit.strip', { model: name }) : t('outOfCredit.stripNoModel')}</p>
+          {error && <p className="text-xs text-danger">{error}</p>}
+        </div>
+        <div className="ml-auto flex shrink-0 gap-1.5">
+          {!keptPage && (
+            <Button size="xs" variant="outline" disabled={sending} onClick={retry}>
+              {sending ? <Spinner className="size-3" /> : <Glyph icon={RefreshIcon} />}
+              {t('common:actions.retry')}
+            </Button>
+          )}
+          {option && (
+            <Button size="xs" variant="outline" disabled={keptPage} onClick={onSwitchModel}>
+              {t('outOfCredit.switchModel')}
+            </Button>
+          )}
+          <ProviderSettingsButton sessionId={sessionId} size="xs" disabled={keptPage} />
+        </div>
+      </motion.div>
+    </Notice>
   )
 }

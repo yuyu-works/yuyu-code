@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import android.net.ConnectivityManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -46,6 +47,176 @@ import java.io.File
 import java.nio.file.Files
 
 class RelayColdStartAndNetworkTransitionAppTest {
+
+    @Test
+    fun `read ahead foreground eligibility pauses while app lock or privacy cover is active`() {
+        assertTrue(readAheadForegroundEligible(inForeground = true, locked = false, obscured = false))
+        assertFalse(readAheadForegroundEligible(inForeground = true, locked = true, obscured = false))
+        assertFalse(readAheadForegroundEligible(inForeground = true, locked = false, obscured = true))
+        assertFalse(readAheadForegroundEligible(inForeground = true, locked = true, obscured = true))
+        assertFalse(readAheadForegroundEligible(inForeground = false, locked = false, obscured = false))
+        assertFalse(readAheadForegroundEligible(inForeground = false, locked = true, obscured = true))
+    }
+
+    @Test
+    fun `read ahead network classification maps raw android capabilities and data saver status`() {
+        val wifi = readAheadNetworkState(
+            hasNotMetered = true,
+            hasNotRoaming = true,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+            networkHandle = 101L,
+        )
+        assertFalse(wifi?.isExpensive == true)
+        assertFalse(wifi?.isConstrained == true)
+        assertEquals("101", wifi?.identity)
+
+        val cellular = readAheadNetworkState(
+            hasNotMetered = false,
+            hasNotRoaming = true,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+            networkHandle = 102L,
+        )
+        assertTrue(cellular?.isExpensive == true)
+        assertFalse(cellular?.isConstrained == true)
+
+        val roamingUnmeteredFlag = readAheadNetworkState(
+            hasNotMetered = true,
+            hasNotRoaming = false,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+            networkHandle = 103L,
+        )
+        assertTrue(roamingUnmeteredFlag?.isExpensive == true)
+        assertFalse(roamingUnmeteredFlag?.isConstrained == true)
+
+        val roamingWithDataSaver = readAheadNetworkState(
+            hasNotMetered = true,
+            hasNotRoaming = false,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
+            networkHandle = 104L,
+        )
+        assertTrue(roamingWithDataSaver?.isExpensive == true)
+        assertTrue(roamingWithDataSaver?.isConstrained == true)
+
+        // Global Data Saver enabled must not block unmetered Wi-Fi.
+        val wifiWithDataSaver = readAheadNetworkState(
+            hasNotMetered = true,
+            hasNotRoaming = true,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
+            networkHandle = 105L,
+        )
+        assertFalse(wifiWithDataSaver?.isExpensive == true)
+        assertFalse(wifiWithDataSaver?.isConstrained == true)
+
+        val cellularEnabled = readAheadNetworkState(
+            hasNotMetered = false,
+            hasNotRoaming = true,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
+            networkHandle = 106L,
+        )
+        assertTrue(cellularEnabled?.isExpensive == true)
+        assertTrue(cellularEnabled?.isConstrained == true)
+
+        val cellularWhitelisted = readAheadNetworkState(
+            hasNotMetered = false,
+            hasNotRoaming = true,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_WHITELISTED,
+            networkHandle = 107L,
+        )
+        assertTrue(cellularWhitelisted?.isExpensive == true)
+        assertFalse(cellularWhitelisted?.isConstrained == true)
+
+        val cellularDisabled = readAheadNetworkState(
+            hasNotMetered = false,
+            hasNotRoaming = true,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+            networkHandle = 108L,
+        )
+        assertTrue(cellularDisabled?.isExpensive == true)
+        assertFalse(cellularDisabled?.isConstrained == true)
+
+        assertNull(
+            readAheadNetworkState(
+                hasNotMetered = null,
+                hasNotRoaming = true,
+                restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+                networkHandle = 109L,
+            ),
+        )
+    }
+
+    @Test
+    fun `read ahead network tracker deduplicates identical capabilities and notifies on metering change`() {
+        val wifi = readAheadNetworkState(
+            hasNotMetered = true,
+            hasNotRoaming = true,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+            networkHandle = 201L,
+        )
+        val meteredSameHandle = readAheadNetworkState(
+            hasNotMetered = false,
+            hasNotRoaming = true,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+            networkHandle = 201L,
+        )
+        val meteredDataSaver = readAheadNetworkState(
+            hasNotMetered = false,
+            hasNotRoaming = true,
+            restrictBackgroundStatus = ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED,
+            networkHandle = 201L,
+        )
+
+        // Starting from unknown, 10 identical capability callbacks notify only once.
+        val tracker = ReadAheadNetworkTracker()
+        val initialActions = List(10) { tracker.onNetworkTransition(wifi, Transition.NONE) }
+        assertEquals(1, initialActions.count { it == ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY })
+        assertEquals(9, initialActions.count { it == ReadAheadNetworkTracker.Action.NONE })
+        assertEquals(wifi, tracker.current)
+
+        // Switching from unmetered to metered on the same handle notifies once, then deduplicates.
+        assertEquals(
+            ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY,
+            tracker.onNetworkTransition(meteredSameHandle, Transition.NONE),
+        )
+        repeat(5) {
+            assertEquals(
+                ReadAheadNetworkTracker.Action.NONE,
+                tracker.onNetworkTransition(meteredSameHandle, Transition.NONE),
+            )
+        }
+        assertEquals(meteredSameHandle, tracker.current)
+
+        // Data Saver broadcast notifies only when effective policy changes.
+        assertEquals(
+            ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY,
+            tracker.onDataSaverChanged(meteredDataSaver),
+        )
+        assertEquals(
+            ReadAheadNetworkTracker.Action.NONE,
+            tracker.onDataSaverChanged(meteredDataSaver),
+        )
+
+        // Real network transition always notifies networkChanged even if cost matches.
+        assertEquals(
+            ReadAheadNetworkTracker.Action.NETWORK_CHANGED,
+            tracker.onNetworkTransition(null, Transition.LOST),
+        )
+        assertNull(tracker.current)
+        assertEquals(
+            ReadAheadNetworkTracker.Action.NETWORK_CHANGED,
+            tracker.onNetworkTransition(wifi, Transition.RECOVERED),
+        )
+        assertEquals(wifi, tracker.current)
+
+        // Pre-seeded startup state avoids unknown stall and emits zero notifications for noisy Wi-Fi callbacks.
+        val seeded = ReadAheadNetworkTracker(wifi)
+        assertEquals(wifi, seeded.current)
+        repeat(10) {
+            assertEquals(
+                ReadAheadNetworkTracker.Action.NONE,
+                seeded.onNetworkTransition(wifi, Transition.NONE),
+            )
+        }
+    }
 
     private class FakeHostChannel : HostChannel {
         private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 16)

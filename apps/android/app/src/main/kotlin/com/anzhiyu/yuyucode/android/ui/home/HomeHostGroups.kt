@@ -78,7 +78,6 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuShadow
 import com.anzhiyu.yuyucode.android.ui.common.quantizedCyclePhase
 import com.anzhiyu.yuyucode.android.ui.common.remember30FpsTimeMsState
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
-import com.anzhiyu.yuyucode.android.ui.main.ComputerDot
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSorter
@@ -752,24 +751,13 @@ internal fun HomeHostSectionHeader(
             // 右侧状态摘要：折叠且有待审批优先狐狸橙，其次运行中，其余显示简洁连接态
             when {
                 collapsed && group.waitingCount > 0 -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.5.dp)
-                                .clip(CircleShape)
-                                .background(colors.att),
-                        )
-                        Text(
-                            text = YuyuStrings.tf("%lld waiting", group.waitingCount),
-                            style = YuyuType.facts.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium).tabular,
-                            color = colors.att,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                    Text(
+                        text = YuyuStrings.tf("%lld waiting", group.waitingCount),
+                        style = YuyuType.facts.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium).tabular,
+                        color = colors.att,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
 
                 collapsed && group.runningCount > 0 -> {
@@ -789,21 +777,15 @@ internal fun HomeHostSectionHeader(
                 }
 
                 else -> {
-                    Row(
+                    Text(
                         modifier = Modifier.widthIn(max = 160.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        ComputerDot(hostState = hostState, size = 6.5.dp)
-                        Text(
-                            text = hostState.compactHeaderConnection(regionSnapshot, relayMain, nowMs),
-                            style = YuyuType.facts.copy(fontSize = 12.5.sp),
-                            color = if (hostState.needsYuyuUpdate) colors.warning else colors.ink3,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                        text = hostState.compactHeaderConnection(regionSnapshot, relayMain, nowMs),
+                        style = YuyuType.facts.copy(fontSize = 12.5.sp),
+                        color = if (hostState.needsYuyuUpdate) colors.warning else colors.ink3,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

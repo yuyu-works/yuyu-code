@@ -55,19 +55,21 @@ class ProviderBalanceExpiryTest {
     @Test
     fun translatesDesktopBalanceLabelsAndPreservesUnknownNames() {
         val expected = listOf(
-            "Balance" to "余额",
-            "Prepaid balance" to "预付余额",
-            "Extra usage" to "额外用量",
-            "Add-on credits" to "加购积分",
-            "Org resource pack" to "组织资源包",
-            "Dedicated credits" to "专属积分",
-            "Workspace AI Credits" to "Workspace AI 积分",
-            "Recharge balance" to "充值余额",
-            "Bonus balance" to "赠送余额",
+            Triple("Balance", "Balance", "余额"),
+            Triple("Prepaid balance", "Prepaid balance", "预付余额"),
+            Triple("Extra usage", "Extra usage", "额外用量"),
+            Triple("Add-on credits", "Add-on credits", "加购积分"),
+            Triple("Org resource pack", "Org resource pack", "组织资源包"),
+            Triple("Dedicated credits", "Dedicated credits", "专属积分"),
+            Triple("Workspace AI Credits", "Workspace AI Credits", "Workspace AI 积分"),
+            Triple("Recharge balance", "Recharge balance", "充值余额"),
+            Triple("Bonus balance", "Bonus balance", "赠送余额"),
+            Triple("Bonus credits", "Bonus credits", "赠送积分"),
+            Triple("Paid overage on", "Paid overage on · charges so far", "已开启超额付费 · 目前费用"),
         )
-        for ((en, zh) in expected) {
-            assertEquals(zh, localizedBalanceLabel(en, Locale.SIMPLIFIED_CHINESE))
-            assertEquals(en, localizedBalanceLabel(en, Locale.US))
+        for ((raw, en, zh) in expected) {
+            assertEquals(zh, localizedBalanceLabel(raw, Locale.SIMPLIFIED_CHINESE))
+            assertEquals(en, localizedBalanceLabel(raw, Locale.US))
         }
         assertEquals("G1 credits", localizedBalanceLabel("G1 credits", Locale.SIMPLIFIED_CHINESE))
         assertEquals("G1 credits", localizedBalanceLabel("G1 credits", Locale.US))

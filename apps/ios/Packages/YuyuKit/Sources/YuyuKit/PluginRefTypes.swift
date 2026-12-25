@@ -134,6 +134,12 @@ public struct RoleSuggests: Hashable, Sendable, Codable {
   /// A model's id or name as the agent lists it.
   public var model: String?
   public var effort: String?
+
+  public init(agent: String? = nil, model: String? = nil, effort: String? = nil) {
+    self.agent = agent
+    self.model = model
+    self.effort = effort
+  }
 }
 
 extension RoleSuggests {

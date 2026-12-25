@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -61,6 +62,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
 import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
@@ -346,7 +348,7 @@ internal fun HomeTreeProjectRow(
         onOpenedKeyChange = onOpenedSwipeKeyChange,
         trailingActions = trailingSwipe,
         contentBackground = colors.app,
-        idleBackground = colors.app,
+        idleBackground = Color.Transparent,
         modifier = modifier,
     ) { isRevealed, close ->
         Box(
@@ -755,7 +757,7 @@ internal fun HomeTreeSessionRow(
         leadingActions = leadingActions,
         trailingActions = trailingActions,
         contentBackground = colors.app,
-        idleBackground = colors.app,
+        idleBackground = Color.Transparent,
         modifier = Modifier.dustAnchor(key = dustKey, part = DustPart.Primary, background = colors.app),
     ) { isRevealed, close ->
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -974,24 +976,13 @@ private fun HomeTreeSessionTrailingStatus(
     val colors = Palette.colors
     when {
         node.needsYou -> {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(colors.attDot),
-                )
-                Text(
-                    text = YuyuStrings.t("Waiting"),
-                    style = YuyuType.facts.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                    color = colors.att,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+            Text(
+                text = YuyuStrings.t("Waiting"),
+                style = YuyuType.facts.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                color = colors.att,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
 
         node.running -> {
@@ -1048,12 +1039,13 @@ private fun HomeTreeSessionTrailingStatus(
             }
         }
 
-        node.showsUnreadIndicator(expanded = false) -> {
+        node.waitsOnBackground || node.showsUnreadIndicator(expanded = false) -> {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(
+                if (node.waitsOnBackground) BackgroundTasksMark(session = node.session, size = 13.dp)
+                if (node.showsUnreadIndicator(expanded = false)) Box(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)

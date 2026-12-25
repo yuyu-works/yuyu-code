@@ -132,7 +132,7 @@ abstract class ThreadEntry {
         is BotWorkRequest -> if (entry.waits) ThreadRequest.BotWorkRequest(entry) else null
         is BotDelivery -> {
             val resolved = liveDelivery?.invoke(entry.requestId) ?: entry.delivery
-            if (!entry.isArtifactOnlyDelivery(resolved) && resolved.waitsForUser) {
+            if (!entry.isArtifactOnlyDelivery(resolved) && resolved.waits) {
                 ThreadRequest.BotDelivery(if (resolved === entry.delivery) entry else entry.copy(delivery = resolved))
             } else {
                 null
@@ -198,7 +198,9 @@ abstract class ThreadEntry {
                 "mcp_change" -> decodeEntry<McpChangeEntry>(json, id, kind) { McpChange(it) }
                 "bot_dispatch" -> decodeEntry<BotDispatchEntry>(json, id, kind) { BotDispatch(it) }
                 "bot_handoff" -> decodeEntry<BotHandoffEntry>(json, id, kind) { BotHandoff(it) }
-                "bot_change" -> decodeEntry<BotChangeEntry>(json, id, kind) { BotChange(it) }
+                "bot_change" -> decodeEntry<BotChangeEntry>(json, id, kind) { entry ->
+                    BotChange(entry.copy(hasUnknownFieldDiff = hasUnknownBotChangeDiff(json, entry)))
+                }
                 "bot_target_access" -> decodeEntry<BotTargetAccessEntry>(json, id, kind) { BotTargetAccess(it) }
                 "bot_ssh_access" -> decodeEntry<BotSshAccessEntry>(json, id, kind) { BotSshAccess(it) }
                 "bot_work_request" -> decodeEntry<BotWorkRequestEntry>(json, id, kind) { BotWorkRequest(it) }
@@ -827,6 +829,9 @@ data class ToolEntry(
     val description: String? = null,
     val label: String? = null,
     val question: String? = null,
+    /** Why the question ended with no answer; null when it was answered or no reason is known. */
+    @Serializable(with = NullableQuestionEndSerializer::class)
+    val questionEnd: QuestionEnd? = null,
     val planVersion: Int? = null,
     val structured: JsonElement? = null,
     val elicitation: AskedElicitation? = null,
@@ -872,6 +877,14 @@ data class ToolEntry(
         val line: Int? = null,
     )
 
+    /** Why its question is over without an answer; null while it is open and once the user answered. */
+    val unansweredEnd: QuestionEnd?
+        get() = questionEnd.takeIf { permission == null && permissionResult !is PermissionResult.Answered }
+
+    /** The first line of what it asked. */
+    val questionLine: String
+        get() = question?.lineSequence()?.map { it.trim() }?.firstOrNull { it.isNotEmpty() } ?: title
+
     /** 主机是否省略了该条目的超长输入或输出（需通过 `sessions.entry` 读取完整内容）。 */
     val isDigested: Boolean
         get() = (rawInput == null && rawInputDigest != null) || content.any { it is ToolContent.Digest }
@@ -887,6 +900,37 @@ private object ToolStatusSerializer : KSerializer<ToolEntry.Status> {
     override val descriptor = PrimitiveSerialDescriptor("ToolEntryStatus", PrimitiveKind.STRING)
     override fun serialize(encoder: Encoder, value: ToolEntry.Status) = encoder.encodeString(value.rawValue)
     override fun deserialize(decoder: Decoder): ToolEntry.Status = ToolEntry.Status.fromRaw(decoder.decodeString())
+}
+
+/** Why an agent's question ended before the user answered it. */
+enum class QuestionEnd(val rawValue: String) {
+    /** The user stopped it. */
+    CANCELLED("cancelled"),
+
+    /** The agent or Kettu stopped or restarted. */
+    INTERRUPTED("interrupted"),
+
+    /** A new message took its place. */
+    REPLACED("replaced"),
+    ;
+
+    companion object {
+        fun fromRaw(raw: String?): QuestionEnd? = entries.firstOrNull { it.rawValue == raw }
+    }
+}
+
+/** A reason a newer host adds reads as none, so the entry still opens. */
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+private object NullableQuestionEndSerializer : KSerializer<QuestionEnd?> {
+    override val descriptor = PrimitiveSerialDescriptor("NullableQuestionEnd", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: QuestionEnd?) {
+        if (value != null) encoder.encodeString(value.rawValue) else encoder.encodeNull()
+    }
+
+    override fun deserialize(decoder: Decoder): QuestionEnd? =
+        ((decoder as? JsonDecoder)?.decodeJsonElement() as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.let { QuestionEnd.fromRaw(it.content) }
 }
 
 /** Three-tier permission risk level reported by the host. */
@@ -1266,6 +1310,10 @@ data class ProjectMcpEntry(
     val items: List<DeclaredItem>? = null,
     val files: List<String>? = null,
     val selfRun: List<String>? = null,
+    val instructions: Boolean? = null,
+    val folderTrust: Boolean? = null,
+    val agent: String? = null,
+    val agentName: String? = null,
     val notice: Boolean? = null,
     val decision: Answer? = null,
     val device: FromDevice? = null,
@@ -3184,4 +3232,193 @@ data class RemoteDelegationEntry(
 ) {
     val isStarted: Boolean get() = phase == "started"
     val isReport: Boolean get() = phase == "report"
+}
+
+private val BOT_CHANGE_DISPLAYED_KEYS = setOf(
+    "name",
+    "handle",
+    "description",
+    "avatar",
+    "agentId",
+    "model",
+    "effort",
+    "grants",
+    "limits",
+    "showWorkInProjects",
+    "ownTools",
+    "installedTools",
+    "roleMarkdown",
+    "keepSessions",
+)
+
+/** Legacy card fields derived from `grants` by the host (`legacyCardFields`). */
+private val BOT_CHANGE_LEGACY_GRANT_KEYS = setOf(
+    "authorizedHosts",
+    "targets",
+    "targetMode",
+    "scope",
+    "unassignedTargetPolicy",
+)
+
+private val BOT_LIMITS_DISPLAYED_KEYS = setOf(
+    "maxConcurrent",
+    "maxDaily",
+    "timeLimitMinutes",
+    "maxUnattendedRounds",
+    "inactivityLimitMinutes",
+)
+
+private val KNOWN_PLACE_GRANT_LEVELS = setOf("read", "write", "commands", "full")
+private val KNOWN_SSH_GRANT_LEVELS = setOf("read", "exec")
+
+private val KNOWN_PROJECT_OR_FOLDER_GRANT_KEYS = setOf("kind", "hostId", "hostName", "path", "name", "level")
+private val KNOWN_COMPUTER_GRANT_KEYS = setOf("kind", "hostId", "hostName", "level")
+private val KNOWN_SSH_GRANT_KEYS = setOf("kind", "serverId", "name", "level")
+private val KNOWN_MCP_TOOL_GRANT_KEYS = setOf("kind", "server", "tool", "grantedAt")
+
+private fun jsonElementEmptyOrNull(el: JsonElement?): Boolean = when (el) {
+    null, JsonNull -> true
+    is JsonArray -> el.isEmpty()
+    is JsonObject -> el.isEmpty()
+    is JsonPrimitive -> el.isString && el.content.isEmpty()
+}
+
+private fun hasUnknownGrantInArray(rawGrants: JsonArray, decodedGrants: List<BotGrant>?): Boolean {
+    if (rawGrants.size > decodedGrants.orEmpty().size) return true
+    for (el in rawGrants) {
+        val obj = el as? JsonObject ?: return true
+        val kind = (obj["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return true
+        val level = (obj["level"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val allowedKeys = when (kind) {
+            "project", "folder" -> {
+                if (level == null || level !in KNOWN_PLACE_GRANT_LEVELS) return true
+                KNOWN_PROJECT_OR_FOLDER_GRANT_KEYS
+            }
+            "computer" -> {
+                if (level == null || level !in KNOWN_PLACE_GRANT_LEVELS) return true
+                KNOWN_COMPUTER_GRANT_KEYS
+            }
+            "ssh" -> {
+                if (level == null || level !in KNOWN_SSH_GRANT_LEVELS) return true
+                KNOWN_SSH_GRANT_KEYS
+            }
+            "mcp_tool" -> KNOWN_MCP_TOOL_GRANT_KEYS
+            else -> return true
+        }
+        for ((key, value) in obj) {
+            if (key !in allowedKeys && value !is JsonNull) return true
+        }
+    }
+    return false
+}
+
+private fun hasNonDefaultLegacyScope(el: JsonElement?): Boolean {
+    if (jsonElementEmptyOrNull(el)) return false
+    return when (el) {
+        is JsonObject -> {
+            val level = el.str("level")
+            val web = el.bool("web") ?: false
+            val extraKeys = el.keys - setOf("level", "web")
+            extraKeys.isNotEmpty() || (level != null && level != "read") || web
+        }
+        is JsonPrimitive -> el.content != "standard" && el.content != "read"
+        else -> true
+    }
+}
+
+private fun hasUnknownLimitsCreateField(rawBot: JsonObject): Boolean {
+    val limits = rawBot["limits"] as? JsonObject ?: return false
+    for ((key, value) in limits) {
+        if (key in BOT_LIMITS_DISPLAYED_KEYS) continue
+        if (!jsonElementEmptyOrNull(value) && value != JsonPrimitive(false)) return true
+    }
+    return false
+}
+
+private fun hasUnknownLimitsDiff(rawBefore: JsonObject, rawBot: JsonObject): Boolean {
+    val beforeLimits = rawBefore["limits"] as? JsonObject
+    val afterLimits = rawBot["limits"] as? JsonObject
+    if (beforeLimits == null && afterLimits == null) return false
+    val extraKeys = (beforeLimits?.keys.orEmpty() + afterLimits?.keys.orEmpty()) - BOT_LIMITS_DISPLAYED_KEYS
+    for (key in extraKeys) {
+        val beforeVal = beforeLimits?.get(key)
+        val afterVal = afterLimits?.get(key)
+        if (jsonElementEmptyOrNull(beforeVal) && jsonElementEmptyOrNull(afterVal)) continue
+        if (beforeVal != afterVal) return true
+    }
+    return false
+}
+
+private fun hasUnknownBotChangeDiff(json: JsonObject, entry: BotChangeEntry): Boolean {
+    if (entry.action == BotChangeEntry.Action.DELETE) return false
+    val rawBot = json["bot"] as? JsonObject ?: return false
+    val rawBefore = json["before"] as? JsonObject
+
+    val rawBotGrantsEl = rawBot["grants"]
+    if (rawBotGrantsEl != null && rawBotGrantsEl !is JsonNull && rawBotGrantsEl !is JsonArray) return true
+    val rawBotGrants = rawBotGrantsEl as? JsonArray
+    if (rawBotGrants != null && hasUnknownGrantInArray(rawBotGrants, entry.bot.grants)) return true
+
+    val rawBeforeGrantsEl = rawBefore?.get("grants")
+    if (rawBefore != null && rawBeforeGrantsEl != null && rawBeforeGrantsEl !is JsonNull && rawBeforeGrantsEl !is JsonArray) {
+        return true
+    }
+    val rawBeforeGrants = rawBeforeGrantsEl as? JsonArray
+    if (rawBefore != null && rawBeforeGrants != null && hasUnknownGrantInArray(rawBeforeGrants, entry.before?.grants)) {
+        return true
+    }
+
+    val hasBotGrants = rawBotGrants != null
+    val hasBeforeGrants = rawBeforeGrants != null
+
+    if (entry.action == BotChangeEntry.Action.CREATE) {
+        val knownKeys = BOT_CHANGE_DISPLAYED_KEYS + BOT_CHANGE_LEGACY_GRANT_KEYS
+        for ((key, value) in rawBot) {
+            if (key in knownKeys) continue
+            if (!jsonElementEmptyOrNull(value) && value != JsonPrimitive(false)) return true
+        }
+        if (hasUnknownLimitsCreateField(rawBot)) return true
+        if (!hasBotGrants) {
+            val rawTargets = rawBot["targets"] as? JsonArray
+            if (rawTargets != null && rawTargets.isNotEmpty()) return true
+            val rawAuthHosts = rawBot["authorizedHosts"] as? JsonArray
+            if (rawAuthHosts != null && rawAuthHosts.isNotEmpty()) return true
+            if (hasNonDefaultLegacyScope(rawBot["scope"])) return true
+            val rawTargetMode = rawBot.str("targetMode")
+            if (rawTargetMode != null && rawTargetMode != "local") return true
+            val rawUnassigned = rawBot.str("unassignedTargetPolicy")
+            if (rawUnassigned != null && rawUnassigned != "ask") return true
+        }
+        return false
+    }
+
+    if (rawBefore == null) {
+        val ignoredKeys = if (hasBotGrants) {
+            BOT_CHANGE_DISPLAYED_KEYS + BOT_CHANGE_LEGACY_GRANT_KEYS
+        } else {
+            BOT_CHANGE_DISPLAYED_KEYS
+        }
+        for ((key, value) in rawBot) {
+            if (key in ignoredKeys) continue
+            if (!jsonElementEmptyOrNull(value) && value != JsonPrimitive(false)) return true
+        }
+        if (hasUnknownLimitsCreateField(rawBot)) return true
+        return false
+    }
+
+    val bothHaveGrants = hasBotGrants && hasBeforeGrants
+    val ignoredKeys = if (bothHaveGrants) {
+        BOT_CHANGE_DISPLAYED_KEYS + BOT_CHANGE_LEGACY_GRANT_KEYS
+    } else {
+        BOT_CHANGE_DISPLAYED_KEYS
+    }
+    val extraKeys = (rawBot.keys + rawBefore.keys) - ignoredKeys
+    for (key in extraKeys) {
+        val afterVal = rawBot[key]
+        val beforeVal = rawBefore[key]
+        if (jsonElementEmptyOrNull(afterVal) && jsonElementEmptyOrNull(beforeVal)) continue
+        if (afterVal != beforeVal) return true
+    }
+    if (hasUnknownLimitsDiff(rawBefore, rawBot)) return true
+    return false
 }
