@@ -11,6 +11,7 @@ import { pluginsFile } from './store'
 
 export const REVIEW_KIT = 'https://github.com/example/review-kit'
 export const SHIP_KIT = 'https://github.com/example/ship-kit'
+export const PLAN_KIT = 'https://github.com/example/plan-kit'
 
 type Files = Record<string, string>
 
@@ -24,20 +25,28 @@ export const DOES_MORE: Files = {
   }),
 }
 
-/** The files of a package with one skill and a secret, and what else is given. */
-export function pluginPackage(name: string, more: Files = {}): Files {
+/** The files of a package with one skill, a setting and a secret, and what else is given. */
+export function pluginPackage(name: string, more: Files = {}, extensions: object = {}): Files {
+  const settings = [
+    { key: 'team', title: 'Team', type: 'string' },
+    { key: 'token', title: 'Token', type: 'secret' },
+  ]
   return {
     'plugin.json': JSON.stringify({
       $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
       name,
       version: '1.0.0',
-      extensions: {
-        'sh.kettu': { format: 1, settings: [{ key: 'token', title: 'Token', type: 'secret' }] },
-      },
+      extensions: { 'sh.kettu': { format: 1, settings }, ...extensions },
     }),
     'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews a change.\n---\nReview.\n',
     ...more,
   }
+}
+
+/** A package for platform 2, which sync never installs. */
+export function platformPackage(name: string): Files {
+  const platform = { platform: 2, app: '>=0.3.0', requires: ['yuyu.manifest@1'] }
+  return pluginPackage(name, {}, { 'com.anzhiyu.yuyucode': platform })
 }
 
 export interface PluginRepos {
@@ -52,6 +61,7 @@ export function pluginRepos(): PluginRepos {
   const files: PluginRepos['files'] = {
     [REVIEW_KIT]: pluginPackage('review-kit'),
     [SHIP_KIT]: pluginPackage('ship-kit'),
+    [PLAN_KIT]: pluginPackage('plan-kit'),
   }
   const repos: PluginRepos = {
     files,
@@ -59,7 +69,8 @@ export function pluginRepos(): PluginRepos {
     fetch: async (input) => {
       repos.downloads++
       const [owner, repo] = new URL(String(input)).pathname.split('/').filter(Boolean)
-      const found = files[`https://github.com/${owner}/${repo}`]
+      // GitHub takes a name in any case.
+      const found = files[`https://github.com/${owner}/${repo}`.toLowerCase()]
       if (!found) return new Response(null, { status: 404 })
       const entries = Object.entries(found).map(([name, data]) => ({
         name: `${repo}-${COMMIT}/${name}`,
@@ -73,8 +84,11 @@ export function pluginRepos(): PluginRepos {
 
 export interface PluginComputer {
   plugins: PluginsService
-  /** While `fails`, the list of plugins cannot be read, as when the process has no file handles. */
-  disk: { fails: boolean }
+  /**
+   * While `fails`, the list of plugins cannot be read, as when the process has no file handles.
+   * While `isFull`, the settings cannot be written.
+   */
+  disk: { fails: boolean; isFull: boolean }
   install(url: string): Promise<InstalledYuyuPlugin>
 }
 
@@ -86,7 +100,7 @@ export function pluginsOf(
 ): PluginComputer {
   const log = options.log ?? (() => {})
   const file = pluginsFile(dir, log)
-  const disk = { fails: false }
+  const disk = { fails: false, isFull: false }
   const read = file.load.bind(file)
   file.load = async () => {
     if (!disk.fails) return read()
@@ -103,6 +117,7 @@ export function pluginsOf(
     appVersion: '0.3.0',
     settings: async () => settings,
     editSettings: async ({ skills, servers }) => {
+      if (disk.isFull) throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' })
       settings = {
         skills: skills ? applyListEdit([...settings.skills], skills) : settings.skills,
         servers: servers ? applyListEdit([...settings.servers], servers) : settings.servers,

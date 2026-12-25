@@ -81,6 +81,36 @@ describe('a list of plugins that cannot be read for now', () => {
   })
 })
 
+describe('a record of a plugin that does not read', () => {
+  it.each<[string, (plugins: Record<string, Record<string, unknown>>, id: string) => void]>([
+    ['id', (plugins, id) => Object.assign(plugins, { review: plugins[id], [id]: undefined })],
+    ['source', (plugins, id) => (plugins[id]!.source = { kind: 'later' })],
+    ['contents', (plugins, id) => (plugins[id]!.contents = { platform: { later: true } })],
+    ['folder', (plugins, id) => (plugins[id]!.dir = '..')],
+    ['install time', (plugins, id) => (plugins[id]!.installedAt = 'today')],
+    ['update time', (plugins, id) => (plugins[id]!.updatedAt = null)],
+  ])('is kept aside for its %s, and the others go on', async (_, damage) => {
+    const repos = pluginRepos()
+    const before = pluginsOf(dir, repos)
+    const { id } = await before.install(REVIEW_KIT)
+    const other = await before.install(SHIP_KIT)
+    await before.plugins.flush()
+    const saved = JSON.parse(await list())
+    damage(saved.plugins, id)
+    const text = JSON.stringify(saved)
+    await writeFile(path.join(dir, LIST), text)
+
+    const { plugins } = pluginsOf(dir, repos)
+    expect((await plugins.list()).map((plugin) => plugin.id)).toEqual([other.id])
+    await plugins.setEnabled(other.id, false)
+    await plugins.flush()
+    const state = path.join(dir, 'state')
+    const copies = (await readdir(state)).filter((name) => name.includes('.corrupt-'))
+    expect(copies).toHaveLength(1)
+    expect(await readFile(path.join(state, copies[0]!), 'utf8')).toBe(text)
+  })
+})
+
 describe('a list of plugins that is damaged or missing', () => {
   it('sets a damaged one aside, and does not sync it as empty', async () => {
     const { plugins } = await restarted()

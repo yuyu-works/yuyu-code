@@ -2,6 +2,7 @@
 // as a list that was lost looks the same.
 
 import type { PluginSource } from '@shared/plugins'
+import { pluginId } from './plugin-id'
 import type { PluginsFile } from './store'
 
 /** How many are kept, the last ones: sync takes each up within a round. */
@@ -26,10 +27,17 @@ export function noteUninstalled(file: PluginsFile, source: PluginSource): void {
   if (id !== null) file.uninstalled = [...(file.uninstalled ?? []), id].slice(-KEPT)
 }
 
+/** The plugin that sync has the id for: a repository has one id here, but one per spelling there. */
+function pluginOf(syncId: string): string {
+  const rest = syncId.slice(syncId.indexOf(':') + 1)
+  const isListing = syncId.startsWith('kettu:')
+  return pluginId(isListing ? { kind: 'kettu', id: rest } : { kind: 'github', url: rest })
+}
+
 /** Forgets those that are installed again. */
 export function forgetReinstalled(file: PluginsFile): PluginsFile {
   if (!file.uninstalled) return file
-  const here = new Set(Object.values(file.plugins).map(({ source }) => stablePluginSyncId(source)))
-  file.uninstalled = file.uninstalled.filter((id) => !here.has(id))
+  const here = new Set(Object.values(file.plugins).map(({ source }) => pluginId(source)))
+  file.uninstalled = file.uninstalled.filter((id) => !here.has(pluginOf(id)))
   return file
 }

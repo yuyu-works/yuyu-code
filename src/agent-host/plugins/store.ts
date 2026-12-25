@@ -891,16 +891,31 @@ function bindingsOf(
   return settings && templates ? { settings, templates } : undefined
 }
 
-/** Parses the file; a record that does not read is dropped alone. */
-export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | string {
+/** Parses the file; a record that does not read is given to `damaged`, and the others stay. */
+export function parsePluginsFile(
+  data: Record<string, unknown>,
+  damaged: (record: unknown) => void = () => {},
+): PluginsFile | string {
   if (!isRecord(data.plugins)) return 'plugins is not an object'
   const plugins: PluginsFile['plugins'] = {}
   for (const [id, raw] of Object.entries(data.plugins)) {
-    if (!PLUGIN_ID.test(id) || !isRecord(raw)) continue
+    if (!PLUGIN_ID.test(id) || !isRecord(raw)) {
+      damaged(raw)
+      continue
+    }
     const source = sourceOf(raw.source)
     const contents = contentsOf(raw.contents)
-    if (!source || !contents || typeof raw.dir !== 'string' || !VERSION_DIR.test(raw.dir)) continue
-    if (typeof raw.installedAt !== 'number' || typeof raw.updatedAt !== 'number') continue
+    if (
+      !source ||
+      !contents ||
+      typeof raw.dir !== 'string' ||
+      !VERSION_DIR.test(raw.dir) ||
+      typeof raw.installedAt !== 'number' ||
+      typeof raw.updatedAt !== 'number'
+    ) {
+      damaged(raw)
+      continue
+    }
     const kept = isRecord(raw.kept) ? raw.kept : {}
     const program = keptProgramOf(raw.program)
     const previousProgram = keptProgramOf(isRecord(raw.previous) ? raw.previous.program : null)
