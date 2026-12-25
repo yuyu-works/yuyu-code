@@ -30,6 +30,7 @@ import {
 } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
+import type { MarketplacePluginFilter } from '@shared/marketplace-sync'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import { themeVariant } from '@shared/themes'
 import type { WireWorkflowEntry } from '@shared/workflow'
@@ -1845,15 +1846,23 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
 }
 
 /** Plugins kind page: one unified 2-column list with Sort and numbered pagination. */
-export function PluginsKindPage({ src }: { src: DiscoverSources }) {
+export function PluginsKindPage({
+  src,
+  filter = 'all',
+  onFilterChange,
+}: {
+  src: DiscoverSources
+  filter?: MarketplacePluginFilter
+  onFilterChange?: (next: MarketplacePluginFilter) => void
+}) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
   const [sort, setSort] = useState<CatalogSort>('popular')
 
-  const model = buildPluginsPageModel(src, { sort }, i18n.language)
+  const model = buildPluginsPageModel(src, { sort, filter }, i18n.language)
   const pager = useMarketPagination({
-    scopeKey: sort,
+    scopeKey: `${filter}|${sort}`,
     entries: model.entries,
     totalCount: model.totalCount,
     totalIsOpen: model.totalIsOpen,
@@ -1881,9 +1890,32 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
         }
       />
 
-      {!model.pending && !pager.pageLoading && model.entries.length === 0 ? (
+      {filter === 'sync' && onFilterChange && (
+        <div
+          className="mk4-filters"
+          style={{ marginTop: 18 }}
+          role="group"
+          aria-label={t('pluginsFilter.label')}
+        >
+          <button
+            type="button"
+            className="mx-fchip"
+            aria-pressed={false}
+            onClick={() => onFilterChange('all')}
+          >
+            <span>{t('pluginsFilter.all')}</span>
+          </button>
+          <button type="button" className="mx-fchip" aria-pressed={true}>
+            <span>{t('pluginsFilter.sync')}</span>
+          </button>
+        </div>
+      )}
+
+      {model.showCatalogGate ? (
+        <LocalCatalogOffCard variant="sync-plugins" />
+      ) : !model.pending && !pager.pageLoading && model.entries.length === 0 ? (
         catalogOff ? (
-          <LocalCatalogOffCard />
+          <LocalCatalogOffCard variant={filter === 'sync' ? 'sync-plugins' : 'default'} />
         ) : (
           <div className="ui-as-rise ui-as-int-empty">
             <EmptyState

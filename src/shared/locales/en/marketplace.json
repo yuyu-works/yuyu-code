@@ -4508,7 +4508,16 @@
     "bodyDiscover": "Workflows, Bot avatar packs and anything else published on Kettu come from Kettu’s catalog. Skills from GitHub and MCP servers from the MCP Registry are below as usual.",
     "privacy": "Read-only. It needs no account and sends nothing that identifies you or this computer.",
     "turnOn": "Turn on",
-    "openSettings": "Open Settings"
+    "openSettings": "Open Settings",
+    "syncTitle": "Turn on Marketplace catalog to browse sync plugins",
+    "syncBody": "Third-party cloud sync backend plugins (such as S3 and WebDAV) are listed in Kettu’s Marketplace catalog, which is off in Local mode.",
+    "turnOnCatalog": "Turn on Marketplace catalog",
+    "syncRemoteHint": "Turn on Marketplace catalog on this computer in Settings › Account to browse sync plugins."
+  },
+  "pluginsFilter": {
+    "label": "Filter plugins",
+    "all": "All plugins",
+    "sync": "Cloud sync backends"
   },
   "yourListings": {
     "signedOutSubtitle": "Share a Skill, plugin, workflow, theme or avatar pack under your own name.",
