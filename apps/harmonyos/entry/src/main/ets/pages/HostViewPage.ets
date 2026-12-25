@@ -107,6 +107,7 @@ export struct HostViewPage {
   @State renameSaving: boolean = false;
   @State renameError: string = '';
   @State showFolderBrowser: boolean = false;
+  @State showIconPicker: boolean = false;
   @State iconPickerProject: Project | null = null;
   @State confirmRemoveHost: boolean = false;
   @State projectQuery: string = '';
@@ -481,8 +482,8 @@ export struct HostViewPage {
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
-        onDismiss: (): void => { this.iconPickerProject = null; },
-        onSaved: (): void => { this.iconPickerProject = null; },
+        onDismiss: (): void => { this.showIconPicker = false; },
+        onSaved: (): void => { this.showIconPicker = false; },
       });
     }
   }
@@ -852,7 +853,7 @@ export struct HostViewPage {
                         .width(34).height(34).borderRadius(9)
                         .backgroundColor(this.palette.subtle)
                         .onClick((): void => {
-                          if (this.online()) this.iconPickerProject = project;
+                          if (this.online()) { this.iconPickerProject = project; this.showIconPicker = true; }
                         });
 
                         Column({ space: 2 }) {
@@ -888,7 +889,7 @@ export struct HostViewPage {
                       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
                       .width('100%')
                       .onClick((): void => {
-                        if (this.online()) this.iconPickerProject = project;
+                        if (this.online()) { this.iconPickerProject = project; this.showIconPicker = true; }
                       });
                     }
                   }, (project: Project): string => `${project.path}:${project.name}:${project.icon?.kind ?? ''}:${project.icon?.value ?? ''}`);
@@ -1165,11 +1166,14 @@ export struct HostViewPage {
         showClose: false,
         backgroundColor: this.palette.desk,
       });
-      Column().width(0).height(0).bindSheet(this.iconPickerProject !== null, this.IconPickerModal, {
+      Column().width(0).height(0).bindSheet($$this.showIconPicker, this.IconPickerModal, {
         height: SheetSize.LARGE,
         dragBar: true,
         backgroundColor: this.palette.desk,
-        onDisappear: (): void => { this.iconPickerProject = null; },
+        onDisappear: (): void => {
+          this.showIconPicker = false;
+          this.iconPickerProject = null;
+        },
       });
     }
     .width('100%')
