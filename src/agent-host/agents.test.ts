@@ -9121,7 +9121,7 @@ describe('installs and updates by the package manager a program came from', () =
         error: "pi exited with code 1: Unknown option '--mode'",
         wrongProgram: true,
       }),
-      fetchLatest: async () => ({ adapterVersion: null, cliVersion: null }),
+      fetchLatest: async () => ({ adapterVersion: '1.11.0', cliVersion: null }),
       status: () => {},
       processes: () => {},
       authCommands: () => {},
