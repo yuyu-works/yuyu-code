@@ -87,6 +87,9 @@ async function setup(
     refuses: [] as string[],
     /** Modes the agent says yes to and stays out of. */
     ignores: [] as string[],
+    /** Its options besides the mode, and every value one of them was set to. */
+    more: [] as ConfigOption[],
+    picked: [] as string[],
     /** What its next start waits for. */
     starting: null as Promise<void> | null,
     /** What it waits for before it is in the next mode it is set to. */
@@ -112,6 +115,7 @@ async function setup(
       value: agent.mode,
       choices: modes.map((value) => ({ value, name: value })),
     },
+    ...agent.more,
   ]
   const textOf = (blocks: { text?: string }[]) => blocks.map((block) => block.text ?? '').join('')
   const reopened = async () => {
@@ -128,11 +132,15 @@ async function setup(
     newSession: async () => ({ sessionId: 'acp-next', ...(await reopened()) }),
     resumeSession: reopened,
     loadSession: reopened,
-    setConfigOption: async (_id: string, _option: string, value: string) => {
+    setConfigOption: async (_id: string, option: string, value: string) => {
       if (agent.refuses.includes(value)) throw new Error('not now')
-      agent.modes.push(value)
+      const isMode = option === 'mode'
+      void (isMode ? agent.modes : agent.picked).push(value)
       await agent.setting
-      if (!agent.ignores.includes(value)) agent.mode = value
+      if (isMode && !agent.ignores.includes(value)) agent.mode = value
+      agent.more = agent.more.map((item) =>
+        item.id === option ? ({ ...item, value } as ConfigOption) : item,
+      )
       return configOf()
     },
     prompt: (_id: string, blocks: { text?: string }[]) =>
@@ -311,6 +319,19 @@ async function setup(
 const settled = () => new Promise((resolve) => setTimeout(resolve, 60))
 
 type Host = Awaited<ReturnType<typeof setup>>
+
+const command = (h: Host) => h.ask('execute', 'npm publish')
+const approved = (asked: { told: unknown }) =>
+  vi.waitFor(() => expect(asked.told).toEqual({ optionId: 'once' }))
+/** Has the agent take what it is set to only once the answer is called. */
+const hold = ({ agent }: Host) => {
+  let arrive!: () => void
+  agent.setting = new Promise((resolve) => (arrive = resolve))
+  return () => {
+    agent.setting = null
+    arrive()
+  }
+}
 
 describe('the level of a message', () => {
   const work = (sourceKind: 'webhook' | 'channel') => ({
@@ -714,9 +735,6 @@ describe("a channel's level the owner sets after they picked a mode for its grou
     const file = path.join(repo, 'a.ts')
     return h.ask('edit', JSON.stringify({ file_path: file }), file)
   }
-  const command = (h: Host) => h.ask('execute', 'npm publish')
-  const approved = (asked: { told: unknown }) =>
-    vi.waitFor(() => expect(asked.told).toEqual({ optionId: 'once' }))
 
   it.each([
     [ASK, 'write', edit],
@@ -954,6 +972,182 @@ describe('a stricter mode the agent stays out of', () => {
     await failed(h)
     await settled()
     expect(h.agent.prompts).toHaveLength(1)
+  })
+})
+
+describe('a level the owner sets while the agent still takes another setting', () => {
+  const select = (id: string, category: 'model' | 'thought_level', values: string[]) =>
+    ({
+      id,
+      name: id,
+      category,
+      type: 'select',
+      value: values[0]!,
+      choices: values.map((value) => ({ value, name: value })),
+    }) satisfies ConfigOption
+  /** The agent runs, and waits for its next message. */
+  const connected = async (h: Host) => {
+    await h.type('Build it')
+    await h.reached('Build it')
+    h.finish()
+    await h.idle()
+  }
+  const runsIn = async (h: Host, text: string, mode: string) => {
+    await h.reached(text)
+    expect([h.modeFor(text), h.agent.mode]).toEqual([mode, mode])
+    h.finish()
+    await h.idle()
+    await settled()
+  }
+
+  it('counts while a model they picked in the turn is switched to after it', async () => {
+    const h = await setup(FULL, {}, EVERY_MODE)
+    h.agent.more = [select('model', 'model', ['m-1', 'm-2'])]
+    await h.hear('What is new?', 'ask')
+    await h.reached('What is new?')
+    await h.sessions.setConfigOption(CHAT, 'model', 'm-2')
+    const arrive = hold(h)
+    h.finish()
+    await vi.waitFor(() => expect(h.agent.picked).toEqual(['m-2']))
+    const lowered = h.sessions.setBotChatLevel(CHAT, 'read')
+    await settled()
+    arrive()
+    await lowered
+    await settled()
+    expect(h.agent.mode).toBe(ASK)
+    await h.type('And now?')
+    await runsIn(h, 'And now?', ASK)
+  })
+
+  it('is what comes back after a message that came in as the agent took it', async () => {
+    const h = await setup(FULL, {}, EVERY_MODE)
+    await connected(h)
+    const arrive = hold(h)
+    const lowered = h.sessions.setBotChatLevel(CHAT, 'read')
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
+    const heard = h.hear('What is new?', 'ask')
+    await settled()
+    arrive()
+    await Promise.all([lowered, heard])
+    await runsIn(h, 'What is new?', ASK)
+    expect(h.agent.mode).toBe(ASK)
+    await h.type('And now?')
+    await runsIn(h, 'And now?', ASK)
+  })
+
+  it('leaves the chat as it was where the agent does not take it', async () => {
+    const h = await setup(FULL, {}, EVERY_MODE)
+    h.agent.refuses = [ASK]
+    await expect(h.sessions.setBotChatLevel(CHAT, 'read')).rejects.toThrow()
+    expect(h.inside.live.get(CHAT)!.record.botTurnRestore).toBeUndefined()
+    h.agent.refuses = []
+    await h.type('Go on')
+    await runsIn(h, 'Go on', FULL)
+  })
+
+  it('comes before the next turn where the agent only says it took it', async () => {
+    const h = await setup(FULL, {}, EVERY_MODE)
+    h.agent.ignores = [ASK]
+    await h.sessions.setBotChatLevel(CHAT, 'read')
+    await h.type('Go on').catch(() => {})
+    await vi.waitFor(() => expect(h.sessions.summary(CHAT).error).not.toBeNull())
+    expect(h.agent.prompts).toEqual([])
+    h.agent.ignores = []
+    await h.type('And now?')
+    await runsIn(h, 'And now?', ASK)
+  })
+
+  it('has nothing more approved in the open turn from then on', async () => {
+    let member: BotGrantLevel = 'commands'
+    const h = await setup(FULL, {}, EVERY_MODE, () => member)
+    h.agent.more = [select('effort', 'thought_level', ['low', 'high'])]
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    await approved(command(h))
+    const arrive = hold(h)
+    const picked = h.sessions.setConfigOption(CHAT, 'effort', 'high')
+    await vi.waitFor(() => expect(h.agent.picked).toEqual(['high']))
+    member = 'read'
+    const lowered = h.sessions.setBotChatLevel(CHAT, 'read')
+    const asked = command(h)
+    await settled()
+    expect(asked.told).toBeNull()
+    asked.stop()
+    arrive()
+    await Promise.all([picked, lowered])
+    expect(h.sessions.turnLevel(CHAT)).toBe('read')
+  })
+
+  it.each([
+    ['runs', connected],
+    ['starts', async () => {}],
+  ] as const)('is the last one they set as the agent %s', async (_what, ready) => {
+    const h = await setup(ASK, {}, EVERY_MODE)
+    await ready(h)
+    let start!: () => void
+    h.agent.starting = new Promise((resolve) => (start = resolve))
+    const arrive = hold(h)
+    const raised = h.sessions.setBotChatLevel(CHAT, 'full')
+    const lowered = h.sessions.setBotChatLevel(CHAT, 'read')
+    await settled()
+    start()
+    await settled()
+    arrive()
+    await Promise.all([raised, lowered])
+    await settled()
+    expect(h.agent.mode).toBe(ASK)
+    await h.type('And now?')
+    await runsIn(h, 'And now?', ASK)
+  })
+
+  it('gives way to a mode they pick after it', async () => {
+    const h = await setup(ASK, {}, EVERY_MODE)
+    h.agent.more = [select('effort', 'thought_level', ['low', 'high'])]
+    await connected(h)
+    const arrive = hold(h)
+    const effort = h.sessions.setConfigOption(CHAT, 'effort', 'high')
+    await vi.waitFor(() => expect(h.agent.picked).toEqual(['high']))
+    const raised = h.sessions.setBotChatLevel(CHAT, 'full')
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', 'acceptEdits')
+    await settled()
+    arrive()
+    await Promise.all([effort, raised, picked])
+    await h.type('And now?')
+    await runsIn(h, 'And now?', 'acceptEdits')
+  })
+
+  it('holds a message that comes in as the agent takes a wider mode they picked', async () => {
+    const h = await setup(ASK, {}, EVERY_MODE)
+    await connected(h)
+    const arrive = hold(h)
+    const picked = h.sessions.setConfigOption(CHAT, 'mode', FULL)
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([FULL]))
+    const heard = h.hear('What is new?', 'ask')
+    await settled()
+    arrive()
+    await Promise.all([picked, heard])
+    await h.reached('What is new?')
+    await settled()
+    expect([h.modeFor('What is new?'), h.agent.mode]).toEqual([ASK, ASK])
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe(FULL))
+  })
+
+  it('leaves a message that waits for the agent to be stopped', async () => {
+    const h = await setup(FULL, {}, EVERY_MODE)
+    await connected(h)
+    const arrive = hold(h)
+    const lowered = h.sessions.setBotChatLevel(CHAT, 'read')
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
+    await h.hear('What is new?', 'ask')
+    await h.sessions.cancel(CHAT)
+    await h.idle()
+    arrive()
+    await lowered
+    await settled()
+    expect(h.agent.prompts).toHaveLength(1)
+    expect(h.agent.mode).toBe(ASK)
   })
 })
 

@@ -122,6 +122,8 @@ export interface OutsideTurnsHost {
     agentId: AgentId,
     level: BotGrantLevel,
   ): { scope: PermissionScope | null; mode: string | null }
+  /** What the session is being set to by now, until it is over; null when nothing is. */
+  changing(live: Live): Promise<unknown> | null
   /** Sets the mode of a session whose agent waits for its next prompt. */
   setMode(sessionId: string, optionId: string, mode: string): Promise<void>
   /** Puts back the mode a turn replaced, unless the user changed it since. */
@@ -354,11 +356,18 @@ export class OutsideTurns {
    * must not run: only a mode that would go further than its level stops it.
    */
   async apply(live: Live): Promise<HostError | null> {
-    if (live.botTurn) return null
-    const turn = live.outsideTurn
-    const unheld = turn ? await this.hold(live, turn) : await this.putBack(live)
-    if (turn && !unheld) delete turn.unheld
-    return unheld
+    // A Bot's own turn was put at its level before it opened.
+    while (!live.botTurn) {
+      // What is on its way decides which mode the agent is in, and which one is the owner's.
+      for (let next = this.host.changing(live); next; next = this.host.changing(live)) await next
+      if (live.closing || live.removing) return null
+      const turn = live.outsideTurn
+      const unheld = turn ? await this.hold(live, turn) : await this.putBack(live)
+      if (turn && !unheld) delete turn.unheld
+      // The owner may have set another level while the agent took this one.
+      if (unheld || !this.host.changing(live)) return unheld
+    }
+    return null
   }
 
   /** Has the agent work in the mode `turn` takes; the answer is why it must not run. */
@@ -455,8 +464,8 @@ export class OutsideTurns {
     const option = modeOptionOf(live)
     if (mode === null || !option || typeof option.value !== 'string') return true
     if (!option.choices?.some((choice) => choice.value === mode)) return true
-    const applied = live.record.botTurnRestore?.applied ?? option.value
-    this.keep(live, applied === mode ? null : { optionId: option.id, value: mode, applied })
+    const { id: optionId, value: applied } = option
+    this.keep(live, applied === mode ? null : { optionId, value: mode, applied })
     return true
   }
 
@@ -511,6 +520,28 @@ export class OutsideTurns {
     // One whose prompt is still to go out is held again first, and fails when it cannot be.
     if (!turn.unheld && live.turn?.promptDispatched !== false) this.host.tellUnheld(live)
     turn.unheld = true
+  }
+
+  /**
+   * The owner set the session's own level to one Kettu answers `scope` at, which the agent follows
+   * once it can: Kettu answers no more than that from now on.
+   */
+  narrow(live: Live, scope: PermissionScope | null): void {
+    const turn = live.outsideTurn
+    if (!turn) {
+      if (scope) live.routineScope = narrowerScope(live.routineScope, scope)
+      return
+    }
+    const held = live.routineScope === turn.applied
+    const level = this.capped(live, turn.level, turn.sender)
+    if (level !== turn.level) {
+      turn.applied = narrowerScope(turn.applied, this.scopeFor(live, level))
+    }
+    if (scope) {
+      turn.before = narrowerScope(turn.before, scope)
+      if (turn.asOwn) turn.applied = narrowerScope(turn.applied, scope)
+    }
+    if (held) live.routineScope = turn.applied
   }
 
   private capped(live: Live, level: BotGrantLevel, sender: TurnSender | null): BotGrantLevel {

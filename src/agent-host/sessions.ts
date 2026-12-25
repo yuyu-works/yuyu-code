@@ -2103,6 +2103,7 @@ export class SessionManager {
       levelPlan: (agentId, level) => this.botChatLevelPlan(agentId, level),
       ceiling: (live, sender) => this.deps.botTurnCeiling?.(live.id, sender) ?? null,
       workLevelNow: (live) => this.levelNow(live.record, live.thread.session.config),
+      changing: (live) => this.changing(live),
       setMode: (sessionId, optionId, mode) =>
         this.setConfigOptionInternal(sessionId, optionId, mode, {
           remember: false,
@@ -2127,13 +2128,16 @@ export class SessionManager {
     this.botLevels = new BotLevels({
       deps: this.deps,
       live: this.live,
+      records: this.records,
+      outsideTurns: this.outsideTurns,
       recordOf: (sessionId) => this.recordOf(sessionId),
       revive: (sessionId) => this.revive(sessionId),
       botChatLevelPlan: (agentId, level) => this.botChatLevelPlan(agentId, level),
       workflowPermissionOfBotLevel: (level) => this.workflowPermissionOfBotLevel(level),
-      setBotChatLevel: (sessionId, level) => this.setBotChatLevel(sessionId, level),
+      changing: (live) => this.changing(live),
       setConfigOptionInternal: (sessionId, optionId, value, opts) =>
         this.setConfigOptionInternal(sessionId, optionId, value, opts),
+      showNextMode: (live, optionId, mode) => this.showNextMode(live, optionId, mode),
       save: (live) => this.save(live),
       persist: (live) => this.persist(live),
       touch: (sessionId) => this.touch(sessionId),
@@ -8225,61 +8229,9 @@ export class SessionManager {
     this.emitRestoredDescendants(record.id)
   }
 
-  /**
-   * Puts one of a Bot's chats at another level while it lives: Kettu answers inside the new scope
-   * from the next request on, and the agent's mode follows, so a closed chat never comes back in
-   * a wider mode than its level.
-   */
-  async setBotChatLevel(sessionId: string, level: BotGrantLevel): Promise<void> {
-    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    if (!record || record.origin !== 'bot_main') return
-    const { agentId } = record
-    const { scope, mode: wanted } = this.botChatLevelPlan(agentId, level)
-    let live = this.live.get(sessionId)
-    if (wanted !== null) live ??= await this.revive(sessionId)
-    if (!live) return
-    await this.putBackArrived(live)
-    if (this.outsideTurns.keepOwn(live, scope, wanted)) {
-      return this.outsideTurns.lower(live)
-    }
-    live.routineScope = scope
-    live.routineMode = null
-    live.startedMode = null
-    const option = live.thread.session.config.find(
-      (candidate) => candidate.category === 'mode' && candidate.type === 'select',
-    )
-    if (wanted === null || typeof option?.value !== 'string') return
-    const lent = live.record.botTurnRestore?.optionId === option.id
-    const next = { optionId: option.id, value: wanted, applied: option.value }
-    if (option.value !== wanted) {
-      if (!option.choices?.some((choice) => choice.value === wanted)) return
-      // Until the agent takes it, this is what comes back before a turn, not the mode from before.
-      if (lent) {
-        live.record.botTurnRestore = next
-        this.persist(live)
-      }
-      await this.setConfigOptionInternal(sessionId, option.id, wanted, {
-        remember: false,
-        fromBotLevel: true,
-      })
-      if (live.record.botTurnRestore !== next) return
-    } else if (!lent) return
-    delete live.record.botTurnRestore
-    this.showNextMode(live, option.id, null)
-    this.persist(live)
-  }
-
-  /** Waits for the mode a turn of someone else's replaced, if that is on its way back already. */
-  private async putBackArrived(live: Live): Promise<void> {
-    const restore = live.record.botTurnRestore
-    if (!restore) return
-    while (this.configQueues.has(live.id)) await this.configQueues.get(live.id)
-    const option = live.thread.session.config.find(({ id }) => id === restore.optionId)
-    if (live.record.botTurnRestore === restore && option?.value === restore.value) {
-      delete live.record.botTurnRestore
-      this.showNextMode(live, restore.optionId, null)
-      this.persist(live)
-    }
+  /** Puts one of a Bot's chats at another level while it lives; the last one set holds. */
+  setBotChatLevel(sessionId: string, level: BotGrantLevel): Promise<void> {
+    return this.botLevels.setChatLevel(sessionId, level)
   }
 
   /** Lowers a group's chat that goes further than its channel lets it now; fails when it cannot be. */
@@ -41113,6 +41065,12 @@ export class SessionManager {
 
   // Config options.
 
+  /** What the session is being set to by now, a model picked in its last turn too; null for nothing. */
+  private changing(live: Live): Promise<unknown> | null {
+    const switching = live.applyingPendingSwitch?.catch(() => {})
+    return switching ?? this.configQueues.get(live.id) ?? null
+  }
+
   /** Runs config mutations for a session strictly one at a time without blocking on prior failures. */
   private serializeConfig<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
     const previous = this.configQueues.get(sessionId)
@@ -41133,6 +41091,9 @@ export class SessionManager {
     optionId: string,
     value: string | boolean,
   ): Promise<void> {
+    // A level set before it goes first, as the last one set holds.
+    const level = this.botLevels.pending(sessionId)
+    if (level) await level
     const before = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (before?.botOutsideOnly) {
       // Taken back before the change, so no call from outside comes in between.
@@ -41171,6 +41132,8 @@ export class SessionManager {
       beforePrompt?: true
       /** The owner picked it, for what they write themselves. */
       byOwner?: true
+      /** Whether it still is to be set once what came before it is over. */
+      due?: () => boolean
     },
   ): Promise<void> {
     this.assertRegistered(sessionId)
@@ -41184,6 +41147,7 @@ export class SessionManager {
       }
     }
     return this.serializeConfig(sessionId, async () => {
+      if (opts.due && !opts.due()) return
       this.assertRegistered(sessionId)
       let live = await this.revive(sessionId)
       if (live.detaching) {
@@ -46054,12 +46018,18 @@ export class SessionManager {
   private async restoreBotMode(live: Live): Promise<void> {
     const restore = live.record.botTurnRestore
     // Another Bot turn is being set up or runs: its own end puts the mode back.
-    if (!restore || live.botTurn || live.outsideTurn || live.deliveringInterSession) return
+    const due = () =>
+      live.record.botTurnRestore === restore &&
+      !live.botTurn &&
+      !live.outsideTurn &&
+      !live.deliveringInterSession
+    if (!restore) return
+    for (let next = this.changing(live); next && due(); next = this.changing(live)) await next
+    if (!due()) return
     const optionNow = () =>
       live.thread.session.config.find((candidate) => candidate.id === restore.optionId)
     const forget = () => {
       this.showNextMode(live, restore.optionId, null)
-      if (live.record.botTurnRestore !== restore) return
       delete live.record.botTurnRestore
       this.persist(live)
     }
@@ -46072,9 +46042,10 @@ export class SessionManager {
       remember: false,
       fromBotLevel: true,
       beforePrompt: true,
+      due,
     })
       .then(() => {
-        if (optionNow()?.value === restore.value) forget()
+        if (due() && optionNow()?.value === restore.value) forget()
       })
       .catch((error: unknown) => {
         // Kept for the next turn, which does not run in a mode wider than the user's.
