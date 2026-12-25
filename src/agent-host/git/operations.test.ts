@@ -2589,6 +2589,41 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
   })
 
+  it('refuses on Git < 2.46 in a reftable repository, whose HEAD file is only a placeholder', async (ctx) => {
+    const fixture = await createRepoFixture({ a: 'base\n' })
+    cleanups.push(() => fixture.cleanup())
+    const repo = path.join(fixture.root, 'reftable')
+    const init = await fixture.exec('git', ['init', '-q', '--ref-format=reftable', repo], {
+      cwd: fixture.root,
+      timeoutMs: 10_000,
+    })
+    // Git older than 2.45 cannot make or open such a repository.
+    ctx.skip(init.code !== 0)
+    gitSync(repo, 'commit', '-q', '--allow-empty', '-m', 'base')
+    gitSync(repo, 'checkout', '-q', '--detach')
+    const wt = path.join(fixture.root, 'reftable-wt')
+    gitSync(repo, 'worktree', 'add', '-q', '--detach', wt)
+    const head = gitSync(repo, 'rev-parse', 'HEAD')
+
+    for (const cwd of [repo, wt]) {
+      const headPath = headFilePath(cwd)
+      const placeholder = await readFile(headPath, 'utf8')
+
+      await expect(
+        switchBranch(asLegacyGit(fixture.exec), cwd, 'fix/legacy-reftable', true, head),
+      ).rejects.toThrow('Git 2.46')
+
+      expect(await readFile(headPath, 'utf8')).toBe(placeholder)
+      expect(await pathExists(`${headPath}.lock`)).toBe(false)
+      expect(gitSync(cwd, 'branch', '--list', 'fix/legacy-reftable')).toBe('')
+      expect(gitSync(cwd, 'rev-parse', 'HEAD')).toBe(head)
+    }
+
+    // The transaction Git 2.46 brought knows the format, so there the same switch works.
+    await switchBranch(fixture.exec, wt, 'fix/reftable', true, head)
+    expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/reftable')
+  })
+
   it('refuses on Git < 2.46 when HEAD.lock is held by another process without deleting their lock', async () => {
     const { fixture, wt, looseHead } = await makeDetachedFixture()
     const lockPath = `${headFilePath(wt)}.lock`

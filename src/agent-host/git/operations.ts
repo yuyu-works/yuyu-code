@@ -8,6 +8,7 @@ import {
   mkdtemp,
   open,
   readdir,
+  readFile,
   realpath,
   rm,
   stat,
@@ -143,6 +144,8 @@ const SYMREF_UPDATE_UNSUPPORTED_RE = /unknown command:\s*symref-update\b/i
 const HEAD_LOCK_MISMATCH_RE =
   /cannot lock ref 'HEAD':\s*(?:is at .+ but expected|unable to resolve reference)/i
 const MULTIPLE_UPDATES_RE = /multiple updates for/i
+/** All a reftable repository keeps in its HEAD file; Git 2.45 and newer makes them. */
+const REFTABLE_HEAD = 'ref: refs/heads/.invalid'
 const HEAD_LOCK_RETRY_MS = 50
 const HEAD_LOCK_TIMEOUT_MS = 1_000
 
@@ -221,6 +224,11 @@ async function createBranchWithHeadLock(
     throw new Error(logOf(headPathResult) || failureText(headPathResult))
   }
   const headPath = resolve(cwd, rawHeadPath)
+  // The real HEAD of a reftable repository is in its tables: Git ignores a lock on this file, and
+  // renaming over it would report a switch that never happened.
+  if ((await readFile(headPath, 'utf8')).trim() === REFTABLE_HEAD) {
+    throw new Error(t('git.reftableNeedsGit'))
+  }
   const headMode = (await stat(headPath)).mode & 0o777
   const lockPath = `${headPath}.lock`
 
