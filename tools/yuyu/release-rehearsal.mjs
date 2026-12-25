@@ -47,6 +47,11 @@ const builderRequire = createRequire(
 )
 /** @type {{ createPackage: (from: string, to: string) => Promise<void> }} */
 const asar = createRequire(builderRequire.resolve('app-builder-lib/package.json'))('@electron/asar')
+/** @type {{ buildBlockMap: (file: string, format: 'gzip', to: string) => Promise<unknown> }} */
+const { buildBlockMap } = builderRequire('app-builder-lib/out/targets/blockmap/blockmap')
+
+/** The block map electron-builder leaves beside an installer. @param {string} installer */
+export const makeBlockMap = (installer) => buildBlockMap(installer, 'gzip', `${installer}.blockmap`)
 
 /** @param {string} file @param {string | Buffer} content @param {number} [mode] */
 async function write(file, content, mode = 0o644) {
@@ -227,6 +232,7 @@ export async function makeBuild(folder, { version, commit, publicKey = '', progr
         await makeDaemon(file, name.replace('.tar.gz', ''), folder, version, node)
       } else if (programs && name.includes('-darwin-') && part === 'protocol-bridge')
         await cp(path.join(programs, arch), file)
+      else if (name.endsWith('.blockmap')) await makeBlockMap(file.replace(/\.blockmap$/, ''))
       else if (!name.endsWith('.yml')) await write(file, `${name} of ${version}`)
     }
     for (const name of names.filter((one) => one.endsWith('.yml'))) {

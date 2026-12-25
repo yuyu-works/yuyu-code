@@ -8,6 +8,7 @@ export function throwawayKeys(): {
   marketKey: string
   keys: Record<'release' | 'sources' | 'harnesses', { current: string; next: string }>
 }
+export function makeBlockMap(installer: string): Promise<unknown>
 export function makeBuild(
   folder: string,
   build: { version: string; commit: string },
