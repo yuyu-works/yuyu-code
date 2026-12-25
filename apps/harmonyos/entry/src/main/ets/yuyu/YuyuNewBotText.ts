@@ -1,7 +1,7 @@
 // Yuyu Code's own bilingual copy for NewBotPage notices and full-access re-confirmation.
 // Upstream sync replaces entry/src/main/ets/theme/*Strings.ets verbatim, so Yuyu-only copy lives here.
 
-import { visibleInlineText } from '@yuyu/kit';
+import { visibleInlineText } from '../../../../../yuyu_kit/src/main/ets/model/PermissionTarget';
 
 function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
