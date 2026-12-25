@@ -68588,12 +68588,32 @@
         }
       }
     },
+    "The decision was saved, but the note wasn't sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "决定已处理，但说明没有送到。"
+          }
+        }
+      }
+    },
     "The note it hands in is there": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "要交的说明已经写好"
+          }
+        }
+      }
+    },
+    "The note was sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说明已送出。"
           }
         }
       }
