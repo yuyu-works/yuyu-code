@@ -1132,6 +1132,125 @@ describe('returning to a reading position from a kept page', () => {
     }
   })
 
+  it.each([
+    { label: 'small upward wheel steps', input: 'wheel' as const, step: 10, count: 5 },
+    { label: 'ArrowUp steps', input: 'ArrowUp' as const, step: 30, count: 3 },
+  ])(
+    'does not pull back to the end during $label on a kept page and keeps the scrolled item on replacement',
+    async ({ input, step, count }) => {
+      leaveThread(SESSION, null)
+      const kept = snapshot()
+      kept.entries = Array.from({ length: 60 }, (_, index) => ({
+        kind: 'user' as const,
+        id: `m${index}`,
+        content: [{ type: 'text' as const, text: `Message ${index}` }],
+        at: index,
+      }))
+      const existing = useThreadsStore.getState().replicas[SESSION]!
+      useThreadsStore.setState((current) => ({
+        replicas: {
+          ...current.replicas,
+          [SESSION]: { ...existing, state: threadFromSnapshot(kept), older: 500, kept: true },
+        },
+      }))
+
+      const guard = mountGuard()
+      render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+      await settle()
+      const viewport = document.querySelector<HTMLElement>(
+        '[data-kettu-region="thread"] [aria-label]',
+      )!
+      const content = document.querySelector<HTMLElement>('.ks-thread__column')!
+      let height = 2_400
+      let scrollTop = 0
+      Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+      Object.defineProperty(viewport, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTop,
+        set: (top: number) => {
+          scrollTop = top
+        },
+      })
+      Object.defineProperty(viewport, 'scrollHeight', {
+        configurable: true,
+        get: () => height,
+      })
+      Object.defineProperty(viewport, 'scrollTo', {
+        configurable: true,
+        value: ({ top }: { top: number }) => {
+          viewport.scrollTop = top
+        },
+      })
+      const originalRect = HTMLElement.prototype.getBoundingClientRect
+      const layout = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (this === viewport) return new DOMRect(0, 0, 500, 500)
+          if (this.parentElement === content && this.dataset.messageId) {
+            const index = relativeMessageIndex(this.dataset.messageId)
+            return new DOMRect(0, index * 40 - viewport.scrollTop, 300, 40)
+          }
+          return originalRect.call(this)
+        })
+
+      try {
+        await settle()
+        const end = height - viewport.clientHeight
+        viewport.scrollTop = end
+        fireEvent.scroll(viewport)
+        await settle()
+        const open = refreshes.find((request) => request.method === 'sessions.open')!
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 450))
+        })
+
+        for (let i = 1; i <= count; i++) {
+          if (input === 'wheel') {
+            fireEvent.wheel(viewport, { deltaY: -step })
+          } else {
+            fireEvent.keyDown(viewport, { key: 'ArrowUp' })
+          }
+          viewport.scrollTop -= step
+          fireEvent.scroll(viewport)
+          await settle()
+          expect(viewport.scrollTop).toBe(end - step * i)
+        }
+
+        const reading = Array.from(content.children).find(
+          (child): child is HTMLElement =>
+            child instanceof HTMLElement &&
+            Boolean(child.dataset.messageId) &&
+            child.getBoundingClientRect().bottom > 0,
+        )!
+        expect(reading).toBeDefined()
+        const readingId = reading.dataset.messageId!
+        const readingTop = reading.getBoundingClientRect().top
+
+        const latest = snapshot()
+        latest.entries = Array.from({ length: 120 }, (_, index) => ({
+          kind: 'user' as const,
+          id: `m${index + 10}`,
+          content: [{ type: 'text' as const, text: `Message ${index + 10}` }],
+          at: index + 10,
+        }))
+        height = 4_800
+        await act(async () => {
+          open.answer(latest)
+          await settle()
+          await new Promise((resolve) => setTimeout(resolve, 450))
+        })
+
+        const replacement = content.querySelector<HTMLElement>(`[data-message-id="${readingId}"]`)
+        expect(replacement).not.toBeNull()
+        expect(replacement!.getBoundingClientRect().top).toBe(readingTop)
+        expect(viewport.scrollTop).not.toBe(height - viewport.clientHeight)
+        guard.expectNoCrash('Scrolling up from the end of a kept page')
+      } finally {
+        layout.mockRestore()
+      }
+    },
+  )
+
   it('holds session-changing controls until the host snapshot arrives', async () => {
     const allKinds: ThreadEntry[] = [
       { kind: 'user', id: 'user', content: [] },

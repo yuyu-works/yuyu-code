@@ -531,23 +531,24 @@ export interface ThreadJumps {
 
 /**
  * Brings a message you send into view, even while you read further up; the thread then follows
- * its end. No message is a scroll anchor: MessageScroller pads the end with a spacer so an anchor
+ * its end. Also re-engages end-following after a kept page is replaced while the reader stays at
+ * the end. No message is a scroll anchor: MessageScroller pads the end with a spacer so an anchor
  * can sit at the top, and after a short reply that padding stayed as room to scroll into.
  */
 function ScrollOnSend({
   sessionId,
   sent,
-  bottomIntent,
+  followEndAfterReplace,
   onSend,
 }: {
   sessionId: string
   sent: string | null
-  bottomIntent: number
+  followEndAfterReplace: number
   onSend: () => void
 }) {
   const { scrollToEnd } = useMessageScroller()
   const seen = useRef(sent)
-  const seenBottomIntent = useRef(bottomIntent)
+  const seenFollowEnd = useRef(followEndAfterReplace)
   useEffect(() => {
     if (sent === seen.current) return
     seen.current = sent
@@ -557,11 +558,12 @@ function ScrollOnSend({
       scrollToEnd({ behavior: 'auto' })
     }
   }, [sessionId, sent, onSend, scrollToEnd])
+  // Re-engage end-following once a kept page is replaced while the reader stayed at the end.
   useEffect(() => {
-    if (bottomIntent === seenBottomIntent.current) return
-    seenBottomIntent.current = bottomIntent
+    if (followEndAfterReplace === seenFollowEnd.current) return
+    seenFollowEnd.current = followEndAfterReplace
     scrollToEnd({ behavior: 'auto' })
-  }, [bottomIntent, scrollToEnd])
+  }, [followEndAfterReplace, scrollToEnd])
   return null
 }
 
@@ -843,7 +845,9 @@ export const Thread = memo(function Thread({
   const [followBottom, setFollowBottom] = useState(() => returning === null)
   const [returnFailure, setReturnFailure] = useState<{ kept: boolean } | null>(null)
   const [returnAttempt, setReturnAttempt] = useState(0)
-  const [bottomIntent, setBottomIntent] = useState(0)
+  // Incremented once when a kept page is replaced while the reader stays at the end, so
+  // MessageScroller resumes following the end even if wheel/key input at the end paused it.
+  const [followEndAfterReplace, setFollowEndAfterReplace] = useState(0)
   const detachedRef = useRef(returning !== null)
   const userScrolledRef = useRef(false)
   const keptPageAtBottomRef = useRef(returning === null)
@@ -942,6 +946,9 @@ export const Thread = memo(function Thread({
     wasKeptPage.current = keptPage
     if (!wasKept || keptPage) return
     const leftBottom = detachedRef.current || !keptPageAtBottomRef.current
+    if (!leftBottom && !selected && followBottomRef.current) {
+      setFollowEndAfterReplace((count) => count + 1)
+    }
     if ((leftBottom || selected) && followBottomRef.current) {
       followBottomRef.current = false
       setFollowBottom(false)
@@ -1945,19 +1952,10 @@ export const Thread = memo(function Thread({
       lastGapAutoLoadRef.current = null
       if (event.deltaY < 0 && stepOlderAtNonScrollableTop()) return
       userScrolledRef.current = true
-      if (keptPage && keptPageAtBottomRef.current && followBottomRef.current) {
-        setBottomIntent((intent) => intent + 1)
-      }
       restingAutoLoadsRef.current = 0
       if (wasStalled) scheduleScrollSync()
     },
-    [
-      finishReturn,
-      rememberVisiblePosition,
-      stepOlderAtNonScrollableTop,
-      scheduleScrollSync,
-      keptPage,
-    ],
+    [finishReturn, rememberVisiblePosition, stepOlderAtNonScrollableTop, scheduleScrollSync],
   )
 
   const onViewportPointerDown = useCallback(
@@ -1989,19 +1987,10 @@ export const Thread = memo(function Thread({
       const upward = event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home'
       if (upward && stepOlderAtNonScrollableTop()) return
       userScrolledRef.current = true
-      if (keptPage && keptPageAtBottomRef.current && followBottomRef.current) {
-        setBottomIntent((intent) => intent + 1)
-      }
       restingAutoLoadsRef.current = 0
       if (wasStalled) scheduleScrollSync()
     },
-    [
-      finishReturn,
-      rememberVisiblePosition,
-      stepOlderAtNonScrollableTop,
-      scheduleScrollSync,
-      keptPage,
-    ],
+    [finishReturn, rememberVisiblePosition, stepOlderAtNonScrollableTop, scheduleScrollSync],
   )
 
   const onViewportScroll = useCallback(() => {
@@ -2143,7 +2132,7 @@ export const Thread = memo(function Thread({
       <ScrollOnSend
         sessionId={sessionId}
         sent={sent}
-        bottomIntent={bottomIntent}
+        followEndAfterReplace={followEndAfterReplace}
         onSend={resumeFollowBottom}
       />
       <MessageScroller
