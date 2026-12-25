@@ -64,7 +64,12 @@ With remote access enabled, use Settings → Remote access → Add device → Br
 
 ### Accounts and notifications
 
-Use **Fake agent** for local sessions without an account. Settings → Account and `yuyu login` use Yuyu Code sign-in. The hosted web client and push notifications for paired iOS devices depend on hosted services. Building the desktop app does not provision those services. For relay testing without an account, use the [local relay](./tools/yuyu/README.md#optional-local-relay).
+Use **Fake agent** for local sessions without an account. Settings → Account and `yuyu login` use Yuyu Code sign-in. The hosted web client and push notifications for paired iOS devices depend on hosted services. Building the desktop app does not provision those services. For relay testing without an account, use the [local relay](./tools/yuyu/README.md#optional-local-relay). To run the real 0.2.2 relay node compatibility test locally (Linux x64 or Apple Silicon macOS), fetch the pinned binary and run Vitest with `YUYU_OLD_RELAY_BIN`:
+
+```sh
+node tools/install/old-relay.mjs
+YUYU_OLD_RELAY_BIN=out/old-relay/0.2.2/yuyu-relay pnpm exec vitest run src/remote-host/old-node.test.ts
+```
 
 ## Project work
 
