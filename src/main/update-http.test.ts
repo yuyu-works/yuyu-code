@@ -25,6 +25,7 @@ import {
   type UpdaterResponse,
 } from './update-http'
 import { partFilePaths, readPartMeta, writePartMeta } from './update-range-resume'
+import { SourceRun, type UpdateSource } from './update-sources'
 
 const requireFromUpdater = createRequire(createRequire(import.meta.url).resolve('electron-updater'))
 const { CancellationError } = requireFromUpdater('builder-util-runtime') as {
@@ -966,6 +967,137 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
         expect(existsSync(metaPath)).toBe(false)
         expect(srv.requests.length).toBe(mode === '200' ? 1 : 2)
       }
+    },
+  )
+
+  it(
+    'resumes across three local mock sources: primary stall -> second mirror without hitting GitHub, and second mirror drop -> GitHub',
+    { timeout: 15_000 },
+    async () => {
+      const splitAt = 1024
+      const fileName = 'Kettu-0.2.0-arm64-mac.zip'
+
+      // Scenario 1: Primary stalls after splitAt bytes -> second mirror resumes from splitAt; GitHub untouched.
+      const stalledResponses: http.ServerResponse[] = []
+      const primary1 = await startServer((_req, res) => {
+        res.writeHead(200, { 'Content-Length': String(payload.byteLength), ETag: '"etag-primary"' })
+        res.write(payload.subarray(0, splitAt))
+        stalledResponses.push(res)
+      })
+      const mirror1 = await startServer((req, res) => {
+        const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+        const start = match ? Number(match[1]) : 0
+        const tail = payload.subarray(start)
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
+          'Content-Length': String(tail.byteLength),
+        })
+        res.end(tail)
+      })
+      const github1 = await startServer((_req, res) => {
+        res.writeHead(500)
+        res.end()
+      })
+
+      const sources1: UpdateSource[] = [
+        { id: 'kettu', url: primary1.baseUrl },
+        { id: 'cn-mirror', url: mirror1.baseUrl },
+        { id: 'github', url: github1.baseUrl },
+      ]
+      const run1 = new SourceRun(sources1, 0, 15_000)
+      const executor = makeExecutor()
+      const dest1 = join(workDir, 'pending', `temp-scene1-${fileName}`)
+
+      const stallToken1 = new CancellationToken()
+      const attempt1 = executor.download(
+        new URL(`${run1.current.url}/download/v0.2.0/${fileName}`),
+        dest1,
+        {
+          cancellationToken: stallToken1,
+          sha512: payloadSha512,
+          onProgress: (p) => {
+            if (p.transferred >= splitAt) stallToken1.cancel()
+          },
+        },
+      )
+      await expect(attempt1).rejects.toBeInstanceOf(CancellationError)
+      for (const res of stalledResponses.splice(0)) res.destroy()
+
+      const secondSource = run1.next()
+      expect(secondSource?.id).toBe('cn-mirror')
+      await executor.download(new URL(`${secondSource!.url}/download/v0.2.0/${fileName}`), dest1, {
+        cancellationToken: new CancellationToken(),
+        sha512: payloadSha512,
+      })
+      expect(mirror1.requests).toHaveLength(1)
+      expect(mirror1.requests[0]!.range).toBe(`bytes=${splitAt}-`)
+      expect(mirror1.requests[0]!.ifRange).toBeUndefined()
+      expect(github1.requests).toHaveLength(0)
+      expect((await readFile(dest1)).equals(payload)).toBe(true)
+
+      // Scenario 2: Primary stalls -> second mirror drops immediately on connect -> GitHub resumes from splitAt.
+      const primary2 = await startServer((_req, res) => {
+        res.writeHead(200, {
+          'Content-Length': String(payload.byteLength),
+          ETag: '"etag-primary-2"',
+        })
+        res.write(payload.subarray(0, splitAt))
+        stalledResponses.push(res)
+      })
+      const mirror2 = await startServer((req) => {
+        req.socket.destroy()
+      })
+      const github2 = await startServer((req, res) => {
+        const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+        const start = match ? Number(match[1]) : 0
+        const tail = payload.subarray(start)
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
+          'Content-Length': String(tail.byteLength),
+        })
+        res.end(tail)
+      })
+
+      const sources2: UpdateSource[] = [
+        { id: 'kettu', url: primary2.baseUrl },
+        { id: 'cn-mirror', url: mirror2.baseUrl },
+        { id: 'github', url: github2.baseUrl },
+      ]
+      const run2 = new SourceRun(sources2, 0, 15_000)
+      const dest2 = join(workDir, 'pending', `temp-scene2-${fileName}`)
+
+      const stallToken2 = new CancellationToken()
+      await expect(
+        executor.download(new URL(`${run2.current.url}/download/v0.2.0/${fileName}`), dest2, {
+          cancellationToken: stallToken2,
+          sha512: payloadSha512,
+          onProgress: (p) => {
+            if (p.transferred >= splitAt) stallToken2.cancel()
+          },
+        }),
+      ).rejects.toBeInstanceOf(CancellationError)
+      for (const res of stalledResponses.splice(0)) res.destroy()
+
+      const mirrorSource = run2.next()
+      expect(mirrorSource?.id).toBe('cn-mirror')
+      await expect(
+        executor.download(new URL(`${mirrorSource!.url}/download/v0.2.0/${fileName}`), dest2, {
+          cancellationToken: new CancellationToken(),
+          sha512: payloadSha512,
+        }),
+      ).rejects.toThrow()
+
+      const githubSource = run2.next()
+      expect(githubSource?.id).toBe('github')
+      await executor.download(new URL(`${githubSource!.url}/download/v0.2.0/${fileName}`), dest2, {
+        cancellationToken: new CancellationToken(),
+        sha512: payloadSha512,
+      })
+      expect(mirror2.requests).toHaveLength(1)
+      expect(github2.requests).toHaveLength(1)
+      expect(github2.requests[0]!.range).toBe(`bytes=${splitAt}-`)
+      expect(github2.requests[0]!.ifRange).toBeUndefined()
+      expect((await readFile(dest2)).equals(payload)).toBe(true)
     },
   )
 

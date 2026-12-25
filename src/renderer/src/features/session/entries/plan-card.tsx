@@ -25,6 +25,7 @@ import { choiceWords, nameWords, optionName } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { useFindReveal, useFindRevealNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { Clamp } from '../clamp'
 import { Markdown } from '../markdown'
 import { respondToPermission } from './helpers'
@@ -185,13 +186,14 @@ export function PlanCard({
     }
   }
   const targetSessionId = respondSessionId ?? sessionId
+  const kept = useKeptPage(targetSessionId)
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const root = useRef<HTMLDivElement>(null)
   const version = entry.planVersion ?? 1
   const option = choices.find((o) => o.id === chosen)
 
   const answer = async (id: string | undefined, text?: string): Promise<boolean> => {
-    if (!id || away || answering !== null) return false
+    if (!id || pageIsKept(targetSessionId) || away || answering !== null) return false
     const focused = containsActiveElement(root.current)
     const sent = await send(id, () =>
       respondToPermission(targetSessionId, permission.requestId, id, text || undefined),
@@ -209,7 +211,7 @@ export function PlanCard({
   }
   const keepPlanning = () => void answer(keepOption?.id, keepOption?.note ? note.trim() : '')
   const stopPlan = () => {
-    if (!allowStop || away || answering !== null) return
+    if (!allowStop || pageIsKept(targetSessionId) || away || answering !== null) return
     const focused = containsActiveElement(root.current)
     void send('__stop__', () => host('sessions.cancel', { sessionId: targetSessionId })).then(
       (sent) => {
@@ -237,6 +239,7 @@ export function PlanCard({
             denyLabel={note.trim() ? t('planCard.sendNote') : t('planCard.keepPlanningButton')}
             editLabel={answering === '__stop__' ? t('status.stopping') : t('planCard.stop')}
             allowAlways={false}
+            actionsDisabled={kept}
             shortcuts
             status="pending"
             onApprove={approve}

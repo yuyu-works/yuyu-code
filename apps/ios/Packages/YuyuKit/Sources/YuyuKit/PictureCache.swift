@@ -55,8 +55,16 @@ public final class PictureCache: Sendable {
   private let diskLimit: Int
   private let now: @Sendable () -> Date
   private let deletions = Mutex(DeletionState())
-  /// How many times everything was deleted.
-  private let clearings = Mutex<UInt64>(0)
+  private struct ClearState {
+    var count: UInt64 = 0
+    /// Once discarded (as when its server is removed), nothing is written again.
+    var discarded = false
+  }
+
+  /// How many times everything was deleted, and whether this cache has been retired.
+  private let clearings = Mutex(ClearState())
+
+  private var isDiscarded: Bool { clearings.withLock { $0.discarded } }
 
   var retainedDeletedSessionCount: Int { deletions.withLock { $0.sessions.count } }
 
@@ -84,7 +92,7 @@ public final class PictureCache: Sendable {
     await reading { folder in
       let before = self.index(in: folder)
       guard let data = self.read(hash, in: folder) else { return nil }
-      if let before, before.pictures[hash] == nil, !self.isDeleted(sessionId) {
+      if let before, before.pictures[hash] == nil, !self.isDeleted(sessionId), !self.isDiscarded {
         self.update(folder) { index in
           guard index.pictures[hash] == nil, !self.isDeleted(sessionId) else { return }
           index.pictures[hash, default: Picture()].sessions.insert(sessionId)
@@ -97,7 +105,7 @@ public final class PictureCache: Sendable {
   // MARK: Keeping
 
   /// What `keep` is given back: a picture on its way when everything was deleted is not kept.
-  var clearing: UInt64 { clearings.withLock { $0 } }
+  var clearing: UInt64 { clearings.withLock { $0.count } }
 
   /// Keeps the picture of an unsent attachment, once the host took its bytes or answered with them.
   func keep(_ data: Data, attachment id: String, since clearing: UInt64) {
@@ -180,7 +188,7 @@ public final class PictureCache: Sendable {
 
   /// Deletes every picture of this host without holding up the caller.
   public func clearAll() {
-    clearings.withLock { $0 &+= 1 }
+    clearings.withLock { $0.count &+= 1 }
     deletions.withLock { $0.sessions.removeAll() }
     guard let diskFolder else { return }
     Self.queue.async { Self.delete(diskFolder) }
@@ -188,10 +196,23 @@ public final class PictureCache: Sendable {
 
   /// Deletes every picture of this host and waits until they are gone.
   public func clearAllAndWait() {
-    clearings.withLock { $0 &+= 1 }
+    clearings.withLock { $0.count &+= 1 }
     deletions.withLock { $0.sessions.removeAll() }
     guard let diskFolder else { return }
     Self.queue.sync { Self.delete(diskFolder) }
+  }
+
+  /// Stops every queued or future write and, when `deleteDisk` is true, deletes every picture of this host.
+  public func discard(deleteDisk: Bool = true) {
+    clearings.withLock {
+      $0.discarded = true
+      $0.count &+= 1
+    }
+    deletions.withLock { $0.sessions.removeAll() }
+    guard let diskFolder else { return }
+    Self.queue.sync {
+      if deleteDisk { Self.delete(diskFolder) }
+    }
   }
 
   /// Waits for the work already asked for, for deterministic testing.
@@ -209,17 +230,22 @@ public final class PictureCache: Sendable {
   }
 
   private func change(_ change: @escaping @Sendable (inout Index) -> Void) {
-    guard let diskFolder else { return }
-    Self.queue.async { self.update(diskFolder, change) }
+    guard let diskFolder, !isDiscarded else { return }
+    Self.queue.async {
+      guard !self.isDiscarded else { return }
+      self.update(diskFolder, change)
+    }
   }
 
   private func store(
     _ data: Data, expecting name: String? = nil, since clearing: UInt64, sessionId: String? = nil,
     _ use: @escaping @Sendable (inout Index, String) -> Void
   ) {
-    guard let diskFolder, data.count <= diskLimit else { return }
+    guard let diskFolder, data.count <= diskLimit, !isDiscarded else { return }
     Self.queue.async {
-      guard self.clearing == clearing, sessionId.map({ !self.isDeleted($0) }) ?? true else { return }
+      guard !self.isDiscarded, self.clearing == clearing, sessionId.map({ !self.isDeleted($0) }) ?? true else {
+        return
+      }
       let hash = Self.name(of: data)
       guard name == nil || name == hash else { return }
       do {

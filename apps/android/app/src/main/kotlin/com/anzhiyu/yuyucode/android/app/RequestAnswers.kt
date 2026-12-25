@@ -143,6 +143,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
         val call = answerCall(sessionId, request, decision, payload) ?: return false
         return send(
@@ -157,6 +158,7 @@ class RequestAnswerer(
             onFailed = onFailed,
             onSettled = onSettled,
             onAnswered = onAnswered,
+            onAnsweredSuspend = onAnsweredSuspend,
         )
     }
 
@@ -181,6 +183,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
         val primaryCall = answerCall(targetSessionId, request, decision, payload) ?: return false
         val fallbackCall = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
@@ -202,6 +205,7 @@ class RequestAnswerer(
             onFailed = onFailed,
             onSettled = onSettled,
             onAnswered = onAnswered,
+            onAnsweredSuspend = onAnsweredSuspend,
         )
     }
 
@@ -218,6 +222,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
         val key = sessionId to requestId
         if (!sending.add(key)) return false
@@ -240,6 +245,7 @@ class RequestAnswerer(
                                 val fallbackResult = fallbackOnRestricted()
                                 answered(sessionId)
                                 onAnswered(fallbackResult)
+                                onAnsweredSuspend(fallbackResult)
                                 return@launch
                             } catch (fe: CancellationException) {
                                 edit(sessionId) { it.copy(hidden = it.hidden - requestId) }
@@ -263,6 +269,7 @@ class RequestAnswerer(
                 }
                 answered(sessionId)
                 onAnswered(result)
+                onAnsweredSuspend(result)
             } finally {
                 sending.remove(key)
                 onSettled()

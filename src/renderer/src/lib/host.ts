@@ -536,6 +536,15 @@ export function routeOf(method: string, params: unknown): string | null {
   return null
 }
 
+/** Told of each request to another host, as reading ahead gives way to what the user asks for. */
+let remoteAskFollower: ((method: HostMethod, answer: Promise<unknown>) => void) | null = null
+
+export function followRemoteAsks(
+  follower: ((method: HostMethod, answer: Promise<unknown>) => void) | null,
+): void {
+  remoteAskFollower = follower
+}
+
 /** A request to one host's agent host: `host` routes each to its own, `hostAt` names one. */
 export type HostRequest = <M extends HostMethod>(
   method: M,
@@ -562,6 +571,7 @@ export function hostAt<M extends HostMethod>(
   const request = method.startsWith('market.')
     ? marketAt(hostId, method, params)
     : requestAt(hostId, method, params)
+  if (hostId !== null) remoteAskFollower?.(method, request)
   followAsk(hostId, method, request, () => requestAt(hostId, 'projects.noProject', undefined))
   return request
 }

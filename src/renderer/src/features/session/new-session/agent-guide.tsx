@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { PlusSignIcon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentStatus } from '@shared/agent-host'
+import { isWrongCliProgram, type AgentStatus } from '@shared/agent-host'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
@@ -19,6 +19,7 @@ import {
 } from '@renderer/features/settings/harness-install'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import { errorMessage } from '@renderer/lib/host'
+import { statusDetail } from '@renderer/lib/host-words'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { hasProgram, useAgentsStore } from '@renderer/stores/agents'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -87,12 +88,14 @@ export function AgentGuide({ statuses, bare }: { statuses: AgentStatus[]; bare?:
 function GuideRow({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('session')
   const { t: ts } = useTranslation('settings')
+  const { t: ta } = useTranslation('agents')
   const taskError = useAgentsStore((s) => s.taskErrors[status.id])
   const harness = status.harnessId
   const task = status.task
   const running = task?.state === 'running' || status.state === 'installing'
   const failure = task?.state === 'failed' ? (task.error ?? ts('agents.install.failedTitle')) : null
-  const reason = failure ?? taskError?.message ?? null
+  const wrongProgram = isWrongCliProgram(status.cli?.installed)
+  const reason = failure ?? taskError?.message ?? (wrongProgram ? statusDetail(status) : null)
   const kind = installKind(status)
   const minimum = cliOutdated(status)
   // A failed install is tried again by the route the user already picked in the install window.
@@ -128,6 +131,10 @@ function GuideRow({ status }: { status: AgentStatus }) {
       ) : minimum !== null ? (
         <Button variant="outline" size="xs" onClick={() => void confirmCliUpdate(status)}>
           {ts(reason ? 'agents.update.failed' : 'agents.update.button')}
+        </Button>
+      ) : wrongProgram ? (
+        <Button variant="outline" size="xs" onClick={() => openHarnessSettings(harness)}>
+          {ta('problem.fix.choose')}
         </Button>
       ) : hasProgram(status) ? (
         <span className="kettu-guide__busy">{t('newSession.guide.found')}</span>

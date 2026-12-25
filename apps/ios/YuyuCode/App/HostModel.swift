@@ -598,6 +598,17 @@ final class HostModel: Identifiable {
     deviceCache?.settle(threadOf: session.id, on: id)
   }
 
+  /// Stops every pending or future cache write for this host when its server is removed.
+  /// Pass `deleteSharedDiskCaches: false` when another remaining server still knows this host.
+  func discardCaches(deleteSharedDiskCaches: Bool = true) {
+    readAhead?.stop()
+    readAhead = nil
+    deviceCache = nil
+    drafts = nil
+    client.artifactCache.discard(deleteDisk: deleteSharedDiskCaches)
+    client.pictures.discard(deleteDisk: deleteSharedDiskCaches)
+  }
+
   /// Deletes what this device saved of the host, its sessions' drafts included, and saves nothing
   /// of it from now on.
   func deleteCache() {

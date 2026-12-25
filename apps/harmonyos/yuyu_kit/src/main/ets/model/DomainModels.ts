@@ -338,6 +338,30 @@ export interface SideChatAgent {
 
 export type WorktreeRemoveChoice = 'branch' | 'worktree' | 'atStake';
 
+export interface LooseCommits {
+  count: number;
+  head: string;
+}
+
+export interface WorktreeRepositoryInspection {
+  repo: string;
+  path: string;
+  exists: boolean;
+  branchExists: boolean;
+  head?: string;
+  uncommitted: number;
+  unpushed: number;
+  merged: boolean;
+  loose?: LooseCommits;
+}
+
+export interface LooseWorktreeCommits {
+  path: string;
+  count: number;
+  head: string;
+  repoName?: string;
+}
+
 export interface WorktreeInspection {
   exists: boolean;
   branchExists: boolean;
@@ -346,6 +370,8 @@ export interface WorktreeInspection {
   unpushed: number;
   merged: boolean;
   others: string[];
+  loose?: LooseCommits;
+  repositories?: WorktreeRepositoryInspection[];
 }
 
 export interface GitPanelChanges {

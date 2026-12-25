@@ -10,6 +10,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { EditConfirm, type EditFacts } from './edit-confirm'
 
 // Where each entry is and where the latest agent switch is, once per order of a thread.
@@ -29,6 +30,7 @@ function placeOf(state: ThreadState): { at: Map<string, number>; switchAt: numbe
  * agent switch, of a session whose agent can cut its conversation there.
  */
 export function useEditable(sessionId: string, entryId: string): boolean {
+  const kept = useKeptPage(sessionId)
   const view = useThreadsStore(
     useShallow((s) => {
       const session = s.replicas[sessionId]?.state?.session
@@ -54,7 +56,7 @@ export function useEditable(sessionId: string, entryId: string): boolean {
   const editable = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
     const state = replica?.state
-    if (!state) return false
+    if (!state || pageIsKept(sessionId, s)) return false
     const place = placeOf(state)
     const at = place.at.get(entryId)
     if (at === undefined) return false
@@ -62,7 +64,7 @@ export function useEditable(sessionId: string, entryId: string): boolean {
     const hasOlderBefore = replica.older !== null || (gapAt >= 0 && at >= gapAt)
     return canEditAt(state, at, place.switchAt, hasOlderBefore)
   })
-  return !!view?.ok && capable && !archived && editable
+  return !kept && !!view?.ok && capable && !archived && editable
 }
 
 const FILE_KINDS = new Set<ToolEntry['toolKind']>(['edit', 'delete', 'move'])
@@ -119,22 +121,31 @@ export function useEditFrom(
   sessionId: string,
   entryId: string,
 ): { start: (anchor: Element | null) => void; open: boolean; popover: ReactNode } {
-  const [asking, setAsking] = useState<{ anchor: Element; facts: EditFacts } | null>(null)
+  const currentState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
+  const [asking, setAsking] = useState<{
+    anchor: Element
+    facts: EditFacts
+    state: ThreadState
+  } | null>(null)
+  const kept = useKeptPage(sessionId)
+  const currentAsking = asking && !kept && asking.state === currentState ? asking : null
   const start = (anchor: Element | null) => {
+    if (pageIsKept(sessionId)) return
     const state = useThreadsStore.getState().replicas[sessionId]?.state
-    const facts = state ? editFacts(state, entryId) : null
+    if (!state) return
+    const facts = editFacts(state, entryId)
     if (!facts) return
     if (!asks(facts) || !anchor) {
       void edit(sessionId, entryId)
       return
     }
-    setAsking({ anchor, facts })
+    setAsking({ anchor, facts, state })
   }
   const popover = (
-    <Popover open={asking !== null} onOpenChange={(open) => !open && setAsking(null)}>
-      {asking && (
+    <Popover open={currentAsking !== null} onOpenChange={(open) => !open && setAsking(null)}>
+      {currentAsking && (
         <PopoverContent
-          anchor={asking.anchor}
+          anchor={currentAsking.anchor}
           side="bottom"
           align="end"
           sideOffset={6}
@@ -142,10 +153,11 @@ export function useEditFrom(
         >
           <EditConfirm
             sessionId={sessionId}
-            facts={asking.facts}
+            facts={currentAsking.facts}
             onCancel={() => setAsking(null)}
             onEdit={() => {
               setAsking(null)
+              if (pageIsKept(sessionId)) return
               void edit(sessionId, entryId)
             }}
           />
@@ -153,5 +165,5 @@ export function useEditFrom(
       )}
     </Popover>
   )
-  return { start, open: asking !== null, popover }
+  return { start, open: currentAsking !== null, popover }
 }

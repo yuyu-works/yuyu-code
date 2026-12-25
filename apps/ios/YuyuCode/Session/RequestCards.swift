@@ -69,8 +69,8 @@ struct PermissionCard: View {
           .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
         }
         AskedAccessRows(tool: tool)
-        if let reason = tool.description, !reason.isEmpty {
-          Text(reason)
+        if let reason = tool.permissionReason {
+          Text(verbatim: reason)
             .threadFont(13.5, relativeTo: .footnote)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)

@@ -39,6 +39,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { DeliveryMergeButton } from '@renderer/features/bots/delivery-merge-button'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
+import { useOverviewAnswerObserver } from '@renderer/features/session/entries/answer-observer'
 import { Entry } from '@renderer/features/session/entries/entry'
 import {
   answeredBy,
@@ -68,6 +69,7 @@ import { openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { HomeFacts } from './home-agent-message'
+import { answerOverviewPermission, createOverviewNoteSender } from './session-note-delivery'
 import { blockingFactsOf } from './home-helpers'
 import {
   lastAgentMessageBefore,
@@ -104,7 +106,7 @@ function plainOptionName(name: string): string {
 function buttonActionHint(target: EventTarget | null): 'allowed' | 'denied' | undefined {
   const btn = (target as HTMLElement | null)?.closest('button')
   if (!btn) return undefined
-  if (btn.matches('.ui-prc__btn--deny, .ui-apc__btn--deny')) return 'denied'
+  if (btn.matches('.ui-prc__btn--deny, .ui-apc__btn--deny, .ui-apc__deny')) return 'denied'
   if (btn.matches('.ui-prc__btn--primary, .ui-apc__btn--primary')) return 'allowed'
   return undefined
 }
@@ -179,6 +181,7 @@ export function HomeBlockingEntryBody({
   contextChips,
   replyRef,
   onMarkActed,
+  onNoteDeliveryFailed,
   onLater,
   onEnlarge,
 }: {
@@ -187,6 +190,7 @@ export function HomeBlockingEntryBody({
   contextChips?: ReactNode
   replyRef: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
   onMarkActed: (hint?: 'allowed' | 'denied', note?: string) => void
+  onNoteDeliveryFailed?: (error: unknown, retryNote: (() => Promise<void>) | null) => void
   onLater: () => void
   onEnlarge?: () => void
 }) {
@@ -202,6 +206,7 @@ export function HomeBlockingEntryBody({
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [cardIme] = useState(createImeCompositionGuard)
+  const overviewAnswer = useOverviewAnswerObserver()
 
   const workSessionId = item.entry.kind === 'bot_work_request' ? item.entry.workSessionId : null
   useEffect(() => {
@@ -269,19 +274,6 @@ export function HomeBlockingEntryBody({
   const [planChoiceId, setPlanChoiceId] = useState('')
   const effectivePlanChoice = planChoiceId || planOptions?.defaultId || ''
 
-  const sendOptionalFollowUpNote = async (text: string) => {
-    const trimmed = text.trim()
-    if (!trimmed) return
-    try {
-      await host('sessions.prompt', {
-        sessionId: item.sessionId,
-        content: [{ type: 'text', text: trimmed }],
-      })
-    } catch {
-      // Best-effort follow-up note after permission decision.
-    }
-  }
-
   // ---- Native single-layer Permission view (safe / risky / destructive) ----
   if (isNativePermission && toolLike && permission) {
     const options = permission.options
@@ -330,20 +322,39 @@ export function HomeBlockingEntryBody({
       setBusy(true)
       setActionError(null)
       const note = noteText.trim()
-      onMarkActed(hint, note || undefined)
+      const finish = overviewAnswer?.begin(hint, note || undefined)
       try {
-        await respondToPermission(
-          item.sessionId,
-          permission.requestId,
-          option.id,
-          option.note && note ? note : undefined,
-        )
-        if (note && !option.note) {
-          await sendOptionalFollowUpNote(note)
+        const result = await answerOverviewPermission({
+          sessionId: item.sessionId,
+          option,
+          note,
+          action: hint,
+          respond: async (optionId, responseNote) => {
+            try {
+              await respondToPermission(
+                item.sessionId,
+                permission.requestId,
+                optionId,
+                responseNote,
+              )
+              finish?.('succeeded')
+            } catch (caught) {
+              finish?.(answeredBy(caught) !== undefined ? 'answered_elsewhere' : 'failed')
+              throw caught
+            }
+          },
+        })
+        if (result.noteError !== null && result.retryNote) {
+          const noteError = result.noteError
+          setActionError(t('workbench.stage.noteSendFailed'))
+          onNoteDeliveryFailed?.(noteError, result.retryNote)
+        } else {
+          setNoteText('')
         }
-        setNoteText('')
       } catch (caught) {
-        if (answeredBy(caught) === undefined) {
+        const by = answeredBy(caught)
+        finish?.(by !== undefined ? 'answered_elsewhere' : 'failed')
+        if (by === undefined) {
           setActionError(errorMessage(caught))
         }
       } finally {
@@ -525,20 +536,38 @@ export function HomeBlockingEntryBody({
       setBusy(true)
       setActionError(null)
       const note = noteText.trim()
-      onMarkActed(hint, note || undefined)
+      const finish = overviewAnswer?.begin(hint, note || undefined)
       try {
-        await respondToPermission(
-          item.sessionId,
-          permission.requestId,
-          option.id,
-          hint === 'denied' && note ? note : undefined,
-        )
-        if (hint === 'allowed' && note) {
-          await sendOptionalFollowUpNote(note)
+        const result = await answerOverviewPermission({
+          sessionId: item.sessionId,
+          option,
+          note,
+          action: hint,
+          respond: async (optionId, responseNote) => {
+            try {
+              await respondToPermission(
+                item.sessionId,
+                permission.requestId,
+                optionId,
+                responseNote,
+              )
+              finish?.('succeeded')
+            } catch (caught) {
+              finish?.(answeredBy(caught) !== undefined ? 'answered_elsewhere' : 'failed')
+              throw caught
+            }
+          },
+        })
+        if (result.noteError !== null && result.retryNote) {
+          setActionError(t('workbench.stage.noteSendFailed'))
+          onNoteDeliveryFailed?.(result.noteError, result.retryNote)
+        } else {
+          setNoteText('')
         }
-        setNoteText('')
       } catch (caught) {
-        if (answeredBy(caught) === undefined) {
+        const by = answeredBy(caught)
+        finish?.(by !== undefined ? 'answered_elsewhere' : 'failed')
+        if (by === undefined) {
           setActionError(errorMessage(caught))
         }
       } finally {
@@ -927,6 +956,7 @@ export function NativeBotDeliveryDetail({
   replyRef,
   onLater,
   onActed,
+  onNoteDeliveryFailed,
 }: {
   request: BotRequest
   header: ReactNode
@@ -934,6 +964,7 @@ export function NativeBotDeliveryDetail({
   replyRef: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
   onLater: () => void
   onActed: (action: BotDeliveryAction, note?: string) => void
+  onNoteDeliveryFailed?: (error: unknown, retryNote: (() => Promise<void>) | null) => void
 }) {
   const { t } = useTranslation('overview')
   const { t: tb } = useTranslation('bots')
@@ -951,14 +982,25 @@ export function NativeBotDeliveryDetail({
     const note = noteText.trim()
     try {
       await deliveryAction(request.id, action)
-      if (note && request.sessionId) {
-        await host('sessions.prompt', {
-          sessionId: request.sessionId,
-          content: [{ type: 'text', text: note }],
-        }).catch(() => {})
+      let noteFailure: {
+        error: unknown
+        retryNote: (() => Promise<void>) | null
+      } | null = null
+      if (note) {
+        if (request.sessionId) {
+          const retryNote = createOverviewNoteSender(request.sessionId, note, 'allowed')
+          try {
+            await retryNote()
+          } catch (error) {
+            noteFailure = { error, retryNote }
+          }
+        } else {
+          noteFailure = { error: new Error(t('workbench.stage.noteNoSession')), retryNote: null }
+        }
       }
-      setNoteText('')
+      if (!noteFailure) setNoteText('')
       onActed(action, note || undefined)
+      if (noteFailure) onNoteDeliveryFailed?.(noteFailure.error, noteFailure.retryNote)
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {

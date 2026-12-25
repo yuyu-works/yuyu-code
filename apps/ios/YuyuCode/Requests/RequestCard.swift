@@ -215,8 +215,8 @@ struct RequestCard: View {
       }
       AskedAccessRows(tool: tool)
         .padding(.top, 8)
-      if let reason = tool.description, !reason.isEmpty {
-        RequestWhy(text: Text(verbatim: reason))
+      if let reason = tool.permissionReason {
+        RequestWhy(text: Text(verbatim: reason), lines: nil)
       }
     case .settings(let e):
       RequestRows {
@@ -658,7 +658,7 @@ struct RequestScroll<Content: View>: View {
 /// The agent's reason for a request (`.req-why`), beside a gray bar.
 struct RequestWhy: View {
   let text: Text
-  var lines = 4
+  var lines: Int? = 4
 
   var body: some View {
     text
@@ -666,6 +666,7 @@ struct RequestWhy: View {
       .foregroundStyle(Palette.threadMuted)
       .lineSpacing(2)
       .lineLimit(lines)
+      .fixedSize(horizontal: false, vertical: true)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.leading, 10)
       .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 2) }

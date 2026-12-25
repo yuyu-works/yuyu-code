@@ -3,6 +3,7 @@
 
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
+import { isWrongCliProgram } from '@shared/agent-host'
 import type {
   AgentProtocol,
   HarnessReason,
@@ -11,6 +12,7 @@ import type {
   ModelApiReason,
   UnusedProgramReason,
 } from '@shared/agent-host'
+import { template, type MessageTemplate } from '@shared/message-templates'
 import type { NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
@@ -75,7 +77,7 @@ import type { AdapterLookup } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
-import { t, tCatalog, type CatalogKey, type HostKey } from './i18n'
+import { t, tCatalog, tYuyu, type CatalogKey, type HostKey } from './i18n'
 import {
   CLI_FILES,
   checkCli,
@@ -658,6 +660,7 @@ export type Detection =
   | {
       state: 'not-installed' | 'node-missing' | 'node-outdated'
       detail: string
+      detailTemplate?: MessageTemplate
       reason: HarnessReason
       /** The user's CLI when one was found that cannot run, such as one too old. */
       cli?: InstalledCli
@@ -691,7 +694,7 @@ export function userProgramFound(
   detection: Detection,
   kettuDir: string,
 ): boolean {
-  if (detection.cli || detection.unused) return true
+  if ((detection.cli && !isWrongCliProgram(detection.cli)) || detection.unused) return true
   if (detection.state !== 'available') return false
   const command = binaryProgramOf(def, detection)
   if (!command) return false
@@ -959,7 +962,7 @@ function cliProblem(
   def: AgentDefinition,
   cli: AdapterCli,
   installed: InstalledCli,
-): { detail: string; reason: HarnessReason } | null {
+): { detail: string; detailTemplate?: MessageTemplate; reason: HarnessReason } | null {
   const problem = installed.problem
   if (!problem) return null
   const agent = def.name
@@ -992,6 +995,16 @@ function cliProblem(
         reason: { kind: 'cannot-run', why: t('detect.why.needsShell', { path: file }) },
       }
     case 'failed':
+      if (problem.wrongProgram) {
+        return {
+          detail: tYuyu('detect.cliWrongProgram', { agent, path: file }),
+          detailTemplate: template('detect.cliWrongProgram', { agent, path: file }),
+          reason: {
+            kind: 'cannot-run',
+            why: tYuyu('detect.why.wrongProgram', { agent, path: file }),
+          },
+        }
+      }
       return {
         detail: t('detect.cliFailed', { agent, path: file, reason: problem.reason }),
         reason: {
@@ -1624,9 +1637,36 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         let cli: InstalledCli | undefined
         if (ctx.probeCli) {
           const probeEnv = resolvedOverride ? { ...ctx.env, ...resolvedOverride.env } : ctx.env
-          const asked = overrideRunner
-            ? await ctx.probeCli(overrideRunner, probeEnv, [...overrideRunnerArgs, targetPath])
-            : await ctx.probeCli(targetPath, probeEnv)
+          const probeOptions = def.cli?.versionProbe
+            ? { strategy: def.cli.versionProbe }
+            : undefined
+          const asked = probeOptions
+            ? overrideRunner
+              ? await ctx.probeCli(
+                  overrideRunner,
+                  probeEnv,
+                  [...overrideRunnerArgs, targetPath],
+                  probeOptions,
+                )
+              : await ctx.probeCli(targetPath, probeEnv, undefined, probeOptions)
+            : overrideRunner
+              ? await ctx.probeCli(overrideRunner, probeEnv, [...overrideRunnerArgs, targetPath])
+              : await ctx.probeCli(targetPath, probeEnv)
+          if (def.cli && 'error' in asked && asked.wrongProgram) {
+            const installed: InstalledCli = {
+              path: targetPath,
+              version: null,
+              variable: null,
+              problem: { kind: 'failed', reason: asked.error, wrongProgram: true },
+            }
+            const problem = cliProblem(def, def.cli, installed)!
+            return {
+              state: 'not-installed',
+              ...problem,
+              cli: installed,
+              ...(targetPath !== ctx.binaryOverride ? { cliLauncher: ctx.binaryOverride } : {}),
+            }
+          }
           const version = 'version' in asked ? asked.version : null
           cli = { path: targetPath, version, variable: null, problem: null }
         }

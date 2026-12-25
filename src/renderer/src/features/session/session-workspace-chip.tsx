@@ -60,6 +60,7 @@ import {
   type WorkspaceOpenTarget,
 } from '@renderer/lib/workspace-popover'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH } from './project-scripts'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useSessionWorkspaceModel, type SessionWorkspaceModel } from './session-header-hooks'
@@ -247,6 +248,7 @@ export function SessionWorkspacePopoverContent({
   onClose?: () => void
 }) {
   const { t } = useTranslation(['session', 'sidebar'])
+  const kept = useKeptPage(model.sessionId)
   const [editorList, setEditorList] = useState<EditorList | null>(null)
   const [editorError, setEditorError] = useState<string | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -344,7 +346,7 @@ export function SessionWorkspacePopoverContent({
   }
 
   const runScript = async (script: ProjectScript) => {
-    if (!model.canRunScripts || runningScriptId !== null) return
+    if (pageIsKept(model.sessionId) || !model.canRunScripts || runningScriptId !== null) return
     const projectPath = summary?.projectPath ?? model.targetFolder
     setRunningScriptId(script.id)
     try {
@@ -782,7 +784,7 @@ export function SessionWorkspacePopoverContent({
                     <button
                       type="button"
                       className="ks-workspace-script-row__run"
-                      disabled={!model.canRunScripts || runningScriptId !== null}
+                      disabled={kept || !model.canRunScripts || runningScriptId !== null}
                       title={
                         model.canRunScripts
                           ? `${script.name} · ${script.command}`

@@ -47,8 +47,7 @@ import {
 import { syncWaitsFor, useSyncActionError, useSyncFailure } from './sync-text'
 
 function openSyncPluginsInMarketplace(): void {
-  closeSettings()
-  openMarketplace({ tab: 'plugins' })
+  openMarketplace({ tab: 'plugins', hostId: null, pluginFilter: 'sync' })
 }
 
 /** 状态页头部主开关与同步状态行。 */
