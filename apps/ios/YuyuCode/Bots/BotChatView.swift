@@ -73,7 +73,6 @@ struct BotChatView: View {
   @State private var showBotColumn = false
   @State private var showQuickDispatch = false
   @State private var didApplyQuote = false
-  @State private var findLifecycle = BotChatFindLifecycle()
   @State private var didApplyReveal = false
   @State private var renameTarget: BotChat?
   @State private var renameDraft = ""
@@ -155,11 +154,6 @@ struct BotChatView: View {
 
   private var resolvedSessionId: String? {
     chatResolution?.sessionId
-  }
-
-  private var activeFindTarget: RunningNowSessionKey? {
-    guard let sid = resolvedSessionId, !sid.isEmpty else { return nil }
-    return RunningNowSessionKey(hostId: host.id, sessionId: sid)
   }
 
   /// 是否是全 Bot 唯一一条尚未发送任何消息的空白默认槽位。
@@ -284,7 +278,147 @@ struct BotChatView: View {
     !dockWaitingWorkItems.isEmpty && !messageInstead
   }
 
+  private var coversVoiceInput: Bool {
+    showPausedCalls || showChatSwitcher || showBotColumn || showQuickDispatch || renameTarget != nil
+      || deleteTarget != nil || firstChoosingPhotos || firstTakingPhoto || firstChoosingFiles || firstCard != nil
+  }
+
+  private var renameAlertPresented: Binding<Bool> {
+    Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })
+  }
+
+  private var deleteAlertPresented: Binding<Bool> {
+    Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })
+  }
+
+  private var deleteAlertTitle: String {
+    guard let target = deleteTarget, let bot else { return "" }
+    return String(localized: "Delete “\(displayTitle(for: target, bot: bot))”?")
+  }
+
   var body: some View {
+    chatLifecycleView
+      .onChange(of: dockWaitingWorkItems.map(\.id)) { old, new in
+        if new.contains(where: { !old.contains($0) }) || new.isEmpty {
+          messageInstead = false
+        }
+      }
+      .onChange(of: host.state.isConnected) { _, isConnected in
+        if !isConnected { firstCard = nil }
+      }
+      .onChange(of: shouldShowApprovalDock) { _, shown in
+        if shown { firstCard = nil }
+      }
+      .onChange(of: botId) {
+        switchToChat(chatId)
+      }
+      .onChange(of: chatId) { _, next in
+        if currentChatId != next {
+          switchToChat(next)
+        }
+      }
+      .onChange(of: currentFirstMessageTarget) { _, next in
+        firstSendState.syncTarget(to: next)
+      }
+      .attachmentPickers(
+        activeFirstAttachments, photos: $firstChoosingPhotos, camera: $firstTakingPhoto, files: $firstChoosingFiles
+      )
+      .onChange(of: firstChoosingPhotos) { wasOpen, open in
+        if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
+      }
+      .onChange(of: firstTakingPhoto) { wasOpen, open in
+        if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
+      }
+      .onChange(of: firstChoosingFiles) { wasOpen, open in
+        if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
+      }
+  }
+
+  private var chatLifecycleView: some View {
+    chatAlertsView
+      .task(id: asks.key(askSources)) {
+        await asks.refresh(askSources)
+      }
+      .onAppear {
+        handleAppear()
+      }
+      .onChange(of: host.id, initial: true) { oldId, newId in
+        if oldId != newId {
+          switchToChat(chatId)
+        } else {
+          ensureFirstAttachments()
+        }
+      }
+      .trackBotChatFindLifecycle(host: host, sessionId: resolvedSessionId)
+      .onChange(of: resolvedSessionId, initial: true) { _, sid in
+        if let sid, !sid.isEmpty {
+          firstCard = nil
+          if bot?.chat(id: currentChatId)?.sessionId?.isEmpty == false {
+            seenPopulatedChatId = currentChatId
+          }
+          applyRevealIfNeeded(sessionId: sid)
+        }
+      }
+      .trackBotVisibility(host: host, botId: botId, chatSessionId: resolvedSessionId)
+  }
+
+  private var chatAlertsView: some View {
+    chatSheetsView
+      .alert("Rename chat", isPresented: renameAlertPresented) {
+        TextField("Chat title", text: $renameDraft)
+        Button("Cancel", role: .cancel) { renameTarget = nil }
+        Button("Save") {
+          if let target = renameTarget, let bot {
+            let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            renameTarget = nil
+            if !title.isEmpty { renameCurrentChat(target, bot: bot, title: title) }
+          }
+        }
+      }
+      .alert(deleteAlertTitle, isPresented: deleteAlertPresented, presenting: deleteTarget) { target in
+        Button("Delete permanently", role: .destructive) {
+          deleteTarget = nil
+          if let bot { deleteCurrentChat(target, bot: bot) }
+        }
+        if !target.archived && canDismissCurrentChat {
+          Button("Archive instead") {
+            deleteTarget = nil
+            if let bot { archiveCurrentChat(target, bot: bot) }
+          }
+        }
+        Button("Cancel", role: .cancel) { deleteTarget = nil }
+      } message: { _ in
+        if let bot {
+          Text(
+            "This permanently deletes all messages in this chat and cannot be undone. \(bot.name)'s memory, workspace, grants and running work sessions are not affected."
+          )
+        }
+      }
+  }
+
+  private var chatSheetsView: some View {
+    chatContent
+      .coversVoiceInput(coversVoiceInput)
+      .sheet(isPresented: $showPausedCalls) {
+        if let bot { BotPausedCallsSheet(bot: bot) }
+      }
+      .sheet(isPresented: $showChatSwitcher) {
+        if let bot { chatSwitcherSheet(bot) }
+      }
+      .sheet(isPresented: $showBotColumn) {
+        if let bot { botColumnSheet(bot) }
+      }
+      .sheet(isPresented: $showQuickDispatch) {
+        if let bot {
+          BotQuickDispatchSheet(host: host, bot: bot) { _ in
+            showQuickDispatch = false
+          }
+        }
+      }
+  }
+
+  @ViewBuilder
+  private var chatContent: some View {
     Group {
       if let bot {
         let headerCtx = makeHeaderContext(bot: bot)
@@ -315,193 +449,86 @@ struct BotChatView: View {
         .background(Palette.app)
       }
     }
-    .coversVoiceInput(
-      showPausedCalls || showChatSwitcher || showBotColumn || showQuickDispatch || renameTarget != nil
-        || deleteTarget != nil || firstChoosingPhotos || firstTakingPhoto || firstChoosingFiles || firstCard != nil
+  }
+
+  private func findInChatAction(_ bot: BotView) -> (() -> Void)? {
+    guard
+      let sessionId = BotChatFindTarget.sessionId(
+        bot: bot,
+        hostId: host.id,
+        requestedChatId: currentChatId,
+        allowDefaultFallback: seenPopulatedChatId == currentChatId,
+        firstSendState: firstSendState
+      )
+    else {
+      return nil
+    }
+    return {
+      withAnimation(.easeOut(duration: 0.18)) {
+        host.session(sessionId).finding = true
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func chatSwitcherSheet(_ bot: BotView) -> some View {
+    let headerCtx = makeHeaderContext(bot: bot)
+    BotChatSwitcherSheet(
+      host: host,
+      bot: bot,
+      currentChatId: chat?.id ?? currentChatId,
+      onSelectChat: { nextId in
+        switchToChat(nextId)
+      },
+      onNewChat: {
+        startNewChat(bot)
+      },
+      onFindInChat: findInChatAction(bot),
+      onRenameCurrent: headerCtx.onRenameChat,
+      onSetDefaultCurrent: headerCtx.onSetDefaultChat,
+      onArchiveCurrent: headerCtx.onArchiveChat,
+      onDeleteCurrent: headerCtx.onDeleteChat,
+      isEmptyCurrent: headerCtx.isEmptyChat
     )
-    .sheet(isPresented: $showPausedCalls) {
-      if let bot { BotPausedCallsSheet(bot: bot) }
-    }
-    .sheet(isPresented: $showChatSwitcher) {
-      if let bot {
-        let headerCtx = makeHeaderContext(bot: bot)
-        let findSessionId = BotChatFindTarget.sessionId(
-          bot: bot,
-          hostId: host.id,
-          requestedChatId: currentChatId,
-          allowDefaultFallback: seenPopulatedChatId == currentChatId,
-          firstSendState: firstSendState
-        )
-        BotChatSwitcherSheet(
-          host: host,
-          bot: bot,
-          currentChatId: chat?.id ?? currentChatId,
-          onSelectChat: { nextId in
-            switchToChat(nextId)
-          },
-          onNewChat: {
-            startNewChat(bot)
-          },
-          onFindInChat: findSessionId.map { sid in
-            {
-              withAnimation(.easeOut(duration: 0.18)) {
-                host.session(sid).finding = true
-              }
-            }
-          },
-          onRenameCurrent: headerCtx.onRenameChat,
-          onSetDefaultCurrent: headerCtx.onSetDefaultChat,
-          onArchiveCurrent: headerCtx.onArchiveChat,
-          onDeleteCurrent: headerCtx.onDeleteChat,
-          isEmptyCurrent: headerCtx.isEmptyChat
-        )
+  }
+
+  @ViewBuilder
+  private func botColumnSheet(_ bot: BotView) -> some View {
+    let headerCtx = makeHeaderContext(bot: bot)
+    BotColumnSheet(
+      host: host,
+      botId: bot.id,
+      waitingCount: headerCtx.waitingCount,
+      activeCount: headerCtx.activeTasksCount,
+      onOpenSettings: {
+        app.open(.botSettings(BotSettingsRoute(hostId: host.id, botId: bot.id, tab: .brain)))
+      },
+      onOpenPanel: { tab in
+        app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: tab)))
+      },
+      onOpenChat: { nextId in
+        switchToChat(nextId)
       }
-    }
-    .sheet(isPresented: $showBotColumn) {
-      if let bot {
-        let headerCtx = makeHeaderContext(bot: bot)
-        BotColumnSheet(
-          host: host,
-          botId: bot.id,
-          waitingCount: headerCtx.waitingCount,
-          activeCount: headerCtx.activeTasksCount,
-          onOpenSettings: {
-            app.open(.botSettings(BotSettingsRoute(hostId: host.id, botId: bot.id, tab: .brain)))
-          },
-          onOpenPanel: { tab in
-            app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: tab)))
-          },
-          onOpenChat: { nextId in
-            switchToChat(nextId)
-          }
-        )
-      }
-    }
-    .sheet(isPresented: $showQuickDispatch) {
-      if let bot {
-        BotQuickDispatchSheet(host: host, bot: bot) { _ in
-          showQuickDispatch = false
-        }
-      }
-    }
-    .alert(
-      "Rename chat",
-      isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })
-    ) {
-      TextField("Chat title", text: $renameDraft)
-      Button("Cancel", role: .cancel) { renameTarget = nil }
-      Button("Save") {
-        if let target = renameTarget, let bot {
-          let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-          renameTarget = nil
-          if !title.isEmpty { renameCurrentChat(target, bot: bot, title: title) }
-        }
-      }
-    }
-    .alert(
-      deleteTarget.flatMap { target in
-        bot.map { String(localized: "Delete “\(displayTitle(for: target, bot: $0))”?") }
-      } ?? "",
-      isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
-      presenting: deleteTarget
-    ) { target in
-      Button("Delete permanently", role: .destructive) {
-        deleteTarget = nil
-        if let bot { deleteCurrentChat(target, bot: bot) }
-      }
-      if !target.archived && canDismissCurrentChat {
-        Button("Archive instead") {
-          deleteTarget = nil
-          if let bot { archiveCurrentChat(target, bot: bot) }
-        }
-      }
-      Button("Cancel", role: .cancel) { deleteTarget = nil }
-    } message: { _ in
-      if let bot {
-        Text(
-          "This permanently deletes all messages in this chat and cannot be undone. \(bot.name)'s memory, workspace, grants and running work sessions are not affected."
-        )
-      }
-    }
-    .task(id: asks.key(askSources)) {
-      await asks.refresh(askSources)
-    }
-    .onAppear {
-      closeFind(on: findLifecycle.update(hostId: host.id, sessionId: resolvedSessionId))
-      ensureFirstAttachments()
-      let sharedFiles = app.takePendingSharedBotFiles(hostId: host.id, botId: botId)
-      if !sharedFiles.isEmpty {
-        if let sid = resolvedSessionId {
-          host.session(sid).attachments.addShared(sharedFiles)
-        } else {
-          activeFirstAttachments?.addShared(sharedFiles)
-        }
-      }
-      if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
-        firstDraft = draftQuote
-        let endOffset = (draftQuote as NSString).length
-        firstCaret = endOffset
-        firstMoveCaret = endOffset
-        didApplyQuote = true
-        firstFocused = true
-      }
-    }
-    .onChange(of: host.id, initial: true) { oldId, newId in
-      if oldId != newId {
-        switchToChat(chatId)
+    )
+  }
+
+  private func handleAppear() {
+    ensureFirstAttachments()
+    let sharedFiles = app.takePendingSharedBotFiles(hostId: host.id, botId: botId)
+    if !sharedFiles.isEmpty {
+      if let sid = resolvedSessionId {
+        host.session(sid).attachments.addShared(sharedFiles)
       } else {
-        ensureFirstAttachments()
+        activeFirstAttachments?.addShared(sharedFiles)
       }
     }
-    .onChange(of: activeFindTarget, initial: true) { _, next in
-      closeFind(on: findLifecycle.update(hostId: next?.hostId ?? host.id, sessionId: next?.sessionId))
-    }
-    .onDisappear {
-      closeFind(on: findLifecycle.leave())
-    }
-    .onChange(of: resolvedSessionId, initial: true) { _, sid in
-      if let sid, !sid.isEmpty {
-        firstCard = nil
-        if bot?.chat(id: currentChatId)?.sessionId?.isEmpty == false {
-          seenPopulatedChatId = currentChatId
-        }
-        applyRevealIfNeeded(sessionId: sid)
-      }
-    }
-    .trackBotVisibility(host: host, botId: botId, chatSessionId: resolvedSessionId)
-    .onChange(of: dockWaitingWorkItems.map(\.id)) { old, new in
-      if new.contains(where: { !old.contains($0) }) || new.isEmpty {
-        messageInstead = false
-      }
-    }
-    .onChange(of: host.state.isConnected) { _, isConnected in
-      if !isConnected { firstCard = nil }
-    }
-    .onChange(of: shouldShowApprovalDock) { _, shown in
-      if shown { firstCard = nil }
-    }
-    .onChange(of: botId) {
-      switchToChat(chatId)
-    }
-    .onChange(of: chatId) { _, next in
-      if currentChatId != next {
-        switchToChat(next)
-      }
-    }
-    .onChange(of: currentFirstMessageTarget) { _, next in
-      firstSendState.syncTarget(to: next)
-    }
-    .attachmentPickers(
-      activeFirstAttachments, photos: $firstChoosingPhotos, camera: $firstTakingPhoto, files: $firstChoosingFiles
-    )
-    .onChange(of: firstChoosingPhotos) { wasOpen, open in
-      if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
-    }
-    .onChange(of: firstTakingPhoto) { wasOpen, open in
-      if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
-    }
-    .onChange(of: firstChoosingFiles) { wasOpen, open in
-      if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
+    if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
+      firstDraft = draftQuote
+      let endOffset = (draftQuote as NSString).length
+      firstCaret = endOffset
+      firstMoveCaret = endOffset
+      didApplyQuote = true
+      firstFocused = true
     }
   }
 
@@ -524,12 +551,6 @@ struct BotChatView: View {
         ).effectiveChatId
       } ?? nextChatId
     return BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: resolvedChatId)
-  }
-
-  private func closeFind(on target: RunningNowSessionKey?) {
-    guard let target else { return }
-    let targetHost = target.hostId == host.id ? host : app.host(target.hostId)
-    targetHost?.session(target.sessionId).finding = false
   }
 
   private func switchToChat(_ nextChatId: String) {
@@ -2239,4 +2260,43 @@ struct BotWorkApprovalDock: View {
 
 extension BotWorkbenchSheet.Tab: Identifiable {
   var id: Self { self }
+}
+
+/// Closes in-session find whenever a Bot chat switches chats, Bots, computers, or leaves the screen.
+private struct BotChatFindLifecycleModifier: ViewModifier {
+  let host: HostModel
+  let sessionId: String?
+
+  @Environment(AppModel.self) private var app
+  @State private var lifecycle = BotChatFindLifecycle()
+
+  private var activeTarget: RunningNowSessionKey? {
+    guard let sessionId, !sessionId.isEmpty else { return nil }
+    return RunningNowSessionKey(hostId: host.id, sessionId: sessionId)
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .onAppear {
+        closeFind(on: lifecycle.update(hostId: host.id, sessionId: sessionId))
+      }
+      .onChange(of: activeTarget, initial: true) { _, next in
+        closeFind(on: lifecycle.update(hostId: next?.hostId ?? host.id, sessionId: next?.sessionId))
+      }
+      .onDisappear {
+        closeFind(on: lifecycle.leave())
+      }
+  }
+
+  private func closeFind(on target: RunningNowSessionKey?) {
+    guard let target else { return }
+    let targetHost = target.hostId == host.id ? host : app.host(target.hostId)
+    targetHost?.session(target.sessionId).finding = false
+  }
+}
+
+private extension View {
+  func trackBotChatFindLifecycle(host: HostModel, sessionId: String?) -> some View {
+    modifier(BotChatFindLifecycleModifier(host: host, sessionId: sessionId))
+  }
 }
