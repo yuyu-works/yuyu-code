@@ -47,6 +47,7 @@ import {
 } from './paths'
 import { bytesOf, isBinary } from './places'
 import {
+  COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
   MIN_PROTOCOL_VERSION,
@@ -324,6 +325,7 @@ export function hello(
     // device list only while a device list view is visible, and takes long answers as streams.
     features: [
       IMAGE_REFS_FEATURE,
+      COMMAND_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
       TOOL_OUTPUT_APPEND_FEATURE,
       STRUCTURED_DIFF_FEATURE,

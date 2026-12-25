@@ -157,6 +157,7 @@ import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
   ACCOUNT_ATTACH_FEATURE,
   BROWSER_FEATURE,
+  COMMAND_REFS_FEATURE,
   IMAGE_REFS_FEATURE,
   MAX_PACE_MS,
   MIN_PROTOCOL_VERSION,
@@ -6496,6 +6497,7 @@ export class HostClient {
         ...(this.options.twoWay && canPairTwoWay(this.options.client) ? [TWO_WAY_FEATURE] : []),
         ...(this.options.browser !== false ? [BROWSER_FEATURE] : []),
         IMAGE_REFS_FEATURE,
+        COMMAND_REFS_FEATURE,
         TOOL_DIGESTS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,

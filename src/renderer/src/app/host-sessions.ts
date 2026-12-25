@@ -30,6 +30,7 @@ import {
 } from '@renderer/stores/agents'
 import { forgetHostBotPrepared } from '@renderer/features/bots/bot-prepared'
 import { forgetHostBotCommands } from '@renderer/stores/bot-commands'
+import { forgetHostCommandRefs } from '@renderer/stores/command-refs'
 import { clearHostFileClipboard } from '@renderer/stores/files'
 import { forgetHostGit } from '@renderer/stores/git'
 import {
@@ -174,6 +175,7 @@ function forget(hostId: string): void {
   forgetHostAgents(hostId)
   forgetHostAgentOptions(hostId)
   forgetHostBotCommands(hostId)
+  forgetHostCommandRefs(hostId)
   forgetHostBotPrepared(hostId)
   forgetHostGit(hostId)
   clearHostSessionBrowserTabs(hostId)

@@ -548,6 +548,7 @@
     "swarmBoardOpened": "已打开 Swarm 协作面板",
     "swarmBoardEmpty": "当前会话尚未启动 Swarm 协作",
     "loading": "正在列出命令…",
+    "reading": "正在读取",
     "chooseProject": "选择一个项目后才能列出命令",
     "yours": "你的",
     "kettu": "Kettu",

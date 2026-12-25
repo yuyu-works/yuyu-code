@@ -85,6 +85,7 @@ import {
   BOT_MOVE_KEEPS_CHATS_FEATURE,
   BOT_ROUTINE_FULL_ACCESS_FEATURE,
   BROWSER_FEATURE,
+  COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
   isClientId,
@@ -1065,6 +1066,8 @@ class DeviceConnection {
   responseStream = false
   /** Whether the device's hello advertised explicit device list watch polling. */
   deviceListWatch = false
+  /** Whether the device reads prepared slash commands by their content hash. */
+  commandRefs = false
   /** The removed device whose key the handshake named, told why at its hello. */
   private removed: RemovedDevice | null = null
   private state: ConnectionState = 'handshake'
@@ -1430,6 +1433,7 @@ class DeviceConnection {
     }
     this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
     this.deviceListWatch = hello.features?.includes(DEVICE_LIST_WATCH_FEATURE) === true
+    this.commandRefs = hello.features?.includes(COMMAND_REFS_FEATURE) === true
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
     const joining = this.pairing !== null || this.discovery !== null || this.returnApproval !== null
@@ -1579,6 +1583,7 @@ class DeviceConnection {
       ...(device.twoWayHostId ? { hostId: device.twoWayHostId } : {}),
       ...(hello.features?.includes(BROWSER_FEATURE) ? { browser: true as const } : {}),
       ...(hello.features?.includes(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
+      ...(hello.features?.includes(COMMAND_REFS_FEATURE) ? { commandRefs: true as const } : {}),
       ...(hello.features?.includes(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
       ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
         ? { toolOutputAppend: true as const }

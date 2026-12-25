@@ -6359,6 +6359,12 @@ export function createValidators(
       if (!HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
       return { sessionId: sessionId(o), hash }
     },
+    'sessions.preparedCommands': (params) => {
+      const o = fields(params)
+      const hash = string(o, 'hash', 64)
+      if (!HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
+      return { sessionId: sessionId(o), hash }
+    },
     'sessions.setConfigOption': (params) => {
       const o = fields(params)
       const value = o.value

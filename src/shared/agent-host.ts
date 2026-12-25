@@ -2307,6 +2307,8 @@ export interface PreparedInfo {
   config: ConfigOption[]
   /** The slash commands its agent reported; absent from older hosts. */
   commands?: SlashCommand[]
+  /** SHA-256 of the slash commands, when the client reads them by hash. */
+  commandsHash?: string
   notices: StartNotice[]
   openedAt: number
 }
@@ -3120,7 +3122,7 @@ export interface HostContract {
       start?: BotChatStart
       replace?: boolean
     }
-    result: { preparedId: string | null; commands?: SlashCommand[] }
+    result: { preparedId: string | null; commands?: SlashCommand[]; commandsHash?: string }
   }
   /** Discards an un-adopted prepared session for a Bot blank chat on the calling port. */
   'bots.discardPrepared': {
@@ -4333,6 +4335,11 @@ export interface HostContract {
   'sessions.resumeQueue': { params: { sessionId: string }; result: void }
   // An image or pasted text the thread store keeps for a sent attachment, by its hash.
   'sessions.blob': { params: { sessionId: string; hash: string }; result: AttachmentBytes }
+  /** Reads the current slash commands of a prepared session by its previous content hash. */
+  'sessions.preparedCommands': {
+    params: { sessionId: string; hash: string }
+    result: { commands: SlashCommand[]; hash: string }
+  }
   'sessions.setConfigOption': {
     params: { sessionId: string; optionId: string; value: string | boolean }
     result: void
@@ -5789,6 +5796,7 @@ export const HOST_METHODS = [
   'sessions.sendNow',
   'sessions.resumeQueue',
   'sessions.blob',
+  'sessions.preparedCommands',
   'sessions.setConfigOption',
   'sessions.refreshModels',
   'sessions.applyMcp',

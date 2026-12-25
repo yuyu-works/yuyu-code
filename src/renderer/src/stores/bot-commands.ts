@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { AgentId, SlashCommand } from '@shared/thread'
 import { hostAt } from '@renderer/lib/host'
+import { loadCommandRef } from './command-refs'
 
 export interface BotCommandsEntry {
   commands: SlashCommand[]
@@ -39,6 +40,7 @@ export function useBotCommands(
 const inFlight = new Map<string, Promise<void>>()
 const requestSeq = new Map<string, number>()
 const hostEpoch = new Map<string, number>()
+const preparedRefs = new Map<string, { sessionId: string; hash: string }>()
 
 const epochOf = (hostId: string | null): number => hostEpoch.get(hostKeyOf(hostId)) ?? 0
 
@@ -120,6 +122,7 @@ export function receiveBotPreparedCommands(
   commands: readonly SlashCommand[],
 ): void {
   const key = botCommandsKey(hostId, botId, agentId)
+  preparedRefs.delete(key)
   requestSeq.set(key, (requestSeq.get(key) ?? 0) + 1)
   useBotCommandsStore.setState((s) => ({
     byKey: {
@@ -133,6 +136,74 @@ export function receiveBotPreparedCommands(
   }))
 }
 
+/** Reads a prepared Bot command list by hash, without falling back to the full legacy listing. */
+export function loadBotPreparedCommands(
+  hostId: string | null,
+  botId: string,
+  agentId: AgentId,
+  sessionId: string,
+  hash: string,
+  retry = false,
+): Promise<void> {
+  const key = botCommandsKey(hostId, botId, agentId)
+  const previousRef = preparedRefs.get(key)
+  const sameRef = previousRef?.sessionId === sessionId && previousRef.hash === hash
+  preparedRefs.set(key, { sessionId, hash })
+  const seq = (requestSeq.get(key) ?? 0) + 1
+  requestSeq.set(key, seq)
+  useBotCommandsStore.setState((s) => {
+    const previous = s.byKey[key]
+    return {
+      byKey: {
+        ...s.byKey,
+        [key]: {
+          commands: sameRef ? (previous?.commands ?? NONE) : NONE,
+          loaded: sameRef && previous?.loaded === true,
+          loading: true,
+        },
+      },
+    }
+  })
+  return loadCommandRef(hostId, sessionId, hash, { retry }).then((commands) => {
+    if (requestSeq.get(key) !== seq) return
+    if (
+      commands &&
+      preparedRefs.get(key)?.sessionId === sessionId &&
+      preparedRefs.get(key)?.hash === hash
+    ) {
+      preparedRefs.set(key, { sessionId, hash: commands.hash })
+    }
+    useBotCommandsStore.setState((s) => {
+      const previous = s.byKey[key]
+      return {
+        byKey: {
+          ...s.byKey,
+          [key]: {
+            commands: commands?.commands ?? previous?.commands ?? NONE,
+            loaded: commands !== null || previous?.loaded === true,
+            loading: false,
+          },
+        },
+      }
+    })
+  })
+}
+
+/** Retries the prepared hash request for a Bot composer after the user opens its slash menu. */
+export function retryBotPreparedCommands(
+  hostId: string | null,
+  botId: string,
+  agentId: AgentId,
+): Promise<boolean> {
+  const key = botCommandsKey(hostId, botId, agentId)
+  const ref = preparedRefs.get(key)
+  if (!ref) return Promise.resolve(false)
+  if (useBotCommandsStore.getState().byKey[key]?.loaded) return Promise.resolve(true)
+  return loadBotPreparedCommands(hostId, botId, agentId, ref.sessionId, ref.hash, true).then(
+    () => true,
+  )
+}
+
 /** Clears cached Bot draft commands for a disconnected or reset remote host. */
 export function forgetHostBotCommands(hostId: string): void {
   const prefix = `${hostId}\0`
@@ -142,6 +213,9 @@ export function forgetHostBotCommands(hostId: string): void {
   }
   for (const key of requestSeq.keys()) {
     if (key.startsWith(prefix)) requestSeq.delete(key)
+  }
+  for (const key of preparedRefs.keys()) {
+    if (key.startsWith(prefix)) preparedRefs.delete(key)
   }
   useBotCommandsStore.setState((s) => {
     let changed = false

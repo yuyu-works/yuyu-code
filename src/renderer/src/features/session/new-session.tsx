@@ -124,6 +124,7 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { useAccountStore } from '@renderer/stores/account'
 import { draftAttachments, selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
 import { useBotsStore } from '@renderer/stores/bots'
+import { loadCommandRef, useCommandRef, type CommandRefResult } from '@renderer/stores/command-refs'
 import {
   agentKey,
   optionsLoaded,
@@ -214,6 +215,7 @@ import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
+import { newSessionCommandNote } from './new-session/command-note'
 import { draftModelMentions } from './composer/model-mentions'
 import { draftSessionMentions, toastRemovedMentions } from './composer/session-mentions'
 import { PromptStashTray } from './composer/prompt-stash-tray'
@@ -1210,9 +1212,25 @@ function DraftComposer({
   const parentId = parent?.id ?? null
   // The commands the session will list once it starts, as its agent reported them to the session
   // the first message will use.
-  const reported = useAgentOptionsStore((s) =>
-    agentId ? preparedFor(s, hostId, agentId)?.summary?.prepared?.commands : undefined,
+  const preparedSummary = useAgentOptionsStore((s) =>
+    agentId ? preparedFor(s, hostId, agentId)?.summary : null,
   )
+  const inlineCommands = preparedSummary?.prepared?.commands
+  const commandsHash = preparedSummary?.prepared?.commandsHash
+  const commandRef = useCommandRef(hostId, commandsHash)
+  const [fetchedCommandRef, setFetchedCommandRef] = useState<{
+    sessionId: string
+    requestedHash: string
+    result: CommandRefResult
+  } | null>(null)
+  const fetchedForCurrent =
+    fetchedCommandRef !== null &&
+    fetchedCommandRef.sessionId === preparedSummary?.id &&
+    fetchedCommandRef.requestedHash === commandsHash
+      ? fetchedCommandRef
+      : null
+  const fetchedCommands = fetchedForCurrent?.result.commands
+  const reported = inlineCommands ?? (commandRef.loaded ? commandRef.commands : fetchedCommands)
   const opening = useAgentOptionsStore((s) => {
     const prepared = agentId ? preparedFor(s, hostId, agentId) : null
     return !prepared || (!prepared.summary && !prepared.error)
@@ -1224,6 +1242,61 @@ function DraftComposer({
     if (prepared) return prepared.opening && !prepared.summary && !prepared.error
     return s.firstReads[agentKey(hostId, agentId)]?.reading === true
   })
+  useEffect(() => {
+    if (
+      !preparedSummary ||
+      commandsHash === undefined ||
+      inlineCommands !== undefined ||
+      commandRef.loaded ||
+      fetchedForCurrent !== null ||
+      commandRef.loading ||
+      commandRef.error !== null
+    ) {
+      return
+    }
+    void loadCommandRef(hostId, preparedSummary.id, commandsHash).then((result) => {
+      if (result) {
+        setFetchedCommandRef({ sessionId: preparedSummary.id, requestedHash: commandsHash, result })
+      }
+    })
+  }, [
+    hostId,
+    preparedSummary,
+    commandsHash,
+    inlineCommands,
+    commandRef.loaded,
+    commandRef.loading,
+    commandRef.error,
+    fetchedForCurrent,
+  ])
+  const retryCommands = useCallback(() => {
+    if (
+      !preparedSummary ||
+      commandsHash === undefined ||
+      inlineCommands !== undefined ||
+      commandRef.loaded ||
+      fetchedForCurrent
+    ) {
+      return
+    }
+    const retryHash =
+      fetchedCommandRef?.sessionId === preparedSummary.id
+        ? fetchedCommandRef.result.hash
+        : commandsHash
+    void loadCommandRef(hostId, preparedSummary.id, retryHash, { retry: true }).then((result) => {
+      if (result) {
+        setFetchedCommandRef({ sessionId: preparedSummary.id, requestedHash: commandsHash, result })
+      }
+    })
+  }, [
+    hostId,
+    preparedSummary,
+    commandsHash,
+    inlineCommands,
+    commandRef.loaded,
+    fetchedForCurrent,
+    fetchedCommandRef,
+  ])
   const task = startingTask
   // Kettu's `/btw` asks about a conversation, and there is none yet; a task's message is its
   // requirement, never a command.
@@ -1233,8 +1306,18 @@ function DraftComposer({
   )
   const slashCommands = useSlashCommands(hostId, NO_COMMANDS, agentCommands)
   const commands = task ? NO_COMMANDS : slashCommands
-  const commandsNote: SlashNote | null =
-    !agentId || signIn || task ? null : !ready ? 'chooseProject' : opening ? 'loading' : null
+  const commandsNote: SlashNote | null = newSessionCommandNote({
+    hasAgent: Boolean(agentId),
+    signIn,
+    task: Boolean(task),
+    ready,
+    opening,
+    commandsHash,
+    commandsAvailable:
+      inlineCommands !== undefined || commandRef.loaded || fetchedForCurrent !== null,
+    commandsLoading: commandRef.loading,
+    commandsError: commandRef.error,
+  })
   const stash = usePromptStash({ box, hostId, disabled: submitting })
   const displacedRef = useRef<DisplacedTargetDraft | null>(null)
   const restoreStashedRef = useRef(stash.restoreEntry)
@@ -2176,6 +2259,7 @@ function DraftComposer({
               agentName={inBotMode ? selectedBot.name : (name ?? tc('attachments.theAgent'))}
               commands={inBotMode ? NO_COMMANDS : commands}
               commandsNote={inBotMode ? null : commandsNote}
+              onSlashTyped={inBotMode ? undefined : retryCommands}
               placeholder={
                 inBotMode
                   ? selectedBotAway

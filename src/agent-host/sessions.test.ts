@@ -2537,6 +2537,20 @@ describe('preparing and adopting sub-sessions under a worktree parent', () => {
     branch: null,
   })
 
+  it('only serves prepared commands to the port that owns the draft', async () => {
+    const agent = fakeAgent()
+    const { sessions } = manager({}, { agents: agent.agents })
+    await sessions.load()
+    const prepared = await sessions.prepare({ agentId: 'claude-code', projectPath: '/repo' }, 'win-1')
+
+    expect(sessions.preparedCommands(prepared.id, 'win-1')).toEqual([])
+    expect(sessions.preparedCommands(prepared.id, 'win-2')).toBeNull()
+
+    await sessions.discard(prepared.id)
+    expect(sessions.preparedCommands(prepared.id, 'win-1')).toBeNull()
+    await sessions.flush()
+  })
+
   it('opens the prepared session in the parent worktree and preserves it on adoption', async () => {
     const repo = path.join(dir, 'repo')
     const wtPath = path.join(dir, 'wt-0')
