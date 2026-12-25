@@ -42966,6 +42966,8 @@ export class SessionManager {
     const error = this.sessionErrorForTool(record, live)
     const waitingRequests = this.waitingRequestsOf(record, live)
     const stillRunning = live ? this.stillRunning(live) : null
+    const plan = live ? this.planProgressOf(live) : null
+    const lastActivityAt = live?.turn && !live.turn.ended ? live.turn.lastActivityAt : undefined
     return {
       id: record.id,
       ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
@@ -42979,6 +42981,8 @@ export class SessionManager {
       live.thread.session.modelWait
         ? { modelWait: live.thread.session.modelWait }
         : {}),
+      ...(plan ? { plan } : {}),
+      ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
       ...(waitingRequests > 0 ? { waitingRequests } : {}),
       ...(stillRunning ? { stillRunning } : {}),
       ...(error ? { error } : {}),
@@ -43069,6 +43073,9 @@ export class SessionManager {
     const permission = this.toolPermission(sessionId)
     const summary = this.summary(sessionId)
     const runningWork = this.runningWork([sessionId])
+    const currentLive = this.live.get(sessionId)
+    const lastActivityAt =
+      currentLive?.turn && !currentLive.turn.ended ? currentLive.turn.lastActivityAt : undefined
     return {
       summary,
       lastReply,
@@ -43079,6 +43086,7 @@ export class SessionManager {
       held: this.firstHeld(sessionId),
       outside: this.turnOrigin(sessionId) === 'outside',
       ...(runningWork.length > 0 ? { runningWork } : {}),
+      ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
     }
   }
 
