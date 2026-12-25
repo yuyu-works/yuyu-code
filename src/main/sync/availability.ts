@@ -13,6 +13,7 @@ import type {
   SyncUnavailableItem,
   SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
+import type { PortablePluginItem } from './provider'
 
 type CollectionDomain = Exclude<ConfigSyncDomain, 'settings'>
 
@@ -39,6 +40,13 @@ export function isUntouchedItem(domain: CollectionDomain, itemId: string, value:
     meta.groupName == null &&
     (!meta.folderName || meta.folderName.toLowerCase() === meta.name?.toLowerCase())
   )
+}
+
+/** Whether a plugin is as its installation left it: its user chose nothing for it yet. */
+export function isAsInstalled(value: unknown): boolean {
+  const { enabled, values, toolAgents, channelKinds } = value as PortablePluginItem
+  const chosen = Object.keys({ ...values, ...channelKinds })
+  return enabled && toolAgents === 'all' && chosen.length === 0
 }
 
 /** Matches a logical ID by its prefix, also when the ID was hashed for being too long. */

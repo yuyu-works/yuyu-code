@@ -538,6 +538,8 @@ export interface PortablePluginItem {
   channelKinds?: Record<string, string[]>
   hasScript: boolean
   hasNativeBinary?: boolean
+  /** Absent from a computer with a version before it, and where there is nothing of it. */
+  agreedAccess?: string[]
   permissions: string[]
   needsCredentials: boolean
 }
@@ -1671,6 +1673,9 @@ export function sanitizePluginItem(
     ...(plugin.channelKinds ? { channelKinds: cloneJson(plugin.channelKinds) } : {}),
     hasScript: plugin.contents.script !== null,
     ...(hasNativeBinary ? { hasNativeBinary: true } : {}),
+    ...('agreedAccess' in plugin && plugin.agreedAccess?.length
+      ? { agreedAccess: [...plugin.agreedAccess] }
+      : {}),
     permissions: [...(plugin.contents.permissions ?? [])],
     needsCredentials,
   }

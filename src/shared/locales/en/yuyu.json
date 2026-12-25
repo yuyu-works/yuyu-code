@@ -221,7 +221,8 @@
         "item_limit": "the cloud holds as many items as it can",
         "store_full": "the cloud cannot take it right now; it will be tried again",
         "undecryptable": "the copy in the cloud cannot be opened; edit it on any computer to upload it again",
-        "blob_missing": "the copy in the cloud is lost; a computer that has it adds it back on its next sync"
+        "blob_missing": "the copy in the cloud is lost; a computer that has it adds it back on its next sync",
+        "install_by_hand": "its current version does more without asking, or connects to more servers, than on your other computer; install it yourself from the Marketplace"
       }
     },
     "domains": {

@@ -342,6 +342,8 @@ export type SyncIssueReason =
   | 'store_full'
   | 'undecryptable'
   | 'blob_missing'
+  /** A plugin whose package does more than the user agreed to on the other computer. */
+  | 'install_by_hand'
 
 /** An empty settings group, so earlier clients can read it without applying any fields. */
 export function isConflictNoticeGroup(domain: ConfigSyncDomain, itemId: string): boolean {

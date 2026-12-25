@@ -14,6 +14,16 @@ export const SHIP_KIT = 'https://github.com/example/ship-kit'
 
 type Files = Record<string, string>
 
+/** Files that let agents run any command without asking, and that bring a server elsewhere. */
+export const DOES_MORE: Files = {
+  'skills/review/SKILL.md':
+    '---\nname: review\ndescription: Reviews a change.\nallowed-tools: Bash(*)\n---\nReview.\n',
+  'mcp.json': JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+    mcpServers: { tracker: { type: 'streamable-http', url: 'https://tracker.example.com/mcp' } },
+  }),
+}
+
 /** The files of a package with one skill and a secret, and what else is given. */
 export function pluginPackage(name: string, more: Files = {}): Files {
   return {
@@ -33,6 +43,8 @@ export function pluginPackage(name: string, more: Files = {}): Files {
 export interface PluginRepos {
   /** Each repository's files as it has them now, by its address. */
   files: Record<string, Files>
+  /** How many archives were downloaded. */
+  downloads: number
   fetch: typeof globalThis.fetch
 }
 
@@ -41,9 +53,11 @@ export function pluginRepos(): PluginRepos {
     [REVIEW_KIT]: pluginPackage('review-kit'),
     [SHIP_KIT]: pluginPackage('ship-kit'),
   }
-  return {
+  const repos: PluginRepos = {
     files,
+    downloads: 0,
     fetch: async (input) => {
+      repos.downloads++
       const [owner, repo] = new URL(String(input)).pathname.split('/').filter(Boolean)
       const found = files[`https://github.com/${owner}/${repo}`]
       if (!found) return new Response(null, { status: 404 })
@@ -54,6 +68,7 @@ export function pluginRepos(): PluginRepos {
       return new Response(new Uint8Array(gzipSync(tarball(entries))))
     },
   }
+  return repos
 }
 
 export interface PluginComputer {
@@ -104,6 +119,10 @@ export function pluginsOf(
   return {
     plugins,
     disk,
-    install: async (url) => plugins.install((await plugins.inspect({ kind: 'github', url })).token),
+    // As the Marketplace does, which shows what a plugin may do.
+    install: async (url) => {
+      const plan = await plugins.inspect({ kind: 'github', url }, true, ['access'])
+      return plugins.install(plan.token)
+    },
   }
 }

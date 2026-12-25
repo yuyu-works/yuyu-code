@@ -576,6 +576,7 @@ function toHostPluginItem(item: PortablePluginItem): HostSyncPluginItem {
       : {}),
     hasScript: Boolean(item.hasScript),
     ...(item.hasNativeBinary ? { hasNativeBinary: true } : {}),
+    ...(item.agreedAccess ? { agreedAccess: [...item.agreedAccess] } : {}),
     permissions: [...item.permissions],
     needsCredentials: Boolean(item.needsCredentials),
   }

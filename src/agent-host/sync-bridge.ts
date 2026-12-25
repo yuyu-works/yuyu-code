@@ -12,6 +12,7 @@ import {
   normalizePortableRepoId,
   portableProjectKeyForLabel,
   HostSyncWriteError,
+  INSTALL_BY_HAND,
   type HostSyncAppliedCustomSkill,
   type HostSyncApplyItemOutcome,
   type HostSyncApplyOutcomes,
@@ -537,6 +538,8 @@ export class AgentHostSyncBridge {
           if (res.status !== 'skipped') {
             pluginsTouched = true
             pluginOutcomes.push({ status: 'applied' })
+          } else if (res.byHand) {
+            pluginOutcomes.push({ status: 'deferred', reason: INSTALL_BY_HAND })
           } else {
             pluginOutcomes.push({ status: 'failed', reason: res.warning ?? 'skipped' })
           }

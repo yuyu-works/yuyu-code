@@ -143,7 +143,12 @@ export interface HostSyncCustomSkillItem {
 export interface HostSyncInstalledPlugin extends InstalledYuyuPlugin {
   /** Whether a plugin declares native capabilities, binaries or local MCP commands. */
   hasNativeBinary?: boolean
+  /** Digests of what it lets agents do without asking and of its servers elsewhere, if any. */
+  agreedAccess?: string[]
 }
+
+/** Why a synced plugin waits: its package does more than the user agreed to elsewhere. */
+export const INSTALL_BY_HAND = 'install_by_hand'
 
 /** 经 provider 脱敏后的便携插件条目（不含本地开发插件与任何密钥设置）。 */
 export interface HostSyncPluginItem {
@@ -160,6 +165,7 @@ export interface HostSyncPluginItem {
   channelKinds?: Record<string, string[]>
   hasScript: boolean
   hasNativeBinary?: boolean
+  agreedAccess?: string[]
   permissions: string[]
   needsCredentials: boolean
 }

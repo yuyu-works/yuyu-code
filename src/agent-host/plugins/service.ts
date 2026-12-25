@@ -561,6 +561,7 @@ export class PluginsService {
       load: () => this.load(),
       installed: (record) => this.installed(record),
       packageDir: (record) => this.packageDir(record),
+      accessDigests: (record) => this.baselineAccessDigests(record),
       idOf: (source) => pluginId(source, this.platform),
       fetch: (source) => this.fetch(source),
       verifySync: (source, fetched, item) => {

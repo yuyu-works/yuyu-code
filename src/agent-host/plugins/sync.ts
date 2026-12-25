@@ -14,13 +14,15 @@ import {
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import { settingTravels } from '@shared/plugin-settings'
 import { checkSetting, type InstalledYuyuPlugin, type PluginSource } from '@shared/plugins'
+import { t } from '../i18n'
 import { logText } from '../localized-error'
-import { isNativeBinaryPackagePath } from './access'
+import { computePackageAccessDigests, isNativeBinaryPackagePath } from './access'
+import { agreedAccessOf } from './agreed-access'
 import type { PluginPackage } from './package'
 import { ProgramNeeded } from './program-shelf'
 import type { PluginsDeps } from './service'
 import { keepValue } from './setting-targets'
-import type { PluginRecord, PluginsFile } from './store'
+import type { PluginAccessDigests, PluginRecord, PluginsFile } from './store'
 import { stablePluginSyncId } from './uninstalled'
 
 /** 递归检测插件解包目录是否包含原生二进制文件（跳过符号链接）。 */
@@ -50,6 +52,8 @@ async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolea
 export interface PluginSyncResult {
   status: 'installed' | 'updated' | 'skipped'
   warning?: string
+  /** It does more than the user agreed to elsewhere, so only the user can install it here. */
+  byHand?: true
 }
 
 /** What this needs of the service; each change runs inside the service's queue. */
@@ -57,6 +61,7 @@ export interface PluginSyncHost<Fetched extends { pkg: PluginPackage }> {
   load(): Promise<PluginsFile>
   installed(record: PluginRecord): InstalledYuyuPlugin
   packageDir(record: PluginRecord): string
+  accessDigests(record: PluginRecord): Promise<PluginAccessDigests | null>
   /** The id a source's plugin has on this computer. */
   idOf(source: PluginSource): string
   fetch(source: PluginSource): Promise<Fetched>
@@ -99,7 +104,14 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
       const hasStdio = record.contents.servers.some((server) => server.type === 'stdio')
       const hasNativeBinary =
         hasNative || hasStdio || (await packageDirHasNativeBinary(this.host.packageDir(record)))
-      out.push(hasNativeBinary ? { ...base, hasNativeBinary: true } : base)
+      const isRemote = record.contents.servers.some((server) => server.type !== 'stdio')
+      const digests = isRemote ? await this.host.accessDigests(record) : null
+      const agreedAccess = agreedAccessOf(record.contents, digests)
+      out.push({
+        ...base,
+        ...(hasNativeBinary ? { hasNativeBinary: true } : {}),
+        ...(agreedAccess.length > 0 ? { agreedAccess } : {}),
+      })
     }
     return out
   }
@@ -168,6 +180,14 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
       const message = `Refused to install synced plugin ${item.id}: package capabilities exceed approved manifest`
       this.deps.log('warn', message)
       return { status: 'skipped', warning: message }
+    }
+    // An earlier version sends no digests, so whatever there is of this is new.
+    const agreed = new Set(item.agreedAccess)
+    const access = agreedAccessOf(fetched.pkg.contents, computePackageAccessDigests(fetched.pkg))
+    if (access.some((one) => !agreed.has(one))) {
+      this.deps.log('warn', `Left the synced plugin ${item.id} for the user to install`)
+      const warning = t('plugins.syncAllowsMore', { name: fetched.pkg.contents.title })
+      return { status: 'skipped', warning, byHand: true }
     }
 
     try {

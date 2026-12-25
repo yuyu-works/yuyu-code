@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
-import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
+import { INSTALL_BY_HAND, type SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -59,6 +59,7 @@ import { readJsonFile, UnreadFileError } from '../json-file'
 import { t } from '../i18n'
 import {
   folderScope,
+  isAsInstalled,
   isUntouchedItem,
   optionalDomainKeyOf,
   scopeOfItem,
@@ -226,6 +227,7 @@ const PERMANENT_DEFERRALS: ReadonlySet<string> = new Set([
   'unmapped_bot',
   'not_visible',
   'plugin_field_conflict',
+  INSTALL_BY_HAND,
 ])
 
 /** Deferrals where the copy here differs from the cloud's on purpose. */
@@ -5872,6 +5874,11 @@ export class ConfigSyncManager {
 
     if (existing.pendingApply) {
       const choice = this.choiceChecksum(local, itemId, value)
+      if (existing.pendingApplyReason === INSTALL_BY_HAND) {
+        delete existing.pendingApplyReason
+        // Installed as asked, it takes the settings in the cloud, unless its user chose some here.
+        if (isAsInstalled(value)) existing.pendingLocalChecksum = choice
+      }
       const isChangedHere =
         existing.pendingProvider !== undefined
           ? !this.isFilledInOnly(local, itemId, value, existing.pendingProvider)
@@ -6096,6 +6103,9 @@ export class ConfigSyncManager {
         title: '',
         reason: 'write_failed',
       })
+    }
+    for (const { pendingApplyReason: reason, record } of Object.values(round.state.items)) {
+      if (reason === INSTALL_BY_HAND) this.addIssue(round, 'plugins', record.itemId, reason)
     }
     this.state.issues = [...round.issues.values()]
   }

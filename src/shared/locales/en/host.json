@@ -2290,6 +2290,7 @@
     "noRestore": "Nothing waits to be restored for this plugin.",
     "notSaved": "The change couldn’t be saved, so the plugin is as it was before.",
     "listUnread": "The list of installed plugins can’t be read right now. Try again later.",
+    "syncAllowsMore": "{{name}} can now do more without asking, or connects to more servers, than on your other computer, so it was not installed. Install it yourself from the Marketplace.",
     "noSetting": "This plugin has no setting {{key}} to set.",
     "setting": {
       "noFolder": "There’s no folder at {{path}}.",
