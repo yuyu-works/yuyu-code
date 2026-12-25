@@ -21,9 +21,10 @@ export interface CodexSignInHost {
   log(message: string): void
 }
 
-/** A login no process is known to have yet. */
-interface Login {
-  /** The run of the agent that was going when it ended, and the account that run had. */
+/** A sign-in or sign-out that no process is known to have yet. */
+interface Change {
+  readonly signedIn: boolean
+  /** The run of the agent that was going meanwhile, and the account that run had. */
   readonly run: number
   readonly before: AgentAccount | null
   /** That run answered with `before` again. */
@@ -39,35 +40,50 @@ function sameAccount(a: AgentAccount | null, b: AgentAccount): boolean {
 export class CodexSignIns {
   /** The account each agent's process last said it has. */
   private readonly said = new WeakMap<Slot, { run: number; account: AgentAccount }>()
-  private readonly logins = new WeakMap<Slot, Login>()
+  private readonly changes = new WeakMap<Slot, Change>()
 
   constructor(private readonly host: CodexSignInHost) {}
 
-  /** Whether to take an account that run `run` reports, rather than one from before a login. */
+  /** Whether to take an account that run `run` reports, rather than one from before a change. */
   takes(slot: Slot, run: number, account: AgentAccount): boolean {
     this.said.set(slot, { run, account })
-    const login = this.logins.get(slot)
-    if (login?.run === run) {
-      login.same = account.kind !== 'none' && sameAccount(login.before, account)
-      if (login.same || account.kind === 'none') return false
+    const change = this.changes.get(slot)
+    if (change?.run === run) {
+      change.same = account.kind !== 'none' && sameAccount(change.before, account)
+      if (change.same || account.kind === 'none') return false
     }
-    this.logins.delete(slot)
+    this.changes.delete(slot)
     return true
   }
 
   /** Whether the account of a login that just ended is being read. */
   reading(slot: Slot): boolean {
-    return this.logins.get(slot)?.reading === true
+    return this.changes.get(slot)?.reading === true
   }
 
   /** Whether the running process goes on without the last login until no session is busy in it. */
   waits(slot: Slot): boolean {
-    const login = this.logins.get(slot)
-    return !!login && !login.reading && !!slot.runtime && login.run === slot.runGeneration
+    const change = this.changes.get(slot)
+    return (
+      change?.signedIn === true &&
+      !change.reading &&
+      !!slot.runtime &&
+      change.run === slot.runGeneration
+    )
   }
 
+  /** The agent signed out, while its process goes on with the account it had. */
   signedOut(slot: Slot): void {
-    this.logins.delete(slot)
+    this.change(slot, false)
+  }
+
+  private change(slot: Slot, signedIn: boolean): Change {
+    const run = slot.runGeneration
+    const said = this.said.get(slot)
+    const before = said?.run === run ? said.account : slot.account
+    const change: Change = { signedIn, run, before, same: false, reading: signedIn }
+    this.changes.set(slot, change)
+    return change
   }
 
   /**
@@ -75,16 +91,8 @@ export class CodexSignIns {
    * a session is busy in it. Rejects when the agent turns out to be signed out.
    */
   async readAccount(slot: Slot): Promise<void> {
-    const run = slot.runGeneration
-    const said = this.said.get(slot)
-    const login: Login = {
-      run,
-      before: said?.run === run ? said.account : slot.account,
-      same: false,
-      reading: true,
-    }
-    this.logins.set(slot, login)
-    const unread = (): boolean => this.logins.get(slot) === login
+    const login = this.change(slot, true)
+    const unread = (): boolean => this.changes.get(slot) === login
     try {
       // One that still starts may have read the file before the login wrote it.
       await slot.starting?.catch(() => {})
@@ -100,7 +108,7 @@ export class CodexSignIns {
     if (slot.signIn === 'required') throw new HostError('agent_error', t('codex.auth.failed'))
   }
 
-  private async ask(slot: Slot, login: Login, unread: () => boolean): Promise<void> {
+  private async ask(slot: Slot, login: Change, unread: () => boolean): Promise<void> {
     const { signInAskMs, signInSameMs, signInWaitMs } = this.host.timings
     let since: number | null = null
     while (unread() && !this.host.stopped()) {

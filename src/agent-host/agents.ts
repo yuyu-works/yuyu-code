@@ -8823,6 +8823,7 @@ export class AgentManager {
     }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
+    if (slot.def.id === 'codex') await this.configWatch.replaceCodexProcess(slot)
   }
 
   private agyLocalLogoutError(

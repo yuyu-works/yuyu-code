@@ -78,20 +78,21 @@ async function codex(options: Options = {}) {
     connect: (_transport, { hooks }) => {
       const own = { account: state.stored, late: 0 }
       processes.push(own)
+      const readAuthStatus = async () => {
+        if (state.failing > 0) {
+          state.failing--
+          return
+        }
+        if (own.account === NONE && own.late-- <= 0) own.account = state.stored
+        events.push(`read ${own.account.email ?? own.account.kind}`)
+        hooks.account(own.account)
+        state.onRead(own.account)
+      }
       return {
         closed: new Promise<void>(() => {}),
         isClosed: false,
         initialize: async () => INIT,
-        readAuthStatus: async () => {
-          if (state.failing > 0) {
-            state.failing--
-            return
-          }
-          if (own.account === NONE && own.late-- <= 0) own.account = state.stored
-          events.push(`read ${own.account.email ?? own.account.kind}`)
-          hooks.account(own.account)
-          state.onRead(own.account)
-        },
+        readAuthStatus,
         authenticate: async () => {
           await state.login()
           for (const running of processes) running.late = late
@@ -99,8 +100,10 @@ async function codex(options: Options = {}) {
           state.stored = next
           events.push('login ended')
         },
+        // Asks for the account once more, without waiting for the answer.
         logout: async () => {
           state.stored = NONE
+          setTimeout(() => void readAuthStatus(), 0)
         },
         readLimits: () => state.readLimits(),
         newSession: async () => ({ sessionId: 'hidden', config: [] }),
@@ -308,6 +311,27 @@ it('fails the sign-in when the agent is signed out before its account is read', 
   await failed
   expect(c.status()).toEqual({ signIn: 'required', email: null, waits: false })
   expect(c.events).not.toContain('signed in')
+})
+
+it('stays signed out while a busy session keeps the process that has the account', async () => {
+  const c = await codex({ before: ADA, busy: true })
+  const read = Promise.withResolvers<AgentAccount>()
+  c.state.onRead = read.resolve
+  await c.agents.logout('codex')
+  expect(await read.promise).toEqual(ADA)
+  expect(c.status()).toEqual({ signIn: 'required', email: null, waits: false })
+  expect(c.stops()).toBe(0)
+
+  await c.signIn(GRACE)
+  expect(c.status()).toEqual({ signIn: 'signed-in', email: null, waits: true })
+})
+
+it('ends the process that has the account signed out of', async () => {
+  const c = await codex({ before: ADA })
+  await c.agents.logout('codex')
+  expect([c.stops(), c.launches()]).toEqual([1, 1])
+  await c.agents.ensureReady('codex')
+  expect(c.status()).toEqual({ signIn: 'required', email: null, waits: false })
 })
 
 it('says the usage is being read after a sign-in, not that the last read failed', async () => {
