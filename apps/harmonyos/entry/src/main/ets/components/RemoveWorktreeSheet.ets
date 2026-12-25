@@ -1,14 +1,31 @@
 // Remove worktree sheet ported 1:1 from Kettu for iOS (SessionMenuParts.swift RemoveWorktreeSheet):
 // inspects uncommitted files, unpushed commits, merge status, and shared sessions before removing.
 
-import type { SessionSummary, WorktreeInspection, WorktreeRemoveChoice } from '@yuyu/kit';
-import { worktreeRemoveChoice } from '@yuyu/kit';
+import type { LooseWorktreeCommits, SessionSummary, WorktreeInspection, WorktreeRemoveChoice } from '@yuyu/kit';
+import {
+  canRemoveWorktreeNow,
+  hasLooseWorktreeCommits,
+  isValidBranchName,
+  looseWorktreeEntries,
+  onBranchUnpushedCommits,
+  shortLooseCommitHead,
+  worktreeRemoveChoice,
+} from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
 import type { GitChangedFile } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
+import {
+  cancelActionText,
+  createBranchActionText,
+  looseWorktreeCommitText,
+  newBranchEllipsisText,
+  newBranchFromCommitText,
+  newBranchNamePlaceholderText,
+  newBranchTitleText,
+} from '../yuyu/YuyuWorktreeText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
@@ -27,6 +44,10 @@ export struct RemoveWorktreeSheet {
   @State private conflict: boolean = false;
   @State private stopOthers: boolean = false;
   @State private busy: boolean = false;
+  @State private branchTarget: LooseWorktreeCommits | undefined = undefined;
+  @State private newBranchName: string = '';
+  @State private creatingBranch: boolean = false;
+  @State private branchError: string = '';
   onClose: () => void = () => {};
   onRemoved: (message: string) => void = () => {};
 
@@ -46,9 +67,52 @@ export struct RemoveWorktreeSheet {
     return worktreeRemoveChoice(this.inspected);
   }
 
+  private hostId(): string {
+    const fromSummary = this.summary?.hostId ?? '';
+    if (fromSummary.length > 0) return fromSummary;
+    const slash = this.sessionId.indexOf('/');
+    return slash > 0 ? this.sessionId.substring(0, slash) : '';
+  }
+
+  private looseEntries(): LooseWorktreeCommits[] {
+    if (this.inspected === undefined) return [];
+    return looseWorktreeEntries(this.inspected, this.summary?.worktree?.path ?? '');
+  }
+
+  private hasLoose(): boolean {
+    return this.inspected !== undefined && hasLooseWorktreeCommits(this.inspected);
+  }
+
+  private onBranchUnpushed(): number {
+    return this.inspected === undefined ? 0 : onBranchUnpushedCommits(this.inspected);
+  }
+
   private isReady(): boolean {
-    return this.inspected !== undefined && !this.conflict && !this.busy &&
-      (this.inspected.others.length === 0 || this.stopOthers);
+    return canRemoveWorktreeNow(this.inspected, this.conflict, this.busy || this.creatingBranch, this.stopOthers);
+  }
+
+  private canSubmitNewBranch(): boolean {
+    const trimmed = this.newBranchName.trim();
+    return this.branchTarget !== undefined && !this.creatingBranch && trimmed.length > 0 && isValidBranchName(trimmed);
+  }
+
+  private async createBranch(): Promise<void> {
+    const target = this.branchTarget;
+    const trimmed = this.newBranchName.trim();
+    const hostId = this.hostId();
+    if (target === undefined || trimmed.length === 0 || !isValidBranchName(trimmed) || hostId.length === 0) return;
+    this.creatingBranch = true;
+    this.branchError = '';
+    try {
+      await this.store.gitSwitchBranch(hostId, target.path, trimmed, true);
+      this.branchTarget = undefined;
+      this.newBranchName = '';
+      await this.inspect();
+    } catch (error) {
+      this.branchError = error instanceof Error ? error.message : String(error);
+    } finally {
+      this.creatingBranch = false;
+    }
   }
 
   private removeButtonLabel(): string {
@@ -85,7 +149,7 @@ export struct RemoveWorktreeSheet {
   private async performRemove(): Promise<void> {
     const inspected = this.inspected;
     const wt = this.summary?.worktree;
-    if (inspected === undefined || wt === undefined) return;
+    if (inspected === undefined || wt === undefined || hasLooseWorktreeCommits(inspected)) return;
     const deleteBranch = this.choice() === 'branch';
     this.busy = true;
     this.failure = '';
@@ -155,19 +219,21 @@ export struct RemoveWorktreeSheet {
               this.FactRow('users', this.palette.ink2, this.inspected.others.length === 1
                 ? sessionStrings(this.strings.language).worktreeOtherOne
                 : sessionStrings(this.strings.language).worktreeOtherMany.replace('{count}', `${this.inspected.others.length}`));
-              Row({ space: 10 }) {
-                Text(this.inspected.others.length === 1
-                  ? sessionStrings(this.strings.language).worktreeStopOne
-                  : sessionStrings(this.strings.language).worktreeStopMany)
-                  .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .layoutWeight(1);
-                Toggle({ type: ToggleType.Switch, isOn: this.stopOthers })
-                  .selectedColor(this.palette.switchOn)
-                  .onChange((isOn: boolean): void => { this.stopOthers = isOn; });
+              if (!this.hasLoose()) {
+                Row({ space: 10 }) {
+                  Text(this.inspected.others.length === 1
+                    ? sessionStrings(this.strings.language).worktreeStopOne
+                    : sessionStrings(this.strings.language).worktreeStopMany)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.stopOthers })
+                    .selectedColor(this.palette.switchOn)
+                    .onChange((isOn: boolean): void => { this.stopOthers = isOn; });
+                }
+                .width('100%')
+                .padding({ left: 28 });
               }
-              .width('100%')
-              .padding({ left: 28 });
             }
 
             if (this.choice() === 'atStake') {
@@ -196,10 +262,14 @@ export struct RemoveWorktreeSheet {
                   .padding({ left: 28 });
                 }
               }
-              if (this.inspected.unpushed > 0 && !this.inspected.merged) {
-                this.FactRow('upload', this.palette.control, this.inspected.unpushed === 1
+              ForEach(this.looseEntries(), (entry: LooseWorktreeCommits) => {
+                this.FactRow('alert', this.palette.dangerStrong,
+                  looseWorktreeCommitText(this.strings.language, entry));
+              }, (entry: LooseWorktreeCommits): string => `${entry.path}:${entry.count}:${this.strings.language}`);
+              if (this.onBranchUnpushed() > 0 && !this.inspected.merged) {
+                this.FactRow('upload', this.palette.control, this.onBranchUnpushed() === 1
                   ? sessionStrings(this.strings.language).worktreeUnpushedOne
-                  : sessionStrings(this.strings.language).worktreeUnpushedMany.replace('{count}', `${this.inspected.unpushed}`));
+                  : sessionStrings(this.strings.language).worktreeUnpushedMany.replace('{count}', `${this.onBranchUnpushed()}`));
               }
             } else if (this.choice() === 'branch') {
               this.FactRow('check-circle', this.palette.ok,
@@ -236,51 +306,139 @@ export struct RemoveWorktreeSheet {
         .fontColor(this.palette.ink3)
         .width('100%');
 
-      Column({ space: 10 }) {
-        if (this.conflict || this.readError.length > 0) {
-          Button(sessionStrings(this.strings.language).checkAgain)
+      if (this.branchTarget !== undefined) {
+        Column({ space: 10 }) {
+          Text(newBranchTitleText(this.strings.language))
+            .fontSize(scaledFont(16, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .width('100%');
+          Text(newBranchFromCommitText(this.strings.language, shortLooseCommitHead(this.branchTarget.head)))
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .width('100%');
+          TextInput({
+            text: this.newBranchName,
+            placeholder: newBranchNamePlaceholderText(this.strings.language),
+          })
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette.ink)
+            .backgroundColor(this.palette.subtle)
+            .borderRadius(12)
+            .padding(12)
+            .enabled(!this.creatingBranch)
+            .onChange((value: string): void => {
+              this.newBranchName = value;
+              this.branchError = '';
+            });
+          if (this.branchError.length > 0) {
+            Text(this.branchError)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(this.palette.dangerStrong)
+              .width('100%');
+          }
+          Row({ space: 10 }) {
+            Button(cancelActionText(this.strings.language))
+              .height(44)
+              .layoutWeight(1)
+              .fontSize(scaledFont(15, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(14)
+              .enabled(!this.creatingBranch)
+              .onClick((): void => {
+                this.branchTarget = undefined;
+                this.newBranchName = '';
+                this.branchError = '';
+              });
+            Button() {
+              Row({ space: 8 }) {
+                if (this.creatingBranch) { TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 15 }); }
+                Text(createBranchActionText(this.strings.language))
+                  .fontSize(scaledFont(15, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.onFill);
+              }
+            }
+            .height(44)
+            .layoutWeight(1)
+            .backgroundColor(this.palette.inkFill)
+            .borderRadius(14)
+            .enabled(this.canSubmitNewBranch())
+            .opacity(this.canSubmitNewBranch() ? 1 : 0.45)
+            .onClick((): void => { void this.createBranch(); });
+          }
+          .width('100%');
+        }
+        .width('100%')
+        .padding({ bottom: 16 });
+      } else {
+        Column({ space: 10 }) {
+          if (this.conflict || this.readError.length > 0) {
+            Button(sessionStrings(this.strings.language).checkAgain)
+              .width('100%')
+              .height(46)
+              .fontSize(scaledFont(15.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.onFill)
+              .backgroundColor(this.palette.inkFill)
+              .borderRadius(14)
+              .onClick((): void => { void this.inspect(); });
+          } else if (this.inspected !== undefined && this.hasLoose()) {
+            Button(newBranchEllipsisText(this.strings.language))
+              .width('100%')
+              .height(46)
+              .fontSize(scaledFont(15.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.onFill)
+              .backgroundColor(this.palette.inkFill)
+              .borderRadius(14)
+              .enabled(!this.creatingBranch)
+              .onClick((): void => {
+                const entries = this.looseEntries();
+                if (entries.length > 0) {
+                  this.branchTarget = entries[0];
+                  this.newBranchName = '';
+                  this.branchError = '';
+                }
+              });
+          } else if (this.inspected !== undefined) {
+            Button() {
+              Row({ space: 8 }) {
+                if (this.busy) { TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 15 }); }
+                Text(this.removeButtonLabel())
+                  .fontSize(scaledFont(15.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.onFill);
+              }
+            }
+            .width('100%')
+            .height(46)
+            .backgroundColor(this.choice() === 'atStake' || this.inspected.others.length > 0
+              ? this.palette.dangerStrong
+              : this.palette.inkFill)
+            .borderRadius(14)
+            .enabled(this.isReady())
+            .opacity(this.isReady() ? 1 : 0.45)
+            .onClick((): void => { void this.performRemove(); });
+          }
+
+          Button(sessionStrings(this.strings.language).keepButton)
             .width('100%')
             .height(46)
             .fontSize(scaledFont(15.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.onFill)
-            .backgroundColor(this.palette.inkFill)
+            .fontColor(this.palette.ink)
+            .backgroundColor(this.palette.subtle)
             .borderRadius(14)
-            .onClick((): void => { void this.inspect(); });
-        } else if (this.inspected !== undefined) {
-          Button() {
-            Row({ space: 8 }) {
-              if (this.busy) { TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 15 }); }
-              Text(this.removeButtonLabel())
-                .fontSize(scaledFont(15.5, this.store.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.onFill);
-            }
-          }
-          .width('100%')
-          .height(46)
-          .backgroundColor(this.choice() === 'atStake' || this.inspected.others.length > 0
-            ? this.palette.dangerStrong
-            : this.palette.inkFill)
-          .borderRadius(14)
-          .enabled(this.isReady())
-          .opacity(this.isReady() ? 1 : 0.45)
-          .onClick((): void => { void this.performRemove(); });
+            .enabled(!this.busy && !this.creatingBranch)
+            .onClick((): void => this.onClose());
         }
-
-        Button(sessionStrings(this.strings.language).keepButton)
-          .width('100%')
-          .height(46)
-          .fontSize(scaledFont(15.5, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
-          .backgroundColor(this.palette.subtle)
-          .borderRadius(14)
-          .enabled(!this.busy)
-          .onClick((): void => this.onClose());
+        .width('100%')
+        .padding({ bottom: 16 });
       }
-      .width('100%')
-      .padding({ bottom: 16 });
     }
     .width('100%')
     .padding({ left: 22, right: 22 })
