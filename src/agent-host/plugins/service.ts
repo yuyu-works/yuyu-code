@@ -99,6 +99,7 @@ import {
   tarballUrl,
   type TarLimits,
 } from '../marketplace/tarball'
+import { placeState } from '../replace-folder'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
 import type { NativePlugin } from '../plugin-runtime/native-programs'
@@ -152,7 +153,6 @@ import { pluginId } from './plugin-id'
 import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { fingerprintOf, RecallHold, type RecallSource } from './recall-hold'
 import {
-  emptyPluginsFile,
   foldersOf,
   newRecord,
   parsePendingRemoval,
@@ -164,6 +164,7 @@ import {
 } from './store'
 import { updateSends, updateSendsOf } from './update-channels'
 import { PluginSync, type PluginSyncResult } from './sync'
+import { forgetReinstalled, noteUninstalled } from './uninstalled'
 
 export { addedAccess, pluginId }
 
@@ -496,6 +497,8 @@ export class PluginsService {
   private data: PluginsFile | null = null
   readonly choices = new PluginChoices((id) => this.data?.plugins[id])
   private loading: Promise<PluginsFile> | null = null
+  /** The list could not be read, and the host, which went on without plugins, does not have it yet. */
+  private unread = false
   private readonly plans = new Map<string, Plan>()
   /** Changes run one at a time. */
   private queue: Promise<unknown> = Promise.resolve()
@@ -559,6 +562,7 @@ export class PluginsService {
       load: () => this.load(),
       installed: (record) => this.installed(record),
       packageDir: (record) => this.packageDir(record),
+      accessDigests: (record) => this.baselineAccessDigests(record),
       idOf: (source) => pluginId(source, this.platform),
       fetch: (source) => this.fetch(source),
       verifySync: (source, fetched, item) => {
@@ -572,6 +576,7 @@ export class PluginsService {
           throw refusal('Marketplace sync source or revision changed')
         }
       },
+      reviews: reviewPackageChange,
       put: (id, source, fetched) => this.put(id, source, fetched, undefined, false),
       setEnabled: (record, enabled) => this.setEnabledLocked(record, enabled),
       uninstall: (id) => this.uninstallLocked(id),
@@ -613,7 +618,7 @@ export class PluginsService {
   start(): void {
     this.stopped = false
     const check = (): void => {
-      void this.cleanupPendingRemovals()
+      this.cleanUp()
       void this.checkUpdates().catch((error: unknown) => {
         this.deps.log('warn', `Could not check the plugins for updates: ${logText(error)}`)
       })
@@ -623,7 +628,24 @@ export class PluginsService {
     first.unref()
     every.unref()
     this.timers = [first, every]
-    void this.cleanupPendingRemovals()
+    this.tellLate()
+    this.cleanUp()
+  }
+
+  /** Removes what waits for it. A list that cannot be read for now is read again soon, by this too. */
+  private cleanUp(): void {
+    void this.cleanupPendingRemovals().catch(() => this.schedulePendingRemovalRetry())
+  }
+
+  /** Has the host take up the plugins that it could not read at first, once both are there. */
+  private tellLate(): void {
+    if (!this.unread || !this.data || this.timers.length === 0) return
+    this.unread = false
+    this.deps.workflows.changed()
+    this.deps.changed()
+    void this.applyRecalls().catch((error: unknown) => {
+      this.deps.log('error', `Could not apply the recalls: ${logText(error)}`)
+    })
   }
 
   stop(): void {
@@ -1640,6 +1662,7 @@ export class PluginsService {
     // Remove the persisted record and stop/clean up the runtime before touching the folder on
     // disk so a file lock (such as EBUSY/EPERM on Windows) never leaves the plugin half-uninstalled.
     delete file.plugins[id]
+    noteUninstalled(file, record.source)
     if (was) {
       this.dropTrash(id)
       this.trash.set(id, { record, was, timer: this.purgeLater(id) })
@@ -1857,7 +1880,7 @@ export class PluginsService {
     this.pendingRemovalTimer = setTimeout(() => {
       this.pendingRemovalTimer = null
       if (this.stopped) return
-      void this.cleanupPendingRemovals()
+      this.cleanUp()
     }, delay)
     this.pendingRemovalTimer.unref?.()
   }
@@ -2001,6 +2024,11 @@ export class PluginsService {
   /** The plugins as the sync of the user's settings carries them to other computers. */
   listForSync(): Promise<HostSyncInstalledPlugin[]> {
     return this.synced.list()
+  }
+
+  /** The plugins uninstalled here, by the ids sync has for them. */
+  async uninstalledForSync(): Promise<string[]> {
+    return [...((await this.load()).uninstalled ?? [])]
   }
 
   /** Installs or changes a plugin as another computer of the user's has it. */
@@ -2385,8 +2413,7 @@ export class PluginsService {
     const accepted = await this.refuseRecalled(source, fetched, before, acceptRecall)
     const was = before ? await this.snapshot(before) : null
     const file = await this.load()
-    const undoable = this.trash.has(id)
-    if (!before && !undoable && file.pendingRemovals?.includes(id)) {
+    if (!before && !this.trash.has(id) && file.pendingRemovals?.includes(id)) {
       try {
         await this.removeDir(this.folderOf(id))
         this.setPendingRemovals(
@@ -2418,7 +2445,7 @@ export class PluginsService {
       await this.apply(record, fetched.pkg, dir)
     } catch (error) {
       await this.undo(record, was)
-      if ((before || undoable) && program && !had.includes(program)) {
+      if (program && !had.includes(program)) {
         await this.removePackageDirLocked(id, program.dir, file)
       }
       try {
@@ -2519,7 +2546,7 @@ export class PluginsService {
 
   /**
    * After a failed change: the version before is applied again, or a first install removed, but for
-   * the folder when Undo still needs it.
+   * the folder when Undo still needs it or a plugin whose record was lost has data in it.
    */
   private async undo(record: PluginRecord, was: PluginSnapshot | null): Promise<void> {
     try {
@@ -2534,7 +2561,8 @@ export class PluginsService {
         servers: { remove: record.kept.servers },
       })
       await this.deps.workflows.remove(record.id)
-      if (!this.trash.has(record.id)) await rm(this.folderOf(record.id), RM_DIR)
+      const isEmpty = (await placeState(this.dataDir(record.id))) === 'empty'
+      if (isEmpty && !this.trash.has(record.id)) await rm(this.folderOf(record.id), RM_DIR)
     } catch (error) {
       this.deps.log('warn', `Could not undo a change to the plugin ${record.id}: ${logText(error)}`)
     } finally {
@@ -2912,41 +2940,61 @@ export class PluginsService {
   }
 
   private save(): void {
-    if (this.data) this.deps.file.save(this.data)
+    if (this.data) this.deps.file.save(forgetReinstalled(this.data))
     this.deps.changed()
   }
 
+  /**
+   * The installed plugins, read once. A file that cannot be read says nothing of what is installed,
+   * so the call fails, nothing is written, and the next call reads it again.
+   */
   load(): Promise<PluginsFile> {
     if (this.data) return Promise.resolve(this.data)
-    this.loading ??= this.deps.file.load().then(
-      async (file) => {
-        await readAllowances(Object.values(file.plugins), (record) => this.packageDir(record))
-        let changed = false
-        for (const record of Object.values(file.plugins)) {
-          const platform = record.contents.platform
-          if (
-            platform &&
-            (platform.settings.length || platform.profiles.length) &&
-            !record.profileBindings
-          ) {
-            record.profileEpoch ??= randomUUID()
-            record.profileBindings = profileBindings(platform)
-            changed = true
-          }
-          const issues = this.platformIssues(record.contents)
-          if (!issues.length) continue
-          // Disable the skill and MCP entries too, keeping the package and its data for a newer host.
-          if (await this.setEnabledLocked(record, false)) changed = true
-          record.updateError = issues.join(' ')
-        }
-        if (changed) this.deps.file.save(file)
-        return (this.data = file)
+    this.loading ??= this.read().then(
+      (file) => {
+        this.data = file
+        this.tellLate()
+        return file
       },
       (error: unknown) => {
-        this.deps.log('warn', `Could not read the installed plugins: ${(error as Error).message}`)
-        return (this.data = emptyPluginsFile())
+        this.loading = null
+        if (!this.unread) {
+          this.deps.log('warn', `Could not read the installed plugins: ${(error as Error).message}`)
+        }
+        this.unread = true
+        throw new HostError('unavailable', t('plugins.listUnread'))
       },
     )
     return this.loading
+  }
+
+  private async read(): Promise<PluginsFile> {
+    const file = await this.deps.file.load()
+    const records = Object.values(file.plugins)
+    await readAllowances(records, (record) => this.packageDir(record))
+    let changed = false
+    for (const record of records) {
+      const platform = record.contents.platform
+      if (
+        platform &&
+        (platform.settings.length || platform.profiles.length) &&
+        !record.profileBindings
+      ) {
+        record.profileEpoch ??= randomUUID()
+        record.profileBindings = profileBindings(platform)
+        changed = true
+      }
+      const issues = this.platformIssues(record.contents)
+      if (!issues.length) continue
+      // Disable the skill and MCP entries too, keeping the package and its data for a newer host.
+      if (await this.setEnabledLocked(record, false)) changed = true
+      record.updateError = issues.join(' ')
+    }
+    // The host's own look at the recalls, before the first script starts, may be over by now.
+    if (this.unread && (await this.recalls.holdBack(records, (record) => this.touch(record)))) {
+      changed = true
+    }
+    if (changed) this.deps.file.save(file)
+    return file
   }
 }
