@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -174,6 +175,9 @@ private struct Play {
       #expect(play.started == starts, "\(String(describing: last)), relayed: \(isRelayed)")
       #expect(!play.isOver)
     }
+    // Something may have it look again meanwhile.
+    var race = RDViewerRace(ways: [.direct, .relay], isRelayed: false, punchFailed: false)
+    #expect([0, 299, 300].map { race.step(at: .milliseconds($0)).start } == [[.direct], [], [.relay]])
   }
 
   @Test func goesOnWithTheNextWayWhenTheFirstBreaksWhileItOpens() {
@@ -256,5 +260,34 @@ private struct Play {
     #expect(play.run() == nil)
     #expect(play.isOver)
     #expect(play.started[.punch] == [50])
+  }
+}
+
+/// The dials themselves.
+@Suite struct RDViewerDialTests {
+  /// A way may get through just as it is given up, and its viewer would go on at the computer.
+  @Test(arguments: [true, false]) func closesAWayThatComesTooLate(isOpen: Bool) async throws {
+    let lanes = Mutex<[RDViewerWay: ClientDataLane]>([:])
+    let dial = RDViewerDial(
+      RDViewerRace(ways: [.punch, .relay], isRelayed: true, punchFailed: true), clock: DesktopClock().clock
+    ) { _, attempt in
+      // It is given up here, and gets through all the same.
+      if attempt.way == .punch { try? await Task.sleep(for: .seconds(60)) }
+      do {
+        let lane = ClientDataLane(
+          transport: MemoryTransport.pair().0, channel: NoiseChannel(ciphers: try connectedCiphers().device),
+          routeKind: .ownRelay, welcomeVersion: 4, welcomeFeatures: [dataLaneFeature])
+        lanes.withLock { $0[attempt.way] = lane }
+        return .through(RDViewerDial.Path(way: attempt.way, viewerId: attempt.viewerId, lane: lane))
+      } catch {
+        return .refused(error)
+      }
+    }
+    let path = try #require(try await dial.next())
+    #expect(path.way == .relay)
+    if isOpen { _ = dial.settle(on: path) } else { dial.close() }
+    try await waitFor { lanes.withLock { $0[.punch] }?.isClosed == true }
+    #expect(path.lane.isClosed == !isOpen)
+    path.lane.close()
   }
 }

@@ -78,36 +78,16 @@ import YuyuP2P
     expectNoAddress(line)
   }
 
-  /// With the library that punches, on this machine alone.
-  @Test func aPunchLeavesALineInTheLog() async throws {
+  /// So does one that is given up. `P2PAndStatsTests` has the line of one that the library gets through.
+  @Test func aPunchThatIsGivenUpLeavesALineInTheLog() {
     let log = Mutex<[String]>([])
-    let offer = Mutex<PeerOffer?>(nil)
-    let answers = PeerAnswers(
-      system: LibDataChannelPeerSystem { [] }, timeout: .seconds(10), send: { offer.withLock { $0 }?.signal($0) },
-      accept: { _, _ in })
-    defer { answers.close() }
-    let signals = AsyncStream.makeStream(of: P2pMessage.self)
-    let made = PeerOffer(
-      system: LibDataChannelPeerSystem { [] }, label: .data, timeout: .seconds(10),
-      log: { line in log.withLock { $0.append(line.text) } }, send: { signals.continuation.yield($0) })
-    offer.withLock { $0 = made }
-    let signaling = Task { for await signal in signals.stream { answers.signal(signal) } }
-    defer { signaling.cancel() }
-    _ = try await made.waitForOpen()
-    made.close()
-
-    let unheard = PeerOffer(
+    let offer = PeerOffer(
       system: LibDataChannelPeerSystem { [] }, label: .data, timeout: .seconds(10),
       log: { line in log.withLock { $0.append(line.text) } }, send: { _ in })
-    unheard.close()
-
+    offer.close()
     let lines = log.withLock { $0 }
-    try #require(lines.count == 2)
-    let connected =
-      /P2P connected in \d+ ms from (local|seen) to (local|seen) over IPv[46] \(answer after \d+ ms\); here: local IPv.*, network unknown; there: local IPv.*/
-    #expect(lines[0].wholeMatch(of: connected) != nil, "\(lines[0])")
-    #expect(lines[1].hasPrefix("P2P failed after "), "\(lines[1])")
-    #expect(lines[1].contains(" ms: canceled, no answer from the other side; here: "), "\(lines[1])")
-    for line in lines { #expect(line.firstMatch(of: /\d\.\d|:[0-9a-f]*:/) == nil, "\(line)") }
+    #expect(lines.count == 1)
+    #expect(lines.first?.hasPrefix("P2P failed after ") == true, "\(lines)")
+    #expect(lines.first?.contains(" ms: canceled, no answer from the other side; here: ") == true, "\(lines)")
   }
 }

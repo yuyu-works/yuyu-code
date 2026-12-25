@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -204,6 +205,50 @@ import Testing
     }
     #expect(relays.opened.count == 1)
     #expect(await host.hellos.count == 1)
+    await channel.stop()
+  }
+
+  /// The ways to a desktop go on side by side. A window waits for each before it tries the next.
+  @Test func triesTheWaysOfAWindowOneAfterAnother() async throws {
+    let host = TestHost()
+    let key = NoiseKeyPair()
+    await host.pair(key.publicKey)
+    await host.offer(features: [dataLaneFeature, computerLiveFeature])
+    let relay = HostRelay(id: Relay.hostId(publicKey: host.key.publicKey), urls: [ownRelay], pin: ownPin)
+    await host.useRelay(relay)
+    let relays = FakeRelays()
+    relays.own(ownRelay)
+    relays.online(relay.id, host: host)
+    let dials = Mutex(0)
+    let isSilent = Mutex(false)
+    let time = DesktopClock()
+    var timing = fastTiming
+    timing.desktop = time.clock
+    let channel = RemoteChannel(
+      host: KnownHost(name: "Studio", publicKey: host.key.publicKey, addresses: await host.addresses, relay: relay),
+      client: ClientInfo(version: "1", platform: "iOS"), deviceKey: { key },
+      relay: .init(token: { _ in nil }, allowed: { false }, open: relays.open), timing: timing,
+      connect: { _ in
+        dials.withLock { $0 += 1 }
+        while isSilent.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
+        throw TransportError.closed
+      })
+    let control = Recorder(channel.messages())
+    try await control.until { $0.states.last == .connected }
+    let (dialed, joined) = (dials.withLock { $0 }, relays.connects.count)
+    isSilent.withLock { $0 = true }
+    let opening = Task {
+      try await ClientDataLane.dial(
+        via: channel, context: await channel.dataLaneContext(), policy: .noOfficial, computerLive: true)
+    }
+    defer { opening.cancel() }
+    try await waitFor { dials.withLock { $0 } > dialed }
+    try await time.pass(.seconds(5))
+    #expect(relays.connects.count == joined)
+    isSilent.withLock { $0 = false }
+    let lane = try await opening.value
+    #expect(lane.routeKind == .ownRelay)
+    lane.close()
     await channel.stop()
   }
 }
