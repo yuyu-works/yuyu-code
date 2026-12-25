@@ -946,7 +946,7 @@ struct BotWorkRequestCard: View {
 
       if entry.waits { AskedAccessRows(tool: entry.syntheticToolEntry) }
 
-      if let reason = entry.reason, !reason.isEmpty {
+      if let reason = entry.permissionReason {
         Text(verbatim: reason)
           .font(Typography.scaled(13, relativeTo: .footnote))
           .foregroundStyle(Palette.ink2)

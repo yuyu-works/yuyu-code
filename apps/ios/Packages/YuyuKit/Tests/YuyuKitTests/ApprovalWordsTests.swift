@@ -66,4 +66,44 @@ import Testing
     #expect(InboxRequestFormatter.commandTitle("\n  npm test\n") == "npm test")
     #expect(InboxRequestFormatter.commandTitle("\n\(Self.script)\n", whole: true) == Self.script)
   }
+
+  /// An approval card prefers `permission.reason`, falling back to `description` when it is absent or blank.
+  @Test func picksPermissionReasonBeforeDescription() {
+    var reasonOnly = call
+    reasonOnly.description = nil
+    #expect(reasonOnly.permissionReason == "Auto mode asks before a script")
+
+    var descriptionOnly = call
+    descriptionOnly.permission?.reason = nil
+    #expect(descriptionOnly.permissionReason == "Counts to three")
+
+    var blankReason = call
+    blankReason.permission?.reason = "  \n  "
+    #expect(blankReason.permissionReason == "Counts to three")
+
+    #expect(call.permissionReason == "Auto mode asks before a script")
+
+    var neither = descriptionOnly
+    neither.description = "   "
+    #expect(neither.permissionReason == nil)
+
+    let longReason = (1...8).map { "Line \($0): explains why this command needs approval." }.joined(separator: "\n")
+    var longCall = reasonOnly
+    longCall.permission?.reason = longReason
+    #expect(longCall.permissionReason == longReason)
+
+    var workReasonOnly = passedOn
+    workReasonOnly.permission = Self.asks
+    workReasonOnly.reason = nil
+    #expect(workReasonOnly.permissionReason == "Auto mode asks before a script")
+    #expect(workReasonOnly.syntheticToolEntry.permissionReason == "Auto mode asks before a script")
+
+    #expect(passedOn.permissionReason == "The release waits for it")
+    #expect(passedOn.syntheticToolEntry.permissionReason == "The release waits for it")
+
+    var workBoth = passedOn
+    workBoth.permission = Self.asks
+    #expect(workBoth.permissionReason == "Auto mode asks before a script")
+    #expect(workBoth.syntheticToolEntry.permissionReason == "Auto mode asks before a script")
+  }
 }

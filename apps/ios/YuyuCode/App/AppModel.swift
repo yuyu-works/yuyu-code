@@ -534,8 +534,16 @@ final class AppModel {
     let wasActive = activeInstance.id == id
     let removed = try instanceStore.removeCompany(id: id)
     let scope = removed.storageScope
+    let activeHostIds: Set<String> = wasActive ? Set(allHosts.map(\.id)) : []
+    let removedHostIds = Set(KnownHostStore(file: scope.knownHostsFile()).hosts.map(\.id)).union(activeHostIds)
+    let remainingHostIds = instanceStore.instances.flatMap {
+      KnownHostStore(file: $0.storageScope.knownHostsFile()).hosts.map(\.id)
+    }
+    let purgeableHostIds = InstanceStorageScope.hostIdsToPurge(
+      removed: removedHostIds, remaining: remainingHostIds)
     if wasActive {
-      activateInstance(instanceStore.activeInstance)
+      activateInstance(
+        instanceStore.activeInstance, discardingCurrent: true, purgeableHostIds: purgeableHostIds)
     } else {
       instances = instanceStore.instances
       // Usually there is none, since leaving a server signs out there.
@@ -550,8 +558,9 @@ final class AppModel {
     defaults.removeObject(forKey: scope.hostFilterDefaultsKey)
     defaults.removeObject(forKey: scope.hostOrderDefaultsKey)
     if let root = scope.instanceRootFolder() {
-      for host in KnownHostStore(file: scope.knownHostsFile()).hosts {
-        PictureCache(diskFolder: PictureCache.diskFolder(for: host.id)).clearAll()
+      for hostId in purgeableHostIds where !activeHostIds.contains(hostId) {
+        PictureCache(diskFolder: PictureCache.diskFolder(for: hostId)).clearAll()
+        ArtifactCache(diskFolder: ArtifactCache.diskFolder(for: hostId)).clearAll()
       }
       try? FileManager.default.removeItem(at: root)
     }
@@ -567,20 +576,37 @@ final class AppModel {
   /// Leaving a company server revokes its short-lived server session and clears its local credential so
   /// returning later never displays a stale signed-in state; leaving Official preserves the personal account.
   /// - Parameter keepsPages: for the server in use going on with something new, so the page that changed it stays.
-  private func activateInstance(_ next: ServerInstance, keepsPages: Bool = false) {
+  private func activateInstance(
+    _ next: ServerInstance, keepsPages: Bool = false, discardingCurrent: Bool = false,
+    purgeableHostIds: Set<String> = []
+  ) {
     let previousInstance = activeInstance
     let previousAccount = account
+    let previousHosts = allHosts
+    let previousCache = deviceCache
+    let previousDrafts = draftStore
 
     followAccountTask?.cancel()
     followAccountTask = nil
     interruptPairing()
     artifactLink?.cancel()
-    allHosts.forEach { $0.stop() }
+    if !discardingCurrent {
+      previousCache.settleAll()
+    }
+    previousHosts.forEach { $0.stop() }
     allHosts = []
     selection = nil
     if !keepsPages { paths = [:] }
     remoteDesktop = nil
     newSession = nil
+    if discardingCurrent {
+      previousHosts.forEach { $0.discardCaches(deleteSharedDiskCaches: purgeableHostIds.contains($0.id)) }
+      previousCache.discard()
+      previousDrafts.discard()
+    } else {
+      previousCache.flush()
+      previousDrafts.flush()
+    }
     previousAccount.stop()
     // The same server at another address keeps its id, but not its sign-in.
     let isLeaving = previousInstance.isPrivate && previousInstance.storageScope != next.storageScope
