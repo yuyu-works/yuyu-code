@@ -1,6 +1,7 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { revealFindEntry } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
+import { pageIsKept } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import type { ThreadJumps } from '../thread'
 import { markFound } from './found'
@@ -22,7 +23,13 @@ export function RevealTarget({
   jumps: ThreadJumps
 }) {
   const target = useRevealStore((s) => (s.target?.sessionId === sessionId ? s.target : null))
-  const loaded = useThreadsStore((s) => Boolean(s.replicas[sessionId]?.state))
+  const targetEntryId = target?.entryId ?? null
+  const ready = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    if (!replica?.state) return false
+    if (!pageIsKept(sessionId, s)) return true
+    return targetEntryId !== null && targetEntryId in replica.state.byId
+  })
   const { jumpTo } = useJumpToMessage(sessionId, viewport, content, jumps)
   const jump = useRef(jumpTo)
   useEffect(() => {
@@ -30,7 +37,7 @@ export function RevealTarget({
   })
 
   useEffect(() => {
-    if (!target || !loaded) return
+    if (!target || !ready) return
     useRevealStore.setState({ target: null })
     if (Date.now() - target.at > REVEAL_TTL_MS) return
     revealFindEntry(sessionId, target.entryId)
@@ -39,7 +46,7 @@ export function RevealTarget({
       .then((arrived) => {
         if (arrived && content.current) markFound(content.current, target.entryId)
       })
-  }, [sessionId, target, loaded, content])
+  }, [sessionId, target, ready, content])
 
   return null
 }

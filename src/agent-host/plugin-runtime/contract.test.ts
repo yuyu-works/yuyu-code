@@ -73,9 +73,9 @@ import {
   PLUGIN_SECRET_BYTES,
   PLUGIN_SETTING_CHARS,
   PLUGIN_STATUS_CHARS,
-  PLUGIN_STORAGE_LIMITS,
   PLUGIN_TOOL_LIMITS,
 } from '@shared/plugins'
+import { createPluginDomains, type PluginHostParts } from '../host/plugin-domains'
 import { REVIEW_DOMAIN } from '../plugins/market-review'
 import { MANIFEST_SURFACE, parseManifest } from '../plugins/manifest'
 import { PERMISSION_CAPABILITY, PLATFORM_VALUES } from '../plugins/platform'
@@ -85,6 +85,7 @@ import {
   PLUGIN_FILES_HELD_BYTES,
   PLUGIN_FILES_HELD_MAX,
 } from './files'
+import type { CallPermission } from './call'
 import { createPluginApi, RANDOM_BYTES_MAX, type PluginApiDeps } from './functions'
 import {
   ATTACH_ITEM_CHARS,
@@ -103,7 +104,6 @@ import {
   METHODS,
 } from './network'
 import { PLUGIN_PROJECT_ADD_RATE_LIMIT } from './projects-api'
-import { PLUGIN_DAILY_START_LIMIT, PLUGIN_WORKING_LIMIT } from './sessions-api'
 import { TOOL_RESULT_CHARS } from './tools'
 import { ALL_PLUGIN_EVENTS, yuyuCalls } from './yuyu-api'
 
@@ -120,8 +120,8 @@ interface Contract {
   components: Record<string, Entry & { capability: string }>
   policies: Record<string, Entry>
   permissions: Record<string, Entry & { risk: string; capability?: string }>
-  calls: Record<string, Entry & { permission: string | null }>
-  events: Record<string, Entry & { permission: string | null }>
+  calls: Record<string, Entry & { permission: CallPermission }>
+  events: Record<string, Entry & { permission: CallPermission }>
   fields: Record<string, Record<string, Entry & { default?: unknown }>>
   values: Record<string, Record<string, string>>
   limits: Record<string, { stability: string; values: Record<string, number> }>
@@ -140,7 +140,15 @@ function declared(types: string, block: string): string[] {
 
 describe('the plugin API contract', () => {
   it('lists every call with the permission the host checks', () => {
-    const api = createPluginApi({ sessions: {}, own: {}, channels: {} } as PluginApiDeps)
+    const parts = (): PluginHostParts => {
+      throw new Error('No call runs here')
+    }
+    const api = createPluginApi({
+      sessions: {},
+      own: {},
+      channels: {},
+      domains: createPluginDomains(parts).calls,
+    } as PluginApiDeps)
     expect(
       Object.fromEntries(sorted(Object.keys(api)).map((name) => [name, api[name]!.permission])),
     ).toEqual(
@@ -153,7 +161,7 @@ describe('the plugin API contract', () => {
   it('lists every event, with the permission of the ones a manifest names', () => {
     expect(sorted(Object.keys(contract.events))).toEqual(ALL_PLUGIN_EVENTS)
     for (const [name, permission] of Object.entries(PLUGIN_HOOK_EVENTS)) {
-      expect(contract.events[name]?.permission, name).toBe(permission)
+      expect(contract.events[name]?.permission, name).toEqual(permission)
     }
   })
 
@@ -175,7 +183,9 @@ describe('the plugin API contract', () => {
     const named = [...Object.values(contract.calls), ...Object.values(contract.events)]
     for (const { permission } of named) {
       if (permission === null || permission === 'network') continue
-      expect(Object.keys(contract.permissions)).toContain(permission)
+      for (const item of Array.isArray(permission) ? permission : [permission]) {
+        expect(Object.keys(contract.permissions)).toContain(item)
+      }
     }
   })
 
@@ -338,7 +348,6 @@ describe('the plugin API contract', () => {
       },
       manifest: { ...MANIFEST_SURFACE.limits, ...PLUGIN_METADATA_LIMITS },
       settings: { textChars: PLUGIN_SETTING_CHARS, secretBytes: PLUGIN_SECRET_BYTES },
-      storage: PLUGIN_STORAGE_LIMITS,
       primitives: {
         statusChars: PLUGIN_STATUS_CHARS,
         randomBytes: RANDOM_BYTES_MAX,
@@ -356,7 +365,6 @@ describe('the plugin API contract', () => {
         heldFiles: PLUGIN_FILES_HELD_MAX,
         heldBytes: PLUGIN_FILES_HELD_BYTES,
         heldMs: PLUGIN_FILE_TTL_MS,
-        sockets: PLUGIN_WS_LIMITS.maxSockets,
         frameBytes: PLUGIN_WS_LIMITS.maxFrameBytes,
       },
       tools: { ...PLUGIN_TOOL_LIMITS, resultChars: TOOL_RESULT_CHARS },
@@ -388,7 +396,6 @@ describe('the plugin API contract', () => {
       botChannels: PLUGIN_BOT_CHANNEL_LIMITS,
       syncBackend: PLUGIN_SYNC_LIMITS,
       memoryBackend: { ...PLUGIN_MEMORY_LIMITS, ...PLUGIN_MEMORY_DEADLINES },
-      sessions: { working: PLUGIN_WORKING_LIMIT, startsPerDay: PLUGIN_DAILY_START_LIMIT },
       remote: {
         messageBytes: TIER2_MAX_MESSAGE_BYTES,
         inboxFileBytes: PLUGIN_REMOTE_INBOX_MAX_BYTES,
@@ -419,5 +426,26 @@ describe('the plugin API contract', () => {
     expect(sorted(fields.filter((match) => !match[2]).map((match) => match[1]!))).toEqual(
       sorted(contract.platforms['2']!.required!),
     )
+  })
+
+  it('dates every accepted value whose capability has shipped', () => {
+    const valueCapability: readonly (readonly [string, string])[] = [
+      ['page.', 'yuyu.pages@1'],
+      ['job.', 'yuyu.jobs@1'],
+      ['files.', 'yuyu.files@1'],
+      ['yuyu.profiles.', 'yuyu.profiles@1'],
+      ['yuyu.settings.', 'yuyu.profiles@1'],
+    ]
+    const unreleased: string[] = []
+    for (const [group, values] of Object.entries(contract.values)) {
+      const match = valueCapability.find(([prefix]) => group.startsWith(prefix))
+      if (!match) continue
+      const capability = contract.capabilities[match[1]]
+      if (!capability || capability.since === 'unreleased') continue
+      for (const [value, since] of Object.entries(values)) {
+        if (since === 'unreleased') unreleased.push(`${group}.${value}`)
+      }
+    }
+    expect(unreleased).toEqual([])
   })
 })

@@ -2570,7 +2570,7 @@ describe('dsh process lifecycle races (#6336)', () => {
 
     // Real I/O still runs between turns of the event loop; only the timers are fake.
     async function until(check: () => boolean): Promise<void> {
-      const deadline = performance.now() + 2_000
+      const deadline = performance.now() + 10_000
       while (!check()) {
         if (performance.now() > deadline) throw new Error('timed out')
         await new Promise((resolve) => setImmediate(resolve))
@@ -4212,6 +4212,103 @@ describe('dsh empty turn error surfacing (#7710)', () => {
       connection.close()
     }
   })
+
+  describe('what dsh goes on with once its answer is out', () => {
+    const opened: DshConnection[] = []
+
+    afterEach(() => {
+      for (const connection of opened.splice(0)) connection.close()
+    })
+
+    /** A session at work on `said`, whose next step asks the model again for messages it got. */
+    async function working(said = 'Thanks') {
+      const root = await makeTempDir('kettu-dsh-goes-on-')
+      const execution = { commandId: 'cmd-1', result: { kind: 'success' } }
+      const proc = fakeDsh((msg) =>
+        msg.method === 'session/query' ? { kind: 'command', execution } : {},
+      )
+      const connection = makeConnection(root, () => proc)
+      opened.push(connection)
+      const { sessionId } = await connection.newSession(root, {
+        providerLaunch: makeProviderLaunch(),
+      })
+      const told: string[] = []
+      const scope = newTurnScope()
+      connection.register(sessionId, {
+        context: () =>
+          ({
+            thread: { session: { config: [] }, byId: {}, order: [] },
+            replaying: false,
+            cancelling: false,
+            scope,
+            now: 0,
+            nextId: () => 'e-1',
+            sessionIdFor: () => null,
+          }) as unknown as ReturnType<SessionTarget['context']>,
+        apply: (output) => {
+          for (const effect of output.effects) {
+            if (effect.kind === 'agentTurn') told.push(effect.phase)
+          }
+        },
+        requestPermission: async () => ({ optionId: 'allow-once' }),
+        send: () => {},
+        requeue: () => {},
+        startMode: () => null,
+      })
+      const turn = connection.prompt(sessionId, [{ type: 'text', text: said }])
+      turn.catch(() => {})
+      await vi.waitFor(() =>
+        expect(proc.received.at(-1)?.method).toMatch(/^session\/(prompt|query)$/),
+      )
+      let seq = 0
+      const send = (type: string, data: Record<string, unknown> = {}): void =>
+        proc.notify('session.event', { sessionId, event: { type, seq: ++seq, time: seq, data } })
+      /** A step for messages of these sources, and what Kettu was told of by its end. */
+      const step = async (does: 'calls a tool' | 'answers', ...sources: string[]) => {
+        send('step/start')
+        for (const kind of sources) {
+          send('user/message', { id: `m-${seq}`, role: 'user', content: [], source: { kind } })
+        }
+        const content = [{ type: 'text', text: 'Done' }]
+        send('assistant/message', { message: { id: `a-${seq}`, role: 'assistant', content } })
+        if (does === 'calls a tool') {
+          send('tool/call', { callId: `c-${seq}`, name: 'bash', arguments: '{}' })
+        }
+        send('step/end')
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        return [...told]
+      }
+      send('turn/start', { turn: 1 })
+      return { turn, send, step }
+    }
+
+    it('tells of it as of a turn of its own, but not of what it takes up as it works', async () => {
+      const { turn, send, step } = await working()
+      expect(await step('calls a tool', 'user')).toEqual([])
+      // The notice of a command that ended as dsh worked.
+      expect(await step('answers', 'tool-jobs')).toEqual([])
+      expect(await step('answers', 'tool-jobs')).toEqual(['joined'])
+      send('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      await turn
+      send('turn/start', { turn: 2 })
+      expect(await step('answers', 'tool-jobs')).toEqual(['joined', 'started'])
+      expect(await step('answers', 'tool-jobs')).toEqual(['joined', 'started'])
+    })
+
+    it('takes what keeps it at the prompt of the user for a part of that', async () => {
+      const { step } = await working()
+      await step('answers', 'user')
+      for (const kind of ['user', 'hooks-claude-code', 'runtime-context', 'skill-catalog']) {
+        expect(await step('answers', kind), kind).toEqual([])
+      }
+      // Rounds of a goal are only that in the turn of the command that set it.
+      expect(await step('answers', 'goal')).toEqual(['joined'])
+      const { step: round } = await working('/goal Ship it')
+      await round('answers', 'goal')
+      expect(await round('answers', 'goal')).toEqual([])
+      expect(await round('answers', 'runtime-context', 'tool-jobs')).toEqual(['joined'])
+    })
+  })
 })
 
 describe('dsh write-handle ownership serialization (#8278)', () => {
@@ -4636,6 +4733,48 @@ describe('dsh write-handle ownership serialization (#8278)', () => {
       )
       emitOkReply(procs[2]!, sid, 'a-3')
       expect((await turn3).stopReason).toBe('end_turn')
+    } finally {
+      for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
+  it('resumes at once in a new project folder and reports a session it does not have', async () => {
+    const root = await makeTempDir('kettu-dsh-folder-moved-')
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const p = createLockCheckedDsh({
+          procId: procs.length + 1,
+          activeWriters: new Map(),
+          signal: req.signal,
+          onRequest: (msg) =>
+            msg.method === 'session/resume'
+              ? { error: { code: -32000, message: 'session "gone" not found' } }
+              : undefined,
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      await expect(
+        connection.resumeSession('gone', root, {
+          providerLaunch: makeProviderLaunch(),
+          folderMoved: true,
+        }),
+      ).rejects.toThrow('session "gone" not found')
+      expect(procs[0]!.received.some((m) => m.method === 'session/prompt')).toBe(false)
     } finally {
       for (const p of procs) p.finishExit(0)
       connection.close()

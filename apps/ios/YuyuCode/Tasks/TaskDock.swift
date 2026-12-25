@@ -246,7 +246,7 @@ private struct TaskNeedDock: View {
         Text(
           HostMessage.worded(error, code: errorCode)
             ?? String(
-              localized:
+              counted:
                 "^[\(conflicts.count) file](inflect: true) conflict. Resolve them in the task's worktree, then retry.")
         ))
       code(conflicts)
@@ -272,7 +272,7 @@ private struct TaskNeedDock: View {
           Text(verbatim: line).lineLimit(2)
         }
       }
-      .font(Typography.code)
+      .yuyuFont(.code)
       .foregroundStyle(Palette.ink2)
       .padding(.horizontal, 2)
       .textSelection(.enabled)
@@ -281,7 +281,9 @@ private struct TaskNeedDock: View {
 
   @ViewBuilder private func review(_ round: RoundView) -> some View {
     let agent = round.by.map { host.agentName($0.agentId) } ?? String(localized: "You")
-    let outcome = Text(round.outcome ?? String(localized: "Done")).fontWeight(.medium).foregroundStyle(Palette.ink)
+    let outcome = Text(
+      round.outcome.map { TaskWords.outcome(view, round.stepId, $0) } ?? String(localized: "Done")
+    ).fontWeight(.medium).foregroundStyle(Palette.ink)
     if let said = round.note?.noteValue {
       paragraph(Text("\(agent) reported \(outcome): \(TaskText.inline(said))"))
     } else {
@@ -360,8 +362,8 @@ private struct TaskNeedDock: View {
         } label: {
           HStack(spacing: 11) {
             ChoiceMark(on: on)
-            Text(outcome.name).font(Typography.scaled(15, relativeTo: .callout)).foregroundStyle(Palette.ink)
-              .lineLimit(1)
+            Text(TaskWords.outcome(view, step.id, outcome.name)).font(Typography.scaled(15, relativeTo: .callout))
+              .foregroundStyle(Palette.ink).lineLimit(1)
             Spacer(minLength: 6)
             leads(step, outcome).font(.system(size: 13)).foregroundStyle(Palette.ink3).lineLimit(1)
           }
@@ -408,7 +410,7 @@ private struct TaskNeedDock: View {
               }
             }
           }
-          .buttonStyle(.dock(.primary))
+          .buttonStyle(ApproveButtonStyle(dock: true))
         } others: {
           Button {
             Task { if await model.review(round.id, approve: false, note: note.noteValue) { note = "" } }
@@ -422,7 +424,7 @@ private struct TaskNeedDock: View {
           .buttonStyle(.dock(.secondary))
         }
       }
-    case .person(_, let roundId):
+    case .person(let stepId, let roundId):
       DockActions {
         Button {
           guard let chosen else { return }
@@ -430,7 +432,7 @@ private struct TaskNeedDock: View {
         } label: {
           if let chosen {
             Label {
-              Text(chosen)
+              Text(TaskWords.outcome(view, stepId, chosen))
             } icon: {
               Image(icon: .check)
             }

@@ -143,11 +143,7 @@ internal fun NewSessionComputerSheet(
         ) {
             SheetHeaderRow(
                 title = YuyuStrings.t("Computer"),
-                note = if (pairedHosts.size == 1) {
-                    YuyuStrings.t("1 computer")
-                } else {
-                    YuyuStrings.tf("%lld computers", pairedHosts.size)
-                },
+                note = YuyuStrings.tf("%lld computers", pairedHosts.size),
                 onClose = onDismiss,
             )
 
@@ -612,11 +608,7 @@ internal fun NewSessionAgentSheet(
         ) {
             SheetHeaderRow(
                 title = YuyuStrings.t("Agent"),
-                note = if (allListed.size == 1) {
-                    YuyuStrings.tf("1 agent on %@", hostState.name)
-                } else {
-                    YuyuStrings.tf("%lld agents on %@", allListed.size, hostState.name)
-                },
+                note = YuyuStrings.tf("%lld agents on %@", allListed.size, hostState.name),
                 onClose = onDismiss,
             )
 
@@ -837,7 +829,10 @@ internal fun NewSessionAgentSheet(
                             role.suggests.agent?.let { aid ->
                                 hostState.agents.firstOrNull { it.id == aid }?.name ?: aid
                             },
-                            role.suggests.model,
+                            hostState.formatModelChoiceLabel(
+                                role.suggests.agent ?: selectedAgentId.orEmpty(),
+                                role.suggests.model,
+                            ),
                             role.suggests.effort,
                         ).joinToString(" · ").takeIf { it.isNotEmpty() }
                         val originLabel = when (val orig = role.origin) {

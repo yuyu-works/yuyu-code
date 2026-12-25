@@ -513,6 +513,9 @@ sealed class PairingException(val code: String, message: String) : Exception(mes
     /** Signed in to a different account than the target host. */
     class WrongAccount : PairingException("wrong_account", "Signed in to a different account than the host")
 
+    /** Pairing could not be stored on this device: the paired hosts file could not be read or written. */
+    class Storage : PairingException("storage", "Could not save pairing on this device")
+
     /** Account device quota reached; cannot attach another daemon. */
     class DeviceLimit(val devices: Int? = null, val maxDevices: Int? = null) :
         PairingException("device_limit", "Account device limit reached")
@@ -1175,7 +1178,10 @@ enum class AccountPairingFailure(val rawValue: String) {
     COOLING_DOWN("cooling_down"),
     UPDATE_CLIENT("update_client"),
     UPDATE_HOST("update_host"),
-    VOID("void");
+    VOID("void"),
+
+    /** The pairing could not be stored on this device. */
+    STORAGE("storage");
 
     companion object {
         /** Maps a host `closing.reason` string to a structured discovery pairing failure. */
@@ -1301,6 +1307,11 @@ class AccountPairing(
     }
 
     private suspend fun run() {
+        // A pairing this device cannot store would only leave the computer with a device too many.
+        if (store != null && !store.open()) {
+            fail(AccountPairingFailure.STORAGE)
+            return
+        }
         val (tr, origin) = try {
             connect()
         } catch (e: UnreachedException) {
@@ -1463,7 +1474,7 @@ class AccountPairing(
         try {
             store?.save(known)
         } catch (_: Throwable) {
-            fail(AccountPairingFailure.VOID)
+            fail(AccountPairingFailure.STORAGE)
             return
         }
         val tr = mutex.withLock {

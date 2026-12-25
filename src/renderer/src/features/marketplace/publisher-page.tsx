@@ -16,9 +16,11 @@ import { communityScopeKey } from '@renderer/stores/marketplace'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { backLabelForTab } from './item-page-model'
-import { CommunityDiscoverCard, MarketCardSkeleton, VerifiedBadge } from './market-card'
+import { CommunityDiscoverCard, MarketCardSkeleton } from './market-card'
+import { VerifiedBadge } from './verified-badge'
 import { ListingFrame } from './parts'
 import { usePublishedStore } from './published-hooks'
+import { extractMarketErrorDetail } from '@shared/marketplace-discover'
 import { QuietNote } from './rows'
 
 type PublisherKindFilter = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
@@ -153,6 +155,7 @@ export function PublisherPage({
       {page?.error && (
         <div className="mx-sec">
           <QuietNote
+            detail={extractMarketErrorDetail(page.error)}
             action={
               <Button
                 size="sm"
@@ -164,7 +167,7 @@ export function PublisherPage({
               </Button>
             }
           >
-            {page.error}
+            {t('notes.communityBrief')}
           </QuietNote>
         </div>
       )}

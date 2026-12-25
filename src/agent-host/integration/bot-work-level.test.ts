@@ -1,11 +1,12 @@
 // The level of the work a Bot's chat sends out, on a whole host: it follows who set off the turn that
 // sends it, as of when the call comes in.
-import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { BotRemoteCall, BotRequest } from '@shared/bots'
 import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { FromSession } from '@shared/thread'
+import type { BotTools } from '../bots/tools'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -148,12 +149,17 @@ async function setup({ here = true } = {}) {
 
   /** The work of that title, as the ledger has it once it has started. */
   const workOf = (title: string) =>
-    vi.waitFor(async () => {
-      const file = await readFile(path.join(userDataPath, 'state', 'bots-requests.json'), 'utf8')
-      const { requests } = JSON.parse(file) as { requests: BotRequest[] }
-      const work = requests.find((item) => item.title === title)
-      expect(work?.sessionId).toBeTruthy()
-      return work!
+    vi.waitFor(() => {
+      const db = new DatabaseSync(path.join(userDataPath, 'state', 'bots.db'), { readOnly: true })
+      try {
+        const rows = db.prepare('SELECT json FROM requests').all() as { json: string }[]
+        const requests = rows.map((row) => JSON.parse(row.json) as BotRequest)
+        const work = requests.find((item) => item.title === title)
+        expect(work?.sessionId).toBeTruthy()
+        return work!
+      } finally {
+        db.close()
+      }
     }, PATIENT)
   /** Starts work out of a chat, here or on the other computer, and gives its level. */
   const start = async (chat: string, title: string, args: Record<string, unknown> = {}) => {
@@ -300,6 +306,43 @@ it('goes by that turn as well once the user has answered its card', async () => 
   expect(await start(main, 'Mine', project)).toBe('full')
 })
 
+it.each([
+  ['start_session', 'write'],
+  ['send_message', 'read'],
+] as const)(
+  'asks with a card for what %s of such a turn needs, whatever the user has written since',
+  async (name, level) => {
+    const { host, window, bot, main, write } = await setup({ here: false })
+    const added = await window.request('projects.add', { path: await tempFolder('kettu-asks-') })
+    const { id } = await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: added.path,
+      prompt: [{ type: 'text', text: 'Hello' }],
+    })
+    await window.untilStatus(id, 'ready')
+    await report(host, main, { outside: true, ceiling: 'write' })
+    await afterTurn(host, window, main, 'outside')
+    const { botTools } = host.host as unknown as { botTools: BotTools }
+    const ask = botTools.requestForDispatch.bind(botTools)
+    vi.spyOn(botTools, 'requestForDispatch').mockImplementationOnce(async (...args) => {
+      await write('Carry on')
+      await afterTurn(host, window, main, 'owner')
+      return ask(...args)
+    })
+    const starts = { project: added.path, title: 'Theirs', prompt: 'Theirs' }
+    const input = name === 'start_session' ? starts : { id, text: 'Theirs' }
+    const call = callTool(host, main, name, input).catch(() => 'declined')
+    const { entryId } = await vi.waitFor(() => {
+      const [asked] = host.host.sessions.pendingBotTargetAsks(bot.id)
+      expect(asked).toMatchObject({ sessionId: main, level })
+      return asked!
+    }, PATIENT)
+    const answer = { sessionId: main, entryId, decision: 'decline' as const }
+    await window.request('sessions.answerBotTargetAccess', answer)
+    expect(await call).toBe('declined')
+  },
+)
+
 it('leaves work that can do more than the turn to the user, here and on another computer', async () => {
   const { host, window, main, said, write, workOf, start, goingOnHere, THERE } = await setup()
   expect(await start(main, 'Mine', await goingOnHere())).toBe('full')
@@ -321,6 +364,7 @@ it('leaves work that can do more than the turn to the user, here and on another 
   expect(await start(main, 'Theirs there', THERE)).toBe('commands')
   await tell({ host: FAR, id: (await workOf('Theirs there')).sessionId! })
   expect(said).toHaveLength(1)
+  expect((await workOf('Theirs there')).reportCeiling).toBe('commands')
 
   await write('Tell them')
   await afterTurn(host, window, main, 'owner')

@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AgentInboxStore
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import java.util.concurrent.atomic.AtomicBoolean
@@ -64,6 +65,7 @@ internal class OverviewSnackbarController(
         message: String,
         actionLabel: String? = null,
         duration: SnackbarDuration = SnackbarDuration.Short,
+        withDismissAction: Boolean = false,
         onAction: (suspend () -> Unit)? = null,
     ) {
         val currentGen = generation.incrementAndGet()
@@ -80,6 +82,7 @@ internal class OverviewSnackbarController(
                 message = message,
                 actionLabel = actionLabel,
                 duration = duration,
+                withDismissAction = withDismissAction,
             )
             if (
                 result == SnackbarResult.ActionPerformed &&
@@ -105,29 +108,43 @@ internal suspend fun sendOverviewUndoHoldOff(
     sessionId: String,
     onShowFeedback: (String) -> Unit,
 ): Result<Unit> = sendOverviewUndoHoldOff(
-    sendPrompt = { sid, text ->
-        host.client.prompt(
-            sessionId = sid,
-            content = listOf(UserContent.Text(text)),
-        )
+    sendQueue = { sid, text ->
+        host.sendOnce.send("undo", sid, listOf(text)) { requestId ->
+            host.client.queue(
+                sessionId = sid,
+                content = listOf(UserContent.Text(text)),
+                requestId = requestId,
+            )
+        }
     },
+    sendNow = { sid, itemId -> host.client.sendNow(sid, itemId) },
+    failureWords = host::sendFailureWords,
     sessionId = sessionId,
     onShowFeedback = onShowFeedback,
 )
 
 internal suspend fun sendOverviewUndoHoldOff(
-    sendPrompt: suspend (sessionId: String, text: String) -> Unit,
+    sendQueue: suspend (sessionId: String, text: String) -> String?,
+    sendNow: suspend (sessionId: String, itemId: String) -> Unit,
     sessionId: String,
     onShowFeedback: (String) -> Unit,
+    failureWords: (Throwable) -> String? = { it.message },
 ): Result<Unit> {
     return try {
-        sendPrompt(sessionId, YuyuStrings.t(OVERVIEW_UNDO_HOLD_OFF_PROMPT_KEY))
+        val itemId = sendQueue(sessionId, YuyuStrings.t(OVERVIEW_UNDO_HOLD_OFF_PROMPT_KEY))
+        if (itemId != null) {
+            try {
+                sendNow(sessionId, itemId)
+            } catch (error: HostRpcException) {
+                if (error.code != "not_found") throw error
+            }
+        }
         onShowFeedback(YuyuStrings.t("Undone — asked the agent to hold off"))
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
-        onShowFeedback(t.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"))
+        onShowFeedback(failureWords(t)?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"))
         Result.failure(t)
     }
 }

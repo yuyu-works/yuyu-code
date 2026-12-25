@@ -48,6 +48,7 @@ const TABLES = [
   'entry/src/main/ets/theme/ArtifactStrings.ets',
   'entry/src/main/ets/theme/BotStrings.ets',
   'entry/src/main/ets/theme/BotV2Strings.ets',
+  'entry/src/main/ets/theme/DamagedPairingsStrings.ets',
   'entry/src/main/ets/theme/GitFilesStrings.ets',
   'entry/src/main/ets/theme/HomeNewSessionStrings.ets',
   'entry/src/main/ets/theme/HostAdminStrings.ets',
@@ -64,9 +65,11 @@ const TABLES = [
   'entry/src/main/ets/theme/Strings.ets',
   'entry/src/main/ets/theme/SystemTabletStrings.ets',
   'entry/src/main/ets/theme/TerminalDevicesStrings.ets',
+  'entry/src/main/ets/theme/ThreadRefStrings.ets',
   'entry/src/main/ets/theme/UsageFilterStrings.ets',
   'entry/src/main/ets/theme/WorkbenchSwarmStrings.ets',
   'entry/src/main/ets/theme/WorkflowStrings.ets',
+  'entry/src/main/ets/theme/WorktreeStrings.ets',
 ]
 
 /** The files of upstream's text, under apps/harmonyos. */
@@ -248,6 +251,12 @@ for (const [key, en, zh] of [
 for (const [table, key, en, zh] of [
   ['HostAdminStrings', 'computerUseAccessibility', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['HostAdminStrings', 'computerUseScreenRecording', MAC_SCREEN.en, MAC_SCREEN.zh],
+  [
+    'HostAdminStrings',
+    'hostRemoveConfirm',
+    'Its cached sessions leave this device, and you will need to pair again to reconnect. Sessions and settings stay safe on this computer.',
+    '本机缓存的会话将被清除，重新连接需要再次配对。这台电脑上的会话与设置均不受影响。',
+  ],
   ['RequestStrings', 'setupStepAccessibility', `Allow ${MAC_CONTROL.en}`, `允许${MAC_CONTROL.zh}`],
   ['RequestStrings', 'setupStepScreenRecording', `Allow ${MAC_SCREEN.en}`, `允许${MAC_SCREEN.zh}`],
   // Worded as the desktop's agentPicker.noModelSourcesDesc in composer.json.
@@ -267,19 +276,13 @@ for (const [key, zh] of [
   ['providersEmptyTitle', '尚未添加模型服务商'],
   ['providersEmptyBody', '先在这台电脑上添加模型服务商，再前往各智能体设置中选择要使用的服务商。'],
   ['providersImported', '已导入模型服务商'],
-  [
-    'providersCodexResponsesHint',
-    'Codex 使用自定义模型服务商时需要配置 OpenAI Responses 接口地址。',
-  ],
-  [
-    'providersUsedInFooter',
-    '模型服务商只负责提供端点、密钥与模型目录；请在各智能体详情页选择要使用的服务商。',
-  ],
+  ['providersSaveUnread', '没有保存：没能从电脑上读到这个服务商（{error}）'],
+  ['providersSaveModelGone', '没有保存：这个服务商里已经没有 {model}。'],
+  ['providersSaveModelExists', '没有添加：这个服务商里已经有 {model}。'],
   ['providersRemoveConfirmTitle', '移除模型服务商？'],
   ['providersWizardTitle', '添加模型服务商'],
   ['providersAdd', '添加服务商'],
   ['providersUsedInSection', '正在使用此服务商的智能体'],
-  ['providersUsedInNone', '当前没有智能体选择此服务商。'],
   ['providersFinish', '创建服务商'],
   ['providersNamePlaceholder', '服务商名称'],
 ]) {
@@ -357,8 +360,8 @@ function escapeJsString(value, quote) {
 const DECL = /^(?:export\s+)?const\s+(\w+)\b[^=]*=\s*([{[ ])/gm
 
 function tableMode(name) {
-  if (/^(?:EN|OVERVIEW_EN)(?:_|$)/.test(name)) return 'en'
-  if (/^(?:ZH|OVERVIEW_ZH)(?:_|$)/.test(name)) return 'zh'
+  if (name === 'en' || /^(?:EN|OVERVIEW_EN)(?:_|$)/.test(name)) return 'en'
+  if (name === 'zh' || /^(?:ZH|OVERVIEW_ZH)(?:_|$)/.test(name)) return 'zh'
   if (name === 'HELP_FAQ_ITEMS' || name === 'APP_ICON_CATALOG') return 'bilingual'
   return null
 }

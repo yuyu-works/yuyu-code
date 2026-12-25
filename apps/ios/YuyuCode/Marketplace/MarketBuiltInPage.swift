@@ -22,7 +22,7 @@ struct MarketBuiltInPage: View {
     .deskForm()
     .navigationTitle(Text("Built into Kettu"))
     .navigationBarTitleDisplayMode(.inline)
-    .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
+    .marketSheets(model, $sheet)
     .alert(
       "Couldn't update Kettu's server",
       isPresented: Binding(get: { kettuError != nil }, set: { if !$0 { kettuError = nil } })
@@ -50,18 +50,13 @@ struct MarketBuiltInPage: View {
             Text(verbatim: server.title)
               .font(Typography.scaled(16, .semibold, relativeTo: .callout))
               .foregroundStyle(Palette.ink)
-            HStack(spacing: 5) {
-              Circle()
-                .fill(server.running ? Palette.online : Palette.danger)
-                .frame(width: 7, height: 7)
-              Text(
-                server.running
-                  ? String(localized: "Running · \(server.tools.count) tools")
-                  : (server.error ?? String(localized: "Not running"))
-              )
-              .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(server.running ? Palette.ink3 : Palette.danger)
-            }
+            Text(
+              server.running
+                ? String(localized: "Running · \(server.tools.count) tools")
+                : (server.error ?? String(localized: "Not running"))
+            )
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(server.running ? Palette.ink3 : Palette.danger)
           }
         }
         .padding(.vertical, 4)
@@ -225,7 +220,7 @@ struct McpTerminalPage: View {
     .deskForm()
     .navigationTitle(Text("Terminal and apps"))
     .navigationBarTitleDisplayMode(.inline)
-    .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
+    .marketSheets(model, $sheet)
     .task {
       await McpLibrary.of(model.host).loadTerminal()
     }

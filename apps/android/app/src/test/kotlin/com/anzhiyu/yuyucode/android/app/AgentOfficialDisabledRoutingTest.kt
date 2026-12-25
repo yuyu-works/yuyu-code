@@ -97,7 +97,7 @@ class AgentOfficialDisabledRoutingTest {
                 "claude-code" to AgentProvidersConfig(officialDisabled = true),
                 "claude-code~work" to AgentProvidersConfig(officialDisabled = true),
                 "codex" to AgentProvidersConfig(officialDisabled = false),
-                "antigravity" to AgentProvidersConfig(officialDisabled = true),
+                "cursor" to AgentProvidersConfig(officialDisabled = true),
             ),
         )
 
@@ -105,7 +105,7 @@ class AgentOfficialDisabledRoutingTest {
         assertTrue(state.isOfficialDisabled("claude-code~work"))
         assertFalse(state.isOfficialDisabled("codex"))
         assertFalse(state.isOfficialDisabled("opencode"))
-        assertFalse(state.isOfficialDisabled("antigravity"))
+        assertFalse(state.isOfficialDisabled("cursor"))
     }
 
     @Test
@@ -201,7 +201,7 @@ class AgentOfficialDisabledRoutingTest {
         assertTrue(choices.none { it.value == "claude-sonnet-4-6" || it.value == "claude-opus-4-6" })
         val encodedChat = AgentProviderRouting.encodeProviderModelChoice(deepSeek.id, "deepseek-chat")
         assertTrue(choices.any { it.value == encodedChat })
-        assertEquals("DeepSeek V3 · DeepSeek", state.formatModelChoiceLabel("claude-code", encodedChat))
+        assertEquals("DeepSeek · DeepSeek V3", state.formatModelChoiceLabel("claude-code", encodedChat))
     }
 
     @Test

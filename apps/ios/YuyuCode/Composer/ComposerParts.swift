@@ -60,41 +60,10 @@ struct TrayConnectionBadge: View {
   /// In place of the signal's name.
   var words: String?
 
-  private var foreground: Color {
-    switch signal {
-    case .connecting: Palette.primaryInk
-    case .reconnecting: Palette.warning
-    case .offline: Palette.ink3
-    case .failed: Palette.danger
-    case .online: Palette.online
-    }
-  }
-
-  private var background: Color {
-    switch signal {
-    case .connecting: Palette.primaryBg
-    case .reconnecting: Palette.warningTint
-    case .offline: Palette.selected
-    case .failed: Palette.dangerTint
-    case .online: Palette.successTint
-    }
-  }
-
   var body: some View {
-    HStack(spacing: 6) {
-      ConnectionMark(signal: signal, size: 7)
-      Text(verbatim: words ?? signal.name)
-        .font(.system(size: 11.5, weight: .semibold))
-        .lineLimit(1)
-    }
-    .foregroundStyle(foreground)
-    .padding(.leading, 7)
-    .padding(.trailing, 8)
-    .frame(height: 22)
-    .background(background, in: Capsule())
-    .fixedSize()
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: words ?? signal.name))
+    Pill(Text(verbatim: words ?? signal.name), tone: signal.tone)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(verbatim: words ?? signal.name))
   }
 
   /// Connected, but slow to answer.
@@ -322,7 +291,7 @@ struct ModelChipLabel: View {
         Text("\(Text(verbatim: $0).fontWeight(.medium).foregroundStyle(Palette.ink)) \u{00B7} \(withProvider)")
       } ?? withProvider
     HStack(spacing: 6) {
-      OnlineMark(agentId: agentId, size: 16, online: online)
+      AgentMark(agentId, size: 16).opacity(online ? 1 : 0.45)
       if let speed, speed.isSelect, providerName == nil {
         ViewThatFits(in: .horizontal) {
           selectRow(modelName: modelName, speed: speed, effortName: effortName, ultra: ultra, compact: false)
@@ -421,10 +390,6 @@ enum ComposerOptions {
 
   static func activeSpeed(_ options: [ConfigOption]) -> ActiveSpeed? {
     options.activeSpeed
-  }
-
-  static func fastOn(_ options: [ConfigOption]) -> Bool {
-    options.activeSpeed != nil
   }
 
   /// The model button's VoiceOver label, naming the active provider, speed tier, and effort level while shown.

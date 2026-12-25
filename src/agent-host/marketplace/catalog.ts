@@ -13,6 +13,7 @@ import {
   type MarketSearch,
   type MarketServer,
 } from '@shared/marketplace'
+import { hostFetch } from '../network'
 import { JsonFile, type LogFn } from '../storage'
 import { LocalizedError, logText } from '../localized-error'
 import { catalogServer, REGISTRY_URL, type Listing } from './registry'
@@ -64,7 +65,7 @@ export const LISTINGS: Readonly<Record<string, Listing>> = {
   'com.neon/mcp': { official: true, title: 'Neon', prefixes: BEARER },
   'io.prisma/mcp': { official: true, brand: 'prisma', prefixes: BEARER },
   'io.github.ClickHouse/mcp-clickhouse': { official: true, brand: 'clickhouse' },
-  'io.github.PostHog/mcp': { official: true, brand: 'posthog', prefixes: BEARER },
+  'com.posthog/mcp': { official: true, brand: 'posthog' },
   'com.airtable/mcp': { official: true, brand: 'airtable', title: 'Airtable' },
   'com.zapier/mcp': { official: true },
   'net.todoist/mcp': { official: true, brand: 'todoist' },
@@ -202,7 +203,7 @@ export const SECTIONS: readonly { id: string; ids: readonly string[] }[] = [
       'io.github.timescale/pg-aiguide',
       'io.prisma/mcp',
       'io.github.ClickHouse/mcp-clickhouse',
-      'io.github.PostHog/mcp',
+      'com.posthog/mcp',
       'io.github.mongodb-js/mongodb-mcp-server',
       'com.planetscale/mcp',
       'io.github.motherduckdb/motherduck',
@@ -357,7 +358,7 @@ export function catalogSections(entries: Record<string, unknown>): CatalogSectio
   return SECTIONS.map((section) => ({
     id: section.id,
     items: section.ids.flatMap((id) => server(id) ?? []),
-  }))
+  })).filter((section) => section.items.length > 0)
 }
 
 export interface CatalogOptions {
@@ -376,7 +377,7 @@ export class MarketCatalogService {
   private readonly now: () => number
 
   constructor(private readonly options: CatalogOptions) {
-    this.fetch = options.fetch ?? fetch
+    this.fetch = options.fetch ?? hostFetch
     this.now = options.now ?? Date.now
   }
 

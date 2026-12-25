@@ -14,6 +14,7 @@
 import { ComponentContent } from '@kit.ArkUI';
 import type { HdsNavigationMenuContentOptions } from '@kit.UIDesignKit';
 import {
+  REVIEW_FILTER_MIN_ITEMS,
   formatWaitingDuration,
   resolveBatchPermissionTarget,
   resolveDefaultOverviewTab,
@@ -49,11 +50,14 @@ import {
   buildUnifiedReviewItems,
   filterReviewItems,
   groupUnifiedReviewItems,
+  reviewItemAnswerId,
   reviewItemIsMonoTitle,
+  reviewItemRevision,
   reviewItemSubtitle,
   reviewItemTagLabel,
   reviewItemTitle,
   reviewItemTone,
+  runningPanoramaLiveJobs,
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { PageTitleBar } from '../components/PageTitleBar';
@@ -92,11 +96,11 @@ function glassBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleO
 export struct OverviewPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
-  @ObjectLink @Watch('refreshReview') store: AppStore;
+  @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
-  @Prop isWide: boolean = false;
+  @Prop @Watch('selectFirstWhenWide') isWide: boolean = false;
   onBack: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
   onOpenTask?: (hostId: string, taskId: string) => void;
@@ -124,8 +128,9 @@ export struct OverviewPage {
   @State selecting: boolean = false;
   @State selectedBatchKeys: string[] = [];
   @State batchBusy: boolean = false;
+  private refreshTimer: number = -1;
   /** The computer whose items are listed, or null for all. */
-  private listedHostId: string | null = null;
+  private shownScope: string | null = null;
 
   aboutToAppear(): void {
     this.store.refreshPendingAsks();
@@ -134,9 +139,6 @@ export struct OverviewPage {
 
     this.refreshReview();
     this.activeTab = resolveDefaultOverviewTab(this.waitingCount());
-    if (this.isWide && this.review.length > 0) {
-      this.selectedKey = this.review[0].key;
-    }
 
     // Refresh recent session outputs for scoped hosts
     const scope = this.store.selectedHostId;
@@ -150,16 +152,39 @@ export struct OverviewPage {
     }
   }
 
+  aboutToDisappear(): void {
+    clearTimeout(this.refreshTimer);
+  }
+
+  /** Several changes made at once are read once. */
+  onStoreChanged(): void {
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout((): void => this.refreshReview(), 0);
+  }
+
   private refreshReview(): void {
     const hostId = this.store.selectedHostId;
-    this.review = buildUnifiedReviewItems(this.store, hostId, Date.now());
-    this.runningCount = buildPanoramaLiveJobs(this.store, hostId, this.lang()).length;
-    if (hostId === this.listedHostId) return;
-    // Another computer was chosen, here or in the sidebar, so the item open beside the list makes way unless listed.
-    this.listedHostId = hostId;
-    if (!this.review.some((item: UnifiedReviewItem): boolean => item.key === this.selectedKey)) {
-      this.selectedKey = this.review.length > 0 ? this.review[0].key : '';
+    const next = buildUnifiedReviewItems(this.store, hostId, Date.now());
+    const revision = (item: UnifiedReviewItem): string => reviewItemRevision(item, this.lang());
+    if (next.map(revision).join('\n') !== this.review.map(revision).join('\n')
+      || next.some((item: UnifiedReviewItem, i: number): boolean => item.unread !== this.review[i].unread)) {
+      this.review = next;
     }
+    const running = runningPanoramaLiveJobs(buildPanoramaLiveJobs(this.store, hostId, this.lang())).length;
+    if (running !== this.runningCount) this.runningCount = running;
+    if (hostId !== this.shownScope) {
+      // Another computer was chosen, here or in the sidebar, so the item open beside the list makes way unless listed.
+      this.shownScope = hostId;
+      if (!this.visibleReview().some((item: UnifiedReviewItem): boolean => item.key === this.selectedKey)) {
+        this.selectedKey = '';
+      }
+    }
+    this.selectFirstWhenWide();
+  }
+
+  /** Beside the list the page always shows an item; one that is gone says so until the user moves on. */
+  selectFirstWhenWide(): void {
+    if (this.isWide && this.selectedKey.length === 0) this.selectedKey = this.visibleReview()[0]?.key ?? '';
   }
 
   private teamRows(): TeamOverviewRow[] {
@@ -170,9 +195,9 @@ export struct OverviewPage {
     return this.review.length + this.teamRows().length;
   }
 
-  /** Compact filter capsules appear only when open review count > 3 */
+  /** Compact filter capsules appear only when enough items wait */
   private hasFilterBar(): boolean {
-    return this.waitingCount() > 3;
+    return this.waitingCount() >= REVIEW_FILTER_MIN_ITEMS;
   }
 
   /** The filter that is on. Without its bar there is none, so that it cannot hide the last few. */
@@ -180,8 +205,16 @@ export struct OverviewPage {
     return this.hasFilterBar() ? this.reviewFilter : 'all';
   }
 
-  private visibleItems(): UnifiedReviewItem[] {
+  private visibleReview(): UnifiedReviewItem[] {
     return filterReviewItems(this.review, this.activeFilter());
+  }
+
+  private pickFilter(kind: OverviewReviewFilter): void {
+    this.reviewFilter = kind;
+    if (kind !== 'team' && !this.visibleReview().some((item: UnifiedReviewItem): boolean => item.key === this.selectedKey)) {
+      this.selectedKey = '';
+      this.selectFirstWhenWide();
+    }
   }
 
   private visibleTeamRows(): TeamOverviewRow[] {
@@ -189,7 +222,7 @@ export struct OverviewPage {
   }
 
   private visibleIn(group: OverviewDecisionGroup): UnifiedReviewItem[] {
-    return this.visibleItems().filter((item: UnifiedReviewItem): boolean => item.group === group);
+    return this.visibleReview().filter((item: UnifiedReviewItem): boolean => item.group === group);
   }
 
   private countIn(group: ReviewGroup): number {
@@ -220,17 +253,6 @@ export struct OverviewPage {
 
   private hasBlocking(): boolean {
     return this.reviewCounts().blocking > 0;
-  }
-
-  /** Names all that a card shows of its item, since it is drawn anew only under another key. */
-  private cardKey(item: UnifiedReviewItem): string {
-    return [
-      item.key,
-      reviewItemTagLabel(item, this.lang()),
-      reviewItemTitle(item, this.lang()),
-      reviewItemSubtitle(item, true),
-      `${item.unread}:${item.deferred}:${item.batchEligible}:${item.askedAt}`,
-    ].join('\n');
   }
 
   private textStep(): number {
@@ -268,10 +290,14 @@ export struct OverviewPage {
     return this.palette.infoTint;
   }
 
+  private batchSelectionId(item: UnifiedReviewItem): string {
+    return `${item.key}${reviewItemAnswerId(item)}`;
+  }
+
   private safeBatchKeys(items: UnifiedReviewItem[]): string[] {
     const out: string[] = [];
     for (let i = 0; i < items.length; i++) {
-      if (items[i].batchEligible) out.push(items[i].key);
+      if (items[i].batchEligible) out.push(this.batchSelectionId(items[i]));
     }
     return out;
   }
@@ -284,10 +310,11 @@ export struct OverviewPage {
 
   private toggleBatchSelection(item: UnifiedReviewItem): void {
     if (!item.batchEligible) return;
-    if (this.selectedBatchKeys.includes(item.key)) {
-      this.selectedBatchKeys = this.selectedBatchKeys.filter((k: string): boolean => k !== item.key);
+    const id = this.batchSelectionId(item);
+    if (this.selectedBatchKeys.includes(id)) {
+      this.selectedBatchKeys = this.selectedBatchKeys.filter((k: string): boolean => k !== id);
     } else {
-      this.selectedBatchKeys = this.selectedBatchKeys.concat([item.key]);
+      this.selectedBatchKeys = this.selectedBatchKeys.concat([id]);
     }
   }
 
@@ -298,8 +325,11 @@ export struct OverviewPage {
     this.selectedBatchKeys = current.length === safe.length ? [] : safe;
   }
 
-  private async runBatchAction(mode: 'allow_once' | 'deny', items: UnifiedReviewItem[]): Promise<void> {
+  private async runBatchAction(mode: 'allow_once' | 'deny'): Promise<void> {
     if (this.batchBusy) return;
+    // Read just now, so a request that waits no longer is not answered.
+    this.refreshReview();
+    const items = this.visibleReview();
     const picked = new Set<string>(this.effectiveBatchKeys(items));
     if (picked.size === 0) return;
 
@@ -307,13 +337,14 @@ export struct OverviewPage {
     const byKey = new Map<string, UnifiedReviewItem>();
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
-      if (!picked.has(it.key) || it.needItem === undefined) continue;
+      if (!picked.has(this.batchSelectionId(it)) || it.needItem === undefined) continue;
       const t = resolveBatchPermissionTarget(
         it.key,
         it.needItem.sessionId,
         it.needItem.request,
         it.needItem.hostOnline,
         mode,
+        it.needItem.kind === 'bot_work',
       );
       if (t !== undefined) {
         targets.push(t);
@@ -385,7 +416,7 @@ export struct OverviewPage {
   private openMoreMenu(): void {
     const s = overviewStrings(this.lang());
     const scope = this.store.selectedHostId;
-    const safeCount = this.safeBatchKeys(this.review).length;
+    const safeCount = this.safeBatchKeys(this.visibleReview()).length;
     const unreadCount = this.store.unreadAgentInboxCount(scope);
     const reportsCount = this.store.archivableAgentInboxReportsCount(scope);
     const items: MenuElement[] = [];
@@ -395,7 +426,7 @@ export struct OverviewPage {
         value: s.menuBatchSelect,
         action: (): void => {
           this.selecting = true;
-          this.selectedBatchKeys = this.safeBatchKeys(this.review);
+          this.selectedBatchKeys = this.safeBatchKeys(this.visibleReview());
         },
       });
     }
@@ -502,7 +533,7 @@ export struct OverviewPage {
       Stack({ alignContent: Alignment.End }) {
         PageTitleBar({
           title: this.selecting
-            ? fmtOverviewCount(overviewStrings(this.lang()).queueBatchSelected, this.effectiveBatchKeys(this.review).length)
+            ? fmtOverviewCount(overviewStrings(this.lang()).queueBatchSelected, this.effectiveBatchKeys(this.visibleReview()).length)
             : overviewStrings(this.lang()).title,
           subtitle: this.selecting ? '' : this.subtitleSummary(this.waitingCount(), this.runningCount),
           backLabel: this.selecting ? overviewStrings(this.lang()).queueCancelBatch : this.strings.back,
@@ -658,12 +689,16 @@ export struct OverviewPage {
         .fontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Regular)
         .fontColor(this.activeTab === tab ? this.palette.ink : this.palette.ink3)
-        .maxLines(1);
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1);
       if (tab === 'review' && this.waitingCount() > 0) {
         Text(this.waitingCount() > 99 ? '99+' : `${this.waitingCount()}`)
           .fontSize(scaledFont(11, this.textStep()))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.hasBlocking() ? '#FFFFFF' : this.palette.ink2)
+          .maxLines(1)
+          .flexShrink(0)
           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
           .borderRadius(999)
           .backgroundColor(this.hasBlocking() ? this.palette.attDot : this.palette.subtle);
@@ -671,6 +706,7 @@ export struct OverviewPage {
     }
     .layoutWeight(1)
     .height(32)
+    .padding({ left: 6, right: 6 })
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
     .borderRadius(9)
@@ -705,6 +741,7 @@ export struct OverviewPage {
           OverviewDetailPage({
             store: this.store,
             rowId: this.selectedKey,
+            filter: this.activeFilter() === 'team' ? 'all' : this.activeFilter(),
             hostScope: this.store.selectedHostId,
             topInset: 0,
             bottomInset: this.bottomInset,
@@ -757,7 +794,7 @@ export struct OverviewPage {
 
         if (this.waitingCount() === 0) {
           this.ReviewCaughtUpEmpty();
-        } else if (this.visibleItems().length === 0 && this.visibleTeamRows().length === 0) {
+        } else if (this.visibleReview().length === 0 && this.visibleTeamRows().length === 0) {
           Column({ space: 8 }) {
             Text(overviewStrings(this.lang()).queueEmptyFiltered)
               .fontSize(scaledFont(13.5, this.textStep()))
@@ -806,25 +843,25 @@ export struct OverviewPage {
   @Builder
   private FilterCapsule(kind: OverviewReviewFilter, label: string) {
     // The one that is on stays once nothing is left under it.
-    if (this.reviewFilter === kind || this.countUnder(kind) > 0) {
+    if (this.activeFilter() === kind || this.countUnder(kind) > 0) {
       Row({ space: 4 }) {
         Text(label)
           .fontSize(scaledFont(12.5, this.textStep()))
-          .fontWeight(this.reviewFilter === kind ? FontWeight.Medium : FontWeight.Regular)
-          .fontColor(this.reviewFilter === kind ? this.palette.onFill : this.palette.ink2);
+          .fontWeight(this.activeFilter() === kind ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.activeFilter() === kind ? this.palette.onFill : this.palette.ink2);
         Text(`${this.countUnder(kind)}`)
           .fontSize(scaledFont(11.5, this.textStep()))
-          .fontColor(this.reviewFilter === kind ? this.palette.onFill : this.palette.ink3)
-          .opacity(this.reviewFilter === kind ? 0.85 : 1);
+          .fontColor(this.activeFilter() === kind ? this.palette.onFill : this.palette.ink3)
+          .opacity(this.activeFilter() === kind ? 0.85 : 1);
       }
       .padding({ left: 11, right: 10, top: 5, bottom: 5 })
       .borderRadius(999)
-      .backgroundColor(this.reviewFilter === kind ? this.palette.inkFill : this.palette.card)
+      .backgroundColor(this.activeFilter() === kind ? this.palette.inkFill : this.palette.card)
       .border({
-        width: this.reviewFilter === kind ? 0 : 0.5,
+        width: this.activeFilter() === kind ? 0 : 0.5,
         color: this.palette.line,
       })
-      .onClick((): void => { this.reviewFilter = kind; });
+      .onClick((): void => { this.pickFilter(kind); });
     }
   }
 
@@ -862,7 +899,7 @@ export struct OverviewPage {
             ForEach(
               this.visibleIn('blocking'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
-              (item: UnifiedReviewItem): string => this.cardKey(item),
+              (item: UnifiedReviewItem): string => `${reviewItemRevision(item, this.lang())}:${item.unread}`,
             );
           }
           .width('100%')
@@ -875,7 +912,7 @@ export struct OverviewPage {
             ForEach(
               this.visibleIn('delivery'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
-              (item: UnifiedReviewItem): string => this.cardKey(item),
+              (item: UnifiedReviewItem): string => `${reviewItemRevision(item, this.lang())}:${item.unread}`,
             );
           }
           .width('100%')
@@ -888,7 +925,7 @@ export struct OverviewPage {
             ForEach(
               this.visibleIn('failure'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
-              (item: UnifiedReviewItem): string => this.cardKey(item),
+              (item: UnifiedReviewItem): string => `${reviewItemRevision(item, this.lang())}:${item.unread}`,
             );
           }
           .width('100%')
@@ -899,9 +936,9 @@ export struct OverviewPage {
       .padding({ left: 14, right: 14, top: 10, bottom: this.bottomInset + 88 })
       .alignItems(HorizontalAlign.Start);
     }
+    .align(Alignment.Top)
     .width('100%')
     .layoutWeight(1)
-    .align(Alignment.Top)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring);
   }
@@ -918,12 +955,12 @@ export struct OverviewPage {
         .fontSize(scaledFont(12.5, this.textStep()))
         .fontColor(this.palette.faint);
       Blank();
-      if (group === 'blocking' && this.selecting && this.safeBatchKeys(this.visibleItems()).length > 0) {
+      if (group === 'blocking' && this.selecting && this.safeBatchKeys(this.visibleReview()).length > 0) {
         Text(overviewStrings(this.lang()).queueSelectAllSafe)
           .fontSize(scaledFont(12.5, this.textStep()))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.control)
-          .onClick((): void => this.toggleSelectAllSafe(this.visibleItems()));
+          .onClick((): void => this.toggleSelectAllSafe(this.visibleReview()));
       }
     }
     .width('100%')
@@ -940,17 +977,17 @@ export struct OverviewPage {
       if (this.selecting) {
         if (item.batchEligible) {
           Stack({ alignContent: Alignment.Center }) {
-            if (this.selectedBatchKeys.includes(item.key)) {
+            if (this.selectedBatchKeys.includes(this.batchSelectionId(item))) {
               YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
             }
           }
           .width(20)
           .height(20)
           .borderRadius(10)
-          .backgroundColor(this.selectedBatchKeys.includes(item.key) ? this.palette.control : 'transparent')
+          .backgroundColor(this.selectedBatchKeys.includes(this.batchSelectionId(item)) ? this.palette.control : 'transparent')
           .border({
             width: 1.5,
-            color: this.selectedBatchKeys.includes(item.key) ? this.palette.control : this.palette.lineStrong,
+            color: this.selectedBatchKeys.includes(this.batchSelectionId(item)) ? this.palette.control : this.palette.lineStrong,
           });
         } else {
           Column()
@@ -1004,8 +1041,8 @@ export struct OverviewPage {
           .fontWeight(FontWeight.Medium)
           .fontFamily(reviewItemIsMonoTitle(item, this.lang()) ? MONO_FONT_FAMILY : undefined)
           .fontColor(this.palette.ink)
-          // A batch answers from here, so what it may allow is whole.
-          .maxLines(this.selecting && item.batchEligible ? 500 : 2)
+          // A request that can be allowed from the list is never cut.
+          .maxLines(item.batchEligible ? 500 : 2)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
 
         // Subtitle metadata
@@ -1050,6 +1087,7 @@ export struct OverviewPage {
       this.store.botById(item.botRequest.hostId, item.botRequest.botId) !== undefined) {
       BotAvatarView({
         avatar: this.store.botById(item.botRequest.hostId, item.botRequest.botId)!.avatar,
+        customImageUrl: this.store.botAvatarUrl(item.botRequest.hostId, item.botRequest.botId),
         avatarSize: 32,
         status: 'needs_you',
         fallbackName: this.store.botById(item.botRequest.hostId, item.botRequest.botId)!.name,
@@ -1066,6 +1104,7 @@ export struct OverviewPage {
       this.store.botById(item.hostId, item.inboxItem.botId) !== undefined) {
       BotAvatarView({
         avatar: this.store.botById(item.hostId, item.inboxItem.botId)!.avatar,
+        customImageUrl: this.store.botAvatarUrl(item.hostId, item.inboxItem.botId),
         avatarSize: 32,
         status: 'idle',
         fallbackName: this.store.botById(item.hostId, item.inboxItem.botId)!.name,
@@ -1192,7 +1231,7 @@ export struct OverviewPage {
 
   @Builder
   private BatchActionBar() {
-    if (this.effectiveBatchKeys(this.visibleItems()).length > 0) {
+    if (this.effectiveBatchKeys(this.visibleReview()).length > 0) {
       Row({ space: 10 }) {
         Text(overviewStrings(this.lang()).queueBatchDenyAll)
           .fontSize(scaledFont(13.5, this.textStep()))
@@ -1204,7 +1243,7 @@ export struct OverviewPage {
           .borderRadius(12)
           .backgroundColor(this.palette.dangerTint)
           .opacity(this.batchBusy ? 0.5 : 1)
-          .onClick((): void => { void this.runBatchAction('deny', this.visibleItems()); });
+          .onClick((): void => { void this.runBatchAction('deny'); });
 
         Text(overviewStrings(this.lang()).queueBatchAllowAll)
           .fontSize(scaledFont(13.5, this.textStep()))
@@ -1216,7 +1255,7 @@ export struct OverviewPage {
           .borderRadius(12)
           .backgroundColor(this.palette.control)
           .opacity(this.batchBusy ? 0.5 : 1)
-          .onClick((): void => { void this.runBatchAction('allow_once', this.visibleItems()); });
+          .onClick((): void => { void this.runBatchAction('allow_once'); });
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 10, bottom: 10 })

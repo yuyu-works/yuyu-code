@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MEDIA_LIMITS } from '@shared/plugin-media'
 import { pageActionFields } from '@shared/plugin-pages'
+import { randomId } from '@shared/random-id'
 import type {
   PageNode,
   PageParams,
@@ -374,10 +375,7 @@ export function usePluginPage(
         values: extra.values,
       })
       const cursor = extra.next ? state.data.next : undefined
-      const actionId =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? `act_${crypto.randomUUID().replace(/-/g, '')}`
-          : `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
+      const actionId = `act_${randomId().replace(/-/g, '')}`
       void hostAt(hostId, 'plugins.pageAction', {
         pluginId,
         instance: id,

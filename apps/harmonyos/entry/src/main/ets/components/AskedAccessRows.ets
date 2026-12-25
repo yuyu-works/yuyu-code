@@ -2,7 +2,7 @@
 // haven't seen; or a warning where the computer doesn't say. Nothing for a permission that asks for
 // no more than its title and command say.
 
-import { askedAccess, asksForAccess, hostMessage, hostMessageText } from '@yuyu/kit';
+import { ASKED_ACCESS_FOLD_LIMIT, askedAccess, asksForAccess, hostMessage, hostMessageText, permissionOpenKey, visibleText } from '@yuyu/kit';
 import type { PermissionRequest } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -18,22 +18,37 @@ export function showsAskedAccess(permission: PermissionRequest, lang: AppLanguag
 
 @Component
 export struct AskedAccessRows {
-  @Prop permission: PermissionRequest;
+  @Prop @Watch('onPermissionChanged') permission: PermissionRequest;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  @Prop expanded: boolean = false;
+  onExpandedChange?: (expanded: boolean) => void;
   @State private showsAll: boolean = false;
+  private lastKey: string = '';
+
+  private onPermissionChanged(): void {
+    const key = permissionOpenKey(this.permission);
+    if (key !== this.lastKey) {
+      this.lastKey = key;
+      this.showsAll = false;
+    }
+  }
+
+  private isExpanded(): boolean {
+    return this.expanded || this.showsAll;
+  }
 
   private rows(): string[] {
     return askedAccess(this.permission, this.lang);
   }
 
   private folds(): boolean {
-    return this.rows().length > 6;
+    return this.rows().length > ASKED_ACCESS_FOLD_LIMIT;
   }
 
   private shownRows(): string[] {
-    return this.folds() && !this.showsAll ? this.rows().slice(0, 5) : this.rows();
+    return this.folds() && !this.isExpanded() ? this.rows().slice(0, 5) : this.rows();
   }
 
   /** Codex's request for access alone has this for its title already. */
@@ -56,7 +71,7 @@ export struct AskedAccessRows {
             if (index > 0) {
               Divider().color(this.palette.line).strokeWidth(0.5);
             }
-            Text(row)
+            Text(visibleText(row))
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontColor(this.palette.ink)
               .width('100%')
@@ -69,13 +84,17 @@ export struct AskedAccessRows {
         .borderRadius(11);
 
         if (this.folds()) {
-          Text(this.showsAll ? sessionStrings(this.lang).showLess
+          Text(this.isExpanded() ? sessionStrings(this.lang).showLess
             : yuyuUiCopy(this.lang).showAllCount.replace('{n}', String(this.rows().length)))
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control)
             .padding({ top: 2, bottom: 2 })
-            .onClick((): void => { this.showsAll = !this.showsAll; });
+            .onClick((): void => {
+              const next = !this.isExpanded();
+              this.showsAll = next;
+              this.onExpandedChange?.(next);
+            });
         }
       }
       .width('100%')

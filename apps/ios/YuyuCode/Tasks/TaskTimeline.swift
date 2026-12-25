@@ -301,7 +301,7 @@ struct TaskRoundCard: View {
           .lineLimit(1)
         Spacer(minLength: 4)
         TimelineView(.periodic(from: .now, by: round.endedAt == nil ? 15 : 3600)) { context in
-          if let took = TaskWords.short(round, now: context.date) {
+          if let took = TaskWords.short(round, now: host.clock.hostTime(context.date)) {
             Text(took).font(.system(size: 12.5)).foregroundStyle(Palette.ink3).monospacedDigit().fixedSize()
           }
         }
@@ -322,12 +322,15 @@ struct TaskRoundCard: View {
     let step = view.workflow.steps.first { $0.id == round.stepId }
     let outcome = step?.outcomes.first { $0.name == round.outcome }
     if let outcome, round.state == .done, view.workflow.isBack(from: round.stepId, outcome) {
-      Pill(Text(outcome.name), tone: .warn)
+      Pill(Text(TaskWords.outcome(view, round.stepId, outcome.name)), tone: .warn)
     } else if reviewedBack != nil {
       Pill(Text("Sent back"), tone: .warn)
     } else {
       switch round.state {
-      case .done, .picking: Pill(Text(round.outcome ?? String(localized: "Done")), tone: .ok)
+      case .done, .picking:
+        Pill(
+          Text(round.outcome.map { TaskWords.outcome(view, round.stepId, $0) } ?? String(localized: "Done")),
+          tone: .ok)
       case .stopped: Pill(Text("Stopped"))
       case .stuck: Pill(Text("Stuck"), tone: .bad)
       default: Pill(Text("Running"), tone: .blue)
@@ -351,8 +354,8 @@ private struct TaskPickingLine: View {
   }
 }
 
-/// An ended task: what it delivered, its pull requests, documents, files and links and its
-/// branch, then each step with how often it was sent back, its rounds and their time.
+/// An ended task: the worktrees it left on disk, what it delivered, its pull requests, documents,
+/// files and links and its branch, then each step with how often it was sent back, its rounds and their time.
 private struct TaskEndedSummary: View {
   let view: TaskView
   let model: TaskPageModel
@@ -362,10 +365,16 @@ private struct TaskEndedSummary: View {
 
   private var delivered: [TaskDeliveryEntry.Deliverable] { view.deliverables ?? [] }
 
+  private var kept: [TaskKeptWorktree] { view.keptWorktrees ?? [] }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
+      if !kept.isEmpty {
+        SectionTitle(text: TaskWords.kept(kept.count), count: nil) {}.padding(.top, -16)
+        TaskKeptWorktrees(kept: kept, connected: host.state.isConnected, remove: actions.removeWorktree)
+      }
       if !delivered.isEmpty || view.branch != nil {
-        SectionTitle("Delivered").padding(.top, -16)
+        SectionTitle("Delivered").padding(.top, kept.isEmpty ? -16 : 0)
         TaskDeliverableRows(deliverables: delivered, branch: view.branch, host: host) { artifactId, _ in
           if let round = view.rounds.last(where: { $0.document?.artifactId == artifactId }) {
             actions.openDocument(round.id)
@@ -379,7 +388,7 @@ private struct TaskEndedSummary: View {
       SectionTitle(text: Text("Steps"), count: view.workflow.steps.count) {
         if let total { Text(total).fontWeight(.regular).lineLimit(1) }
       }
-      .padding(.top, delivered.isEmpty && view.branch == nil ? -16 : 0)
+      .padding(.top, kept.isEmpty && delivered.isEmpty && view.branch == nil ? -16 : 0)
       ForEach(view.workflow.steps) { step in
         stepRow(step)
       }

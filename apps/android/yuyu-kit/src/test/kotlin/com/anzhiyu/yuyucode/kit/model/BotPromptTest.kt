@@ -56,6 +56,13 @@ class BotPromptTest {
     }
 
     @Test
+    fun `a routine that goes by its id adds nothing to the name of the Bot`() {
+        val message = entry(routine.replace("Daily triage", "r-0123456789ab"))
+        val prompt = message.botPrompt("first", SessionOrigin.ROUTINE, owner)
+        assertEquals(BotPrompt("Issues", "Label issues.\n\nKeep duplicates."), prompt)
+    }
+
+    @Test
     fun `channel keeps the external message after repeated legacy context blocks`() {
         val legacy = "<kettu-bot-context>Private context</kettu-bot-context>\n\n"
         val message = entry(legacy + legacy + channel, sender)

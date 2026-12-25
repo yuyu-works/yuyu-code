@@ -1,8 +1,9 @@
+import { pluginCallerId } from '@shared/plugin-caller'
 import { gateFor, type AccessTier } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type { HostThemeSummary } from '@shared/host-control'
-import type { CommunityDirectory, CommunityListing } from '@shared/market-community'
+import type { CommunityDirectory, CommunityItem, CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { BuiltinSkillInfo, CatalogSkill, MarketSkill } from '@shared/marketplace'
 import type { InstalledYuyuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
@@ -127,6 +128,7 @@ function createHarness(
     skillCatalog?: CatalogSkill[]
     inspectPlan?: (source: PluginPlan['source']) => PluginPlan
     decision?: ExtensionAnswer['decision']
+    noSessionCard?: boolean
     agents?: AgentStatus[]
   } = {},
 ) {
@@ -202,6 +204,10 @@ function createHarness(
       plugins.push(installed)
       return installed
     },
+    startPlugin: async () => 'started',
+    pluginLogs: () => [],
+    pluginView: async () => ({ ok: false, error: { code: 'not_found' } }),
+    pluginAction: async () => ({ ok: false, error: { code: 'not_found' } }),
     discardPlugin: (token) => {
       discarded.push(token)
       plans.delete(token)
@@ -244,6 +250,7 @@ function createHarness(
           }
         : null,
     }),
+    releaseLocalSkill: async () => {},
     addSkill: async (source) => {
       if (source.kind === 'catalog') {
         const name = source.id.split(':')[1] ?? 'pdf'
@@ -340,6 +347,8 @@ function createHarness(
       options.agents ?? [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
     directAccess: () => options.directAccess ?? true,
     gate: (_sessionId, action) => gateFor(options.tier ?? 'ask', action),
+    fullAccess: () => options.tier === 'full',
+    pluginChanges: async () => [],
     isBotWork: () => options.isBotWork ?? false,
     approvePluginWorkflows: async (call, workflowIds) => {
       workflowCalls.push({ call, workflowIds })
@@ -360,6 +369,7 @@ function createHarness(
       return `rec-${recorded.length}`
     },
     ask: (_sid, ask) => {
+      if (options.noSessionCard) return null
       const entry = { ask }
       asked.push(entry)
       const decision = options.decision ?? 'confirm'
@@ -481,6 +491,65 @@ describe('ExtensionTools: search_marketplace & list_extensions', () => {
     })
     const mcp = sc2.items.find((i) => i.kind === 'mcp')
     expect(mcp?.note).toContain('add_mcp_server')
+  })
+
+  it('tells what a Marketplace plugin says it runs, and never guesses content only', async () => {
+    const said: [string, Partial<CommunityItem>, string][] = [
+      ['script in adds', { adds: [{ label: 'script', items: [] }] }, 'sandbox-script'],
+      ['tier 2', { runtimeTier: 2 }, 'sandbox-script'],
+      [
+        'script beside servers',
+        { adds: ['servers', 'script'].map((label) => ({ label, items: ['x'] })) },
+        'sandbox-script',
+      ],
+      [
+        'script despite tier 1',
+        { runtimeTier: 1, adds: [{ label: 'script', items: ['network'] }] },
+        'sandbox-script',
+      ],
+      [
+        'native in adds',
+        { adds: ['script', 'native'].map((label) => ({ label, items: ['darwin arm64'] })) },
+        'native-tier3',
+      ],
+      ['tier 3', { runtimeTier: 3 }, 'native-tier3'],
+      ['servers', { adds: [{ label: 'servers', items: ['notes'] }] }, 'includes-mcp'],
+      ['tier 1', { runtimeTier: 1 }, 'content-only'],
+      ['nothing', {}, 'unknown'],
+      ['skills alone', { adds: [{ label: 'skills', items: ['pdf'] }] }, 'unknown'],
+    ]
+    const h = createHarness({
+      directory: {
+        signedIn: false,
+        items: said.map(([name, says], index) => ({
+          id: `abcdefgh2${index}`,
+          handle: 'made-up',
+          slug: `plugin-${index}`,
+          name,
+          kind: 'agent-plugin',
+          description: 'Made up',
+          visibility: 'public',
+          official: false,
+          version: '1.0.0',
+          installs: 1,
+          updatedAt: '2026-12-14T00:00:00Z',
+          ...says,
+        })),
+        next: null,
+        yours: [],
+        error: null,
+      },
+    })
+    const res = await h.tools.call(CALLER, SEARCH_MARKETPLACE, { kind: 'plugin', limit: 30 })
+    const { items } = res.structuredContent as {
+      items: { title: string; riskSummary: string; note?: string }[]
+    }
+    expect(Object.fromEntries(items.map((item) => [item.title, item.riskSummary]))).toEqual(
+      Object.fromEntries(said.map(([name, , risk]) => [name, risk])),
+    )
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toMatch(/nothing by .*\(plugin, community, unknown, not installed\)/)
+    expect(text.match(/install card shows what it may do/g)).toHaveLength(2)
   })
 
   it('lists installed plugins, skills, and themes without exposing secret values', async () => {
@@ -742,6 +811,58 @@ describe('ExtensionTools: install_extension security matrix', () => {
     })
     expect(local.isError).toBeUndefined()
     expect(h.asked).toHaveLength(2)
+    expect(h.recorded).toHaveLength(0)
+  })
+
+  it('adds no skill for a plugin that the user would be asked about', async () => {
+    const h = createHarness({
+      tier: 'full',
+      listings: {
+        [SKILL_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: SKILL_ID, kind: 'skill', official: false }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    for (const from of [
+      { source: 'https://github.com/acme/skills/tree/main/my-skill' },
+      { source: '/tmp/my-local-skill' },
+      { id: SKILL_ID },
+    ]) {
+      const input = { kind: 'skill', ...from }
+      const refused = await h.tools.call(plugin, INSTALL_EXTENSION, input)
+      expect(refused.isError, JSON.stringify(from)).toBe(true)
+      expect(JSON.stringify(refused.content)).toContain('Only they add it')
+    }
+    expect(h.recorded).toHaveLength(0)
+    expect(h.asked).toHaveLength(0)
+  })
+
+  it('takes a plugin for no other kind, which would get around its card', async () => {
+    const h = createHarness({
+      tier: 'full',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    for (const caller of [CALLER, plugin]) {
+      for (const kind of ['skill', 'theme']) {
+        const refused = await h.tools.call(caller, INSTALL_EXTENSION, { kind, id: PLUGIN_ID })
+        expect(refused.isError, kind).toBe(true)
+        expect(JSON.stringify(refused.content)).toContain(`not a ${kind}`)
+      }
+    }
     expect(h.recorded).toHaveLength(0)
   })
 
@@ -1095,6 +1216,28 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.discarded).toContain('tok-dup')
     expect(h.asked).toHaveLength(0)
     expect(h.recorded).toHaveLength(0)
+  })
+
+  it('asks before it loads a folder again, with nothing to undo', async () => {
+    const h = createHarness({
+      directAccess: true,
+      decision: 'confirm',
+      inspectPlan: (source) => ({
+        token: 'tok-again',
+        source,
+        contents: makeContents(),
+        replaces: 'p111111111111',
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'plugin',
+      source: '/plugins/demo',
+    })
+    expect(res.isError).toBeFalsy()
+    expect(h.asked).toHaveLength(1)
+    expect(h.asked[0]?.settled?.restore ?? []).toEqual([])
   })
 })
 
@@ -1653,4 +1796,39 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
       expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(!isBotWork)
     },
   )
+
+  it('never bypasses confirmation cards for plugin callers even in Full access or directAccess', async () => {
+    const pluginCaller = { sessionId: pluginCallerId('p111111111111', 1), project: '/repo' }
+    const existingSkill: MarketSkill = {
+      id: 'kettu:sk1',
+      name: 'helper-skill',
+      description: 'Helps.',
+      source: 'kettu',
+      origin: '@yuyu-works/helper-skill',
+      version: '1.0.0',
+      agents: 'all',
+      on: true,
+    }
+    const h = createHarness({
+      directAccess: true,
+      tier: 'full',
+      noSessionCard: true,
+      skills: [existingSkill],
+    })
+
+    const switched = await h.tools.call(pluginCaller, SWITCH_EXTENSION, {
+      changes: [{ kind: 'skill', id: existingSkill.id, enabled: false }],
+    })
+    expect(switched.isError).toBe(true)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getSkills()[0]!.on).toBe(true)
+
+    const installed = await h.tools.call(pluginCaller, INSTALL_EXTENSION, {
+      kind: 'skill',
+      source: 'https://github.com/acme/skills/tree/main/my-skill',
+    })
+    expect(installed.isError).toBe(true)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(false)
+  })
 })

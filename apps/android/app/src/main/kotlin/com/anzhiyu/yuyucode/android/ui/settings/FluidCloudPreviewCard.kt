@@ -46,8 +46,6 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
-import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
-import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -883,18 +881,9 @@ private fun ReadinessTrail(
     badLabel: String,
 ) {
     val colors = Palette.colors
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        ConnectionStatusDot(
-            state = if (ok) HostLinkVisual.Online else HostLinkVisual.Failed,
-            size = 7.dp,
-        )
-        Text(
-            text = if (ok) okLabel else badLabel,
-            style = YuyuType.facts,
-            color = if (ok) colors.ink2 else colors.danger,
-        )
-    }
+    Text(
+        text = if (ok) okLabel else badLabel,
+        style = YuyuType.facts,
+        color = if (ok) colors.ink2 else colors.danger,
+    )
 }

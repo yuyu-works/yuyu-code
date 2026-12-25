@@ -70,6 +70,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
@@ -88,6 +89,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.filesText
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.files.GitStatusBadge
 import com.anzhiyu.yuyucode.android.ui.files.highlightSingleLine
@@ -119,7 +121,10 @@ import com.anzhiyu.yuyucode.kit.model.ChangedFile
 import com.anzhiyu.yuyucode.kit.model.CommitDetails
 import com.anzhiyu.yuyucode.kit.model.CommitSummary
 import com.anzhiyu.yuyucode.kit.model.DiffLine
+import com.anzhiyu.yuyucode.kit.model.DIFF_LINE_BATCH_SIZE
 import com.anzhiyu.yuyucode.kit.model.FileDiff
+import com.anzhiyu.yuyucode.kit.model.FileDiffPreview
+import com.anzhiyu.yuyucode.kit.model.FileDiffTooLargeReason
 import com.anzhiyu.yuyucode.kit.model.FilePath
 import com.anzhiyu.yuyucode.kit.model.GitHubCLIState
 import com.anzhiyu.yuyucode.kit.model.GitJourneyStep
@@ -509,7 +514,7 @@ fun ChangesPanelScreen(
                                         },
                                     )
                                     Text(
-                                        text = YuyuStrings.tf("%lld files", files.size),
+                                        text = filesText(files.size),
                                         style = YuyuType.rowTitle.copy(fontWeight = FontWeight.Medium),
                                         color = colors.ink,
                                     )
@@ -996,7 +1001,9 @@ fun DiffViewerScreen(
     var currentPath by remember(host.id, projectPath, filePath) { mutableStateOf(filePath) }
     var allChangedFiles by remember(host.id, projectPath) { mutableStateOf<List<ChangedFile>>(emptyList()) }
     var fileDiff by remember(host.id, projectPath, currentPath) { mutableStateOf<FileDiff?>(null) }
+    var diffPreview by remember(host.id, projectPath, currentPath) { mutableStateOf<FileDiffPreview?>(null) }
     var lineDiff by remember(host.id, projectPath, currentPath) { mutableStateOf<LineDiff?>(null) }
+    var visibleLineLimit by remember(host.id, projectPath, currentPath) { mutableStateOf(DIFF_LINE_BATCH_SIZE) }
     var loading by remember(host.id, projectPath, currentPath) { mutableStateOf(true) }
     var errorText by remember(host.id, projectPath, currentPath) { mutableStateOf<String?>(null) }
     val expandedGaps = remember(currentPath) { mutableStateMapOf<Int, Boolean>() }
@@ -1008,15 +1015,20 @@ fun DiffViewerScreen(
     suspend fun loadDiff(path: String) {
         loading = true
         errorText = null
-        runCatching {
+        runCatchingActive {
             val raw = host.client.fileDiff(projectPath, path, oldPath = null)
+            val resolved = withContext(Dispatchers.Default) { raw.resolvePreview() }
             fileDiff = raw
-            if (!raw.binary && !raw.tooLarge) {
-                lineDiff = withContext(Dispatchers.Default) {
-                    LineDiff.compute(raw.oldText, raw.newText, context = 3)
+            diffPreview = resolved
+            visibleLineLimit = DIFF_LINE_BATCH_SIZE
+            lineDiff = when (resolved) {
+                is FileDiffPreview.Patch -> resolved.diff
+                is FileDiffPreview.Full -> withContext(Dispatchers.Default) {
+                    LineDiff.compute(resolved.oldText, resolved.newText, context = 3)
                 }
-            } else {
-                lineDiff = null
+                FileDiffPreview.Binary,
+                is FileDiffPreview.TooLarge,
+                -> null
             }
         }.onFailure { err ->
             errorText = err.message ?: YuyuStrings.t("Couldn't load diff")
@@ -1129,6 +1141,7 @@ fun DiffViewerScreen(
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         }
 
+        val activePreview = diffPreview
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1149,15 +1162,18 @@ fun DiffViewerScreen(
                     }
                 }
             }
-            fileDiff?.binary == true -> {
+            activePreview is FileDiffPreview.Binary || fileDiff?.binary == true -> {
                 Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Text(text = YuyuStrings.t("A binary file's change is not shown."), style = YuyuType.body, color = colors.ink3)
                 }
             }
-            fileDiff?.tooLarge == true -> {
+            activePreview is FileDiffPreview.TooLarge -> {
+                val message = remember(activePreview.reason, langVersion) {
+                    fileDiffTooLargeMessage(activePreview.reason)
+                }
                 Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        text = YuyuStrings.t("One side of this change is over 1 MB, so it is only described here."),
+                        text = message,
                         style = YuyuType.body,
                         color = colors.ink3,
                     )
@@ -1170,56 +1186,117 @@ fun DiffViewerScreen(
             }
             else -> {
                 val hScroll = rememberScrollState()
-                val gutterW = remember(diff.lines.size) {
-                    diff.lines.size.coerceAtLeast(1).toString().length.coerceAtLeast(3)
+                val gutterW = remember(diff) {
+                    diff.maxLineNumber.coerceAtLeast(diff.lines.size).coerceAtLeast(1).toString().length.coerceAtLeast(3)
                 }
-                SelectionContainer {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.codeBlock)
-                            .horizontalScroll(hScroll),
-                        contentPadding = PaddingValues(vertical = 8.dp),
-                    ) {
-                        diff.hunks.forEachIndexed { hunkIdx, hunk ->
-                            val gap = diff.gapBefore(hunkIdx)
-                            if (!gap.isEmpty()) {
-                                if (expandedGaps[hunkIdx] == true) {
-                                    items(gap.toList(), key = { "gap_${hunkIdx}_$it" }) { idx ->
-                                        DiffCodeLineRow(diff.lines[idx], gutterW, language)
+                val isPartialPatch = activePreview is FileDiffPreview.Patch
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (isPartialPatch) {
+                        val partialNotice = remember(langVersion) { fileDiffPartialPatchNotice() }
+                        Text(
+                            text = partialNotice,
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.subtle)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                    }
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(colors.codeBlock)
+                                .horizontalScroll(hScroll),
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                        ) {
+                            var emittedLines = 0
+                            var totalEligibleLines = 0
+                            diff.hunks.forEachIndexed { hunkIdx, hunk ->
+                                val gap = diff.gapBefore(hunkIdx)
+                                if (!gap.isEmpty()) {
+                                    if (expandedGaps[hunkIdx] == true) {
+                                        val gapCount = gap.last - gap.first + 1
+                                        totalEligibleLines += gapCount
+                                        val takeCount = (visibleLineLimit - emittedLines).coerceIn(0, gapCount)
+                                        if (takeCount > 0) {
+                                            val startIdx = gap.first
+                                            items(count = takeCount, key = { off -> "gap_${hunkIdx}_${startIdx + off}" }) { off ->
+                                                DiffCodeLineRow(diff.lines[startIdx + off], gutterW, language)
+                                            }
+                                            emittedLines += takeCount
+                                        }
+                                    } else if (emittedLines < visibleLineLimit) {
+                                        item(key = "gap_btn_$hunkIdx") {
+                                            DiffGapRow(
+                                                hiddenCount = gap.last - gap.first + 1,
+                                                onExpand = { expandedGaps[hunkIdx] = true },
+                                            )
+                                        }
+                                        item(key = "hunk_hdr_$hunkIdx") {
+                                            DiffHunkHeaderRow(header = hunk.header)
+                                        }
                                     }
-                                } else {
-                                    item(key = "gap_btn_$hunkIdx") {
-                                        DiffGapRow(
-                                            hiddenCount = gap.last - gap.first + 1,
-                                            onExpand = { expandedGaps[hunkIdx] = true },
-                                        )
-                                    }
+                                } else if (emittedLines < visibleLineLimit) {
                                     item(key = "hunk_hdr_$hunkIdx") {
                                         DiffHunkHeaderRow(header = hunk.header)
                                     }
                                 }
-                            } else {
-                                item(key = "hunk_hdr_$hunkIdx") {
-                                    DiffHunkHeaderRow(header = hunk.header)
+                                val hunkCount = hunk.endExclusive - hunk.start
+                                totalEligibleLines += hunkCount
+                                val takeCount = (visibleLineLimit - emittedLines).coerceIn(0, hunkCount)
+                                if (takeCount > 0) {
+                                    val startIdx = hunk.start
+                                    items(count = takeCount, key = { off -> "hunk_${hunkIdx}_${startIdx + off}" }) { off ->
+                                        DiffCodeLineRow(diff.lines[startIdx + off], gutterW, language)
+                                    }
+                                    emittedLines += takeCount
                                 }
                             }
-                            items(hunk.range.toList(), key = { "hunk_${hunkIdx}_$it" }) { idx ->
-                                DiffCodeLineRow(diff.lines[idx], gutterW, language)
-                            }
-                        }
-                        val tailGap = diff.trailingGap
-                        if (!tailGap.isEmpty()) {
-                            if (expandedGaps[-1] == true) {
-                                items(tailGap.toList(), key = { "tail_$it" }) { idx ->
-                                    DiffCodeLineRow(diff.lines[idx], gutterW, language)
+                            val tailGap = diff.trailingGap
+                            if (!tailGap.isEmpty()) {
+                                if (expandedGaps[-1] == true) {
+                                    val tailCount = tailGap.last - tailGap.first + 1
+                                    totalEligibleLines += tailCount
+                                    val takeCount = (visibleLineLimit - emittedLines).coerceIn(0, tailCount)
+                                    if (takeCount > 0) {
+                                        val startIdx = tailGap.first
+                                        items(count = takeCount, key = { off -> "tail_${startIdx + off}" }) { off ->
+                                            DiffCodeLineRow(diff.lines[startIdx + off], gutterW, language)
+                                        }
+                                        emittedLines += takeCount
+                                    }
+                                } else if (emittedLines < visibleLineLimit) {
+                                    item(key = "tail_gap_btn") {
+                                        DiffGapRow(
+                                            hiddenCount = tailGap.last - tailGap.first + 1,
+                                            onExpand = { expandedGaps[-1] = true },
+                                        )
+                                    }
                                 }
-                            } else {
-                                item(key = "tail_gap_btn") {
-                                    DiffGapRow(
-                                        hiddenCount = tailGap.last - tailGap.first + 1,
-                                        onExpand = { expandedGaps[-1] = true },
-                                    )
+                            }
+                            val remaining = totalEligibleLines - emittedLines
+                            if (remaining > 0) {
+                                item(key = "show_more_lines") {
+                                    val moreLabel = remember(remaining, langVersion) {
+                                        fileDiffShowMoreLinesLabel(remaining)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(colors.subtle)
+                                            .clickable { visibleLineLimit += DIFF_LINE_BATCH_SIZE }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = moreLabel,
+                                            style = YuyuType.buttonSmall,
+                                            color = colors.control,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1790,7 +1867,11 @@ private fun BranchCommitTreeCard(
             ) {
                 Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(colors.faint))
                 Text(
-                    text = YuyuStrings.tf("%lld new commits on %@", behind, remoteName),
+                    text = if (behind == 1) {
+                        YuyuStrings.tf("1 new commit on %@", remoteName)
+                    } else {
+                        YuyuStrings.tf("%lld new commits on %@", behind, remoteName)
+                    },
                     style = YuyuType.facts,
                     color = colors.ink3,
                     modifier = Modifier.weight(1f),
@@ -2766,51 +2847,105 @@ private fun DiffCodeLineRow(
         highlightSingleLine(line.text, language, colors)
     }
 
-    Row(
-        modifier = Modifier
-            .background(rowBg)
-            .padding(end = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(20.dp)
-                .background(edgeColor),
-        )
-        Text(
-            text = (line.oldNumber?.toString() ?: "").padStart(gutterDigits, ' '),
-            fontFamily = YuyuMonoFont,
-            fontSize = 10.5.sp,
-            color = colors.faint,
-            textAlign = TextAlign.End,
-            modifier = Modifier.padding(start = 5.dp, end = 5.dp),
-        )
-        Text(
-            text = (line.newNumber?.toString() ?: "").padStart(gutterDigits, ' '),
-            fontFamily = YuyuMonoFont,
-            fontSize = 10.5.sp,
-            color = colors.faint,
-            textAlign = TextAlign.End,
-            modifier = Modifier.padding(end = 6.dp),
-        )
-        Text(
-            text = sign,
-            fontFamily = YuyuMonoFont,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (line.kind == DiffLine.Kind.CONTEXT) colors.faint else edgeColor,
-            modifier = Modifier.padding(end = 6.dp),
-        )
-        Text(
-            text = highlighted,
-            style = YuyuType.code,
-            color = colors.ink,
-            softWrap = false,
-            maxLines = 1,
-        )
+    Column(modifier = Modifier.background(rowBg)) {
+        Row(
+            modifier = Modifier.padding(end = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(20.dp)
+                    .background(edgeColor),
+            )
+            Text(
+                text = (line.oldNumber?.toString() ?: "").padStart(gutterDigits, ' '),
+                fontFamily = YuyuMonoFont,
+                fontSize = 10.5.sp,
+                color = colors.faint,
+                textAlign = TextAlign.End,
+                modifier = Modifier.padding(start = 5.dp, end = 5.dp),
+            )
+            Text(
+                text = (line.newNumber?.toString() ?: "").padStart(gutterDigits, ' '),
+                fontFamily = YuyuMonoFont,
+                fontSize = 10.5.sp,
+                color = colors.faint,
+                textAlign = TextAlign.End,
+                modifier = Modifier.padding(end = 6.dp),
+            )
+            Text(
+                text = sign,
+                fontFamily = YuyuMonoFont,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (line.kind == DiffLine.Kind.CONTEXT) colors.faint else edgeColor,
+                modifier = Modifier.padding(end = 6.dp),
+            )
+            Text(
+                text = highlighted,
+                style = YuyuType.code,
+                color = colors.ink,
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+        if (line.noNewlineAtEndOfFile) {
+            Row(
+                modifier = Modifier.padding(end = 20.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(16.dp)
+                        .background(edgeColor),
+                )
+                Text(
+                    text = "".padStart(gutterDigits, ' '),
+                    fontFamily = YuyuMonoFont,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier.padding(start = 5.dp, end = 5.dp),
+                )
+                Text(
+                    text = "".padStart(gutterDigits, ' '),
+                    fontFamily = YuyuMonoFont,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+                Text(
+                    text = " ",
+                    fontFamily = YuyuMonoFont,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+                Text(
+                    text = "\\ No newline at end of file",
+                    fontFamily = YuyuMonoFont,
+                    fontSize = 10.5.sp,
+                    color = colors.faint,
+                    softWrap = false,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
+
+internal fun fileDiffTooLargeMessage(reason: FileDiffTooLargeReason): String = when (reason) {
+    FileDiffTooLargeReason.DIFF_TOO_LARGE ->
+        if (YuyuStrings.isChinese()) "本次改动超过 256 KB 预览上限。" else "The diff exceeds the 256 KB preview limit."
+    FileDiffTooLargeReason.LONG_LINES ->
+        if (YuyuStrings.isChinese()) "此更改包含超过 4,000 字符的超长单行（如压缩文件）。" else "This change includes lines over 4,000 characters, such as a minified file."
+    FileDiffTooLargeReason.FILE_TOO_LARGE ->
+        YuyuStrings.t("One side of this change is over 1 MB, so it is only described here.")
+}
+
+internal fun fileDiffPartialPatchNotice(): String =
+    if (YuyuStrings.isChinese()) "文件超过 1 MB，仅展示变更片段。" else "File exceeds 1 MB — showing changed hunks only."
+
+internal fun fileDiffShowMoreLinesLabel(remaining: Int): String =
+    if (YuyuStrings.isChinese()) "显示更多（剩余 $remaining 行）" else "Show more ($remaining lines left)"
 
 // ============================================================================
 // Git Copy & Formatting Helpers (aligned with iOS GitWords.swift)
@@ -2831,7 +2966,7 @@ private fun journeyStepLabel(label: GitJourneyStep.Label): String = when (label)
 
 private fun journeyStepNote(note: GitJourneyStep.Note?): String = when (note) {
     null -> ""
-    is GitJourneyStep.Note.Files -> YuyuStrings.tf("%lld files", note.count)
+    is GitJourneyStep.Note.Files -> filesText(note.count)
     is GitJourneyStep.Note.Commits -> YuyuStrings.tf("%lld commits", note.count)
     GitJourneyStep.Note.Published -> YuyuStrings.t("Published")
     GitJourneyStep.Note.NotPublished -> YuyuStrings.t("Not published")
@@ -2859,7 +2994,11 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
     return when (step.kind) {
         GitNextStep.Kind.CONFLICTS -> {
             val title = if (step.operation != null) {
-                YuyuStrings.tf("%@ stopped on %lld conflicting files", opName, v.count)
+                if (v.count == 1) {
+                    YuyuStrings.tf("%@ stopped on 1 conflicting file", opName)
+                } else {
+                    YuyuStrings.tf("%@ stopped on %lld conflicting files", opName, v.count)
+                }
             } else {
                 YuyuStrings.tf("%lld files have conflicts", v.count)
             }
@@ -2911,9 +3050,18 @@ private fun nextStepWords(step: GitNextStep, status: GitStatus): Pair<String, St
             val note = when (step.variant) {
                 "pr" -> YuyuStrings.t("Push first, then open a pull request.")
                 "updatesPr" -> YuyuStrings.tf("Pull request #%lld updates with the push.", v.number)
-                else -> YuyuStrings.t("They are only on this computer.")
+                else -> if (v.count == 1) {
+                    YuyuStrings.t("It is only on this computer.")
+                } else {
+                    YuyuStrings.t("They are only on this computer.")
+                }
             }
-            YuyuStrings.tf("Push %lld commits to %@", v.count, v.remote) to note
+            val title = if (v.count == 1) {
+                YuyuStrings.tf("Push 1 commit to %@", v.remote)
+            } else {
+                YuyuStrings.tf("Push %lld commits to %@", v.count, v.remote)
+            }
+            title to note
         }
         GitNextStep.Kind.PUBLISH_BRANCH -> {
             YuyuStrings.tf("Publish the branch to %@", v.remote) to

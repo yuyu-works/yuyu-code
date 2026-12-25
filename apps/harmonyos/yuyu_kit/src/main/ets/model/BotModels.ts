@@ -253,6 +253,7 @@ export interface BotAvatarCrop {
 
 export type BotAvatarKind = 'preset' | 'monogram' | 'image' | 'pack';
 
+/** Whether a pack picture stands on a colored tile or fills it. */
 export type BotAvatarPackMode = 'tinted' | 'fullBleed';
 
 /** The picture a pack drew for each state, where it drew one. */
@@ -286,6 +287,7 @@ export interface BotAvatar {
   set?: string;
   outfit?: string;
   text?: string;
+  /** Picture in the Bot's folder on its computer: the upload, or the still one of a pack avatar. */
   file?: string;
   crop?: BotAvatarCrop;
   pack?: BotAvatarPack;
@@ -304,6 +306,14 @@ export function botPackPicture(avatar: BotAvatar, status: BotStatus | ''): strin
   if (status === 'needs_you') own = files?.needs;
   if (status === 'paused') own = files?.paused;
   return own ?? avatar.file ?? '';
+}
+
+/**
+ * What a row shows of a Bot besides its state. It belongs in the key of every list of Bots: a row
+ * whose key stays the same keeps the name and avatar it was first drawn with.
+ */
+export function botFaceKey(bot: BotView): string {
+  return `${JSON.stringify(bot.avatar)}:${bot.name}`;
 }
 
 export function defaultBotAvatar(): BotAvatar {
@@ -861,6 +871,17 @@ export interface BotHandoffEntry {
   workspace?: boolean;
 }
 
+export type BotToolKind = 'skill' | 'mcp';
+
+export interface BotToolItem {
+  kind: BotToolKind;
+  id: string;
+  name: string;
+  title?: string;
+  source: string;
+  via?: 'computer' | 'self';
+}
+
 export type BotChangeAction = 'create' | 'update' | 'delete' | 'role_edit';
 export type BotChangeDecision = 'confirm' | 'decline';
 
@@ -879,6 +900,11 @@ export interface BotChangeCardFields {
   limits: BotLimits;
   roleMarkdown?: string;
   keepSessions?: boolean;
+  ownTools?: BotToolItem[];
+  installedTools?: boolean;
+  showWorkInProjects?: boolean;
+  unassignedTargetPolicy?: string;
+  targetMode?: string;
 }
 
 export type BotChangeOutcomeKind = 'done' | 'declined' | 'expired' | 'ended' | 'failed';
@@ -901,6 +927,7 @@ export interface BotChangeEntry {
   outcome?: BotChangeOutcome;
   deviceName?: string;
   after?: string;
+  hasUnlistedChanges?: boolean;
 }
 
 export interface BotDispatchTargetOption {

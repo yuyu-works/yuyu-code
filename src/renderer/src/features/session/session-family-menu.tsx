@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import { GlideList } from '@renderer/components/glide-list'
 import {
   Alert02Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -33,7 +33,9 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { setFamilyFinishedExpanded, useViewStore } from '@renderer/stores/view'
+import { useHeaderChip } from './header-chip'
 import { SUBAGENT_ICON } from './subagent/icon'
 import { BackgroundDots, TurnDots } from './turn-dots'
 import {
@@ -101,6 +103,7 @@ export function SessionFamilyMenu({
   variant: 'crumb' | 'chip'
 }) {
   const { t } = useTranslation('session')
+  const chip = useHeaderChip()
   const [open, setOpen] = useState(false)
 
   const parent = family.parent
@@ -114,6 +117,26 @@ export function SessionFamilyMenu({
     triggerSummary.tone === 'running' ||
     triggerSummary.tone === 'background' ||
     triggerSummary.tone === 'error'
+  // Only what asks for the user is written out; otherwise the dot says it beside the count.
+  const asks = triggerSummary.tone === 'waiting' || triggerSummary.tone === 'error'
+  const count = !asks
+    ? String(triggerSummary.totalCount)
+    : triggerSummary.showSubduedTotal
+      ? t('sessionFamily.memberCount', { count: triggerSummary.totalCount })
+      : undefined
+  const chipIcon = (size = 14) => (
+    <span aria-hidden className="ks-chip__icon">
+      <Icon icon={SUBAGENT_ICON} size={size} />
+      {hasActiveChipTone && (
+        <span
+          data-kettu-slot="status-dot"
+          data-status={triggerSummary.tone}
+          className="ks-chip__dot"
+          data-tone={triggerSummary.tone}
+        />
+      )}
+    </span>
+  )
   const triggerLabel = parent
     ? t('sessionFamily.triggerChild', { title: parentTitle, count: family.members.length })
     : hasActiveChipTone
@@ -154,44 +177,43 @@ export function SessionFamilyMenu({
         </span>
       </Button>
     ) : (
-      <button
-        type="button"
-        aria-label={triggerLabel}
-        title={triggerLabel}
-        data-testid="session-family-trigger"
-        className={cn(
-          'ks-chip ks-family-chip',
-          triggerSummary.tone === 'waiting' && 'ks-family-chip--waiting',
-          triggerSummary.tone === 'error' && 'ks-family-chip--error',
-        )}
-      >
-        <span aria-hidden className="ks-chip__icon">
-          <Icon icon={SUBAGENT_ICON} size={14} />
-          {hasActiveChipTone && (
-            <span
-              data-kettu-slot="status-dot"
-              data-status={triggerSummary.tone}
-              className="ks-chip__dot"
-              data-tone={triggerSummary.tone}
-            />
+      chip(
+        <button
+          type="button"
+          aria-label={triggerLabel}
+          title={triggerLabel}
+          data-testid="session-family-trigger"
+          className={cn(
+            'ks-chip ks-family-chip',
+            triggerSummary.tone === 'waiting' && 'ks-family-chip--waiting',
+            triggerSummary.tone === 'error' && 'ks-family-chip--error',
           )}
-        </span>
-        {/* Only what asks for the user is written out; otherwise the dot says it beside the count. */}
-        {triggerSummary.tone === 'waiting' || triggerSummary.tone === 'error' ? (
-          <>
-            <span className="ks-chip__text">{chipText}</span>
-            {triggerSummary.showSubduedTotal && (
-              <span aria-hidden className="ks-chip__dim tabular">
-                {t('sessionFamily.memberCount', { count: triggerSummary.totalCount })}
-              </span>
-            )}
-          </>
-        ) : (
-          <span aria-hidden className="ks-chip__num tabular">
-            {triggerSummary.totalCount}
-          </span>
-        )}
-      </button>
+        >
+          {chipIcon()}
+          {asks ? (
+            <>
+              <span className="ks-chip__text">{chipText}</span>
+              {count && (
+                <span aria-hidden className="ks-chip__dim tabular">
+                  {count}
+                </span>
+              )}
+            </>
+          ) : (
+            <span aria-hidden className="ks-chip__num tabular">
+              {count}
+            </span>
+          )}
+        </button>,
+        {
+          id: 'family',
+          label: triggerLabel,
+          tone: hasActiveChipTone ? triggerSummary.tone : undefined,
+          text: asks ? chipText : undefined,
+          count,
+        },
+        chipIcon,
+      )
     )
 
   return (
@@ -201,7 +223,7 @@ export function SessionFamilyMenu({
         <PopoverContent
           align={variant === 'chip' ? 'end' : 'start'}
           sideOffset={8}
-          className="ks-family-pop w-[368px] max-w-[min(400px,calc(100vw-24px))] gap-0 overflow-hidden p-0"
+          className="ks-family-pop w-[calc(368px*var(--ui-scale))] max-w-[min(400px*var(--ui-scale),calc(100vw-24px))] gap-0 overflow-hidden p-0"
         >
           {open && <SessionFamilyPopoverContent family={family} onClose={() => setOpen(false)} />}
         </PopoverContent>
@@ -228,6 +250,7 @@ export function SessionFamilyPopoverContent({
   initialFilterQuery?: string
 }) {
   const { t } = useTranslation('session')
+  const keptPage = useKeptPage(family.current.id)
   const tokenUnit = useTokenUnit()
   const finishedPanelId = useId()
   const parentId = family.root.id
@@ -277,7 +300,7 @@ export function SessionFamilyPopoverContent({
   }
 
   const handleArchiveAll = async () => {
-    if (archiving) return
+    if (pageIsKept(family.current.id) || archiving) return
     setArchiving(true)
     try {
       const excludeIds = currentAndAncestorIds(family)
@@ -330,8 +353,8 @@ export function SessionFamilyPopoverContent({
           },
         },
         skippedForTerminals > 0
-          ? { icon: Archive01Icon, tone: 'warning' }
-          : { icon: Archive01Icon },
+          ? { icon: Archive03Icon, tone: 'warning' }
+          : { icon: Archive03Icon },
       )
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -516,14 +539,14 @@ export function SessionFamilyPopoverContent({
                 <button
                   type="button"
                   className="ks-family__finished-archive"
-                  disabled={archiving}
+                  disabled={keptPage || archiving}
                   data-testid="session-family-archive-all"
                   onClick={() => void handleArchiveAll()}
                 >
                   {archiving ? (
                     <Spinner className="size-3" />
                   ) : (
-                    <Icon icon={Archive01Icon} size={12} />
+                    <Icon icon={Archive03Icon} size={12} />
                   )}
                   <span>{t('sessionFamily.finished.archiveAll')}</span>
                 </button>

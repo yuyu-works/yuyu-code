@@ -6,6 +6,7 @@
 
 import {
   formatMemoryLayerList,
+  groupPluginAllowances,
   listPluginPermissions,
   pickMemoryBackendText,
   pickPluginText,
@@ -16,6 +17,7 @@ import {
 import type {
   InstalledYuyuPlugin,
   MemoryLayer,
+  PluginAllowanceRow,
   PluginPermission,
   PluginSetting,
   PluginSettingOption,
@@ -31,7 +33,16 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle, rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
+import {
+  yuyuPluginAllowsFrom,
+  yuyuPluginAllowsHeading,
+  yuyuPluginAllowsUnknown,
+  yuyuPluginHighRisk,
+  yuyuPluginNativeHeading,
+  yuyuPluginNativeNote,
+} from '../yuyu/YuyuMarketText';
 
 @Component
 export struct HostPluginsSettingsPage {
@@ -45,24 +56,32 @@ export struct HostPluginsSettingsPage {
   onOpenHostMemory: (hostId: string) => void = () => {};
 
   @State loading: boolean = true;
+  @State loadFailure: HostLoadFailure | null = null;
   @State checking: boolean = false;
   @State expandedPluginId: string = '';
   @State confirmUninstallId: string = '';
   @State secretDrafts: Record<string, string> = {};
   @State textDrafts: Record<string, string> = {};
+  private loadSeq: number = 0;
 
   aboutToAppear(): void {
     void this.load();
   }
 
   private async load(): Promise<void> {
+    const seq = ++this.loadSeq;
     this.loading = true;
+    this.loadFailure = null;
     try {
       await this.store.refreshHostPlugins(this.hostId);
-    } catch {
-      // Ignore error on older hosts.
+    } catch (err) {
+      if (seq === this.loadSeq) {
+        this.loadFailure = classifyHostLoadFailure(err);
+      }
     } finally {
-      this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loading = false;
+      }
     }
   }
 
@@ -255,24 +274,66 @@ export struct HostPluginsSettingsPage {
 
       Scroll() {
         Column({ space: 14 }) {
-          Button(this.checking ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).pluginsCheckUpdates)
-            .width('100%').height(40)
-            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink).backgroundColor(this.palette.card)
-            .border({ width: 0.5, color: this.palette.line }).borderRadius(12)
-            .enabled(!this.checking)
-            .onClick((): void => { void this.runCheckUpdates(); });
+          if (this.loadFailure?.kind !== 'older') {
+            Button(this.checking ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).pluginsCheckUpdates)
+              .width('100%').height(40)
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).borderRadius(12)
+              .enabled(!this.checking)
+              .onClick((): void => { void this.runCheckUpdates(); });
+          }
 
-          if (this.loading) {
+          if (this.loadFailure !== null) {
+            if (this.loadFailure.kind === 'older') {
+              Row({ space: 10 }) {
+                YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 });
+                Text(hostAdminStrings(this.strings.language).olderHostNotice)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink2)
+                  .layoutWeight(1);
+              }
+              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            } else {
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.dangerStrong });
+                  Text(hostSettingsLoadFailedTitle('plugins', this.strings.language))
+                    .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+                    .fontColor(this.palette.dangerStrong).layoutWeight(1);
+                }.width('100%');
+                Text(hostLoadFailureReason(this.loadFailure, this.strings.language, undefined, this.store.hostById(this.hostId)?.name))
+                  .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%');
+                Row() {
+                  Button(hostAdminStrings(this.strings.language).retry)
+                    .height(34).padding({ left: 14, right: 14 })
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink).backgroundColor(this.palette.card)
+                    .border({ width: 0.5, color: this.palette.line })
+                    .borderRadius(10)
+                    .enabled(!this.loading)
+                    .onClick((): void => { void this.load(); });
+                }.width('100%');
+              }
+              .alignItems(HorizontalAlign.Start).padding(14).borderRadius(14)
+              .backgroundColor(this.palette.dangerTint)
+              .border({ width: 0.5, color: this.palette.dangerBorder }).width('100%');
+            }
+          }
+
+          if (this.loading && this.plugins().length === 0) {
             Row() {
               TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
             }.padding({ top: 32 }).justifyContent(FlexAlign.Center).width('100%');
           } else if (this.plugins().length === 0) {
-            Text(hostAdminStrings(this.strings.language).pluginsEmpty)
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .padding({ top: 24 })
-              .width('100%');
+            if (this.loadFailure === null) {
+              Text(hostAdminStrings(this.strings.language).pluginsEmpty)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .padding({ top: 24 })
+                .width('100%');
+            }
           } else {
             ForEach(this.plugins(), (plugin: InstalledYuyuPlugin) => {
               Column({ space: 10 }) {
@@ -312,6 +373,90 @@ export struct HostPluginsSettingsPage {
                   Column({ space: 8 }) {
                     Text(`${hostAdminStrings(this.strings.language).pluginsUpdateHeld}${plugin.held.version ? ` (v${plugin.held.version})` : ''}`)
                       .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.warning);
+                    if (plugin.held.permissions.length > 0) {
+                      ForEach(listPluginPermissions(plugin.held.permissions), (perm: PluginPermission) => {
+                        Row({ space: 8 }) {
+                          Text(perm.raw)
+                            .fontSize(scaledFont(12, this.store.textSizeIndex))
+                            .fontFamily(MONO_FONT_FAMILY)
+                            .fontColor(this.riskColor(perm))
+                            .layoutWeight(1);
+                          if (perm.risk === 'high') {
+                            Text(yuyuPluginHighRisk(this.strings.language))
+                              .fontSize(scaledFont(11, this.store.textSizeIndex))
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(this.palette.dangerStrong)
+                              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                              .borderRadius(6)
+                              .backgroundColor(this.palette.dangerTint);
+                          }
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center);
+                      }, (perm: PluginPermission, idx: number): string => `settings-held-${perm.raw}-${idx}`);
+                    }
+                    if (plugin.held.allows !== undefined && plugin.held.allows.length > 0) {
+                      Column({ space: 4 }) {
+                        Text(yuyuPluginAllowsHeading(this.strings.language))
+                          .fontSize(scaledFont(12, this.store.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.ink3);
+                        ForEach(groupPluginAllowances(plugin.held.allows), (row: PluginAllowanceRow) => {
+                          Column({ space: 2 }) {
+                            Row({ space: 8 }) {
+                              Text(row.kind === 'unknown' ? yuyuPluginAllowsUnknown(this.strings.language) : row.what)
+                                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                                .fontFamily(row.kind === 'unknown' ? '' : MONO_FONT_FAMILY)
+                                .fontColor(row.high ? this.palette.dangerStrong : this.palette.ink2)
+                                .layoutWeight(1);
+                              if (row.high) {
+                                Text(yuyuPluginHighRisk(this.strings.language))
+                                  .fontSize(scaledFont(11, this.store.textSizeIndex))
+                                  .fontWeight(FontWeight.Medium)
+                                  .fontColor(this.palette.dangerStrong)
+                                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                                  .borderRadius(6)
+                                  .backgroundColor(this.palette.dangerTint);
+                              }
+                            }
+                            .width('100%');
+                            if (row.items.length > 0) {
+                              Text(yuyuPluginAllowsFrom(row.items.join(', '), this.strings.language))
+                                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                                .fontColor(this.palette.ink3);
+                            }
+                          }
+                          .width('100%')
+                          .alignItems(HorizontalAlign.Start);
+                        }, (row: PluginAllowanceRow, idx: number): string => `settings-held-allow-${row.kind}-${row.what}-${idx}`);
+                      }
+                      .width('100%')
+                      .alignItems(HorizontalAlign.Start);
+                    }
+                    if (plugin.held.native === true) {
+                      Column({ space: 2 }) {
+                        Row({ space: 8 }) {
+                          Text(yuyuPluginNativeHeading(this.strings.language))
+                            .fontSize(scaledFont(12, this.store.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.ink)
+                            .layoutWeight(1);
+                          Text(yuyuPluginHighRisk(this.strings.language))
+                            .fontSize(scaledFont(11, this.store.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.dangerStrong)
+                            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                            .borderRadius(6)
+                            .backgroundColor(this.palette.dangerTint);
+                        }
+                        .width('100%');
+                        Text(yuyuPluginNativeNote(this.strings.language))
+                          .fontSize(scaledFont(12, this.store.textSizeIndex))
+                          .fontColor(this.palette.dangerStrong);
+                      }
+                      .width('100%')
+                      .alignItems(HorizontalAlign.Start);
+                    }
                     if (this.confirmUninstallId === plugin.id &&
                     plugin.activeMemoryLayers !== undefined &&
                     plugin.activeMemoryLayers.length > 0) {
@@ -404,8 +549,20 @@ export struct HostPluginsSettingsPage {
                         Row({ space: 6 }) {
                           YuyuIcon({ icon: 'shield', iconSize: 13, tint: this.riskColor(perm) });
                           Text(perm.raw).fontSize(scaledFont(12, this.store.textSizeIndex))
-                            .fontFamily(MONO_FONT_FAMILY).fontColor(this.riskColor(perm));
+                            .fontFamily(MONO_FONT_FAMILY).fontColor(this.riskColor(perm))
+                            .layoutWeight(1);
+                          if (perm.risk === 'high') {
+                            Text(yuyuPluginHighRisk(this.strings.language))
+                              .fontSize(scaledFont(11, this.store.textSizeIndex))
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(this.palette.dangerStrong)
+                              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                              .borderRadius(6)
+                              .backgroundColor(this.palette.dangerTint);
+                          }
                         }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center);
                       }, (perm: PluginPermission): string => perm.raw);
                     }.alignItems(HorizontalAlign.Start).width('100%');
                   }
@@ -471,6 +628,7 @@ export struct HostPluginsSettingsPage {
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
         .width('100%');
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
     }

@@ -37,6 +37,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { SheetInput } from '@renderer/components/ui/themed-field'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { pageGlide } from '@renderer/lib/row-glide'
@@ -251,10 +252,10 @@ export function PermissionField({
                   appendRoot(draftPath)
                 }}
               >
-                <input
+                <SheetInput
                   autoFocus
                   type="text"
-                  className="ui-sg-input k-mono k-roots__input"
+                  className="k-mono k-roots__input"
                   value={draftPath}
                   placeholder={t('permission.readRoots.pathPlaceholder')}
                   aria-label={t('permission.readRoots.name')}
@@ -362,10 +363,10 @@ export function PermissionField({
                       className="flex items-center justify-between gap-3 py-1.5"
                     >
                       <span className="min-w-0">
-                        <span className="block text-[12.5px] font-medium text-primary">
+                        <span className="block text-[calc(12.5px*var(--ui-scale))] font-medium text-primary">
                           {t('permission.mode.followScope')}
                         </span>
-                        <span className="block text-[11px] text-tertiary">
+                        <span className="block text-[calc(11px*var(--ui-scale))] text-tertiary">
                           {t('permission.mode.followScopeDesc')}
                         </span>
                       </span>
@@ -392,13 +393,13 @@ export function PermissionField({
                             <span
                               className={
                                 opt.danger && !optionDisabled
-                                  ? 'block text-[12.5px] font-medium text-(--danger)'
-                                  : 'block text-[12.5px] font-medium text-primary'
+                                  ? 'block text-[calc(12.5px*var(--ui-scale))] font-medium text-(--danger)'
+                                  : 'block text-[calc(12.5px*var(--ui-scale))] font-medium text-primary'
                               }
                             >
                               {opt.label}
                             </span>
-                            <span className="block text-[11px] text-tertiary">
+                            <span className="block text-[calc(11px*var(--ui-scale))] text-tertiary">
                               {optionDisabled
                                 ? t('permission.mode.botOptionExceedsGrant')
                                 : opt.desc}
@@ -456,7 +457,7 @@ export function PermissionField({
       {botBound ? (
         <p className="ui-sg-hint">{t('permission.mode.botLimit')}</p>
       ) : (
-        caption && <p className="ui-sg-hint">{caption}</p>
+        caption && permissionMode === null && <p className="ui-sg-hint">{caption}</p>
       )}
     </>
   )

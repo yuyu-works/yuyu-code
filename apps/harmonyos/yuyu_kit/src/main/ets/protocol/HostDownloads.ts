@@ -84,6 +84,7 @@ export function findStreamPlaceholders(value: unknown): StreamPlaceholder[] {
 // 2. Chunked large JSON responses (`response.stream`) with optional raw deflate compression.
 export class HostDownloads {
   private active: Map<number, Download> = new Map();
+  private rawResponseHandlers: Map<number, (bytes: Uint8Array) => void> = new Map();
   private allocated: number = 0;
 
   private readonly deliver: (raw: string) => void;
@@ -278,6 +279,7 @@ export class HostDownloads {
       this.deliver(JSON.stringify({ type: 'response', id: item.request, result: resultObj }));
       return;
     }
+    const expectedRaw = this.rawResponseHandlers.has(item.request);
     try {
       let payload = finalBytes;
       if (item.deflated) {
@@ -287,16 +289,40 @@ export class HostDownloads {
         }
         const inflated = await this.compression.inflate(finalBytes, MAX_CHANNEL_MESSAGE);
         if (inflated === null) {
+          if (expectedRaw && !this.rawResponseHandlers.has(item.request)) return;
           this.fail(item.request, { code: 'stream', message: 'Response stream inflates past limit' });
           return;
         }
         payload = inflated;
       }
+      const rawHandler = this.rawResponseHandlers.get(item.request);
+      if (rawHandler !== undefined) {
+        this.rawResponseHandlers.delete(item.request);
+        rawHandler(payload);
+        return;
+      }
+      if (expectedRaw) {
+        return;
+      }
       const parsed: unknown = JSON.parse(await decodeChannelText(payload));
       this.deliver(JSON.stringify({ type: 'response', id: item.request, result: parsed }));
     } catch {
+      if (expectedRaw && !this.rawResponseHandlers.has(item.request)) return;
       this.fail(item.request, { code: 'stream', message: 'Malformed streamed response' });
     }
+  }
+
+  /** Delivers an inflated `response.stream` payload directly as raw UTF-8 bytes without JSON parsing. */
+  expectRawResponse(request: number, onBytes: (bytes: Uint8Array) => void): void {
+    this.rawResponseHandlers.set(request, onBytes);
+  }
+
+  clearRawResponse(request: number): void {
+    this.rawResponseHandlers.delete(request);
+  }
+
+  hasRawResponse(request: number): boolean {
+    return this.rawResponseHandlers.has(request);
   }
 
   rejectStream(stream: number): void {
@@ -304,6 +330,7 @@ export class HostDownloads {
   }
 
   cancelRequest(request: number): void {
+    this.rawResponseHandlers.delete(request);
     for (const [stream, item] of this.active) {
       if (item.request !== request) continue;
       this.active.delete(stream);
@@ -317,9 +344,11 @@ export class HostDownloads {
     for (let i = 0; i < keys.length; i++) {
       void this.end(keys[i], false);
     }
+    this.rawResponseHandlers.clear();
   }
 
   private fail(id: number, error?: StreamErrorPayload): void {
+    this.rawResponseHandlers.delete(id);
     const err = error ?? { code: 'download', message: 'File download failed' };
     this.deliver(JSON.stringify({ type: 'error', id, error: err }));
   }

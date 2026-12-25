@@ -14,12 +14,15 @@ import {
   isSlowWatchedMethod,
 } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import {
+  pendingActionDisconnectedText,
   pendingActionFailedText,
   pendingActionTimeoutText,
+  pendingErrorMessage,
   pendingSendingText,
   slowConnectionBannerText,
   slowConnectionShortText,
 } from '../main/ets/yuyu/YuyuPendingText.ts';
+import { openApp } from './app-store.mjs';
 
 function deferred() {
   let resolve;
@@ -305,7 +308,7 @@ test('HostSessions triggers slow-line banner callback on stalled user RPCs and c
   t.mock.timers.tick(SLOW_PING_MS);
   assert.deepEqual(slowEvents, [true, false, true]);
   client.close();
-  await assert.rejects(permPromise, /offline/);
+  await assert.rejects(permPromise, /host_restarted/);
   assert.deepEqual(slowEvents, [true, false, true, false]);
 });
 
@@ -322,6 +325,24 @@ test('pending and slow-connection copy provides both languages and stays outside
   assert.match(pendingActionFailedText('zh-CN'), /失败/);
   assert.equal(pendingSendingText('en'), 'Sending…');
   assert.equal(pendingSendingText('zh-CN'), '正在发送…');
+  assert.equal(pendingActionDisconnectedText('zh-CN'), '连接已断开，恢复后再试。');
+  assert.equal(pendingActionDisconnectedText('en'), 'The connection dropped. Try again once it reconnects.');
+  assert.equal(pendingErrorMessage(new Error('host_restarted'), false, 'zh-CN'), '连接已断开，恢复后再试。');
+  assert.equal(
+    pendingErrorMessage(new Error('host_restarted'), false, 'en'),
+    'The connection dropped. Try again once it reconnects.',
+  );
+  assert.equal(pendingErrorMessage(new Error('transport'), false, 'zh-CN'), '连接已断开，恢复后再试。');
+  assert.equal(
+    pendingErrorMessage(new Error('transport'), false, 'en'),
+    'The connection dropped. Try again once it reconnects.',
+  );
+  assert.equal(pendingErrorMessage(new Error('offline'), false, 'zh-CN'), pendingActionFailedText('zh-CN'));
+  assert.equal(pendingErrorMessage(new Error('offline'), false, 'en'), pendingActionFailedText('en'));
+  assert.equal(pendingErrorMessage(new Error('action_failed'), false, 'zh-CN'), pendingActionFailedText('zh-CN'));
+  assert.equal(pendingErrorMessage(new Error('action_failed'), false, 'en'), pendingActionFailedText('en'));
+  assert.equal(pendingErrorMessage(new Error('Permission denied'), false, 'en'), 'Permission denied');
+  assert.equal(pendingErrorMessage(new Error('host_restarted'), true, 'zh-CN'), pendingActionTimeoutText('zh-CN'));
 
   for (const upstreamFile of [
     '../main/ets/theme/SessionStrings.ets',
@@ -420,4 +441,71 @@ test('session and bot surfaces wire PendingActionTracker and slow-connection ban
   }
   const composerSrc = readFileSync(new URL('../main/ets/components/ComposerBar.ets', import.meta.url), 'utf8');
   assert.match(composerSrc, /SlowConnectionPill/, 'ComposerBar.ets should render SlowConnectionPill');
+});
+
+
+test('AppStore.resolvePermission disconnecting mid-flight surfaces localized disconnect copy instead of host_restarted', async (t) => {
+  const { store } = openApp();
+  const sent = [];
+  const client = new HostSessions(
+    'h1',
+    'Mac',
+    async (raw) => { sent.push(JSON.parse(raw)); },
+    (update) => store.receiveUpdate('h1', update),
+  );
+  store.clients.set('h1', client);
+  const tracker = new PendingActionTracker(() => {});
+  t.after(() => {
+    client.close();
+    tracker.dispose();
+  });
+
+  const shownZh = [];
+  const shownEn = [];
+  const pending = tracker.run(
+    'allow_once',
+    () => store.resolvePermission('h1/s1', 'req-1', 'allow_once'),
+    {
+      groupKey: 'approval:req-1',
+      onError: (err, timedOut) => {
+        shownZh.push(pendingErrorMessage(err, timedOut, 'zh-CN'));
+        shownEn.push(pendingErrorMessage(err, timedOut, 'en'));
+      },
+    },
+  );
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'permissions.respond');
+
+  // Simulate onDisconnect -> closeClient -> HostSessions.close() while the approval is in flight.
+  client.close();
+  const outcome = await pending;
+  assert.equal(outcome.status, 'failed');
+  assert.equal(outcome.error?.message, 'host_restarted');
+  assert.deepEqual(shownZh, ['连接已断开，恢复后再试。']);
+  assert.deepEqual(shownEn, ['The connection dropped. Try again once it reconnects.']);
+  assert.notEqual(shownZh[0], 'host_restarted');
+  assert.notEqual(shownEn[0], 'host_restarted');
+});
+
+test('AppStore.resolvePermissionWithReason returns raw host_restarted on mid-flight disconnect without mutating return contract', async (t) => {
+  const { store } = openApp();
+  const sent = [];
+  const client = new HostSessions(
+    'h1',
+    'Mac',
+    async (raw) => { sent.push(JSON.parse(raw)); },
+    (update) => store.receiveUpdate('h1', update),
+  );
+  store.clients.set('h1', client);
+  t.after(() => { client.close(); });
+
+  const pending = store.resolvePermissionWithReason('h1/s1', 'req-2', 'allow_once');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'permissions.respond');
+
+  client.close();
+  const reason = await pending;
+  assert.equal(reason, 'host_restarted');
+  assert.equal(pendingErrorMessage(new Error(reason), false, 'zh-CN'), '连接已断开，恢复后再试。');
+  assert.equal(pendingErrorMessage(new Error(reason), false, 'en'), 'The connection dropped. Try again once it reconnects.');
 });

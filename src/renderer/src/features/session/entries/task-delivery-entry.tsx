@@ -18,13 +18,15 @@ import { useTaskView } from '@renderer/features/tasks/use-task'
 import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
 import { runningFor } from '@renderer/lib/format'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { tooOldForTask } from '@renderer/lib/older-host'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { LOCAL_SCOPE, hostScope } from '@renderer/stores/host-scope'
 import { publishedStore, useMarketPublishing } from '@renderer/stores/market-published'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openTask } from '@renderer/stores/view'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -69,7 +71,7 @@ export const TaskDeliveryEntry = memo(function TaskDeliveryEntry({
         <button
           type="button"
           className="shrink-0 text-link hover:underline"
-          onClick={() => openTask(entry.taskId)}
+          onClick={() => openTaskOn(entry.taskId, hostId)}
         >
           {t('workflow.delivery.openTask')}
         </button>
@@ -123,6 +125,7 @@ function Written({
   agent: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { view } = useTaskView(entry.taskId)
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   const publishing = useMarketPublishing(publishedStore(hostId, scope.request))
@@ -132,6 +135,7 @@ function Written({
   const [error, setError] = useState<string | null>(null)
   const saved = !!view && entries.some((e) => e.hash === view.workflowHash)
   const run = async (kind: 'save' | 'publish') => {
+    if (pageIsKept(sessionId)) return
     setBusy(kind)
     setError(null)
     try {
@@ -142,7 +146,7 @@ function Written({
         await hostAt(hostId, 'tasks.publishWorkflow', { taskId: entry.taskId })
       }
     } catch (caught) {
-      setError(errorMessage(caught))
+      setError(errorMessage(tooOldForTask(caught)))
     } finally {
       setBusy(null)
     }
@@ -166,7 +170,7 @@ function Written({
         <Button
           size="sm"
           variant="outline"
-          disabled={saved || busy !== null}
+          disabled={kept || saved || busy !== null}
           onClick={() => void run('save')}
         >
           <Glyph icon={saved ? BookmarkCheck01Icon : Bookmark01Icon} size={14} />
@@ -176,7 +180,7 @@ function Written({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy !== null}
+            disabled={kept || busy !== null}
             onClick={() => void run('publish')}
           >
             <Glyph icon={Store01Icon} size={14} />

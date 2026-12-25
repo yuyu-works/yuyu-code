@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_REPLACES_FEATURE,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
@@ -31,7 +31,7 @@ const prepared = { type: 'rd.prepared', ...binding }
 const data = { role: 'data', rd: binding }
 const controlTarget: LaneTarget = {
   kind: 'plugin',
-  pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+  pluginId: REMOTE_DESKTOP_ID,
   channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
 }
 const videoTarget: LaneTarget = { ...controlTarget, channel: REMOTE_DESKTOP_VIDEO_CHANNEL }

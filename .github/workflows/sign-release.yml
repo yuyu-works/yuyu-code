@@ -117,9 +117,10 @@ jobs:
         working-directory: apps/android
         env:
           VERSION: ${{ needs.source.outputs.version }}
+        # Kotlin needs more than the 4 GB it takes over from Gradle, as in android.yml.
         run: |
-          JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --no-daemon -Pyuyu.version="$VERSION" \
-            :app:assembleRelease
+          JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew-retry --no-daemon -Pyuyu.version="$VERSION" \
+            -Pkotlin.daemon.jvmargs=-Xmx6g :app:assembleRelease
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-unsigned
@@ -169,10 +170,12 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  # Runs nothing that was built, so an Intel Mac will do. Those seldom keep a job waiting, while
+  # macos-latest can take 15 minutes or never come.
   sign-apple:
     name: 签名：苹果
     needs: [source, build-android]
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     environment: release
     # Apple's answer can take hours.
     timeout-minutes: 350
@@ -250,7 +253,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  # Runs the signed daemon, and reads the builds' update files, which takes a package.
+  # Runs the signed daemon, and reads the builds' update files, which takes a package. It stays on
+  # Apple silicon: on any other machine release.mjs passes without running the daemon.
   check:
     name: Check what was signed
     needs: [source, sign-apple]

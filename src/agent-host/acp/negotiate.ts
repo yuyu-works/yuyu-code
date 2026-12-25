@@ -27,6 +27,7 @@ import {
   type SessionTarget,
   type SteerOutcome,
   type SignInClient,
+  type UpstreamSync,
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import { t } from '../i18n'
@@ -231,9 +232,7 @@ export class DualAcpConnection implements AgentConnection {
   readonly closed: Promise<void>
   private abortProbe: AbortController | null = null
 
-  readLiveLimits?: (
-    existingLimits?: readonly import('@shared/agent-host').PlanLimit[],
-  ) => Promise<import('@shared/agent-host').PlanLimit[] | null>
+  readLiveLimits?: AgentConnection['readLiveLimits']
   readContext?: (
     sessionId: string,
     cwd: string,
@@ -410,6 +409,10 @@ export class DualAcpConnection implements AgentConnection {
 
   get reportsBack(): boolean {
     return this.delegate?.reportsBack === true
+  }
+
+  mayRunUntoldSubagents(sessionId: string): boolean {
+    return this.delegate?.mayRunUntoldSubagents?.(sessionId) === true
   }
 
   get hiddenSessions(): boolean {
@@ -685,11 +688,11 @@ export class DualAcpConnection implements AgentConnection {
     return this.requireDelegate().forkSession(sessionId, cwd, options, point)
   }
 
-  closeSession(sessionId: string): Promise<void> {
-    return this.requireDelegate().closeSession(sessionId)
+  closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void> {
+    return this.requireDelegate().closeSession(sessionId, options)
   }
 
-  deleteSession(sessionId: string): Promise<void> {
+  deleteSession(sessionId: string): Promise<UpstreamSync> {
     return this.requireDelegate().deleteSession(sessionId)
   }
 

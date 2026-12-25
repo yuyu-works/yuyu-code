@@ -62,6 +62,7 @@ import type {
   WorkflowStepLite,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import { parseTaskKeptWorktrees } from '../../../../../yuyu_kit/src/main/ets/index';
 
 type WireObj = Record<string, unknown>;
 
@@ -215,10 +216,12 @@ export function parseStepPick(value: unknown): StepPick | undefined {
 
 export function encodeStepPick(pick: StepPick | null): WireObj | null {
   if (pick === null) return null;
-  const obj: WireObj = { agentId: pick.agentId };
-  if (pick.model !== undefined && pick.model !== null && pick.model.length > 0) obj.model = pick.model;
-  if (pick.effort !== undefined && pick.effort !== null && pick.effort.length > 0) obj.effort = pick.effort;
-  return obj;
+  // The computer refuses a pick without both; null leaves them to the agent.
+  return {
+    agentId: pick.agentId,
+    model: pick.model !== undefined && pick.model !== null && pick.model.length > 0 ? pick.model : null,
+    effort: pick.effort !== undefined && pick.effort !== null && pick.effort.length > 0 ? pick.effort : null,
+  };
 }
 
 function parsePinsMap(value: unknown): Record<string, StepPick> {
@@ -252,6 +255,21 @@ function parseLocalesMap(value: unknown): Record<string, WorkflowLocale> {
         if (stepName !== undefined) stepMap[stepKey] = stepName;
       }
       entry.steps = stepMap;
+    }
+    const rawOutcomes = asObj(loc.outcomes);
+    if (rawOutcomes !== undefined) {
+      const outcomesMap: Record<string, Record<string, string>> = {};
+      for (const stepKey of Object.keys(rawOutcomes)) {
+        const rawStepOutcomes = asObj(rawOutcomes[stepKey]);
+        if (rawStepOutcomes === undefined) continue;
+        const stepOutcomes: Record<string, string> = {};
+        for (const outcomeKey of Object.keys(rawStepOutcomes)) {
+          const outcomeLabel = optStr(rawStepOutcomes[outcomeKey]);
+          if (outcomeLabel !== undefined) stepOutcomes[outcomeKey] = outcomeLabel;
+        }
+        outcomesMap[stepKey] = stepOutcomes;
+      }
+      entry.outcomes = outcomesMap;
     }
     locales[key] = entry;
   }
@@ -880,6 +898,8 @@ export function parseTaskView(value: unknown, hostId: string, hostName: string):
   if (workflowHash !== undefined) view.workflowHash = workflowHash;
   if (raw.pins !== undefined) view.pins = parsePinsMap(raw.pins);
   if (deliverables !== undefined) view.deliverables = deliverables;
+  const keptWorktrees = parseTaskKeptWorktrees(raw.keptWorktrees);
+  if (keptWorktrees !== undefined) view.keptWorktrees = keptWorktrees;
   return view;
 }
 

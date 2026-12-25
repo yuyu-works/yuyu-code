@@ -476,13 +476,8 @@ export struct BotWorkbenchSheet {
 
   private resolvedModelDisplay(): string {
     const lb = this.liveBot();
-    if (lb.model !== undefined && lb.model.length > 0) {
-      const options = (this.store.agentOptionsByHost[this.hostId] ?? [])
-        .find((o: AgentStartOptions): boolean => o.agentId === lb.agentId);
-      const choice = options?.config.find((c): boolean => c.category === 'model')
-        ?.choices.find((c: ConfigChoice): boolean => c.value === lb.model);
-      return choice !== undefined ? choice.name : lb.model;
-    }
+    const formatted = this.store.formatModelChoiceLabel(this.hostId, lb.agentId, lb.model);
+    if (formatted !== null) return formatted;
     return this.store.agentNameForHost(this.hostId, lb.agentId);
   }
 
@@ -800,7 +795,6 @@ export struct BotWorkbenchSheet {
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis });
       Row({ space: 5 }) {
-        Column().width(6.5).height(6.5).borderRadius(3.5).backgroundColor(this.palette.warning);
         Text(`${req.targetHostName.length > 0 ? req.targetHostName : this.hostName()} ${botStrings(this.strings.language).offline}`)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontColor(this.palette.warning);
@@ -886,11 +880,6 @@ export struct BotWorkbenchSheet {
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           } else {
             Row({ space: 5 }) {
-              Column()
-                .width(6.5)
-                .height(6.5)
-                .borderRadius(3.5)
-                .backgroundColor(req.status === 'waiting_user' ? this.palette.attDot : this.palette.online);
               Text(req.status === 'waiting_user'
                 ? (isBotRequestInterrupted(req)
                   ? personalAgentCopy(this.strings.language).statusInterrupted
@@ -1603,7 +1592,7 @@ export struct BotWorkbenchSheet {
           botHostId: this.hostId,
           botId: this.liveBot().id,
           botUpdatedAt: this.liveBot().updatedAt,
-          customImageUrl: this.store.botAvatars[`${this.hostId}/${this.liveBot().id}`] ?? '',
+          customImageUrl: this.store.botAvatarUrl(this.hostId, this.liveBot().id),
           palette: this.palette,
           isDark: this.isDark,
           interactive: true,

@@ -1030,6 +1030,25 @@ Var yuyuAppName
   RMDir /r $INSTDIR
 !macroend
 
+!macro customUnInstall
+  ; An installer that replaces this version runs this uninstaller too, always with /KEEP_APP_DATA
+  ; but not with --updated on its second try. Where /KEEP_APP_DATA is missing, the app goes for
+  ; good, and so does what updates keep, above all the copy of the installer the next one builds
+  ; on. That folder is the user's own in an installation for all users too.
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/KEEP_APP_DATA" $R1
+  ${if} ${Errors}
+    ${if} $installMode == "all"
+      SetShellVarContext current
+    ${endIf}
+    RMDir /r "$LOCALAPPDATA\yuyu-code-updater"
+    ${if} $installMode == "all"
+      SetShellVarContext all
+    ${endIf}
+  ${endIf}
+!macroend
+
 !macro _kettuHandleUninstallResult ROOT_KEY
   ${if} ${Errors}
     DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`

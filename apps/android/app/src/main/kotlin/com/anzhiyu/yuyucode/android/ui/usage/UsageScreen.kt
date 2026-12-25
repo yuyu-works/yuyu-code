@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.usage
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
@@ -35,7 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -83,6 +84,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -156,6 +158,11 @@ import com.anzhiyu.yuyucode.kit.model.planName
 import com.anzhiyu.yuyucode.kit.model.resetsSoon
 import com.anzhiyu.yuyucode.kit.model.summarizePlanLimitSources
 import com.anzhiyu.yuyucode.kit.model.tightest
+import com.anzhiyu.yuyucode.kit.model.expiryNote
+import com.anzhiyu.yuyucode.kit.model.formatPlanBalance
+import com.anzhiyu.yuyucode.kit.model.formattedAmount
+import com.anzhiyu.yuyucode.kit.model.localizedBalanceLabel
+import com.anzhiyu.yuyucode.kit.model.localizedLabel
 import com.anzhiyu.yuyucode.kit.model.total
 import com.anzhiyu.yuyucode.kit.model.usesModelGroupPresentation
 import java.time.DayOfWeek
@@ -1696,22 +1703,76 @@ private fun PlanLimitCardView(
             }
 
             // 余额展示（若有）
-            card.balanceTotal?.let { bal ->
-                Row(
+            val balanceLocale = YuyuStrings.activeLocale()
+            val hasExpiringBalances = card.balances.any { it.expiryNote(nowMs = nowMs, locale = balanceLocale) != null }
+            if (hasExpiringBalances) {
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = trU(isZh, "Balance", "余额"),
-                        style = YuyuType.tag,
-                        color = colors.ink3,
-                    )
-                    Text(
-                        text = formatCurrency(bal.amount, bal.currency),
-                        style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
-                        color = colors.ink,
-                    )
+                    card.balances.forEach { bal ->
+                        val expiry = bal.expiryNote(nowMs = nowMs, locale = balanceLocale)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = bal.localizedLabel(balanceLocale).ifBlank {
+                                        localizedBalanceLabel("Balance", balanceLocale)
+                                    },
+                                    style = YuyuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = bal.formattedAmount(balanceLocale),
+                                    style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
+                                    color = colors.ink,
+                                )
+                            }
+                            if (expiry != null) {
+                                Text(
+                                    text = expiry,
+                                    style = YuyuType.tag,
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                card.balanceTotal?.let { bal ->
+                    val singleLabel = bal.wallets.singleOrNull()
+                        ?.localizedLabel(balanceLocale)
+                        ?.takeIf { it.isNotBlank() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = singleLabel ?: localizedBalanceLabel("Balance", balanceLocale),
+                            style = YuyuType.tag,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = formatPlanBalance(bal.amount, bal.currency, balanceLocale),
+                            style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
+                            color = colors.ink,
+                        )
+                    }
                 }
             }
 
@@ -1735,7 +1796,11 @@ private fun PlanLimitCardView(
                         YuyuIconView(YuyuIcon.Refresh, size = 12.dp, tint = colors.primaryInk)
                         Text(
                             text = if (resets.count > 0) {
-                                trU(isZh, "${resets.count} reset credits", "${resets.count} 次重置额度")
+                                trU(
+                                    isZh,
+                                    CountForms.english("%lld reset {credit|credits}", resets.count),
+                                    "${resets.count} 次重置额度",
+                                )
                             } else {
                                 trU(isZh, "Reset credits", "重置额度")
                             },
@@ -1860,7 +1925,7 @@ internal fun planDetailGroupHeaderTitle(
     hasTimedBasePool: Boolean,
     isZh: Boolean,
 ): String = group.scope?.let {
-    trU(isZh, "$it limits", "$it 专属窗口")
+    trU(isZh, "$it limits", "$it 专属窗口") // not a count: a name
 } ?: if (hasTimedBasePool) {
     trU(isZh, "Usage windows", "限额窗口")
 } else {
@@ -2031,7 +2096,11 @@ private fun OverviewMetricsCard(
                 MetricTile(
                     label = trU(isZh, "Total tokens", "Token 总量"),
                     value = formatCompactNumber(totalTokens.toDouble()),
-                    sub = trU(isZh, "${figures.activeDays}/${max(1, figures.days)} active days", "活跃 ${figures.activeDays}/${max(1, figures.days)} 天"),
+                    sub = trU(
+                        isZh,
+                        CountForms.english("%lld/%lld active {day|days}", figures.activeDays, max(1, figures.days)),
+                        "活跃 ${figures.activeDays}/${max(1, figures.days)} 天",
+                    ),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -2046,7 +2115,11 @@ private fun OverviewMetricsCard(
                     trU(isZh, "Sessions / Turns", "请求 / 轮次")
                 }
                 val activitySub = if (scope == UsageScope.COMPUTER && turnsCount > 0L && reqsCount > 0L) {
-                    trU(isZh, "$turnsCount turns · $reqsCount reqs", "$turnsCount 轮 · $reqsCount 次请求")
+                    trU(
+                        isZh,
+                        CountForms.english("%lld {turn|turns} · %lld {req|reqs}", turnsCount, reqsCount),
+                        "$turnsCount 轮 · $reqsCount 次请求",
+                    )
                 } else {
                     null
                 }
@@ -3278,7 +3351,7 @@ private fun YearActivityHeatmapCard(
                     val costPart = if (amounts.isEmpty()) "" else amounts.joinToString(" · ", prefix = " · ")
                     Text(
                         text = if (selectedDay.total > 0) {
-                            "${formatCompactNumber(selectedDay.total.toDouble())} tokens$costPart"
+                            "${formatCompactNumber(selectedDay.total.toDouble())} tokens$costPart" // not a count: shortened, such as 1.2M
                         } else {
                             trU(isZh, "No recorded usage on this day", "当日无用量记录")
                         },
@@ -3700,6 +3773,7 @@ fun PlanLimitsDetailScreen(
                             .padding(horizontal = 16.dp),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val detailBalanceLocale = YuyuStrings.activeLocale()
                             card.balanceTotal?.let { total ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -3712,7 +3786,7 @@ fun PlanLimitsDetailScreen(
                                         color = colors.ink,
                                     )
                                     Text(
-                                        text = formatCurrency(total.amount, total.currency),
+                                        text = formatPlanBalance(total.amount, total.currency, detailBalanceLocale),
                                         style = YuyuType.navTitle.tabular,
                                         color = colors.ink,
                                     )
@@ -3720,14 +3794,29 @@ fun PlanLimitsDetailScreen(
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                             }
                             card.balances.forEach { bal ->
+                                val expiry = bal.expiryNote(nowMs = nowMs, locale = detailBalanceLocale)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(text = bal.label, style = YuyuType.facts, color = colors.ink2)
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = bal.localizedLabel(detailBalanceLocale).ifBlank {
+                                                localizedBalanceLabel("Balance", detailBalanceLocale)
+                                            },
+                                            style = YuyuType.facts,
+                                            color = colors.ink2,
+                                        )
+                                        if (expiry != null) {
+                                            Text(text = expiry, style = YuyuType.tag, color = colors.ink3)
+                                        }
+                                    }
                                     Text(
-                                        text = formatCurrency(bal.amount, bal.currency),
+                                        text = bal.formattedAmount(detailBalanceLocale),
                                         style = YuyuType.buttonSmall.tabular,
                                         color = colors.ink,
                                     )
@@ -3755,7 +3844,7 @@ fun PlanLimitsDetailScreen(
                                 Text(
                                     text = trU(
                                         isZh,
-                                        "${resets.count} credits available",
+                                        CountForms.english("%lld {credit|credits} available", resets.count),
                                         "当前持有 ${resets.count} 次重置额度",
                                     ),
                                     style = YuyuType.rowTitle.tabular,
@@ -4522,7 +4611,11 @@ private fun ResetCreditsSheet(
                     Text(
                         text = trU(
                             isZh,
-                            "${resets.count} credits remaining. Spending one resets your active rate limit window immediately.",
+                            CountForms.english(
+                                "%lld {credit|credits} remaining. " +
+                                    "Spending one resets your active rate limit window immediately.",
+                                resets.count,
+                            ),
                             "剩余 ${resets.count} 次额度。消耗 1 次将立即重置当前已用速率限额窗口。",
                         ),
                         style = YuyuType.facts.tabular,
@@ -4695,7 +4788,7 @@ private fun buildUsageSubtitle(
     if (effectiveHostId != null) {
         hosts.firstOrNull { it.id == effectiveHostId }?.state?.value?.name?.let { parts.add(it) }
     } else if (hosts.size > 1) {
-        parts.add(trU(isZh, "${hosts.size} computers", "${hosts.size} 台电脑汇总"))
+        parts.add(trU(isZh, CountForms.english("%lld {computer|computers}", hosts.size), "${hosts.size} 台电脑汇总"))
     }
     if (!agentName.isNullOrBlank()) parts.add(agentName)
     if (scope == UsageScope.KETTU) parts.add(trU(isZh, "Only Yuyu Code", "仅鱼鱼 Code"))

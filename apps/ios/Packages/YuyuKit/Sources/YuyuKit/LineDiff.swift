@@ -22,6 +22,22 @@ public struct DiffLine: Hashable, Sendable {
   public var oldNumber: Int?
   /// 1-based; nil on a removed line.
   public var newNumber: Int?
+  /// True when a unified patch reported `\ No newline at end of file` after this line.
+  public var noNewlineAtEndOfFile: Bool
+
+  public init(
+    kind: Kind,
+    text: String,
+    oldNumber: Int?,
+    newNumber: Int?,
+    noNewlineAtEndOfFile: Bool = false
+  ) {
+    self.kind = kind
+    self.text = text
+    self.oldNumber = oldNumber
+    self.newNumber = newNumber
+    self.noNewlineAtEndOfFile = noNewlineAtEndOfFile
+  }
 }
 
 /// One file's change, line by line, grouped into hunks with a few lines of context around each
@@ -112,5 +128,166 @@ public struct LineDiff: Hashable, Sendable {
   /// The unchanged lines hidden below the last hunk.
   public var trailingGap: Range<Int> {
     (hunks.last?.range.upperBound ?? lines.count)..<lines.count
+  }
+
+  /// Largest 1-based line number on either side, for sizing the gutter on large files.
+  public var maxLineNumber: Int {
+    var best = 0
+    for line in lines {
+      if let n = line.oldNumber, n > best { best = n }
+      if let n = line.newNumber, n > best { best = n }
+    }
+    return best
+  }
+
+  /// Parses a git unified patch (`-U3`) into hunks and lines, preserving real line numbers,
+  /// insertion/deletion totals, and `\ No newline at end of file` markers. Returns `nil` when
+  /// the patch has no valid hunks or contains malformed hunk body lines.
+  public init?(unifiedPatch: String) {
+    guard !unifiedPatch.isEmpty else { return nil }
+    let rawLines = TextLines.split(unifiedPatch)
+    var lines: [DiffLine] = []
+    var hunks: [Hunk] = []
+    var insertions = 0
+    var deletions = 0
+
+    var inHunk = false
+    var hunkStart = 0
+    var hunkOldStart = 0
+    var hunkOldCount = 0
+    var hunkNewStart = 0
+    var hunkNewCount = 0
+    var oldLine = 0
+    var newLine = 0
+
+    func flushHunk() -> Bool {
+      guard inHunk else { return true }
+      guard lines.count > hunkStart else { return false }
+      hunks.append(
+        Hunk(
+          range: hunkStart..<lines.count,
+          oldStart: hunkOldStart,
+          oldCount: hunkOldCount,
+          newStart: hunkNewStart,
+          newCount: hunkNewCount
+        ))
+      inHunk = false
+      return true
+    }
+
+    for raw in rawLines {
+      if let header = Self.parseHunkHeader(raw) {
+        guard flushHunk() else { return nil }
+        hunkStart = lines.count
+        hunkOldStart = header.oldStart
+        hunkOldCount = header.oldCount
+        hunkNewStart = header.newStart
+        hunkNewCount = header.newCount
+        oldLine = header.oldStart
+        newLine = header.newStart
+        inHunk = true
+        continue
+      }
+      if !inHunk { continue }
+      guard let first = raw.first else { return nil }
+      switch first {
+      case "\\":
+        guard lines.count > hunkStart else { return nil }
+        lines[lines.count - 1].noNewlineAtEndOfFile = true
+      case "+":
+        lines.append(DiffLine(kind: .added, text: String(raw.dropFirst()), oldNumber: nil, newNumber: newLine))
+        newLine += 1
+        insertions += 1
+      case "-":
+        lines.append(DiffLine(kind: .removed, text: String(raw.dropFirst()), oldNumber: oldLine, newNumber: nil))
+        oldLine += 1
+        deletions += 1
+      case " ":
+        lines.append(
+          DiffLine(kind: .context, text: String(raw.dropFirst()), oldNumber: oldLine, newNumber: newLine))
+        oldLine += 1
+        newLine += 1
+      default:
+        return nil
+      }
+    }
+
+    guard flushHunk(), !hunks.isEmpty, !lines.isEmpty else { return nil }
+    self.lines = lines
+    self.hunks = hunks
+    self.insertions = insertions
+    self.deletions = deletions
+  }
+
+  private struct ParsedHunkHeader {
+    let oldStart: Int
+    let oldCount: Int
+    let newStart: Int
+    let newCount: Int
+  }
+
+  private static func parseHunkHeader(_ line: String) -> ParsedHunkHeader? {
+    guard line.hasPrefix("@@ -") else { return nil }
+    var idx = line.index(line.startIndex, offsetBy: 4)
+
+    func readInt() -> Int? {
+      let start = idx
+      while idx < line.endIndex, line[idx].isASCII, line[idx].isNumber {
+        idx = line.index(after: idx)
+      }
+      guard idx > start else { return nil }
+      return Int(line[start..<idx])
+    }
+
+    guard let oldStart = readInt() else { return nil }
+    let oldCount: Int
+    if idx < line.endIndex, line[idx] == "," {
+      idx = line.index(after: idx)
+      guard let parsed = readInt() else { return nil }
+      oldCount = parsed
+    } else {
+      oldCount = 1
+    }
+
+    guard idx < line.endIndex, line[idx] == " " else { return nil }
+    idx = line.index(after: idx)
+    guard idx < line.endIndex, line[idx] == "+" else { return nil }
+    idx = line.index(after: idx)
+
+    guard let newStart = readInt() else { return nil }
+    let newCount: Int
+    if idx < line.endIndex, line[idx] == "," {
+      idx = line.index(after: idx)
+      guard let parsed = readInt() else { return nil }
+      newCount = parsed
+    } else {
+      newCount = 1
+    }
+
+    guard line[idx...].hasPrefix(" @@") else { return nil }
+    return ParsedHunkHeader(oldStart: oldStart, oldCount: oldCount, newStart: newStart, newCount: newCount)
+  }
+}
+
+/// Classification of a `git.fileDiff` payload for display, matching the desktop's `prepareDiffTabView`.
+public enum FileDiffPreview: Hashable, Sendable {
+  case binary
+  case patch(LineDiff)
+  case full(oldText: String?, newText: String?)
+  case tooLarge(FileDiffTooLargeReason)
+}
+
+extension FileDiff {
+  /// Resolves how to display this diff, preferring a bounded unified patch when `tooLarge` is true
+  /// and falling back to a specific reason (or `.fileTooLarge` for older hosts).
+  public func resolvePreview() -> FileDiffPreview {
+    if binary { return .binary }
+    if tooLarge {
+      if let patch, let parsed = LineDiff(unifiedPatch: patch) {
+        return .patch(parsed)
+      }
+      return .tooLarge(tooLargeReason ?? .fileTooLarge)
+    }
+    return .full(oldText: oldText, newText: newText)
   }
 }

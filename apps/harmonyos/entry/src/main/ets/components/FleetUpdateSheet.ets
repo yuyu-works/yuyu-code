@@ -380,6 +380,7 @@ export struct FleetUpdateSheet {
         }
         .width('100%');
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
     }

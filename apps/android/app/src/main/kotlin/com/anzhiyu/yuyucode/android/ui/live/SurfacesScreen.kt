@@ -43,7 +43,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -110,6 +110,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
@@ -204,6 +205,7 @@ fun SurfacesPanelScreen(
     sessionRef: SessionRef,
     onBack: () -> Unit,
     initialFocus: SurfaceInitialFocus = SurfaceInitialFocus.Terminal,
+    initialTerminalId: String? = null,
     embedded: Boolean = false,
 ) {
     val colors = Palette.colors
@@ -220,7 +222,9 @@ fun SurfacesPanelScreen(
     val sessionSummary = remember(hostUi.sessions, sessionRef.sessionId) {
         hostUi.sessions.firstOrNull { it.id == sessionRef.sessionId }
     }
-    val projectPath = sessionSummary?.folder ?: hostUi.projects.firstOrNull()?.path.orEmpty()
+    val projectPath = sessionSummary?.folder
+        ?: remember(session, sessionSummary) { session.state.value.sessionView?.projectPath }
+        ?: hostUi.projects.firstOrNull()?.path.orEmpty()
     val agentName = remember(sessionSummary?.agentId, hostUi.agents) {
         hostUi.agentName(sessionSummary?.agentId)
     }
@@ -229,7 +233,7 @@ fun SurfacesPanelScreen(
     }
 
     // ---- Shared selection & menus ----
-    var activeTab by remember(host.id, sessionRef.sessionId) { mutableStateOf<ActiveSurfaceTab?>(null) }
+    var activeTab by remember(host.id, sessionRef.sessionId, initialTerminalId) { mutableStateOf<ActiveSurfaceTab?>(null) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
 
@@ -371,7 +375,7 @@ fun SurfacesPanelScreen(
         val gen = if (forceReattach) coord.beginReattach() else coord.tryBeginAttach() ?: return
         try {
             val replay = host.terminals.attach(id)
-            val res = coord.completeAttach(gen, replay)
+            val res = coord.completeAttach(gen, replay.text, replay.place)
             if (res.publishFrame) bumpRevision(id)
             if (res.ackChars > 0) {
                 runCatching { host.terminals.ack(id, res.ackChars) }
@@ -439,7 +443,10 @@ fun SurfacesPanelScreen(
             is ActiveSurfaceTab.Device -> sessionDevices.any { it.id == cur.id }
             null -> false
         }
-        if (!curValid) {
+        val asked = initialTerminalId?.takeIf { id -> cur == null && terminals.any { it.id == id } }
+        if (asked != null) {
+            activeTab = ActiveSurfaceTab.Terminal(asked)
+        } else if (!curValid) {
             activeTab = when (initialFocus) {
                 SurfaceInitialFocus.Device -> {
                     sessionDevices.firstOrNull()?.let { ActiveSurfaceTab.Device(it.id) }
@@ -462,7 +469,7 @@ fun SurfacesPanelScreen(
         }
     }
 
-    LaunchedEffect(host.id, sessionRef.sessionId, projectPath, hostUi.connectionEpoch) {
+    LaunchedEffect(host.id, sessionRef.sessionId, initialTerminalId, projectPath, hostUi.connectionEpoch) {
         cancelAllTerminalFlushes()
         terminalSurface.onReconnected()
         refreshAll()
@@ -491,12 +498,12 @@ fun SurfacesPanelScreen(
                 type.startsWith("terminal.") -> {
                     when (val ev = runCatching { TerminalEvent.fromJson(obj) }.getOrNull()) {
                         is TerminalEvent.Data -> {
-                            if (coordinatorOf(ev.id).enqueueData(ev.data)) {
+                            if (coordinatorOf(ev.id).enqueueData(ev.data, raw.order)) {
                                 scheduleFlush(ev.id)
                             }
                         }
                         is TerminalEvent.Replay -> {
-                            coordinatorOf(ev.id).applyReplay(ev.replay)
+                            coordinatorOf(ev.id).applyReplay(ev.replay, raw.order)
                             bumpRevision(ev.id)
                         }
                         is TerminalEvent.Info -> {
@@ -607,13 +614,13 @@ fun SurfacesPanelScreen(
         frameGate.lost()
         frameAcks.reset()
 
-        runCatching {
+        runCatchingActive {
             val scr = host.devices.watch(devId, sessionRef.sessionId)
             deviceScreen = scr
             if (scr != null) {
                 videoDecoder.updateScreenHint(scr.width, scr.height)
             }
-            deviceAppearance = runCatching { host.devices.appearance(devId, sessionRef.sessionId) }.getOrNull()
+            deviceAppearance = runCatchingActive { host.devices.appearance(devId, sessionRef.sessionId) }.getOrNull()
         }.onFailure { err ->
             deviceStreamState = MobileDeviceStreamState.ERROR
             deviceStreamError = err.message
@@ -624,7 +631,7 @@ fun SurfacesPanelScreen(
             while (isActive) {
                 val recentHw = System.currentTimeMillis() - videoDecoder.lastRenderedTimestampMs() < 2500L
                 if (!recentHw) {
-                    runCatching { host.devices.screenshot(devId, sessionRef.sessionId) }
+                    runCatchingActive { host.devices.screenshot(devId, sessionRef.sessionId) }
                         .onSuccess { png ->
                             val bmp = withContext(Dispatchers.Default) {
                                 BitmapFactory.decodeByteArray(png, 0, png.size)?.asImageBitmap()
@@ -1768,7 +1775,14 @@ fun SurfacesPanelScreen(
                             color = colors.ink,
                         )
                         Text(
-                            text = YuyuStrings.t("Open a terminal or pick a simulator, emulator, or phone from +."),
+                            text = if (initialFocus == SurfaceInitialFocus.Device) {
+                                YuyuStrings.t("Open a terminal or pick a simulator, emulator, or phone from +.")
+                            } else {
+                                YuyuStrings.t(
+                                    "A command you run or put in the terminal from a reply opens here. " +
+                                        "You can also open a terminal yourself.",
+                                )
+                            },
                             style = YuyuType.facts,
                             color = colors.ink3,
                             textAlign = TextAlign.Center,

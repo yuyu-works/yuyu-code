@@ -1,3 +1,4 @@
+import { withArtifactTypes } from './artifact-types-asked'
 import type {
   HostEvent,
   HostMethod,
@@ -6,7 +7,7 @@ import type {
   SessionSummary,
 } from '@shared/agent-host'
 import { filterValidAgentStatuses } from '@shared/agents'
-import { ARTIFACT_ID, artifactRef } from '@shared/artifacts'
+import { artifactRef } from '@shared/artifacts'
 import {
   resolveRemoteDispatchTargetHostId,
   type ExecuteCrossHostDelegationInput,
@@ -15,7 +16,6 @@ import { shownOnHost } from '@shared/front-sessions'
 import type { Platform } from '@shared/platform'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { portErrorCode } from '@shared/port-rpc'
-import { DEVICE_ID } from '@shared/remote/device'
 import type {
   TerminalEvent,
   TerminalMethod,
@@ -23,10 +23,12 @@ import type {
   TerminalResult,
 } from '@shared/terminal-host'
 import { followAsk } from './asks'
+import { hostDownReason, qualifyFolderAnswer, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import { marketParams, marketRefusal, refusalWords } from './host-words'
 import { i18n } from './i18n'
-import { readJson, writeJson } from './storage'
+import { keepArtifactHosts, keptArtifactHosts } from './kept-artifact-hosts'
+import { noteHostRequest } from './own-answers'
 
 // A request goes to the host its session or project is on: this computer's agent host, or another
 // host's through main. What another host answers names its folders as the window does, so the
@@ -55,11 +57,6 @@ const attachmentHosts = new Map<string, string>()
 /** The other host a terminal runs on, learned from what that host says of it. */
 const terminalHosts = new Map<string, string>()
 
-const ARTIFACT_HOSTS_KEY = 'hosts.artifacts'
-
-/** As many artifacts of other hosts as a window is likely to show again after a restart. */
-const MAX_KEPT_ARTIFACTS = 2_000
-
 /**
  * The other host an artifact is kept on, learned from that host's lists, events and sessions, and
  * kept in this computer's storage, so an artifact the window shows again after a restart is asked
@@ -67,23 +64,7 @@ const MAX_KEPT_ARTIFACTS = 2_000
  */
 const artifactHosts = new Map<string, string>(keptArtifactHosts())
 
-function keptArtifactHosts(): [string, string][] {
-  const kept = readJson<unknown>(ARTIFACT_HOSTS_KEY, null)
-  if (typeof kept !== 'object' || kept === null) return []
-  return Object.entries(kept).filter(
-    (entry): entry is [string, string] =>
-      ARTIFACT_ID.test(entry[0]) && typeof entry[1] === 'string' && DEVICE_ID.test(entry[1]),
-  )
-}
-
-let artifactHostsSave: ReturnType<typeof setTimeout> | null = null
-
-function saveArtifactHosts(): void {
-  artifactHostsSave ??= setTimeout(() => {
-    artifactHostsSave = null
-    writeJson(ARTIFACT_HOSTS_KEY, Object.fromEntries([...artifactHosts].slice(-MAX_KEPT_ARTIFACTS)))
-  }, 2000)
-}
+const saveArtifactHosts = (): void => keepArtifactHosts(artifactHosts)
 
 /** The artifacts this computer keeps, which no other host may claim. */
 const ownArtifacts = new Set<string>()
@@ -536,6 +517,15 @@ export function routeOf(method: string, params: unknown): string | null {
   return null
 }
 
+/** Told of each request to another host, as reading ahead gives way to what the user asks for. */
+let remoteAskFollower: ((method: HostMethod, answer: Promise<unknown>) => void) | null = null
+
+export function followRemoteAsks(
+  follower: ((method: HostMethod, answer: Promise<unknown>) => void) | null,
+): void {
+  remoteAskFollower = follower
+}
+
 /** A request to one host's agent host: `host` routes each to its own, `hostAt` names one. */
 export type HostRequest = <M extends HostMethod>(
   method: M,
@@ -557,11 +547,13 @@ export function host<M extends HostMethod>(
 export function hostAt<M extends HostMethod>(
   hostId: string | null,
   method: M,
-  params: HostParams<M>,
+  given: HostParams<M>,
 ): Promise<HostResult<M>> {
+  const params = withArtifactTypes(method, given)
   const request = method.startsWith('market.')
     ? marketAt(hostId, method, params)
     : requestAt(hostId, method, params)
+  if (hostId !== null) remoteAskFollower?.(method, request)
   followAsk(hostId, method, request, () => requestAt(hostId, 'projects.noProject', undefined))
   return request
 }
@@ -591,14 +583,16 @@ function requestAt<M extends HostMethod>(
       ? (params as { sessionId: string }).sessionId
       : undefined
   if (hostId === null) {
-    return window.kettu.agents.request(method, params).then((result) => {
+    const request = window.kettu.agents.request(method, params).then((result) => {
       fromLocalHost(method, result, contextSessionId)
       return result
     })
+    return noteHostRequest(method, params, request)
   }
-  return window.kettu.hosts
+  const request = window.kettu.hosts
     .request(hostId, method, toHost(method, params, 0))
     .then((result) => fromHost(hostId, method, result, contextSessionId) as HostResult<M>)
+  return noteHostRequest(method, params, request)
 }
 
 export interface ShowOnHostsDeps {
@@ -651,7 +645,10 @@ async function showOnHosts(
   focused?: boolean,
   opened?: string[],
 ): Promise<void> {
-  const payload = (ids: string[]) => shownOnHost(ids, { sessionIds, focused, opened })
+  const payload = (ids: string[]): HostParams<'sessions.show'> => ({
+    ...shownOnHost(ids, { sessionIds, focused, opened }),
+    ...(ids.length > 0 ? { reminders: true } : {}),
+  })
   await dispatchShowOnHosts(sessionIds, showing, {
     sendLocal: (ids) => window.kettu.agents.request('sessions.show', payload(ids)),
     sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', payload(ids)),
@@ -673,7 +670,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
         (key === 'cwd' && method === 'sessions.previewImportable') ||
         (key === 'project' && method.startsWith('memory.')) ||
         ((key === 'folderPath' || key === 'filePath') && method === 'attachments.add') ||
-        ((key === 'path' || key === 'before') && isProjectCall(method)) ||
+        ((key === 'path' || key === 'before' || key === 'to') && isProjectCall(method)) ||
         (key === 'repositoryPath' &&
           (method === 'worktrees.addRepository' || method === 'projects.addRepository')))
     ) {
@@ -691,7 +688,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
     } else if (typeof value === 'string' && key === 'routineId' && method.startsWith('routines.')) {
       copy[key] = rawRoutineId(value)
     } else if (
-      ((key === 'botIds' && method === 'bots.dismissIdle') ||
+      ((key === 'botIds' && (method === 'bots.dismissIdle' || method === 'bots.createGroup')) ||
         (key === 'exceptions' && method === 'bots.update')) &&
       Array.isArray(value)
     ) {
@@ -702,7 +699,8 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
           (method === 'sessions.create' ||
             method === 'tasks.start' ||
             method === 'workflows.answerSuggestion' ||
-            method === 'projects.setWorktreeSettings'))) &&
+            method === 'projects.setWorktreeSettings' ||
+            method === 'projects.updateWorktreeSettings'))) &&
       Array.isArray(value)
     ) {
       copy[key] = value.map((item) => (typeof item === 'string' ? hostPath(item) : item))
@@ -779,6 +777,7 @@ export function fromHost(
       added.repositoryPath = onHost(hostId, added.repositoryPath)
     }
   }
+  qualifyFolderAnswer(hostId, method, result)
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.importBatch' && result && typeof result === 'object') {
     const batch = result as { addedProjects?: unknown }
@@ -816,7 +815,9 @@ export function fromHost(
   if (method === 'sessions.search') learnSearchHits(hostId, result)
   if (method.startsWith('routines.')) qualifyRoutines(hostId, result)
   if (method === 'worktrees.addRepository') qualifyWorktree(hostId, result)
-  if (method === 'projects.worktreeSettings') qualifyWorktreeSettings(hostId, result)
+  if (method === 'projects.worktreeSettings' || method === 'projects.updateWorktreeSettings') {
+    qualifyWorktreeSettings(hostId, result)
+  }
   if (method === 'artifacts.list') qualifyArtifacts(hostId, result)
   if (method === 'artifacts.hidden' && Array.isArray(result)) {
     for (const id of result) {
@@ -892,6 +893,7 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
     return event
   }
   if (event.type === 'projects.changed') qualifyProjects(hostId, event.projects)
+  if (event.type === 'projects.folderChangeChanged') qualifyFolderChange(hostId, event.change)
   if (event.type === 'routine.changed') qualifyRoutines(hostId, event.routine)
   if (
     event.type === 'projects.deepScanProgress' &&
@@ -1218,6 +1220,12 @@ export function fromLocalHostEvent(event: HostEvent): HostEvent {
   return event
 }
 
+function learnChatHosts(hostId: string, chats: unknown): void {
+  for (const chat of Array.isArray(chats) ? (chats as { sessionId?: unknown }[]) : []) {
+    if (typeof chat?.sessionId === 'string') sessionHosts.set(chat.sessionId, hostId)
+  }
+}
+
 /** The Bots, requests and Bot sessions a host's result or event names, learned as that host's. */
 function learnBots(hostId: string, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
@@ -1232,12 +1240,14 @@ function learnBots(hostId: string, value: unknown): void {
     personalBotId?: unknown
     handoff?: unknown
     channels?: unknown
+    chats?: unknown
     displayPath?: unknown
     request?: unknown
     requests?: unknown
     sessionId?: unknown
     botSessionId?: unknown
   }
+  learnChatHosts(hostId, record.chats)
   const bots = Array.isArray(record.bots) ? record.bots : [record.bot ?? value]
   for (const bot of bots) {
     const item = bot as {
@@ -1252,11 +1262,7 @@ function learnBots(hostId: string, value: unknown): void {
     const scopedId = item.id as string
     learnBotHost(scopedId, hostId)
     if (typeof item.mainSessionId === 'string') sessionHosts.set(item.mainSessionId, hostId)
-    if (Array.isArray(item.chats)) {
-      for (const chat of item.chats as { sessionId?: unknown }[]) {
-        if (typeof chat?.sessionId === 'string') sessionHosts.set(chat.sessionId, hostId)
-      }
-    }
+    learnChatHosts(hostId, item.chats)
     if (typeof item.workspacePath === 'string') {
       learnBotWorkspaceHost(scopedId, item.workspacePath, hostId)
     }
@@ -1772,6 +1778,7 @@ export async function dispatchManualCrossHostDelegation(
     ...(input.mode ? { mode: input.mode } : {}),
     ...(input.worktree ? { worktree: true } : {}),
     ...(language ? { language } : {}),
+    ...(input.requestId ? { requestId: input.requestId } : {}),
   })
 
   const effectiveTargetHostId = input.targetHostId
@@ -2046,7 +2053,9 @@ export function isAnswerLost(error: unknown): boolean {
 export function errorMessage(error: unknown): string {
   // The preload cannot translate, so its one error a user meets is worded here.
   if (errorCode(error) === 'window_revoked') return i18n.t('errors.windowRevoked')
-  if (errorCode(error) === 'host_restarted') return i18n.t('errors.hostRestarted')
+  if (errorCode(error) === 'host_restarted') {
+    return hostDownReason(error) ?? i18n.t('errors.hostRestarted')
+  }
   if (errorCode(error) === 'host_offline') return i18n.t('errors.hostOffline')
   if (errorCode(error) === 'timeout') return i18n.t('errors.hostTimeout')
   if (errorCode(error) === 'terminal_not_allowed') return i18n.t('errors.terminalNotAllowed')

@@ -36,6 +36,7 @@ import type {
   InstalledYuyuPlugin,
   OwnRelayCheck,
   OwnRelayConfig,
+  PluginAllowanceItem,
   PluginContents,
   PluginHeldUpdate,
   PluginItem,
@@ -928,12 +929,36 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
 
   const prevObj = obj(o.previous);
   const heldObj = obj(o.held);
+  let heldAllows: PluginAllowanceItem[] | undefined = undefined;
+  if (heldObj !== undefined && Array.isArray(heldObj.allows)) {
+    const parsedAllows: PluginAllowanceItem[] = [];
+    for (let i = 0; i < heldObj.allows.length; i++) {
+      const aObj = obj(heldObj.allows[i]);
+      if (aObj === undefined) continue;
+      const itemRaw = str(aObj.item);
+      const kindRaw = str(aObj.kind);
+      const kind: 'tool' | 'field' | 'runs' | 'unknown' =
+        kindRaw === 'tool' || kindRaw === 'field' || kindRaw === 'runs' || kindRaw === 'unknown'
+          ? kindRaw
+          : 'unknown';
+      parsedAllows.push({
+        item: itemRaw === 'command' ? 'command' : 'skill',
+        name: str(aObj.name),
+        kind,
+        what: str(aObj.what),
+        high: bool(aObj.high, false) || kind === 'unknown' || kind === 'runs',
+      });
+    }
+    if (parsedAllows.length > 0) heldAllows = parsedAllows;
+  }
   const held: PluginHeldUpdate | undefined = heldObj !== undefined ? {
     version: optStr(heldObj.version),
     revision: str(heldObj.revision),
     script: bool(heldObj.script, false),
     permissions: strArray(heldObj.permissions),
     declared: Array.isArray(heldObj.declared) ? strArray(heldObj.declared) : undefined,
+    allows: heldAllows,
+    native: heldObj.native === true ? true : undefined,
     foundAt: num(heldObj.foundAt, 0),
   } : undefined;
 

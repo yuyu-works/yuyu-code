@@ -361,3 +361,30 @@ describe('DualAcpConnection with a v1 agent that echoes the requested version', 
     conn.close()
   })
 })
+
+it.each([
+  ['gemini', true],
+  ['antigravity', false],
+  ['omp', false],
+  ['fake-agent', false],
+] as const)(
+  'says of a session it prompted in %s whether a subagent may run on untold: %s',
+  async (agentId, may) => {
+    const app = v1Agent({ name: agentId })
+      .onRequest(v1Methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: agentId, version: '1.0.0' },
+        agentCapabilities: {},
+      }))
+      .onRequest(v1Methods.agent.session.new, () => ({ sessionId: 's1' }))
+      .onRequest(v1Methods.agent.session.prompt, () => ({ stopReason: 'end_turn' }))
+    const conn = DualAcpConnection.connect(inProcessTransport(app), makeHooks({ agentId }))
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    expect(conn.mayRunUntoldSubagents(sessionId)).toBe(false)
+    await conn.prompt(sessionId, [{ type: 'text', text: 'Go on' }])
+    expect(conn.mayRunUntoldSubagents(sessionId)).toBe(may)
+    expect(conn.mayRunUntoldSubagents('other')).toBe(false)
+    conn.close()
+  },
+)

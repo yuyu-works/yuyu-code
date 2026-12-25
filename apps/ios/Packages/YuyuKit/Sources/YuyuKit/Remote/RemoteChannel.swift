@@ -108,8 +108,14 @@ public actor RemoteChannel: HostChannel {
     public let hostFeatures: Set<String>
     public let hasLocalPeers: Bool
     public let isConnected: Bool
+    /// The clock a desktop's ways are tried by.
+    let clock: RemoteDesktopWatchdogClock
+    /// The turn of the network it was made in, and whether the last punch in it came to nothing.
+    let network: Int
+    let punchFailed: Bool
 
     public var supportsDataLane: Bool { hostFeatures.contains(dataLaneFeature) }
+    var readsReplaces: Bool { hostFeatures.contains(desktopReplacesFeature) }
     public var supportsP2p: Bool {
       hasLocalPeers && (hostFeatures.contains(P2PConstants.dataFeature) || hostFeatures.contains(P2PConstants.feature))
     }
@@ -179,6 +185,8 @@ public actor RemoteChannel: HostChannel {
     public var failbackCooldown: Duration = .seconds(60)
     /// The clock the paths' round trips are taken by, which a test may turn itself.
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    /// The same for the ways to a desktop.
+    var desktop = RemoteDesktopWatchdogClock.continuous
 
     public init() {}
   }
@@ -290,6 +298,7 @@ public actor RemoteChannel: HostChannel {
     let method: String
     let params: JSONValue
     let pending: Pending
+    let asked = ContinuousClock.now
     /// The connection it went out on; nil while it waits for one.
     var connection: Int?
     /// The request itself went out, after its uploads ended.
@@ -554,6 +563,11 @@ public actor RemoteChannel: HostChannel {
   private var leftPeers: [PeerOffer] = []
   /// Exponential backoff after failed P2P punches (15s -> 30s -> 60s -> 120s).
   private var p2pBackoff = P2pBackoff()
+  /// Counts on whenever a punch may do what it did not before: this device changed its network, or
+  /// the app came back.
+  private var network = 0
+  /// In which of them the last punch came to nothing. A desktop does not wait for the next one then.
+  private var punchFailedIn: Int?
 
   /// - Parameters:
   ///   - deviceKey: the device's key, read for each connection, so it is made on first use.
@@ -736,6 +750,7 @@ public actor RemoteChannel: HostChannel {
     awaySince = nil
     failures = 0
     p2pBackoff.reset()
+    network += 1
     if let session, session.version >= keepaliveVersion, ContinuousClock.now - sentAt >= timing.hostSilence {
       // The host gave the connection up while the app was away, whatever the socket says; the
       // session it keeps resumes on the next one.
@@ -759,6 +774,7 @@ public actor RemoteChannel: HostChannel {
   /// turning a VPN on or off. No path is held back any more for what failed on the network before.
   public func networkChanged(cellularOnly: Bool? = nil) async {
     if let cellularOnly { self.cellularOnly = cellularOnly }
+    network += 1
     guard !stopped, !ended else { return }
     leftAt = .now
     times.clearFailures()
@@ -2855,6 +2871,10 @@ public actor RemoteChannel: HostChannel {
       let message: NoiseChannel.Message?
       do {
         message = try session!.channel.open(frame)
+      } catch let unreadable as NoiseChannel.Unreadable {
+        // Only what it answers fails. While the session is taken back it comes again after the welcome.
+        if !reclaiming { received(unreadable) }
+        continue
       } catch {
         Logger.remote.error("The channel ended: \(String(describing: error))")
         return .dropped
@@ -3414,7 +3434,7 @@ public actor RemoteChannel: HostChannel {
     let lost = calls.filter { $0.value.connection != nil }
     for (id, call) in lost {
       calls[id] = nil
-      call.pending.resume(throwing: Self.dropped)
+      settle(call, .failure(Self.dropped))
     }
   }
 
@@ -3534,6 +3554,21 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
+  /// A message whose text broke off after what it is: the call it answers fails alone. Anything
+  /// else is lost, so the sessions on screen read their snapshots again.
+  private func received(_ unreadable: NoiseChannel.Unreadable) {
+    counted()
+    let type = unreadable.head["type"]?.stringValue
+    if type == "response" || type == "error" {
+      if let wire = unreadable.head["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {
+        finish(id, .failure(Self.broken(unreadable.failure)))
+      }
+      return
+    }
+    unreadable.failure.log("event", after: .zero)
+    continuation.yield(.resync(sessionId: nil, seq: nil))
+  }
+
   /// A call's result: it settles now, or once the streams it names have come in.
   private func received(_ result: JSONValue, for id: Int) {
     let streams = Self.streamRefs(in: result)
@@ -3557,7 +3592,7 @@ public actor RemoteChannel: HostChannel {
       downloads[stream] == nil
     else {
       if let stream = Self.streamId(message["stream"]) { sendJSON(Self.cancelling(stream)) }
-      return finish(id, .failure(Self.brokenStream))
+      return finish(id, .failure(Self.brokenStream("header")))
     }
     let deflated: Bool
     switch message["encoding"]?.stringValue {
@@ -3565,7 +3600,7 @@ public actor RemoteChannel: HostChannel {
     case "deflate": deflated = true
     default:
       sendJSON(Self.cancelling(stream))
-      return finish(id, .failure(Self.brokenStream))
+      return finish(id, .failure(Self.brokenStream("encoding")))
     }
     guard !call.cancelled else {
       sendJSON(Self.cancelling(stream))
@@ -3585,14 +3620,14 @@ public actor RemoteChannel: HostChannel {
     downloads[stream] = nil
     calls[download.call]?.waiting.remove(stream)
     sendJSON(Self.cancelling(stream))
-    finish(download.call, .failure(Self.brokenStream))
+    finish(download.call, .failure(Self.brokenStream("tooLong")))
   }
 
   private func ended(_ stream: UInt32) {
     guard let download = downloads.removeValue(forKey: stream) else { return }
     calls[download.call]?.waiting.remove(stream)
     if let expected = download.size, download.data.count != expected {
-      return finish(download.call, .failure(Self.brokenStream))
+      return finish(download.call, .failure(Self.brokenStream("size")))
     }
     switch download.kind {
     case .field:
@@ -3600,12 +3635,18 @@ public actor RemoteChannel: HostChannel {
       guard let call = calls[download.call], call.waiting.isEmpty else { return }
       finish(download.call, .success(Self.filled(call.result ?? .null, call.received)))
     case .response(let deflated):
+      let json: Data
       do {
-        let jsonData = deflated ? try RawDeflate.inflate(download.data, limit: NoiseChannel.maxMessage) : download.data
-        let result = try JSONValue(parsing: jsonData)
-        finish(download.call, .success(result))
+        json = deflated ? try RawDeflate.inflate(download.data, limit: NoiseChannel.maxMessage) : download.data
       } catch {
-        finish(download.call, .failure(Self.brokenStream))
+        let code = error as? NoiseChannel.Failure == .tooLong ? "tooLong" : "malformedDeflate"
+        return finish(download.call, .failure(Self.broken(ReplyFailure(stage: .inflate, code: code))))
+      }
+      do {
+        finish(download.call, .success(try JSONValue(parsing: json)))
+      } catch {
+        let failure = ReplyFailure(stage: .parse, code: String((error as NSError).code))
+        finish(download.call, .failure(Self.broken(failure)))
       }
     }
   }
@@ -3646,6 +3687,12 @@ public actor RemoteChannel: HostChannel {
       if !call.posted && stream != gaveUp { sendJSON(Self.cancelling(stream)) }
     }
     if !awaitsAnswer { waitingSince = nil }
+    settle(call, result)
+  }
+
+  /// Gives a call its result, with a line in the log for one that failed.
+  private func settle(_ call: Call, _ result: Result<JSONValue, any Error>) {
+    if case .failure(let error) = result { ReplyFailure(error)?.log(call.method, after: .now - call.asked) }
     call.pending.resume(with: result)
   }
 
@@ -3795,7 +3842,9 @@ public actor RemoteChannel: HostChannel {
   private func failQueued() {
     let waiting = queued
     queued = []
-    for id in waiting { calls.removeValue(forKey: id)?.pending.resume(throwing: Self.offline) }
+    for id in waiting {
+      if let call = calls.removeValue(forKey: id) { settle(call, .failure(Self.offline)) }
+    }
   }
 
   private func remember(_ welcome: Welcome, via reach: HostReach) {
@@ -4132,6 +4181,12 @@ public actor RemoteChannel: HostChannel {
     return session != nil && !holdsRequests && !isPingPending ? .ready : .waiting
   }
 
+  /// The same once the session's connection has answered.
+  public func checkedReadiness() async -> Readiness {
+    _ = await answers(on: connection)
+    return readiness
+  }
+
   /// Has the session's connection answer within seconds, as once another one to the host went: what
   /// took that may have taken this too.
   public func checkConnection() {
@@ -4209,7 +4264,10 @@ public actor RemoteChannel: HostChannel {
       controlConnection: connection,
       hostFeatures: session?.features ?? [],
       hasLocalPeers: peers != nil,
-      isConnected: !stopped && !ended && session != nil
+      isConnected: !stopped && !ended && session != nil,
+      clock: timing.desktop,
+      network: network,
+      punchFailed: punchFailedIn == network
     )
   }
 
@@ -4236,6 +4294,7 @@ public actor RemoteChannel: HostChannel {
           throw CancellationError()
         }
         p2pBackoff.recordSuccess()
+        punchFailedIn = nil
         await relay?.regions?.recordP2pPunch(opened: true)
         return transport
       } catch is CancellationError {
@@ -4257,8 +4316,9 @@ public actor RemoteChannel: HostChannel {
     }
 
     let currentConnection = connection
+    let currentNetwork = network
     let (signalStream, signalContinuation) = AsyncStream.makeStream(of: P2pMessage.self)
-    let forwarder = Task { [weak self] in
+    Task { [weak self] in
       for await message in signalStream {
         await self?.sendP2pMessage(message, onConnection: currentConnection)
       }
@@ -4278,25 +4338,32 @@ public actor RemoteChannel: HostChannel {
       if Task.isCancelled {
         transport.close()
         offer.close()
-        forwarder.cancel()
         throw CancellationError()
       }
       activePeer = offer
       p2pBackoff.recordSuccess()
+      punchFailedIn = nil
       await relay?.regions?.recordP2pPunch(opened: true)
       return transport
-    } catch is CancellationError {
-      offer.close()
-      forwarder.cancel()
-      throw CancellationError()
     } catch {
+      // One that nobody waited for any longer says nothing about the network.
+      if Task.isCancelled { throw CancellationError() }
       let punchError =
         (error as? P2pPunchError)
         ?? P2pPunchError(reason: .iceFailed, message: error.localizedDescription)
-      p2pBackoff.recordFailure(reason: punchError.reason)
+      // Nor does one from before the network changed, or whose signals had no connection any more.
+      if network == currentNetwork, connection == currentConnection {
+        p2pBackoff.recordFailure(reason: punchError.reason)
+        punchFailedIn = currentNetwork
+      }
       await relay?.regions?.recordP2pPunch(opened: false, reason: punchError.reason)
       throw punchError
     }
+  }
+
+  /// A desktop went on without its punch, which had its time in `network` and was not through.
+  func leftPunch(in network: Int) {
+    if network == self.network { punchFailedIn = network }
   }
 
   /// Closes any active or in-flight WebRTC P2P connections (e.g. on backgrounding or disconnect).
@@ -4483,8 +4550,12 @@ public actor RemoteChannel: HostChannel {
     HostRequestError(code: "host_restarted", message: text("The connection to the host dropped."))
   }
 
-  private static var brokenStream: HostRequestError {
-    HostRequestError(code: "internal", message: text("The host sent bytes that do not add up."))
+  private static func brokenStream(_ code: String) -> HostRequestError {
+    broken(ReplyFailure(stage: .receive, code: code))
+  }
+
+  private static func broken(_ failure: ReplyFailure) -> HostRequestError {
+    HostRequestError(code: "internal", message: text("The host sent bytes that do not add up."), reply: failure)
   }
 
   /// Also what the app says before it tries.

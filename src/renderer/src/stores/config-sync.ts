@@ -19,6 +19,7 @@ import type {
   SyncConfirmKind,
 } from '@shared/config-sync'
 import { dismissToast, noticeToast } from '@renderer/components/ui/toast'
+import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from './bots'
@@ -228,10 +229,6 @@ export interface ConfigSyncStore {
   resetCloudVault: () => Promise<void>
 }
 
-function errorMessageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 function retainMatchingRecovery(
   prevRecovery: ConfigSyncRecoveryCodeResult | null,
   nextState: ConfigSyncState,
@@ -264,7 +261,7 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
     try {
       return await fn()
     } catch (error) {
-      set({ actionError: errorMessageOf(error), actionErrorFor: name })
+      set({ actionError: errorMessage(error), actionErrorFor: name })
       throw error
     } finally {
       set({ busy: null })
@@ -314,11 +311,11 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
               actionErrorFor: null,
             }))
           } catch {
-            set({ actionError: errorMessageOf(error), actionErrorFor: 'enable-fresh' })
+            set({ actionError: errorMessage(error), actionErrorFor: 'enable-fresh' })
           }
           throw error
         }
-        set({ actionError: errorMessageOf(error), actionErrorFor: 'enable-fresh' })
+        set({ actionError: errorMessage(error), actionErrorFor: 'enable-fresh' })
         throw error
       } finally {
         set({ busy: null })
@@ -565,7 +562,7 @@ export async function withAccountConfirm(action: () => Promise<void>): Promise<v
   try {
     await action()
   } catch (error) {
-    if (syncErrorCodeOf(errorMessageOf(error)) !== 'account_confirm') return
+    if (syncErrorCodeOf(errorMessage(error)) !== 'account_confirm') return
     useConfigSyncStore.getState().setActionError(null)
     useSyncDialogStore.getState().openAccount(action)
   }
@@ -577,7 +574,7 @@ export async function startFreshSync(): Promise<void> {
   try {
     await useConfigSyncStore.getState().enableFresh()
   } catch (error) {
-    if (syncErrorCodeOf(errorMessageOf(error)) !== 'vault_has_key') throw error
+    if (syncErrorCodeOf(errorMessage(error)) !== 'vault_has_key') throw error
     openKey('restore', true)
     return
   }

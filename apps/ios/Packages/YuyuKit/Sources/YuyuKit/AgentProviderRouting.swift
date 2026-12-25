@@ -57,6 +57,7 @@ public enum ProviderSelectionDecision: Hashable, Sendable {
 public enum AgentProviderRouting {
   private static let providerChoicePrefix = "kettu-provider:"
 
+  /// The protocols each harness speaks on its own, the ones it prefers first.
   private static let supportedProtocolsByHarness: [String: [ProviderProtocol]] = [
     "claude-code": [.anthropic],
     "codex": [.responses],
@@ -64,14 +65,54 @@ public enum AgentProviderRouting {
     "pi": [.anthropic, .chat, .responses],
     "deepseek": [.chat, .responses, .anthropic],
     "gemini": [.gemini],
+    "goose": [.chat, .responses, .anthropic, .gemini],
+    "fast-agent": [.chat, .responses, .anthropic],
+    "codewhale": [.chat, .responses, .anthropic],
+    "deepagents": [.anthropic, .responses],
+    "poolside": [.chat],
+    "dirac": [.chat],
+    "sigit": [.chat],
+    "glm": [.chat],
+    "kilo": [.anthropic, .chat, .responses],
+    "junie": [.chat, .responses, .anthropic, .gemini],
+    "mistral-vibe": [.chat, .responses, .anthropic],
+    "codebuddy": [.chat, .responses],
+    "minion": [.chat],
+    "omp": [.anthropic, .chat, .responses, .gemini],
+    "vtcode": [.chat, .responses, .anthropic, .gemini],
+    "qoder": [.chat, .responses, .anthropic, .gemini],
+    "qoder-cn": [.chat, .responses, .anthropic, .gemini],
+    "crow-cli": [.chat],
+    "dimcode": [.chat, .responses, .anthropic, .gemini],
+    "kimchi": [.chat, .responses, .anthropic, .gemini],
+    "muse": [.responses],
+    "trae": [.chat, .responses, .anthropic, .gemini],
+    "zcode": [.chat, .responses, .anthropic],
+    "cline": [.chat, .responses, .anthropic, .gemini],
+    "antigravity": [.gemini, .chat],
+    "copilot": [.chat, .responses, .anthropic],
+    "qwen": [.chat, .responses, .anthropic, .gemini],
+    "stakpak": [.anthropic, .chat],
+    "grok": [.chat, .responses, .anthropic],
+    "minimax": [.anthropic, .chat, .responses, .gemini],
+    "kimi": [.anthropic, .chat, .responses, .gemini],
+    "droid": [.anthropic, .responses, .chat],
+    "hermes": [.chat, .responses],
   ]
 
-  private static let conversionPreferenceByHarness: [String: (agent: ProviderProtocol, upstreams: [ProviderProtocol])] =
-    [
-      "claude-code": (.anthropic, [.gemini, .chat, .responses]),
-      "codex": (.responses, [.gemini, .chat, .anthropic]),
-      "gemini": (.gemini, [.chat, .anthropic, .responses]),
-    ]
+  /// Which of a provider's protocols is converted when it lacks the one the agent speaks.
+  private static let conversionOrder: [ProviderProtocol: [ProviderProtocol]] = [
+    .anthropic: [.gemini, .chat, .responses],
+    .responses: [.gemini, .chat, .anthropic],
+    .gemini: [.chat, .anthropic, .responses],
+    .chat: [.anthropic, .responses, .gemini],
+  ]
+
+  /// Harnesses that never convert: a provider must offer one of their own protocols.
+  private static let directOnlyHarnesses: Set<String> = ["opencode", "pi", "deepseek"]
+
+  /// Harnesses that reach every provider through the converter.
+  private static let bridgedHarnesses: Set<String> = ["glm"]
 
   private static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
   private static let codexDefaultEffortLevels = ["low", "medium", "high", "xhigh"]
@@ -79,6 +120,10 @@ public enum AgentProviderRouting {
   private static let claudeDefaultEffortLevels = ["low", "medium", "high", "max"]
   private static let piEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
   private static let piDefaultEffortLevels = ["off", "minimal", "low", "medium", "high"]
+  private static let opencodeEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+  private static let opencodeDefaultEffortLevels = ["low", "medium", "high", "max"]
+  private static let deepseekEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+  private static let deepseekDefaultEffortLevels = ["low", "medium", "high", "max"]
   private static let nonTunableEffortValues: Set<String> = ["", "none", "off", "default"]
   private static let effortOrder = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 
@@ -89,6 +134,19 @@ public enum AgentProviderRouting {
 
   public static func supportedProtocols(for agentOrHarnessId: String) -> [ProviderProtocol] {
     supportedProtocolsByHarness[harnessId(of: agentOrHarnessId)] ?? []
+  }
+
+  /// The protocols the agent takes this model on. Stakpak picks one by the model's name.
+  private static func supportedProtocols(for harness: String, modelId: String?) -> [ProviderProtocol] {
+    guard harness == "stakpak", let modelId else { return supportedProtocols(for: harness) }
+    if modelId.hasPrefix("anthropic/") || modelId.contains("claude") { return [.anthropic] }
+    if modelId.hasPrefix("openai/") || modelId.contains("gpt") { return [.chat] }
+    return []
+  }
+
+  /// Whether the agent can run a model of this name at all.
+  public static func takesModel(_ modelId: String, agentId: String) -> Bool {
+    !supportedProtocols(for: harnessId(of: agentId), modelId: modelId).isEmpty
   }
 
   public static func supportsModelProviders(_ agentOrHarnessId: String) -> Bool {
@@ -118,26 +176,27 @@ public enum AgentProviderRouting {
     model: ProviderModel? = nil
   ) -> ProviderRoute {
     let harness = harnessId(of: agentId)
-    let supported = supportedProtocols(for: harness)
-    if supported.isEmpty {
-      return .unavailable(reason: .unsupportedAgent)
-    }
+    guard supportsModelProviders(harness) else { return .unavailable(reason: .unsupportedAgent) }
+    let supported = supportedProtocols(for: harness, modelId: model?.id)
     let available = modelProtocols(provider, model: model)
-    for proto in supported where available.contains(proto) {
-      return .direct(protocol: proto)
+    if supported.isEmpty { return .unavailable(reason: .noCompatibleProtocol) }
+    if available.isEmpty { return .unavailable(reason: .noEndpoints) }
+    if let shared = supported.first(where: available.contains) {
+      return bridgedHarnesses.contains(harness)
+        ? .convert(agentProtocol: shared, upstreamProtocol: shared) : .direct(protocol: shared)
     }
-    if available.isEmpty {
-      return .unavailable(reason: .noEndpoints)
-    }
-    if let pref = conversionPreferenceByHarness[harness] {
-      for upstream in pref.upstreams where available.contains(upstream) {
-        if !isConversionEnabled(binding) {
-          return .unavailable(reason: .conversionDisabled)
-        }
-        return .convert(agentProtocol: pref.agent, upstreamProtocol: upstream)
-      }
-    }
-    return .unavailable(reason: .noCompatibleProtocol)
+    guard !directOnlyHarnesses.contains(harness), let own = supported.first,
+      let upstream = conversionOrder[own]?.first(where: available.contains)
+    else { return .unavailable(reason: .noCompatibleProtocol) }
+    guard isConversionEnabled(binding) else { return .unavailable(reason: .conversionDisabled) }
+    return .convert(agentProtocol: own, upstreamProtocol: upstream)
+  }
+
+  /// Whether the provider is on for the agent and can be reached.
+  public static func isOn(_ provider: HostModelProvider, for agentId: String, in config: AgentProvidersConfig?) -> Bool
+  {
+    guard let binding = config?.bindings.first(where: { $0.providerId == provider.id }) else { return false }
+    return resolveRoute(agentId: agentId, provider: provider, binding: binding).upstreamProtocol != nil
   }
 
   /// Returns whether `agentId` has at least one bound provider with a usable route.
@@ -324,6 +383,7 @@ public enum AgentProviderRouting {
     case "claude-code": "effort"
     case "pi": "thought_level"
     case "opencode": "effort"
+    case "deepseek": "effort"
     default: nil
     }
   }
@@ -359,6 +419,21 @@ public enum AgentProviderRouting {
         if !levels.isEmpty { return levels }
       }
       return piDefaultEffortLevels
+    case "opencode":
+      if let raw = model?.reasoningLevels, !raw.isEmpty {
+        let levels = normalize(raw, opencodeEffortLevels, [:])
+        if !levels.isEmpty { return levels }
+      }
+      if model?.reasoning == true { return opencodeDefaultEffortLevels }
+      return []
+    case "deepseek":
+      if let raw = model?.reasoningLevels, !raw.isEmpty {
+        let levels = normalize(raw, deepseekEffortLevels, ["none": "off"])
+        if levels.contains(where: { $0 != "off" }) { return levels }
+        if !levels.isEmpty { return [] }
+      }
+      if model?.reasoning == true { return deepseekDefaultEffortLevels }
+      return []
     default:
       return []
     }
@@ -410,8 +485,14 @@ public enum AgentProviderRouting {
 
     let fallbackValue = hasUsableEffortChoices(fallbackOption) ? fallbackOption?.stringValue : nil
     let currentVal = pickedValue ?? fallbackValue
-    if modelMeta?.reasoningLevels?.isEmpty != false,
-      var known = knownLevels?[providerView.model],
+    let harness = harnessId(of: agentId)
+    let knownKey =
+      harness == "opencode"
+      ? encodeProviderModelChoice(providerId: providerView.providerId, modelId: providerView.model)
+      : providerView.model
+    if harness != "deepseek",
+      modelMeta?.reasoningLevels?.isEmpty != false,
+      var known = knownLevels?[knownKey],
       hasUsableEffortChoices(known),
       let choices = known.choices, !choices.isEmpty
     {
@@ -420,15 +501,21 @@ public enum AgentProviderRouting {
       known.value = .string(carried)
       return known
     }
-
-    let harness = harnessId(of: agentId)
     guard let optionId = effortOptionId(for: harness) else { return fallbackOption }
     let levels = effortLevels(for: harness, model: modelMeta)
     guard !levels.isEmpty else { return nil }
-    let carried = carriedEffort(levels: levels, current: currentVal)
-    let chosen = carried ?? (levels.contains("medium") ? "medium" : levels[0])
+    let offered =
+      harness == "opencode" && !levels.contains("default") ? ["default"] + levels : levels
+    let carried = carriedEffort(levels: offered, current: currentVal)
+    let chosen =
+      carried
+      ?? (offered.contains("default")
+        ? "default"
+        : offered.contains("medium")
+          ? "medium"
+          : (offered.first(where: { !nonTunableEffortValues.contains($0) }) ?? offered[0]))
     let optionName = harness == "codex" ? "Reasoning effort" : harness == "pi" ? "Thinking" : "Effort"
-    let choices = levels.map { level in
+    let choices = offered.map { level in
       let title = harness == "pi" ? "Thinking: \(level)" : level.prefix(1).uppercased() + level.dropFirst()
       return ConfigOption.Choice(value: level, name: title)
     }
@@ -450,5 +537,423 @@ public enum AgentProviderRouting {
       return trimmed
     }
     return modelId
+  }
+
+  /// Formats a stored model value (official id, encoded `kettu-provider:<id>/<model>`, or unknown id)
+  /// for display. Checks the agent's model catalog first, then decodes provider choices and falls back
+  /// to the raw model id when the provider is no longer present.
+  public static func formatModelChoiceLabel(
+    agentId: String,
+    rawValue: String?,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider],
+    includeProvider: Bool = true
+  ) -> String? {
+    guard let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return nil
+    }
+    if let listed = agentOptions
+      .first(where: { $0.agentId == agentId })?
+      .config.first(where: { $0.category == .model && !$0.isBoolean })?
+      .choices?.first(where: { $0.value == trimmed })?
+      .name.trimmingCharacters(in: .whitespacesAndNewlines),
+      !listed.isEmpty,
+      !listed.hasPrefix(providerChoicePrefix)
+    {
+      return listed
+    }
+    if let decoded = decodeProviderModelChoice(trimmed) {
+      let provider = providers.first(where: { $0.id == decoded.providerId })
+      let entry = provider?.models.first(where: { $0.id == decoded.modelId })
+      let display = displayModelName(modelId: decoded.modelId, modelName: entry?.name)
+      let provName = provider?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      if includeProvider, let provName, !provName.isEmpty {
+        return "\(provName) · \(display)"
+      }
+      return display
+    }
+    return trimmed
+  }
+
+  /// Formats a stored reasoning-effort value for display using agent options or provider metadata.
+  public static func formatEffortChoiceLabel(
+    agentId: String,
+    modelRawValue: String?,
+    effortRawValue: String?,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider]
+  ) -> String? {
+    guard let trimmedEffort = effortRawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !trimmedEffort.isEmpty
+    else {
+      return nil
+    }
+    let trimmedModel: String? = {
+      guard let raw = modelRawValue?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return nil
+      }
+      return raw
+    }()
+    let entry = agentOptions.first(where: { $0.agentId == agentId })
+    if let effortOpt = entry?.effortOption(for: trimmedModel),
+      let stop = effortOpt.effortStops.first(where: { $0.value == trimmedEffort })
+    {
+      return stop.name
+    }
+    if let trimmedModel, let decoded = decodeProviderModelChoice(trimmedModel) {
+      let provider = providers.first(where: { $0.id == decoded.providerId })
+      if let resolvedOpt = resolveEffortOption(
+        agentId: agentId,
+        providerView: SessionProviderView(providerId: decoded.providerId, model: decoded.modelId),
+        providerRecord: provider,
+        knownLevels: entry?.levels,
+        fallbackOption: nil,
+        pickedValue: trimmedEffort
+      ) {
+        if let stop = resolvedOpt.effortStops.first(where: { $0.value == trimmedEffort }) {
+          return stop.name
+        }
+        if let choice = resolvedOpt.choices?.first(where: { $0.value == trimmedEffort }) {
+          return choice.name
+        }
+      }
+    }
+    return trimmedEffort
+  }
+
+  /// Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text with
+  /// readable model names while preserving trailing punctuation.
+  private static func isChoiceTokenDelimiter(_ ch: Character) -> Bool {
+    guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+      return true
+    }
+    if scalar.value <= 0x20 || scalar.value > 0x7F {
+      return true
+    }
+    switch scalar.value {
+    case 0x22, 0x27, 0x60, 0x28, 0x29, 0x5B, 0x5D, 0x7B, 0x7D, 0x3C, 0x3E, 0x2C, 0x3B:
+      return true
+    default:
+      return false
+    }
+  }
+
+  private static func isTrailingSentencePunctuation(_ ch: Character) -> Bool {
+    ch == "." || ch == ":" || ch == "!" || ch == "?"
+  }
+
+  private static func isModelIdWordChar(_ ch: Character) -> Bool {
+    guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+      return false
+    }
+    switch scalar.value {
+    case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2D, 0x5F, 0x2E:
+      return true
+    default:
+      return false
+    }
+  }
+
+  private static func matchRegisteredProviderModelEnd(
+    in text: String,
+    afterPrefix: String.Index,
+    providers: [HostModelProvider]
+  ) -> String.Index? {
+    guard !providers.isEmpty, afterPrefix < text.endIndex else { return nil }
+    guard let slash = text[afterPrefix...].firstIndex(of: "/"), slash > afterPrefix else {
+      return nil
+    }
+    let restStart = text.index(after: slash)
+    guard restStart < text.endIndex else { return nil }
+    let rawProvider = String(text[afterPrefix..<slash])
+    guard !rawProvider.contains(providerChoicePrefix) else { return nil }
+    let providerId = rawProvider.removingPercentEncoding ?? rawProvider
+    guard let provider = providers.first(where: { $0.id == providerId }), !provider.models.isEmpty else {
+      return nil
+    }
+    let ordered = provider.models.sorted { $0.id.count > $1.id.count }
+    for model in ordered {
+      guard !model.id.isEmpty else { continue }
+      guard let matched = text.range(of: model.id, options: [.anchored, .literal], range: restStart..<text.endIndex) else {
+        continue
+      }
+      let matchEnd = matched.upperBound
+      if matchEnd < text.endIndex,
+        let lastChar = model.id.last,
+        isModelIdWordChar(lastChar),
+        isModelIdWordChar(text[matchEnd])
+      {
+        continue
+      }
+      return matchEnd
+    }
+    return nil
+  }
+
+  public static func formatProviderChoicesInText(
+    _ text: String,
+    providers: [HostModelProvider],
+    includeProvider: Bool = true
+  ) -> String {
+    guard text.contains(providerChoicePrefix) else { return text }
+    var out = ""
+    var cursor = text.startIndex
+    while cursor < text.endIndex {
+      guard let match = text.range(of: providerChoicePrefix, range: cursor..<text.endIndex) else {
+        out += text[cursor...]
+        break
+      }
+      out += text[cursor..<match.lowerBound]
+      if let registeredEnd = matchRegisteredProviderModelEnd(
+        in: text, afterPrefix: match.upperBound, providers: providers)
+      {
+        let core = String(text[match.lowerBound..<registeredEnd])
+        let label =
+          formatModelChoiceLabel(
+            agentId: "",
+            rawValue: core,
+            agentOptions: [],
+            providers: providers,
+            includeProvider: includeProvider
+          ) ?? core
+        out += label
+        cursor = registeredEnd
+        continue
+      }
+      var end = match.upperBound
+      while end < text.endIndex {
+        if text[end...].hasPrefix(providerChoicePrefix) || isChoiceTokenDelimiter(text[end]) {
+          break
+        }
+        end = text.index(after: end)
+      }
+      var coreEnd = end
+      while coreEnd > match.upperBound {
+        let prev = text.index(before: coreEnd)
+        guard isTrailingSentencePunctuation(text[prev]) else { break }
+        coreEnd = prev
+      }
+      let core = String(text[match.lowerBound..<coreEnd])
+      let trailing = String(text[coreEnd..<end])
+      if decodeProviderModelChoice(core) != nil {
+        let label =
+          formatModelChoiceLabel(
+            agentId: "",
+            rawValue: core,
+            agentOptions: [],
+            providers: providers,
+            includeProvider: includeProvider
+          ) ?? core
+        out += label + trailing
+      } else {
+        out += text[match.lowerBound..<end]
+      }
+      cursor = end
+    }
+    return out
+  }
+
+  /// Resolves bound custom providers for an agent, preserving binding order and skipping unavailable routes.
+  public static func boundProviders(
+    for agentId: String,
+    config: AgentProvidersConfig,
+    providers: [HostModelProvider]
+  ) -> [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] {
+    guard supportsModelProviders(agentId) else { return [] }
+    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var out: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] = []
+    for binding in config.bindings {
+      guard var provider = byId[binding.providerId] else { continue }
+      let route = resolveRoute(agentId: agentId, provider: provider, binding: binding)
+      guard let proto = route.upstreamProtocol else { continue }
+      provider.models.removeAll { !takesModel($0.id, agentId: agentId) }
+      out.append((provider, proto, binding.mainModel))
+    }
+    return out
+  }
+
+  /// Builds selectable model choices for config pickers (Bot settings, New Bot, Routine form):
+  /// bound Model API provider models (encoded with `kettu-provider:...`) followed by official
+  /// models unless official models are disabled, plus a fallback entry for `currentValue` when
+  /// its provider was deleted or unbound.
+  /// True when the user explicitly cleared all models on this provider (matching desktop `providerModelsCleared`).
+  public static func providerModelsCleared(_ provider: HostModelProvider) -> Bool {
+    provider.modelsPicked == true && !provider.models.isEmpty && !provider.models.contains(where: \.enabled)
+  }
+
+  /// Models a provider offers in pickers (matching desktop `offeredProviderModels`):
+  /// enabled non-missing models, or all non-missing models while the user has not explicitly picked yet.
+  public static func offeredProviderModels(_ provider: HostModelProvider) -> [ProviderModel] {
+    let available = provider.models.filter { $0.missingUpstream != true }
+    let enabled = available.filter(\.enabled)
+    return (!enabled.isEmpty || provider.modelsPicked == true) ? enabled : available
+  }
+
+  /// Resolves the selectable reasoning-effort option for either an encoded `kettu-provider:` model
+  /// or an official model choice (falling back to `AgentOptions.effortOption(for:)`).
+  public static func selectableEffortOption(
+    agentId: String,
+    model: String?,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider]
+  ) -> ConfigOption? {
+    let trimmedModel: String? = {
+      guard let raw = model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return nil
+      }
+      return raw
+    }()
+    let entry = agentOptions.first(where: { $0.agentId == agentId })
+    if let trimmedModel, let decoded = decodeProviderModelChoice(trimmedModel) {
+      let provider = providers.first(where: { $0.id == decoded.providerId })
+      let resolved = resolveEffortOption(
+        agentId: agentId,
+        providerView: SessionProviderView(providerId: decoded.providerId, model: decoded.modelId),
+        providerRecord: provider,
+        knownLevels: entry?.levels,
+        fallbackOption: nil,
+        pickedValue: nil
+      )
+      return resolved?.choices?.isEmpty == false ? resolved : nil
+    }
+    return entry?.effortOption(for: trimmedModel)
+  }
+
+  public static func selectableModelChoices(
+    agentId: String,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider],
+    config: AgentProvidersConfig,
+    currentValue: String? = nil
+  ) -> [ConfigOption.Choice] {
+    var out: [ConfigOption.Choice] = []
+    var seen: Set<String> = []
+    for bound in boundProviders(for: agentId, config: config, providers: providers) {
+      if providerModelsCleared(bound.provider) { continue }
+      var candidates = offeredProviderModels(bound.provider)
+      let mainModel = bound.mainModel.trimmingCharacters(in: .whitespacesAndNewlines)
+      if candidates.isEmpty, !mainModel.isEmpty {
+        candidates = [ProviderModel(id: mainModel, enabled: true)]
+      }
+      let provName = bound.provider.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      for entry in candidates {
+        let encoded = encodeProviderModelChoice(providerId: bound.provider.id, modelId: entry.id)
+        guard seen.insert(encoded).inserted else { continue }
+        let display = displayModelName(modelId: entry.id, modelName: entry.name)
+        let label = provName.isEmpty ? display : "\(provName) · \(display)"
+        out.append(
+          ConfigOption.Choice(
+            value: encoded,
+            name: label,
+            description: provName.isEmpty ? nil : provName
+          )
+        )
+      }
+    }
+    let officialDisabled = supportsModelProviders(agentId) && config.isOfficialDisabled
+    if !officialDisabled {
+      let official =
+        agentOptions.first(where: { $0.agentId == agentId })?
+        .config.first(where: { $0.category == .model && !$0.isBoolean })?
+        .choices ?? []
+      for choice in official where seen.insert(choice.value).inserted {
+        out.append(choice)
+      }
+    }
+    return modelPickerChoices(
+      listed: out,
+      currentValue: currentValue,
+      agentId: agentId,
+      agentOptions: agentOptions,
+      providers: providers
+    )
+  }
+
+  /// Builds model picker choices that always include the currently stored model value when it is
+  /// absent from the official choice list (for example an encoded `kettu-provider:...` choice),
+  /// keeping the stored value byte-for-byte as the choice tag.
+  public static func modelPickerChoices(
+    listed: [ConfigOption.Choice],
+    currentValue: String?,
+    agentId: String,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider]
+  ) -> [ConfigOption.Choice] {
+    guard let current = currentValue,
+      !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      return listed
+    }
+    if listed.contains(where: { $0.value == current }) {
+      return listed
+    }
+    let label =
+      formatModelChoiceLabel(
+        agentId: agentId,
+        rawValue: current,
+        agentOptions: agentOptions,
+        providers: providers
+      ) ?? current
+    return [ConfigOption.Choice(value: current, name: label)] + listed
+  }
+
+  /// Outcome of evaluating a SwiftUI Picker selection change against the currently stored model.
+  public enum ModelPickerUpdate: Equatable, Sendable {
+    case unchanged
+    case changed(String?)
+  }
+
+  /// Returns `.unchanged` when a Picker reports the unchanged current tag so opening and closing
+  /// a view never alters the stored value, or `.changed(nextValue)` when the selection changed.
+  public static func nextPickedModelValue(current: String?, pickedTag: String) -> ModelPickerUpdate {
+    let currentTag = current ?? ""
+    guard pickedTag != currentTag else { return .unchanged }
+    return .changed(pickedTag.isEmpty ? nil : pickedTag)
+  }
+}
+
+extension [ConfigOption] {
+  /// The model option whose choices are the agent's own account's. On a model provider a session's
+  /// list names the provider's models in their place, so `own`, the agent's options without a
+  /// provider, goes first; the session's stands in while there are none.
+  public func officialModel(own: [ConfigOption]?, onProvider: Bool) -> ConfigOption? {
+    let model = first { $0.category == .model }
+    guard onProvider else { return model }
+    return own?.first { $0.category == .model && $0.choices?.isEmpty == false } ?? model
+  }
+
+  /// The options as they show while a custom provider serves the model: the level is the one the
+  /// provider's model offers, at the value picked, else the nearest to the one the options hold.
+  /// Without a provider they stay as they are, and so do the ones a session reported on it: a
+  /// session takes no other level than its own.
+  public func served(
+    by view: SessionProviderView?, agentId: String, record: HostModelProvider?, levels: [String: ConfigOption]?,
+    picks: [String: ConfigValue], reportedOn session: SessionProviderView? = nil
+  ) -> [ConfigOption] {
+    guard let view else { return self }
+    if let session, session.providerId == view.providerId, session.model == view.model,
+      contains(where: { $0.category == .model || $0.category == .thoughtLevel })
+    {
+      return self
+    }
+    let at = firstIndex { $0.category == .thoughtLevel && !$0.isBoolean }
+    var picked: String?
+    if let id = AgentProviderRouting.effortOptionId(for: agentId), case .string(let value)? = picks[id] {
+      picked = value
+    }
+    let level = AgentProviderRouting.resolveEffortOption(
+      agentId: agentId, providerView: view, providerRecord: record, knownLevels: levels,
+      fallbackOption: at.map { self[$0] }, pickedValue: picked)
+    var shown = self
+    if let level {
+      if let at {
+        shown[at] = level
+      } else {
+        shown.insert(level, at: shown.firstIndex { $0.category == .model }.map { $0 + 1 } ?? shown.count)
+      }
+    } else if record?.models.first(where: { $0.id == view.model })?.reasoning == false {
+      shown.removeAll { $0.category == .thoughtLevel && !$0.isBoolean }
+    }
+    return shown
   }
 }

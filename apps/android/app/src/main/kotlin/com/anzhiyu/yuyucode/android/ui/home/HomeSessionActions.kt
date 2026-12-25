@@ -108,7 +108,7 @@ internal fun handleArchiveSessionRequest(
     onAsk: (ArchiveSessionAsk) -> Unit,
 ) {
     val kids = ProjectRpcActions.userSubSessionsOf(host.state.value, summary.id)
-    if (kids.any { it.isWorking }) {
+    if (kids.any { it.hasOpenTurn }) {
         onAsk(ArchiveSessionAsk(host = host, summary = summary, kids = kids))
     } else {
         archiveSessionWithUndo(app = app, host = host, summary = summary, cascadeChildren = true)
@@ -160,7 +160,7 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
     }
     val copyActions = remember(session) { SessionIdCopyActions.contextActionsFor(session) }
 
-    if (session.isWorking) {
+    if (session.hasOpenTurn) {
         DropdownMenuItem(
             text = { Text(YuyuStrings.t("Stop"), style = YuyuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
             leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.ink) },
@@ -443,7 +443,7 @@ internal fun ArchiveSessionConfirmSheet(
                         rw.turn || rw.waiting > 0 || rw.commands.isNotEmpty() ||
                             rw.tasks.isNotEmpty() || rw.subagents.isNotEmpty()
                         )
-                    val live = kid.isWorking || hasWork
+                    val live = kid.hasOpenTurn || hasWork
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -463,7 +463,7 @@ internal fun ArchiveSessionConfirmSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val detail = buildRunningWorkDetail(rw, kid.isWorking)
+                            val detail = buildRunningWorkDetail(rw, kid.hasOpenTurn)
                             if (detail != null) {
                                 Text(
                                     text = detail,
@@ -983,7 +983,7 @@ internal fun BotPeekContextSheet(
                             HostSystemIcon(system = hostState.platform, size = 11.dp, tint = colors.ink3)
                             val meta = listOfNotNull(
                                 hostState.name,
-                                bot.model?.takeIf { it.isNotBlank() },
+                                hostState.formatModelChoiceLabel(bot.agentId, bot.model),
                             ).joinToString(" · ")
                             Text(
                                 text = meta,

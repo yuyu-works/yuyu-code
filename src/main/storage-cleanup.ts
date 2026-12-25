@@ -13,11 +13,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import {
   CLEANABLE_STORAGE_CATEGORIES,
-  parseArchivedBotWorkRetentionDays,
   parseCleanableCategories,
-  type ArchivedBotWorkPruneOptions,
-  type ArchivedBotWorkPruneResult,
-  type ArchivedBotWorkPruneSummary,
   type CleanableStorageCategoryId,
   type StorageCategoryStats,
   type StorageCleanItemResult,
@@ -95,10 +91,6 @@ export interface StorageCleanupOptions {
   clearRuntimeCaches?: () => Promise<void>
   /** Coordinates online search.db rebuild through agent-host's thread workers. */
   rebuildSearchIndex?: () => Promise<void>
-  /** Coordinates safe retention pruning of expired archived `bot_work` sessions via agent-host. */
-  pruneArchivedBotWork?: (
-    options?: ArchivedBotWorkPruneOptions,
-  ) => Promise<ArchivedBotWorkPruneSummary>
   /** Offline-only fallback for standalone tests when no live thread worker holds search.db. */
   allowOfflineSearchDelete?: boolean
   /** Overrides node:fs/promises calls for tests that inject filesystem errors or races. */
@@ -490,8 +482,6 @@ function isStaleVersion(version: string | null, currentVersion: string): boolean
 
 interface PendingDisposition {
   kind: 'skip' | 'all_stale' | 'per_file'
-  /** True when pending/ holds a valid staged installer newer than currentVersion. */
-  hasNewerPending: boolean
 }
 
 async function inspectPendingDir(
@@ -511,7 +501,7 @@ async function inspectPendingDir(
     false,
     failures,
   )
-  if (!safePending) return { kind: 'skip', hasNewerPending: false }
+  if (!safePending) return { kind: 'skip' }
   const infoPath = path.join(safePending, 'update-info.json')
   const infoStat = await safeLstat(infoPath, fsOps)
   if (infoStat && !infoStat.isSymbolicLink() && infoStat.isFile()) {
@@ -522,15 +512,15 @@ async function inspectPendingDir(
       const cachedVersion = fileName ? versionFromFilename(fileName) : null
       if (cachedVersion) {
         if (!isStaleVersion(cachedVersion, currentVersion)) {
-          return { kind: 'skip', hasNewerPending: true }
+          return { kind: 'skip' }
         }
-        return { kind: updateBusy ? 'skip' : 'all_stale', hasNewerPending: false }
+        return { kind: updateBusy ? 'skip' : 'all_stale' }
       }
     } catch {
       // Unparseable metadata falls back to per-file version/partial checks when idle.
     }
   }
-  return { kind: updateBusy ? 'skip' : 'per_file', hasNewerPending: false }
+  return { kind: updateBusy ? 'skip' : 'per_file' }
 }
 
 export function createStorageCleanupService(options: StorageCleanupOptions): AdminStorage {
@@ -851,16 +841,8 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
             continue
           }
           if (st.kind !== 'ok' || st.stats.isSymbolicLink() || !st.stats.isFile()) continue
-          // Keep macOS differential update baseline files (update.zip / current.blockmap).
-          if (
-            options.platform === 'win32' &&
-            name.toLowerCase() === 'installer.exe' &&
-            !updateBusy &&
-            !disposition.hasNewerPending
-          ) {
-            files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.stats.size })
-            continue
-          }
+          // Keep differential update baseline files: update.zip and current.blockmap on macOS, and
+          // the installed version's installer.exe on Windows.
           if (PARTIAL_EXT_RE.test(name) && !updateBusy) {
             files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.stats.size })
             continue
@@ -1176,43 +1158,6 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
     }
   }
 
-  async function runPruneArchivedBotWork(
-    pruneOptions?: ArchivedBotWorkPruneOptions,
-  ): Promise<ArchivedBotWorkPruneResult> {
-    if (!options.pruneArchivedBotWork) {
-      throw new Error('Archived bot_work retention cleanup is not available on this host')
-    }
-    let validated: ArchivedBotWorkPruneOptions | undefined
-    if (pruneOptions !== undefined && pruneOptions.retentionDays !== undefined) {
-      const days = parseArchivedBotWorkRetentionDays(pruneOptions.retentionDays)
-      if (days === null) {
-        throw new Error('retentionDays must be an integer between 1 and 365')
-      }
-      validated = { retentionDays: days }
-    }
-    const beforeThreads = await scanThreads()
-    const summary = await options.pruneArchivedBotWork(validated)
-    const latestScan = await scan()
-    const afterThreadsBytes =
-      latestScan.categories.find((item) => item.id === 'threads')?.bytes ?? 0
-    const freedBytes = Math.max(0, beforeThreads.bytes - afterThreadsBytes)
-    options.log?.info('Completed archived bot_work retention cleanup', {
-      retentionDays: summary.retentionDays,
-      prunedSessions: summary.prunedSessionIds.length,
-      prunedThreads: summary.prunedThreadCount,
-      reclaimedPages: summary.reclaimedPages,
-      freedBytes,
-    })
-    return {
-      ...summary,
-      prunedAt: now(),
-      beforeThreadsBytes: beforeThreads.bytes,
-      afterThreadsBytes,
-      freedBytes,
-      scan: latestScan,
-    }
-  }
-
   return {
     scan,
     clean(categories) {
@@ -1223,17 +1168,5 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
       )
       return next
     },
-    ...(options.pruneArchivedBotWork
-      ? {
-          pruneArchivedBotWork(pruneOptions?: ArchivedBotWorkPruneOptions) {
-            const next = cleanQueue.then(() => runPruneArchivedBotWork(pruneOptions))
-            cleanQueue = next.then(
-              () => undefined,
-              () => undefined,
-            )
-            return next
-          },
-        }
-      : {}),
   }
 }

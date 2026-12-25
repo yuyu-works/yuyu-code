@@ -105,6 +105,7 @@ Only stable `vX.Y.Z` tags, optionally followed by a numeric `+build`, participat
 ```sh
 node tools/yuyu/sync-upstream.mjs status
 node tools/yuyu/sync-upstream.mjs merge
+node tools/yuyu/sync-upstream.mjs merge main relay
 ```
 
 - `status` compares releases to the file on `origin/main`. It exits 0 when current, 4 when an
@@ -114,6 +115,12 @@ node tools/yuyu/sync-upstream.mjs merge
   only the latest stable release if it is newer than the recorded base. Missing commits, no
   stable tags or a diverged release stop the sync. Check the tag source and fetch the complete
   public release history before retrying.
+- A recorded base is a release commit, or a commit of the source's `dev` that a later release was
+  squashed from. The script reads that `dev` commit from the release's subject and checks that its
+  files are the release's. It merges only releases.
+- `merge` followed by names from the first column, such as `merge ios` or `merge main relay`, visits
+  only those sources, still in table order. An unknown name is an error. Give the same names when
+  you repeat `merge` after a conflict.
 - For each update, `rename-upstream.mjs` maps both public commits with the same rules in
   [`rename/`](./rename/) and places each tree at its destination. A three-way merge then applies
   what changed between the two as one commit and stages the updated commit ID. The public commits
@@ -322,7 +329,7 @@ node tools/yuyu/update-rollout.mjs stable 0.3.0 --percent 20
 | stop it for good, on both channels                                                    | `block 0.3.0`, until `stable 0.3.1`                                    |
 | stop a bad release that went out without a rollout                                    | `stable 0.2.0`, the last good one                                      |
 | end the rollout, once everyone is offered the version and it is the latest on `D` too | `off`                                                                  |
-| see what is live, what is paused, and whether it is behind `latest`                   | `show`                                                                 |
+| see what is live, its sources, what is paused, and whether it is behind `latest`      | `show`                                                                 |
 
 Stopping a version does not take it back: who has it keeps it, and what is downloaded already is
 still installed. The fix is a newer release. Pressing the update check passes over the percentage,
@@ -364,6 +371,29 @@ therefore uses the time, and where even the highest serial was used, the same on
 that a release forgot holds everyone back without a word, so end each one, and run `show` after a
 release.
 
+#### Download sources in `sources.json`
+
+Signed lists written by `update-rollout.mjs` carry three sources in order: the download service `D`
+(`kettu`), a mainland China mirror at `https://yuyu-code-download.anzhiyu.site` (`cn-mirror`), and
+GitHub `G` (`github`). The mirror proxies `D` with the same paths and files; it only serves mainland
+China visitors and drops other connections quickly so the app moves on to `G`.
+
+Extra mirrors live only in `EXTRA_SOURCES` inside [`update-rollout.mjs`](./update-rollout.mjs), not
+in the app's `BUILT_IN_SOURCES`, so adding or removing a mirror takes a re-signed `sources.json`
+rather than a new app release. `checkPublished` and `readLatest` still check only the two built-in
+sources so signing works from hosts that cannot reach a region-restricted mirror.
+
+- **Add a mirror**: append `{ id, url }` to `EXTRA_SOURCES` (`id` matches `[a-z0-9-]{1,32}`, `url`
+  is `https://` with no trailing slash, query, or fragment; the mirror must proxy `D` paths verbatim
+  and allow the `t` query parameter used on latest-manifest reads), then re-sign and upload
+  `sources.json`.
+- **Remove a mirror**: delete the entry from `EXTRA_SOURCES` (or leave it empty), then re-sign and
+  upload `sources.json`.
+
+When `sources` differs from the live list, `update-rollout.mjs` allows re-signing even if the
+rollout itself does not change—for example `percent 100` while a 100% rollout is live, or `off` when
+no rollout is live—and prints the sources in both the preview and `show`, noting when they change.
+
 ### What release.mjs checks
 
 - `CSC_NAME` is the SHA-1 of the Developer ID Application identity, as
@@ -376,6 +406,10 @@ release.
 - The run must be a successful one of `release.yml` on `main`, at the commit checked out, which is
   still on `main`, for a version that is not out. Every artifact has the digest GitHub took of it,
   and every file the SHA-256 the run recorded. Jobs of a run that failed may be run again.
+- The block map beside each Windows installer must be that installer's: its blocks add up to the
+  installer's size, and each has its hash. With another map, the updater would download the changed
+  blocks for nothing and then the whole installer. [`block-map.mjs`](./block-map.mjs) checks it, in
+  the run's last job too.
 - The Mac apps go through the steps of [Signed macOS builds](#signed-macos-builds). The daemon's
   Mac package and the protocol bridge's Mac builds are signed and notarized too. Node.js's own
   build lets a debugger attach, which Apple refuses, so it loses that entitlement and no other.
@@ -400,6 +434,7 @@ checks. `<v>` is the app's version, which the daemon and the relay share. "Updat
 | `Yuyu-Code-<v>-{arm64,x64}.dmg`                                                                          | people, from the site                                                    | `desktop` jobs, again on the Mac  | Developer ID, notarized                    |
 | `Yuyu-Code-<v>-{arm64,x64}-mac.zip{,.blockmap}`                                                          | the app's updater on macOS                                               | `release.mjs`                     | Developer ID, notarized                    |
 | `Yuyu-Code-<v>-{x64,arm64}-setup.exe`                                                                    | people, and the updater on Windows                                       | `desktop` jobs                    | nobody; its hash is in `latest.yml`        |
+| `Yuyu-Code-<v>-{x64,arm64}-setup.exe.blockmap`                                                           | the updater on Windows, to download only what changed                    | `desktop` jobs                    | nobody; its hash is in `SHA256SUMS`        |
 | `Yuyu-Code-{x86_64,arm64}.AppImage`                                                                      | people, and the updater on Linux                                         | `desktop` jobs                    | nobody; its hash is in `latest-linux*.yml` |
 | `install.sh`                                                                                             | `yuyu update`, and the app for a computer over SSH                       | `tools/daemon/install.sh`         | update key, in the `.sig`                  |
 | `yuyu-daemon-sha256sums.txt`                                                                             | `install.sh`, `yuyu update`, the app over SSH                            | `release.mjs`                     | update key, in the `.sig`                  |
@@ -456,9 +491,11 @@ checkout bundles, signs it and puts nothing online:
 )
 ```
 
-An app uses the list with the higher number, `sequence`: the one online or the one it bundles. So
-`<number>` has to be above both, and an app whose own list has a higher number than the one online
-reads nothing of that one, such as after a release that raised it, until there is a new one.
+An app uses whichever list has the later `updatedAt` timestamp (using the online list on a tie):
+served and bundled lists maintain independent `sequence` numbers, so `sequence` does not decide
+between them. `<number>` still has to be above the bundled `sequence` when generating a new file,
+and the script stamps `updatedAt` with the current UTC time so a freshly generated online list
+supersedes older bundled lists.
 
 `--letter`, which may be left out, names a file with a letter for people who have no key for YUYU.API
 yet. These fields of it, and no others, go into that preset's entry:

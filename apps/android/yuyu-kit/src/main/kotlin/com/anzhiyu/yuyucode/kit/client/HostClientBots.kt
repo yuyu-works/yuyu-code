@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWorkspaceFileContent
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceList
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.UserContent
+import com.anzhiyu.yuyucode.kit.model.WorktreeInspection
 
 // ============================================================================
 // HostClient RPC extensions for Kettu Bots v2, multi-chat, space, webhooks,
@@ -234,6 +235,7 @@ suspend fun HostClient.sendBotChat(
     text: String,
     content: List<UserContent>? = null,
     start: BotChatStart? = null,
+    requestId: String? = null,
 ): BotSendMainResult = call<BotSendMainResult>(
     "bots.sendChat",
     buildJsonObject {
@@ -242,6 +244,7 @@ suspend fun HostClient.sendBotChat(
         put("text", text)
         if (content != null) put("content", ModelJson.encodeToJsonElement(content))
         if (start != null) put("start", start.toJsonObject())
+        if (requestId != null) put("requestId", requestId)
     },
 ).also { sent(content, it.sessionId) }
 
@@ -271,6 +274,7 @@ suspend fun HostClient.handoffToBot(
     sessionId: String,
     text: String,
     contextSummary: String? = null,
+    requestId: String? = null,
 ): BotHandoffResult = call(
     "bots.handoff",
     buildJsonObject {
@@ -278,6 +282,7 @@ suspend fun HostClient.handoffToBot(
         put("sessionId", sessionId)
         put("text", text)
         if (!contextSummary.isNullOrBlank()) put("contextSummary", contextSummary)
+        if (requestId != null) put("requestId", requestId)
     },
 )
 
@@ -416,12 +421,21 @@ suspend fun HostClient.cancelBotRequest(requestId: String): BotRequest = call(
     buildJsonObject { put("requestId", requestId) },
 )
 
-/** Executes a user delivery action (`push_pr`, `merge`, `discard`, `hold`, `continue`) (`bots.deliveryAction`). */
-suspend fun HostClient.botDeliveryAction(requestId: String, action: BotDeliveryAction): BotRequest = call(
+/**
+ * Executes a user delivery action (`push_pr`, `merge`, `discard`, `hold`, `continue`) (`bots.deliveryAction`).
+ * [inspected] is what the user was shown before a discard that loses work: refused with `conflict`
+ * when it changed since. Without it, a host that knows of such work keeps the worktree.
+ */
+suspend fun HostClient.botDeliveryAction(
+    requestId: String,
+    action: BotDeliveryAction,
+    inspected: WorktreeInspection? = null,
+): BotRequest = call(
     "bots.deliveryAction",
     buildJsonObject {
         put("requestId", requestId)
         put("action", action.rawValue)
+        if (inspected != null) put("expected", inspected.expectedJson())
     },
 )
 
@@ -516,6 +530,9 @@ suspend fun HostClient.answerBotChange(
             put("decision", decision.rawValue)
             if (keepSessions != null) put("keepSessions", keepSessions)
             if (createdBotId != null) put("createdBotId", createdBotId)
+            if (decision == BotChangeEntry.Decision.CONFIRM) {
+                put("shown", JsonArray(listOf(JsonPrimitive("tools"))))
+            }
         },
     )
 }
@@ -792,6 +809,9 @@ suspend fun HostClient.answerBotChannelReply(
         put("replyId", replyId)
         put("action", if (sendToChannel) "send" else "keep")
         if (text != null) put("text", text)
+        if (sendToChannel) {
+            put("shown", JsonArray(listOf(JsonPrimitive("files"))))
+        }
     },
 )
 

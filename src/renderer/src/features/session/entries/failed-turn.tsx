@@ -23,10 +23,12 @@ import { limitPhrase, resetTime, tokens } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { openProvidersSettings } from '@renderer/stores/agent-providers'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { dismissTurnFailedNotice, useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { BotWorkRetryActions } from '../bot-work-retry-actions'
 import { ConfirmedLink } from '../link-confirm'
 import { ProviderSettingsButton } from '../provider-settings-button'
@@ -34,15 +36,17 @@ import { FailedActions } from '../session-states'
 import { splitLinks } from './text-links'
 
 function useFailedTurnRetry(sessionId: string, entryId: string) {
+  const kept = useKeptPage(sessionId)
   const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
   const readOnly = useSessionsStore((s) => isLeftBotChat(s.byId[sessionId]))
-  const content = useThreadsStore((s) =>
+  const retryable = useThreadsStore((s) =>
     readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
   )
+  const content = kept ? null : retryable
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const retry = (switchAgent?: RetrySwitchAgentParams) => {
-    if (!content || retrying) return
+    if (pageIsKept(sessionId) || !content || retrying) return
     setRetrying(true)
     setFailed(null)
     // Hold after success until the turn starts and the replica removes these actions.
@@ -51,7 +55,7 @@ function useFailedTurnRetry(sessionId: string, entryId: string) {
       setRetrying(false)
     })
   }
-  return { content, retrying, failed, retry }
+  return { content, hasRetry: retryable !== null, retrying, failed, retry }
 }
 
 /**
@@ -63,36 +67,56 @@ export function FailedTurnActions({
   sessionId,
   entryId,
   error,
+  providerKey,
 }: {
   sessionId: string
   entryId: string
   /** What the report carries as the error. */
   error: string
+  /** Set when a model gateway refused the turn: the way to its key goes first. */
+  providerKey?: { providerId: string | null }
 }) {
-  const { content, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
+  const { t } = useTranslation('session')
+  const { content, hasRetry, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
   const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId)
   const hostId = useSessionsStore((s) => {
     const summary = s.byId[sessionId]
     return summary ? hostOfSession(summary) : null
   })
-  if (!content) return null
+  if (!hasRetry) return null
+  const checkKey = () =>
+    providerKey?.providerId
+      ? openHostSettingsItem(hostId, 'providers', providerKey.providerId)
+      : openHostSettingsItem(hostId, 'agents', agentId ?? null)
   return (
     <>
       <FailedActions
+        action={
+          providerKey &&
+          content && (
+            <Button type="button" size="compact" onClick={checkKey}>
+              {t('failed.checkProviderKey')}
+            </Button>
+          )
+        }
         className="col-start-2 mt-2 min-w-0"
-        onRetry={() => retry()}
+        onRetry={content ? () => retry() : undefined}
         retrying={retrying}
         report={{ hostId, sessionId, ...(agentId ? { agentId } : {}) }}
         origin="turn"
         error={error}
       >
-        <BotWorkRetryActions
-          sessionId={sessionId}
-          noticeId={entryId}
-          retrying={retrying}
-          onChoose={retry}
-        />
-        <ProviderSettingsButton sessionId={sessionId} />
+        {content && (
+          <>
+            <BotWorkRetryActions
+              sessionId={sessionId}
+              noticeId={entryId}
+              retrying={retrying}
+              onChoose={retry}
+            />
+            <ProviderSettingsButton sessionId={sessionId} />
+          </>
+        )}
       </FailedActions>
       {failed && (
         <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>
@@ -164,6 +188,7 @@ export function ProtocolConversionFailedActions({
  */
 export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; entryId: string }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const lastTurn = useSessionsStore((s) => s.byId[sessionId]?.lastTurn)
   const fallbackContextTokens = useThreadsStore((s) => {
     const usage = s.replicas[sessionId]?.state?.session.usage
@@ -240,6 +265,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
       : t('continueLimit.planned', { time: resetTime(display.continuesAt) })
     : t('continueLimit.off')
   const stop = (): void => {
+    if (pageIsKept(sessionId)) return
     setStopping(true)
     host('sessions.cancelContinue', { sessionId })
       .catch(() => toast(t('continueLimit.cancelFailed')))
@@ -264,7 +290,13 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
         </span>
       </span>
       {planned && (
-        <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={stopping || kept}
+          onClick={stop}
+        >
           {t('continueLimit.cancel')}
         </Button>
       )}
@@ -301,6 +333,7 @@ export function RecoveredTurnFailedNotice({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const [expanded, setExpanded] = useState(false)
   const [dismissing, setDismissing] = useState(false)
   const revealNonce = useFindRevealNonce(sessionId, entryId)
@@ -314,7 +347,7 @@ export function RecoveredTurnFailedNotice({
   const fullError = description ? `${title}\n${description}` : title
 
   const dismiss = (): void => {
-    if (dismissing) return
+    if (pageIsKept(sessionId) || dismissing) return
     setDismissing(true)
     dismissTurnFailedNotice(sessionId, entryId).catch(() => {
       setDismissing(false)
@@ -375,7 +408,7 @@ export function RecoveredTurnFailedNotice({
           className="ks-recovered-notice__dismiss"
           aria-label={t('thread.turnFailedRecovered.dismiss')}
           title={t('thread.turnFailedRecovered.dismiss')}
-          disabled={dismissing}
+          disabled={dismissing || kept}
           onClick={dismiss}
         >
           <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} aria-hidden />

@@ -180,7 +180,6 @@ export interface BotV2Strings {
   groupReply: string;
   replyHeldForReview: string;
   botSpace: string;
-  changesDiscarded: string;
   mergedLabel: string;
   mergedPr: string;
   sentBackTo: string;
@@ -979,7 +978,6 @@ const EN_BOT_V2: BotV2Strings = {
   groupReply: 'Group reply',
   replyHeldForReview: 'Reply held for your review · {time}',
   botSpace: 'Bot space',
-  changesDiscarded: 'Changes discarded',
   mergedLabel: 'Merged',
   mergedPr: 'Merged #{pr}',
   sentBackTo: 'Sent back to {channel}',
@@ -1765,7 +1763,6 @@ const ZH_BOT_V2: BotV2Strings = {
   groupReply: '群聊回复',
   replyHeldForReview: '回复待你审核 · {time}',
   botSpace: 'Bot 空间',
-  changesDiscarded: '改动已丢弃',
   mergedLabel: '已合并',
   mergedPr: '已合并 #{pr}',
   sentBackTo: '已回复至 {channel}',

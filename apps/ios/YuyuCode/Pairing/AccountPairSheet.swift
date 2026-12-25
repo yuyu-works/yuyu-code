@@ -3,13 +3,13 @@ import YuyuKit
 
 /// Pairing with one of the account's computers: both screens show the same six-digit code, this
 /// iPhone's user confirms it, and the computer or another paired device adds it. Once added, the
-/// computer joins the list and the sheet closes.
+/// computer joins the list and the drawer closes.
 struct AccountPairSheet: View {
   let host: AccountHost
   /// A failure to show, or nil for cancellation or a separate device review.
   let ended: (AccountPairingFailure?) -> Void
   @Environment(AppModel.self) private var app
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
   @State private var activeReview: PairingLinks.ComputerReview?
   @State private var finished = false
   @State private var pairing: AccountPairing?
@@ -123,9 +123,11 @@ struct AccountPairSheet: View {
     }
     .frame(maxWidth: .infinity)
     .yuyuProtectedSurface()
+    .drawerHeight(.fit, fill: Palette.card)
     .animation(.easeInOut(duration: 0.25), value: step)
     .interactiveDismissDisabled(comparing)
     .reviewComputers([host], cancel: cancel, start: run)
+    .onDisappear { Task { await pairing?.cancel() } }
   }
 
   private var comparing: Bool {
@@ -172,11 +174,11 @@ struct AccountPairSheet: View {
         }
         finished = true
         app.added(known)
-        dismiss()
+        putAway()
         return
       case .failed(let failure):
         finished = true
-        dismiss()
+        putAway()
         ended(review.failed(failure))
         return
       default: break
@@ -189,7 +191,7 @@ struct AccountPairSheet: View {
     finished = true
     activeReview?.cancel()
     Task { await pairing?.cancel() }
-    dismiss()
+    putAway()
     ended(nil)
   }
 }

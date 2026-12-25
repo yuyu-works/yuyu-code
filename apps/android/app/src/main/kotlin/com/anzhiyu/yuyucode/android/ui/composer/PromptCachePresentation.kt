@@ -107,11 +107,9 @@ internal fun formatPromptCacheLifetime(expiry: KnownPromptCacheExpiry): String {
     if (exactHours) {
         val hours = expiry.ttlMs / PROMPT_CACHE_HOUR_MS
         return if (expiry.estimate) {
-            if (hours == 1L) YuyuStrings.tf("Lasts about %lld hour", hours)
-            else YuyuStrings.tf("Lasts about %lld hours", hours)
+            YuyuStrings.tf("Lasts about %lld hours", hours)
         } else {
-            if (hours == 1L) YuyuStrings.tf("Lasts %lld hour", hours)
-            else YuyuStrings.tf("Lasts %lld hours", hours)
+            YuyuStrings.tf("Lasts %lld hours", hours)
         }
     }
     val minutes = (expiry.ttlMs.toDouble() / PROMPT_CACHE_MINUTE_MS.toDouble())

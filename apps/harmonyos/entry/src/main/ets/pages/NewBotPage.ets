@@ -9,9 +9,10 @@
 import {
   BOT_DEFAULT_CHAT_LEVEL,
   BOT_EXAMPLE_SPECS,
-  botGrantDisplayName,
+  botGrantDisplayLabel,
   botGrantId,
   defaultBotAvatar,
+  isDefaultChoice,
   mergeBotGrants,
   sanitizeBotHandleInput,
   shouldSetCreatedBotAsPersonal,
@@ -53,6 +54,7 @@ import { BotGrantLevelPill, BotSshLevelPill } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
 
 @Component
 export struct NewBotPage {
@@ -184,28 +186,26 @@ export struct NewBotPage {
   }
 
   private modelChoices(): ConfigChoice[] {
-    return this.agentOpt()?.config.find((c): boolean => c.category === 'model')?.choices ?? [];
+    return this.store.selectableModelChoices(this.hostId, this.agentId, this.model);
   }
 
   private effortChoices(): ConfigChoice[] {
     const opt = this.agentOpt();
-    if (opt === undefined) return [];
-    if (this.model.length > 0 && opt.noLevels !== undefined && opt.noLevels.includes(this.model)) {
-      return [];
-    }
-    return opt.config.find((c): boolean => c.category === 'thought_level')?.choices ?? [];
+    const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
+    const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
+    const activeModel = this.model.length > 0 ? this.model : defaultModel;
+    const choices = this.store.selectableEffortOption(this.hostId, this.agentId, activeModel)?.choices ?? [];
+    return choices.filter((c: ConfigChoice): boolean => !isDefaultChoice(c));
   }
 
   private currentModelLabel(): string {
     if (this.model.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.modelChoices().find((c: ConfigChoice): boolean => c.value === this.model);
-    return hit !== undefined ? hit.name : this.model;
+    return this.store.formatModelChoiceLabel(this.hostId, this.agentId, this.model) ?? this.model;
   }
 
   private currentEffortLabel(): string {
     if (this.effort.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.effortChoices().find((c: ConfigChoice): boolean => c.value === this.effort);
-    return hit !== undefined ? hit.name : this.effort;
+    return this.store.formatEffortChoiceLabel(this.hostId, this.agentId, this.model, this.effort) ?? this.effort;
   }
 
   private canCreate(): boolean {
@@ -318,7 +318,12 @@ export struct NewBotPage {
         MenuItem({ content: (this.model === c.value ? '✓ ' : '') + c.name })
           .onClick((): void => {
             this.model = c.value;
-            if (this.agentOpt()?.noLevels?.includes(c.value) === true) {
+            const nextEffort = this.store.selectableEffortOption(this.hostId, this.agentId, c.value);
+            if (
+              this.effort.length > 0 &&
+              (nextEffort === undefined ||
+                !nextEffort.choices.some((ch: ConfigChoice): boolean => ch.value === this.effort))
+            ) {
               this.effort = '';
             }
           });
@@ -338,6 +343,10 @@ export struct NewBotPage {
     }
   }
 
+  private grantLabel(g: BotGrant): string {
+    return botGrantDisplayLabel(g, this.store, this.hostId, this.lang());
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column({ space: 0 }) {
@@ -345,7 +354,7 @@ export struct NewBotPage {
         Row({ space: 10 }) {
           if (this.step === 'form' && this.prefill === null) {
             Row({ space: 4 }) {
-              YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink });
+              BackArrow({ iconSize: 16, tint: this.palette.ink, onBack: (): void => { this.step = 'pick'; } });
               Text(botV2Strings(this.lang()).templatesBackLabel)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -359,7 +368,7 @@ export struct NewBotPage {
             .onClick((): void => { this.step = 'pick'; });
           } else {
             Button() {
-              YuyuIcon({ icon: 'back', iconSize: 19, tint: this.palette.ink });
+              BackArrow({ iconSize: 19, tint: this.palette.ink, onBack: (): void => this.onBack() });
             }
             .type(ButtonType.Circle)
             .width(38)
@@ -699,11 +708,10 @@ export struct NewBotPage {
                       iconSize: 14,
                       tint: this.palette.ink2,
                     });
-                    Text(botGrantDisplayName(g))
+                    Text(this.grantLabel(g))
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                       .fontColor(this.palette.ink)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .wordBreak(WordBreak.BREAK_ALL)
                       .layoutWeight(1);
                     if (g.kind === 'mcp_tool') {
                       Text(botV2Strings(this.lang()).alwaysAllowedBadge)

@@ -28,6 +28,7 @@ import {
   SparklesIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { DEFAULT_SEND_BACK_LIMIT, type StepMode, type WireWorkflowEntry } from '@shared/workflow'
@@ -37,6 +38,7 @@ import {
   connectWorkflowSteps,
   inspectWorkflowYaml,
   moveWorkflowStep,
+  planWorkflowStepMove,
   patchWorkflowMeta,
   patchWorkflowStep,
   removeWorkflowStep,
@@ -92,17 +94,18 @@ import {
 } from '@renderer/components/ui/resizable'
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { chooseWorkflowSelection } from '@renderer/features/session/new-session/workflow-choice'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { RowEndContext } from '@renderer/features/shell/corner'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { problemText } from '@renderer/lib/host-words'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
-import { isMod } from '@renderer/lib/platform'
+import { isMod, isWeb } from '@renderer/lib/platform'
 import { placeCaret, pressPoint, type CaretPoint } from '@renderer/lib/rename-caret'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { layoutStorage } from '@renderer/lib/storage'
@@ -112,14 +115,20 @@ import { useBackLayer } from '@renderer/stores/back-layers'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { newWorkflowDraftKey, readFormDraft, useFormDraft } from '@renderer/stores/form-drafts'
 import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { goBack, openNewSession, openWorkflowEditor } from '@renderer/stores/view'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import { EditorDagCanvas } from './editor-dag-canvas'
-import { StepInspector, type InspectorTab } from './step-inspector'
+import { StepInspector, type InspectorTab, type StepInspectorHandle } from './step-inspector'
 import { YamlPane, type YamlPaneFocusRequest } from './yaml-pane'
 
 const INSPECT_CACHE_MAX = 8
+
+// The desktop's bar keeps room to drag the window by, which its buttons make up for when it is short.
+const TIGHT_GROUP = isWeb ? undefined : '@max-[45rem]/top-bar:gap-0.5'
+const TIGHT_BUTTON = isWeb ? undefined : '@max-[45rem]/top-bar:px-1.5'
+const SAVE_WORD = isWeb ? '@max-[36rem]/top-bar:hidden' : '@max-[56rem]/top-bar:hidden'
 const inspectCache = new Map<string, ReturnType<typeof inspectWorkflowYaml>>()
 
 function inspectWorkflowYamlCached(text: string): ReturnType<typeof inspectWorkflowYaml> {
@@ -145,6 +154,16 @@ interface HistoryStack {
   future: string[]
 }
 
+/** What a workflow not saved yet keeps while another page shows. */
+interface NewWorkflowDraft {
+  yaml: string
+  selectedStepId: string
+  history: HistoryStack
+  /** The name in its field, null while it is not being edited. */
+  title: string | null
+  aiPrompt: string
+}
+
 export default function WorkflowEditorPage({
   workflowId,
   hostId,
@@ -164,9 +183,12 @@ export default function WorkflowEditorPage({
   // 宽屏在画布模式默认展开属性面板；切分屏/YAML 自动收起以消除 4 列挤压，用户可随时手动开关。
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [narrowInspectorOpen, setNarrowInspectorOpen] = useState(false)
-  const [draft, setDraft] = useState<WorkflowEditorDraftState>(() =>
-    createWorkflowEditorDraftState(workflowId),
-  )
+  const draftKey = workflowId === null ? newWorkflowDraftKey(hostId) : null
+  const [kept] = useState(() => readFormDraft<NewWorkflowDraft>(draftKey))
+  const [draft, setDraft] = useState<WorkflowEditorDraftState>(() => {
+    const fresh = createWorkflowEditorDraftState(workflowId)
+    return kept ? editWorkflowEditorDraft(fresh, { kind: 'ready' }, kept.yaml) : fresh
+  })
   const yamlText = draft.yaml
   const entry = draft.entry
   const serverProblems = useMemo(() => [...draft.serverProblems], [draft.serverProblems])
@@ -175,9 +197,9 @@ export default function WorkflowEditorPage({
     workflowId === null ? inspectWorkflowYamlCached(draft.yaml).view : null,
   )
   const [selectedStepId, setSelectedStepId] = useState<string>(() =>
-    workflowId === null ? 'plan' : '',
+    kept ? kept.selectedStepId : workflowId === null ? 'plan' : '',
   )
-  const [history, setHistory] = useState<HistoryStack>({ past: [], future: [] })
+  const [history, setHistory] = useState<HistoryStack>(kept?.history ?? { past: [], future: [] })
 
   const loadKey = workflowId ? `${hostId ?? ''}:${workflowId}` : null
   const [readRecord, setReadRecord] = useState<WorkflowEditorReadRecord | null>(null)
@@ -220,8 +242,8 @@ export default function WorkflowEditorPage({
   }, [history])
 
   // 顶栏点击原地编辑标题状态
-  const [editingTitle, setEditingTitle] = useState(false)
-  const [titleDraft, setTitleDraft] = useState('')
+  const [editingTitle, setEditingTitle] = useState(kept ? kept.title !== null : false)
+  const [titleDraft, setTitleDraft] = useState(kept?.title ?? '')
   const titleInputRef = useRef<HTMLInputElement>(null)
   // The title button's width and where it was pressed, for the field that takes its place.
   const [titlePress, setTitlePress] = useState<{ width: number; at: CaretPoint | null }>({
@@ -230,13 +252,20 @@ export default function WorkflowEditorPage({
   })
 
   // Bottom in-place AI planner state (updates YAML directly with full Undo/Redo support)
-  const [aiPrompt, setAiPrompt] = useState('')
+  const [aiPrompt, setAiPrompt] = useState(kept?.aiPrompt ?? '')
   const [aiPlanning, setAiPlanning] = useState(false)
   const aiPlanRef = useRef<{
     planId: string
     hostId: string | null
     loadKey: string | null
   } | null>(null)
+  const discardDraft = useFormDraft<NewWorkflowDraft>(draftKey, hostId, {
+    yaml: yamlText,
+    selectedStepId,
+    history,
+    title: editingTitle ? titleDraft : null,
+    aiPrompt,
+  })
   const [yamlFocusReq, setYamlFocusReq] = useState<YamlPaneFocusRequest | null>(null)
 
   useEffect(() => {
@@ -331,6 +360,19 @@ export default function WorkflowEditorPage({
   const selectedStep = useMemo(
     () => steps.find((s) => s.id === selectedStepId) ?? steps[0] ?? null,
     [steps, selectedStepId],
+  )
+
+  // Checked after typing rather than on each key: it parses the file for each direction.
+  const deferredYaml = useDeferredValue(yamlText)
+  const movableStepId = selectedStep?.id ?? null
+  const [moveUpBlock, moveDownBlock] = useMemo(
+    () =>
+      movableStepId === null || !editorReady
+        ? [null, null]
+        : ([-1, 1] as const).map(
+            (dir) => planWorkflowStepMove(deferredYaml, movableStepId, dir).block,
+          ),
+    [deferredYaml, movableStepId, editorReady],
   )
 
   const localProblems = useMemo(() => inspection.view?.problems ?? [], [inspection.view])
@@ -446,13 +488,23 @@ export default function WorkflowEditorPage({
     commitTitleEditRef.current = commitTitleEdit
   }, [editingTitle, commitTitleEdit])
 
+  // Saving by shortcut or from a guard leaves the focus where it is, so fields that commit on
+  // blur hand over their text here. Flushed, so a second call finds nothing left to commit.
+  const inspectorRef = useRef<StepInspectorHandle>(null)
+  const commitPendingEdits = useCallback(() => {
+    flushSync(() => {
+      if (editingTitleRef.current) commitTitleEditRef.current()
+      inspectorRef.current?.commitDrafts()
+    })
+  }, [])
+
   const saveAndApprove = useCallback(
     async (
       asCopy = false,
       options?: { navigateOnIdChange?: boolean },
     ): Promise<WireWorkflowEntry | null> => {
       if (!isWorkflowEditorReady(loadStateRef.current)) return null
-      if (editingTitleRef.current) commitTitleEditRef.current()
+      commitPendingEdits()
 
       while (activeSaveRef.current) {
         if (asCopy) return null
@@ -504,6 +556,14 @@ export default function WorkflowEditorPage({
             text: snapshot.yaml,
             approve: true,
           })
+          // Saved also when the user has left meanwhile; what they wrote after that stays.
+          if (
+            res.problems.length === 0 &&
+            (mountedRef.current ||
+              readFormDraft<NewWorkflowDraft>(draftKey)?.yaml === snapshot.yaml)
+          ) {
+            discardDraft()
+          }
           if (!mountedRef.current) return null
           await useWorkflowsStore.getState().load(hostId)
           if (!mountedRef.current) return null
@@ -547,7 +607,7 @@ export default function WorkflowEditorPage({
       }
       return promise
     },
-    [commitDraft, hostId, t, workflowId],
+    [commitDraft, commitPendingEdits, discardDraft, draftKey, hostId, t, workflowId],
   )
 
   // 全局保存、撤销/重做快捷键与窄屏属性面板 Escape 关闭（不抢占输入框与 CodeMirror 原生撤销栈）。
@@ -563,7 +623,6 @@ export default function WorkflowEditorPage({
       if (isMod(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
         event.preventDefault()
         if (!isWorkflowEditorReady(loadStateRef.current)) return
-        if (editingTitleRef.current) commitTitleEditRef.current()
         void saveAndApprove(false)
         return
       }
@@ -628,7 +687,7 @@ export default function WorkflowEditorPage({
     setViewMode('yaml')
     setInspectorOpen(false)
     if (first) {
-      setYamlFocusReq({ token: Date.now(), at: first.at, message: first.message })
+      setYamlFocusReq({ token: Date.now(), at: first.at })
     }
   }, [allIssues])
 
@@ -729,7 +788,7 @@ export default function WorkflowEditorPage({
 
   const runNow = async () => {
     if (!isWorkflowEditorReady(loadStateRef.current)) return
-    if (editingTitleRef.current) commitTitleEditRef.current()
+    commitPendingEdits()
     let action = resolveWorkflowEditorRunNow(draftRef.current, loadStateRef.current)
     if (action.kind === 'blocked') return
     if (action.kind === 'save-and-run') {
@@ -800,7 +859,7 @@ export default function WorkflowEditorPage({
 
   const copyYaml = useCallback(() => {
     if (!isWorkflowEditorReady(loadStateRef.current)) return
-    void navigator.clipboard.writeText(draftRef.current.yaml).then(() => {
+    void copyOrTell(draftRef.current.yaml, () => {
       toast(t('editor.copiedYaml'), undefined, { tone: 'success' })
     })
   }, [t])
@@ -819,7 +878,8 @@ export default function WorkflowEditorPage({
   }, [isLiveDirty, saveAndApprove])
 
   useUnsavedGuard({
-    scope: 'main',
+    // A new workflow is kept while another page shows, so only closing the window loses it.
+    scope: draftKey !== null && entry === null ? 'window' : 'main',
     dirty,
     isDirty: isLiveDirty,
     name: workflowTitle,
@@ -843,6 +903,8 @@ export default function WorkflowEditorPage({
       workflow={deferredDagWorkflow}
       steps={deferredDagSteps}
       selectedStepId={selectedStep?.id ?? ''}
+      moveUpBlock={moveUpBlock ?? null}
+      moveDownBlock={moveDownBlock ?? null}
       localHostLabel={localHostLabel}
       syntaxError={inspection.syntaxError}
       canUndo={history.past.length > 0}
@@ -883,7 +945,7 @@ export default function WorkflowEditorPage({
     >
       {/* 顶栏：左区 overflow-x-clip + 点击编辑自适应标题；右区配合 @container/top-bar 渐进降级零撞车 */}
       <TopBar>
-        <NoDrag className="min-w-0 flex-1 gap-1.5 overflow-x-clip">
+        <BarGroup className="min-w-0 flex-1 gap-1.5 overflow-x-clip">
           <Button
             variant="quiet"
             size="icon-sm"
@@ -933,7 +995,7 @@ export default function WorkflowEditorPage({
                 type="button"
                 onClick={handleJumpFirstError}
                 title={problemText(allIssues[0]!)}
-                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border border-(--danger-border) bg-(--danger-tint) px-2 text-[11px] font-medium whitespace-nowrap text-danger transition-opacity hover:opacity-85"
+                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border border-(--danger-border) bg-(--danger-tint) px-2 text-[calc(11px*var(--ui-scale))] font-medium whitespace-nowrap text-danger transition-opacity hover:opacity-85"
               >
                 <Glyph icon={Alert02Icon} size={11} />
                 <span>{t('editor.errorCount', { count: totalErrors })}</span>
@@ -941,15 +1003,17 @@ export default function WorkflowEditorPage({
             ) : (
               <span
                 title={t('editor.validLossless')}
-                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full bg-(--success-tint) px-1.75 text-[11px] font-medium whitespace-nowrap text-success"
+                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full bg-(--success-tint) px-1.75 text-[calc(11px*var(--ui-scale))] font-medium whitespace-nowrap text-success"
               >
                 <Glyph icon={Tick02Icon} size={11} />
                 <span className="@max-[42rem]/top-bar:hidden">{t('editor.validShort')}</span>
               </span>
             ))}
-        </NoDrag>
+        </BarGroup>
+        {/* The bar's gaps on both sides are part of the room, which this full bar is short of. */}
+        <BarRoom fixed={isWeb || narrow} className="-mx-2.5 grow-0" />
 
-        <NoDrag className="flex shrink-0 items-center gap-1.5">
+        <BarGroup className={cn('flex shrink-0 items-center gap-1.5', TIGHT_GROUP)}>
           <SegmentedControl<EditorViewMode>
             aria-label={t('editor.modeVisual')}
             variant="tray"
@@ -967,6 +1031,7 @@ export default function WorkflowEditorPage({
           <Button
             size="sm"
             variant={needsSave ? 'default' : 'outline'}
+            className={TIGHT_BUTTON}
             disabled={saving || !editorReady || !!inspection.syntaxError}
             title={
               saving
@@ -978,7 +1043,7 @@ export default function WorkflowEditorPage({
             onClick={() => void saveAndApprove(false)}
           >
             <Glyph icon={Shield01Icon} size={12} />
-            <span className="@max-[36rem]/top-bar:hidden">
+            <span className={SAVE_WORD}>
               {saving
                 ? t('editor.saving')
                 : needsSave
@@ -989,6 +1054,7 @@ export default function WorkflowEditorPage({
 
           <Button
             size="sm"
+            className={TIGHT_BUTTON}
             disabled={saving || !editorReady || totalErrors > 0}
             title={t('editor.runNow')}
             onClick={() => void runNow()}
@@ -1031,7 +1097,7 @@ export default function WorkflowEditorPage({
               {entry?.hash && (
                 <>
                   <DropdownMenuSeparator />
-                  <div className="flex items-center justify-between gap-4 px-2 py-1 text-[11px] text-tertiary">
+                  <div className="flex items-center justify-between gap-4 px-2 py-1 text-[calc(11px*var(--ui-scale))] text-tertiary">
                     <span>{t('editor.hashLabel')}</span>
                     <span className="font-mono">sha256:{entry.hash.slice(0, 8)}</span>
                   </div>
@@ -1048,11 +1114,16 @@ export default function WorkflowEditorPage({
             title={isInspectorShown ? t('editor.closeInspector') : t('editor.openInspector')}
             aria-pressed={editorReady && isInspectorShown}
             onClick={toggleInspector}
-            className={cn('shrink-0', editorReady && isInspectorShown && 'bg-hover text-primary')}
+            className={cn(
+              'shrink-0',
+              editorReady && isInspectorShown && 'bg-hover text-primary',
+              // Beside the editor the inspector has a close button of its own.
+              !isWeb && !narrow && isInspectorShown && '@max-[36rem]/top-bar:hidden',
+            )}
           >
             <Glyph icon={SidebarRightIcon} size={15} />
           </Button>
-        </NoDrag>
+        </BarGroup>
       </TopBar>
 
       {/* 主编辑区：画布 | 分屏（DAG + 无损 YAML）| YAML */}
@@ -1137,7 +1208,7 @@ export default function WorkflowEditorPage({
                 type="button"
                 disabled={aiPlanning}
                 onClick={() => void requestAiRewrite(t('editor.aiPresetReview'))}
-                className="h-5.5 rounded-full bg-surface px-2 text-[11px] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
+                className="h-5.5 rounded-full bg-surface px-2 text-[calc(11px*var(--ui-scale))] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
               >
                 {t('editor.aiPresetReviewShort')}
               </button>
@@ -1145,7 +1216,7 @@ export default function WorkflowEditorPage({
                 type="button"
                 disabled={aiPlanning}
                 onClick={() => void requestAiRewrite(t('editor.aiPresetCross'))}
-                className="h-5.5 rounded-full bg-surface px-2 text-[11px] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
+                className="h-5.5 rounded-full bg-surface px-2 text-[calc(11px*var(--ui-scale))] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
               >
                 {t('editor.aiPresetCrossShort')}
               </button>
@@ -1166,6 +1237,7 @@ export default function WorkflowEditorPage({
 
   const rightSheet = (
     <StepInspector
+      ref={inspectorRef}
       overlay={narrow}
       tab={inspectorTab}
       onTabChange={setInspectorTab}

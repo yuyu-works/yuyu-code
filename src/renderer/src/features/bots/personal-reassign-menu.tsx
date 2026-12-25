@@ -255,7 +255,7 @@ export function PersonalReassignMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        disabled={reassign.busy}
+        disabled={reassign.busy || reassign.disabled}
         render={<Button type="button" variant={variant} size={size} data-personal-reassign="" />}
       >
         {reassign.busy ? t('personalAgent.reassign.submitting') : label}
@@ -278,7 +278,10 @@ export function PersonalReassignSub({
   const { t } = useTranslation('yuyu')
   return (
     <DropdownMenuSub>
-      <DropdownMenuSubTrigger disabled={reassign.busy} data-personal-reassign="">
+      <DropdownMenuSubTrigger
+        disabled={reassign.busy || reassign.disabled}
+        data-personal-reassign=""
+      >
         <Glyph icon={ArrowDataTransferHorizontalIcon} size={14} />
         {t('personalAgent.ticket.reassign')}
       </DropdownMenuSubTrigger>

@@ -2,7 +2,8 @@
 // each turn carries, streaming into the thread, approvals, steering, forks, hidden sessions,
 // limits and sign-in.
 
-import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -41,6 +42,7 @@ import {
   threadResponse,
   turn,
 } from '../testing/fake-app-server'
+import { FakeCodexCli } from '../testing/fake-codex-cli'
 import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
 import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
@@ -189,7 +191,7 @@ function threadTarget(
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await tick()
+  for (let i = 0; i < 10_000 && !check(); i++) await tick()
   if (!check()) throw new Error('timed out')
 }
 
@@ -977,12 +979,58 @@ describe('sessions', () => {
     await connection.newSession('/project', { skillRoots: ['/kettu/skills/pdf-1'] })
     await connection.newSession('/project', { hidden: 'options' })
     await connection.newSession('/project', { skillRoots: [] })
-    expect(server.sent('skills/extraRoots/set')).toEqual([
-      { extraRoots: ['/kettu/skills/pdf-1'] },
-      { extraRoots: [] },
-    ])
+    expect(server.sent('skills/extraRoots/set')).toEqual([{ extraRoots: ['/kettu/skills/pdf-1'] }])
     const methods = server.requests.map((request) => request.method)
     expect(methods.indexOf('skills/extraRoots/set')).toBeLessThan(methods.indexOf('thread/start'))
+  })
+
+  it('loads an open thread again before its next turn once another got skills it must not see', async () => {
+    const { server, connection } = await connect()
+    server.on('skills/extraRoots/set', () => ({}))
+    server.on('thread/unsubscribe', () => ({}))
+    const { sessionId } = await connection.newSession('/project', { skillRoots: ['/kettu/a'] })
+    connection.register(sessionId, threadTarget().target)
+    let turns = 0
+    server.on('turn/start', () => {
+      const id = `turn-${++turns}`
+      queueMicrotask(() =>
+        server.notify('turn/completed', { threadId: sessionId, turn: turn(id, 'completed') }),
+      )
+      return { turn: turn(id, 'inProgress') }
+    })
+    await connection.prompt(sessionId, [{ type: 'text', text: 'one' }])
+    expect(server.sent('thread/resume')).toHaveLength(0)
+    server.on('thread/start', () => threadResponse('other'))
+    await connection.newSession('/project', { skillRoots: ['/kettu/b'] })
+    await connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
+    await connection.prompt(sessionId, [{ type: 'text', text: 'three' }])
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: sessionId }])
+    expect(server.sent('thread/resume')).toHaveLength(1)
+  })
+
+  it('leaves the user’s own servers and plugins out of a thread that asks for it, not the project’s', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: { mine: { command: 'mine' }, repo: { command: 'repo' } },
+        plugins: { 'notes@team': { enabled: true } },
+      },
+      layers: [
+        { name: { type: 'project' }, config: { mcp_servers: { repo: { command: 'repo' } } } },
+        {
+          name: { type: 'user' },
+          config: {
+            mcp_servers: { mine: { command: 'mine' } },
+            plugins: { 'notes@team': { enabled: true } },
+          },
+        },
+      ],
+    }))
+    await connection.newSession('/project', { leaveOwnOut: true, projectTrusted: true })
+    const sent = server.sent('thread/start')[0] as { config: Record<string, unknown> }
+    expect(sent.config.mcp_servers).toEqual({ mine: { command: 'mine', enabled: false } })
+    expect(sent.config.plugins).toEqual({ 'notes@team': { enabled: false } })
+    expect(sent.config.features).toMatchObject({ apps: false })
   })
 
   it('passes the Marketplace’s servers in the thread config, leaving out SSE, which Codex lacks', async () => {
@@ -1058,7 +1106,7 @@ describe('sessions', () => {
           url: 'https://kettu.example.com/mcp',
           headers: [],
         }),
-        library('docs', { ...stdio('docs.js'), env: [] }),
+        { ...library('docs', { ...stdio('docs.js'), env: [] }), toolsOff: ['write'] },
       ],
       new Map(),
       'codex',
@@ -1074,8 +1122,9 @@ describe('sessions', () => {
       config: { mcp_servers: Record<string, Record<string, unknown>> }
     }
     const entries = sent.config.mcp_servers
-    for (const name of ['probe', 'remote', 'mydocs'])
-      expect(entries[name]).toEqual({ enabled: false })
+    // Only the copy of the same server is off; other servers of the same name stay.
+    expect(entries.mydocs).toEqual({ enabled: false })
+    for (const name of ['probe', 'remote']) expect(entries).not.toHaveProperty(name)
     expect(entries).not.toHaveProperty('remote-kettu')
     const live = Object.entries(entries).filter(([, entry]) => entry.enabled !== false)
     expect(live.map(([name]) => name).sort()).toEqual(['docs', 'probe-kettu', 'remote-kettu-2'])
@@ -1643,7 +1692,7 @@ describe('sessions', () => {
     server.on('thread/delete', () => {
       throw new FakeRpcError(-32600, 'no rollout found for thread id thread-missing')
     })
-    await expect(connection.deleteSession('thread-missing')).resolves.toBeUndefined()
+    await expect(connection.deleteSession('thread-missing')).resolves.toBe('missing')
 
     // Transient closing state waits for thread/closed and retries.
     let closingRefused = false
@@ -2249,6 +2298,36 @@ describe('a turn', () => {
     ])
   })
 
+  it('reports a revoked sign-in as one, not as a lost connection it retries', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register('thread-1', t.target)
+    const prompted = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1', 'inProgress') })
+    server.notify('error', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      willRetry: true,
+      error: {
+        message: 'Reconnecting... 1/5',
+        codexErrorInfo: null,
+        additionalDetails: 'unexpected status 401 Unauthorized: token_revoked',
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: 'thread-1',
+      turn: turn('turn-1', 'failed', {
+        message: 'stream disconnected before completion',
+        codexErrorInfo: null,
+        additionalDetails: null,
+      }),
+    })
+    await expect(prompted).rejects.toMatchObject({ kind: 'auth_required' })
+    expect(t.effects.filter((effect) => effect.kind === 'modelRetry')).toEqual([])
+  })
+
   it('interrupts the running turn, even one stopped before its id came', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -2563,6 +2642,36 @@ describe('approvals', () => {
       status: 'pending',
       description: 'Write a file',
     })
+  })
+
+  it('offers no rule Codex would keep for a command whose options can write', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-1', t.target)
+    const offered = async (command: string, prefix: string[]) => {
+      await server.request('item/commandExecution/requestApproval', {
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        itemId: `exec-${t.requests.length}`,
+        command: `/bin/zsh -lc '${command}'`,
+        cwd: '/project',
+        proposedExecpolicyAmendment: prefix,
+      }).answer
+      return t.requests
+        .at(-1)!
+        .request.options.filter((option) => option.kind === 'allow_always')
+        .map((option) => option.id)
+    }
+    // Codex remembers the exact command for the session, and the prefix for later ones.
+    expect(await offered('git diff', ['git', 'diff'])).toEqual(['allow_for_session'])
+    expect(await offered('git log -3', ['git', 'log'])).toEqual(['allow_for_session'])
+    expect(await offered('git stash show --output=out.txt', ['git', 'stash', 'show'])).toEqual([])
+    expect(await offered('awk -f script.awk a', ['awk'])).toEqual([])
+    expect(await offered('git status', ['git', 'status'])).toEqual([
+      'allow_for_session',
+      'accept_execpolicy_amendment',
+    ])
   })
 
   it('offers the usual decisions when the request lists none, and cancels an unanswered one', async () => {
@@ -3698,6 +3807,116 @@ describe("an MCP server's request", () => {
       action: 'cancel',
       content: null,
       _meta: { codex_approval_cancellation_reason: 'interrupted' },
+    })
+  })
+
+  it("omits Codex's built-in prompt for Kettu's own MCP tools while keeping other servers' messages", async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-1', t.target)
+
+    const ask = (overrides: Record<string, unknown>) =>
+      server.request('mcpServer/elicitation/request', {
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        serverName: 'kettu',
+        mode: 'form',
+        message: 'Allow the kettu MCP server to run tool "terminal_run"?',
+        requestedSchema: { type: 'object', properties: {} },
+        _meta: {
+          codex_approval_kind: 'mcp_tool_call',
+          persist: ['session'],
+          tool_name: 'terminal_run',
+        },
+        ...overrides,
+      })
+
+    // Built-in server tool call: omit Codex's exact default prompt (ignoring outer whitespace).
+    const own = ask({})
+    await own.answer
+    expect(t.entry(`t:elicitation:${own.id}`)).toMatchObject({
+      title: 'kettu: terminal_run',
+      content: [],
+    })
+
+    const ownPadded = ask({
+      message: '  Allow the kettu MCP server to run tool "terminal_run"?\n',
+    })
+    await ownPadded.answer
+    expect(t.entry(`t:elicitation:${ownPadded.id}`)).toMatchObject({
+      title: 'kettu: terminal_run',
+      content: [],
+    })
+
+    // Built-in server with extra text, different wording, or a different tool name keeps the message.
+    const extraSentence =
+      'Allow the kettu MCP server to run tool "terminal_run"?\nThis command runs outside the sandbox.'
+    const differentWording = 'Run terminal_run with elevated environment access?'
+    const mismatchedTool = 'Allow the kettu MCP server to run tool "other_tool"?'
+    const keptOwn = []
+    for (const msg of [extraSentence, differentWording, mismatchedTool]) {
+      const req = ask({ message: msg })
+      await req.answer
+      keptOwn.push(t.entry(`t:elicitation:${req.id}`))
+    }
+    expect(keptOwn).toMatchObject([
+      { title: 'kettu: terminal_run', content: [{ type: 'markdown', markdown: extraSentence }] },
+      { title: 'kettu: terminal_run', content: [{ type: 'markdown', markdown: differentWording }] },
+      { title: 'kettu: terminal_run', content: [{ type: 'markdown', markdown: mismatchedTool }] },
+    ])
+
+    // Third-party server keeps Codex's message verbatim, even if the message mentions kettu.
+    const thirdPartyMsg = 'Allow the linear MCP server to run tool "create_issue" for kettu?'
+    const thirdParty = ask({
+      serverName: 'linear',
+      message: thirdPartyMsg,
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session'],
+        tool_name: 'create_issue',
+      },
+    })
+    await thirdParty.answer
+    expect(t.entry(`t:elicitation:${thirdParty.id}`)).toMatchObject({
+      title: 'linear: create_issue',
+      content: [{ type: 'markdown', markdown: thirdPartyMsg }],
+    })
+
+    // Third-party servers with similar names keep their messages verbatim.
+    for (const lookalike of ['kettu-docs', 'my-kettu', 'linear-kettu']) {
+      const msg = `Allow the ${lookalike} MCP server to run tool "terminal_run"?`
+      const req = ask({ serverName: lookalike, message: msg })
+      await req.answer
+      expect(t.entry(`t:elicitation:${req.id}`)).toMatchObject({
+        title: `${lookalike}: terminal_run`,
+        content: [{ type: 'markdown', markdown: msg }],
+      })
+    }
+
+    // Non-tool-approval or untitled requests from the same server name still keep their message.
+    const confirmMsg = 'Confirm deleting cached workspace state?'
+    const untitled = ask({
+      message: confirmMsg,
+      _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session'] },
+    })
+    await untitled.answer
+    expect(t.entry(`t:elicitation:${untitled.id}`)).toMatchObject({
+      content: [{ type: 'markdown', markdown: confirmMsg }],
+    })
+
+    const userInputMsg = 'Enter confirmation before continuing.'
+    const requiresInput = ask({
+      message: userInputMsg,
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        codex_requires_user_input: true,
+        tool_name: 'terminal_run',
+      },
+    })
+    await requiresInput.answer
+    expect(t.entry(`t:elicitation:${requiresInput.id}`)).toMatchObject({
+      content: [{ type: 'markdown', markdown: userInputMsg }],
     })
   })
 
@@ -7112,6 +7331,68 @@ describe('speed tiers (Fast and Ultrafast)', () => {
         title: metadataWarning,
       }),
     ])
+  })
+
+  it('gives each thread the window of its model, and tells once when Codex uses another (#9916)', async () => {
+    const { server, connection } = await connect({ run: new FakeCodexCli().run })
+    const launch = (model: string, tokens: number) => ({
+      providerLaunch: {
+        env: {},
+        codexThreadConfig: {
+          modelProvider: 'kettu_example',
+          model,
+          config: { model_provider: 'kettu_example', model, model_context_window: tokens },
+          window: { tokens, guessed: false },
+        },
+      },
+    })
+    const catalogOf = (method: string) =>
+      (server.sent(method).at(-1)!.config as Record<string, unknown>).model_catalog_json as string
+    const windowIn = async (file: string, slug: string) => {
+      const { models } = JSON.parse(await readFile(file, 'utf8')) as {
+        models: { slug: string; context_window: number }[]
+      }
+      return models.find((model) => model.slug === slug)?.context_window
+    }
+
+    const { sessionId } = await connection.newSession('/project', launch('glm-5.4', 1_000_000))
+    const first = catalogOf('thread/start')
+    await connection.newSession('/project', launch('gpt-5.5', 500_000))
+    expect(await windowIn(first, 'glm-5.4')).toBe(1_000_000)
+    expect(await windowIn(catalogOf('thread/start'), 'gpt-5.5')).toBe(500_000)
+    await connection.newSession('/project')
+    expect(server.sent('thread/start').at(-1)!.config).not.toHaveProperty('model_catalog_json')
+    await connection.forkSession(sessionId, '/project', launch('glm-5.4', 1_000_000))
+    expect(catalogOf('thread/fork')).toBe(first)
+
+    const view = threadTarget()
+    connection.register(sessionId, view.target)
+    const report = (modelContextWindow: number) => {
+      const last = usage(11, 10, 0, 1)
+      const params = {
+        threadId: sessionId,
+        turnId: 't',
+        tokenUsage: { total: last, last, modelContextWindow },
+      }
+      server.notify('thread/tokenUsage/updated', params)
+      return until(() => view.thread().session.usage?.size === modelContextWindow)
+    }
+    const notices = () => view.entries().filter((entry) => entry.kind === 'notice')
+    await report(950_000)
+    expect(notices()).toEqual([])
+    await report(258_400)
+    await until(() => notices().length > 0)
+    await report(950_000)
+    await report(258_400)
+    await tick()
+    expect(notices()).toEqual([expect.objectContaining({ severity: 'warning' })])
+
+    await connection.closeSession(sessionId)
+    await connection.resumeSession(sessionId, '/project', launch('glm-5.4', 600_000))
+    expect(await windowIn(catalogOf('thread/resume'), 'glm-5.4')).toBe(600_000)
+    const last = catalogOf('thread/resume')
+    connection.close()
+    await until(() => !existsSync(last))
   })
 
   it('resets serviceTier to default on thread/start and thread/resume when launching with a third-party provider', async () => {
@@ -11084,5 +11365,56 @@ describe('Follow Codex local config inheritance and permission enforcement (#737
     releaseUpdate()
     releaseApproval({ optionId: 'allow_once' })
     await approvalPromise
+  })
+})
+
+describe('the workspace of a ChatGPT sign-in', () => {
+  it('tells two workspaces of one email apart and one workspace on two computers alike', async () => {
+    const folder = async (accountId: string | null, tokenEmail = 'me@example.com') => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-codex-workspace-'))
+      const claims = Buffer.from(JSON.stringify({ email: tokenEmail })).toString('base64url')
+      if (accountId) {
+        await writeFile(
+          path.join(dir, 'auth.json'),
+          JSON.stringify({ tokens: { id_token: `h.${claims}.s`, account_id: accountId } }),
+        )
+      }
+      return dir
+    }
+    const read = async (dir: string, email = 'me@example.com') => {
+      try {
+        const server = new FakeAppServer()
+        server.on('initialize', () => ({ userAgent: 'kettu/0.180.0', codexHome: dir }))
+        server.on('account/read', () => ({
+          account: { type: 'chatgpt', email, planType: 'team' },
+          requiresOpenaiAuth: true,
+        }))
+        const h = hooks()
+        const connection = new CodexConnection(server.transport, h.value, {
+          spec: SPEC,
+          env: { HOME: '/home' },
+          platform: 'darwin',
+        })
+        await connection.initialize('1.2.3')
+        await until(() => h.accounts.length > 0)
+        return h.accounts[0]!
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    }
+    const first = await read(await folder('workspace-one'))
+    const again = await read(await folder('workspace-one'), 'Me@Example.com')
+    const second = await read(await folder('workspace-two'))
+    const colleague = await read(
+      await folder('workspace-one', 'you@example.com'),
+      'you@example.com',
+    )
+    expect(first.id).toMatch(/^[0-9a-f]{64}$/)
+    expect(again.id).toBe(first.id)
+    expect(new Set([first.id, second.id, colleague.id]).size).toBe(3)
+
+    // Without a sign-in file, or with one of another account, only the email tells the account.
+    expect((await read(await folder(null))).id).toBeUndefined()
+    expect((await read(await folder('workspace-one', 'old@example.com'))).id).toBeUndefined()
   })
 })

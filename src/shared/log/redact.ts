@@ -114,6 +114,8 @@ function maskNamedSecrets(text: string): string {
     if (SECRET_NAME.lastIndex < start) continue
     const [from, to] = valueAt(text, SECRET_NAME.lastIndex, name[1] !== undefined)
     if (from === to || PLAIN_VALUE.test(text.slice(from, to))) continue
+    // Keep the literal documentation syntax `{{secret:key}}` intact while masking real secrets.
+    if (name.index >= 2 && text.slice(name.index - 2, to + 2) === '{{secret:key}}') continue
     out += text.slice(start, from) + REDACTED
     start = to
   }

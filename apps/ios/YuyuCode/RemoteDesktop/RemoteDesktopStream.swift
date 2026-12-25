@@ -67,6 +67,8 @@ final class RemoteDesktopStream {
     let code: RemoteDesktopNoticeCode
     let rawCode: String
     let message: String
+    /// Said by this app, in `message`, rather than by the computer.
+    var isOwn = false
   }
 
   private static let monotonicOrigin = ContinuousClock.now
@@ -79,6 +81,8 @@ final class RemoteDesktopStream {
   private(set) var rdNodeName: String?
   private(set) var pendingNodeName: String?
   @ObservationIgnored private var nodeApproval: CheckedContinuation<Bool, Never>?
+  /// The user would rather not go through a node, which holds until they have the desktop opened anew.
+  @ObservationIgnored private var isNodeDeclined = false
   @ObservationIgnored private var requiresManualRetry = false
   private(set) var viewerId: String?
   private(set) var mode: RemoteDesktopMode = .view
@@ -90,7 +94,7 @@ final class RemoteDesktopStream {
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
   private(set) var cursorIncluded = true
-  private(set) var localCursorEnabled = true
+  private(set) var localCursorEnabled = RemoteDesktopPointerPreference.current()
   private(set) var hardwareEncoded = false
   private(set) var pictureSize: CGSize?
   private(set) var fallbackImage: UIImage?
@@ -134,15 +138,18 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var pingTask: Task<Void, Never>?
   @ObservationIgnored private let firstFrameWatchdog = RemoteDesktopFirstFrameWatchdog()
   @ObservationIgnored private lazy var reconnection = RemoteDesktopReconnect(
-    readiness: { [weak self] in await self?.host.remote?.readiness ?? .over },
+    readiness: { [weak self] in await self?.readiness() ?? .over },
     isAllowed: { [weak self] in self.map { $0.terms == $0.currentTerms } ?? false },
     open: { [weak self] in self?.openStream(bypassBackoff: true) },
     giveUp: { [weak self] in self?.giveUp() })
+  @ObservationIgnored private var briefNoticeTask: Task<Void, Never>?
   @ObservationIgnored private var openBuffer = RemoteDesktopOpenEventBuffer()
   @ObservationIgnored private var gate = RemoteDesktopFrameGate()
   @ObservationIgnored private var acks = RemoteDesktopAcks()
   @ObservationIgnored private var ackScheduler = RemoteDesktopReceiveAckScheduler()
   @ObservationIgnored private var inputs = RemoteDesktopInputQueue()
+  @ObservationIgnored private var clipboard = RemoteDesktopClipboardShare()
+  @ObservationIgnored private var sharesClipboard = false
   @ObservationIgnored private var started = false
   @ObservationIgnored private var sceneActive = true
   @ObservationIgnored private var pausedByScene = false
@@ -156,10 +163,12 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var ownViewerIds: Set<String> = []
   /// What the next picture asks for.
   @ObservationIgnored private var claim = RemoteDesktopControlClaim()
+  /// Whether the computer was told which viewer the one that is open takes the place of.
+  @ObservationIgnored private var isReplacing = false
   /// What was so when the user, or the computer coming online, had the picture opened.
   @ObservationIgnored private var terms = Terms()
   /// How the last try ended, for once no other follows.
-  @ObservationIgnored private var showEnding: @MainActor (RemoteDesktopStream) -> Void = showDisconnected
+  @ObservationIgnored private var showEnding: @MainActor (RemoteDesktopStream) -> Void = showEnded
   /// The notices told since then, and those of them the computer may tell again as the picture
   /// comes back.
   @ObservationIgnored private var toldNotices: Set<String> = []
@@ -199,6 +208,7 @@ final class RemoteDesktopStream {
     pingTask?.cancel()
     leftKeyTask?.cancel()
     firstFrameWatchdog.close()
+    briefNoticeTask?.cancel()
   }
 
   /// Active monitor metadata when reported by the host.
@@ -317,6 +327,8 @@ final class RemoteDesktopStream {
   func start() {
     guard !started else { return }
     started = true
+    isNodeDeclined = false
+    claim.openedByUser()
     #if DEBUG
       if RemoteDesktopGallery.isOn {
         startGallery()
@@ -395,11 +407,20 @@ final class RemoteDesktopStream {
   func reconnect(bypassBackoff: Bool = true) {
     reconnection.stop()
     requiresManualRetry = false
+    isNodeDeclined = false
     guard started else {
       start()
       return
     }
+    teardownActiveSession(closeRemoteViewer: true)
+    claim.openedByUser()
     openStream(bypassBackoff: bypassBackoff)
+  }
+
+  /// This iPhone is on another network, where a picture that is on its way back may come at once.
+  func networkChanged() {
+    lastRoute = nil
+    reconnection.networkChanged()
   }
 
   /// Lets go of what is held and drops what has not gone out, as when something covers the app.
@@ -451,7 +472,7 @@ final class RemoteDesktopStream {
       if !usingLegacyRpc {
         if hasRenderedFrame {
           phase = .reconnecting
-          showEnding = Self.showDisconnected
+          showEnding = Self.showEnded
           reconnection.resume()
         } else if connectionState.isConnected, !phase.isEnded {
           openStream(bypassBackoff: true)
@@ -523,7 +544,8 @@ final class RemoteDesktopStream {
         self.notice = Notice(
           code: .unknown,
           rawCode: "takeover_failed",
-          message: error.localizedDescription
+          message: error.localizedDescription,
+          isOwn: true
         )
       }
     }
@@ -597,7 +619,8 @@ final class RemoteDesktopStream {
         }
         self.resetCursorForDisplayChange()
       } catch {
-        self.notice = Notice(code: .unknown, rawCode: "display_failed", message: error.localizedDescription)
+        self.notice = Notice(
+          code: .unknown, rawCode: "display_failed", message: error.localizedDescription, isOwn: true)
       }
     }
   }
@@ -625,11 +648,58 @@ final class RemoteDesktopStream {
   func setLocalCursor(_ enabled: Bool) {
     guard localCursorEnabled != enabled else { return }
     localCursorEnabled = enabled
+    RemoteDesktopPointerPreference.store(enabled)
     binarySession?.send(.sessionSetLocalCursor(localCursor: enabled))
   }
 
   func dismissNotice() {
     notice = nil
+  }
+
+  private func sayTextIsTooLong() {
+    notice = Notice(
+      code: .unknown, rawCode: "clipboard_long",
+      message: String(localized: "The text you copied is too long to carry over. The limit is a million characters."),
+      isOwn: true)
+  }
+
+  /// Pastes what was copied on this device since the last time. False when there is no such text, and
+  /// the computer is to paste what its own clipboard holds.
+  private func pasteFromHere() -> Bool {
+    guard sharesClipboard, let session = binarySession else { return false }
+    let pasteboard = UIPasteboard.general
+    switch clipboard.paste(change: pasteboard.hasStrings ? pasteboard.changeCount : nil, read: { pasteboard.string }) {
+    case .shortcut: return false
+    case .tooLong: sayTextIsTooLong()
+    case .carry(let parts):
+      flushPendingBinaryInputs()
+      for part in parts { session.send(.clipboard(part)) }
+    }
+    return true
+  }
+
+  /// Takes away what a picture ends, should the computer never say that it is over.
+  private func pictureShown() {
+    if notice?.code.endsWithPicture == true { notice = nil }
+  }
+
+  /// Shows what the host says, or takes away what is over.
+  private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String) {
+    switch code.effect(on: notice?.code, message: message) {
+    case .show: notice = Notice(code: code, rawCode: rawCode, message: message)
+    case .showBriefly:
+      if notice?.isOwn == true { return }
+      let brief = Notice(code: code, rawCode: rawCode, message: message)
+      notice = brief
+      briefNoticeTask?.cancel()
+      briefNoticeTask = Task { [weak self] in
+        try? await Task.sleep(for: RemoteDesktopNoticeCode.unknownStays)
+        guard !Task.isCancelled, let self, self.notice?.id == brief.id else { return }
+        self.notice = nil
+      }
+    case .clear: notice = nil
+    case .keep: break
+    }
   }
 
   // MARK: - Input Injection
@@ -816,6 +886,7 @@ final class RemoteDesktopStream {
     case .copy:
       sendKey(code: "KeyC", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .paste:
+      if pasteFromHere() { return }
       sendKey(code: "KeyV", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .undo:
       sendKey(code: "KeyZ", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
@@ -949,6 +1020,18 @@ final class RemoteDesktopStream {
     }
   }
 
+  /// Whether the user agreed to `node` before.
+  private func isNodeApproved(_ node: RDNode) -> Bool {
+    guard let account = host.app?.account, let id = account.signedInId.value else { return false }
+    return isSponsoredNodeApproved(node, account: account, id: id)
+  }
+
+  /// The other ways go on without the node.
+  func declineNode() {
+    isNodeDeclined = true
+    resolveNodeApproval(false)
+  }
+
   func resolveNodeApproval(_ accepted: Bool) {
     let continuation = nodeApproval
     nodeApproval = nil
@@ -974,15 +1057,7 @@ final class RemoteDesktopStream {
     }
     phase = openingPhase
     repeatedNotices = toldNotices
-    sessionStats = nil
-    latency = RemoteDesktopLatency()
-    localFps = nil
-    localBitrateBps = nil
-    localIdrPerMin = 0
-    localDroppedFrames = 0
-    recentFrameTimes.removeAll()
-    recentByteSamples.removeAll()
-    recentIdrTimes.removeAll()
+    clearNumbers()
 
     let desiredMode = claim.mode
     let desiredQuality = quality
@@ -994,19 +1069,24 @@ final class RemoteDesktopStream {
       let params = RemoteDesktopBinaryOpenParams(
         mode: desiredMode,
         takeOver: false,
+        replaces: claim.replaces,
         quality: desiredQuality,
         codec: .h264,
         displayIndex: desiredDisplay,
         mapPrimaryModifier: false,
         localCursor: localCursorEnabled,
+        clipboard: true,
         bypassP2pBackoff: bypassBackoff
       )
-      let session = RemoteDesktopBinarySession.open(via: remote, params: params, after: lastRoute) {
-        [weak self] node in
+      let approveNode: @concurrent @Sendable (RDNode) async -> Bool = { [weak self] node in
         await self?.approveNode(node, generation: gen) ?? false
       }
+      let session = RemoteDesktopBinarySession.open(
+        via: remote, params: params, after: lastRoute, approveNode: isNodeDeclined ? nil : approveNode,
+        isNodeApproved: { [weak self] in await self?.isNodeApproved($0) ?? false })
       binarySession = session
-      ownViewerIds.insert(session.viewerId)
+      clipboard = RemoteDesktopClipboardShare()
+      sharesClipboard = false
 
       binaryTask = Task { [weak self] in
         for await inbound in session.events {
@@ -1055,8 +1135,7 @@ final class RemoteDesktopStream {
         failStream(with: ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported))
         return
       }
-      binarySession?.close()
-      binarySession = nil
+      closeBinarySession()
       binaryTask?.cancel()
       binaryTask = nil
       openLegacyRpcStream(routeKind: route, generation: gen)
@@ -1068,8 +1147,8 @@ final class RemoteDesktopStream {
       failStream(with: error)
 
     case .closed(let reason, let transportDropped, let closedRoute):
-      let finalReason = reason ?? .hostDisconnected
-      end(.init(transportDropped: transportDropped, routeKind: closedRoute)) {
+      let finalReason = reason ?? .unknown
+      end(.init(reason: reason, transportDropped: transportDropped, routeKind: closedRoute)) {
         $0.phase = .closed(finalReason, finalReason.rawValue)
       }
     }
@@ -1088,8 +1167,10 @@ final class RemoteDesktopStream {
       let readyHeight,
       let controller,
       let operatorInfo,
+      let readyClipboard,
       let capabilities
     ):
+      sharesClipboard = readyClipboard
       viewerId = readyViewerId
       if let readyMode { mode = readyMode }
       displays = readyDisplays
@@ -1102,8 +1183,12 @@ final class RemoteDesktopStream {
       if readyWidth > 0, readyHeight > 0 {
         pictureSize = CGSize(width: readyWidth, height: readyHeight)
       }
+      ownViewerIds.formUnion(binarySession?.viewerIds ?? [readyViewerId])
+      isReplacing = binarySession?.isReplacing(readyViewerId) ?? false
       // Its last viewer had control, which this one goes on with.
-      if let readyMode, claim.granted(readyMode, controller: controller, own: ownViewerIds) {
+      if let readyMode,
+        claim.granted(readyMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
+      {
         binarySession?.send(.sessionTakeOver)
       }
       startPingLoop(generation: gen)
@@ -1130,14 +1215,21 @@ final class RemoteDesktopStream {
       }
       mode = nextMode
       activeController = controller
-      claim.granted(nextMode, controller: controller, own: ownViewerIds)
+      claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
       isTakingOver = false
       if nextMode == .control { touchLocked = false }
 
     case .notice(let code, let rawCode, let message):
-      toldNotices.insert(rawCode)
-      if repeatedNotices.remove(rawCode) == nil {
-        notice = Notice(code: code, rawCode: rawCode, message: message)
+      switch code.effect(on: notice?.code, message: message) {
+      case .clear:
+        take(code, rawCode, message)
+      case .show, .showBriefly:
+        toldNotices.insert(rawCode)
+        if repeatedNotices.remove(rawCode) == nil {
+          take(code, rawCode, message)
+        }
+      case .keep:
+        break
       }
 
     case .sessionStats(let stats):
@@ -1145,10 +1237,18 @@ final class RemoteDesktopStream {
       hardwareEncoded = stats.hardware
 
     case .sessionClosed(_, let reason, let rawReason):
-      end(.over) { $0.phase = .closed(reason, rawReason) }
+      end(.init(reason)) { $0.phase = .closed(reason, rawReason) }
 
     case .sessionPong(let id, _, _):
       latency.answered(id, atMs: Self.monotonicMillis())
+
+    case .clipboard(let part):
+      guard let text = clipboard.receive(part) else { return }
+      UIPasteboard.general.string = text
+      clipboard.took(change: UIPasteboard.general.changeCount)
+
+    case .clipboardLong:
+      sayTextIsTooLong()
 
     case .unknown:
       break
@@ -1184,29 +1284,30 @@ final class RemoteDesktopStream {
   /// Ends the stream. One whose connection went is opened again; `show` has the user see how it
   /// ended once nothing brings it back.
   private func end(
-    _ ending: RemoteDesktopReconnect.Ending, show: @escaping @MainActor (RemoteDesktopStream) -> Void
+    _ ending: RemoteDesktopReconnect.Ending, closeRemoteViewer: Bool = false,
+    show: @escaping @MainActor (RemoteDesktopStream) -> Void
   ) {
-    let hadPicture = gotPicture
     generation += 1
-    teardownActiveSession(closeRemoteViewer: false)
-    guard started, sceneActive, reconnection.ended(ending, hadPicture: hadPicture) else {
+    teardownActiveSession(closeRemoteViewer: closeRemoteViewer)
+    clearNumbers()
+    guard started, sceneActive, reconnection.ended(ending) else {
       if hasRenderedFrame || ending == .over { requiresManualRetry = true }
       show(self)
       return
     }
     showEnding = show
     phase = openingPhase
-    // What took the picture may have taken the session's connection too.
-    if let remote = host.remote { Task { await remote.checkConnection() } }
   }
+
+  private func readiness() async -> RemoteChannel.Readiness { await host.remote?.checkedReadiness() ?? .over }
 
   private func giveUp() {
     requiresManualRetry = true
     showEnding(self)
   }
 
-  private static func showDisconnected(_ stream: RemoteDesktopStream) {
-    stream.phase = .closed(.hostDisconnected, RemoteDesktopCloseReason.hostDisconnected.rawValue)
+  private static func showEnded(_ stream: RemoteDesktopStream) {
+    stream.phase = .closed(.unknown, RemoteDesktopCloseReason.unknown.rawValue)
   }
 
   /// Sends a heartbeat every two seconds, and looks once in between at those that are still out.
@@ -1246,6 +1347,7 @@ final class RemoteDesktopStream {
     let desiredMode = claim.mode
     let desiredQuality = quality
     let desiredDisplay: Int? = displays.isEmpty ? nil : activeDisplayIndex
+    let replaces = host.features.contains(desktopReplacesFeature) ? claim.replaces : nil
 
     openTask = Task { [weak self] in
       guard let self else { return }
@@ -1253,6 +1355,7 @@ final class RemoteDesktopStream {
         let result = try await self.client.open(
           mode: desiredMode,
           takeOver: false,
+          replaces: replaces,
           quality: desiredQuality,
           codec: .h264,
           displayIndex: desiredDisplay,
@@ -1274,7 +1377,9 @@ final class RemoteDesktopStream {
         self.hardwareEncoded = result.hardwareEncoder
         self.activeController = result.activeController
         self.countsClicks = result.capabilities.countsClicks
-        self.claim.granted(result.mode, controller: result.activeController, own: self.ownViewerIds)
+        self.isReplacing = replaces != nil
+        self.claim.granted(
+          result.mode, controller: result.activeController, own: self.ownViewerIds, isReplacing: self.isReplacing)
         if result.width > 0, result.height > 0 {
           self.pictureSize = CGSize(width: result.width, height: result.height)
         }
@@ -1285,7 +1390,7 @@ final class RemoteDesktopStream {
         } else {
           self.scheduleFirstFrameWatchdog(for: result.viewerId, generation: gen)
         }
-        self.openBuffer.resolve(viewerId: result.viewerId) { event in
+        for event in self.openBuffer.resolve(viewerId: result.viewerId) {
           self.apply(event)
         }
       } catch is CancellationError {
@@ -1347,9 +1452,7 @@ final class RemoteDesktopStream {
         }
         return
       }
-      openBuffer.push(event) { event in
-        apply(event)
-      }
+      if let event = openBuffer.push(event) { apply(event) }
 
     case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .waiting:
       break
@@ -1392,12 +1495,12 @@ final class RemoteDesktopStream {
       }
       mode = nextMode
       activeController = controller
-      claim.granted(nextMode, controller: controller, own: ownViewerIds)
+      claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
       if nextMode == .control { touchLocked = false }
 
     case .notice(let eventViewerId, let code, let rawCode, let message):
       guard eventViewerId == viewerId else { return }
-      notice = Notice(code: code, rawCode: rawCode, message: message)
+      take(code, rawCode, message)
 
     case .stats(let eventViewerId, let stats):
       guard eventViewerId == viewerId else { return }
@@ -1406,10 +1509,7 @@ final class RemoteDesktopStream {
 
     case .closed(let eventViewerId, let reason, let rawReason):
       guard eventViewerId == viewerId else { return }
-      reconnection.stop()
-      requiresManualRetry = true
-      teardownActiveSession(closeRemoteViewer: false)
-      phase = .closed(reason, rawReason)
+      end(.init(reason)) { $0.phase = .closed(reason, rawReason) }
 
     case .other:
       break
@@ -1469,6 +1569,7 @@ final class RemoteDesktopStream {
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         // Render only the latest JPEG frame when bursts queue up.
         if let image, seq == self.latestJpegSeq {
+          self.pictureShown()
           self.fallbackImage = image
           self.usingJpegFallback = true
           self.codec = .jpeg
@@ -1503,6 +1604,7 @@ final class RemoteDesktopStream {
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
         case .shown(let size):
+          self.pictureShown()
           self.updateAverageDecodeMs(decodeMs)
           self.pictureCame()
           if self.usingJpegFallback {
@@ -1537,7 +1639,7 @@ final class RemoteDesktopStream {
     hasRenderedFrame = true
     lastRoute = binarySession?.route
     firstFrameWatchdog.markFirstFrameReceived()
-    reconnection.stop()
+    reconnection.pictureCame()
   }
 
   private func sendBinaryDecodeFollowUp(seq: Int, decodeMs: Double) {
@@ -1636,17 +1738,17 @@ final class RemoteDesktopStream {
     )
   }
 
-  /// Ends a stream whose keyframe requests brought no picture, so the viewer offers a retry rather
-  /// than loading on. A retry stays the user's to start: the same host would likely send nothing again.
+  /// Ends a stream whose keyframe requests brought no picture. Unless one is on its way back, the
+  /// viewer offers a retry rather than loading on, which stays the user's to start: the same host
+  /// would likely send nothing again.
   private func endWithoutFirstFrame() {
-    reconnection.stop()
-    requiresManualRetry = true
-    generation += 1
-    teardownActiveSession(closeRemoteViewer: true)
-    phase = .failed(
-      String(
-        localized: "No new picture arrived. Try again.", table: "Yuyu",
-        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale))
+    end(.missed, closeRemoteViewer: true) {
+      $0.requiresManualRetry = true
+      $0.phase = .failed(
+        String(
+          localized: "No new picture arrived. Try again.", table: "Yuyu",
+          bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale))
+    }
   }
 
   private func teardownActiveSession(closeRemoteViewer: Bool) {
@@ -1673,10 +1775,9 @@ final class RemoteDesktopStream {
     gotPicture = false
     isAskingHost = false
 
-    if let session = binarySession {
-      binarySession = nil
-      session.close()
-    }
+    // The next picture takes the place of this one, until the user has it opened.
+    if binarySession != nil { closeBinarySession() } else { claim.left(viewerId) }
+    isReplacing = false
 
     openBuffer.clear()
     inputs.clear()
@@ -1703,7 +1804,17 @@ final class RemoteDesktopStream {
     }
   }
 
+  private func closeBinarySession() {
+    claim.left(binarySession?.viewerToReplace)
+    binarySession?.close()
+    binarySession = nil
+  }
+
   private func failStream(with error: any Error) {
+    if let error = error as? HostRequestError, error.isEndedByOwner {
+      let reason = RemoteDesktopCloseReason.hostDisconnected
+      return end(.over) { $0.phase = .closed(reason, reason.rawValue) }
+    }
     let stages = binarySession?.dialStages ?? []
     let isOnNode = routeKind == .rdRelay
     end((error as? HostRequestError).map { .init($0) } ?? .missed) {
@@ -1738,6 +1849,19 @@ final class RemoteDesktopStream {
       return
     }
     phase = .failed(host.words(for: error) ?? error.localizedDescription)
+  }
+
+  private func clearNumbers() {
+    sessionStats = nil
+    latency = RemoteDesktopLatency()
+    averageDecodeMs = nil
+    localFps = nil
+    localBitrateBps = nil
+    localIdrPerMin = 0
+    localDroppedFrames = 0
+    recentFrameTimes.removeAll()
+    recentByteSamples.removeAll()
+    recentIdrTimes.removeAll()
   }
 
   /// Rate-limited keyframe recovery: `>= 300ms` over binary `rd/control`, or pause/resume fallback
@@ -1971,14 +2095,25 @@ func approveSponsoredNode(_ node: RDNode, account: AccountModel, id: String, ask
   guard !Task.isCancelled, account.signedInId.value == id, account.relayOn, !account.officialNodesOnly else {
     return false
   }
-  let key = "remoteDesktopSponsorApproval.v1"
+  if isSponsoredNodeApproved(node, account: account, id: id) { return true }
   let owner = account.pairingAccount
-  let binding = "\(account.services.account.absoluteString)\0\(id)\0\(node.id)\0\(node.generation)\0\(node.pin)"
-  let scope = Data(SHA256.hash(data: Data(binding.utf8)))
-  if UserDefaults.standard.data(forKey: key) == scope { return true }
   guard await ask(), !Task.isCancelled, owner.isCurrent, account.signedInId.value == id,
     account.relayOn, !account.officialNodesOnly
   else { return false }
-  UserDefaults.standard.set(scope, forKey: key)
+  UserDefaults.standard.set(sponsorApproval(node, account: account, id: id), forKey: sponsorApprovalKey)
   return true
+}
+
+/// Whether that consent is there already and still holds.
+func isSponsoredNodeApproved(_ node: RDNode, account: AccountModel, id: String) -> Bool {
+  account.signedInId.value == id && account.relayOn && !account.officialNodesOnly
+    && UserDefaults.standard.data(forKey: sponsorApprovalKey) == sponsorApproval(node, account: account, id: id)
+}
+
+private let sponsorApprovalKey = "remoteDesktopSponsorApproval.v1"
+
+/// What the last consent is kept as.
+private func sponsorApproval(_ node: RDNode, account: AccountModel, id: String) -> Data {
+  let binding = "\(account.services.account.absoluteString)\0\(id)\0\(node.id)\0\(node.generation)\0\(node.pin)"
+  return Data(SHA256.hash(data: Data(binding.utf8)))
 }

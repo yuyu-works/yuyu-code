@@ -32,6 +32,7 @@ const MAIN_ONLY_EVENTS = new Set([
 const MAIN_METADATA_EVENTS = new Set([
   'session.summary',
   'session.removed',
+  'reminder.changed',
   'agent.status',
   'agent.removed',
   'agent.options',
@@ -55,9 +56,13 @@ export type DirectRequestForwarder = (
   message: { type: 'request'; id: number; method: string; params: unknown },
 ) => boolean
 
+/** Tells the target host's connection that nobody waits for a forwarded request any more. */
+export type DirectRequestCanceller = (hostId: string, id: number) => void
+
 export interface DirectWindowEventsOptions {
   /** Forwards a validated direct RPC request to the target peer host connection. */
   forwardRequest?: DirectRequestForwarder
+  cancelRequest?: DirectRequestCanceller
 }
 
 interface WindowEntry {
@@ -91,7 +96,7 @@ export class DirectWindowEvents {
   private nextDirectId = DIRECT_REQUEST_ID_BASE
   private forwardRequest: DirectRequestForwarder | null
 
-  constructor(options: DirectWindowEventsOptions = {}) {
+  constructor(private readonly options: DirectWindowEventsOptions = {}) {
     this.forwardRequest = options.forwardRequest ?? null
   }
 
@@ -242,6 +247,15 @@ export class DirectWindowEvents {
     if (envelope.kind !== undefined && envelope.kind !== 'request') return
     const { hostId, message } = envelope
     const { type, id, method, params } = (message ?? {}) as Record<string, unknown>
+    if (type === 'cancel') {
+      for (const [directId, pending] of this.inFlight) {
+        if (pending.entry !== entry || pending.hostId !== hostId || pending.clientId !== id)
+          continue
+        this.inFlight.delete(directId)
+        this.options.cancelRequest?.(pending.hostId, directId)
+      }
+      return
+    }
     if (type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id)) {
       return
     }

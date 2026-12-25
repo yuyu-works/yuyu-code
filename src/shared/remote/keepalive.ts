@@ -246,7 +246,7 @@ export class Keepalive {
     return this.answeredAt + this.options.quietMs
   }
 
-  private sendPing(now: number): void {
+  private sendPing(now: number, reuseUnanswered = false): void {
     const answerMs =
       this.waiting && this.options.waitingAnswerMs !== undefined
         ? this.options.waitingAnswerMs
@@ -259,12 +259,14 @@ export class Keepalive {
       this.options.waitingEarlyCompareMs < answerMs
         ? this.options.waitingEarlyCompareMs
         : null
+    // The last steady ping does for this one too while it waits for its answer.
+    const isAsked = reuseUnanswered && this.answeredAt === null
     this.pingedAt = now
     this.answeredAt = null
     this.pingAnswerMs = answerMs
     this.pingEarlyCompareMs = earlyMs
     this.earlyCompared = false
-    this.options.ping()
+    if (!isAsked) this.options.ping()
     this.schedule(earlyMs ?? answerMs)
   }
 
@@ -302,7 +304,7 @@ export class Keepalive {
         return this.schedule(nextDue - now)
       }
     }
-    if (now >= this.nextPingAt()) return this.sendPing(now)
+    if (now >= this.nextPingAt()) return this.sendPing(now, true)
     if (now >= this.nextSteadyAt()) {
       // Nothing is due by it: the connection is given up only for a ping after a quiet spell.
       this.answeredAt = null

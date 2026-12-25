@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWorktree
+import com.anzhiyu.yuyucode.kit.model.WorktreeSavedCommits
 
 class ProjectRpcLogicTest {
 
@@ -65,5 +66,47 @@ class ProjectRpcLogicTest {
 
         assertEquals("~/Projects/kettu", ProjectRpcActions.shortDisplayPath("/Users/alice/Projects/kettu"))
         assertEquals("kettu", ProjectRpcActions.folderName("/Users/alice/Projects/kettu/"))
+    }
+
+    @Test
+    fun `restoreCommand quotes both repo path and ref on POSIX and Windows`() {
+        val posix = ProjectRpcActions.restoreCommand(
+            listOf(
+                WorktreeSavedCommits(
+                    repo = "/Users/dev/my repo",
+                    ref = "refs/yuyu/saved/a b;touch /tmp/pwn",
+                    count = 1,
+                ),
+            ),
+        )
+        assertEquals(
+            "git -C '/Users/dev/my repo' branch recovered 'refs/yuyu/saved/a b;touch /tmp/pwn'",
+            posix,
+        )
+
+        val windows = ProjectRpcActions.restoreCommand(
+            listOf(
+                WorktreeSavedCommits(
+                    repo = "C:\\work\\my repo",
+                    ref = "refs/saved/a \"b\" & calc",
+                    count = 1,
+                ),
+            ),
+        )
+        assertEquals(
+            "git -C \"C:\\work\\my repo\" branch recovered \"refs/saved/a \"\"b\"\" & calc\"",
+            windows,
+        )
+
+        val safe = ProjectRpcActions.restoreCommand(
+            listOf(
+                WorktreeSavedCommits(
+                    repo = "/work/app",
+                    ref = "refs/yuyu/saved/abc123",
+                    count = 2,
+                ),
+            ),
+        )
+        assertEquals("git -C /work/app branch recovered refs/yuyu/saved/abc123", safe)
     }
 }

@@ -7,13 +7,15 @@
 // - SessionWorkbenchSheet: phone modal Workbench sheet ready for Integration to present from SessionDetailPage or ProjectPage.
 
 import {
+  changesTileText,
   directSubagentsOf,
-  isSessionRunning,
+  isSessionAtWork,
   rawSessionIdOf,
   sessionFolderOf,
   sessionNeedsAnswer,
 } from '@yuyu/kit';
 import type {
+  GitPanelStatus,
   ArtifactSummary,
   MobileDeviceInfo,
   SessionBrowserTab,
@@ -40,6 +42,7 @@ import {
   parseSwarmFromSessionSnapshot,
 } from '../state/SwarmProtocol';
 import type { SwarmSnapshot } from '../state/SwarmProtocol';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
@@ -53,10 +56,12 @@ import { SwarmPanelPage } from '../pages/SwarmPanelPage';
 import { ChangesPage } from './ChangesPage';
 import { ContextPie } from './ContextMarks';
 import { FilesPage } from './FilesPage';
+import { BackgroundDots } from './BackgroundWait';
 import { YuyuIcon } from './YuyuIcon';
 import { PluginPanelMark } from './PluginPanelMark';
 import { SessionPanelSheet } from './SessionPanelSheets';
 import { TurnDots } from './TurnDots';
+import { BackArrow } from './BackStep';
 
 export type WorkbenchPanelKind =
   | 'files'
@@ -130,10 +135,11 @@ export function workbenchPanelTitle(target: WorkbenchPanelTarget, copy: Workbenc
 
 @Component
 export struct SessionWorkbenchGrid {
-  @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
-  @Prop sessionId: string = '';
-  @Prop projectPath: string = '';
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('foregroundChanged') hostForeground: boolean = true;
+  @ObjectLink @Watch('followOnline') store: AppStore;
+  @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop @Watch('targetChanged') sessionId: string = '';
+  @Prop @Watch('targetChanged') projectPath: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -149,6 +155,13 @@ export struct SessionWorkbenchGrid {
   @State private swarmSnapshot: SwarmSnapshot | null = null;
   @State private computerState: SessionComputerUseState | null = null;
   @State private addPanelOpen: boolean = false;
+  // How many files have changed in the folder; undefined until the computer has said.
+  @State private changedFiles: number | undefined = undefined;
+  private changesRead: number = 0;
+  private changesOf: string = '';
+  private online: boolean = false;
+  // The git status the last count goes with.
+  private statusSeen: GitPanelStatus | undefined = undefined;
   private unsub: HostEventUnsubscribe | null = null;
 
   aboutToAppear(): void {
@@ -160,7 +173,56 @@ export struct SessionWorkbenchGrid {
         if (sw !== null) this.swarmSnapshot = sw;
       }
     });
+    this.online = this.store.hostOnline(this.resolvedHostId());
+    void this.readChanges();
     void this.loadTelemetry();
+  }
+
+  foregroundChanged(): void {
+    if (this.hostForeground) void this.readChanges();
+  }
+
+  targetChanged(): void {
+    void this.readChanges();
+  }
+
+  followOnline(): void {
+    const online = this.store.hostOnline(this.resolvedHostId());
+    // The folder of a session that is still being opened comes later.
+    const folderCame = this.changesOf.endsWith('\n') && this.resolvedFolder().length > 0;
+    if (online === this.online && !folderCame) {
+      if (this.gitStatus() !== this.statusSeen) void this.readChanges();
+      return;
+    }
+    this.online = online;
+    if (online) void this.readChanges();
+  }
+
+  /** What the computer last said of the folder, which the session's page has it watch. */
+  private gitStatus(): GitPanelStatus | undefined {
+    return this.store.gitStatusByKey[this.changesOf];
+  }
+
+  async readChanges(): Promise<void> {
+    this.changesRead += 1;
+    const read = this.changesRead;
+    const hostId = this.resolvedHostId();
+    const folder = this.resolvedFolder();
+    const key = `${hostId}\n${folder}`;
+    if (key !== this.changesOf) {
+      this.changesOf = key;
+      this.changedFiles = undefined;
+    }
+    this.statusSeen = this.gitStatus();
+    if (hostId.length === 0 || folder.length === 0) return;
+    let count: number | undefined = undefined;
+    try {
+      count = (await this.store.gitChangesDetailed(hostId, folder)).length;
+    } catch {
+      // Offline, or not a folder git knows: still not known.
+    }
+    // A later read has the last word.
+    if (read === this.changesRead) this.changedFiles = count;
   }
 
   aboutToDisappear(): void {
@@ -253,14 +315,8 @@ export struct SessionWorkbenchGrid {
   private changesSubtitle(): string {
     const c = this.copy();
     const summary = this.sessionSummary();
-    const stat = summary?.diffStat;
     const pr = summary?.prs !== undefined && summary.prs.length > 0 ? summary.prs[0] : undefined;
-    if (stat !== undefined && (stat.added > 0 || stat.removed > 0 || stat.files > 0)) {
-      const diffPart = `+${stat.added} −${stat.removed}`;
-      return pr !== undefined ? `${diffPart} · #${pr.number}` : diffPart;
-    }
-    if (pr !== undefined) return `PR #${pr.number}`;
-    return c.subNoChanges;
+    return changesTileText(this.changedFiles, pr?.number, c.subChangedCount, c.subNoChanges);
   }
 
   private tiles(): WorkbenchTileDescriptor[] {
@@ -294,7 +350,7 @@ export struct SessionWorkbenchGrid {
     }
 
     // 2. Files (works even without an active session!)
-    const changedFilesCount = this.sessionSummary()?.diffStat?.files ?? 0;
+    const changedFilesCount = this.changedFiles ?? 0;
     out.push({
       id: 'tile:files',
       kind: 'files',
@@ -412,7 +468,7 @@ export struct SessionWorkbenchGrid {
     if (hasSession) {
       const subs = this.subSessions();
       const needsYou = subs.some((s: SessionSummary): boolean => sessionNeedsAnswer(s));
-      const runningSubs = subs.some((s: SessionSummary): boolean => isSessionRunning(s));
+      const runningSubs = subs.some((s: SessionSummary): boolean => isSessionAtWork(s));
       out.push({
         id: 'tile:subSessions',
         kind: 'subSessions',
@@ -657,7 +713,7 @@ export struct SessionWorkbenchGrid {
                 Blank().layoutWeight(1);
               }
             }.width('100%');
-          }, (row: WorkbenchTileDescriptor[], idx: number): string => `r:${idx}:${row.map((t: WorkbenchTileDescriptor): string => t.id).join(',')}`);
+          }, (row: WorkbenchTileDescriptor[], idx: number): string => `r:${idx}:${row.map((t: WorkbenchTileDescriptor): string => `${t.id}:${t.subtitle}:${t.badgeDot}:${t.agentRunning}`).join(',')}`);
         }.width('100%');
 
         // 4-row Session Actions Card (shown when inside a session and handler provided)
@@ -692,6 +748,7 @@ export struct SessionWorkbenchGrid {
       .width('100%')
       .padding({ left: 14, right: 14, top: 12, bottom: 24 });
     }
+    .align(Alignment.Top)
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.desk)
@@ -830,8 +887,10 @@ export struct SessionWorkbenchPanelContent {
             } else {
               ForEach(this.subSessions(), (sub: SessionSummary) => {
                 Row({ space: 10 }) {
-                  if (isSessionRunning(sub)) {
+                  if (isSessionAtWork(sub)) {
                     TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 13 });
+                  } else if (sub.phase === 'background') {
+                    BackgroundDots({ palette: this.palette });
                   } else {
                     Column()
                       .width(8).height(8).borderRadius(4)
@@ -861,6 +920,7 @@ export struct SessionWorkbenchPanelContent {
           .width('100%')
           .padding(14);
         }
+        .align(Alignment.Top)
         .width('100%')
         .height('100%')
         .backgroundColor(this.palette.desk);
@@ -939,7 +999,7 @@ export struct SessionWorkbenchSheet {
       // Sheet navigation bar
       Row({ space: 10 }) {
         if (this.activeTarget !== null) {
-          Row() { YuyuIcon({ icon: 'back', iconSize: 17, tint: this.palette.ink }); }
+          Row() { BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => { this.activeTarget = null; } }); }
             .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
             .onClick((): void => { this.activeTarget = null; });

@@ -230,7 +230,10 @@ export interface MemoryToolsDeps {
   projectOf(caller: Caller): string | null
   /** Returns the owning Bot ID when the caller runs in a Bot main or work session. */
   botOf?(caller: Caller): string | null
-  /** When true (e.g. external IM, GitHub, or Routine trigger), bot memory writes require user confirmation. */
+  /**
+   * When true (work of an external IM, GitHub or webhook trigger, or anything someone outside had a
+   * part in), bot memory writes require user confirmation.
+   */
   requiresConfirmation?(caller: Caller): boolean
   /**
    * When true (interactive owner-direct session outside read-only/plan mode), global memory writes
@@ -618,6 +621,9 @@ export class MemoryTools {
   }
 
   private by(caller: Caller) {
+    if (caller.external?.transport === 'plugin') {
+      return { agentId: null, sessionId: caller.external.starterId }
+    }
     return { agentId: this.deps.agentOf(caller.sessionId), sessionId: caller.sessionId }
   }
 
@@ -656,7 +662,10 @@ export class MemoryTools {
 
   /** Whether writes to `layer` must wait for a user confirmation proposal card. */
   private mustPropose(caller: Caller, layer: MemoryLayer): boolean {
-    if (layer === 'global') return Boolean(caller.external) || !this.deps.directGlobal?.(caller)
+    if (layer === 'global') {
+      const outside = caller.external !== undefined
+      return outside || !this.deps.directGlobal?.(caller)
+    }
     if (layer === 'bot') return Boolean(this.deps.requiresConfirmation?.(caller))
     return false
   }
@@ -711,16 +720,15 @@ export class MemoryTools {
       throw invalid('Give at least one of title, description and body.')
     }
     const scope = this.scope(caller, layer)
+    // As the call comes in, since the session may be in another turn once the entry is read.
+    const proposes = this.mustPropose(caller, scope.layer)
     const entry = await this.existing(scope, id)
     const draft: MemoryDraft = {
       title: change.title ?? entry.title,
       description: change.description ?? entry.description,
       body: change.body ?? entry.body,
     }
-    if (
-      this.mustPropose(caller, scope.layer) &&
-      (scope.layer === 'global' || scope.layer === 'bot')
-    ) {
+    if (proposes && (scope.layer === 'global' || scope.layer === 'bot')) {
       const checked = await this.deps.service.check(scope, id, draft)
       return this.propose(caller, {
         ...(scope.layer === 'bot' ? { layer: 'bot' } : {}),
@@ -774,7 +782,7 @@ export class MemoryTools {
     })
     return done(
       undo !== null
-        ? `Removed ${id} from ${scope.layer} memory. The user can undo it from the thread.`
+        ? `Removed ${id} from ${scope.layer} memory. The user can undo it${caller.external ? '' : ' from the thread'}.`
         : `Removed ${id} from ${scope.layer} memory.`,
     )
   }

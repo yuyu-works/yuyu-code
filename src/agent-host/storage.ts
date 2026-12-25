@@ -1,8 +1,8 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
-import { randomBytes } from 'node:crypto'
-import { copyFile, link, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { access, copyFile, link, open, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
   isPinnedSessionSortMode,
   isSessionSortMode,
@@ -22,10 +22,15 @@ import {
 import {
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
+  isSetupMinutes,
   type ProjectWorktreeSettings,
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
+import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
+import { storedDelivery } from '@shared/routine-delivery'
+import { isRoutineHold } from '@shared/routine-hold'
+import { routineWaitOf } from '@shared/routine-wait'
 import {
   isBotGrantLevel,
   isBotRequestSourceKind,
@@ -44,11 +49,12 @@ import {
   type ModeRank,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
-import type {
-  AgentDefaultProviderChoice,
-  AgentProviderBinding,
-  AgentProvidersConfig,
-  AgentProviderTerminalConfig,
+import {
+  mergeProviderBindings,
+  type AgentDefaultProviderChoice,
+  type AgentProviderBinding,
+  type AgentProvidersConfig,
+  type AgentProviderTerminalConfig,
 } from '@shared/agent-providers'
 import { isProviderProtocol } from '@shared/providers'
 import {
@@ -65,8 +71,10 @@ import {
   isQueuedComments,
   isUserContent,
   parseFromChannel,
+  isWebhookCallId,
   parseFromSession,
   type AgentId,
+  type FromSession,
   type InterSessionKind,
   type PromptCache,
   type QueuedPrompt,
@@ -97,11 +105,20 @@ import {
   type Routine,
   type RoutineRef,
 } from '@shared/routines'
+import { repairCutText } from '@shared/whole-text'
+import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
+import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
+import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
 import type { StorageWriteOutcome } from './disk-full'
-import { isTurnOrigin, type TurnOrigin } from './turn-origin'
+import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
+import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
+import { withoutCommands } from './sessions/prompt-sender'
+import { isTurnOrigin, isTurnSource, type TurnOrigin } from './turn-origin'
+import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
+import { agentCopiesOf, type AgentDirCopy } from './worktrees/agent-copies'
 
 export type LogFn = (
   level: 'info' | 'warn' | 'error',
@@ -140,7 +157,6 @@ export function migrate(
   return { kind: 'ok', data, from: version }
 }
 
-const RETRYABLE = new Set(['EPERM', 'EACCES', 'EBUSY'])
 const HARDLINK_UNSUPPORTED = new Set([
   'EPERM',
   'EOPNOTSUPP',
@@ -187,37 +203,18 @@ export function notifyStorageWrite(file: string, ok: boolean, error?: unknown): 
   }
 }
 
-/** Renames `from` to `to`, retrying briefly when Windows scanners or indexers hold a handle. */
-export async function renameWithRetry(from: string, to: string): Promise<void> {
-  // On Windows a scanner or indexer can hold the target open for a moment.
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(from, to)
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? ''
-      if (attempt >= 4 || !RETRYABLE.has(code)) throw error
-      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
-    }
-  }
-}
+export { corruptName, renameWithRetry, type DamagedFile }
 
-/** Writes to `<file>.tmp`, flushes it to disk and renames it over the file. */
-export async function writeFileAtomic(file: string, contents: string): Promise<void> {
-  const tmp = `${file}.tmp`
+/** Replaces `file` through a temporary file of its own, after the writes of it asked for before. */
+export async function writeFileAtomic(
+  file: string,
+  contents: string,
+  mode?: number,
+): Promise<void> {
   try {
-    await mkdir(path.dirname(file), { recursive: true })
-    const handle = await open(tmp, 'w')
-    try {
-      await handle.writeFile(contents, 'utf8')
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await renameWithRetry(tmp, file)
+    await replaceFile(file, contents, renameWithRetry, mode)
     notifyStorageWrite(file, true)
   } catch (error) {
-    await rm(tmp, { force: true }).catch(() => {})
     notifyStorageWrite(file, false, error)
     throw error
   }
@@ -232,61 +229,43 @@ export async function writeFileAtomic(file: string, contents: string): Promise<v
  * hard links, falls back to `open(file, 'wx')` (`O_CREAT | O_EXCL`), which still prevents
  * replacing an existing target at the kernel level.
  */
-export async function writeFileAtomicExclusive(file: string, contents: string): Promise<void> {
-  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`
-  let createdTmp = false
+export async function writeFileAtomicExclusive(
+  file: string,
+  contents: string,
+  mode?: number,
+): Promise<void> {
   try {
-    await mkdir(path.dirname(file), { recursive: true })
-    const handle = await open(tmp, 'wx')
-    createdTmp = true
-    let closeErr: unknown = null
+    await inWriteTurn(file, () => createFile(file, contents, mode))
+    notifyStorageWrite(file, true)
+  } catch (error) {
+    notifyStorageWrite(file, false, error)
+    throw error
+  }
+}
+
+async function createFile(file: string, contents: string, mode?: number): Promise<void> {
+  const tmp = await writeTemporary(file, contents, mode)
+  try {
+    await link(tmp, file)
+    return
+  } catch (linkError) {
+    const code = (linkError as NodeJS.ErrnoException).code ?? ''
+    if (!HARDLINK_UNSUPPORTED.has(code)) throw linkError
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {})
+  }
+
+  // Fallback for filesystems without hard-link support: O_CREAT | O_EXCL never overwrites.
+  const handle = await open(file, 'wx', mode)
+  try {
     try {
       await handle.writeFile(contents, 'utf8')
       await handle.sync()
     } finally {
-      await handle.close().catch((err: unknown) => {
-        closeErr = err
-      })
+      await handle.close()
     }
-    if (closeErr) throw closeErr
-    try {
-      await link(tmp, file)
-      await rm(tmp, { force: true }).catch(() => {})
-      createdTmp = false
-      notifyStorageWrite(file, true)
-      return
-    } catch (linkError) {
-      const code = (linkError as NodeJS.ErrnoException).code ?? ''
-      await rm(tmp, { force: true }).catch(() => {})
-      createdTmp = false
-      if (!HARDLINK_UNSUPPORTED.has(code)) {
-        throw linkError
-      }
-    }
-
-    // Fallback for filesystems without hard-link support: O_CREAT | O_EXCL never overwrites.
-    const excl = await open(file, 'wx')
-    let wroteExcl = false
-    let exclCloseErr: unknown = null
-    try {
-      await excl.writeFile(contents, 'utf8')
-      await excl.sync()
-      wroteExcl = true
-    } finally {
-      await excl.close().catch((err: unknown) => {
-        exclCloseErr = err
-      })
-      if (!wroteExcl || exclCloseErr) {
-        await rm(file, { force: true }).catch(() => {})
-      }
-    }
-    if (exclCloseErr) throw exclCloseErr
-    notifyStorageWrite(file, true)
   } catch (error) {
-    if (createdTmp) {
-      await rm(tmp, { force: true }).catch(() => {})
-    }
-    notifyStorageWrite(file, false, error)
+    await rm(file, { force: true }).catch(() => {})
     throw error
   }
 }
@@ -302,6 +281,10 @@ export interface JsonFileOptions<T> {
    * records that do not read to `damaged` and go on with the others.
    */
   parse(data: Record<string, unknown>, damaged: (record: unknown) => void): T | string
+  /** Keeps the original and what did not read of it before the file is written again. */
+  unreadable?: UnreadableEntries
+  /** The list name `unreadable` keeps entries under when `parse` reports damaged records. */
+  unreadableList?: string
   empty(): T
   log: LogFn
   /**
@@ -329,98 +312,6 @@ export interface JsonFileOptions<T> {
 
 /** The longest a failed write waits before it is tried again. */
 const MAX_RETRY_MS = 60_000
-
-/** The file name a corrupt file is moved to, safe on every platform. */
-export function corruptName(file: string, at: number): string {
-  const stamp = new Date(at).toISOString().replace(/[:.]/g, '-')
-  return `${file}.corrupt-${stamp}.json`
-}
-
-/** A file that did not all read. */
-export interface DamagedFile {
-  /** Where the file is kept as it was. */
-  backup: string
-  /** The records that did not read, or null when the file gave nothing at all. */
-  records: readonly unknown[] | null
-}
-
-/** Gives `file` a second name, or copies it where the file system takes no hard link. */
-async function keepAs(file: string, copy: string): Promise<void> {
-  try {
-    await link(file, copy)
-    return
-  } catch (error) {
-    // Once the file is gone, a write can no longer lose anything.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-  }
-  const tmp = `${copy}.tmp`
-  try {
-    await copyFile(file, tmp)
-    const handle = await open(tmp, 'r+')
-    try {
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await renameWithRetry(tmp, copy)
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => {})
-    throw error
-  }
-}
-
-/** Keeps a file that did not all read as it was, before what did read is written over it. */
-export class DamagedOriginal {
-  /** What did not read, until the file is kept under the name it gives. */
-  private owed: DamagedFile | null = null
-  /** Whether what did not read was told, and is on the disk. */
-  private told = false
-
-  constructor(
-    private readonly options: Pick<JsonFileOptions<unknown>, 'file' | 'log' | 'onDamaged' | 'now'>,
-  ) {}
-
-  /** Tells what did not read, and returns the name `keep` gives the copy. */
-  async found(records: readonly unknown[] | null): Promise<string> {
-    const { file, log, now } = this.options
-    const backup = corruptName(file, (now ?? Date.now)())
-    const name = path.basename(file)
-    log(
-      'error',
-      `${records ? `${records.length} of the records in ${name}` : name} could not be read; the file as it was goes to ${path.basename(backup)}`,
-    )
-    await this.owe({ backup, records })
-    return backup
-  }
-
-  /** Makes the copy when one is owed. While this rejects, the file must not be written. */
-  async keep(): Promise<void> {
-    if (this.owed === null) return
-    if (!(await this.tell())) throw new Error('what did not read in it could not be written down')
-    await keepAs(this.options.file, this.owed.backup)
-    this.owed = null
-  }
-
-  /** Moves a file that gave nothing to `backup`; false leaves it there, for `keep` to copy. */
-  async move(backup: string): Promise<boolean> {
-    if (!(await this.owe({ backup, records: null }))) return false
-    await rename(this.options.file, backup)
-    this.owed = null
-    return true
-  }
-
-  private owe(damaged: DamagedFile): Promise<boolean> {
-    this.owed = damaged
-    this.told = false
-    return this.tell()
-  }
-
-  private async tell(): Promise<boolean> {
-    const { onDamaged } = this.options
-    if (!this.told && this.owed) this.told = onDamaged ? await onDamaged(this.owed) : true
-    return this.told
-  }
-}
 
 export interface JsonFileSaveOptions {
   /** 本次保存的自定义防抖延时（毫秒）；省略时沿用构造参数 `debounceMs`。 */
@@ -452,6 +343,7 @@ export class JsonFile<T> {
   /** `corrupt` when some of the file did not read, even if the rest did. */
   status: LoadStatus = 'missing'
   backupPath: string | null = null
+  private backupGone = false
 
   constructor(private readonly options: JsonFileOptions<T>) {
     if (options.onWrite) this.writeListeners.add(options.onWrite)
@@ -464,7 +356,33 @@ export class JsonFile<T> {
 
   /** yuyu: Whether there was a file whose content this run does not know, unlike one not there. */
   get unread(): boolean {
-    return this.status === 'corrupt' || this.status === 'newer'
+    return (
+      (this.status === 'corrupt' && !this.backupGone) ||
+      this.status === 'newer' ||
+      this.options.unreadable?.any === true
+    )
+  }
+
+  /** yuyu: The file or copy holding what did not read, or null once handled. */
+  get unreadPath(): string | null {
+    if (!this.unread) return null
+    if (this.status === 'newer' || this.original.pending) return this.file
+    return this.options.unreadable?.holdFiles()[0] ?? this.backupPath ?? this.file
+  }
+
+  /** yuyu: Rechecks whether a corrupt copy still sits on disk so removing it takes effect without restart. */
+  async refreshUnread(): Promise<boolean> {
+    await this.options.unreadable?.refresh()
+    if (this.status !== 'corrupt' || this.original.pending || !this.backupPath) return this.unread
+    this.backupGone = await access(this.backupPath).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+    )
+    return this.unread
+  }
+
+  get unreadable(): UnreadableEntries | undefined {
+    return this.options.unreadable
   }
 
   /** 动态设置或清除原始 JSON 序列化回调，用于局部增量序列化缓存。 */
@@ -485,7 +403,16 @@ export class JsonFile<T> {
   }
 
   async load(): Promise<T> {
-    const { file, log } = this.options
+    this.backupGone = false
+    const { file, log, unreadable } = this.options
+    if (unreadable) {
+      try {
+        await unreadable.load()
+      } catch (error) {
+        this.readOnly = true
+        log('error', `${file} could not be kept, so it is not written: ${String(error)}`)
+      }
+    }
     let text: string
     try {
       text = await readFile(file, 'utf8')
@@ -515,14 +442,41 @@ export class JsonFile<T> {
     }
     if (migrated.kind === 'invalid') return this.recover(migrated.reason)
     const damaged: unknown[] = []
-    const parsed = this.options.parse(migrated.data, (record) => damaged.push(record))
+    const parsed = this.options.parse(unreadable?.join(migrated.data) ?? migrated.data, (record) =>
+      damaged.push(record),
+    )
     if (typeof parsed === 'string') return this.recover(parsed)
     this.status = migrated.from === this.options.version ? 'ok' : 'migrated'
     if (this.status === 'migrated') {
       log('info', `Migrated ${path.basename(file)} from version ${migrated.from}`)
       this.save(parsed)
     }
-    if (damaged.length > 0) {
+    if (unreadable) {
+      const list = this.options.unreadableList ?? 'items'
+      const left: UnreadableEntry[] = damaged.map((value) => ({ list, value }))
+      try {
+        const { changed, copy, finish } = await unreadable.settle(left)
+        let canWrite = !this.readOnly
+        if (copy !== null) {
+          this.status = 'corrupt'
+          this.backupPath = copy
+          if (
+            this.options.onDamaged &&
+            !(await this.options.onDamaged({ backup: copy, records: damaged }))
+          ) {
+            canWrite = false
+            this.readOnly = true
+          }
+        }
+        if (changed && canWrite) {
+          this.save(parsed)
+          if (await this.flushWritten()) await finish()
+        }
+      } catch (error) {
+        log('error', `${file} could not be kept, so it is not written: ${String(error)}`)
+        this.readOnly = true
+      }
+    } else if (damaged.length > 0) {
       this.status = 'corrupt'
       this.backupPath = await this.original.found(damaged)
       // Written without them now, so that the next start finds a file that reads.
@@ -532,8 +486,46 @@ export class JsonFile<T> {
     return parsed
   }
 
-  private async recover(reason: string): Promise<T> {
+  /** Keeps the file as it is on disk beside it, before `what` changes it; whether it could. */
+  async keepCopy(what: string): Promise<boolean> {
     const { file, log } = this.options
+    const stamp = new Date((this.options.now ?? Date.now)()).toISOString().replace(/[:.]/g, '-')
+    // Not named as a JSON file, so nothing that goes over those changes the copy.
+    const copy = `${file}.before-${what}-${stamp}`
+    try {
+      await copyFile(file, copy)
+    } catch (error) {
+      log('warn', `Could not keep a copy of ${path.basename(file)}: ${(error as Error).message}`)
+      return false
+    }
+    log('info', `Kept ${path.basename(file)} as ${path.basename(copy)}`)
+    return true
+  }
+
+  private async recover(reason: string): Promise<T> {
+    const { file, log, unreadable } = this.options
+    if (unreadable) {
+      try {
+        const backup = await unreadable.lose()
+        this.status = 'corrupt'
+        this.backupPath = backup
+        if (this.options.onDamaged && !(await this.options.onDamaged({ backup, records: null }))) {
+          this.readOnly = true
+        }
+        log(
+          'error',
+          `${path.basename(file)} could not be read (${reason}); it is kept as ${path.basename(backup)} and Kettu started from an empty state`,
+        )
+      } catch (error) {
+        this.status = 'corrupt'
+        this.readOnly = true
+        log(
+          'error',
+          `${path.basename(file)} could not be read (${reason}), and could not be kept, so it is not written: ${String(error)}`,
+        )
+      }
+      return this.options.empty()
+    }
     const backup = corruptName(file, (this.options.now ?? Date.now)())
     const moved = await this.original.move(backup)
     this.status = 'corrupt'
@@ -706,6 +698,8 @@ export interface WorktreeRecord {
   baseOid: string
   /** Linked repository worktrees inside a task folder; omitted for single-repository records. */
   repositories?: WorktreeRepositoryRecord[]
+  /** The project's agent config folders that were copied into the task folder. */
+  agentCopies?: AgentDirCopy[]
   removed?: 'worktree' | 'branch'
   pending?: true // its preparation has not finished, so a restart shows it as failed
   /**
@@ -725,6 +719,10 @@ export interface ProjectsFile {
   pinnedSessionSort?: PinnedSessionSortMode
   pinnedSessionOrder?: string[]
   pinnedProjectOrder?: string[]
+  /** The moves on other hosts that `pinnedProjectOrder` has followed, by id. */
+  followedMoves?: string[]
+  /** The Bots' own folders that were listed by mistake have been taken out. */
+  botWorkspacesSorted?: true
 }
 
 /** How many opened pull requests a session keeps; the oldest go first. */
@@ -759,11 +757,15 @@ export interface SessionRecord {
   titleSource?: 'agent' | 'written' | 'given' // absent: the cut first line (or none); 'given': set explicitly by an agent, plugin or workflow
   /** The naming constraints had their one try at the agent's own title, or the user gave it. */
   titleConstrained?: true
+  /** `titleConstrained` was set by a version that tells the user's title from the agent's own. */
+  titleOriginKnown?: true
   createdAt: number
   updatedAt: number
   lastViewedAt: number | null
   /** The user marked it unread, which only opening it, or writing in it, takes back. */
   manualUnread?: true
+  /** A failure happened while the session was not in view; cleared on view or the next turn. */
+  unseenError?: true
   parentId: string | null
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   routine?: RoutineRef // a routine's run, when origin is 'routine'
@@ -772,6 +774,10 @@ export interface SessionRecord {
   sessionAlwaysAllow?: true
   /** 标记用户在个人 Bot 对话中已自由选用原生权限模式，恢复会话时不再被旧作用域覆盖。 */
   botModeChosen?: true
+  /** A webhook's work session until the owner widens it: its later calls may go on in it. */
+  botOutsideOnly?: true
+  /** Webhook calls the session took but never ran, by delivery id, the latest last. */
+  botDroppedCalls?: string[]
   /** The user's mode a Bot's turn lowered, put back once that turn ends. */
   botTurnRestore?: BotTurnRestore
   /**
@@ -795,13 +801,41 @@ export interface SessionRecord {
   turnCeiling?: BotGrantLevel | null
   /** Who set off the session's last turn, which the turns that carry it on keep. */
   turnOrigin?: TurnOrigin
+  /**
+   * The origin that work the session sends out gets, absent when unknown. It takes nothing for the
+   * user's own that is not known to be, and only gets less trusted while something that an earlier
+   * turn left behind still runs.
+   */
+  workOrigin?: TurnOrigin
+  /** A Bot's work: the least trusted of all it ever received, absent when unknown. */
+  received?: TurnOrigin
+  /** Set while all that a Bot work session's last turn was sent may run at the Bot's Full access. */
+  botFullAccessTurn?: true
+  /** When the user last wrote in it, which starts a turn or joins the running one. */
+  userTurnAt?: number
+  /** The level its last turn ran at, once someone outside wrote in it; `own` for the owner's. */
+  turnLevel?: BotGrantLevel | 'own'
+  /** The role of whom that turn answered, by which what carries it on is measured again. */
+  turnRole?: string
+  /**
+   * It began in an `outside` turn or came through a channel, kept once nothing else tells: its later
+   * turns do not, and neither do links to its starter that are dropped or were never kept.
+   */
+  startedOutside?: true
+  /** The user or another session wrote in a one-off session again after the message it began with. */
+  continued?: true
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
+  movedChat?: MovedBotChat // a chat whose Bot lives on another computer now
   /** Effective Bot work permission ceiling captured at dispatch time; cleared if user switches native mode. */
   botWorkPermission?: BotWorkPermissionRecord
   /** A Bot work session from another computer: what its home told it about delivering. */
   botContext?: string
+  /** The skills and servers of the Bot on another computer that sent the work. */
+  botTools?: BotToolSet
+  /** The titles of those this computer does not have. */
+  missingBotTools?: string[]
   /** That session's change as last reported, with the user's answers its home sent back. */
   botDelivery?: BotDelivery
   /** When the user last sent that session on, which its home counts as the work starting again. */
@@ -819,6 +853,8 @@ export interface SessionRecord {
   effort?: string
   /** 本会话显式选用的第三方模型服务商；缺省表示不注入服务商覆盖。 */
   provider?: SessionProviderView
+  /** Options picked while the agent was not open, which it has not taken yet. */
+  keptChoices?: string[]
   /** 仅当用户显式从第三方服务商切回官方订阅时置为 true，此时允许隔离终端第三方配置。 */
   explicitOfficial?: true
   /**
@@ -870,6 +906,8 @@ export interface SessionRecord {
   worktree?: WorktreeRecord
   /** A worktree its agent made for a subagent, which Kettu shows and never removes. */
   agentWorktree?: { path: string; branch: string | null }
+  /** Its project was given another folder, and its agent has not taken the session up there yet. */
+  folderMoved?: true
   /**
    * The agent's own session that got Kettu's guide and memory ahead of a prompt, for an agent that
    * takes them no other way; cleared when that session's context is compacted, so the next prompt
@@ -940,6 +978,10 @@ export interface SessionRecord {
   branchLeafId?: string | null
   /** Brought into Kettu via `sessions.import`, so its history comes from the agent on first open. */
   imported?: true
+  /** Its time is its source's: no load counted as activity, or that was put right. */
+  importTimeKept?: true
+  /** Its source was asked for a title already: no later start reads it for one again. */
+  importTitleChecked?: true
   /** Explicit marker persisted on imported external worktree sessions; never auto-cleaned. */
   externalWorktree?: true
   /** Session Import 2.0 metadata (tier, original tool history flag, source harness/id). */
@@ -950,6 +992,12 @@ export interface SessionRecord {
   hasMessages?: true
   /** Set when an actively running turn was interrupted by a host restart, update, or crash. */
   interrupted?: SessionInterrupted
+  /** The interrupted turn's message when nothing tells whether the agent got it. */
+  unsureMessage?: UserContent[]
+  /** Who the last message that may not have got to the agent came from; kept while it goes on. */
+  unsureFrom?: FromSession
+  /** The last message of a shared app the session took, by the ID its channel gave it. */
+  channelMessage?: string
 }
 
 /** 用户主动取消自动继续时对应的限额窗口签名（窗口标识 + 重置时间）。 */
@@ -1053,6 +1101,9 @@ export interface AgentsFile {
    * `apiKey`: Kettu handed the agent's harness an API key, which only it keeps. `signIn`: the
    * sign-in method the agent's last answer showed, for one that names it only that way.
    * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
+   * `limitsOwner`: hashes of the account the limits are for.
+   * `usageRefusedAt`: when the harness's own usage command last refused the account for its
+   * region, which leaves `limits` to its sessions.
    */
   agents: Partial<
     Record<
@@ -1065,6 +1116,8 @@ export interface AgentsFile {
         apiKey?: true
         signIn?: string
         acceptedEmail?: string
+        limitsOwner?: LimitsOwner
+        usageRefusedAt?: number
       }
     >
   >
@@ -1238,6 +1291,9 @@ function routineOf(value: unknown): Routine | null {
   const kept = keepAll === undefined || keepAll === false ? keptRunSessions : 'all'
   // Only a label: one that cannot be read is not worth setting the routines aside for.
   const syncedFrom = routineSourceOf(value.syncedFrom)
+  // Only a one-time routine that is on owes a run.
+  const waiting =
+    value.enabled && value.trigger.schedule.kind === 'once' ? routineWaitOf(value.waiting) : null
   return {
     id,
     name,
@@ -1270,10 +1326,20 @@ function routineOf(value: unknown): Routine | null {
       : {}),
     ...(syncedFrom ? { syncedFrom } : {}),
     enabled: value.enabled,
+    ...(value.startedOutside === true ? { startedOutside: true as const } : {}),
+    ...holdOf(value.hold),
+    ...storedDelivery(value.deliverTo),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     checkedThrough: value.checkedThrough,
+    ...(waiting ? { waiting } : {}),
   }
+}
+
+/** One that is there and does not read still says someone else asked, and so allows the least. */
+function holdOf(value: unknown): Pick<Routine, 'hold'> {
+  if (value === undefined) return {}
+  return { hold: isRoutineHold(value) ? value : { outside: true, level: 'read' } }
 }
 
 /** A routine that does not parse fails the file, which is then moved aside. */
@@ -1292,36 +1358,6 @@ export function parseRoutinesFile(data: Record<string, unknown>): RoutinesFile |
 export interface ReturnedFile {
   version: 1
   messages: { sessionId: string | null; content: UserContent[]; at: number }[]
-}
-
-/** One live session actively executing or waiting on background work when snapshotted. */
-export interface RunningSessionSnapshot {
-  sessionId: string
-  /** Epoch ms when the turn started, or when it was last recorded active. */
-  startedAt: number
-  /** True when the turn was awaiting user approval or input. */
-  waitingForUser: boolean
-  /** True when the session was waiting on background tasks, timers, or subagents. */
-  waitingBackground?: boolean
-  /** True when a loop, cron job or timer was set to wake the session again. */
-  scheduled?: boolean
-  /** Session origin when recorded (`user`, `task`, `routine`, `bot_main`, `bot_work`, `subagent`). */
-  origin?: SessionRecord['origin']
-  /** Parent session id for child sessions or native subagents when present. */
-  parentId?: string
-}
-
-/**
- * Persisted live snapshot of all actively running sessions (including workflow steps, routines,
- * Bot sessions, and child/subagent sessions) so a subsequent launch can reconcile turns
- * interrupted by a graceful quit/restart, update relaunch, or unexpected crash.
- */
-export interface RunningSessionsFile {
-  version: 1
-  updatedAt: number
-  /** True only when written during `SessionManager.shutdown()`, distinguishing restart from crash. */
-  gracefulShutdown: boolean
-  sessions: RunningSessionSnapshot[]
 }
 
 /** Agent processes, and what they left behind, not yet seen gone; the next host stops them. */
@@ -1517,6 +1553,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
   const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
   const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
+  const followedMoves = Array.isArray(data.followedMoves) ? data.followedMoves.filter(isString) : []
   return {
     version: 1,
     projects,
@@ -1531,6 +1568,8 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       : {}),
     ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
     ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
+    ...(followedMoves.length > 0 ? { followedMoves } : {}),
+    ...(data.botWorkspacesSorted === true ? { botWorkspacesSorted: true } : {}),
   }
 }
 
@@ -1569,22 +1608,30 @@ function parseSessionOrder(value: unknown): string[] {
 }
 
 // A queue that does not parse is dropped rather than failing the whole index.
-function queuedItemsOf(value: unknown): QueuedPrompt[] {
+export function queuedItemsOf(value: unknown): QueuedPrompt[] {
   if (!Array.isArray(value)) return []
   return value
     .filter(
       (item): item is QueuedPrompt =>
-        isRecord(item) &&
-        isString(item.id) &&
-        isTime(item.at) &&
-        Array.isArray(item.content) &&
-        item.content.every(
-          (c) =>
-            isRecord(c) &&
-            ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
-        ),
+        isRecord(item) && isString(item.id) && isTime(item.at) && isMessageContent(item.content),
     )
     .flatMap(withFrom)
+}
+
+export function isMessageContent(value: unknown): value is UserContent[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (c) =>
+        isRecord(c) &&
+        ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
+    )
+  )
+}
+
+function unsureFromOf(value: unknown): { unsureFrom?: FromSession } {
+  const unsureFrom = parseFromSession(value)
+  return unsureFrom ? { unsureFrom } : {}
 }
 
 function queueOf(value: unknown): { queue?: QueuedPrompt[] } {
@@ -1602,19 +1649,24 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, ...kept } = item as QueuedPrompt & {
+  const { from, comments, channel, interSessionKind, source, ...kept } = item as QueuedPrompt & {
     from?: unknown
     comments?: unknown
     channel?: unknown
     interSessionKind?: unknown
+    source?: unknown
   }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedChannel = parseFromChannel(channel)
-  const withChannel = parsedChannel ? { ...withComments, channel: parsedChannel } : withComments
-  const rest: QueuedPrompt =
+  // One kept by an older version may still hold what a command of the owner's expanded to.
+  const withChannel = parsedChannel
+    ? { ...withComments, content: withoutCommands(kept.content), channel: parsedChannel }
+    : withComments
+  const withKind: QueuedPrompt =
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
       : withChannel
+  const rest: QueuedPrompt = isTurnSource(source) ? { ...withKind, source } : withKind
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
@@ -1656,16 +1708,6 @@ function cacheOf(value: unknown): { cache?: PromptCache } {
   return { cache: { lastRequestAt: value.lastRequestAt, ttl: value.ttl } }
 }
 
-const LAST_TURN_REASONS: ReadonlySet<unknown> = new Set<LastTurn['reason']>([
-  'end_turn',
-  'max_tokens',
-  'max_turn_requests',
-  'refusal',
-  'cancelled',
-  'failed',
-  'limit',
-])
-
 /** Whether it may be read as a template; one a viewer does not know shows the text beside it. */
 const isTemplate = (value: unknown): value is MessageTemplate =>
   isRecord(value) && isString(value.key) && (value.params === undefined || isRecord(value.params))
@@ -1697,7 +1739,7 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
       value.changedFiles > 0
         ? { changedFiles: value.changedFiles }
         : {}),
-      ...(isString(value.summary) ? { summary: value.summary } : {}),
+      ...(isString(value.summary) ? { summary: repairCutText(value.summary) } : {}),
       ...(typeof value.exitCode === 'number' && Number.isInteger(value.exitCode)
         ? { exitCode: value.exitCode }
         : {}),
@@ -1785,21 +1827,19 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
 }
 
 function routineRefOf(value: unknown): { routine?: RoutineRef } {
-  if (
-    !isRecord(value) ||
-    !isString(value.routineId) ||
-    !isString(value.runId) ||
-    !isRunTrigger(value.trigger) ||
-    !isNullable(isTime)(value.scheduledFor)
-  ) {
-    return {}
-  }
+  if (!isRecord(value)) return {}
+  const { routineId, runId, trigger, scheduledFor, outside } = value
+  if (!isString(routineId) || !isString(runId) || !isRunTrigger(trigger)) return {}
+  if (!isNullable(isTime)(scheduledFor)) return {}
+  // A level that is there and does not read is the lowest: without one the run is the owner's own.
+  const level = isBotGrantLevel(outside) ? outside : 'read'
   return {
     routine: {
-      routineId: value.routineId,
-      runId: value.runId,
-      trigger: value.trigger,
-      scheduledFor: value.scheduledFor,
+      routineId,
+      runId,
+      trigger,
+      scheduledFor,
+      ...(outside === undefined ? {} : { outside: level }),
     },
   }
 }
@@ -2106,6 +2146,7 @@ function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktree
     worktree.defaultWorkspace = defaultWorkspace
   }
   if (value.botsOnCurrentBranch === true) worktree.botsOnCurrentBranch = true
+  if (isSetupMinutes(value.setupMinutes)) worktree.setupMinutes = value.setupMinutes
   return Object.keys(worktree).length > 0 ? { worktree } : {}
 }
 
@@ -2173,6 +2214,7 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
       base: value.base,
       baseOid: value.baseOid,
       ...(repositories ? { repositories } : {}),
+      ...agentCopiesOf(value.agentCopies),
       ...(value.removed === undefined ? {} : { removed: value.removed }),
       ...(value.pending === true ? { pending: true as const } : {}),
       ...(isExternal ? { externalWorktree: true as const } : {}),
@@ -2226,6 +2268,7 @@ function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
     hostId: value.hostId,
     sessionId: value.sessionId,
     ...(hostName !== undefined ? { hostName } : {}),
+    ...(parseBotToolSet(value.tools) ? { tools: parseBotToolSet(value.tools)! } : {}),
   }
 }
 
@@ -2280,7 +2323,7 @@ function traeEditGrantOf(
   }
 }
 
-function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {
+export function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {
   return (
     value === 'user' ||
     value === 'subagent' ||
@@ -2294,12 +2337,12 @@ function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {
 /** Without `damaged`, one session that does not read makes the whole list invalid. */
 export function parseSessionsFile(
   data: Record<string, unknown>,
-  damaged?: (record: unknown) => void,
+  damaged?: UnreadableEntry[] | ((record: unknown) => void),
 ): SessionsFile | string {
   if (!Array.isArray(data.sessions)) return 'sessions is not a list'
   const sessions: SessionRecord[] = []
   const nullableString = isNullable(isString)
-  for (const [index, item] of data.sessions.entries()) {
+  for (const [index, item] of (data.sessions as unknown[]).entries()) {
     if (
       !isRecord(item) ||
       !isString(item.id) ||
@@ -2316,7 +2359,8 @@ export function parseSessionsFile(
       !nullableString(item.branch)
     ) {
       if (!damaged) return `session ${index} is malformed`
-      damaged(item)
+      if (typeof damaged === 'function') damaged(item)
+      else damaged.push({ list: 'sessions', value: item })
       continue
     }
     const taskField = taskRefOf(item.task)
@@ -2340,16 +2384,22 @@ export function parseSessionsFile(
         ? { titleSource: item.titleSource }
         : {}),
       ...(item.titleConstrained === true ? { titleConstrained: true as const } : {}),
+      ...(item.titleOriginKnown === true ? { titleOriginKnown: true as const } : {}),
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
       lastViewedAt: item.lastViewedAt,
       ...(item.manualUnread === true ? { manualUnread: true as const } : {}),
+      ...(item.unseenError === true ? { unseenError: true as const } : {}),
       parentId: item.parentId,
       origin,
       ...routineRefOf(item.routine),
       ...taskField,
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
+      ...(item.botOutsideOnly === true ? { botOutsideOnly: true as const } : {}),
+      ...(Array.isArray(item.botDroppedCalls) && item.botDroppedCalls.some(isWebhookCallId)
+        ? { botDroppedCalls: item.botDroppedCalls.filter(isWebhookCallId) }
+        : {}),
       ...botTurnRestoreOf(item.botTurnRestore),
       ...(item.origin === 'bot_work' && isPermissionScope(item.botWorkScope)
         ? { botWorkScope: item.botWorkScope }
@@ -2366,13 +2416,40 @@ export function parseSessionsFile(
       (item.turnCeiling === null || isBotGrantLevel(item.turnCeiling))
         ? { turnCeiling: item.turnCeiling }
         : {}),
-      ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
+      ...(item.turnOrigin !== undefined
+        ? { turnOrigin: isTurnOrigin(item.turnOrigin) ? item.turnOrigin : ('outside' as const) }
+        : {}),
+      ...(item.workOrigin !== undefined
+        ? { workOrigin: isTurnOrigin(item.workOrigin) ? item.workOrigin : ('outside' as const) }
+        : {}),
+      ...(item.received !== undefined
+        ? { received: isTurnOrigin(item.received) ? item.received : ('outside' as const) }
+        : {}),
+      ...(item.botFullAccessTurn === true ? { botFullAccessTurn: true as const } : {}),
+      ...(isTime(item.userTurnAt) ? { userTurnAt: item.userTurnAt } : {}),
+      ...(item.turnLevel !== undefined
+        ? {
+            turnLevel:
+              item.turnLevel === 'own' || isBotGrantLevel(item.turnLevel)
+                ? item.turnLevel
+                : ('read' as const),
+          }
+        : {}),
+      ...(typeof item.turnRole === 'string' && BOT_ROLE_ID.test(item.turnRole)
+        ? { turnRole: item.turnRole }
+        : {}),
+      ...(item.startedOutside === true ? { startedOutside: true as const } : {}),
+      ...(item.continued === true ? { continued: true as const } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),
       ...botRefOf(item.bot),
       ...botWorkPermissionOf(item.botWorkPermission),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
+      ...(parseBotToolSet(item.botTools) ? { botTools: parseBotToolSet(item.botTools)! } : {}),
+      ...(Array.isArray(item.missingBotTools)
+        ? { missingBotTools: item.missingBotTools.filter(isString) }
+        : {}),
       ...(parseBotDelivery(item.botDelivery)
         ? { botDelivery: parseBotDelivery(item.botDelivery)! }
         : {}),
@@ -2385,7 +2462,11 @@ export function parseSessionsFile(
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
       ...(isString(item.model) ? { model: item.model } : {}),
+      ...(isString(item.effort) && item.effort !== '' ? { effort: item.effort } : {}),
       ...sessionProviderOf(item.provider),
+      ...(Array.isArray(item.keptChoices)
+        ? { keptChoices: item.keptChoices.filter(isString) }
+        : {}),
       ...(item.explicitOfficial === true ? { explicitOfficial: true as const } : {}),
       ...(isString(item.codexStuckCompactionModel) && item.codexStuckCompactionModel.trim() !== ''
         ? { codexStuckCompactionModel: item.codexStuckCompactionModel.trim() }
@@ -2399,6 +2480,7 @@ export function parseSessionsFile(
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
       ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),
       ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0
         ? { draftedOn: item.draftedOn.filter(isString) }
@@ -2418,6 +2500,7 @@ export function parseSessionsFile(
       ...carryOf(item.carry),
       ...worktreeOf(item.worktree),
       ...agentWorktreeOf(item.agentWorktree),
+      ...(item.folderMoved === true ? { folderMoved: true as const } : {}),
       ...(isString(item.memorySentTo) && item.memorySentTo !== ''
         ? { memorySentTo: item.memorySentTo }
         : {}),
@@ -2452,11 +2535,16 @@ export function parseSessionsFile(
         ? { branchLeafId: item.branchLeafId }
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
+      ...(item.importTimeKept === true ? { importTimeKept: true as const } : {}),
+      ...(item.importTitleChecked === true ? { importTitleChecked: true as const } : {}),
       ...(item.externalWorktree === true ? { externalWorktree: true as const } : {}),
       ...importInfoOf(item.importInfo),
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
+      ...(isMessageContent(item.unsureMessage) ? { unsureMessage: item.unsureMessage } : {}),
+      ...unsureFromOf(item.unsureFrom),
+      ...(isString(item.channelMessage) ? { channelMessage: item.channelMessage } : {}),
     })
   }
   return {
@@ -2639,6 +2727,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
       /^[^\s@]{1,256}@[^\s@]{1,256}$/.test(entry.acceptedEmail)
         ? entry.acceptedEmail
         : null
+    const limitsOwner = limitsOwnerOf(entry.limitsOwner)
     if (
       account ||
       limits.length > 0 ||
@@ -2656,10 +2745,23 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(apiKey ? { apiKey } : {}),
         ...(signIn ? { signIn } : {}),
         ...(acceptedEmail ? { acceptedEmail } : {}),
+        ...(limitsOwner ? { limitsOwner } : {}),
+        ...(limits.length > 0 && isTime(entry.usageRefusedAt)
+          ? { usageRefusedAt: entry.usageRefusedAt }
+          : {}),
       }
     }
   }
   return { version: 1, agents }
+}
+
+function limitsOwnerOf(value: unknown): LimitsOwner | null {
+  if (!isRecord(value)) return null
+  const hash = (item: unknown): string | null =>
+    typeof item === 'string' && /^[\w-]{1,128}$/.test(item) ? item : null
+  const id = hash(value.id)
+  const email = hash(value.email)
+  return id || email ? { ...(id ? { id } : {}), ...(email ? { email } : {}) } : null
 }
 
 function initOf(value: unknown): RememberedInit | null {
@@ -2914,85 +3016,16 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
   }
 }
 
-const RUNNING_SESSIONS_VERSION = 1
-const RUNNING_SESSIONS_MIGRATIONS: Record<number, Migration> = {}
-const RUNNING_SESSIONS_MAX = 200
-
-export function parseRunningSessionsFile(
-  data: Record<string, unknown>,
-): RunningSessionsFile | string {
-  if (!Array.isArray(data.sessions)) return 'sessions is not a list'
-  const updatedAt = isTime(data.updatedAt) ? data.updatedAt : 0
-  const gracefulShutdown = data.gracefulShutdown === true
-  const byId = new Map<string, RunningSessionSnapshot>()
-  for (const item of data.sessions) {
-    if (
-      !isRecord(item) ||
-      !isString(item.sessionId) ||
-      item.sessionId === '' ||
-      item.sessionId.length > 256 ||
-      typeof item.waitingForUser !== 'boolean'
-    ) {
-      continue
-    }
-    const startedAt = isTime(item.startedAt) ? item.startedAt : updatedAt
-    const waitingBackground = item.waitingBackground === true ? true : undefined
-    const origin = isSessionOrigin(item.origin) ? item.origin : undefined
-    const parentId =
-      isString(item.parentId) && item.parentId !== '' && item.parentId.length <= 256
-        ? item.parentId
-        : undefined
-    const existing = byId.get(item.sessionId)
-    if (existing) {
-      if (item.waitingForUser) existing.waitingForUser = true
-      if (waitingBackground) existing.waitingBackground = true
-      if (item.scheduled === true) existing.scheduled = true
-      if (startedAt > existing.startedAt) existing.startedAt = startedAt
-      if (origin && !existing.origin) existing.origin = origin
-      if (parentId && !existing.parentId) existing.parentId = parentId
-    } else if (byId.size < RUNNING_SESSIONS_MAX) {
-      byId.set(item.sessionId, {
-        sessionId: item.sessionId,
-        startedAt,
-        waitingForUser: item.waitingForUser,
-        ...(waitingBackground ? { waitingBackground: true } : {}),
-        ...(item.scheduled === true ? { scheduled: true } : {}),
-        ...(origin ? { origin } : {}),
-        ...(parentId ? { parentId } : {}),
-      })
-    }
-  }
-  return {
-    version: 1,
-    updatedAt,
-    gracefulShutdown,
-    sessions: [...byId.values()],
-  }
-}
-
-export function runningSessionsFile(
-  userDataPath: string,
-  log: LogFn,
-): JsonFile<RunningSessionsFile> {
-  return new JsonFile<RunningSessionsFile>({
-    file: path.join(userDataPath, 'state', 'running-sessions.json'),
-    version: RUNNING_SESSIONS_VERSION,
-    migrations: RUNNING_SESSIONS_MIGRATIONS,
-    parse: parseRunningSessionsFile,
-    empty: () => ({ version: 1, updatedAt: 0, gracefulShutdown: false, sessions: [] }),
-    log,
-    // Written immediately on active turn transitions so a hard crash retains the latest snapshot.
-    debounceMs: 0,
-  })
-}
-
 export function sessionsFile(
   userDataPath: string,
   log: LogFn,
   options?: Pick<JsonFileOptions<SessionsFile>, 'serializeRaw' | 'onDamaged'>,
 ): JsonFile<SessionsFile> {
+  const file = path.join(userDataPath, 'state', 'sessions.json')
   return new JsonFile<SessionsFile>({
-    file: path.join(userDataPath, 'state', 'sessions.json'),
+    file,
+    unreadable: new UnreadableEntries(file, 'sessions', log),
+    unreadableList: 'sessions',
     version: SESSIONS_VERSION,
     migrations: SESSIONS_MIGRATIONS,
     parse: parseSessionsFile,
@@ -3145,11 +3178,8 @@ const AGENT_PROVIDERS_MIGRATIONS: Record<number, Migration> = {}
 function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null {
   if (!isRecord(value) || !Array.isArray(value.bindings)) return null
   const bindings: AgentProviderBinding[] = []
-  const seen = new Set<string>()
   for (const item of value.bindings) {
     if (!isRecord(item) || !isString(item.providerId) || item.providerId === '') continue
-    if (seen.has(item.providerId)) continue
-    seen.add(item.providerId)
     let terminal: AgentProviderTerminalConfig | undefined
     if (isRecord(item.terminal) && typeof item.terminal.enabled === 'boolean') {
       // 兼容旧版文件可能残留的 mode / gatewayKeyId 字段，反序列化后只保留纯静态直写字段。
@@ -3174,6 +3204,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
         : {}),
       ...(terminal ? { terminal } : {}),
       ...(typeof item.convert === 'boolean' ? { convert: item.convert } : {}),
+      ...(item.auto === true ? { auto: true } : {}),
     })
   }
   let defaultSelection: AgentDefaultProviderChoice | null | undefined
@@ -3200,7 +3231,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
     }
   }
   return {
-    bindings,
+    bindings: mergeProviderBindings(bindings),
     ...(defaultSelection ? { defaultSelection } : {}),
     ...(value.officialDisabled === true ? { officialDisabled: true } : {}),
   }

@@ -172,8 +172,6 @@ export struct LiveStatusPill {
     Row({ space: 5 }) {
       if (this.agentActive) {
         TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 11 });
-      } else {
-        Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.control);
       }
       Text(this.label)
         .fontSize(11.5)
@@ -666,6 +664,7 @@ export struct DeviceSetupChecklistView {
       .width('100%')
       .padding(16);
     }
+    .align(Alignment.Top)
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.desk);

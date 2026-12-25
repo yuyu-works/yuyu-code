@@ -5,10 +5,13 @@ import type {
   WorktreeInspection,
   WorktreeKeptRepository,
   WorktreeRepositoryRecord,
+  WorktreeSavedCommits,
 } from '@shared/git'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { WorktreeRecord } from '../storage'
+import type { AgentDirCopy } from './agent-copies'
+import { worktreeUnsettled, type WorktreeUnsettled } from './held-work'
 
 /** What a new worktree is made from; every path canonical, every name unchecked. */
 /** Where one repository of a task folder starts, read from what a worktree had checked out. */
@@ -68,31 +71,29 @@ export interface RemoveWorktreeOptions {
   /** What was seen before: anything changed since stops the removal. */
   expected: WorktreeInspection
   /**
-   * Checks again, as the last thing before deleting, that nothing in it would be lost, also where
-   * an inspection does not look; `HiddenWorkError` when something would.
+   * The user saw what `expected` says would be lost and agreed. Without it a worktree that holds
+   * anything not kept elsewhere is refused, so a cleanup nobody was asked about never takes work.
+   */
+  confirmed?: true
+  /**
+   * Refuses a branch that is pushed but not merged too, and checks again before deleting that
+   * nothing in it would be lost where an inspection does not look; `HiddenWorkError` when so.
    */
   onlySettled?: true
-  /** With `onlySettled`: finishes a removal that passed the check and left part of the folder. */
+  /**
+   * Checks for nested work before deleting even when `confirmed` is set (unconfirmed removals
+   * always run this check).
+   */
+  checkHiddenWork?: true
+  /** Without `confirmed`: finishes a removal that passed the check and left part of the folder. */
   finishLeftover?: true
   /** The branch `expected` was inspected with. */
   deliveredInto?: string
+  /** Asked once the removal's turn has come, after its checks and right before it deletes. */
+  stillWanted?: () => boolean
 }
 
-/** Why a worktree still holds work that removing it could lose. */
-export type WorktreeUnsettled = 'uncommitted' | 'unpushed' | 'unknown'
-
-/** What in the worktree is not kept anywhere else; null when it can go. */
-export function worktreeUnsettled(
-  state: WorktreeInspection,
-  finishLeftover = false,
-): WorktreeUnsettled | null {
-  if (state.outOfReach || (state.unlisted && !finishLeftover)) return 'unknown'
-  if (state.uncommitted > 0) return 'uncommitted'
-  if (!state.branchExists) return 'unknown'
-  if (state.repositories?.some((entry) => entry.exists && !entry.branchExists)) return 'unknown'
-  if (!state.merged || state.unsavedHead) return 'unpushed'
-  return null
-}
+export { worktreeUnsettled, type WorktreeUnsettled }
 
 /** Something in a worktree that may be saved nowhere else, which its inspection does not show. */
 export interface HiddenWork {
@@ -120,6 +121,8 @@ export interface RemoveWorktreeResult {
   branchDeleted: boolean
   /** Repositories left behind in a task folder (for example, due to uncommitted changes). */
   kept?: WorktreeKeptRepository[]
+  /** Commits nothing else led to, and the refs that keep them for now. */
+  saved?: WorktreeSavedCommits[]
 }
 
 /** A new worktree's branch to name again, from a slug a model wrote. */
@@ -239,17 +242,23 @@ export interface WorktreeGit {
    * Puts the worktree back at its path: makes it again from its branch when it was deleted, and has
    * git know it again, with every file as it is, when only git's entry is gone. Rejects with
    * `not_found` when both the folder and the branch are gone, and with `conflict`, changing nothing
-   * there, when the folder is out of reach or holds what the branch does not have.
+   * there, when the folder is out of reach or holds what the branch does not have. Resolves to the
+   * agent config folders it copied again.
    */
   recreate(
     projectPath: string,
     record: WorktreeRecord,
     options?: RecreateWorktreeOptions,
-  ): Promise<void>
-  /** Drops git's entries for the worktree, and no others, where its folder is gone for sure. */
-  prune(projectPath: string, record: WorktreeRecord): Promise<void>
+  ): Promise<AgentDirCopy[]>
+  /**
+   * Drops git's entries for worktrees whose folders are gone for sure, not those on a drive that
+   * is not there.
+   */
+  prune(projectPath: string, record?: WorktreeRecord, gone?: string): Promise<void>
   /** Whether the worktree's folder is gone for sure, not only out of reach as on a drive. */
   isGone?(projectPath: string, record: WorktreeRecord): Promise<boolean>
+  /** Drops the refs of removed commits whose time is over. */
+  sweepSaved?(repoPath: string): Promise<void>
   /**
    * Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. Rejects when
    * nothing tells whether that is still theirs.

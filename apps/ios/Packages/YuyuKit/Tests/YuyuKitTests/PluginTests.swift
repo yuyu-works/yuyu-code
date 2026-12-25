@@ -120,12 +120,42 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
       "sessions.content", "network:*.linear.app", "tools", "prompt.attach", "future.thing",
     ])
     #expect(
-      listed.map(\.raw) == ["network:*.linear.app", "tools", "future.thing", "prompt.attach", "sessions.content"])
-    #expect(listed.map(\.risk) == [.normal, .normal, .normal, .caution, .high])
+      listed.map(\.raw) == ["network:*.linear.app", "tools", "prompt.attach", "sessions.content", "future.thing"])
+    #expect(listed.map(\.risk) == [.normal, .normal, .caution, .high, .high])
     #expect(listed[0].kind == .network && listed[0].domain == "linear.app" && listed[0].subdomains)
-    #expect(listed[2].kind == .other)
+    #expect(listed[4].kind == .other)
     #expect(PluginPermission("requests.answer").risk == .high && PluginPermission("sessions.start").risk == .high)
     #expect(PluginPermission("network:api.linear.app").subdomains == false)
+    #expect(PluginPermission("network:api.linear.app").risk == .normal)
+    #expect(PluginPermission("network:*").kind == .other && PluginPermission("network:*").risk == .high)
+    #expect(PluginPermission("network:not-a-valid-host").risk == .high)
+    #expect(PluginPermission("unknown.future.perm").risk == .high)
+
+    // Full desktop permission table parity (`src/shared/plugin-permissions.ts` + `plugin-platform.ts`).
+    for normal in [
+      "sessions.summary", "tools", "system.notify", "system.open", "providers.read",
+      "workspace.read", "usage.read", "remote.hosts", "yuyu.pages",
+    ] {
+      #expect(PluginPermission(normal).risk == .normal, "\(normal)")
+    }
+    for caution in [
+      "prompt.attach", "requests.check", "git.read", "system.clipboard", "system.shortcuts",
+      "background", "models.ask", "plugins.call", "projects.paths", "projects.add", "artifacts",
+      "yuyu.files.pick", "yuyu.library", "yuyu.media.export",
+    ] {
+      #expect(PluginPermission(caution).risk == .caution, "\(caution)")
+    }
+    for high in [
+      "sessions.content", "sessions.start", "sessions.control", "prompt.rewrite", "requests.answer",
+      "requests.decide", "files.read", "files.write", "files.anywhere", "process.run", "native",
+      "terminal", "git.write", "network:*", "network.custom", "network.listen", "providers.register",
+      "agents.register", "extensions.register", "memory", "automation", "bots.bridge", "bots.manage",
+      "settings.write", "browser.control", "devices.control", "computer.control", "ssh",
+      "remote.stream", "remote.forward", "kettu.connector", "desktop.control",
+      "yuyu.profiles.use", "yuyu.jobs.submit", "yuyu.sessions.attach",
+    ] {
+      #expect(PluginPermission(high).risk == .high, "\(high)")
+    }
   }
 
   @Test func readsAPlanAndAHeldUpdate() throws {
@@ -483,6 +513,7 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
         "plugins.checkUpdates", "plugins.refs", "plugins.mentionSearch", "commands.list", "roles.list",
       ])
     #expect(asked[1].params == ["source": ["kind": "kettu", "id": "abcdefghij"]])
+    #expect(asked[1].params["platform"] == nil && asked[1].params["shown"] == nil)
     #expect(asked[2].params == ["token": "11111111-2222-3333-4444-555555555555"])
     #expect(asked[5].params == ["pluginId": "p0123456789ab", "enabled": false])
     #expect(asked[6].params == ["pluginId": "p0123456789ab", "key": "notify", "value": true])
@@ -490,6 +521,30 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(asked[8].params == ["pluginId": "p0123456789ab", "key": "token", "value": nil])
     #expect(asked[9].params == [:] && asked[10].params == ["pluginId": "p0123456789ab"])
     #expect(asked[12].params == ["pluginId": "p0123456789ab", "source": "issues", "query": "login"])
+  }
+
+  @Test func applyPluginUpdateDoesNotDeclarePlatformOrAccessAndInstallDisplaysBlockedReason() async throws {
+    let channel = PluginChannel(["plugins.applyUpdate": installed()])
+    let client = HostClient(channel: channel)
+    _ = try await client.applyPluginUpdate(id: "p0123456789ab")
+    let req = try #require(channel.requests.first)
+    #expect(req.method == "plugins.applyUpdate")
+    #expect(req.params == ["pluginId": "p0123456789ab"])
+    #expect(req.params["platform"] == nil && req.params["shown"] == nil)
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let installSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/PluginInstall.swift"), encoding: .utf8)
+    #expect(installSource.contains("if let blocked = plan.blocked"))
+    #expect(installSource.contains(".disabled(plan.blocked != nil)"))
+    #expect(installSource.contains("Banner(tone: .bad, icon: .alert)"))
+    #expect(installSource.contains("VisibleText.marked(blocked)"))
+
+    let partsSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/PluginParts.swift"), encoding: .utf8)
+    #expect(partsSource.contains("Pill(Text(\"High risk\"), tone: .bad)"))
   }
 
   @Test func sendsChannelKindsToolAgentsAndReloadRequests() async throws {

@@ -75,7 +75,6 @@ test('parseArtifactLink rejects unsafe paths, queries, fragments, and non-artifa
     `kettu://artifact/${ART_ID}/range/Sheet1/A1:B2:C3`,
     `kettu://artifact/${ART_ID}/range/Sheet1/b2:c4`,
     `kettu://artifact/${ART_ID}/unknown/x`,
-    `kettu://session/${ART_ID}`,
     'kettu://callback?code=123',
     'kettu://artifact/bad id',
   ];
@@ -83,6 +82,8 @@ test('parseArtifactLink rejects unsafe paths, queries, fragments, and non-artifa
     assert.equal(parseArtifactLink(url), null, `should reject ${url}`);
     assert.equal(classifyMarkdownLink(url).kind, 'unopened', `classifyMarkdownLink should keep ${url} unopened`);
   }
+  assert.equal(parseArtifactLink(`kettu://session/${ART_ID}`), null);
+  assert.equal(classifyMarkdownLink(`kettu://session/${ART_ID}`).kind, 'thread');
 });
 
 test('markdown parser links valid markdown, autolink, and bare artifact URLs while ignoring unsafe ones', () => {
@@ -133,13 +134,14 @@ for (const scheme of ['kettu', 'yuyu']) {
       `${address}/file/../secret.html`,
       `${address}/slide/0`,
       `${scheme}://pairing?d=1`,
-      `${scheme}://session/${ART_ID}`,
       `${scheme}://provider/import?name=x`,
     ];
     for (const url of others) {
       assert.equal(parseArtifactLink(url), null, url);
       assert.equal(classifyMarkdownLink(url).kind, 'unopened', url);
     }
+    assert.equal(parseArtifactLink(`${scheme}://session/${ART_ID}`), null);
+    assert.equal(classifyMarkdownLink(`${scheme}://session/${ART_ID}`).kind, 'thread');
     const malformed = `见 ${address}/file/../secret.html 和 ${scheme}://artifact/-bad`;
     assert.equal(containsArtifactLink(malformed), false);
     assert.deepEqual(markdownSpans(malformed), [{ text: malformed, style: 'plain' }]);

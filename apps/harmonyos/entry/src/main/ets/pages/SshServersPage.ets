@@ -44,7 +44,10 @@ import {
   upsertSshServer,
 } from '../state/SshVaultProtocol';
 import type { ThemePalette } from '../theme/Palette';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle } from '../yuyu/YuyuServerCopy';
+import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import {
@@ -59,6 +62,8 @@ import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
+import { Scrim } from '../components/Scrim';
 
 type SshTierFilter = 'all' | 'standard' | 'production';
 const SSH_TIER_FILTERS: SshTierFilter[] = ['all', 'standard', 'production'];
@@ -71,7 +76,7 @@ export struct SshServersPage {
   @StorageProp(TOP_INSET_KEY) topInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
 
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('syncOnline') store: AppStore;
   @Prop hostId: string;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -81,8 +86,12 @@ export struct SshServersPage {
 
   @State viewMode: 'main' | 'server' | 'credentials' | 'audit' = 'main';
   @State loading: boolean = false;
-  @State loadError: string = '';
-  @State vault: SshVaultFullSnapshot = { enabled: true, servers: [], credentials: [], mismatchServerIds: [] };
+  @State loadFailure: HostLoadFailure | null = null;
+  private loadSeq: number = 0;
+  private wasOnline: boolean = false;
+  private alive: boolean = false;
+  private unsubConn: (() => void) | null = null;
+  @State vault: SshVaultFullSnapshot | null = null;
   @State leases: SshAccessLease[] = [];
   @State forwards: SshPortForward[] = [];
   @State tierFilter: SshTierFilter = 'all';
@@ -124,7 +133,21 @@ export struct SshServersPage {
   @State auditActionFilter: string = 'all';
 
   aboutToAppear(): void {
-    void this.reloadAll();
+    this.alive = true;
+    this.unsubConn = this.store.onHostConnectionChange((changedHostId: string): void => {
+      if (changedHostId.length === 0 || changedHostId === this.hostId) {
+        this.syncOnline();
+      }
+    });
+    this.syncOnline();
+  }
+
+  aboutToDisappear(): void {
+    this.alive = false;
+    if (this.unsubConn !== null) {
+      this.unsubConn();
+      this.unsubConn = null;
+    }
   }
 
   private host(): HostSummary | undefined {
@@ -135,7 +158,24 @@ export struct SshServersPage {
   }
 
   private isOnline(): boolean {
+    const _rev = this.store.hostConnectionRev;
+    void _rev;
     return this.store.isHostConnected(this.hostId);
+  }
+
+  syncOnline(): void {
+    if (!this.alive) return;
+    const online = this.isOnline();
+    if (online && !this.wasOnline) {
+      this.wasOnline = true;
+      void this.reloadAll();
+    } else if (!online) {
+      this.wasOnline = false;
+      if (this.loading) {
+        this.loadSeq++;
+        this.loading = false;
+      }
+    }
   }
 
   private rpc(): SshVaultRpcCaller {
@@ -144,6 +184,7 @@ export struct SshServersPage {
   }
 
   private activeServers(): SshVaultServer[] {
+    if (this.vault === null) return [];
     const all = activeSshVaultServers(this.vault.servers);
     if (this.tierFilter === 'all') return all;
     const out: SshVaultServer[] = [];
@@ -154,11 +195,11 @@ export struct SshServersPage {
   }
 
   private activeCredentials(): SshCredentialMeta[] {
-    return activeSshVaultCredentials(this.vault.credentials);
+    return this.vault === null ? [] : activeSshVaultCredentials(this.vault.credentials);
   }
 
   private editingServer(): SshVaultServer | undefined {
-    if (this.editingServerId.length === 0) return undefined;
+    if (this.vault === null || this.editingServerId.length === 0) return undefined;
     for (let i = 0; i < this.vault.servers.length; i++) {
       if (this.vault.servers[i].id === this.editingServerId) return this.vault.servers[i];
     }
@@ -173,25 +214,32 @@ export struct SshServersPage {
   }
 
   private serverHasMismatch(serverId: string): boolean {
-    return this.vault.mismatchServerIds.includes(serverId);
+    return this.vault !== null && this.vault.mismatchServerIds.includes(serverId);
   }
 
   private async reloadAll(): Promise<void> {
     if (!this.isOnline()) return;
+    const seq = ++this.loadSeq;
     this.loading = true;
-    this.loadError = '';
+    this.loadFailure = null;
     try {
       const r = this.rpc();
       const snap = await fetchSshVault(r);
       const ls = await listSshLeases(r).catch((): SshAccessLease[] => []);
       const fwds = await listSshForwards(r).catch((): SshPortForward[] => []);
-      this.vault = snap;
-      this.leases = ls;
-      this.forwards = fwds;
+      if (seq === this.loadSeq) {
+        this.vault = snap;
+        this.leases = ls;
+        this.forwards = fwds;
+      }
     } catch (err) {
-      this.loadError = (err as Error).message;
+      if (seq === this.loadSeq) {
+        this.loadFailure = classifyHostLoadFailure(err);
+      }
     } finally {
-      this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loading = false;
+      }
     }
   }
 
@@ -734,6 +782,62 @@ export struct SshServersPage {
   }
 
   @Builder
+  private LoadFailureCard() {
+    if (this.loadFailure !== null) {
+      if (this.loadFailure.kind === 'older') {
+        Row({ space: 10 }) {
+          YuyuIcon({ icon: 'info', iconSize: 18, tint: this.palette.ink3 })
+          Text(hostAdminStrings(this.lang).olderHostNotice)
+            .fontSize(scaledFont(14, this.textScaleIndex))
+            .fontColor(this.palette.ink2)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(14)
+        .backgroundColor(this.palette.card)
+        .border({ width: 0.5, color: this.palette.line })
+      } else {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.dangerStrong })
+            Text(hostSettingsLoadFailedTitle('sshServers', this.lang))
+              .fontSize(scaledFont(14, this.textScaleIndex))
+              .fontWeight(600)
+              .fontColor(this.palette.dangerStrong)
+              .layoutWeight(1)
+          }
+          .width('100%')
+          Text(hostLoadFailureReason(this.loadFailure, this.lang, undefined, this.store.hostById(this.hostId)?.name))
+            .fontSize(scaledFont(13, this.textScaleIndex))
+            .fontColor(this.palette.ink2)
+            .width('100%')
+          Row() {
+            Button(hostAdminStrings(this.lang).retry)
+              .height(34)
+              .padding({ left: 14, right: 14 })
+              .fontSize(scaledFont(13, this.textScaleIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(10)
+              .enabled(!this.loading)
+              .onClick((): void => { void this.reloadAll(); })
+          }
+          .width('100%')
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+        .padding(14)
+        .borderRadius(14)
+        .backgroundColor(this.palette.dangerTint)
+        .border({ width: 0.5, color: this.palette.dangerBorder })
+      }
+    }
+  }
+
+  @Builder
   private MainBody() {
     Scroll() {
       Column({ space: 14 }) {
@@ -746,109 +850,115 @@ export struct SshServersPage {
             .borderRadius(14)
             .backgroundColor(this.palette.card)
         } else {
-          // Master toggle
-          Row({ space: 12 }) {
-            Column({ space: 3 }) {
-              Text(providersThemesStrings(this.lang).sshEnableTitle)
-                .fontSize(scaledFont(15.5, this.textScaleIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
-              Text(providersThemesStrings(this.lang).sshEnableSub)
-                .fontSize(scaledFont(12.5, this.textScaleIndex))
-                .fontColor(this.palette.ink3)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
+          Column({ space: 14 }) {
+            this.LoadFailureCard()
 
-            Toggle({ type: ToggleType.Switch, isOn: this.vault.enabled })
-              .selectedColor(this.palette.switchOn)
-              .onChange((isOn: boolean) => {
-                void setSshVaultEnabled(this.rpc(), isOn).then((snap: SshVaultFullSnapshot) => {
-                  this.vault = snap;
-                }).catch((err: Error) => {
-                  this.store.showToast(err.message, '', undefined, 'alert');
-                });
-              })
-          }
-          .width('100%')
-          .padding(16)
-          .borderRadius(16)
-          .backgroundColor(this.palette.card)
-          .border({ width: 0.5, color: this.palette.line })
-
-          // Red host-key mismatch alert banner
-          if (this.vault.mismatchServerIds.length > 0) {
-            Row({ space: 10 }) {
-              YuyuIcon({ icon: 'alert', iconSize: 18, tint: this.palette.danger })
-              Column({ space: 2 }) {
-                Text(providersThemesStrings(this.lang).sshMismatchBannerTitle)
-                  .fontSize(scaledFont(14, this.textScaleIndex))
-                  .fontWeight(600)
-                  .fontColor(this.palette.danger)
-                Text(providersThemesStrings(this.lang).sshMismatchBannerBody
-                  .replace('{n}', `${this.vault.mismatchServerIds.length}`))
-                  .fontSize(scaledFont(12.5, this.textScaleIndex))
-                  .fontColor(this.palette.ink2)
+            if (this.vault === null) {
+              if (this.loadFailure === null) {
+                Row({ space: 10 }) {
+                  TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
+                  Text(providersThemesStrings(this.lang).loading)
+                    .fontSize(scaledFont(14, this.textScaleIndex))
+                    .fontColor(this.palette.ink2)
+                }
+                .width('100%')
+                .justifyContent(FlexAlign.Center)
+                .padding(24)
               }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
+            } else {
+              // Master toggle
+              Row({ space: 12 }) {
+                Column({ space: 3 }) {
+                  Text(providersThemesStrings(this.lang).sshEnableTitle)
+                    .fontSize(scaledFont(15.5, this.textScaleIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                  Text(providersThemesStrings(this.lang).sshEnableSub)
+                    .fontSize(scaledFont(12.5, this.textScaleIndex))
+                    .fontColor(this.palette.ink3)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
 
-              Button(providersThemesStrings(this.lang).sshProbeVerify)
-                .fontSize(scaledFont(12, this.textScaleIndex))
-                .fontColor('#FFFFFF')
-                .backgroundColor(this.palette.danger)
-                .borderRadius(999)
-                .height(30)
-                .padding({ left: 10, right: 10 })
-                .onClick(() => { void this.probeIds(this.vault.mismatchServerIds); })
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(14)
-            .backgroundColor(this.palette.dangerTint)
-            .border({ width: 0.5, color: this.palette.dangerBorder })
-          }
-
-          // Tier filter pills
-          Row({ space: 8 }) {
-            ForEach(SSH_TIER_FILTERS,
-              (f: SshTierFilter) => {
-                Button(f === 'all'
-                  ? providersThemesStrings(this.lang).sshTierAll
-                  : f === 'standard'
-                    ? providersThemesStrings(this.lang).sshTierStandard
-                    : providersThemesStrings(this.lang).sshTierProduction)
-                  .layoutWeight(1)
-                  .height(32)
-                  .fontSize(scaledFont(13, this.textScaleIndex))
-                  .fontColor(this.tierFilter === f ? '#FFFFFF' : this.palette.ink2)
-                  .backgroundColor(this.tierFilter === f ? this.palette.control : this.palette.card)
-                  .border({ width: 0.5, color: this.tierFilter === f ? this.palette.control : this.palette.line })
-                  .borderRadius(999)
-                  .onClick(() => { this.tierFilter = f; })
-              }, (f: string) => f)
-          }
-          .width('100%')
-
-          // Servers list
-          Column({ space: 6 }) {
-            Text(providersThemesStrings(this.lang).sshServersSection)
-              .fontSize(scaledFont(12.5, this.textScaleIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink3)
-              .padding({ left: 4 })
-
-            if (this.loading && this.activeServers().length === 0) {
-              Row({ space: 10 }) {
-                TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
-                Text(providersThemesStrings(this.lang).loading)
-                  .fontSize(scaledFont(14, this.textScaleIndex))
-                  .fontColor(this.palette.ink2)
+                Toggle({ type: ToggleType.Switch, isOn: this.vault!.enabled })
+                  .selectedColor(this.palette.switchOn)
+                  .onChange((isOn: boolean) => {
+                    void setSshVaultEnabled(this.rpc(), isOn).then((snap: SshVaultFullSnapshot) => {
+                      this.vault = snap;
+                    }).catch((err: Error) => {
+                      this.store.showToast(err.message, '', undefined, 'alert');
+                    });
+                  })
               }
               .width('100%')
-              .justifyContent(FlexAlign.Center)
-              .padding(24)
-            } else if (this.activeServers().length === 0) {
+              .padding(16)
+              .borderRadius(16)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+
+              // Red host-key mismatch alert banner
+              if (this.vault!.mismatchServerIds.length > 0) {
+                Row({ space: 10 }) {
+                  YuyuIcon({ icon: 'alert', iconSize: 18, tint: this.palette.danger })
+                  Column({ space: 2 }) {
+                    Text(providersThemesStrings(this.lang).sshMismatchBannerTitle)
+                      .fontSize(scaledFont(14, this.textScaleIndex))
+                      .fontWeight(600)
+                      .fontColor(this.palette.danger)
+                    Text(providersThemesStrings(this.lang).sshMismatchBannerBody
+                      .replace('{n}', `${this.vault!.mismatchServerIds.length}`))
+                      .fontSize(scaledFont(12.5, this.textScaleIndex))
+                      .fontColor(this.palette.ink2)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Button(providersThemesStrings(this.lang).sshProbeVerify)
+                    .fontSize(scaledFont(12, this.textScaleIndex))
+                    .fontColor('#FFFFFF')
+                    .backgroundColor(this.palette.danger)
+                    .borderRadius(999)
+                    .height(30)
+                    .padding({ left: 10, right: 10 })
+                    .onClick(() => { void this.probeIds(this.vault!.mismatchServerIds); })
+                }
+                .width('100%')
+                .padding(14)
+                .borderRadius(14)
+                .backgroundColor(this.palette.dangerTint)
+                .border({ width: 0.5, color: this.palette.dangerBorder })
+              }
+
+              // Tier filter pills
+              Row({ space: 8 }) {
+                ForEach(SSH_TIER_FILTERS,
+                  (f: SshTierFilter) => {
+                    Button(f === 'all'
+                      ? providersThemesStrings(this.lang).sshTierAll
+                      : f === 'standard'
+                        ? providersThemesStrings(this.lang).sshTierStandard
+                        : providersThemesStrings(this.lang).sshTierProduction)
+                      .layoutWeight(1)
+                      .height(32)
+                      .fontSize(scaledFont(13, this.textScaleIndex))
+                      .fontColor(this.tierFilter === f ? '#FFFFFF' : this.palette.ink2)
+                      .backgroundColor(this.tierFilter === f ? this.palette.control : this.palette.card)
+                      .border({ width: 0.5, color: this.tierFilter === f ? this.palette.control : this.palette.line })
+                      .borderRadius(999)
+                      .onClick(() => { this.tierFilter = f; })
+                  }, (f: string) => f)
+              }
+              .width('100%')
+
+              // Servers list
+              Column({ space: 6 }) {
+                Text(providersThemesStrings(this.lang).sshServersSection)
+                  .fontSize(scaledFont(12.5, this.textScaleIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3)
+                  .padding({ left: 4 })
+
+                if (this.activeServers().length === 0) {
               Column({ space: 10 }) {
                 Text(providersThemesStrings(this.lang).sshEmptyServers)
                   .fontSize(scaledFont(14, this.textScaleIndex))
@@ -867,7 +977,7 @@ export struct SshServersPage {
               .borderRadius(16)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
-            } else {
+            } else if (this.activeServers().length > 0) {
               Column() {
                 ForEach(this.activeServers(), (srv: SshVaultServer, idx: number) => {
                   if (idx > 0) {
@@ -1094,6 +1204,9 @@ export struct SshServersPage {
           .borderRadius(16)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+            }
+          }
+          .width('100%')
         }
       }
       .padding({ left: 16, right: 16, top: 6, bottom: Math.max(28, this.bottomInset + 20) })
@@ -1500,10 +1613,16 @@ export struct SshServersPage {
         }
         .padding({ left: 16, right: 16, top: 4, bottom: Math.max(28, this.bottomInset + 20) })
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off)
     }
     .layoutWeight(1)
+  }
+
+  private goBack(): void {
+    if (this.viewMode === 'main') this.onBack();
+    else this.viewMode = 'main';
   }
 
   build() {
@@ -1511,16 +1630,13 @@ export struct SshServersPage {
       Column() {
         Row({ space: 10 }) {
           Button({ type: ButtonType.Circle }) {
-            YuyuIcon({ icon: 'chevron-left', iconSize: 18, tint: this.palette.ink })
+            BackArrow({ icon: 'chevron-left', iconSize: 18, tint: this.palette.ink, onBack: (): void => this.goBack() })
           }
           .width(36)
           .height(36)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
-          .onClick(() => {
-            if (this.viewMode === 'main') this.onBack();
-            else this.viewMode = 'main';
-          })
+          .onClick((): void => this.goBack())
 
           Column({ space: 2 }) {
             Text(this.viewMode === 'credentials'
@@ -1557,22 +1673,25 @@ export struct SshServersPage {
             .height(34)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
+            .enabled(!this.loading)
             .onClick(() => { void this.reloadAll(); })
 
-            Button() {
-              Row({ space: 4 }) {
-                YuyuIcon({ icon: 'plus', iconSize: 14, tint: '#FFFFFF' })
-                Text(providersThemesStrings(this.lang).add)
-                  .fontSize(scaledFont(13, this.textScaleIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
+            if (this.vault !== null && this.loadFailure?.kind !== 'older') {
+              Button() {
+                Row({ space: 4 }) {
+                  YuyuIcon({ icon: 'plus', iconSize: 14, tint: '#FFFFFF' })
+                  Text(providersThemesStrings(this.lang).add)
+                    .fontSize(scaledFont(13, this.textScaleIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                }
               }
+              .height(34)
+              .padding({ left: 12, right: 12 })
+              .borderRadius(17)
+              .backgroundColor(this.palette.control)
+              .onClick(() => this.openAddServer())
             }
-            .height(34)
-            .padding({ left: 12, right: 12 })
-            .borderRadius(17)
-            .backgroundColor(this.palette.control)
-            .onClick(() => this.openAddServer())
           } else if (this.viewMode === 'credentials') {
             Button(providersThemesStrings(this.lang).add)
               .height(34)
@@ -1624,11 +1743,7 @@ export struct SshServersPage {
       })
 
       if (this.deleteServerConfirmOpen) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor(this.palette.scrim)
-          .onClick(() => { this.deleteServerConfirmOpen = false; })
+        Scrim({ tint: this.palette.scrim, onBack: () => { this.deleteServerConfirmOpen = false; } });
 
         Column({ space: 14 }) {
           Text(providersThemesStrings(this.lang).sshDeleteServerConfirm.replace('{name}', this.srvAlias || this.srvHost))

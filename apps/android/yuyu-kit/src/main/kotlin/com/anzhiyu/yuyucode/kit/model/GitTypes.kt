@@ -390,7 +390,19 @@ data class ChangedFile(
     val id: String get() = path
 }
 
-/** 单个文件的对比两侧原文。 */
+/** Why a large file diff could not provide a bounded unified patch preview. */
+enum class FileDiffTooLargeReason(val rawValue: String) {
+    FILE_TOO_LARGE("file-too-large"),
+    DIFF_TOO_LARGE("diff-too-large"),
+    LONG_LINES("long-lines");
+
+    companion object {
+        fun fromRaw(raw: String?): FileDiffTooLargeReason? =
+            entries.firstOrNull { it.rawValue == raw }
+    }
+}
+
+/** 单个文件的对比两侧原文，以及大文件场景下的有界补丁与超大原因。 */
 @Serializable
 data class FileDiff(
     val path: String,
@@ -398,7 +410,40 @@ data class FileDiff(
     val newText: String? = null,
     val binary: Boolean = false,
     val tooLarge: Boolean = false,
-)
+    val patch: String? = null,
+    val tooLargeReason: String? = null,
+) {
+    val resolvedTooLargeReason: FileDiffTooLargeReason?
+        get() = FileDiffTooLargeReason.fromRaw(tooLargeReason)
+
+    /** Resolves how to display this diff, preferring a bounded unified patch on `tooLarge` files. */
+    fun resolvePreview(): FileDiffPreview {
+        if (binary) return FileDiffPreview.Binary
+        if (tooLarge) {
+            val rawPatch = patch
+            if (!rawPatch.isNullOrEmpty()) {
+                val parsed = LineDiff.parseUnifiedOrNull(rawPatch)
+                if (parsed != null) return FileDiffPreview.Patch(parsed)
+            }
+            val parsedReason = resolvedTooLargeReason
+            return FileDiffPreview.TooLarge(
+                reason = parsedReason ?: FileDiffTooLargeReason.FILE_TOO_LARGE,
+                legacy = parsedReason == null,
+            )
+        }
+        return FileDiffPreview.Full(oldText = oldText, newText = newText)
+    }
+}
+
+/** Classification of a `git.fileDiff` payload for rendering. */
+sealed class FileDiffPreview {
+    data object Binary : FileDiffPreview()
+    data class Patch(val diff: LineDiff) : FileDiffPreview()
+    data class Full(val oldText: String?, val newText: String?) : FileDiffPreview()
+    data class TooLarge(val reason: FileDiffTooLargeReason, val legacy: Boolean) : FileDiffPreview()
+}
+
+const val DIFF_LINE_BATCH_SIZE: Int = 200
 
 /** 主机推送的 Git 异步事件（`git.changed` 与 `git.pr`）。 */
 sealed class GitEvent {
@@ -462,6 +507,8 @@ data class DiffLine(
     val oldNumber: Int?,
     /** 新文件 1-based 行号；删除行为 null。 */
     val newNumber: Int?,
+    /** Unified patch 中紧跟该行出现 `\ No newline at end of file` 时为 true。 */
+    val noNewlineAtEndOfFile: Boolean = false,
 ) {
     enum class Kind { CONTEXT, ADDED, REMOVED }
 }
@@ -500,6 +547,19 @@ data class LineDiff(
     val trailingGap: IntRange
         get() = (hunks.lastOrNull()?.endExclusive ?: lines.size) until lines.size
 
+    /** 两侧中出现的最大 1-based 行号，用于在大文件 patch 中正确对齐行号列宽度。 */
+    val maxLineNumber: Int
+        get() {
+            var best = 0
+            for (line in lines) {
+                val o = line.oldNumber
+                if (o != null && o > best) best = o
+                val n = line.newNumber
+                if (n != null && n > best) best = n
+            }
+            return best
+        }
+
     companion object {
         private val HUNK_HEADER_REGEX = Regex("""^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@.*$""")
 
@@ -534,7 +594,16 @@ data class LineDiff(
         }
 
         /** 解析标准 Git Unified Diff 文本（含 `@@ -a,b +c,d @@` 块头与 `+`/`-`/` ` 前缀行）。 */
-        fun parseUnified(unifiedDiff: String): LineDiff {
+        fun parseUnified(unifiedDiff: String): LineDiff =
+            parseUnifiedOrNull(unifiedDiff)
+                ?: LineDiff(lines = emptyList(), hunks = emptyList(), insertions = 0, deletions = 0)
+
+        /**
+         * 严格解析标准 Git Unified Diff 文本，保留真实行号、增删计数与 `\ No newline at end of file`
+         * 标记；若无有效 hunk 或包含非法行则返回 null。
+         */
+        fun parseUnifiedOrNull(unifiedDiff: String): LineDiff? {
+            if (unifiedDiff.isEmpty()) return null
             val rawLines = TextLines.split(unifiedDiff)
             val lines = ArrayList<DiffLine>()
             val hunks = ArrayList<Hunk>()
@@ -550,8 +619,9 @@ data class LineDiff(
             var oldLine = 0
             var newLine = 0
 
-            fun flushHunk() {
-                if (!inHunk) return
+            fun flushHunk(): Boolean {
+                if (!inHunk) return true
+                if (lines.size <= hunkStartIdx) return false
                 hunks.add(
                     Hunk(
                         start = hunkStartIdx,
@@ -563,12 +633,13 @@ data class LineDiff(
                     ),
                 )
                 inHunk = false
+                return true
             }
 
             for (raw in rawLines) {
                 val match = HUNK_HEADER_REGEX.matchEntire(raw)
                 if (match != null) {
-                    flushHunk()
+                    if (!flushHunk()) return null
                     hunkStartIdx = lines.size
                     hunkOldStart = match.groupValues[1].toInt()
                     hunkOldCount = match.groupValues[2].takeIf { it.isNotEmpty() }?.toInt() ?: 1
@@ -593,14 +664,13 @@ data class LineDiff(
                         lines.add(DiffLine(DiffLine.Kind.CONTEXT, raw.substring(1), oldNumber = oldLine++, newNumber = newLine++))
                     }
                     raw.startsWith("\\") -> {
-                        // 忽略 `\ No newline at end of file` 元信息行
+                        if (lines.size <= hunkStartIdx) return null
+                        lines[lines.lastIndex] = lines[lines.lastIndex].copy(noNewlineAtEndOfFile = true)
                     }
-                    raw.isEmpty() -> {
-                        lines.add(DiffLine(DiffLine.Kind.CONTEXT, "", oldNumber = oldLine++, newNumber = newLine++))
-                    }
+                    else -> return null
                 }
             }
-            flushHunk()
+            if (!flushHunk() || hunks.isEmpty() || lines.isEmpty()) return null
             return LineDiff(lines = lines, hunks = hunks, insertions = insertions, deletions = deletions)
         }
 

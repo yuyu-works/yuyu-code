@@ -170,6 +170,7 @@ export type PolicyBlockReason =
   | 'client-version-too-old'
   | 'managed-instance-mismatch'
   | 'managed-policy-unreadable'
+  | 'registry-unreadable'
 
 export interface EffectiveInstancePolicy {
   allowPersonalSpace: boolean

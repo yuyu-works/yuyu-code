@@ -5,8 +5,11 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import type { BotTurnAccess } from '@shared/bot-channel-roles'
+import { grantLevelRank, minGrantLevel } from '@shared/bot-grants'
 import type {
   Bot,
   BotChanges,
@@ -19,6 +22,7 @@ import type {
   BotWorkPermissionAnswer,
 } from '@shared/bots'
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
+import type { ModeRank } from '@shared/permission-modes'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession, PendingPermission, PermissionOption } from '@shared/thread'
 import { HostError } from '../errors'
@@ -203,6 +207,26 @@ function fakeSessions() {
     botRefOf: (id) => records.get(id)?.bot ?? null,
     turnOrigin,
     turnCeiling,
+    turnLevel: (id) => {
+      const record = records.get(id)
+      return record?.origin === 'bot_main' && record.bot?.sourceKind === 'channel' ? 'full' : null
+    },
+    workState: (id) => {
+      const record = records.get(id)
+      if (!record) return null
+      return {
+        status: 'running',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+        agentId: 'claude-code',
+        outsideOnly: true,
+        outsideTurns: true,
+      }
+    },
+    // Work goes by nobody else's text in a turn that nobody else was behind.
+    workOrigin: (id) => (turnCeiling(id) === null ? 'unattended' : turnOrigin(id)),
     workLevel: async (id) => levels.get(id) ?? 'full',
     respondWorkPermission: async (to, _requestId, answer, _device, from) => {
       answers.push({ to, answer, from })
@@ -272,6 +296,22 @@ describe('the level of what a turn sends out', () => {
         }
         if (call.kind === 'respond_permission') {
           sessions.answers.push({ to: call.sessionId, answer: call.answer, from: call.from })
+        }
+        if (call.kind === 'session_state') {
+          if (!online) return { ok: false, code: 'offline', message: 'Linux Box is offline.' }
+          return {
+            ok: true,
+            data: {
+              status: 'running',
+              permissionCount: 0,
+              error: null,
+              lastTurnEndedAt: null,
+              workPending: false,
+              agentId: 'claude-code',
+              outsideOnly: true,
+              outsideTurns: true,
+            },
+          }
         }
         if (call.kind !== 'dispatch_session') return { ok: true, data: null }
         calls.push(call)
@@ -361,6 +401,21 @@ describe('the level of what a turn sends out', () => {
       kettu: true,
       from: { sessionId: 'x', title: 'X', outside: true, ...(ceiling ? { ceiling } : {}) },
     })
+
+  let channelSeq = 0
+  /** Work that a bound channel of the user's opened, which reports back to the main chat. */
+  const fromChannel = async (maxLevel: BotGrantLevel, work: Partial<DispatchParams> = {}) => {
+    const channelKey = `${GROUP}-${++channelSeq}`
+    await manager.bindChannel(bot.id, channelKey, { enabled: true, maxLevel })
+    return manager.dispatch({
+      botId: bot.id,
+      ...HERE,
+      title: 'Channel',
+      prompt: 'Look',
+      source: { kind: 'channel', channelKey, channelTitle: 'Team' },
+      ...work,
+    })
+  }
 
   /** Work that a call to a webhook of the user's opened, which may have `maxLevel`. */
   const fromHook = async (maxLevel: BotGrantLevel, work: Partial<DispatchParams> = {}) => {
@@ -453,7 +508,22 @@ describe('the level of what a turn sends out', () => {
     await manager.dispose()
     const file = path.join(dir, 'state', 'bots-requests.json')
     const ledger = JSON.parse(await readFile(file, 'utf8')) as { requests: BotRequest[] }
-    await writeFile(file, JSON.stringify({ ...ledger, requests: edit(ledger.requests) }))
+    const next = edit(ledger.requests)
+    await writeFile(file, JSON.stringify({ ...ledger, requests: next }))
+    const db = new DatabaseSync(path.join(dir, 'state', 'bots.db'))
+    try {
+      const byId = new Map(next.map((request) => [request.id, request]))
+      const rows = db.prepare('SELECT id FROM requests').all() as { id: string }[]
+      const update = db.prepare('UPDATE requests SET json = ? WHERE id = ?')
+      const remove = db.prepare('DELETE FROM requests WHERE id = ?')
+      for (const { id } of rows) {
+        const updated = byId.get(id)
+        if (updated) update.run(JSON.stringify(updated), id)
+        else remove.run(id)
+      }
+    } finally {
+      db.close()
+    }
     await start()
   }
 
@@ -559,7 +629,7 @@ describe('the level of what a turn sends out', () => {
       ['write', 'write'],
       ['read', 'read'],
     ] as const) {
-      const report = await finish(await fromHook(maxLevel))
+      const report = await finish(await fromChannel(maxLevel))
       expect(report).toEqual({ to: main, outside: true, ceiling: maxLevel })
       expect(turnOf(main)).toEqual({ turnOrigin: 'outside', turnCeiling: level })
       expect((await send(main)).level).toBe(level)
@@ -573,7 +643,7 @@ describe('the level of what a turn sends out', () => {
     reportDebounceMs = 500
     await manager.dispose()
     await start()
-    const work = [await fromHook('commands'), await fromHook('write'), await send(main)]
+    const work = [await fromChannel('commands'), await fromChannel('write'), await send(main)]
     await Promise.all(work.map(finish))
     expect(sessions.reports).toHaveLength(1)
     expect(turnOf(main)).toEqual({ turnOrigin: 'outside', turnCeiling: 'write' })
@@ -754,7 +824,7 @@ describe('the level of what a turn sends out', () => {
       botId: helper.id,
       sessionId: main,
       text: 'Take this over',
-      turnOrigin: manager.originOf(main),
+      ...turnOf(main),
     })
     const followUp = manager.handoffFollowUp(
       main,
@@ -762,6 +832,7 @@ describe('the level of what a turn sends out', () => {
       'One more thing',
       false,
       manager.originOf(main),
+      manager.ceilingOf(main),
     )
     hears(main, 'commands')
     await followUp
@@ -822,6 +893,45 @@ describe('the level of what a turn sends out', () => {
     expect((await send(main)).level).toBe('write')
   })
 
+  it('counts what work on another computer heard from someone else there as the lowest', async () => {
+    const work = await send(main, THERE)
+    // That computer says no more than that they had a part in it.
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: FAR,
+      sessionId: work.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      received: 'outside',
+    })
+    expect(await finish(work)).toEqual({ to: main, outside: true, ceiling: 'read' })
+    expect((await send(main)).level).toBe('read')
+  })
+
+  it('holds nothing back that the user sends beside something from outside', async () => {
+    const helper = await manager.create({
+      name: 'Helper',
+      handle: 'helper',
+      agentId: 'claude-code',
+    })
+    // They set off this turn, while something that another one started still runs.
+    const beside = { turnOrigin: 'outside' as const, turnCeiling: undefined }
+    await manager.update(bot.id, { limits: { maxDaily: 1 } } as BotChanges)
+    usedPercent = 99
+    for (const place of [HERE, THERE, FOLDER]) {
+      const work = await send(main, { ...place, ...beside, title: 'Once' })
+      expect(work).toMatchObject({ level: 'full', turnOrigin: 'outside' })
+      expect(work.turnCeiling).toBeUndefined()
+      expect(await finish(work)).toEqual({ to: main, outside: true, ceiling: null })
+      const again = await send(main, { ...place, ...beside, title: 'Again', retryOf: work.id })
+      expect(again).toMatchObject({ level: 'full', turnOrigin: 'outside' })
+    }
+    const job = { botId: helper.id, sessionId: main, text: 'Take this over' }
+    const { botSessionId } = await manager.handoff({ ...job, ...beside })
+    const more = manager.handoffFollowUp(main, botSessionId!, 'One more thing', false, 'outside')
+    await expect(more).resolves.toMatchObject({ delivered: expect.any(String) })
+  })
+
   it('hands nothing on to another Bot', async () => {
     const helper = await manager.create({
       name: 'Helper',
@@ -833,16 +943,17 @@ describe('the level of what a turn sends out', () => {
         botId: helper.id,
         sessionId,
         text: 'Take this over',
-        turnOrigin: manager.originOf(sessionId),
+        ...turnOf(sessionId),
       })
     const job = await handOver(main)
     const own = await send(main, FOLDER)
 
     hears(main, 'commands')
     await expect(handOver(main)).rejects.toThrow('cannot be handed to any Bot')
-    await expect(
-      manager.handoffFollowUp(main, job.botSessionId!, 'One more thing', false, 'outside'),
-    ).rejects.toThrow('cannot be handed to any Bot')
+    const writes = ['One more thing', false, 'outside', 'commands'] as const
+    await expect(manager.handoffFollowUp(main, job.botSessionId!, ...writes)).rejects.toThrow(
+      'cannot be handed to any Bot',
+    )
     const work = await send(main, FOLDER)
     // Nor does the work sent out then, whoever writes to it next.
     sessions.turn(work.sessionId!)
@@ -854,6 +965,35 @@ describe('the level of what a turn sends out', () => {
 
     sessions.turn(main)
     await expect(handOver(main)).resolves.toBeDefined()
+  })
+
+  it('holds work from outside to its level when the user gives it away in person', async () => {
+    const helper = await manager.create({
+      name: 'Helper',
+      handle: 'helper',
+      agentId: 'claude-code',
+      chatLevel: 'full',
+    })
+    /** The levels of what takes the place of the work, at the other Bot and back again. */
+    const give = async ({ id }: BotRequest) => {
+      const { handoff } = await manager.reassign({
+        requestId: id,
+        target: { kind: 'bot', botId: helper.id },
+      })
+      const job = (await manager.workOf(helper.id)).find(
+        ({ source }) => source.handoffId === handoff!.id,
+      )
+      const { request } = await manager.reassign({
+        handoffId: handoff!.id,
+        target: { kind: 'self', hostId: null, projectPath: HERE.projectPath },
+      })
+      return [job!.level, request!.level]
+    }
+    const [hook, mine] = [await fromHook('write'), await send(main)]
+    // Nor does the plan limit stop them.
+    usedPercent = 99
+    expect(await give(hook)).toEqual(['write', 'write'])
+    expect(await give(mine)).toEqual(['full', 'full'])
   })
 
   it('counts against the daily limit and the plan limit, which never stop the user', async () => {
@@ -897,8 +1037,9 @@ describe('the level of what a turn sends out', () => {
       expect((await manager.dispatch({ ...params, ...known })).level).toBe('full')
     })
 
-    it('keeps a group chat to its own level, and to that of what it hears of', async () => {
-      await manager.bindChannel(bot.id, GROUP, { enabled: true, maxLevel: 'full' })
+    /** A group's chat in a channel that goes no further than `maxLevel`. */
+    const groupOf = async (maxLevel: BotGrantLevel) => {
+      await manager.bindChannel(bot.id, GROUP, { enabled: true, maxLevel })
       const group = sessions.add('bot_main', {
         botId: bot.id,
         role: 'main',
@@ -918,6 +1059,87 @@ describe('the level of what a turn sends out', () => {
           channel: { channelKey: GROUP, chatId: 'team' },
         },
       ]
+      return group
+    }
+
+    /** The turn the group's chat runs: of one who may act there, or who may only ask. */
+    const hearsIn = (group: string, access: BotTurnAccess, cap: BotGrantLevel) => {
+      const level = access === 'act' ? cap : 'read'
+      sessions.bridge.turnLevel = (id) => (id === group ? level : null)
+      const rank = (grantLevelRank(level) + 1) as ModeRank
+      sessions.bridge.starterRank = (id) => (id === group ? rank : null)
+    }
+
+    it.each([
+      ['act', 'read', 'read'],
+      ['act', 'write', 'write'],
+      ['act', 'commands', 'commands'],
+      ['act', 'full', 'full'],
+      ['ask', 'write', 'read'],
+      ['ask', 'commands', 'read'],
+      ['ask', 'full', 'read'],
+    ] as const)(
+      'lets one who may %s in a channel that goes to %s have work at %s',
+      async (access, cap, level) => {
+        const group = await groupOf(cap)
+        hearsIn(group, access, cap)
+        const work = await send(group)
+        const folder = await send(group, { ...FOLDER, title: 'Folder' })
+        const far = await send(group, { ...THERE, title: 'Far' })
+        expect([work.level, folder.level, far.level]).toEqual([level, level, level])
+        expect([work.source.access, startedWith(work).level]).toEqual([
+          level === 'read' ? 'ask' : 'act',
+          level,
+        ])
+        // What the work sends on goes no further either.
+        const next = await send(folder.sessionId!, { title: 'Next' })
+        expect(next.level).toBe(minGrantLevel(level, 'commands'))
+      },
+    )
+
+    it.each([
+      ['commands', 'write', 'write'],
+      ['commands', 'read', 'read'],
+      ['write', 'full', 'write'],
+    ] as const)(
+      'goes on at what a channel at %s allows once the owner sets it to %s',
+      async (before, after, level) => {
+        await manager.update(bot.id, { limits: { maxConcurrent: 1 } } as BotChanges)
+        const group = await groupOf(before)
+        hearsIn(group, 'act', before)
+        const first = await send(group, { title: 'First' })
+        const queued = await send(group, { title: 'Queued' })
+        expect([first.level, queued.status, queued.level]).toEqual([before, 'queued', before])
+
+        await manager.bindChannel(bot.id, GROUP, { enabled: true, maxLevel: after })
+        expect(manager.turnCeiling(first.sessionId!, null)).toBe(level)
+        await finish(first)
+        expect(await running(queued.id)).toMatchObject({ level })
+        expect(startedWith(queued).level).toBe(level)
+      },
+    )
+
+    it('leaves the work of a channel on hold at reading', async () => {
+      const group = await groupOf('commands')
+      hearsIn(group, 'act', 'commands')
+      const before = await send(group)
+      const kept = (manager as unknown as { bots: Map<string, Bot> }).bots.get(bot.id)!
+      kept.grantHolds = [{ kind: 'channel', channelKey: GROUP }] as Bot['grantHolds']
+      expect((await send(group, { title: 'Held' })).level).toBe('read')
+      expect((await send(group, { ...FOLDER, title: 'Held folder' })).level).toBe('read')
+      expect(manager.turnCeiling(before.sessionId!, null)).toBe('read')
+    })
+
+    it("holds a group's work in the Bot's folder to the mode its chat is in", async () => {
+      const group = await groupOf('full')
+      // The owner picked one that asks at every step, and who writes may act.
+      sessions.bridge.starterRank = (id) => (id === group ? 1 : null)
+      expect((await send(group, { ...FOLDER, title: 'Folder' })).level).toBe('read')
+      expect((await send(group)).level).toBe('full')
+    })
+
+    it('keeps a group chat to its own level, and to that of what it hears of', async () => {
+      const group = await groupOf('full')
       expect(turnOf(group)).toEqual({ turnOrigin: 'outside', turnCeiling: 'full' })
       expect((await send(group)).level).toBe('full')
       hears(group, 'write')
@@ -1049,7 +1271,8 @@ describe('the level of what a turn sends out', () => {
       await answer(work)
       const [given] = sessions.answers
       expect(given).toMatchObject({ to: work.sessionId, answer: { optionId: 'allow' } })
-      expect(given!.from).toMatchObject({ sessionId: main, outside: true, ceiling: 'write' })
+      const marks = { outside: true, ceiling: 'write', turnOrigin: 'outside' }
+      expect(given!.from).toMatchObject({ sessionId: main, ...marks })
       // Its report then goes back as one of that turn.
       if (place === HERE) sessions.turn(work.sessionId!, { kettu: true, from: given!.from })
       expect(await finish(work)).toEqual({ to: main, outside: true, ceiling: 'write' })

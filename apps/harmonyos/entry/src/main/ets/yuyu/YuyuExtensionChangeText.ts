@@ -2,6 +2,7 @@
 // approval cards. Lives under `entry/src/main/ets/yuyu/` so upstream string table syncs never
 // overwrite it. Supports English and Simplified Chinese.
 
+import { previewText } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ExtensionChangeCardState,
   ExtensionChangeDecision,
@@ -112,7 +113,7 @@ const EN_COPY: ExtensionChangeCopy = {
   activate: 'Activate',
   agents: 'Agents',
   allAgents: 'All agents',
-  allowedTools: 'Allowed tools',
+  allowedTools: 'Allowed without asking',
   runtime: 'Runtime',
   includes: 'Includes',
   permissions: 'Permissions',
@@ -175,7 +176,7 @@ const ZH_COPY: ExtensionChangeCopy = {
   activate: '启用',
   agents: '智能体',
   allAgents: '所有智能体',
-  allowedTools: '已允许工具',
+  allowedTools: '不再询问的工具',
   runtime: '运行方式',
   includes: '包含内容',
   permissions: '权限',
@@ -365,9 +366,9 @@ export function extensionChangePreviewRows(
       ? install.agents.join(', ')
       : t.allAgents;
     rows.push({ label: t.agents, value: agentsValue });
-    if (install.allowedTools !== undefined && install.allowedTools.length > 0) {
-      rows.push({ label: t.allowedTools, value: install.allowedTools.join(', ') });
-    }
+  }
+  if (install.allowedTools !== undefined && install.allowedTools.length > 0) {
+    rows.push({ label: t.allowedTools, value: install.allowedTools.join(', ') });
   }
 
   if (install.runtimeTier !== undefined) {
@@ -420,6 +421,41 @@ export function extensionChangePreviewRows(
   }
 
   return rows;
+}
+
+export const EXTENSION_DOCK_PREVIEW_LIMIT: number = 4;
+
+/** Orders install preview rows for the compact dock with MCP commands, permissions, and host-privilege notice first. */
+export function extensionChangeDockPreviewRows(entry: ExtensionChangeEntry, language: string): ExtensionPreviewRow[] {
+  const rows = extensionChangePreviewRows(entry, language);
+  if (entry.install === undefined) return rows;
+  const t = copyFor(language);
+  const mcpRows: ExtensionPreviewRow[] = [];
+  const permRows: ExtensionPreviewRow[] = [];
+  const privilegeRows: ExtensionPreviewRow[] = [];
+  const allowedRows: ExtensionPreviewRow[] = [];
+  const restRows: ExtensionPreviewRow[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.label.startsWith('MCP · ')) mcpRows.push(r);
+    else if (r.label === t.permissions) permRows.push(r);
+    else if (r.value === t.runsWithYourPermissions) privilegeRows.push(r);
+    else if (r.label === t.allowedTools) allowedRows.push(r);
+    else restRows.push(r);
+  }
+  return mcpRows.concat(permRows, privilegeRows, allowedRows, restRows);
+}
+
+/** Whether the compact extension dock hides extra rows or long text until expanded. */
+export function extensionDockHasHidden(rows: ExtensionPreviewRow[], expanded: boolean): boolean {
+  if (expanded) return false;
+  if (rows.length > EXTENSION_DOCK_PREVIEW_LIMIT) return true;
+  let combined = '';
+  for (let i = 0; i < rows.length; i++) {
+    if (i > 0) combined += '\n';
+    combined += `${rows[i].label}: ${rows[i].value}`;
+  }
+  return previewText(combined).cut;
 }
 
 export function extensionChangeSummary(entry: ExtensionChangeEntry, language: string): string {

@@ -60,6 +60,8 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.permissionOptionId
+import com.anzhiyu.yuyucode.android.app.work
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -72,6 +74,8 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.findBotWorkRequest
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkMainAnswerSession
+import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
@@ -79,16 +83,25 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
+import com.anzhiyu.yuyucode.android.ui.common.LocalAnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
+import com.anzhiyu.yuyucode.android.ui.common.entersByItself
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
+import com.anzhiyu.yuyucode.android.ui.requests.LocalRequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.PermissionDiffsSection
+import com.anzhiyu.yuyucode.android.ui.requests.PermissionRequestDetails
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.android.ui.session.rememberLinkedText
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
+import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
 import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxFact
@@ -100,6 +113,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxPrimaryNudge
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSentFeedback
 import com.anzhiyu.yuyucode.kit.model.AgentInboxViewMode
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
@@ -115,6 +129,43 @@ import com.anzhiyu.yuyucode.kit.model.resolveAgentInboxSentFeedback
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import com.anzhiyu.yuyucode.android.ui.requests.AllowStep
+import com.anzhiyu.yuyucode.android.ui.requests.allowStep
+
+internal fun selectPlanPermissionOption(
+    options: List<PendingPermission.Option>,
+    allows: Boolean,
+): PendingPermission.Option? {
+    return if (allows) {
+        options.firstOrNull { it.kind.allows && it.preferred == true }
+            ?: options.firstOrNull { it.kind.allows }
+    } else {
+        options.firstOrNull { !it.kind.allows && it.note == true }
+            ?: options.firstOrNull { !it.kind.allows }
+    }
+}
+
+internal fun overviewPermissionAnswerPayload(
+    payload: Map<String, Any?>,
+    option: PendingPermission.Option?,
+    note: String?,
+): Map<String, Any?> = buildMap {
+    putAll(payload - "note")
+    if (option?.note == true) {
+        note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) }
+    }
+}
+
+internal fun planPermissionAnswerPayload(
+    option: PendingPermission.Option?,
+    note: String?,
+): Map<String, Any?> = overviewPermissionAnswerPayload(
+    payload = option?.let { mapOf("optionId" to it.id) } ?: emptyMap(),
+    option = option,
+    note = note,
+)
+
+internal typealias OverviewStageToast = (String, String?, (suspend () -> Unit)?) -> Unit
 
 /**
  * Single-layer Decision Desk detail stage covering all review item types:
@@ -141,7 +192,8 @@ internal fun OverviewDecisionStage(
     onBack: () -> Unit,
     onStep: (delta: Int) -> Unit,
     onNavigate: (AppRoute) -> Unit,
-    onShowToast: (message: String, undoLabel: String?, onUndo: (suspend () -> Unit)?) -> Unit,
+    onShowToast: OverviewStageToast,
+    onShowNoteFailure: OverviewStageToast? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -158,7 +210,9 @@ internal fun OverviewDecisionStage(
     }
 
     // Mark unread non-blocking inbox messages as read once opened in the stage.
-    LaunchedEffect(item.key) {
+    val itemOnline = (item as? OverviewReviewItem.Blocking)
+        ?.let { allHostStates[it.host.id]?.linkVisual == HostLinkVisual.Online }
+    LaunchedEffect(item.key, itemOnline) {
         if (item is OverviewReviewItem.InboxMessage && item.item.unread) {
             app.agentInbox.markRead(item.host, item.item.id, unread = false)
         }
@@ -346,6 +400,43 @@ internal fun OverviewDecisionStage(
         )
     }
 
+    fun showFailedDecisionNote(
+        client: HostClient,
+        sid: String,
+        note: String,
+        allows: Boolean,
+        targetActive: AtomicBoolean,
+        initial: OverviewDecisionNoteDeliveryResult,
+        failureMessage: String,
+        successMessage: String,
+        undoLabel: String?,
+        onUndo: (suspend () -> Unit)?,
+    ) {
+        val showFailure = onShowNoteFailure ?: onShowToast
+        var pendingItemId = initial.pendingItemId
+        var pendingRequestId = initial.pendingRequestId
+        lateinit var retry: suspend () -> Unit
+        retry = {
+            val result = deliverOverviewDecisionNote(
+                client = client,
+                sessionId = sid,
+                note = note,
+                allows = allows,
+                pendingItemId = pendingItemId,
+                pendingRequestId = pendingRequestId,
+            )
+            pendingItemId = result.pendingItemId
+            pendingRequestId = result.pendingRequestId
+            if (result.delivered) {
+                if (targetActive.get() && draftNote.trim() == note) draftNote = ""
+                onShowToast(successMessage, undoLabel, onUndo)
+            } else {
+                showFailure(failureMessage, YuyuStrings.t("Send note"), retry)
+            }
+        }
+        showFailure(failureMessage, YuyuStrings.t("Send note"), retry)
+    }
+
     val connected = item.hostState.linkVisual == HostLinkVisual.Online
 
     fun openLink(url: String) {
@@ -353,6 +444,8 @@ internal fun OverviewDecisionStage(
         app.openOverviewLink(url, item.host.id) { pendingExternalUrl = it }
     }
 
+    val folds = remember(item.key) { RequestFolds() }
+    RequestFoldsScope(folds) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -376,6 +469,7 @@ internal fun OverviewDecisionStage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .dropsPausedTaps()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -467,6 +561,7 @@ internal fun OverviewDecisionStage(
                 when (req) {
                     is ThreadRequest.Permission -> PermissionStickyDock(
                         request = req,
+                        onOpenSession = openSourceLabelAndAction.second,
                         connected = connected,
                         busy = busy,
                         note = draftNote,
@@ -477,30 +572,25 @@ internal fun OverviewDecisionStage(
                             if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
                         },
                         onAnswerPermission = { decision, payload, answerLabel, declined ->
+                            if (folds.interceptAllow(!declined)) return@PermissionStickyDock
                             val sid = item.entry.sessionId ?: return@PermissionStickyDock
                             val targetHost = item.host
                             val targetTitle = row.title
                             val targetActive = itemActive
-                            val noteSnapshot = draftNote
+                            val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
-                            val fullPayload = if (noteSnapshot.isNotBlank()) {
-                                payload + ("note" to noteSnapshot.trim())
-                            } else {
-                                payload
-                            }
+                            val optionId = permissionOptionId(req.permission.options, decision, payload)
+                            val selectedOption = req.permission.options.firstOrNull { it.id == optionId }
+                            val noteInAnswer = noteText != null && selectedOption?.note == true
+                            val fullPayload = overviewPermissionAnswerPayload(payload, selectedOption, noteText)
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
                                 decision = decision,
                                 payload = fullPayload,
-                                onAnswered = {
+                                onAnsweredSuspend = {
                                     app.requests.invalidateSession(targetHost.id, sid)
                                     targetHost.scheduleRefresh()
-                                    recordBlockingResolved(targetTitle, answerLabel, declined, noteSnapshot)
-                                    if (targetActive.get()) {
-                                        draftNote = ""
-                                        if (shouldAutoBack) onBack()
-                                    }
                                     val onUndo: (suspend () -> Unit)? = if (!declined) {
                                         {
                                             sendOverviewUndoHoldOff(
@@ -512,11 +602,47 @@ internal fun OverviewDecisionStage(
                                     } else {
                                         null
                                     }
-                                    onShowToast(
-                                        answerLabel,
-                                        if (onUndo != null) YuyuStrings.t("Undo") else null,
-                                        onUndo,
-                                    )
+                                    val noteResult = if (!noteInAnswer) noteText?.let { note ->
+                                        deliverOverviewDecisionNote(
+                                            client = targetHost.client,
+                                            sessionId = sid,
+                                            note = note,
+                                            allows = selectedOption?.kind?.allows ?: !declined,
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                    if (noteResult != null && !noteResult.delivered) {
+                                        val failureMessage = YuyuStrings.t(
+                                            if (declined) "Denied, but the note wasn't sent"
+                                            else "Allowed, but the note wasn't sent",
+                                        )
+                                        recordBlockingResolved(targetTitle, answerLabel, declined, note = null)
+                                        if (targetActive.get() && shouldAutoBack) onBack()
+                                        showFailedDecisionNote(
+                                            client = targetHost.client,
+                                            sid = sid,
+                                            note = noteText.orEmpty(),
+                                            allows = selectedOption?.kind?.allows ?: !declined,
+                                            targetActive = targetActive,
+                                            initial = noteResult,
+                                            failureMessage = failureMessage,
+                                            successMessage = answerLabel,
+                                            undoLabel = if (onUndo != null) YuyuStrings.t("Undo") else null,
+                                            onUndo = onUndo,
+                                        )
+                                    } else {
+                                        recordBlockingResolved(targetTitle, answerLabel, declined, noteText)
+                                        if (targetActive.get()) {
+                                            draftNote = ""
+                                            if (shouldAutoBack) onBack()
+                                        }
+                                        onShowToast(
+                                            answerLabel,
+                                            if (onUndo != null) YuyuStrings.t("Undo") else null,
+                                            onUndo,
+                                        )
+                                    }
                                 },
                             )
                         },
@@ -538,27 +664,58 @@ internal fun OverviewDecisionStage(
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
                             val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
-                            val payload = if (noteText != null) mapOf<String, Any?>("note" to noteText) else emptyMap()
+                            val selectedOption = selectPlanPermissionOption(req.permission.options, allows = true)
+                            val decision = selectedOption?.kind?.rawValue ?: "allow_once"
+                            val payload = planPermissionAnswerPayload(selectedOption, noteText)
+                            val noteInAnswer = noteText != null && selectedOption?.note == true
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
-                                decision = "approve",
+                                decision = decision,
                                 payload = payload,
-                                onAnswered = {
+                                onAnsweredSuspend = {
                                     app.requests.invalidateSession(targetHost.id, sid)
                                     targetHost.scheduleRefresh()
                                     val label = YuyuStrings.t("Approve plan")
-                                    recordBlockingResolved(targetTitle, label, declined = false, note = noteText)
-                                    if (targetActive.get()) {
-                                        draftNote = ""
-                                        if (shouldAutoBack) onBack()
-                                    }
-                                    onShowToast(label, YuyuStrings.t("Undo")) {
+                                    val onUndo: suspend () -> Unit = {
                                         sendOverviewUndoHoldOff(
                                             host = targetHost,
                                             sessionId = sid,
                                             onShowFeedback = { msg -> onShowToast(msg, null, null) },
                                         )
+                                    }
+                                    val noteResult = if (!noteInAnswer) noteText?.let { note ->
+                                        deliverOverviewDecisionNote(
+                                            client = targetHost.client,
+                                            sessionId = sid,
+                                            note = note,
+                                            allows = selectedOption?.kind?.allows ?: true,
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                    if (noteResult != null && !noteResult.delivered) {
+                                        recordBlockingResolved(targetTitle, label, declined = false, note = null)
+                                        if (targetActive.get() && shouldAutoBack) onBack()
+                                        showFailedDecisionNote(
+                                            client = targetHost.client,
+                                            sid = sid,
+                                            note = noteText.orEmpty(),
+                                            allows = selectedOption?.kind?.allows ?: true,
+                                            targetActive = targetActive,
+                                            initial = noteResult,
+                                            failureMessage = YuyuStrings.t("Plan approved, but the note wasn't sent"),
+                                            successMessage = label,
+                                            undoLabel = YuyuStrings.t("Undo"),
+                                            onUndo = onUndo,
+                                        )
+                                    } else {
+                                        recordBlockingResolved(targetTitle, label, declined = false, note = noteText)
+                                        if (targetActive.get()) {
+                                            draftNote = ""
+                                            if (shouldAutoBack) onBack()
+                                        }
+                                        onShowToast(label, YuyuStrings.t("Undo"), onUndo)
                                     }
                                 },
                             )
@@ -570,22 +727,52 @@ internal fun OverviewDecisionStage(
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
                             val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
-                            val payload = if (noteText != null) mapOf<String, Any?>("note" to noteText) else emptyMap()
+                            val selectedOption = selectPlanPermissionOption(req.permission.options, allows = false)
+                            val decision = selectedOption?.kind?.rawValue ?: "reject_once"
+                            val payload = planPermissionAnswerPayload(selectedOption, noteText)
+                            val noteInAnswer = noteText != null && selectedOption?.note == true
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
-                                decision = "revise",
+                                decision = decision,
                                 payload = payload,
-                                onAnswered = {
+                                onAnsweredSuspend = {
                                     app.requests.invalidateSession(targetHost.id, sid)
                                     targetHost.scheduleRefresh()
                                     val label = YuyuStrings.t("Request changes")
-                                    recordBlockingResolved(targetTitle, label, declined = true, note = noteText)
-                                    if (targetActive.get()) {
-                                        draftNote = ""
-                                        if (shouldAutoBack) onBack()
+                                    val noteResult = if (!noteInAnswer) noteText?.let { note ->
+                                        deliverOverviewDecisionNote(
+                                            client = targetHost.client,
+                                            sessionId = sid,
+                                            note = note,
+                                            allows = false,
+                                        )
+                                    } else {
+                                        null
                                     }
-                                    onShowToast(label, null, null)
+                                    if (noteResult != null && !noteResult.delivered) {
+                                        recordBlockingResolved(targetTitle, label, declined = true, note = null)
+                                        if (targetActive.get() && shouldAutoBack) onBack()
+                                        showFailedDecisionNote(
+                                            client = targetHost.client,
+                                            sid = sid,
+                                            note = noteText.orEmpty(),
+                                            allows = false,
+                                            targetActive = targetActive,
+                                            initial = noteResult,
+                                            failureMessage = YuyuStrings.t("Changes requested, but the note wasn't sent"),
+                                            successMessage = label,
+                                            undoLabel = null,
+                                            onUndo = null,
+                                        )
+                                    } else {
+                                        recordBlockingResolved(targetTitle, label, declined = true, note = noteText)
+                                        if (targetActive.get()) {
+                                            draftNote = ""
+                                            if (shouldAutoBack) onBack()
+                                        }
+                                        onShowToast(label, null, null)
+                                    }
                                 },
                             )
                         },
@@ -597,15 +784,14 @@ internal fun OverviewDecisionStage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(colors.card)
+                                .dropsPausedTaps()
                                 .navigationBarsPadding(),
                         ) {
                             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-                            Row(
+                            AnswerRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 YuyuButton(
                                     text = YuyuStrings.t("Later (overview)"),
@@ -617,7 +803,6 @@ internal fun OverviewDecisionStage(
                                         if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
                                     },
                                 )
-                                Spacer(Modifier.weight(1f))
                                 YuyuButton(
                                     text = openSourceLabelAndAction.first,
                                     icon = YuyuIcon.External,
@@ -639,17 +824,20 @@ internal fun OverviewDecisionStage(
                     busy = true
                     inlineError = null
                     scope.launch {
-                        val res = item.host.botDeliveryAction(item.request.id, action)
-                        busy = false
-                        res.onSuccess {
+                        val targetActive = itemActive
+                        val answered = {
                             recordBlockingResolved(
                                 title = row.title,
                                 answerLabel = label,
                                 declined = action == BotDeliveryAction.DISCARD,
                             )
                             onShowToast(YuyuStrings.t("Delivery action submitted"), null, null)
-                            if (!embeddedInSplit && totalCount <= 1) onBack()
-                        }.onFailure { err ->
+                            if (targetActive.get() && !embeddedInSplit && totalCount <= 1) onBack()
+                        }
+                        val res = app.worktreeQuestions.answerDelivery(item.request.work(item.host), action, done = answered)
+                        busy = false
+                        // Null while it asks about what a discard loses.
+                        res.onSuccess { if (it != null) answered() }.onFailure { err ->
                             inlineError = err.message ?: YuyuStrings.t("Delivery failed")
                         }
                     }
@@ -667,7 +855,7 @@ internal fun OverviewDecisionStage(
                     busy = true
                     inlineError = null
                     scope.launch {
-                        val res = app.agentInbox.later(item.host, item.item.id)
+                        val res = item.host.answers.givenHere(item.key) { app.agentInbox.later(item.host, item.item.id) }
                         busy = false
                         res.onSuccess {
                             onShowToast(YuyuStrings.t("Moved to the end of the list"), null, null)
@@ -683,10 +871,11 @@ internal fun OverviewDecisionStage(
                     inlineError = null
                     val targetHost = item.host
                     val targetItemId = item.item.id
+                    val targetKey = item.key
                     val targetActive = itemActive
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
-                        perform = { app.agentInbox.archive(targetHost, targetItemId) },
+                        perform = { targetHost.answers.givenHere(targetKey) { app.agentInbox.archive(targetHost, targetItemId) } },
                         reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
                         successMessage = YuyuStrings.t("Archived"),
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
@@ -703,10 +892,15 @@ internal fun OverviewDecisionStage(
                     inlineError = null
                     val targetHost = item.host
                     val targetItemId = item.item.id
+                    val targetKey = item.key
                     val targetActive = itemActive
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
-                        perform = { app.agentInbox.answer(targetHost, targetItemId, AgentInboxAnswer.Decline) },
+                        perform = {
+                            targetHost.answers.givenHere(targetKey) {
+                                app.agentInbox.answer(targetHost, targetItemId, AgentInboxAnswer.Decline)
+                            }
+                        },
                         reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
                         successMessage = YuyuStrings.t("Declined"),
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
@@ -733,6 +927,7 @@ internal fun OverviewDecisionStage(
                     inlineError = null
                     val targetHost = item.host
                     val targetItem = item.item
+                    val targetKey = item.key
                     val targetActive = itemActive
                     val feedback = resolveAgentInboxSentFeedback(targetItem, answer)
                     val toastText = when (feedback) {
@@ -744,10 +939,12 @@ internal fun OverviewDecisionStage(
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
                         perform = {
-                            if (answer is AgentInboxAnswer.Archive) {
-                                app.agentInbox.archive(targetHost, targetItem.id)
-                            } else {
-                                app.agentInbox.answer(targetHost, targetItem.id, answer)
+                            targetHost.answers.givenHere(targetKey) {
+                                if (answer is AgentInboxAnswer.Archive) {
+                                    app.agentInbox.archive(targetHost, targetItem.id)
+                                } else {
+                                    app.agentInbox.answer(targetHost, targetItem.id, answer)
+                                }
                             }
                         },
                         reopen = { app.agentInbox.reopen(targetHost, targetItem.id) },
@@ -763,6 +960,7 @@ internal fun OverviewDecisionStage(
                 },
             )
         }
+    }
     }
 
     // Half-screen native ModalBottomSheet context preview
@@ -892,6 +1090,7 @@ private fun StepIconChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StageItemHeader(
     item: OverviewReviewItem,
@@ -908,37 +1107,55 @@ private fun StageItemHeader(
         InboxKindTone.Normal -> colors.ink2 to colors.subtle
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    LocalAnswerPause.current?.let { AnnounceItemByItself(it, row.title) }
+    Column(
+        modifier = Modifier.entersByItself(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // The computer goes on to a row of its own where large text leaves it no room.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ReviewItemLeadMark(item = item, allHostStates = allHostStates)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(tagBg)
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            Row(
+                modifier = Modifier.align(Alignment.CenterVertically),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                ReviewItemLeadMark(item = item, allHostStates = allHostStates)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(tagBg)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = row.kindLabel,
+                        style = YuyuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = tagFg,
+                    )
+                }
                 Text(
-                    text = row.kindLabel,
-                    style = YuyuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = tagFg,
+                    text = formatCompactRelativeMs(row.timestampMs, nowMs),
+                    style = YuyuType.tag.tabular,
+                    color = colors.ink3,
                 )
             }
-            Text(
-                text = formatCompactRelativeMs(row.timestampMs, nowMs),
-                style = YuyuType.tag.tabular,
-                color = colors.ink3,
-            )
-            Spacer(Modifier.weight(1f))
             if (row.showHost) {
                 Row(
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     HostSystemIcon(system = row.hostPlatform, size = 11.dp, tint = colors.faint)
-                    Text(row.hostName, style = YuyuType.tag, color = colors.ink3)
+                    Text(
+                        row.hostName,
+                        style = YuyuType.tag,
+                        color = colors.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -1013,7 +1230,7 @@ private fun BlockingStageBody(
             val risk = remember(req.permission, req.tool.toolKind) {
                 resolvePermissionRisk(req.permission, req.tool.toolKind)
             }
-            val presentation = remember(req.tool) { buildPermissionRequestPresentation(req.tool) }
+            val presentation = remember(req) { buildPermissionRequestPresentation(req) }
             val lastAgentText = entry.sessionId?.let { sid ->
                 item.host.cachedLastAgentMessage(sid) ?: requestSnapshot.lastAgentTextFor(item.host.id, sid)
             }
@@ -1047,29 +1264,13 @@ private fun BlockingStageBody(
                 }
             }
 
-            // Command / target preview block
-            permissionDetail(req.tool)?.let { detail ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.codeBlock)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                ) {
-                    Text(
-                        text = detail,
-                        style = YuyuType.code.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-                        color = colors.ink,
-                    )
-                }
-            }
+            val diffs = remember(req.tool) { req.tool.content.filterIsInstance<ToolContent.Diff>() }
+            val diffPaths = remember(diffs) { diffs.map { it.path }.toSet() }
+            PermissionDiffsSection(diffs = diffs, maxLines = 12)
+            PermissionRequestDetails(presentation = presentation, maxLines = 12, diffPaths = diffPaths)
             AskedAccessRows(req.tool)
 
             val facts = buildList {
-                if (presentation.headline.isNotBlank()) {
-                    add(AgentInboxFact(label = YuyuStrings.t("Target"), value = presentation.headline))
-                }
                 needItem.folder?.takeIf { it.isNotBlank() }?.let { dir ->
                     add(AgentInboxFact(label = YuyuStrings.t("Directory"), value = dir, mono = true))
                 }
@@ -1230,7 +1431,7 @@ private fun BlockingStageBody(
                         )
                         when (need) {
                             is TaskNeed.Review -> {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AnswerRow {
                                     YuyuButton(
                                         text = YuyuStrings.t("Approve"),
                                         style = YuyuButtonStyle.Primary,
@@ -1239,18 +1440,20 @@ private fun BlockingStageBody(
                                             onBusyChange(true)
                                             onError(null)
                                             scope.launch {
-                                                runCatching {
-                                                    item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
-                                                }.onSuccess {
+                                                item.host.answers.verifiedGivenHere(entry.id, allows = true) {
+                                                    runCatching {
+                                                        item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                    }
+                                                }?.onSuccess {
                                                     item.host.scheduleRefresh()
                                                     onResolved(YuyuStrings.t("Approved"), false, null)
-                                                }.onFailure {
+                                                }?.onFailure {
                                                     onError(it.message)
                                                 }
                                                 onBusyChange(false)
                                             }
                                         },
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.mainAnswer().weight(1f),
                                     )
                                     YuyuButton(
                                         text = YuyuStrings.t("Open task"),
@@ -1269,8 +1472,10 @@ private fun BlockingStageBody(
                                         onBusyChange(true)
                                         onError(null)
                                         scope.launch {
-                                            runCatching {
-                                                item.host.client.retryStep(kind.task.id, need.stepId, note = null)
+                                            item.host.answers.givenHere(entry.id) {
+                                                runCatching {
+                                                    item.host.client.retryStep(kind.task.id, need.stepId, note = null)
+                                                }
                                             }.onSuccess {
                                                 item.host.scheduleRefresh()
                                                 onResolved(YuyuStrings.t("Retry step"), false, null)
@@ -1679,6 +1884,7 @@ private fun StageNoteInput(
 @Composable
 private fun PermissionStickyDock(
     request: ThreadRequest.Permission,
+    onOpenSession: () -> Unit,
     connected: Boolean,
     busy: Boolean,
     note: String,
@@ -1689,13 +1895,25 @@ private fun PermissionStickyDock(
     val colors = Palette.colors
     val options = request.permission.options
     val allowOnceOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE } ?: options.firstOrNull { it.kind.allows }
-    val allowAlwaysOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS && it != allowOnceOpt }
+    val isDestructive = remember(request) {
+        resolvePermissionRisk(request.permission, request.tool.toolKind) == PermissionRisk.DESTRUCTIVE
+    }
+    val folds = LocalRequestFolds.current
+    val folded = folds?.any == true
+    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
+    val step = allowStep(presentation, inOwnSession = false, folded = folded)
+    val opens = step == AllowStep.OPEN
+    val showingAll = step == AllowStep.SHOW
+    val allowAlwaysOpt = options
+        .firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS && it != allowOnceOpt }
+        .takeIf { !opens && !showingAll && !isDestructive }
     val denyOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE } ?: options.firstOrNull { !it.kind.allows }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1710,12 +1928,7 @@ private fun PermissionStickyDock(
                 onValueChange = onNoteChange,
                 placeholder = YuyuStrings.t("Optional note or revision feedback…"),
             )
-            // An option may name what it covers, so a long one takes a line of its own and wraps.
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Later (overview)"),
                     style = YuyuButtonStyle.Subtle,
@@ -1743,6 +1956,7 @@ private fun PermissionStickyDock(
                         maxLines = Int.MAX_VALUE,
                         enabled = connected && !busy,
                         onClick = {
+                            if (folds?.interceptAllow(true) == true) return@YuyuButton
                             onAnswerPermission(
                                 allowAlwaysOpt.kind.rawValue,
                                 mapOf("optionId" to allowAlwaysOpt.id),
@@ -1752,15 +1966,23 @@ private fun PermissionStickyDock(
                         },
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 val allowLabel = allowOnceOpt?.let(::localizedPermissionOptionLabel) ?: YuyuStrings.t("Allow once")
                 YuyuButton(
-                    text = allowLabel,
+                    text = when {
+                        opens -> YuyuStrings.t("Open session")
+                        showingAll -> YuyuStrings.t("Show all")
+                        else -> allowLabel
+                    },
                     style = YuyuButtonStyle.Primary,
                     compact = true,
                     maxLines = Int.MAX_VALUE,
-                    enabled = connected && !busy,
+                    enabled = opens || showingAll || (connected && !busy),
                     onClick = {
+                        if (opens) {
+                            onOpenSession()
+                            return@YuyuButton
+                        }
+                        if (folds?.interceptAllow(true) == true) return@YuyuButton
                         val decision = allowOnceOpt?.kind?.rawValue ?: "allow_once"
                         val payload = if (allowOnceOpt != null) mapOf<String, Any?>("optionId" to allowOnceOpt.id) else emptyMap()
                         onAnswerPermission(decision, payload, allowLabel, false)
@@ -1786,6 +2008,7 @@ private fun PlanApprovalStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1800,11 +2023,7 @@ private fun PlanApprovalStickyDock(
                 onValueChange = onNoteChange,
                 placeholder = YuyuStrings.t("Optional note or revision feedback…"),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Later (overview)"),
                     style = YuyuButtonStyle.Subtle,
@@ -1818,7 +2037,6 @@ private fun PlanApprovalStickyDock(
                     enabled = connected && !busy,
                     onClick = onRequestChanges,
                 )
-                Spacer(Modifier.weight(1f))
                 YuyuButton(
                     text = YuyuStrings.t("Approve plan"),
                     style = YuyuButtonStyle.Primary,
@@ -1857,15 +2075,14 @@ private fun BotWorktreeDeliveryStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-        Row(
+        AnswerRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
             YuyuButton(
                 text = YuyuStrings.t("Discard worktree"),
@@ -1881,7 +2098,6 @@ private fun BotWorktreeDeliveryStickyDock(
                 enabled = connected && !busy,
                 onClick = { onAction(BotDeliveryAction.PUSH_PR, YuyuStrings.t("Push & open PR")) },
             )
-            Spacer(Modifier.weight(1f))
             if (isHeld) {
                 YuyuButton(
                     text = YuyuStrings.t("Continue merge"),
@@ -1940,6 +2156,7 @@ private fun AgentInboxStickyDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
+            .dropsPausedTaps()
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
@@ -1954,11 +2171,7 @@ private fun AgentInboxStickyDock(
                 onValueChange = onDraftTextChange,
                 placeholder = placeholder,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Later (overview)"),
                     style = YuyuButtonStyle.Subtle,
@@ -1983,7 +2196,6 @@ private fun AgentInboxStickyDock(
                         onClick = onArchive,
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 YuyuButton(
                     text = primaryLabel,
                     style = YuyuButtonStyle.Primary,

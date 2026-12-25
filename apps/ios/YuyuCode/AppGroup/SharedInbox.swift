@@ -52,11 +52,31 @@ extension AppModel {
       if PersonalAgentGallery.isOn && PersonalAgentGallery.queue != nil { return }
     #endif
     guard let store = PendingShareStore.appGroup else { return }
+    // One read at a time, so none places a share twice.
+    receivesSharesAgain = true
+    guard !receivingShares else { return }
+    receivingShares = true
+    // The folder is read off the main actor, so its disk does not hold up the frame the app comes
+    // forward in.
+    Task {
+      while receivesSharesAgain {
+        receivesSharesAgain = false
+        let pending = await Task.detached(priority: .userInitiated) { store.pending() }.value
+        if !pending.isEmpty || !pendingOfflineBotShares.isEmpty { place(pending, from: store) }
+      }
+      receivingShares = false
+    }
+  }
+
+  private func place(_ pending: [PendingShare], from store: PendingShareStore) {
     let folder = FileManager.default.temporaryDirectory.appending(path: "Shared")
-    let pending = store.recoverInterruptedSending(
-      inFlightIds: inFlightBotShareIds,
-      uncertainMessage: Self.uncertainDeliveryMessage
-    )
+    let pending =
+      pending.contains { $0.effectiveDeliveryStatus == .sending && !inFlightBotShareIds.contains($0.id) }
+      ? store.recoverInterruptedSending(
+        inFlightIds: inFlightBotShareIds,
+        uncertainMessage: Self.uncertainDeliveryMessage
+      )
+      : pending
     // One New session at a time; the others wait for the next return to the foreground.
     let newSession = pending.last { if case .newSession = $0.destination { true } else { false } }
     var remainingOffline: [PendingShare] = []

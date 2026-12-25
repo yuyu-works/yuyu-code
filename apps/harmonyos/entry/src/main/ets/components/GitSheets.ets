@@ -218,7 +218,7 @@ export struct CommitSheet {
           Column({ space: 6 }) {
             Text(this.language === 'zh-CN'
               ? `已选 ${this.selectedPaths.length} / ${this.files.length} 个文件`
-              : `${this.selectedPaths.length} of ${this.files.length} files`)
+              : `${this.selectedPaths.length} of ${this.files.length} ${this.files.length === 1 ? 'file' : 'files'}`)
               .fontSize(12.5)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink3);
@@ -261,6 +261,7 @@ export struct CommitSheet {
         .padding(16)
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
 
@@ -499,6 +500,7 @@ export struct CreatePullRequestSheet {
         .padding(16)
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .layoutWeight(1).width('100%');
 
       Divider().color(this.palette.lineSubtle);
@@ -683,6 +685,7 @@ export struct BranchSheet {
           }
           .padding({ left: 16, right: 16, bottom: 24 });
         }
+        .align(Alignment.Top)
         .layoutWeight(1).width('100%');
       }
     }
@@ -866,6 +869,7 @@ export struct FullPullRequestSheet {
         }
         .padding(16).alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .layoutWeight(1).width('100%');
     }
     .width('100%').height('100%').backgroundColor(this.palette.card);

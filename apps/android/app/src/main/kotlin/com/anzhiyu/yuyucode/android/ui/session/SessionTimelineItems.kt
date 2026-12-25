@@ -94,11 +94,14 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
 import com.anzhiyu.yuyucode.android.ui.common.deliverableFileDisplayName
+import com.anzhiyu.yuyucode.android.ui.common.filesText
 import com.anzhiyu.yuyucode.android.ui.common.openDeliverableFile
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.SessionUiState
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuBrandIcon
@@ -121,17 +124,20 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
+import com.anzhiyu.yuyucode.android.ui.common.ShellCommandAction
 import com.anzhiyu.yuyucode.android.ui.common.SiteIconBadge
 import com.anzhiyu.yuyucode.android.ui.common.SiteIconRegistry
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiActionRow
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketIconTile
 import com.anzhiyu.yuyucode.android.ui.marketplace.rememberPublishingAccount
+import com.anzhiyu.yuyucode.android.ui.bots.botWorkPermission
 import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
 import com.anzhiyu.yuyucode.android.ui.requests.LocalAnswerSent
 import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
 import com.anzhiyu.yuyucode.android.ui.requests.heading
 import com.anzhiyu.yuyucode.android.ui.requests.previewRows
+import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.toolKindIcon
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -184,6 +190,7 @@ import com.anzhiyu.yuyucode.kit.model.ProblemReportEntry
 import com.anzhiyu.yuyucode.kit.model.ProjectHooksEntry
 import com.anzhiyu.yuyucode.kit.model.ProjectMcpEntry
 import com.anzhiyu.yuyucode.kit.model.PullRequest
+import com.anzhiyu.yuyucode.kit.model.QuestionEnd
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWorktree
@@ -209,7 +216,9 @@ import com.anzhiyu.yuyucode.kit.model.UserEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.parseGenUiActionNotice
 import com.anzhiyu.yuyucode.kit.model.plainText
+import com.anzhiyu.yuyucode.kit.model.splitSessionMentionsPrompt
 import com.anzhiyu.yuyucode.kit.model.unwrapFencedOutput
+import com.anzhiyu.yuyucode.kit.model.visibleUserText
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownName
@@ -451,7 +460,7 @@ internal class IncrementalTimelineGrouper {
         for (idx in start until end) {
             val e = entries[idx] as? ThreadEntry.User ?: continue
             if (e.entry.approval == true || e.entry.kettuEvent?.isKettuDivider == true) continue
-            val rawText = e.entry.content.plainText().trim()
+            val rawText = visibleUserText(e.entry.content.plainText().trim())
             val notice = parseGenUiActionNotice(rawText)
             val txt = if (notice != null) {
                 "${notice.title} · ${notice.summary}"
@@ -596,6 +605,7 @@ private fun isCollapsibleWorkStep(entry: ThreadEntry): Boolean = when (entry) {
             t.permissionResult is PermissionResult.Answered ||
             t.elicitation != null ||
             !t.question.isNullOrBlank() ||
+            t.unansweredEnd != null ||
             t.planVersion != null
         !isInteractiveRequest
     }
@@ -1249,7 +1259,12 @@ internal fun ToolCallCard(
 ) {
     // Render workflow step-check tools (`report_step`, `pick_step_agents`) as clean step check cards (no colored left bar).
     if (ToolNames.isStepCheckTool(tool)) {
-        StepCheckCard(tool = tool, showSpinner = showSpinner)
+        val hostState by host.state.collectAsState()
+        StepCheckCard(
+            tool = tool,
+            showSpinner = showSpinner,
+            formatText = hostState::formatProviderChoicesInText,
+        )
         return
     }
 
@@ -1979,10 +1994,12 @@ internal fun UserMessageBubble(
         GenUiActionRow(notice = genUiNotice, onCopied = onCopied)
         return
     }
+    val prompt = remember(text) { splitSessionMentionsPrompt(text) }
+    val shownText = remember(text) { visibleUserText(text) }
     val isQuotedInput = botPrompt?.title != null || entry.from != null || entry.kettu == true || entry.channel != null
     var showMenu by remember(entry.id) { mutableStateOf(false) }
     var expandedLong by rememberSaveable(entry.id) { mutableStateOf(false) }
-    val isLongMessage = remember(text) { text.count { it == '\n' } >= 6 || text.length > 260 }
+    val isLongMessage = remember(shownText) { shownText.count { it == '\n' } >= 6 || shownText.length > 260 }
     val hasMenuActions = text.isNotEmpty() || onEditFromHere != null
     val openContextMenu = {
         if (hasMenuActions) {
@@ -2077,7 +2094,7 @@ internal fun UserMessageBubble(
                             handoff.status.takeIf { it.isNotBlank() }?.let(::add)
                             handoff.tookMs.takeIf { it > 0.0 }?.let { add(formatShortDuration(it)) }
                             if (handoffFiles.isNotEmpty()) {
-                                add(YuyuStrings.tf("%lld files", handoffFiles.size))
+                                add(filesText(handoffFiles.size))
                             }
                         }.joinToString(" · ")
                         if (handoffMeta.isNotEmpty()) {
@@ -2099,21 +2116,35 @@ internal fun UserMessageBubble(
                     }
                 }
                 if (text.isNotEmpty()) {
-                    val annotatedBubbleText = rememberLinkedText(
-                        text = text,
-                        query = highlightQuery,
-                        markColor = colors.searchMark,
-                        linkColor = colors.control,
-                        onLinkClick = onLinkClick,
-                    )
-                    Text(
-                        text = annotatedBubbleText,
-                        inlineContent = artifactIconContent(colors.control),
-                        style = YuyuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.5.sp),
-                        color = colors.ink,
-                        maxLines = if (isLongMessage && !expandedLong) 6 else Int.MAX_VALUE,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val bubbleStyle = YuyuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.5.sp)
+                    val bubbleMaxLines = if (isLongMessage && !expandedLong) 6 else Int.MAX_VALUE
+                    if (prompt != null) {
+                        SessionMentionsText(
+                            prompt = prompt,
+                            sessionId = sessionId,
+                            host = host,
+                            highlightQuery = highlightQuery,
+                            onLinkClick = onLinkClick,
+                            style = bubbleStyle,
+                            maxLines = bubbleMaxLines,
+                        )
+                    } else {
+                        val annotatedBubbleText = rememberLinkedText(
+                            text = text,
+                            query = highlightQuery,
+                            markColor = colors.searchMark,
+                            linkColor = colors.control,
+                            onLinkClick = onLinkClick,
+                        )
+                        Text(
+                            text = annotatedBubbleText,
+                            inlineContent = artifactIconContent(colors.control),
+                            style = bubbleStyle,
+                            color = colors.ink,
+                            maxLines = bubbleMaxLines,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (isLongMessage && !expandedLong) {
                         Text(
                             text = YuyuStrings.t("Show more"),
@@ -2209,7 +2240,7 @@ internal fun UserMessageBubble(
                         icon = YuyuIcon.Copy,
                         label = YuyuStrings.t("Copy"),
                         onClick = {
-                            clipboard.setText(AnnotatedString(text))
+                            clipboard.setText(AnnotatedString(shownText))
                             onCopied()
                             showMenu = false
                         },
@@ -2239,14 +2270,15 @@ internal fun UserMessageBubble(
 internal fun AgentReplyBlock(
     entry: AgentEntry,
     sessionId: String,
+    sessionModel: SessionModel,
     host: HostModel,
     highlightQuery: String,
     onLinkClick: (String) -> Unit,
-    onRunShellCommand: (command: String, notifyAgent: Boolean) -> Unit,
+    onShellCommand: (command: String, action: ShellCommandAction) -> Unit,
     onOpenFile: (String) -> Unit,
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
-    onAddAnnotation: (quote: String, note: String) -> Unit,
-    onAskSideChat: (quote: String) -> Unit,
+    onAnnotated: () -> Unit,
+    onAskSideChat: ((quote: String) -> Unit)?,
     showStreamingSpinner: Boolean = false,
 ) {
     if (entry.markdown.isBlank() && !showStreamingSpinner && entry.attachments.isEmpty()) {
@@ -2255,8 +2287,12 @@ internal fun AgentReplyBlock(
     val colors = Palette.colors
     var replyQuote by remember(entry.id) { mutableStateOf<String?>(null) }
     val askSideChat by rememberUpdatedState(onAskSideChat)
-    val passageActions = remember(entry.id) {
-        PassageActions(onReply = { replyQuote = it }, onSideChat = { askSideChat(it) })
+    val hasSideChat = onAskSideChat != null
+    val passageActions = remember(entry.id, hasSideChat) {
+        PassageActions(
+            onReply = { replyQuote = it },
+            onSideChat = if (hasSideChat) ({ askSideChat?.invoke(it) }) else null,
+        )
     }
 
     val hostState by host.state.collectAsState()
@@ -2288,9 +2324,7 @@ internal fun AgentReplyBlock(
                     modifier = Modifier.fillMaxWidth(),
                     highlightQuery = highlightQuery,
                     onLinkClick = onLinkClick,
-                    onRunShellCommand = { command, mode ->
-                        onRunShellCommand(command, mode == "agent" || mode == "notify")
-                    },
+                    onShellCommand = onShellCommand,
                     streaming = entry.streaming,
                 )
             }
@@ -2358,7 +2392,7 @@ internal fun AgentReplyBlock(
         ReplyAnnotationDialog(
             defaultQuote = quote,
             onSubmit = { edited, note ->
-                onAddAnnotation(edited, note)
+                addReplyNote(sessionModel, edited, note, onAnnotated)
                 replyQuote = null
             },
             onDismiss = { replyQuote = null },
@@ -2477,6 +2511,12 @@ private fun MessageContextMenuRow(
         YuyuIconView(icon = icon, size = 18.dp, tint = colors.iconInk)
         Text(text = label, style = YuyuType.body.copy(fontSize = 15.sp), color = colors.ink)
     }
+}
+
+/** Puts a note on a reply in the composer of the session it is from, whichever screen shows the reply. */
+internal fun addReplyNote(sessionModel: SessionModel, quote: String, note: String, onAdded: () -> Unit) {
+    sessionModel.addAnnotation(quote, note)
+    onAdded()
 }
 
 @Composable
@@ -3788,11 +3828,7 @@ internal fun TaskDeliveryCard(
         TaskDeliveryEntry.Status.CANCELLED -> YuyuStrings.t("Task cancelled")
     }
     val taskSummary = remember(hostUi.tasks, entry.taskId) { hostUi.tasks.firstOrNull { it.id == entry.taskId } }
-    val factsText = if (entry.steps == 1) {
-        YuyuStrings.tf("1 step · %@", formatShortDuration(entry.durationMs))
-    } else {
-        YuyuStrings.tf("%lld steps · %@", entry.steps, formatShortDuration(entry.durationMs))
-    }
+    val factsText = YuyuStrings.tf("%lld steps · %@", entry.steps, formatShortDuration(entry.durationMs))
 
     YuyuCard(
         modifier = Modifier
@@ -4124,6 +4160,63 @@ internal fun TurnEndRow(
     }
 }
 
+/** Under a turn that ended normally though the agent gave nothing; [onRetry] is null when it cannot be sent again. */
+@Composable
+internal fun EmptyReplyRow(
+    sending: Boolean,
+    enabled: Boolean,
+    error: String?,
+    onRetry: (() -> Unit)?,
+) {
+    val colors = Palette.colors
+    YuyuCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp),
+        cornerRadius = 14.dp,
+        padding = PaddingValues(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            YuyuIconView(icon = YuyuIcon.Info, size = 16.dp, tint = colors.ink3)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(text = YuyuStrings.t("The agent returned nothing."), style = YuyuType.facts, color = colors.ink2)
+                if (onRetry != null && error != null) {
+                    Text(text = error, style = YuyuType.facts, color = colors.dangerStrong)
+                }
+            }
+            if (onRetry != null) {
+                YuyuButton(
+                    text = YuyuStrings.t("Retry"),
+                    onClick = onRetry,
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    loading = sending,
+                    enabled = enabled,
+                )
+            }
+        }
+    }
+}
+
+/** Says that the agent returned nothing in the turn that ended at [endId], when it did. */
+@Composable
+internal fun EmptyReplyUnderTurn(
+    endId: String,
+    state: SessionUiState,
+    archived: Boolean,
+    isOnline: Boolean,
+    onRetry: (String) -> Unit,
+) {
+    val reply = state.emptyReplies[endId] ?: return
+    val press = state.emptyReplyRetry?.takeIf { it.endId == endId }
+    EmptyReplyRow(
+        sending = press?.sending == true,
+        enabled = isOnline && state.canRetryEmptyReply(endId),
+        error = press?.error,
+        onRetry = if (reply.retryable && !archived) ({ onRetry(endId) }) else null,
+    )
+}
+
 @Composable
 internal fun UnsupportedRow(
     kind: String,
@@ -4212,6 +4305,24 @@ private fun RequestEntryCard(
     when (entry) {
         is ThreadEntry.Tool -> {
             val t = entry.entry
+            t.unansweredEnd?.let { end ->
+                RequestTimelineCardFrame(
+                    icon = YuyuIcon.ChatQuestion,
+                    title = questionEndText(end),
+                    detail = t.questionLine,
+                    statusText = null,
+                    tone = HistoryTone.Neutral,
+                    device = null,
+                    onFocusPending = null,
+                )
+                return
+            }
+            val waitingFor = t.permission
+                ?.takeIf { p ->
+                    t.permissionResult == null && t.planVersion == null && t.question.isNullOrBlank() &&
+                        p.plan == null && p.questions.isNullOrEmpty() && p.elicitation == null && t.elicitation == null
+                }
+                ?.let { buildPermissionRequestPresentation(t, it.reason) }
             val (statusLabel, tone, device, subtitle) = when (val res = t.permissionResult) {
                 is PermissionResult.Answered -> {
                     val allowed = res.kind.allows
@@ -4231,7 +4342,14 @@ private fun RequestEntryCard(
                 }
                 PermissionResult.Cancelled -> Quad(YuyuStrings.t("Cancelled"), HistoryTone.Neutral, null, "")
                 PermissionResult.Withdrawn -> Quad(YuyuStrings.t("Withdrawn"), HistoryTone.Neutral, null, "")
-                null -> Quad(YuyuStrings.t("Waiting for you"), HistoryTone.Waiting, null, t.rawInput ?: t.description.orEmpty())
+                null -> Quad(
+                    YuyuStrings.t("Waiting for you"),
+                    HistoryTone.Waiting,
+                    null,
+                    waitingFor?.let { it.detail }
+                        ?: t.rawInput
+                        ?: t.description.orEmpty(),
+                )
             }
             RequestTimelineCardFrame(
                 icon = when {
@@ -4240,7 +4358,9 @@ private fun RequestEntryCard(
                     t.elicitation != null || t.permission?.elicitation != null -> YuyuIcon.Mcp
                     else -> toolKindIcon(t.toolKind)
                 },
-                title = t.label?.takeIf { it.isNotBlank() } ?: t.displayTitle,
+                title = waitingFor?.let { it.toolName ?: YuyuStrings.t(it.actionTagKey) }
+                    ?: t.label?.takeIf { it.isNotBlank() }
+                    ?: t.displayTitle,
                 detail = subtitle,
                 statusText = statusLabel,
                 tone = tone,
@@ -4295,18 +4415,39 @@ private fun RequestEntryCard(
                     onFocusPending = null,
                 )
             } else {
+                val isTrustCard = e.folderTrust == true || e.instructions == true
                 val (label, tone) = when (e.decision) {
-                    ProjectMcpEntry.Answer.USE -> YuyuStrings.t("Allowed") to HistoryTone.Positive
-                    ProjectMcpEntry.Answer.ALL -> YuyuStrings.t("Allowed all") to HistoryTone.Positive
-                    ProjectMcpEntry.Answer.SKIP -> YuyuStrings.t("Skipped") to HistoryTone.Neutral
+                    ProjectMcpEntry.Answer.USE, ProjectMcpEntry.Answer.ALL -> if (isTrustCard) {
+                        YuyuStrings.t("Folder trusted") to HistoryTone.Positive
+                    } else if (e.decision == ProjectMcpEntry.Answer.ALL) {
+                        YuyuStrings.t("Allowed all") to HistoryTone.Positive
+                    } else {
+                        YuyuStrings.t("Allowed") to HistoryTone.Positive
+                    }
+                    ProjectMcpEntry.Answer.SKIP -> (if (isTrustCard) YuyuStrings.t("Folder not trusted") else YuyuStrings.t("Skipped")) to HistoryTone.Neutral
                     ProjectMcpEntry.Answer.TIMEOUT -> YuyuStrings.t("Timed out") to HistoryTone.Neutral
                     null -> YuyuStrings.t("Waiting for you") to HistoryTone.Waiting
                 }
-                val itemCount = if (declared.isNotEmpty()) declared.size else e.servers.size
+                val pres = com.anzhiyu.yuyucode.android.ui.requests.buildProjectMcpPresentation(e)
+                val tlIcon = when {
+                    e.folderTrust == true -> YuyuIcon.FolderOpen
+                    e.instructions == true -> YuyuIcon.File
+                    else -> YuyuIcon.Mcp
+                }
+                val tlTitle = if (isTrustCard) {
+                    pres.title
+                } else {
+                    val itemCount = if (declared.isNotEmpty()) declared.size else e.servers.size
+                    YuyuStrings.tf("%lld project MCP servers", itemCount)
+                }
+                val tlDetail = listOfNotNull(
+                    pres.explanation?.takeIf { isTrustCard },
+                    detailParts.joinToString("\n").takeIf { it.isNotBlank() },
+                ).joinToString("\n")
                 RequestTimelineCardFrame(
-                    icon = YuyuIcon.Mcp,
-                    title = YuyuStrings.tf("%lld project MCP servers", itemCount),
-                    detail = detailParts.joinToString("\n"),
+                    icon = tlIcon,
+                    title = tlTitle,
+                    detail = tlDetail,
                     statusText = label,
                     tone = tone,
                     device = e.device,
@@ -4589,10 +4730,15 @@ private fun RequestEntryCard(
                 com.anzhiyu.yuyucode.kit.model.BotTargetAccessOutcome.Ended -> YuyuStrings.t("Ended") to HistoryTone.Neutral
                 null -> YuyuStrings.t("Waiting for you") to HistoryTone.Waiting
             }
+            val handoffSummary = e.handoff?.let {
+                com.anzhiyu.yuyucode.android.ui.requests.buildBotTargetAccessCardSummary(e)
+            }
             RequestTimelineCardFrame(
-                icon = YuyuIcon.FolderOpen,
-                title = e.requestedProjectName?.takeIf { it.isNotBlank() } ?: e.hostName.ifBlank { YuyuStrings.t("Target access") },
-                detail = e.reason,
+                icon = if (handoffSummary != null) YuyuIcon.Bot else YuyuIcon.FolderOpen,
+                title = handoffSummary?.title
+                    ?: e.requestedProjectName?.takeIf { it.isNotBlank() }
+                    ?: e.hostName.ifBlank { YuyuStrings.t("Target access") },
+                detail = handoffSummary?.handoffText ?: e.reason,
                 statusText = label,
                 tone = tone,
                 device = e.device,
@@ -4627,10 +4773,12 @@ private fun RequestEntryCard(
                 e.permissionResult is PermissionResult.Answered -> YuyuStrings.t("Allowed") to HistoryTone.Positive
                 else -> YuyuStrings.t("Ended") to HistoryTone.Neutral
             }
+            val waitingFor = if (e.waits) botWorkPermission(e)?.let(::buildPermissionRequestPresentation) else null
             RequestTimelineCardFrame(
                 icon = YuyuIcon.Bot,
-                title = e.displayTitle.ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
-                detail = e.reason.orEmpty(),
+                title = waitingFor?.let { it.toolName ?: YuyuStrings.t(it.actionTagKey) }
+                    ?: e.displayTitle.ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
+                detail = waitingFor?.let { it.detail } ?: e.reason.orEmpty(),
                 statusText = label,
                 tone = tone,
                 device = null,
@@ -4706,7 +4854,8 @@ private fun RequestEntryCard(
             val e = entry.entry
             val d = liveBotRequests.firstOrNull { it.id == e.requestId }?.delivery ?: e.delivery
             val (label, tone) = when {
-                d.waitsForUser -> YuyuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
+                d.waits -> YuyuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
+                d.isPassed -> YuyuStrings.t("Continued in chat") to HistoryTone.Neutral
                 d.steps.any { it.state == com.anzhiyu.yuyucode.kit.model.BotDeliveryStepState.FAILED } ->
                     YuyuStrings.t("Failed") to HistoryTone.Negative
                 else -> YuyuStrings.t("Done") to HistoryTone.Positive
@@ -4834,12 +4983,19 @@ internal fun WorkflowSuggestionTimelineCard(
 
 private enum class HistoryTone { Waiting, Positive, Negative, Neutral }
 
+/** Why a question ended with no answer. */
+private fun questionEndText(end: QuestionEnd): String = when (end) {
+    QuestionEnd.CANCELLED -> YuyuStrings.t("You cancelled this question")
+    QuestionEnd.INTERRUPTED -> YuyuStrings.t("Interrupted: the agent or Kettu stopped before an answer")
+    QuestionEnd.REPLACED -> YuyuStrings.t("Replaced by a new message")
+}
+
 @Composable
 private fun RequestTimelineCardFrame(
     icon: YuyuIcon,
     title: String,
     detail: String,
-    statusText: String,
+    statusText: String?,
     tone: HistoryTone,
     device: FromDevice?,
     onFocusPending: (() -> Unit)?,
@@ -4913,7 +5069,9 @@ private fun RequestTimelineCardFrame(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            YuyuTag(text = statusText, color = badgeColor, background = badgeBg)
+            if (statusText != null) {
+                YuyuTag(text = statusText, color = badgeColor, background = badgeBg)
+            }
         }
         if (detail.isNotBlank()) {
             Spacer(Modifier.height(5.dp))
@@ -5788,37 +5946,51 @@ private fun buildLinkedText(
     val hasLinks = nodes.any { it is InlineMdNode.Link }
     if (!hasLinks && query.isBlank()) return AnnotatedString(text)
     return buildAnnotatedString {
-        val linkStyle = SpanStyle(color = linkColor)
-        for (node in nodes) {
-            when (node) {
-                is InlineMdNode.Text -> append(node.text)
-                is InlineMdNode.Link -> {
-                    if (onLinkClick != null) {
-                        pushLink(
-                            LinkAnnotation.Url(
-                                url = node.url,
-                                styles = TextLinkStyles(style = linkStyle),
-                                linkInteractionListener = { onLinkClick(node.url) },
-                            ),
-                        )
-                        appendLinkText(node, artifactTitles)
-                        pop()
-                    } else {
-                        withStyle(linkStyle) { appendLinkText(node, artifactTitles) }
-                    }
+        appendPlainTextLinks(nodes, linkColor, onLinkClick, artifactTitles)
+        markMatches(query, markColor)
+    }
+}
+
+/** Appends the words and links [parsePlainTextLinks] found in a sent message. */
+internal fun AnnotatedString.Builder.appendPlainTextLinks(
+    nodes: List<InlineMdNode>,
+    linkColor: Color,
+    onLinkClick: ((String) -> Unit)?,
+    artifactTitles: Map<String, String> = emptyMap(),
+) {
+    val linkStyle = SpanStyle(color = linkColor)
+    for (node in nodes) {
+        when (node) {
+            is InlineMdNode.Text -> append(node.text)
+            is InlineMdNode.Link -> {
+                if (onLinkClick != null) {
+                    pushLink(
+                        LinkAnnotation.Url(
+                            url = node.url,
+                            styles = TextLinkStyles(style = linkStyle),
+                            linkInteractionListener = { onLinkClick(node.url) },
+                        ),
+                    )
+                    appendLinkText(node, artifactTitles)
+                    pop()
+                } else {
+                    withStyle(linkStyle) { appendLinkText(node, artifactTitles) }
                 }
-                else -> Unit
             }
+            else -> Unit
         }
-        if (query.isNotBlank()) {
-            val plain = toString().lowercase(Locale.ROOT)
-            val lowerQuery = query.lowercase(Locale.ROOT)
-            var idx = plain.indexOf(lowerQuery)
-            while (idx >= 0) {
-                addStyle(SpanStyle(background = markColor), idx, idx + lowerQuery.length)
-                idx = plain.indexOf(lowerQuery, idx + lowerQuery.length)
-            }
-        }
+    }
+}
+
+/** Marks every place [query] stands at in the text so far. */
+internal fun AnnotatedString.Builder.markMatches(query: String, markColor: Color) {
+    if (query.isBlank()) return
+    val plain = toString().lowercase(Locale.ROOT)
+    val lowerQuery = query.lowercase(Locale.ROOT)
+    var idx = plain.indexOf(lowerQuery)
+    while (idx >= 0) {
+        addStyle(SpanStyle(background = markColor), idx, idx + lowerQuery.length)
+        idx = plain.indexOf(lowerQuery, idx + lowerQuery.length)
     }
 }
 

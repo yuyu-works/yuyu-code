@@ -5,7 +5,7 @@ import test from 'node:test';
 import {
   activeSshVaultCredentials,
   activeSshVaultServers,
-  agentsUsingProvider,
+  agentTakesModel,
   boundProvidersFor,
   canTrustSshProbes,
   classifyProviderSwitch,
@@ -21,6 +21,7 @@ import {
   formatProviderMoney,
   hasUsableBoundProvider,
   hostLoadWindowMs,
+  isProviderOnFor,
   isOfficialDisabledFor,
   KETTU_THEME_BUILTIN_ID,
   parseThemeColorRgba,
@@ -49,12 +50,12 @@ import {
 } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
 import {
   applyModelProviderSync,
+  changedProviderModels,
   createModelProvider,
   getAgentProvidersConfig,
-  listAgentProviderBindings,
+  importDiscoveredProvider,
   listAllAgentProviders,
   listModelProviders,
-  parseAgentProviderBindings,
   parseAgentProvidersConfig,
   parseAgentProvidersMap,
   parseDiscoveredConfigProviders,
@@ -64,8 +65,11 @@ import {
   parseProviderTestResult,
   setAgentDefaultProvider,
   setAgentOfficialDisabled,
+  setProviderForAgents,
   setSessionProvider,
+  syncModelProviderModels,
   testModelProvider,
+  updateModelProvider,
 } from '../../../entry/src/main/ets/state/ProvidersProtocol.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
@@ -96,7 +100,7 @@ import {
   parseHostConfigSyncState,
 } from '../../../entry/src/main/ets/state/RemoteFilesSyncProtocol.ts';
 
-test('Model Providers parsers, formatters, RPC wrappers, and one-way agent reverse lookup', async () => {
+test('Model Providers parsers, formatters, and RPC wrappers', async () => {
   const providers = parseHostModelProviders({
     providers: [
       {
@@ -188,14 +192,6 @@ test('Model Providers parsers, formatters, RPC wrappers, and one-way agent rever
     if (method === 'providers.create') return { provider: { id: 'p2', name: 'Custom', models: [] } };
     if (method === 'providers.test') return { outcome: 'ok', latencyMs: 85, message: null, httpStatus: 200 };
     if (method === 'providers.applyModelSync') return { provider: { id: 'p1', name: 'P1', models: [{ id: 'm1', enabled: true }] } };
-    if (method === 'agentProviders.listAll') {
-      return {
-        agents: {
-          claude: { name: 'Claude Code', providerIds: ['prov-1'], defaultProviderId: 'prov-1' },
-          codex: { name: 'Codex', providerIds: ['prov-2'] },
-        },
-      };
-    }
     return null;
   };
 
@@ -212,13 +208,170 @@ test('Model Providers parsers, formatters, RPC wrappers, and one-way agent rever
   assert.deepEqual(calls.at(-1).params, { providerId: 'p1', modelId: 'm1' });
   assert.equal(tested.ok, true);
   await applyModelProviderSync(rpc, 'p1', [{ id: 'm1', enabled: true }], ['old-m']);
-
-  const bindings = await listAgentProviderBindings(rpc);
-  const used = agentsUsingProvider('prov-1', bindings);
-  assert.equal(used.length, 1);
-  assert.equal(used[0].agentId, 'claude');
   assert.equal(calls.map((c) => c.method).join(','),
-    'providers.list,providers.create,providers.test,providers.applyModelSync,agentProviders.listAll');
+    'providers.list,providers.create,providers.test,providers.applyModelSync');
+});
+
+// The computer turns a request away that names a field any other way, so these spell them out.
+test('Model providers are read and written with the names the computer uses', async () => {
+  const wireModel = {
+    id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', enabled: true, contextWindow: 200000,
+    price: { input: 3, output: 15, currency: 'USD' }, source: 'synced', edits: { price: true }, protocols: ['anthropic'],
+  };
+  const wireProvider = {
+    id: 'relay', name: 'Relay', kind: 'custom', presetId: null, disabled: false,
+    key: { set: true, last4: '94A2' },
+    endpoints: { anthropic: 'https://r.example', chat: 'https://r.example/v1', gemini: 'https://r.example/v1beta' },
+    balance: { total: 18.5, currency: 'USD', fetchedAt: 1700000000000, error: null },
+    models: [wireModel],
+  };
+  const calls = [];
+  const rpc = async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'providers.list') return [wireProvider];
+    if (method === 'providers.syncModels') {
+      return { providerId: 'relay', upstreamCount: 3, added: [{ id: 'new', contextWindow: null }], missing: ['gone'], unchanged: ['a', 'b'] };
+    }
+    if (method === 'providers.test') return { outcome: 'auth_error', latencyMs: 90, message: 'Bad key', models: [] };
+    if (method === 'providers.import') return { provider: wireProvider };
+    return wireProvider;
+  };
+
+  const [relay] = await listModelProviders(rpc);
+  assert.equal(relay.hasKey, true);
+  assert.equal(relay.keyHint, '••••94A2');
+
+  // A key held by the computer after an address change stays marked unconfirmed even when `set` is false.
+  const [held] = parseHostModelProviders([{
+    id: 'held', name: 'Held', endpoints: { chat: 'https://new.example/v1' }, models: [],
+    key: { set: false, last4: null, held: true, unconfirmed: true },
+  }]);
+  assert.equal(held.hasKey, true);
+  assert.equal(held.keyUnconfirmed, true);
+  assert.equal(held.keyHeld, true);
+  assert.equal(relay.endpoints.gemini, 'https://r.example/v1beta');
+  assert.equal(formatProviderBalance(relay.balance), '$18.50');
+  assert.equal(formatProviderCompactPrice(relay.models[0].pricing), '$3.00 / $15.00');
+
+  // Changing one address keeps the others, the Gemini one too.
+  await updateModelProvider(rpc, 'relay', { endpoints: { ...relay.endpoints, openaiChat: 'https://new.example/v1' } });
+  assert.deepEqual(calls.at(-1), {
+    method: 'providers.update',
+    params: {
+      providerId: 'relay',
+      patch: { endpoints: { anthropic: 'https://r.example', chat: 'https://new.example/v1', gemini: 'https://r.example/v1beta' } },
+    },
+  });
+
+  await updateModelProvider(rpc, 'relay', { enabled: false });
+  assert.deepEqual(calls.at(-1).params, { providerId: 'relay', patch: { disabled: true } });
+
+  // A model's switch keeps what the phone does not show, such as its price edits.
+  await updateModelProvider(rpc, 'relay', {
+    models: changedProviderModels(relay.models, 'claude-sonnet-4-6', { enabled: false }),
+  });
+  assert.deepEqual(calls.at(-1).params.patch.models, [{ ...wireModel, enabled: false, userModified: true }]);
+
+  const tested = await testModelProvider(rpc, 'relay');
+  assert.deepEqual(calls.at(-1).params, { providerId: 'relay' });
+  assert.equal(tested.ok, false);
+  assert.equal(tested.error, 'Bad key');
+
+  const sync = await syncModelProviderModels(rpc, 'relay');
+  assert.deepEqual(sync.removed, ['gone']);
+  assert.equal(sync.unchangedCount, 2);
+  await applyModelProviderSync(rpc, 'relay', sync.added, sync.removed);
+  assert.deepEqual(calls.at(-1).params, {
+    providerId: 'relay',
+    add: [{ id: 'new', contextWindow: null, enabled: true, source: 'synced' }],
+    remove: ['gone'],
+  });
+
+  const [preset] = parseProviderPresets({
+    sequence: 1,
+    presets: [{
+      id: 'moon', name: 'Moon', icon: 'moon', category: 'official', authKind: 'bearer', currency: 'CNY',
+      endpoints: { chat: 'https://moon.example/v1' }, balance: { reader: 'moonshot' },
+      models: [
+        { id: 'm-1', contextWindow: 128000, price: null, recommended: true },
+        { id: 'm-2', contextWindow: null, price: null },
+      ],
+    }],
+  });
+  await createModelProvider(rpc, {
+    name: 'Moon', preset, endpoints: preset.endpoints, models: preset.defaultModels, apiKey: 'k',
+  });
+  assert.deepEqual(calls.at(-1), {
+    method: 'providers.create',
+    params: {
+      name: 'Moon', presetId: 'moon', icon: 'moon', authKind: 'bearer', currency: 'CNY',
+      endpoints: { chat: 'https://moon.example/v1' }, balanceSpec: { reader: 'moonshot' }, apiKey: 'k',
+      models: [
+        { id: 'm-1', contextWindow: 128000, price: null, recommended: true, enabled: true, source: 'preset' },
+        { id: 'm-2', contextWindow: null, price: null, enabled: false, source: 'preset' },
+      ],
+    },
+  });
+
+  const [found] = parseDiscoveredConfigProviders([{
+    id: 'env', agentId: 'claude-code', sourceFile: '/home/me/.claude/settings.json', hostLabel: 'r.example',
+    baseUrl: 'https://r.example', keyFound: true, keyLast4: '94A2', model: 'claude-sonnet-4-6',
+  }]);
+  assert.equal((await importDiscoveredProvider(rpc, found))?.id, 'relay');
+  assert.deepEqual(calls.at(-1), {
+    method: 'providers.import',
+    params: { agentId: 'claude-code', discoveredId: 'env', name: 'r.example', bindAgent: true },
+  });
+});
+
+test('A provider turned on for agents keeps their other providers and names the agents that refuse', async () => {
+  const stored = {
+    'claude-code': {
+      bindings: [{ providerId: 'direct', mainModel: 'opus', fastModel: 'haiku', contextWindow: 200000 }],
+    },
+    codex: { bindings: [{ providerId: 'relay', mainModel: 'gpt', convert: false }, { providerId: 'direct' }] },
+  };
+  const writes = [];
+  const rpc = async (method, params) => {
+    if (method === 'agentProviders.listAll') return stored;
+    writes.push({ method, params });
+    if (params.agentId === 'cursor') throw new Error('Not allowed');
+    return { bindings: params.selections ?? [] };
+  };
+
+  const on = await setProviderForAgents(rpc, 'relay', true, ['claude-code', 'codex', 'opencode', 'cursor']);
+  const sent = (id) => writes.find((w) => w.params.agentId === id).params.selections;
+  assert.deepEqual(sent('claude-code'), [
+    { providerId: 'direct', mainModel: 'opus', fastModel: 'haiku', contextWindow: 200000 },
+    { providerId: 'relay' },
+  ]);
+  // One that is off only because its conversion was turned off comes back in its place.
+  assert.deepEqual(sent('codex'), [
+    { providerId: 'relay', mainModel: 'gpt', convert: true },
+    { providerId: 'direct' },
+  ]);
+  assert.deepEqual(sent('opencode'), [{ providerId: 'relay' }]);
+  assert.deepEqual(on.failures, { cursor: 'Not allowed' });
+  assert.deepEqual(Object.keys(on.configs).sort(), ['claude-code', 'codex', 'opencode']);
+
+  writes.length = 0;
+  await setProviderForAgents(rpc, 'relay', false, ['codex']);
+  assert.deepEqual(writes, [{
+    method: 'agentProviders.disconnect', params: { agentId: 'codex', providerId: 'relay' },
+  }]);
+});
+
+test('Nothing is written when the agents\' providers cannot be read', async () => {
+  for (const answer of [() => { throw new Error('Offline'); }, () => null]) {
+    const writes = [];
+    const rpc = async (method) => {
+      if (method === 'agentProviders.listAll') return answer();
+      writes.push(method);
+      return { bindings: [] };
+    };
+    await assert.rejects(setProviderForAgents(rpc, 'relay', true, ['claude-code']));
+    assert.deepEqual(writes, []);
+  }
 });
 
 test('Managed SSH Vault parsers, endpoint formatting, and SHA256 mismatch confirmation guard', async () => {
@@ -631,13 +784,6 @@ test('AgentProvidersConfig parsing, parseAgentProvidersMap, backwards-compatible
     model: 'gpt-5.3-codex',
   });
 
-  // Backwards-compatible parseAgentProviderBindings extracts providerIds & defaultProviderId from canonical wire map.
-  const compatBindings = parseAgentProviderBindings(wireMap);
-  assert.equal(compatBindings.length, 2);
-  const claudeCompat = compatBindings.find((b) => b.agentId === 'claude-code');
-  assert.deepEqual(claudeCompat?.providerIds, ['prov-anthropic', 'prov-openrouter']);
-  assert.equal(claudeCompat?.defaultProviderId, 'prov-anthropic');
-
   // Legacy format still parses into AgentProvidersConfig cleanly.
   const legacyCfg = parseAgentProvidersConfig({
     providerIds: ['p1', 'p2'],
@@ -849,9 +995,12 @@ test('LiveSessions parses providers.changed, agentProviders.changed, session pro
   const wire = new LiveSessions('host-1', 'Studio Mac');
 
   // Host change events.
-  assert.deepEqual(wire.receive({ type: 'providers.changed' }), { providersChanged: true });
+  assert.deepEqual(wire.receive({ type: 'providers.changed' }), {
+    providersChanged: true, hostEvent: { type: 'providers.changed', raw: { type: 'providers.changed' } },
+  });
   assert.deepEqual(wire.receive({ type: 'agentProviders.changed', agentId: 'claude-code' }), {
     agentProvidersChanged: 'claude-code',
+    hostEvent: { type: 'agentProviders.changed', raw: { type: 'agentProviders.changed', agentId: 'claude-code' } },
   });
 
   // Session summary and thread provider + pendingProvider parsing.

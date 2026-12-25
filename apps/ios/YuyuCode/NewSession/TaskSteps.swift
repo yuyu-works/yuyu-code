@@ -9,106 +9,103 @@ struct StepChoice: Identifiable {
   var id: String { step.id }
 }
 
-/// New session's "Who does each step" once a workflow is chosen, in the greeting's place: where
-/// the task works, Pace, a row per step and the way to the workflow's page, where steps are pinned
-/// for every task. Picks made here count for this task only.
+/// What the workflow chosen will do, step by step, in the greeting's place: each step's name, where
+/// it waits for the user, and who does it. A tap on that changes it for this task only.
 struct TaskSteps: View {
   let entry: WorkflowEntry
   let workflow: Workflow
   let host: HostModel
-  /// What the task's worktree is cut from; nil outside Git.
-  let base: String?
-  @Binding var pace: Pace
   let taskPins: [String: StepPick]
   /// Who does the first step: the agent and options the page shows.
   let first: StepPick?
   /// What keeps the task from starting, under the steps.
   let notes: [String]
-  /// Whether to show the top worktree sentence (already shown in New session's Project card).
-  var showIntro = true
   let choose: (StepChoice) -> Void
-  let pinEvery: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      if showIntro {
-        Group {
-          if let base {
-            Text(
-              "Each step runs in its own session, on a new branch cut from \(Text(verbatim: base).foregroundStyle(Palette.ink))."
-            )
-          } else {
-            Text("Each step runs in its own session.")
-          }
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 24)
-        .padding(.top, 6)
+      PlainHead(Text("\(entry.shownName) · ^[\(workflow.steps.count) step](inflect: true)"))
+      ForEach(Array(workflow.steps.enumerated()), id: \.element.id) { index, step in
+        row(step, index: index)
       }
-      VStack(alignment: .leading, spacing: 10) {
-        Text("Who does each step").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
-        Text("Auto is picked by the agent that hands off to the step.")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .padding(.top, -6)
-        HStack(spacing: 10) {
-          Text("Pace").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-          PaceControl(pace: $pace)
-        }
-        .padding(.top, 2)
-        StepRows(
-          workflow: workflow, workflowPins: entry.pins, taskPins: taskPins, host: host, first: first
-        ) { step, index in
-          choose(StepChoice(step: step, index: index))
-        }
-        .hairlineCard()
-        .padding(.top, 2)
-        HStack(alignment: .firstTextBaseline) {
-          Text("Picks here count for this task only.").foregroundStyle(.secondary)
-          Spacer(minLength: 6)
-          Button("Pin for every task", action: pinEvery)
-            .foregroundStyle(Palette.control)
-            .buttonStyle(.plain)
-        }
-        .font(.footnote)
-        .padding(.horizontal, 4)
-        ForEach(notes, id: \.self) { note in
-          Text(verbatim: note).font(.footnote).foregroundStyle(Palette.att).padding(.horizontal, 4)
-        }
+      ForEach(notes, id: \.self) { note in
+        Text(verbatim: note).font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.att)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 16)
+          .padding(.top, 8)
       }
-      .padding(.horizontal, 16)
-      .padding(.top, 16)
     }
   }
-}
 
-/// The Workflow chip in the composer, in the mode's place: the workflow's mark and name, which
-/// opens the Workflow menu.
-struct WorkflowChipLabel: View {
-  let name: String
-
-  var body: some View {
-    HStack(spacing: 5) {
-      Image(icon: .flowchart).font(Typography.icon(15.5))
-      Text(verbatim: name).fontWeight(.medium).lineLimit(1)
-      Image(icon: .upDown).font(Typography.icon(13))
-        .foregroundStyle(.tertiary)
+  private func row(_ step: WorkflowStep, index: Int) -> some View {
+    let name = workflow.shownName(step.id)
+    return HStack(spacing: 10) {
+      Text(index + 1, format: .number).font(Typography.scaled(13, relativeTo: .footnote)).monospacedDigit()
+        .foregroundStyle(Palette.ink3)
+        .frame(width: 18)
+      Text(verbatim: name).font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink)
+        .lineLimit(1)
+        .layoutPriority(1)
+      if step.by == .you {
+        tag(Text("Waits for you"))
+      } else if step.youReview {
+        tag(Text("You approve"))
+      }
+      Spacer(minLength: 6)
+      if step.by == .you {
+        who(step, index: index)
+      } else {
+        Button {
+          choose(StepChoice(step: step, index: index))
+        } label: {
+          who(step, index: index).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Who does \(name)"))
+      }
     }
-    .foregroundStyle(Palette.ink)
+    .frame(minHeight: 44)
+    .padding(.horizontal, 16)
+  }
+
+  private func tag(_ text: Text) -> some View {
+    text.font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.att).lineLimit(1).fixedSize()
+  }
+
+  private func who(_ step: WorkflowStep, index: Int) -> some View {
+    let pick: StepPick? =
+      switch StepSource.of(step, index: index, workflowPins: entry.pins, taskPins: taskPins) {
+      case .first: first
+      case .task: taskPins[step.id]
+      case .pinned: entry.pins[step.id]
+      case .you, .auto: nil
+      }
+    return HStack(spacing: 5) {
+      if step.by == .you {
+        Image(icon: .user).font(Typography.icon(13))
+        Text("You")
+      } else if let pick {
+        AgentMark(pick.agentId, size: 13)
+        Text(verbatim: host.pickNames(pick).model ?? host.agentName(pick.agentId))
+      } else {
+        Image(icon: .sparkles).font(Typography.icon(13))
+        // A review goes to someone other than who did the work.
+        if step.reviewOf.isEmpty { Text("Auto") } else { Text("Another agent") }
+      }
+      if step.by != .you { Image(icon: .upDown).font(Typography.icon(11)).foregroundStyle(Palette.faint) }
+    }
+    .font(Typography.scaled(13, relativeTo: .footnote))
+    .foregroundStyle(Palette.ink2)
+    .lineLimit(1)
   }
 }
 
 extension AppModel {
   /// Opens the task New session started, in place of New session itself.
   func openStarted(_ task: TaskRef) {
-    if regular {
-      newSession = nil
-      open(task)
-    } else {
-      var path = paths[.sessions] ?? []
-      if !path.isEmpty { path.removeLast() }
-      path.append(.task(task))
-      paths[.sessions] = path
-    }
+    var path = paths[.home] ?? []
+    if !path.isEmpty { path.removeLast() }
+    path.append(.task(task))
+    paths[.home] = path
   }
 }

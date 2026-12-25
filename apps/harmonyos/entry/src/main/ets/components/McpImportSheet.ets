@@ -502,6 +502,7 @@ export struct McpAddSheet {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 16 });
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
 
@@ -735,6 +736,7 @@ export struct McpKeysSheet {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 16 });
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%');
 

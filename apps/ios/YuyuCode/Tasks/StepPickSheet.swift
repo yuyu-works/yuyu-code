@@ -44,10 +44,14 @@ struct StepPickSheet<Footer: View>: View {
   }
 
   var body: some View {
-    FittedSheet {
-      SheetHeader(
-        title: title ?? Text("Who does \(step)"), note: title == nil ? subtitle : Text("Who does \(step)"))
-    } content: {
+    VStack(spacing: 0) {
+      DrawerBar(title: title ?? Text("Who does \(step)"))
+      (title == nil ? subtitle : Text("Who does \(step)"))
+        .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+        .lineLimit(1)
+        .padding(.horizontal, 24)
+        .padding(.top, -6)
+        .padding(.bottom, 6)
       VStack(alignment: .leading, spacing: 0) {
         if !reviews.isEmpty {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -85,8 +89,9 @@ struct StepPickSheet<Footer: View>: View {
           .padding(.top, 10)
       }
       .padding(.horizontal, 16)
-      .padding(.bottom, 24)
+      .padding(.bottom, 16)
     }
+    .drawerHeight(.fit)
     .onAppear(perform: start)
     .task { settings = try? await host.client.workflowSettings() }
   }

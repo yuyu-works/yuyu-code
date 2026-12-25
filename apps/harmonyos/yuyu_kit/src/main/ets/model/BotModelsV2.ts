@@ -117,6 +117,13 @@ export type BotGrantLevel = 'read' | 'write' | 'commands' | 'full';
 
 export const BOT_GRANT_LEVELS: BotGrantLevel[] = ['read', 'write', 'commands', 'full'];
 
+export const BOT_EXTERNAL_GRANT_LEVELS: BotGrantLevel[] = ['read', 'write', 'commands'];
+
+/** Selectable grant levels for webhooks and external channels, keeping a legacy 'full' visible until switched away. */
+export function botExternalGrantLevels(current?: BotGrantLevel): BotGrantLevel[] {
+  return current === 'full' ? BOT_GRANT_LEVELS : BOT_EXTERNAL_GRANT_LEVELS;
+}
+
 export function isBotGrantLevel(value: string): value is BotGrantLevel {
   return value === 'read' || value === 'write' || value === 'commands' || value === 'full';
 }
@@ -759,7 +766,6 @@ export function isBotDeliveryMerged(delivery: BotDelivery | undefined): boolean 
   return false;
 }
 
-/** The step a delivery did not get through, and whether it failed or was left to do. */
 export interface BotDeliveryStuckInfo {
   step: BotDeliveryStep;
   failed: boolean;
@@ -768,10 +774,13 @@ export interface BotDeliveryStuckInfo {
 /**
  * The step a delivery with steps did not get through: one that failed, or once its turn ended,
  * the first non-cleanup step still unfinished (excluding a user-held merge).
+ * Mirrors `botDeliveryStuck` in Kettu desktop.
  */
 export function findBotDeliveryStuck(delivery: BotDelivery | undefined): BotDeliveryStuckInfo | null {
   if (delivery === undefined || delivery.empty === true || delivery.choice === 'discard') return null;
-  if (delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || isBotDeliveryMerged(delivery)) return null;
+  if (delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || isBotDeliveryMerged(delivery)) {
+    return null;
+  }
   for (let i = 0; i < delivery.steps.length; i++) {
     const step = delivery.steps[i];
     if (step.kind === 'cleanup') continue;
@@ -788,23 +797,27 @@ export function findBotDeliveryStuck(delivery: BotDelivery | undefined): BotDeli
   return null;
 }
 
+/** Whether a delivery stopped short, by its rule or by what the user chose, and waits for the user. */
 export function botDeliveryIsUnfinished(delivery: BotDelivery): boolean {
   return findBotDeliveryStuck(delivery) !== null;
 }
 
-/**
- * Whether the user still picks what happens to the change. The steps tell, not `rule`: a work session
- * can push and open a pull request in a project whose role file says nothing.
- */
+/** Whether nobody has said yet how to deliver a change that no rule delivers. */
 export function botDeliveryAwaitsChoice(delivery: BotDelivery): boolean {
   if (delivery.choice !== undefined || delivery.empty === true || delivery.cleanedAt !== undefined ||
     delivery.passedAt !== undefined) {
     return false;
   }
-  for (let i = 0; i < delivery.steps.length; i++) {
-    if (delivery.steps[i].kind !== 'cleanup') return false;
-  }
-  return true;
+  return !delivery.steps.some((step: BotDeliveryStep): boolean => step.kind !== 'cleanup');
+}
+
+/** What stopped short: the merge or the pull request the user chose, or the steps of a rule. */
+export type BotDeliveryStoppedKind = 'merge' | 'pr' | 'steps';
+
+export function botDeliveryStoppedKind(delivery: BotDelivery): BotDeliveryStoppedKind | null {
+  if (!botDeliveryIsUnfinished(delivery)) return null;
+  if (delivery.choice === 'merge') return 'merge';
+  return delivery.choice === 'push_pr' ? 'pr' : 'steps';
 }
 
 export function botDeliveryCanHold(delivery: BotDelivery): boolean {
@@ -820,6 +833,12 @@ export function botDeliveryCanHold(delivery: BotDelivery): boolean {
   return false;
 }
 
+/** Whether the user stopped it before the merge. The computer takes no other way to deliver it then. */
+export function botDeliveryHeldBack(delivery: BotDelivery): boolean {
+  return delivery.held === true && delivery.choice !== 'discard' && delivery.empty !== true &&
+    delivery.cleanedAt === undefined && delivery.passedAt === undefined && !isBotDeliveryMerged(delivery);
+}
+
 /** Whether a delivery waits for the user, by the computer's own rule (`botDeliveryWaits`). */
 export function botDeliveryAwaitsAction(delivery: BotDelivery | undefined): boolean {
   if (delivery === undefined) return false;
@@ -831,7 +850,12 @@ export function botDeliveryAvailableActions(delivery: BotDelivery): BotDeliveryA
     return ['push_pr', 'merge', 'discard'];
   }
   if (botDeliveryIsUnfinished(delivery)) {
-    return ['continue', 'push_pr', 'merge', 'discard'];
+    // Without a rule there is nothing to continue: the user chooses again.
+    return delivery.choice === undefined
+      ? ['continue', 'push_pr', 'merge', 'discard'] : ['push_pr', 'merge', 'discard'];
+  }
+  if (botDeliveryHeldBack(delivery)) {
+    return ['continue', 'discard'];
   }
   if (botDeliveryCanHold(delivery)) {
     return ['hold'];
@@ -1102,6 +1126,13 @@ export interface BotTargetAccessProjectItem {
   name: string;
 }
 
+export interface BotHandoffAsk {
+  botId: string;
+  name: string;
+  handle: string;
+  text: string;
+}
+
 export interface BotTargetAccessEntry {
   id: string;
   botId: string;
@@ -1120,6 +1151,8 @@ export interface BotTargetAccessEntry {
   existingProjects: string[];
   reason: string;
   level?: BotGrantLevel;
+  unknownLevel?: boolean;
+  handoff?: BotHandoffAsk;
   expiresAt: number;
   outcome?: BotTargetAccessOutcome;
   device?: FromDevice;
@@ -1150,6 +1183,7 @@ export interface BotSshAccessEntry {
   production: boolean;
   current: BotSshAccessCurrent;
   level: BotSshGrantLevel;
+  unknownLevel?: boolean;
   reason: string;
   expiresAt: number;
   outcome?: BotSshAccessOutcome;
@@ -1213,6 +1247,16 @@ export interface BotChannelReplyAsk {
   text: string;
 }
 
+export type ChannelFileKind = 'image' | 'file';
+export type BotReplyFileProblem = 'unsupported' | 'missing' | 'changed';
+
+export interface BotReplyFile {
+  name: string;
+  size: number;
+  kind: ChannelFileKind;
+  problem?: BotReplyFileProblem;
+}
+
 export type BotChannelReplyState = 'waiting' | 'sent' | 'kept' | 'failed';
 export type BotChannelReplySentBy = 'auto' | 'owner';
 
@@ -1226,6 +1270,7 @@ export interface BotChannelReplyEntry {
   sendAs?: string;
   ask?: BotChannelReplyAsk;
   body: string;
+  files?: BotReplyFile[];
   state: BotChannelReplyState;
   report?: boolean;
   by?: BotChannelReplySentBy;

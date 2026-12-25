@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { REMOVED_PLUGIN_METHODS } from '@shared/agent-host'
+import { REMOVED_PLUGIN_METHODS, type HostEvent } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
 import type { DiffContent, ToolEntry } from '@shared/thread'
 import {
   DEVICE_LIVE_RUNNING,
+  DEVICE_REFRESH_RUNNING,
   DEVICE_RUNNING,
   DEVICE_WAITING,
   PortHub,
@@ -12,6 +13,7 @@ import {
   type Handlers,
   type Validators,
 } from './rpc'
+import { commandListHash } from './command-refs'
 
 const DEVICE: PortDevice = { id: 'a'.repeat(32), name: 'Phone' }
 
@@ -25,14 +27,19 @@ interface Answer {
 class FakePort implements PortChannel<unknown> {
   readonly sent: Answer[] = []
   private listener: ((data: unknown) => void) | null = null
+  private closeListener: (() => void) | null = null
   send(message: unknown): void {
     this.sent.push(message as Answer)
   }
   onMessage(listener: (data: unknown) => void): void {
     this.listener = listener
   }
-  onClose(): void {}
-  close(): void {}
+  onClose(listener: () => void): void {
+    this.closeListener = listener
+  }
+  close(): void {
+    this.closeListener?.()
+  }
   request(id: number, method: string, params: unknown): void {
     this.listener?.({ type: 'request', id, method, params })
   }
@@ -371,6 +378,101 @@ describe("a paired device's requests", () => {
     const busy = port.sent.filter((message) => message.error?.code === 'busy')
     expect(busy.map((message) => message.id)).toEqual([total - 1, total])
   })
+
+  it('answer tasks.list while 12 agents.refreshLimits are pending, and run the refreshes in order', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= 12; id++) {
+      port.request(id, 'agents.refreshLimits', { agentId: `a${id}` })
+    }
+    port.request(100, 'tasks.list', undefined)
+    await settle()
+    expect(calls.at(-1)?.method).toBe('tasks.list')
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING + 1)
+    release(DEVICE_REFRESH_RUNNING)
+    await settle()
+    expect(port.answer(100)).toMatchObject({ type: 'response', id: 100 })
+    for (let done = 1; done <= 12; done++) {
+      release(0)
+      await settle()
+      expect(port.answer(done)).toMatchObject({ type: 'response', id: done })
+      const expectedRefreshes = Math.min(12, DEVICE_REFRESH_RUNNING + done)
+      expect(calls.filter((call) => call.method === 'agents.refreshLimits')).toHaveLength(
+        expectedRefreshes,
+      )
+    }
+    expect(
+      calls
+        .filter((call) => call.method === 'agents.refreshLimits')
+        .map((call) => (call.params as { agentId: string }).agentId),
+    ).toEqual(Array.from({ length: 12 }, (_, index) => `a${index + 1}`))
+  })
+
+  it('keep every vendor refresh method in the refresh lane without holding back normal requests', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_REFRESH_RUNNING; id++) {
+      port.request(id, 'agents.refreshLimits', { agentId: `a${id}` })
+    }
+    const others: [string, unknown][] = [
+      ['agents.refreshAccount', { agentId: 'a1' }],
+      ['usage.refreshExternalQuotas', { force: true }],
+      ['providers.refreshBalance', { providerId: 'p1' }],
+      ['providers.refreshModels', { providerIds: ['p1'] }],
+      ['providers.syncModels', { providerId: 'p1' }],
+      ['providers.test', { providerId: 'p1' }],
+    ]
+    others.forEach(([method, params], index) => port.request(10 + index, method, params))
+    await settle()
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING)
+    port.request(200, 'tasks.list', undefined)
+    await settle()
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING + 1)
+    expect(calls.at(-1)?.method).toBe('tasks.list')
+    release(DEVICE_REFRESH_RUNNING)
+    for (let i = 0; i < DEVICE_REFRESH_RUNNING + others.length; i++) {
+      release(0)
+      await settle()
+    }
+    expect(calls.slice(DEVICE_REFRESH_RUNNING + 1).map((call) => call.method)).toEqual(
+      others.map(([method]) => method),
+    )
+  })
+
+  it('refuse refresh requests as busy past the waiting bound without affecting normal requests', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    const total = DEVICE_REFRESH_RUNNING + DEVICE_WAITING + 2
+    for (let id = 1; id <= total; id++) {
+      port.request(id, 'agents.refreshLimits', { agentId: `a${id}` })
+    }
+    port.request(1000, 'tasks.list', undefined)
+    await settle()
+    const busy = port.sent.filter((message) => message.error?.code === 'busy')
+    expect(busy.map((message) => message.id)).toEqual([total - 1, total])
+    expect(calls.at(-1)?.method).toBe('tasks.list')
+    expect(port.answer(1000)).toBeUndefined()
+  })
+
+  it('do not run queued refresh requests after the port closes', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_REFRESH_RUNNING + 2; id++) {
+      port.request(id, 'agents.refreshLimits', { agentId: `a${id}` })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING)
+    port.close()
+    for (let i = 0; i < DEVICE_REFRESH_RUNNING; i++) {
+      release(0)
+      await settle()
+    }
+    expect(calls).toHaveLength(DEVICE_REFRESH_RUNNING)
+  })
 })
 
 describe('a port that takes only some events', () => {
@@ -431,6 +533,14 @@ describe('market.openConnect on paired devices', () => {
   })
 })
 
+function hubWithResults(results: Record<string, unknown>): PortHub {
+  const handlers = new Proxy({} as Handlers, {
+    get: (_, method: string) => () => Promise.resolve(results[method]),
+  })
+  const validators = new Proxy({} as Validators, { get: () => (params: unknown) => params })
+  return new PortHub({ handlers, validators, closed: () => {}, log: () => {} })
+}
+
 describe('structured-diff capability negotiation and legacy fallback', () => {
   const SINGLE_HUNK: DiffContent = {
     type: 'diff',
@@ -477,14 +587,6 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
     locations: [{ path: '/repo/single.ts' }, { path: '/repo/multi.ts' }],
     permission: null,
     permissionResult: null,
-  }
-
-  function hubWithResults(results: Record<string, unknown>): PortHub {
-    const handlers = new Proxy({} as Handlers, {
-      get: (_, method: string) => () => Promise.resolve(results[method]),
-    })
-    const validators = new Proxy({} as Validators, { get: () => (params: unknown) => params })
-    return new PortHub({ handlers, validators, closed: () => {}, log: () => {} })
   }
 
   it('keeps structured diffs intact for windows and capable devices, and expands them for legacy devices across RPC reads', async () => {
@@ -644,5 +746,264 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
         },
       },
     ])
+  })
+})
+
+describe('prepared command-list capability negotiation', () => {
+  it('replaces prepared command lists with a hash for capable devices', async () => {
+    const commands = [
+      { name: 'deploy', description: 'Deploy the current project', kind: 'command' as const },
+      { name: 'review', description: 'Review the current changes', kind: 'skill' as const },
+    ]
+    const summary = {
+      id: 'prepared-session',
+      origin: 'user',
+      prepared: { config: [], commands, notices: [], openedAt: 1 },
+    }
+    const hash = commandListHash(commands)
+    const changedCommands = [{ name: 'ship', description: 'Ship the project' }]
+    const changedHash = commandListHash(changedCommands)
+    const h = hubWithResults({
+      'sessions.prepare': summary,
+      'sessions.preparedCommands': { commands: changedCommands, hash: changedHash },
+      'bots.prepareChat': { preparedId: summary.id, commands },
+    })
+    const modern = new FakePort()
+    const legacy = new FakePort()
+    const modernId = h.add(modern, {
+      id: '6'.repeat(32),
+      name: 'Modern',
+      commandRefs: true,
+    } as PortDevice)
+    const legacyId = h.add(legacy, { id: '7'.repeat(32), name: 'Legacy' })
+
+    modern.request(1, 'sessions.prepare', {})
+    legacy.request(1, 'sessions.prepare', {})
+    await settle()
+
+    const modernResult = modern.answer(1)?.result as {
+      prepared: { commands?: unknown; commandsHash?: string }
+    }
+    expect(modernResult.prepared.commands).toBeUndefined()
+    expect(modernResult.prepared.commandsHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(legacy.answer(1)?.result).toEqual(summary)
+
+    modern.request(2, 'sessions.preparedCommands', { sessionId: summary.id })
+    await settle()
+    expect(modern.answer(2)?.result).toEqual({ commands: changedCommands, hash: changedHash })
+
+    modern.request(3, 'bots.prepareChat', {})
+    await settle()
+    expect(modern.answer(3)?.result).toEqual({ preparedId: summary.id, commandsHash: hash })
+
+    h.send([modernId, legacyId], { type: 'session.summary', summary, source: 'test' } as never)
+    const modernEvent = modern.sent.at(-1) as unknown as {
+      event: {
+        source: string
+        summary: { prepared: { commands?: unknown; commandsHash?: string } }
+      }
+    }
+    const legacyEvent = legacy.sent.at(-1) as unknown as { event: { summary: typeof summary } }
+    expect(modernEvent.event.summary.prepared.commands).toBeUndefined()
+    expect(modernEvent.event.summary.prepared.commandsHash).toBe(hash)
+    expect(modernEvent.event.source).toBe('test')
+    expect(legacyEvent.event.summary).toEqual(summary)
+  })
+
+  it('keeps an empty Bot command list identical for capable and legacy devices', async () => {
+    const emptyResult = { preparedId: 'prepared-session', commands: [] }
+    const h = hubWithResults({ 'bots.prepareChat': emptyResult })
+    const modern = new FakePort()
+    const legacy = new FakePort()
+    h.add(modern, { id: 'a'.repeat(32), name: 'Modern', commandRefs: true })
+    h.add(legacy, { id: 'b'.repeat(32), name: 'Legacy' })
+
+    modern.request(1, 'bots.prepareChat', {})
+    legacy.request(1, 'bots.prepareChat', {})
+    await settle()
+
+    expect(modern.answer(1)?.result).toEqual(emptyResult)
+    expect(JSON.stringify(modern.answer(1)?.result)).toBe(JSON.stringify(emptyResult))
+    expect(legacy.answer(1)?.result).toEqual(emptyResult)
+  })
+
+  it('keeps empty prepared-session commands intact for capable devices', async () => {
+    const summary = {
+      id: 'prepared-empty',
+      origin: 'user',
+      prepared: { config: [], commands: [], notices: [], openedAt: 1 },
+    }
+    const h = hubWithResults({ 'sessions.prepare': summary })
+    const modern = new FakePort()
+    const modernId = h.add(modern, {
+      id: 'c'.repeat(32),
+      name: 'Modern',
+      commandRefs: true,
+    })
+
+    modern.request(1, 'sessions.prepare', {})
+    await settle()
+    expect(modern.answer(1)?.result).toEqual(summary)
+
+    h.send([modernId], { type: 'session.summary', summary } as never)
+    expect(
+      (modern.sent.at(-1) as unknown as { event: { summary: typeof summary } }).event.summary,
+    ).toEqual(summary)
+  })
+
+  it('keeps legacy bytes intact while reducing a large prepare answer and summaries', async () => {
+    const commands = Array.from({ length: 220 }, (_, index) => ({
+      name: `command-${index}`,
+      description: 'x'.repeat(70),
+      kind: 'command' as const,
+    }))
+    const summary = {
+      id: 'large-prepared-session',
+      origin: 'user',
+      prepared: { config: [], commands, notices: [], openedAt: 1 },
+    }
+    const botAnswer = { preparedId: summary.id, commands }
+    const h = hubWithResults({
+      'sessions.prepare': summary,
+      'bots.prepareChat': botAnswer,
+    })
+    const modern = new FakePort()
+    const web = new FakePort()
+    const legacy = new FakePort()
+    const local = new FakePort()
+    const modernId = h.add(modern, {
+      id: '8'.repeat(32),
+      name: 'Modern',
+      commandRefs: true,
+    })
+    const webId = h.add(web, {
+      id: 'a'.repeat(32),
+      name: 'Web',
+      commandRefs: true,
+    })
+    const legacyId = h.add(legacy, { id: '9'.repeat(32), name: 'Legacy' })
+    const localId = h.add(local)
+
+    for (const port of [modern, web, legacy, local]) port.request(1, 'sessions.prepare', {})
+    await settle()
+
+    const oldAnswer = legacy.answer(1)!
+    const oldAnswerBytes = Buffer.byteLength(JSON.stringify(oldAnswer))
+    const modernAnswerBytes = Buffer.byteLength(JSON.stringify(modern.answer(1)))
+    const webAnswerBytes = Buffer.byteLength(JSON.stringify(web.answer(1)))
+    expect(oldAnswerBytes).toBeGreaterThan(25_000)
+    expect(oldAnswerBytes).toBeLessThan(32_000)
+    expect(modernAnswerBytes).toBeLessThanOrEqual(6 * 1024)
+    expect(webAnswerBytes).toBe(modernAnswerBytes)
+    expect(local.answer(1)).toEqual(oldAnswer)
+    expect(JSON.stringify(local.answer(1))).toBe(JSON.stringify(oldAnswer))
+    expect(JSON.stringify(legacy.answer(1))).toBe(JSON.stringify(oldAnswer))
+
+    modern.request(2, 'bots.prepareChat', {})
+    web.request(2, 'bots.prepareChat', {})
+    legacy.request(2, 'bots.prepareChat', {})
+    local.request(2, 'bots.prepareChat', {})
+    await settle()
+    const oldBotAnswer = legacy.answer(2)!
+    const modernBotAnswer = modern.answer(2)!
+    const oldBotAnswerBytes = Buffer.byteLength(JSON.stringify(oldBotAnswer))
+    const modernBotAnswerBytes = Buffer.byteLength(JSON.stringify(modernBotAnswer))
+    const webBotAnswerBytes = Buffer.byteLength(JSON.stringify(web.answer(2)))
+    expect(oldBotAnswerBytes).toBeGreaterThan(25_000)
+    expect(modernBotAnswerBytes).toBeLessThanOrEqual(6 * 1024)
+    expect(webBotAnswerBytes).toBe(modernBotAnswerBytes)
+    expect(JSON.stringify(local.answer(2))).toBe(JSON.stringify(oldBotAnswer))
+    expect((modernBotAnswer.result as { commands?: unknown }).commands).toBeUndefined()
+    expect((modernBotAnswer.result as { commandsHash?: unknown }).commandsHash).toMatch(
+      /^[0-9a-f]{64}$/,
+    )
+
+    const oldSummaryBytes: number[] = []
+    const modernSummaryBytes: number[] = []
+    const webSummaryBytes: number[] = []
+    for (let index = 0; index < 3; index++) {
+      const event = {
+        type: 'session.summary' as const,
+        summary: {
+          ...summary,
+          prepared: {
+            ...summary.prepared,
+            config: [{ id: 'model', category: 'model', value: `model-${index}` }],
+          },
+        },
+      }
+      h.send([modernId, webId, legacyId, localId], event as never)
+      oldSummaryBytes.push(Buffer.byteLength(JSON.stringify(legacy.sent.at(-1))))
+      modernSummaryBytes.push(Buffer.byteLength(JSON.stringify(modern.sent.at(-1))))
+      webSummaryBytes.push(Buffer.byteLength(JSON.stringify(web.sent.at(-1))))
+      expect(
+        (modern.sent.at(-1) as unknown as { event: { summary: typeof summary } }).event.summary
+          .prepared.commands,
+      ).toBeUndefined()
+      expect(JSON.stringify(local.sent.at(-1))).toBe(JSON.stringify(legacy.sent.at(-1)))
+    }
+    expect(modernSummaryBytes.reduce((sum, bytes) => sum + bytes, 0)).toBeLessThanOrEqual(6 * 1024)
+    expect(webSummaryBytes).toEqual(modernSummaryBytes)
+    expect(oldSummaryBytes[0]).toBe(oldSummaryBytes[1])
+    expect(oldSummaryBytes[1]).toBe(oldSummaryBytes[2])
+  })
+})
+
+describe('the agents plugins added, for clients from before there were any', () => {
+  const ADDED = 'plugin~p0123456789ab-helper'
+  const plain = { id: 's1', agentId: ADDED, title: 'One' }
+  const onAdded = { ...plain, folders: ['/a', '/b'] }
+  const onCodex = { id: 's2', agentId: 'codex', title: 'Two', folders: ['/a', '/b'] }
+
+  function ports(results: Record<string, unknown>) {
+    const h = hubWithResults(results)
+    const win = new FakePort()
+    const current = new FakePort()
+    const older = new FakePort()
+    h.add(win)
+    h.add(current, { id: '1'.repeat(32), name: 'Current', pluginAgents: true })
+    h.add(older, { id: '2'.repeat(32), name: 'Older' })
+    return { h, win, current, older }
+  }
+
+  it('leaves them out of the lists, and the folders of their sessions, wherever one is sent', async () => {
+    const results = {
+      'agents.list': [{ id: 'codex' }, { id: ADDED }],
+      'sessions.list': [onAdded, onCodex],
+      'sessions.summary': { summary: onAdded, related: [onCodex] },
+      'sessions.listArchived': { items: [{ summary: onAdded }], total: 1 },
+      'sessions.create': onAdded,
+    }
+    const { win, current, older } = ports(results)
+    const methods = Object.keys(results) as (keyof typeof results)[]
+    methods.forEach((method, id) => {
+      for (const port of [win, current, older]) port.request(id, method, {})
+    })
+    await settle()
+    for (const port of [win, current]) {
+      expect(methods.map((_, id) => port.answer(id)!.result)).toEqual(Object.values(results))
+    }
+    expect(methods.map((_, id) => older.answer(id)!.result)).toEqual([
+      [{ id: 'codex' }],
+      [plain, onCodex],
+      { summary: plain, related: [onCodex] },
+      { items: [{ summary: plain }], total: 1 },
+      plain,
+    ])
+  })
+
+  it('tells of neither as they change', () => {
+    const { h, win, current, older } = ports({})
+    const events = [
+      { type: 'agent.status', status: { id: ADDED } },
+      { type: 'agent.status', status: { id: 'codex' } },
+      { type: 'session.summary', summary: onAdded, rev: 3 },
+    ] as unknown as HostEvent[]
+    for (const event of events) h.broadcast(event)
+    const heard = (port: FakePort) =>
+      port.sent.map((message) => (message as unknown as { event: unknown }).event)
+    expect(heard(win)).toEqual(events)
+    expect(heard(current)).toEqual(events)
+    expect(heard(older)).toEqual([events[1], { type: 'session.summary', summary: plain, rev: 3 }])
   })
 })

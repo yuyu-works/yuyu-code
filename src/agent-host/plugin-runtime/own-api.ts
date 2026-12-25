@@ -3,7 +3,7 @@
 // but the plugin's own data.
 
 import { PluginCallError } from '@shared/plugin-host'
-import { PLUGIN_STORAGE_LIMITS, type PluginSettingValue } from '@shared/plugins'
+import { PLUGIN_STORAGE_KEY_CHARS, type PluginSettingValue } from '@shared/plugins'
 import { SecretAnswer, type PluginApiCall } from './call'
 import type { PluginStorage } from './storage'
 
@@ -22,14 +22,10 @@ export interface PluginOwnDeps {
 
 function key(args: unknown[], what: string): string {
   const [value] = args
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > PLUGIN_STORAGE_LIMITS.keyChars
-  ) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > PLUGIN_STORAGE_KEY_CHARS) {
     throw new PluginCallError(
       'invalid_params',
-      `${what} must be a key of 1 to ${PLUGIN_STORAGE_LIMITS.keyChars} characters`,
+      `${what} must be a key of 1 to ${PLUGIN_STORAGE_KEY_CHARS} characters`,
     )
   }
   return value

@@ -24,6 +24,7 @@ import {
   groupModels,
   isBooleanOn,
   isBooleanOption,
+  matchesHarnessSearch,
   modelConfigSelects,
   modelRating,
   modelRatingOf,
@@ -358,6 +359,7 @@ export struct ModelMenuCard {
         id: activeProv.providerId,
         name: provName,
         category: 'custom',
+        enabled: true,
         hasKey: true,
         endpoints: {},
         models: [fallbackModel],
@@ -563,9 +565,9 @@ export struct ModelMenuCard {
   }
 
   private filteredAgents(): LiveAgent[] {
-    const text = this.query.trim().toLowerCase();
+    const text = this.query.trim();
     if (text.length === 0) return this.agents;
-    return this.agents.filter((agent: LiveAgent): boolean => agent.name.toLowerCase().includes(text));
+    return this.agents.filter((agent: LiveAgent): boolean => matchesHarnessSearch(agent.id, agent.name, text));
   }
 
   /** The height a second level keeps, so the card does not jump. */
@@ -1084,6 +1086,7 @@ export struct ModelMenuCard {
         .width('100%')
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .scrollBar(BarState.Off)
       .layoutWeight(1)
       .width('100%');

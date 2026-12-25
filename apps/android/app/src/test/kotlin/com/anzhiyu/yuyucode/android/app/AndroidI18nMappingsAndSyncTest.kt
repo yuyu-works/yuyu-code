@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.model.ScheduleField
 import com.anzhiyu.yuyucode.kit.model.ScheduleProblem
@@ -237,48 +238,50 @@ class AndroidI18nMappingsAndSyncTest {
         assertTrue(zhDisabled.contains("Studio"))
         assertNotEquals(enDisabled, zhDisabled)
 
-        val stateWithNotice = RemoteDesktopSessionUiState(
-            noticeCode = "display_asleep",
-            noticeRawMessage = "Host display is asleep and could not be woken.",
-        )
         YuyuStrings.currentLocale = "en"
-        val enNotice = stateWithNotice.noticeMessage
+        val enNotice = RemoteDesktopSessionUiState()
+            .withNotice("display_asleep", RemoteDesktopNoticeEffect.SHOW, "Studio")
+            .noticeMessage
         YuyuStrings.currentLocale = "zh-CN"
-        val zhNotice = stateWithNotice.noticeMessage
+        val zhNotice = RemoteDesktopSessionUiState()
+            .withNotice("display_asleep", RemoteDesktopNoticeEffect.SHOW, "Studio")
+            .noticeMessage
         assertNotEquals(enNotice, zhNotice)
     }
 
     // ---- S-01: Remote desktop notice codes ----
 
     @Test
-    fun `S-01 maps display_asleep and no_active_display and keeps unknown codes as raw fallback`() {
+    fun `S-01 maps display_asleep and no_active_display and hides unknown host notice copy`() {
         YuyuStrings.currentLocale = "zh-CN"
         assertEquals(
             "电脑显示器处于休眠状态，无法唤醒。",
-            localizedNoticeMessage("display_asleep", "Host display is asleep and could not be woken."),
+            localizedNoticeMessage("display_asleep", "Studio"),
         )
         assertEquals(
             "电脑上没有可用的活动显示器。",
-            localizedNoticeMessage("no_active_display", "No active display is available on the host computer."),
+            localizedNoticeMessage("no_active_display", "Studio"),
         )
-        assertEquals(
-            "Future notice text",
-            localizedNoticeMessage("future_code", "Future notice text"),
-        )
-        assertEquals(
-            "future_code",
-            localizedNoticeMessage("future_code", ""),
-        )
+        val zhUnknown = localizedNoticeMessage("future_code", "Studio")
+        assertTrue(zhUnknown.isNotBlank())
+        assertFalse(zhUnknown.contains("future_code"))
+        assertFalse(zhUnknown.contains("Studio"))
 
         YuyuStrings.currentLocale = "en"
         assertEquals(
             "Host display is asleep and could not be woken.",
-            localizedNoticeMessage("display_asleep", "ignored"),
+            localizedNoticeMessage("display_asleep", "Studio"),
         )
         assertEquals(
             "No active display is available on the host computer.",
-            localizedNoticeMessage("no_active_display", "ignored"),
+            localizedNoticeMessage("no_active_display", "Studio"),
         )
+        val enUnknown = localizedNoticeMessage("future_code", "Studio")
+        assertEquals(
+            "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.",
+            enUnknown,
+        )
+        assertNotEquals(enUnknown, zhUnknown)
     }
 
     // ---- S-02: Session turn_failed title ----

@@ -5,9 +5,15 @@
 import { open, readFile, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { InstalledCli, InstalledCliProblem } from '@shared/agent-host'
+import {
+  isWrongCliProgram,
+  type InstalledCli,
+  type InstalledCliProblem,
+  type ProgramFailureCause,
+} from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
+import { failureDetails } from './failure-output'
 import { codexBinary, npmCodexEnv } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
@@ -46,7 +52,7 @@ export const CLI_FILES: CliFiles = {
 }
 
 // npm's and pnpm's shims are under 1 KB; a larger `.cmd` is not one of theirs.
-const SHIM_LIMIT = 64 * 1024
+export const SHIM_LIMIT = 64 * 1024
 
 /** The file an adapter runs for the user's CLI, and the variables that go with it. */
 export interface ResolvedCli {
@@ -727,7 +733,7 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
   }
 }
 
-export type CliProbeStrategy = 'claude-code'
+export type CliProbeStrategy = 'claude-code' | 'pi'
 
 export interface CliProbeOptions {
   strategy?: CliProbeStrategy
@@ -746,6 +752,10 @@ export type CliVersion =
       error: string
       /** yuyu: It timed out or its file was busy, so it may run all the same. */
       inconclusive?: true
+      output?: string
+      cause?: ProgramFailureCause
+      /** yuyu: It answered `--version` as another program rather than this harness's CLI. */
+      wrongProgram?: true
     }
 /** Asks `<program> <words> --version`; `words` name the script a runner such as Node.js runs. */
 export type CliProbe = (
@@ -833,7 +843,9 @@ export class CliVersions {
         const askOnce = async () => {
           const once = await (strategy === 'claude-code'
             ? this.askClaude(program, words, env)
-            : this.ask(program, words, env))
+            : strategy === 'pi'
+              ? this.askPi(program, words, env)
+              : this.ask(program, words, env))
           return { ...once, answer: await this.named(once.answer, program) }
         }
         const first = await askOnce()
@@ -889,10 +901,64 @@ export class CliVersions {
     })
     const failure = programFailure(name, result, timeoutMs)
     const transient = transientOf(result)
-    if (failure) return { answer: { error: failure }, transient }
+    if (failure) {
+      return { answer: { error: failure, ...failureDetails(result.output.toString()) }, transient }
+    }
     const version = parseCliVersion(result.stdout)
     const answer = version ? { version } : { error: t('agent.program.noVersion', { name }) }
     return { answer, transient: null }
+  }
+
+  /**
+   * Probes Pi with `--mode rpc --version` so another program sharing the `pi` name is not mistaken
+   * for Pi. On a non-transient failure, a plain `--version` tells another program apart from a
+   * broken Pi.
+   */
+  private async askPi(
+    program: string,
+    words: readonly string[],
+    env: Env,
+  ): Promise<{ answer: CliVersion; transient: TransientFailure }> {
+    const timeoutMs = this.options.timeoutMs ?? 10_000
+    const name = path.basename(words.at(-1) ?? program).replace(/\.(?:exe|com)$/i, '')
+    const run = this.options.run ?? runProgram
+    const result = await run({
+      program,
+      args: [...words, '--mode', 'rpc', '--version'],
+      cwd: os.homedir(),
+      env,
+      platform: this.options.platform,
+      timeoutMs,
+      lingerMs: LINGER_MS,
+    })
+    const failure = programFailure(name, result, timeoutMs)
+    const transient = transientOf(result)
+    if (transient) return { answer: { error: failure! }, transient }
+    if (!failure) {
+      const version = parseCliVersion(result.stdout)
+      if (version) return { answer: { version }, transient: null }
+    }
+    const plain = await run({
+      program,
+      args: [...words, '--version'],
+      cwd: os.homedir(),
+      env,
+      platform: this.options.platform,
+      timeoutMs,
+      lingerMs: LINGER_MS,
+    })
+    const plainFailure = programFailure(name, plain, timeoutMs)
+    const plainTransient = transientOf(plain)
+    if (!plainFailure && parseCliVersion(plain.stdout)) {
+      return {
+        answer: { error: failure ?? t('agent.program.noVersion', { name }), wrongProgram: true },
+        transient: null,
+      }
+    }
+    return {
+      answer: { error: plainFailure ?? t('agent.program.noVersion', { name }) },
+      transient: plainTransient,
+    }
   }
 
   /**
@@ -950,7 +1016,8 @@ export class CliVersions {
     }
 
     const reason = init.error ?? flagFailure ?? t('agent.program.noVersion', { name })
-    return { answer: { error: reason }, transient: init.transient }
+    const details = !init.error && flagFailure ? failureDetails(flagResult.output.toString()) : {}
+    return { answer: { error: reason, ...details }, transient: init.transient }
   }
 
   /**
@@ -1072,8 +1139,8 @@ function answered(
   answer: CliVersion | null,
 ): InstalledCli {
   if (answer && 'error' in answer) {
-    const { error: reason, ...inconclusive } = answer
-    return { ...found, version: null, problem: { kind: 'failed', reason, ...inconclusive } }
+    const { error: reason, ...details } = answer
+    return { ...found, version: null, problem: { kind: 'failed', reason, ...details } }
   }
   return { ...found, version: answer?.version ?? null, problem: null }
 }
@@ -1198,7 +1265,7 @@ export async function findInstalledCli(
     const asked = await askCli(cli, found, ctx)
     if (asked.desktopApp) desktopApps.push(found)
     if (await usable(asked.found)) return asked.found
-    first ??= asked.found
+    if (!isWrongCliProgram(asked.found.installed)) first ??= asked.found
   }
   // 独立 CLI 均未命中时，再从被拦截的桌面应用二进制所在目录兜底推导自带 CLI（例如自定义路径的 ZCode Desktop）。
   if (cli.bundledFromDesktop) {

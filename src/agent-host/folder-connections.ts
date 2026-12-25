@@ -24,6 +24,7 @@ import {
   type SessionTarget,
   type SteerOutcome,
   type SignInClient,
+  type UpstreamSync,
 } from './connection'
 import type { ConfigOption } from '@shared/thread'
 import type { ProviderDaemon } from './providers/hermes-gateway'
@@ -214,6 +215,13 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
 
   get reportsBack(): boolean | undefined {
     return this.held.reportsBack
+  }
+
+  /** Any of its processes may, also one the session has left. */
+  mayRunUntoldSubagents(sessionId: string): boolean {
+    return [this.held, this.open, ...this.own].some(
+      (connection) => connection?.mayRunUntoldSubagents?.(sessionId) === true,
+    )
   }
 
   get rewindsOpen(): boolean | undefined {
@@ -508,11 +516,11 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return opened
   }
 
-  private async finishSession(
+  private async finishSession<T>(
     sessionId: string,
-    run: (connection: C) => Promise<void>,
+    run: (connection: C) => Promise<T>,
     options?: { fallbackClosedOwnToHeld?: boolean },
-  ): Promise<void> {
+  ): Promise<T> {
     const connection = this.of(sessionId)
     this.on.delete(sessionId)
     this.leaving.delete(sessionId)
@@ -528,11 +536,13 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     }
   }
 
-  closeSession(sessionId: string): Promise<void> {
-    return this.finishSession(sessionId, (connection) => connection.closeSession(sessionId))
+  closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void> {
+    return this.finishSession(sessionId, (connection) =>
+      options ? connection.closeSession(sessionId, options) : connection.closeSession(sessionId),
+    )
   }
 
-  deleteSession(sessionId: string): Promise<void> {
+  deleteSession(sessionId: string): Promise<UpstreamSync> {
     return this.finishSession(sessionId, (connection) => connection.deleteSession(sessionId), {
       fallbackClosedOwnToHeld: true,
     })

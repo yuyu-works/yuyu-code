@@ -1,9 +1,13 @@
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CancellationToken } from 'electron-updater'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
-import type { AppStateStore } from './app-state'
+import { isUpdateSilenced, shownSkippedVersion } from '@shared/updates'
+import type { AppState, AppStateStore } from './app-state'
 import { GITHUB_SOURCE, SourceRun, type UpdateSource } from './update-sources'
 
 const requireFromUpdater = createRequire(createRequire(import.meta.url).resolve('electron-updater'))
@@ -14,6 +18,10 @@ const { CancellationError } = requireFromUpdater('builder-util-runtime') as {
 const KETTU_SOURCE: UpdateSource = {
   id: 'kettu',
   url: 'https://download.kettu.sh',
+}
+const CN_MIRROR_SOURCE: UpdateSource = {
+  id: 'cn-mirror',
+  url: 'https://yuyu-code-download.anzhiyu.site',
 }
 
 class FakeAutoUpdater extends EventEmitter {
@@ -130,6 +138,7 @@ function makeAppState(): AppStateStore {
     get: () => ({
       lastRunVersion: '0.1.81',
       dismissedUpdate: null,
+      skippedUpdate: null,
       updateAfterMove: null,
       updateSources: null,
       notifiedUpdate: null,
@@ -168,12 +177,24 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
   function createUpdater(options?: {
     platform?: 'win32' | 'darwin' | 'linux'
     requestRestart?: () => boolean
+    source?: 'auto' | 'github'
+    cacheDir?: string
   }) {
     const requestRestart = vi.fn(options?.requestRestart ?? (() => true))
     const updater = new Updater({
       appState: makeAppState(),
-      settings: () => makeSettings(),
+      settings: () => {
+        const base = makeSettings()
+        return {
+          ...base,
+          updates: {
+            ...base.updates,
+            ...(options?.source ? { source: options.source } : {}),
+          },
+        }
+      },
       platform: options?.platform ?? 'win32',
+      cacheDir: options?.cacheDir,
       requestRestart,
       waitableSessions: async () => 0,
       requestMove: () => false,
@@ -181,7 +202,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     return { updater, requestRestart }
   }
 
-  it('fails over cleanly on stall when cancellation settles with CancellationError without dispatching error', async () => {
+  it('tries the same source again on a stall that settles with CancellationError without dispatching error', async () => {
     const { updater, requestRestart } = createUpdater()
     const auto = mockState.autoUpdater!
 
@@ -220,13 +241,361 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     await flushMicrotasks()
     expect(sourcesTried).toEqual(['kettu'])
 
-    // Advance past 15 s stall threshold (well below the 5 s cancel-settle grace timeout).
-    await vi.advanceTimersByTimeAsync(15_100)
+    // Advance past the 15 s stall threshold (well below the 5 s cancel-settle grace timeout) and the
+    // 3 s before the next try.
+    await vi.advanceTimersByTimeAsync(18_100)
     await download
 
-    expect(sourcesTried).toEqual(['kettu', 'github'])
+    expect(sourcesTried).toEqual(['kettu', 'kettu'])
     expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
     expect(requestRestart).toHaveBeenCalledTimes(1)
+  })
+
+  it('never uses primary or second mirror when updates.source is github', async () => {
+    const { updater } = createUpdater({ source: 'github' })
+    const auto = mockState.autoUpdater!
+
+    auto.checkForUpdates.mockImplementationOnce(async () => {
+      mockState.checkedCallback?.(
+        new SourceRun([KETTU_SOURCE, CN_MIRROR_SOURCE, GITHUB_SOURCE], 0, 15_000),
+      )
+      auto.emit('update-available', {
+        version: '0.1.84',
+        files: [{ url: 'Kettu-0.1.84-x64-setup.exe', sha512: 'abc', size: 1000 }],
+        releaseNotes: null,
+      })
+      return { isUpdateAvailable: true, updateInfo: { version: '0.1.84', files: [] } }
+    })
+
+    const sourcesTried: string[] = []
+    auto.downloadUpdate.mockImplementationOnce(async () => {
+      sourcesTried.push(mockState.downloadSourceCallback?.()?.id ?? 'none')
+      auto.emit('download-progress', { total: 1000, transferred: 1000, delta: 1000, percent: 100 })
+      auto.emit('update-downloaded', { version: '0.1.84', releaseNotes: null })
+      return ['pending/Kettu-0.1.84-x64-setup.exe']
+    })
+
+    await updater.check()
+    await updater.download()
+    expect(sourcesTried).toEqual(['github'])
+  })
+
+  it('starts without the block map of the last download, which installer.exe need not match', async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'yuyu-updater-cache-'))
+    try {
+      for (const name of ['installer.exe', 'current.blockmap']) {
+        writeFileSync(join(cacheDir, name), name)
+      }
+      const { updater } = createUpdater({ cacheDir })
+      const auto = mockState.autoUpdater!
+      let found: string[] = []
+      auto.downloadUpdate.mockImplementationOnce(async () => {
+        found = readdirSync(cacheDir)
+        auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+        return ['pending/Kettu-0.1.82-x64-setup.exe']
+      })
+      await updater.check()
+      await updater.download()
+      expect(found).toEqual(['installer.exe'])
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  describe('moving between the sources of a download', () => {
+    const MB = 1024 * 1024
+    const TOTAL = 200 * MB
+
+    /** What a source gives in one second: bytes, none while it hangs, or what breaks the attempt. */
+    type Line = (second: number) => number | Error
+
+    const down = new Error('net::ERR_CONNECTION_RESET')
+    const hangs: Line = () => 0
+    const gives =
+      (bytes: number): Line =>
+      () =>
+        bytes
+
+    /** Downloads an update from sources that behave as told, second by second. */
+    async function play(lines: Record<string, Line>, source: 'auto' | 'github' = 'auto') {
+      const auto = mockState.autoUpdater!
+      const settings = makeSettings()
+      settings.updates.source = source
+      const states: ReturnType<InstanceType<typeof Updater>['getStatus']>['state'][] = []
+      const updater = new Updater({
+        appState: makeAppState(),
+        settings: () => settings,
+        platform: 'win32',
+        arch: 'x64',
+        requestRestart: () => true,
+        waitableSessions: async () => 0,
+        requestMove: () => false,
+        changed: ({ state }) => states.push(state),
+      })
+      auto.checkForUpdates.mockImplementationOnce(async () => {
+        const sources = [KETTU_SOURCE, CN_MIRROR_SOURCE, GITHUB_SOURCE]
+        mockState.checkedCallback?.(
+          new SourceRun(
+            sources.filter(({ id }) => lines[id]),
+            0,
+            15_000,
+          ),
+        )
+        auto.emit('update-available', {
+          version: '0.1.82',
+          files: [
+            { url: 'Kettu-0.1.82-arm64-setup.exe', sha512: 'abc', size: TOTAL },
+            { url: 'Kettu-0.1.82-x64-setup.exe', sha512: 'def', size: TOTAL },
+          ],
+          releaseNotes: null,
+        })
+        return { isUpdateAvailable: true, updateInfo: { version: '0.1.82', files: [] } }
+      })
+
+      const tried: string[] = []
+      const whole: boolean[] = []
+      // Kept between attempts, as the half-written file is.
+      let have = 0
+      let started = 0
+      auto.downloadUpdate.mockImplementation((token) => {
+        const { id } = mockState.downloadSourceCallback!()!
+        tried.push(id)
+        whole.push(auto.disableDifferentialDownload)
+        return new Promise<string[]>((resolve, reject) => {
+          const timer = setInterval(() => {
+            const given = lines[id]!((Date.now() - started) / 1000)
+            if (typeof given !== 'number') {
+              clearInterval(timer)
+              reject(given)
+              return
+            }
+            if (given === 0) return
+            const delta = Math.min(given, TOTAL - have)
+            have += delta
+            auto.emit('download-progress', {
+              total: TOTAL,
+              delta,
+              transferred: have,
+              percent: (have / TOTAL) * 100,
+              bytesPerSecond: given,
+            })
+            if (have < TOTAL) return
+            clearInterval(timer)
+            auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+            resolve(['pending/Kettu-0.1.82-x64-setup.exe'])
+          }, 1000)
+          token?.once('cancel', () => {
+            clearInterval(timer)
+            reject(new CancellationError())
+          })
+        })
+      })
+
+      const asked = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => {
+        throw down
+      })
+      Object.assign(auto.netSession, { fetch: asked })
+
+      await updater.check()
+      started = Date.now()
+      states.length = 0
+      let ended = false
+      const download = updater.download().finally(() => {
+        ended = true
+      })
+      await flushMicrotasks()
+      return {
+        updater,
+        tried,
+        whole,
+        asked,
+        states,
+        download,
+        seconds: () => (Date.now() - started) / 1000,
+        async toTheEnd() {
+          while (!ended) await vi.advanceTimersByTimeAsync(1000)
+          await download
+        },
+        async untilAsked() {
+          for (let i = 0; i < 300 && asked.mock.calls.length === 0; i++) {
+            await vi.advanceTimersByTimeAsync(1000)
+          }
+          expect(asked).toHaveBeenCalledTimes(1)
+        },
+        async chooseGitHub() {
+          settings.updates.source = 'github'
+          updater.settingsChanged(settings, new Set(['updates']))
+          await flushMicrotasks()
+        },
+      }
+    }
+
+    it('stays on a source that hangs for 20 s, without the user seeing any of it', async () => {
+      const { tried, states, toTheEnd } = await play({
+        kettu: (second) => (second >= 10 && second < 30 ? 0 : 10 * MB),
+        github: gives(10 * MB),
+      })
+      await toTheEnd()
+
+      expect(tried).toEqual(['kettu', 'kettu'])
+      const kinds = states.map(({ kind }) => kind)
+      expect(kinds.filter((kind, i) => kind !== kinds[i - 1])).toEqual([
+        'available',
+        'downloading',
+        'ready',
+      ])
+      const percents = states.flatMap((state) =>
+        state.kind === 'downloading' ? [state.percent] : [],
+      )
+      expect(percents).toEqual([...percents].sort((a, b) => a - b))
+    })
+
+    it('moves on once three more tries brought nothing, through every source to GitHub', async () => {
+      const { updater, tried, toTheEnd } = await play({
+        kettu: hangs,
+        'cn-mirror': () => down,
+        github: gives(10 * MB),
+      })
+      await toTheEnd()
+
+      expect(tried).toEqual([
+        ...Array<string>(4).fill('kettu'),
+        ...Array<string>(4).fill('cn-mirror'),
+        'github',
+      ])
+      expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
+    })
+
+    it('asks each source for the changed parts once, and after that for the whole installer', async () => {
+      // A download of the parts starts over each time, and one of the whole goes on where it stopped.
+      const { tried, whole, toTheEnd } = await play({
+        kettu: hangs,
+        github: (second) => (second > 80 && second < 100 ? down : 2 * MB),
+      })
+      await toTheEnd()
+
+      expect(tried.slice(0, 6)).toEqual([...Array<string>(4).fill('kettu'), 'github', 'github'])
+      expect(whole.slice(0, 6)).toEqual([false, true, true, true, false, true])
+      expect(whole.slice(6)).not.toContain(false)
+    })
+
+    it('goes back from a slow source once an earlier one answers for the same package', async () => {
+      const { tried, asked, seconds, toTheEnd } = await play({
+        kettu: (second) => (second > 10 && second < 160 ? down : 10 * MB),
+        // Fast enough for its first minute.
+        github: (second) => (second < 90 ? MB : 20 * 1024),
+      })
+      asked.mockImplementation(async () => {
+        if (seconds() < 160) throw down
+        return new Response('PK', { status: 206 })
+      })
+      await toTheEnd()
+
+      expect(tried).toEqual([...Array<string>(4).fill('kettu'), 'github', 'kettu'])
+      // After the first slow minute, and again a minute later.
+      expect(asked).toHaveBeenCalledTimes(2)
+      const [url, init] = asked.mock.calls[0]!
+      expect(url).toBe('https://download.kettu.sh/download/v0.1.82/Kettu-0.1.82-x64-setup.exe')
+      expect(new Headers(init.headers).get('range')).toBe('bytes=0-1')
+    })
+
+    it('stays on a slow source while the earlier one gives no bytes of the package', async () => {
+      const { updater, tried, asked } = await play({
+        kettu: () => down,
+        github: gives(20 * 1024),
+      })
+      // A sign-in page of the network answers with a page of its own, not with a part of the file.
+      asked.mockResolvedValueOnce(new Response('<html>', { status: 200 }))
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+
+      expect(tried).toEqual([...Array<string>(4).fill('kettu'), 'github'])
+      expect(asked.mock.calls.length).toBeGreaterThan(5)
+      expect(asked.mock.calls.length).toBeLessThan(10)
+      expect(updater.getStatus().state.kind).toBe('downloading')
+      updater.cancel('local')
+      await flushMicrotasks()
+    })
+
+    it('stops at once and for good when cancelled between two tries', async () => {
+      const { updater, tried, download } = await play({ kettu: hangs, github: gives(10 * MB) })
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(tried).toEqual(['kettu'])
+
+      updater.cancel('local')
+      await download
+      expect(updater.getStatus().state.kind).toBe('available')
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(tried).toEqual(['kettu'])
+    })
+
+    it('stops at once and for good when cancelled while an earlier source is asked', async () => {
+      const { updater, tried, asked, untilAsked, download } = await play({
+        kettu: () => down,
+        github: gives(20 * 1024),
+      })
+      asked.mockImplementation(() => new Promise(() => {}))
+      await untilAsked()
+
+      updater.cancel('local')
+      await download
+      expect(asked.mock.calls[0]![1].signal?.aborted).toBe(true)
+      expect(updater.getStatus().state.kind).toBe('available')
+      const before = [...tried]
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(tried).toEqual(before)
+      expect(asked).toHaveBeenCalledTimes(1)
+    })
+
+    it('goes on from GitHub at once when it is chosen between two tries', async () => {
+      const { updater, tried, asked, chooseGitHub } = await play({
+        kettu: hangs,
+        'cn-mirror': gives(10 * MB),
+        github: gives(20 * 1024),
+      })
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(tried).toEqual(['kettu'])
+
+      await chooseGitHub()
+      expect(tried).toEqual(['kettu', 'github'])
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(tried).toEqual(['kettu', 'github'])
+      expect(asked).not.toHaveBeenCalled()
+      updater.cancel('local')
+      await flushMicrotasks()
+    })
+
+    it('does not go back once GitHub is chosen while an earlier source is asked', async () => {
+      const { updater, tried, asked, untilAsked, chooseGitHub } = await play({
+        kettu: () => down,
+        github: gives(20 * 1024),
+      })
+      let answer: (response: Response) => void = () => {}
+      asked.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+      await untilAsked()
+
+      await chooseGitHub()
+      expect(asked.mock.calls[0]![1].signal?.aborted).toBe(true)
+      answer(new Response('PK', { status: 206 }))
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(tried.at(-1)).toBe('github')
+      expect(tried.filter((id) => id === 'github')).toHaveLength(1)
+      expect(asked).toHaveBeenCalledTimes(1)
+      updater.cancel('local')
+      await flushMicrotasks()
+    })
+
+    it('asks no other source for anything while only GitHub is chosen, however slow it is', async () => {
+      const { updater, tried, asked } = await play(
+        { kettu: gives(10 * MB), 'cn-mirror': gives(10 * MB), github: gives(20 * 1024) },
+        'github',
+      )
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+
+      expect(tried).toEqual(['github'])
+      expect(asked).not.toHaveBeenCalled()
+      updater.cancel('local')
+      await flushMicrotasks()
+    })
   })
 
   it('ignores late errors and late update-downloaded from an abandoned attempt after fallback source completes', async () => {
@@ -272,8 +641,9 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     const download = updater.download()
     await flushMicrotasks()
 
-    // Stall at 15 s + cancel-settle grace timeout at +5 s abandons attempt 1 and starts github fallback.
-    await vi.advanceTimersByTimeAsync(20_100)
+    // Stall at 15 s + cancel-settle grace timeout at +5 s abandons attempt 1, and attempt 2 follows
+    // 3 s later.
+    await vi.advanceTimersByTimeAsync(23_100)
     await flushMicrotasks()
     expect(auto.downloadUpdate).toHaveBeenCalledTimes(2)
     const fallbackPromise = auto.downloadPromise
@@ -339,6 +709,31 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
       version: '0.1.82',
       mode: 'install',
     })
+    expect(requestRestart).not.toHaveBeenCalled()
+  })
+
+  it('offers the update again when cancelled while the whole package is still being checked', async () => {
+    const { updater, requestRestart } = createUpdater()
+    const auto = mockState.autoUpdater!
+
+    // electron-updater no longer heeds a cancel here and goes on to report the update.
+    let checked!: () => void
+    auto.downloadUpdate.mockImplementationOnce(async () => {
+      auto.emit('download-progress', { total: 1000, transferred: 1000, delta: 1000, percent: 100 })
+      await new Promise<void>((resolve) => (checked = resolve))
+      auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+      return ['pending/Kettu-0.1.82-x64-setup.exe']
+    })
+
+    await updater.check()
+    const download = updater.download()
+    await flushMicrotasks()
+    updater.cancel('local')
+    checked()
+    await download
+
+    expect(updater.getStatus().state.kind).toBe('available')
+    expect(updater.getStatus().outcome?.kind).toBe('cancelled')
     expect(requestRestart).not.toHaveBeenCalled()
   })
 
@@ -478,10 +873,11 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     const download = updater.download()
     await flushMicrotasks()
 
-    // Stall + cancel grace abandons attempt 1, then attempt 2, then attempt 3 completes cleanly.
-    await vi.advanceTimersByTimeAsync(20_100)
+    // Stall + cancel grace abandons attempt 1, then 3 s later attempt 2, then 6 s later attempt 3
+    // completes cleanly.
+    await vi.advanceTimersByTimeAsync(23_100)
     await flushMicrotasks()
-    await vi.advanceTimersByTimeAsync(20_100)
+    await vi.advanceTimersByTimeAsync(26_100)
     await flushMicrotasks()
     await download
 
@@ -497,7 +893,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     vi.useRealTimers()
     pendingReleases[0]!('reject')
     pendingReleases[1]!('resolve')
-    await vi.waitFor(() => expect(internals.abandonedDownloads.size).toBe(0), { timeout: 5_000 })
+    await vi.waitFor(() => expect(internals.abandonedDownloads.size).toBe(0), { timeout: 10_000 })
     expect(internals.ignoreLateDownloadEvents).toBe(false)
     expect(renameCalled).toBe(1)
     expect(removeCalled).toBe(0)
@@ -542,6 +938,155 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(mockState.autoUpdater!.checkForUpdates).not.toHaveBeenCalled()
     expect(mockState.autoUpdater!.downloadUpdate).not.toHaveBeenCalled()
     expect(fetchReleaseNotes).not.toHaveBeenCalled()
+  })
+})
+
+describe('how often updates are checked by themselves', () => {
+  const HOUR = 60 * 60_000
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 22, 9, 0))
+    mockState.appEmitter?.removeAllListeners()
+    mockState.squirrel?.removeAllListeners()
+    mockState.autoUpdater = new FakeAutoUpdater()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function launch(
+    channel: 'stable' | 'beta',
+    stableCheck: AppState['stableCheck'] = null,
+    automatic: SettingsFile['updates']['automatic'] = 'notify',
+    skippedUpdate: string | null = null,
+  ) {
+    const settings = makeSettings()
+    let state = { ...makeAppState().get(), stableCheck, skippedUpdate }
+    const appState = {
+      get: () => state,
+      update: (changes: Partial<AppState>) => {
+        state = { ...state, ...changes }
+      },
+    } as unknown as AppStateStore
+    const updater = new Updater({
+      appState,
+      settings: () => ({ ...settings, updates: { ...settings.updates, channel, automatic } }),
+      platform: 'win32',
+      requestRestart: () => true,
+      waitableSessions: async () => 0,
+      requestMove: () => false,
+    })
+    updater.start()
+    await vi.advanceTimersByTimeAsync(30_000)
+    return {
+      updater,
+      appState,
+      checks: () => mockState.autoUpdater!.checkForUpdates.mock.calls.length,
+    }
+  }
+
+  it('checks once a day on Stable, and whenever the user asks', async () => {
+    const { updater, checks } = await launch('stable')
+    expect(checks()).toBe(1)
+    await vi.advanceTimersByTimeAsync(14 * HOUR)
+    expect(checks()).toBe(1)
+    await updater.check()
+    expect(checks()).toBe(2)
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(checks()).toBe(3)
+  })
+
+  it('tries again within the day when a check on Stable failed', async () => {
+    mockState.autoUpdater!.checkForUpdates.mockRejectedValueOnce(new Error('offline'))
+    const { checks } = await launch('stable')
+    expect(checks()).toBe(1)
+    await vi.advanceTimersByTimeAsync(3 * HOUR)
+    expect(checks()).toBe(2)
+  })
+
+  it('tries again within the day when the download by itself failed', async () => {
+    mockState.autoUpdater!.downloadUpdate.mockRejectedValue(new Error('offline'))
+    const { updater, checks } = await launch('stable', null, 'download')
+    expect(updater.getStatus().state.kind).toBe('available')
+    expect(checks()).toBe(1)
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(checks()).toBe(2)
+  })
+
+  it('does not check again at a launch that day, unless the update found is not installed', async () => {
+    const at = new Date(2026, 11, 22, 8, 0).getTime()
+    const installed = await launch('stable', { at, latest: '0.1.81' })
+    expect(installed.checks()).toBe(0)
+    expect(installed.updater.getStatus().state).toEqual({ kind: 'idle', checkedAt: at })
+
+    const waiting = await launch('stable', { at, latest: '0.1.82' })
+    expect(waiting.checks()).toBe(1)
+  })
+
+  function release(version: string): void {
+    mockState.autoUpdater!.checkForUpdates.mockImplementation(async () => {
+      mockState.autoUpdater!.emit('update-available', { version, files: [], releaseNotes: null })
+      return { isUpdateAvailable: true, updateInfo: { version, files: [] } }
+    })
+  }
+
+  it('neither offers nor downloads a skipped version by itself, but still says it is there', async () => {
+    const { updater } = await launch('stable', null, 'notify', '0.1.82')
+    const status = updater.getStatus()
+    expect(status.state).toMatchObject({ kind: 'available', version: '0.1.82' })
+    expect(isUpdateSilenced(status, '0.1.82')).toBe(true)
+    expect(shownSkippedVersion(status)).toBe('0.1.82')
+
+    const downloading = await launch('stable', null, 'download', '0.1.82')
+    expect(mockState.autoUpdater!.downloadUpdate).not.toHaveBeenCalled()
+    downloading.updater.skip(null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mockState.autoUpdater!.downloadUpdate).toHaveBeenCalledOnce()
+  })
+
+  it('reminds of a higher version the same day, as the skipped one was not the reminder', async () => {
+    const { updater, checks } = await launch('stable')
+    updater.skip('0.1.82')
+    release('0.1.83')
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(checks()).toBe(2)
+    const status = updater.getStatus()
+    expect(status.state).toMatchObject({ kind: 'available', version: '0.1.83' })
+    expect(isUpdateSilenced(status, '0.1.83')).toBe(false)
+    expect(shownSkippedVersion(status)).toBeNull()
+  })
+
+  it('does not take the version of another channel as skipped', async () => {
+    const { updater } = await launch('stable', null, 'notify', '0.1.82')
+    release('0.1.82-beta.1')
+    await updater.check()
+    expect(isUpdateSilenced(updater.getStatus(), '0.1.82-beta.1')).toBe(false)
+  })
+
+  it('stops skipping when asked to, and when the user updates to that version', async () => {
+    const { updater, appState } = await launch('stable')
+    updater.dismiss()
+    updater.skip('0.1.82')
+    expect(appState.get().skippedUpdate).toBe('0.1.82')
+    expect(isUpdateSilenced(updater.skip(null), '0.1.82')).toBe(false)
+
+    updater.skip('0.1.82')
+    void updater.download()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(appState.get().skippedUpdate).toBeNull()
+  })
+
+  it('forgets a skipped version once it runs that one or a later one', async () => {
+    const { appState } = await launch('stable', null, 'notify', '0.1.81')
+    expect(appState.get().skippedUpdate).toBeNull()
+  })
+
+  it('checks every ten minutes on Early access', async () => {
+    const { checks } = await launch('beta')
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(checks()).toBe(7)
   })
 })
 

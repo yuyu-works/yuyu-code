@@ -401,20 +401,12 @@ export struct HomeHostSectionHeader {
         .constraintSize({ minWidth: 8 });
 
       if (this.collapsed && this.group.waitingCount > 0) {
-        Row({ space: 5 }) {
-          Column()
-            .width(6.5)
-            .height(6.5)
-            .borderRadius(3.25)
-            .backgroundColor(this.palette.att);
-          Text(this.strings.homeWaitingCount.replace('{n}', String(this.group.waitingCount)))
-            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.att)
-            .maxLines(1);
-        }
-        .alignItems(VerticalAlign.Center)
-        .flexShrink(0);
+        Text(this.strings.homeWaitingCount.replace('{n}', String(this.group.waitingCount)))
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.att)
+          .maxLines(1)
+          .flexShrink(0);
       } else if (this.collapsed && this.group.runningCount > 0) {
         Row({ space: 5 }) {
           TurnDots({

@@ -53,6 +53,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
+import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -83,6 +84,7 @@ import com.anzhiyu.yuyucode.kit.model.UserEntry
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.plainText
+import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.text.DateFormat
 import java.util.Calendar
@@ -407,14 +409,15 @@ internal fun RemoteDelegationRow(
             targetSession?.status == SessionStatus.FAILED ||
             targetSession?.status == SessionStatus.AUTH_REQUIRED
         val stopped = reportedOutcome == "stopped"
-        val running = reportedOutcome == null && !failed && (
+        val background = targetSession?.takeIf { reportedOutcome == null && !failed && it.waitsForTasks }
+        val running = reportedOutcome == null && !failed && background == null && (
             targetSession?.status == SessionStatus.RUNNING ||
                 targetSession?.status == SessionStatus.AWAITING_PERMISSION ||
                 targetSession?.status == SessionStatus.STARTING ||
                 (targetSession == null && !hostOffline)
             )
         val done = reportedOutcome == "completed" || (
-            reportedOutcome == null && !failed && !running && (
+            reportedOutcome == null && !failed && !running && background == null && (
                 targetSession?.status == SessionStatus.READY ||
                     targetSession?.status == SessionStatus.CLOSED
                 )
@@ -497,6 +500,7 @@ internal fun RemoteDelegationRow(
                 stopped -> Text(text = YuyuStrings.t("Stopped"), style = YuyuType.tag, color = colors.ink3)
                 hostOffline && !done -> Text(text = YuyuStrings.t("Offline"), style = YuyuType.tag, color = colors.ink3)
                 running -> DotMatrix(size = 11.dp, color = colors.info, animated = true)
+                background != null -> BackgroundTasksMark(session = background, size = 11.dp)
                 done -> Text(text = YuyuStrings.t("Done"), style = YuyuType.tag, color = colors.ink3)
             }
             if (canOpen) {
@@ -1034,6 +1038,7 @@ internal fun StepCheckCard(
     tool: ToolEntry,
     modifier: Modifier = Modifier,
     showSpinner: Boolean = false,
+    formatText: (String) -> String = { it },
 ) {
     val colors = Palette.colors
     var showFeedback by remember(tool.id) { mutableStateOf(false) }
@@ -1061,8 +1066,8 @@ internal fun StepCheckCard(
     }
     val running = tool.status == ToolEntry.Status.IN_PROGRESS || tool.status == ToolEntry.Status.PENDING
 
-    val checkLines = remember(structuredObj, outcome, LocalLanguageVersion.current) {
-        parseStepCheckLines(structuredObj, outcome)
+    val checkLines = remember(structuredObj, outcome, formatText, LocalLanguageVersion.current) {
+        parseStepCheckLines(structuredObj, outcome, formatText)
     }
 
     val cardShape = RoundedCornerShape(14.dp)
@@ -1198,7 +1203,11 @@ internal fun StepCheckCard(
     }
 }
 
-private fun parseStepCheckLines(structured: JsonObject?, outcome: String?): List<Pair<Boolean, String>> {
+private fun parseStepCheckLines(
+    structured: JsonObject?,
+    outcome: String?,
+    formatText: (String) -> String = { it },
+): List<Pair<Boolean, String>> {
     val checks = structured?.get("checks") as? JsonArray ?: return emptyList()
     val out = ArrayList<Pair<Boolean, String>>()
     for (el in checks) {
@@ -1207,23 +1216,27 @@ private fun parseStepCheckLines(structured: JsonObject?, outcome: String?): List
         if (nested != null) {
             for (lineEl in nested) {
                 val lo = lineEl as? JsonObject ?: continue
-                parseOneCheckLine(lo, outcome)?.let { out.add(it) }
+                parseOneCheckLine(lo, outcome, formatText)?.let { out.add(it) }
             }
         } else {
-            parseOneCheckLine(obj, outcome)?.let { out.add(it) }
+            parseOneCheckLine(obj, outcome, formatText)?.let { out.add(it) }
         }
     }
     return out
 }
 
-private fun parseOneCheckLine(obj: JsonObject, outcome: String?): Pair<Boolean, String>? {
+private fun parseOneCheckLine(
+    obj: JsonObject,
+    outcome: String?,
+    formatText: (String) -> String = { it },
+): Pair<Boolean, String>? {
     val check = (obj["check"] as? JsonPrimitive)?.content ?: return null
     val ok = (obj["ok"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
     val detail = HostMessage.worded(
         text = (obj["detail"] as? JsonPrimitive)?.content,
         code = (obj["errorCode"] as? JsonPrimitive)?.content,
         params = obj["errorParams"] as? JsonObject,
-    )?.takeIf { it.isNotBlank() }
+    )?.takeIf { it.isNotBlank() }?.let(formatText)
     if (ok && (check == "step_open" || check == "step")) return null
     if (!ok && detail != null) return false to detail
     val label = when (check) {

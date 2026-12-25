@@ -899,4 +899,74 @@ class MobileContentParityTest {
             (YuyuLink.parse("kettu://provider/import?baseUrl=javascript:alert(1)") as YuyuLink.Invalid).reason,
         )
     }
+
+    @Test
+    fun `project_mcp decodes folderTrust and instructions flags cleanly`() {
+        val trust = decodeEntry(
+            """
+            {
+              "kind": "project_mcp",
+              "id": "pm-trust",
+              "servers": [],
+              "items": [],
+              "files": [],
+              "folderTrust": true,
+              "decision": null
+            }
+            """.trimIndent(),
+        ) as ThreadEntry.ProjectMcp
+        assertEquals(true, trust.entry.folderTrust)
+        assertNull(trust.entry.instructions)
+        assertTrue(trust.toPendingRequest() is ThreadRequest.ProjectMcp)
+
+        val instr = decodeEntry(
+            """
+            {
+              "kind": "project_mcp",
+              "id": "pm-instr",
+              "servers": [],
+              "files": ["AGENTS.md"],
+              "instructions": true,
+              "decision": null
+            }
+            """.trimIndent(),
+        ) as ThreadEntry.ProjectMcp
+        assertEquals(true, instr.entry.instructions)
+        assertNull(instr.entry.folderTrust)
+        assertEquals(listOf("AGENTS.md"), instr.entry.files)
+    }
+
+    @Test
+    fun `routine_change decodes readRoots and hold outside metadata`() {
+        val decoded = decodeEntry(
+            """
+            {
+              "kind": "routine_change",
+              "id": "rc-outside",
+              "action": "create",
+              "routineId": null,
+              "routine": {
+                "name": "Audit secrets",
+                "prompt": "Read and report",
+                "schedule": {"kind": "daily", "time": "09:00"},
+                "projectPath": "/work/app",
+                "readRoots": ["/Users/alice/.ssh", "/etc/hosts"],
+                "agentId": "claude-code",
+                "scope": {"level": "read", "web": false},
+                "timeLimitMinutes": 30,
+                "enabled": true
+              },
+              "before": null,
+              "sessions": null,
+              "hold": {"outside": true, "level": "read"},
+              "expiresAt": 999,
+              "outcome": null
+            }
+            """.trimIndent(),
+        ) as ThreadEntry.RoutineChange
+
+        assertEquals(listOf("/Users/alice/.ssh", "/etc/hosts"), decoded.entry.routine.readRoots)
+        assertEquals(true, decoded.entry.hold?.outside)
+        assertEquals("read", decoded.entry.hold?.level)
+    }
 }

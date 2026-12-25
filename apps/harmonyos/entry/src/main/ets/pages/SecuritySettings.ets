@@ -24,6 +24,7 @@ import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { YuyuType, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 
 export function securityOutcomeMessage(outcome: AuthAttemptOutcome, strings: YuyuStrings): string {
   switch (outcome) {
@@ -120,6 +121,36 @@ export struct SecuritySettings {
     this.busy = true;
     const promptTitle = next ? this.strings.secPromptEnable : this.strings.secPromptDisable;
     void securityLock.setEnabled(next, promptTitle).then((outcome: AuthAttemptOutcome): void => {
+      this.busy = false;
+      const msg = securityOutcomeMessage(outcome, this.strings);
+      if (msg.length > 0) {
+        this.toast(msg);
+      }
+    });
+  }
+
+  private handleTimeoutChange(ms: number): void {
+    if (this.busy || ms === this.security.timeoutMs) {
+      return;
+    }
+    this.busy = true;
+    const promptTitle = yuyuSecurityText(this.strings.language).promptChangeAutoLock;
+    void securityLock.setTimeoutMs(ms, promptTitle).then((outcome: AuthAttemptOutcome): void => {
+      this.busy = false;
+      const msg = securityOutcomeMessage(outcome, this.strings);
+      if (msg.length > 0) {
+        this.toast(msg);
+      }
+    });
+  }
+
+  private handlePinFallbackToggle(next: boolean): void {
+    if (this.busy || next === this.security.allowPinFallback) {
+      return;
+    }
+    this.busy = true;
+    const promptTitle = yuyuSecurityText(this.strings.language).promptChangePinFallback;
+    void securityLock.setAllowPinFallback(next, promptTitle).then((outcome: AuthAttemptOutcome): void => {
       this.busy = false;
       const msg = securityOutcomeMessage(outcome, this.strings);
       if (msg.length > 0) {
@@ -233,11 +264,15 @@ export struct SecuritySettings {
               }
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1);
-              Toggle({ type: ToggleType.Switch, isOn: this.security.allowPinFallback })
-                .selectedColor(this.palette.switchOn)
-                .onChange((on: boolean) => {
-                  securityLock.setAllowPinFallback(on);
-                });
+              // Keyed by rev so a cancelled verification snaps the Toggle back to ground truth.
+              ForEach([this.security.rev], (_rev: number) => {
+                Toggle({ type: ToggleType.Switch, isOn: this.security.allowPinFallback })
+                  .selectedColor(this.palette.switchOn)
+                  .enabled(!this.busy)
+                  .onChange((on: boolean) => {
+                    this.handlePinFallbackToggle(on);
+                  });
+              }, (rev: number) => `pin:${rev}:${this.security.allowPinFallback}`);
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 13, bottom: 13 });
@@ -361,8 +396,9 @@ export struct SecuritySettings {
         .backgroundColor(Color.Transparent)
       },
     })
+    .enabled(!this.busy)
     .onClick(() => {
-      securityLock.setTimeoutMs(ms);
+      this.handleTimeoutChange(ms);
     });
   }
 

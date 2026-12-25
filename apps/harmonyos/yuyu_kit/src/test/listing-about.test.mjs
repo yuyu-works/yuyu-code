@@ -48,3 +48,26 @@ test('a translated about alone leaves the names and lines the lists show as they
   const locales = { 'zh-CN': { about: '长介绍' }, zh: { name: '通知' } };
   assert.equal(kit.resolveMarketplaceLocalizedText('ntfy', '', kit.parseMarketplaceLocales({ locales }), 'zh-CN').title, '通知');
 });
+
+test('a Chinese listing with only an English locale keeps its Chinese name and description in Chinese', () => {
+  const locales = kit.parseMarketplaceLocales({
+    locales: {
+      en: {
+        name: 'Release Notes',
+        description: 'Summarize commits into release notes.',
+      },
+    },
+  });
+  assert.deepEqual(
+    kit.resolveMarketplaceLocalizedText('发布说明', '按提交整理发版说明。', locales, 'zh-CN'),
+    { title: '发布说明', description: '按提交整理发版说明。' },
+  );
+  assert.deepEqual(
+    kit.resolveMarketplaceLocalizedText('发布说明', '按提交整理发版说明。', locales, 'en'),
+    { title: 'Release Notes', description: 'Summarize commits into release notes.' },
+  );
+  assert.deepEqual(
+    kit.resolveMarketplaceLocalizedText('发布说明', '按提交整理发版说明。', locales, 'en-US'),
+    { title: 'Release Notes', description: 'Summarize commits into release notes.' },
+  );
+});

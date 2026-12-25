@@ -70,11 +70,24 @@ public struct WorkflowStep: Codable, Hashable, Sendable, Identifiable {
   public var tools: StepTools
 }
 
-/// A workflow's name, description and step names in another language.
+/// A workflow's name, description, step names and outcome names in another language.
 public struct WorkflowLocale: Codable, Hashable, Sendable {
   public var name: String?
   public var description: String?
   public var steps: [String: String]?
+  public var outcomes: [String: [String: String]]?
+
+  public init(
+    name: String? = nil,
+    description: String? = nil,
+    steps: [String: String]? = nil,
+    outcomes: [String: [String: String]]? = nil
+  ) {
+    self.name = name
+    self.description = description
+    self.steps = steps
+    self.outcomes = outcomes
+  }
 }
 
 public struct Workflow: Codable, Hashable, Sendable {
@@ -95,16 +108,30 @@ public struct Workflow: Codable, Hashable, Sendable {
     return outcome.to.contains { (stepIndex($0) ?? .max) <= at }
   }
 
+  /// The workflow's locale entry for `locale` in the desktop fallback order.
+  private func localeEntry(_ locale: String?) -> WorkflowLocale? {
+    guard let locale else { return nil }
+    return PluginText.pickLocale(locales, locale: locale)
+  }
+
   /// A step's name in `locale` when the workflow has one, else the file's own.
   public func stepName(_ stepId: String, locale: String? = nil) -> String {
-    if let locale, let own = locales[locale]?.steps?[stepId] { return own }
+    if let own = localeEntry(locale)?.steps?[stepId], !own.isEmpty { return own }
     return steps.first { $0.id == stepId }?.name ?? stepId
+  }
+
+  /// An outcome's name in `locale` when the workflow has one, else the file's own.
+  /// Only for showing it: reports, comparisons and answers keep the file's own name.
+  public func outcomeName(_ stepId: String, _ outcome: String, locale: String? = nil) -> String {
+    if let own = localeEntry(locale)?.outcomes?[stepId]?[outcome], !own.isEmpty { return own }
+    return outcome
   }
 
   /// The workflow's name and description in `locale`, falling back to the file's own.
   public func text(locale: String? = nil) -> (name: String, description: String) {
-    let own = locale.flatMap { locales[$0] }
-    return (own?.name ?? name, own?.description ?? description)
+    let own = localeEntry(locale)
+    let localizedName = own?.name.flatMap { $0.isEmpty ? nil : $0 }
+    return (localizedName ?? name, own?.description ?? description)
   }
 }
 
@@ -753,10 +780,13 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
   /// What it delivered so far: its pull requests, each step's latest document, then the files and
   /// links the steps reported; nil from an older host.
   public var deliverables: [TaskDeliveryEntry.Deliverable]?
+  /// Worktrees of its parallel branches that were not removed when it ended; nil when there are
+  /// none and from an older host.
+  public var keptWorktrees: [TaskKeptWorktree]?
 
   private enum Keys: String, CodingKey {
     case text, pace, paceReason, workflow, workflowHash, pins, notes, rounds, waiting, arrows, needs, from,
-      deliverables
+      deliverables, keptWorktrees
   }
 
   public init(from decoder: any Decoder) throws {
@@ -778,11 +808,56 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
     deliverables = try c.decodeIfPresent([JSONValue].self, forKey: .deliverables)?.compactMap {
       try? $0.decode(as: TaskDeliveryEntry.Deliverable.self)
     }
+    keptWorktrees = try c.decodeIfPresent([JSONValue].self, forKey: .keptWorktrees)?.compactMap {
+      try? $0.decode(as: TaskKeptWorktree.self)
+    }
   }
 
   public var id: String { summary.id }
 
   public subscript<T>(dynamicMember keyPath: KeyPath<TaskSummary, T>) -> T { summary[keyPath: keyPath] }
+}
+
+/// A parallel branch's worktree that an ended task left on disk, since it holds work.
+public struct TaskKeptWorktree: Decodable, Hashable, Sendable, Identifiable {
+  /// The parallel branch of the task, which names the worktree to the host.
+  public var lane: String
+  public var path: String
+  public var branch: String
+  public var holds: [WorktreeHold]
+
+  public var id: String { lane }
+
+  /// It could not be checked when the task ended, such as on a drive that is not there.
+  public var isUnchecked: Bool { holds.contains { $0.why == .unknown } }
+}
+
+/// Why a repository of a worktree stays on disk.
+public struct WorktreeHold: Decodable, Hashable, Sendable {
+  public enum Why: String, Decodable, Hashable, Sendable {
+    case uncommitted, unpushed, unknown, failed
+
+    public init(from decoder: any Decoder) throws {
+      self = Why(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+  }
+
+  public var repo: String
+  public var path: String
+  public var why: Why
+  /// The files or commits.
+  public var count: Int?
+  /// What Git said, with `failed`.
+  public var message: String?
+}
+
+/// What removing a task's worktree did.
+public struct TaskWorktreeRemoved: Decodable, Hashable, Sendable {
+  public var task: TaskView
+  /// What keeps the rest of it on disk, when not all of it could go.
+  public var kept: [WorktreeHold]?
+  /// The commits no branch has any more.
+  public var saved: [WorktreeSavedCommits]?
 }
 
 /// What starts a task, as New session or a suggestion card chose it.

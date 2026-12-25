@@ -125,6 +125,9 @@ export struct QuestionCard {
 
   private settledSummaryText(): string {
     const s = requestStrings(this.strings.language);
+    if (this.question.questionEnd === 'cancelled') return s.questionCancelled;
+    if (this.question.questionEnd === 'interrupted') return s.questionInterrupted;
+    if (this.question.questionEnd === 'replaced') return s.questionReplaced;
     if (this.question.resultKind === 'cancelled') return s.cancelled;
     if (this.question.resultKind === 'withdrawn') return s.withdrawn;
     const results = this.settledResults();
@@ -140,6 +143,11 @@ export struct QuestionCard {
     return s.answeredCount.replace('{done}', String(counts.answered)).replace('{total}', String(counts.total));
   }
 
+  private endedUnanswered(): boolean {
+    return this.question.questionEnd !== undefined ||
+      this.question.resultKind === 'cancelled' || this.question.resultKind === 'withdrawn';
+  }
+
   private headingText(): string {
     const s = requestStrings(this.strings.language);
     const agent = this.agentName.length > 0 ? this.agentName : (this.agentId.length > 0 ? this.agentId : 'Agent');
@@ -150,11 +158,11 @@ export struct QuestionCard {
     if (this.question.submitted) {
       Column({ space: 6 }) {
         RequestDoneLine({
-          icon: this.question.resultKind === 'cancelled' || this.question.resultKind === 'withdrawn'
+          icon: this.endedUnanswered()
             ? 'minus-circle'
             : (this.settledResults().length > 0 && questionSummaryCounts(this.settledResults()).answered === 0
               ? 'minus-circle' : 'check-circle'),
-          tone: this.question.resultKind === 'cancelled' || this.question.resultKind === 'withdrawn'
+          tone: this.endedUnanswered()
             ? 'muted'
             : (this.settledResults().length > 0 && questionSummaryCounts(this.settledResults()).answered === 0
               ? 'muted' : 'ok'),
@@ -167,6 +175,16 @@ export struct QuestionCard {
           textSizeIndex: this.textSizeIndex,
           onTrailingClick: (): void => { this.expandedSettled = !this.expandedSettled; },
         });
+
+        if (this.question.questionEnd !== undefined && this.question.prompt.length > 0) {
+          Text(this.question.prompt)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.threadFaint)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .padding({ left: 21 });
+        }
 
         if (this.expandedSettled && this.settledResults().length > 0) {
           Column({ space: 8 }) {

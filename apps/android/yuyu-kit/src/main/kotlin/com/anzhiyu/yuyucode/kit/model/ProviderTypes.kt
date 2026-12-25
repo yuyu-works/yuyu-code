@@ -454,7 +454,29 @@ data class ProviderPreset(
     val headers: Map<String, String>? = null,
     val balance: ProviderBalanceSpec? = null,
     val models: List<ProviderPresetModel> = emptyList(),
-)
+    val zhName: String? = null,
+    val description: String? = null,
+    val zhDescription: String? = null,
+    val modelKeywords: List<String>? = null,
+) {
+    /** Matches preset name, localized name, id, description, `modelKeywords`, or listed models. */
+    fun matchesSearch(query: String): Boolean {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return true
+        val fields = listOf(id, name, zhName.orEmpty(), description.orEmpty(), zhDescription.orEmpty())
+        if (fields.any { it.lowercase().contains(needle) }) return true
+        if (modelKeywords.orEmpty().any { raw ->
+                val kw = raw.trim().lowercase()
+                kw.isNotEmpty() && (kw.contains(needle) || needle.contains(kw))
+            }
+        ) {
+            return true
+        }
+        return models.any { model ->
+            model.id.lowercase().contains(needle) || model.name?.lowercase()?.contains(needle) == true
+        }
+    }
+}
 
 @Serializable
 data class ProviderPresetsState(
@@ -484,6 +506,7 @@ data class HostModelProvider(
     val budget: ProviderBudget? = null,
     val status: ProviderStatus = ProviderStatus(),
     val models: List<ProviderModel> = emptyList(),
+    val modelsPicked: Boolean? = null,
     val createdAt: Double = 0.0,
     val updatedAt: Double = 0.0,
 ) {
@@ -724,6 +747,24 @@ data class AgentProviderBinding(
     val subagentModel: String? = null,
     val contextWindow: Int? = null,
     val convert: Boolean? = null,
+) {
+    /** What is left out stays as the host has it. */
+    fun toJson(): JsonObject = buildJsonObject {
+        put("providerId", providerId)
+        if (mainModel.isNotEmpty()) put("mainModel", mainModel)
+        fastModel?.let { put("fastModel", it) }
+        subagentModel?.let { put("subagentModel", it) }
+        contextWindow?.let { put("contextWindow", it) }
+        convert?.let { put("convert", it) }
+    }
+}
+
+/** What turning a provider on or off for several agents came to. */
+data class ProviderAgentsChange(
+    /** The agents it worked for, with the providers they use now. */
+    val configs: Map<String, AgentProvidersConfig>,
+    /** The agents it did not work for, with the reason. */
+    val failures: Map<String, String>,
 )
 
 /** Default model/provider selection remembered for new sessions of an agent. */

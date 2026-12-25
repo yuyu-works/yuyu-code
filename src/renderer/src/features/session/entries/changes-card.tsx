@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
@@ -54,6 +56,7 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { relativePath } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName } from '@renderer/lib/platform'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore, useBotWorkReadOnly } from '@renderer/stores/bots'
 import { openDiff, openFile } from '@renderer/stores/files'
@@ -62,6 +65,7 @@ import { findProjectForRepoPath, repoPathBasename } from '@renderer/stores/proje
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry, useThreadsStore } from '@renderer/stores/threads'
+import { pageIsKept, useKeptPage, useKeptPageUnavailable } from '@renderer/stores/kept-page'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { turnChanges, type TurnChange } from '../turn-work'
 import {
@@ -79,9 +83,13 @@ import {
 import { changeRowMenuModel, isChangeDeleted, type ChangeRowMenuModel } from './change-row-menu'
 import { DiffBlock } from './diff-block'
 import { PANEL } from './helpers'
-import { TurnUndoDialog } from './turn-undo-dialog'
+import { ThemedChanges } from './themed-changes'
 import { cachedStats, diffsSettled, useDiffStats } from './use-diff-stats'
 import { rowGlide } from '@renderer/lib/row-glide'
+
+const TurnUndoDialog = lazySoon(() =>
+  import('./turn-undo-dialog').then((module) => ({ default: module.TurnUndoDialog })),
+)
 
 // A file with a Preview button is one row with it.
 const glideFiles = rowGlide(
@@ -162,6 +170,9 @@ export const ChangesCard = memo(function ChangesCard({
   className,
 }: ChangesCardProps) {
   const { t } = useTranslation('session')
+  const themed = useThemeComponent('thread.changes')
+  const kept = useKeptPage(sessionId)
+  const keptUnavailable = useKeptPageUnavailable(sessionId)
   const entries = useToolEntries(sessionId, toolIds)
   const sessionStatus = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.status)
   const changes = useMemo(() => turnChanges(entries), [entries])
@@ -325,6 +336,10 @@ export const ChangesCard = memo(function ChangesCard({
   )
   const orderedPaths = useMemo(() => ordered.map((change) => change.path), [ordered])
   const undone = undoneLocally || undoneFromEntries
+  const openUndo = (): void => {
+    if (pageIsKept(sessionId)) return
+    setUndoOpen(true)
+  }
   const busy =
     sessionStatus === 'running' ||
     sessionStatus === 'awaiting_permission' ||
@@ -386,8 +401,82 @@ export const ChangesCard = memo(function ChangesCard({
     })
   }
 
+  const dialog = !botWork && (
+    <PartBoundary>
+      <TurnUndoDialog
+        open={undoOpen && !kept}
+        onOpenChange={(open) => {
+          if (!kept) setUndoOpen(open)
+        }}
+        sessionId={sessionId}
+        projectPath={projectPath}
+        toolIds={toolIds}
+        onApplied={() => setUndoneLocally(true)}
+      />
+    </PartBoundary>
+  )
+  // What a theme's card has in either layout.
+  const drawn = {
+    files: changes.length,
+    totals,
+    undone,
+    open: cardOpen,
+    onToggle: () => setCardOpen((open) => !open),
+    undo: botWork
+      ? null
+      : {
+          label: undoLabel,
+          tip: undoTitle,
+          disabled: busy || undone || keptUnavailable,
+          onPress: openUndo,
+        },
+    listRef: glideFiles,
+    dialog,
+    className,
+  }
+
   if (grouping.grouped) {
-    return (
+    const groups = (
+      <div className="ks-changes__groups">
+        {grouping.groups.map((group) => {
+          const groupOpen = expandedGroups[group.key] === true
+          const groupCollapsed = collapsedGroups[group.key] === true
+          const actions = resolveTurnChangeGroupActions({
+            group,
+            projectPath,
+            projectGitRoot: root,
+            canCommitRepo,
+            isDeleted: deletedOf,
+            grouped: true,
+          })
+          return (
+            <ChangeGroupSection
+              key={group.key}
+              group={group}
+              sessionId={sessionId}
+              projectPath={projectPath}
+              settled={settled}
+              pages={pages}
+              groupOpen={groupOpen}
+              groupCollapsed={groupCollapsed}
+              onToggleAllShown={() =>
+                setExpandedGroups((prev) => ({ ...prev, [group.key]: !groupOpen }))
+              }
+              onToggleCollapsed={() =>
+                setCollapsedGroups((prev) => ({ ...prev, [group.key]: !groupCollapsed }))
+              }
+              primaryAction={actions.primary}
+              commitAction={actions.commit}
+              onPrimaryAction={runPrimaryAction}
+              onCommitAction={runCommitAction}
+              deletedOf={deletedOf}
+              page={page}
+            />
+          )
+        })}
+      </div>
+    )
+    const own = (
       <section
         aria-label={t('changes.label')}
         data-changes-grouped=""
@@ -425,11 +514,11 @@ export const ChangesCard = memo(function ChangesCard({
               <Button
                 variant="outline"
                 className="ks-btn"
-                disabled={busy || undone}
+                disabled={busy || undone || keptUnavailable}
                 aria-label={undoLabel}
                 title={undoTitle}
                 data-changes-undo=""
-                onClick={() => setUndoOpen(true)}
+                onClick={openUndo}
               >
                 <Icon icon={Undo02Icon} size={14} />
                 <span className="ks-btn__label">{undoLabel}</span>
@@ -440,58 +529,22 @@ export const ChangesCard = memo(function ChangesCard({
 
         <Collapsible open={cardOpen}>
           <CollapsibleContent className={PANEL} keepMounted={false} data-changes-body="">
-            <div className="ks-changes__groups">
-              {grouping.groups.map((group) => {
-                const groupOpen = expandedGroups[group.key] === true
-                const groupCollapsed = collapsedGroups[group.key] === true
-                const actions = resolveTurnChangeGroupActions({
-                  group,
-                  projectPath,
-                  projectGitRoot: root,
-                  canCommitRepo,
-                  isDeleted: deletedOf,
-                  grouped: true,
-                })
-                return (
-                  <ChangeGroupSection
-                    key={group.key}
-                    group={group}
-                    sessionId={sessionId}
-                    projectPath={projectPath}
-                    settled={settled}
-                    pages={pages}
-                    groupOpen={groupOpen}
-                    groupCollapsed={groupCollapsed}
-                    onToggleAllShown={() =>
-                      setExpandedGroups((prev) => ({ ...prev, [group.key]: !groupOpen }))
-                    }
-                    onToggleCollapsed={() =>
-                      setCollapsedGroups((prev) => ({ ...prev, [group.key]: !groupCollapsed }))
-                    }
-                    primaryAction={actions.primary}
-                    commitAction={actions.commit}
-                    onPrimaryAction={runPrimaryAction}
-                    onCommitAction={runCommitAction}
-                    deletedOf={deletedOf}
-                    page={page}
-                  />
-                )
-              })}
-            </div>
+            {groups}
           </CollapsibleContent>
         </Collapsible>
 
-        {!botWork && (
-          <TurnUndoDialog
-            open={undoOpen}
-            onOpenChange={setUndoOpen}
-            sessionId={sessionId}
-            projectPath={projectPath}
-            toolIds={toolIds}
-            onApplied={() => setUndoneLocally(true)}
-          />
-        )}
+        {dialog}
       </section>
+    )
+    if (!themed) return own
+    return (
+      <ThemedChanges
+        {...drawn}
+        of={themed}
+        repositories={grouping.repositoryCount}
+        list={groups}
+        fallback={own}
+      />
     )
   }
 
@@ -507,8 +560,39 @@ export const ChangesCard = memo(function ChangesCard({
   const hidden = ordered.length - SHOWN
   const primaryAction = singleActions.primary
   const commitAction = singleActions.commit
+  const list = (
+    <div className="ks-changes__list">
+      {(allShown ? ordered : ordered.slice(0, SHOWN)).map((change) => (
+        <ChangeRow
+          key={change.path}
+          sessionId={sessionId}
+          change={change}
+          projectPath={projectPath}
+          panelProjectPath={projectPath}
+          groupRoot={singleGroup.repoRoot}
+          contextPaths={orderedPaths}
+          local={local}
+          deleted={deletedOf(change, singleGroup.gitRoot)}
+          counting={!settled}
+          onPage={page(change)}
+          pages={pages}
+        />
+      ))}
+      {hidden > 0 && (
+        <button
+          type="button"
+          className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
+          aria-expanded={allShown}
+          onClick={() => setAllShown(!allShown)}
+        >
+          <Icon icon={ArrowDown01Icon} size={16} />
+          {allShown ? t('changes.fewer') : t('changes.more', { count: hidden })}
+        </button>
+      )}
+    </div>
+  )
 
-  return (
+  const own = (
     <section
       aria-label={t('changes.label')}
       data-changes-collapsed={cardOpen ? undefined : ''}
@@ -541,11 +625,11 @@ export const ChangesCard = memo(function ChangesCard({
             <Button
               variant="outline"
               className="ks-btn"
-              disabled={busy || undone}
+              disabled={busy || undone || keptUnavailable}
               aria-label={undoLabel}
               title={undoTitle}
               data-changes-undo=""
-              onClick={() => setUndoOpen(true)}
+              onClick={openUndo}
             >
               <Icon icon={Undo02Icon} size={14} />
               <span className="ks-btn__label">{undoLabel}</span>
@@ -582,48 +666,33 @@ export const ChangesCard = memo(function ChangesCard({
       </div>
       <Collapsible open={cardOpen}>
         <CollapsibleContent className={PANEL} keepMounted={false} data-changes-body="">
-          <div className="ks-changes__list">
-            {(allShown ? ordered : ordered.slice(0, SHOWN)).map((change) => (
-              <ChangeRow
-                key={change.path}
-                sessionId={sessionId}
-                change={change}
-                projectPath={projectPath}
-                panelProjectPath={projectPath}
-                groupRoot={singleGroup.repoRoot}
-                contextPaths={orderedPaths}
-                local={local}
-                deleted={deletedOf(change, singleGroup.gitRoot)}
-                counting={!settled}
-                onPage={page(change)}
-                pages={pages}
-              />
-            ))}
-            {hidden > 0 && (
-              <button
-                type="button"
-                className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
-                aria-expanded={allShown}
-                onClick={() => setAllShown(!allShown)}
-              >
-                <Icon icon={ArrowDown01Icon} size={16} />
-                {allShown ? t('changes.fewer') : t('changes.more', { count: hidden })}
-              </button>
-            )}
-          </div>
+          {list}
         </CollapsibleContent>
       </Collapsible>
-      {!botWork && (
-        <TurnUndoDialog
-          open={undoOpen}
-          onOpenChange={setUndoOpen}
-          sessionId={sessionId}
-          projectPath={projectPath}
-          toolIds={toolIds}
-          onApplied={() => setUndoneLocally(true)}
-        />
-      )}
+      {dialog}
     </section>
+  )
+  if (!themed) return own
+  const reviewLabel = t(primaryAction?.kind === 'diff' ? 'changes.review' : 'changes.openInFiles')
+  return (
+    <ThemedChanges
+      {...drawn}
+      of={themed}
+      review={
+        primaryAction && {
+          label: reviewLabel,
+          onPress: () => runPrimaryAction(primaryAction),
+        }
+      }
+      commit={
+        commitAction && {
+          label: t('changes.commit'),
+          onPress: () => runCommitAction(commitAction),
+        }
+      }
+      list={list}
+      fallback={own}
+    />
   )
 }, sameChangesCardProps)
 

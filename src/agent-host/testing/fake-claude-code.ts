@@ -37,6 +37,8 @@ export class FakeClaudeCode {
   private queue: UserInput[] = []
   private answered: string[] = []
   private readonly calls = new Map<string, Call>()
+  /** What of its queue tells of a command's end, by the uuid Claude Code gave it. */
+  private readonly notes = new Set<string>()
   private messages = 0
 
   constructor(sdk: FakeClaudeSdk) {
@@ -87,6 +89,32 @@ export class FakeClaudeCode {
     this.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [task] })
     this.emit({ type: 'system', subtype: 'task_started', tool_use_id: id, ...task })
     this.answerCall(id, 'Command running in background', false)
+  }
+
+  /** Such a command ends, and the model gets its output: in the turn, after the answer or alone. */
+  commandEnds(id: string, output: string): void {
+    const task_id = `task-${id}`
+    this.emit({ type: 'system', subtype: 'task_updated', task_id, patch: { status: 'completed' } })
+    this.emit({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id,
+      tool_use_id: id,
+      status: 'completed',
+      summary: output,
+      output_file: '',
+    })
+    this.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
+    const note: UserInput = {
+      type: 'user',
+      uuid: `note-${id}`,
+      message: { role: 'user', content: `<task-notification>${output}</task-notification>` },
+      parent_tool_use_id: null,
+      session_id: this.query.sessionId,
+    }
+    this.notes.add(note.uuid)
+    if (this.busy) this.queue.push(note)
+    else this.begin(note)
   }
 
   /** The model writes its answer, which ends what it was asked. */
@@ -142,7 +170,10 @@ export class FakeClaudeCode {
     else this.end('aborted_streaming')
   }
 
-  /** The model gets a message, which Claude Code echoes as it takes it up. */
+  /**
+   * The model gets a message, which Claude Code echoes as it takes it up. It says nothing of a
+   * command's output that it goes on with after an answer.
+   */
   private take(input: UserInput, starts = false): void {
     const { content } = input.message
     const text =
@@ -150,14 +181,17 @@ export class FakeClaudeCode {
         ? content
         : content.map((block) => ('text' in block ? String(block.text) : '')).join('')
     this.read.push(text)
-    this.answered.push(input.uuid)
+    const note = this.notes.has(input.uuid)
+    if (!note) this.answered.push(input.uuid)
     if (starts) this.emit({ type: 'system', subtype: 'init' })
+    if (note && starts) return
     this.emit({
       type: 'user',
       message: input.message,
       parent_tool_use_id: null,
       isReplay: true,
       uuid: input.uuid,
+      ...(note ? { origin: { kind: 'task-notification' } } : {}),
     })
   }
 

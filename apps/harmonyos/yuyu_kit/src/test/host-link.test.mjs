@@ -33,6 +33,7 @@ async function fixture(t, welcome = () => ({}), options = {}, peers) {
       let channel;
       round.deliver = bytes => frameHandler(bytes);
       round.send = value => channel.send({ kind: 'json', value });
+      round.sendBytes = (stream, data) => channel.send({ kind: 'bytes', stream, data });
       round.drop = () => closeHandler(1006);
       return {
         onFrame(handler) { frameHandler = handler; },
@@ -1052,4 +1053,180 @@ test('RD node excludes listed sponsor origins even when a peer advertises them a
     { rdAccess: { isSponsorOrigin: value => value === origin } });
   const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
   assert.deepEqual(binding.options.relayTargets, []);
+});
+
+
+test('resumed connection re-registers expectRawResponse and clears stale raw handlers on failed move reclaim', async t => {
+  // 1. Reconnect with resumed request: wire <= read must re-register expectRawResponse on the new connection.
+  {
+    const f = await fixture(t, round => round > 1 ? { resumed: { request: 1 } } : {});
+    const rawGot = [];
+    const req = f.link.send(
+      JSON.stringify({ type: 'request', id: 77, method: 'sessions.snapshot', params: { sessionId: 's1' } }),
+      undefined,
+      bytes => rawGot.push(Buffer.from(bytes).toString('utf8')),
+    );
+    await until(() => f.rounds[0].requests.length === 1);
+    assert.equal(f.rounds[0].requests[0].id, 1);
+
+    f.rounds[0].drop();
+    await until(() => f.connections.length === 2);
+
+    const payload = new Uint8Array(Buffer.from(JSON.stringify({ ok: 'resumed-raw' }), 'utf8'));
+    await f.rounds[1].send({ type: 'response.stream', id: 1, stream: 2, size: payload.length });
+    await f.rounds[1].sendBytes(2, payload);
+    await f.rounds[1].send({ type: 'stream.end', stream: 2 });
+    await req;
+
+    assert.deepEqual(rawGot, [JSON.stringify({ ok: 'resumed-raw' })]);
+    assert.deepEqual(f.received, []);
+  }
+
+  // 2. Failed move reclaiming original standby-capable connection: wire > read clears stale raw handler before resending.
+  {
+    const crypto = currentCryptoPrimitives();
+    const hostKey = await crypto.generateX25519KeyPair();
+    const key = await crypto.generateX25519KeyPair();
+    const id = encodeBase64Url(hostKey.publicKey);
+    const originA = 'https://a.example.test';
+    const originB = 'https://b.example.test';
+    const relay = { id: 'a'.repeat(26), urls: [originA, originB] };
+    const received = [];
+    const connections = [];
+    let allowDirect = false;
+    const dialedRounds = [];
+
+    const makeTransport = async (kind, shouldFailPromote) => {
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+      const round = { kind, requests: [], closed: false };
+      dialedRounds.push(round);
+      let frameHandler;
+      let closeHandler;
+      let channel;
+      round.send = value => channel.send({ kind: 'json', value });
+      round.sendBytes = (stream, data) => channel.send({ kind: 'bytes', stream, data });
+      round.drop = () => { round.closed = true; closeHandler?.(1006); };
+      return {
+        onFrame(h) { frameHandler = h; },
+        onClose(h) { closeHandler = h; },
+        close() { round.closed = true; },
+        async send(frame) {
+          if (round.closed) throw new Error('Transport closed');
+          if (!handshake.finished) {
+            await handshake.readMessage(frame);
+            const response = await handshake.writeMessage();
+            channel = new EncryptedChannel(await handshake.split(), {
+              write(bytes) { frameHandler?.(bytes); },
+              message(msg) {
+                if (msg.kind !== 'json') return;
+                const value = msg.value;
+                if (value.type === 'hello' || value.type === 'standby.promote') {
+                  if (shouldFailPromote && (value.resume !== undefined || value.type === 'standby.promote')) {
+                    round.drop();
+                    return;
+                  }
+                  const resumed = (value.resume !== undefined || value.type === 'standby.promote') ? { request: 1 } : undefined;
+                  void round.send({
+                    type: 'welcome',
+                    protocol: 4,
+                    features: ['bytes', 'standby'],
+                    resume: 'tok',
+                    host: { name: 'Desktop', platform: 'linux', version: '1' },
+                    device: { id: 'phone' },
+                    addresses: [{ host: '127.0.0.1', port: 1234 }],
+                    relay,
+                    ...(resumed ? { resumed } : {}),
+                  });
+                  return;
+                }
+                if (value.type === 'ping') {
+                  void round.send({ type: 'pong' });
+                  return;
+                }
+                if (value.type === 'request') {
+                  round.requests.push(value);
+                }
+              },
+              end() {},
+            });
+            frameHandler?.(response);
+            return;
+          }
+          await channel.receive(frame);
+        },
+      };
+    };
+
+    const link = new HostLink(
+      {
+        dialDirect: () => allowDirect ? makeTransport('direct', true) : Promise.reject(new Error('No direct')),
+        dialRelay: () => makeTransport('relay', false),
+      },
+      {
+        appVersion: '1',
+        osVersion: 'HarmonyOS',
+        device: { name: 'Phone', model: 'Test' },
+        resolveRelayEndpoints: () => [originA],
+      },
+      {
+        onState() {},
+        onConnected(host, resumed, deviceId) { connections.push({ host, resumed, deviceId }); },
+        onReceive(raw) { received.push(JSON.parse(raw)); },
+      },
+    );
+    t.after(() => link.close());
+
+    link.start({
+      id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
+      addresses: [{ host: '127.0.0.1', port: 1234 }], relay,
+    }, key);
+    await until(() => connections.length === 1);
+    const fromRound = dialedRounds.find(r => r.kind === 'relay' && !r.closed);
+    assert.ok(fromRound);
+
+    const raw1 = [];
+    const raw2 = [];
+    const p1 = link.send(
+      JSON.stringify({ type: 'request', id: 81, method: 'sessions.snapshot', params: { sessionId: 's1' } }),
+      undefined,
+      b => raw1.push(Buffer.from(b).toString('utf8')),
+    );
+    const p2 = link.send(
+      JSON.stringify({ type: 'request', id: 82, method: 'sessions.snapshot', params: { sessionId: 's2' } }),
+      undefined,
+      b => raw2.push(Buffer.from(b).toString('utf8')),
+    );
+    await until(() => fromRound.requests.length === 2);
+    assert.deepEqual(fromRound.requests.map(r => r.id), [1, 2]);
+
+    // Trigger a move to direct whose promote fails, forcing from.promote() reclaim with resumed.request = 1.
+    allowDirect = true;
+    const fromConn = link.connection;
+    const directRoutes = fromConn.routes(link.host, false).filter(r => r.kind === 'direct');
+    const directCandidate = link.makeConnection();
+    await directCandidate.prepare(link.host, key, directRoutes);
+    const moved = await link.move(fromConn, directCandidate, false);
+    assert.equal(moved, false);
+    await until(() => fromRound.requests.length === 3);
+
+    // Wire 2 (> read = 1) must have had its stale raw handler cleared on fromConn and resent as wire 3.
+    assert.equal(fromRound.requests[2].id, 3);
+    assert.equal(fromConn.downloads.hasRawResponse(2), false, 'stale wire 2 raw handler must be cleared on reclaim');
+    assert.equal(fromConn.downloads.hasRawResponse(1), true);
+    assert.equal(fromConn.downloads.hasRawResponse(3), true);
+
+    const b1 = new Uint8Array(Buffer.from(JSON.stringify({ s: 1 }), 'utf8'));
+    const b2 = new Uint8Array(Buffer.from(JSON.stringify({ s: 2 }), 'utf8'));
+    await fromRound.send({ type: 'response.stream', id: 1, stream: 2, size: b1.length });
+    await fromRound.sendBytes(2, b1);
+    await fromRound.send({ type: 'stream.end', stream: 2 });
+    await fromRound.send({ type: 'response.stream', id: 3, stream: 4, size: b2.length });
+    await fromRound.sendBytes(4, b2);
+    await fromRound.send({ type: 'stream.end', stream: 4 });
+    await Promise.all([p1, p2]);
+
+    assert.deepEqual(raw1, [JSON.stringify({ s: 1 })]);
+    assert.deepEqual(raw2, [JSON.stringify({ s: 2 })]);
+    assert.deepEqual(received, []);
+  }
 });

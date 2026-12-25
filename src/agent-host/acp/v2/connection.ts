@@ -340,6 +340,8 @@ interface SessionRunState {
   turn: number
   /** Canonical completion signature of the last observed non-bare idle snapshot. */
   lastIdleSignature: string | null
+  /** Whether a `state_update` listed the session's background work, its subagents among it. */
+  listsBackground: boolean
   /** Tool call IDs listed in the latest `state_update` that reported background work. */
   backgroundToolCalls: Set<string>
   /** The turn each tool call first appeared in, replayed history included. */
@@ -369,6 +371,7 @@ function newRunState(): SessionRunState {
     agentTurnStartedAt: null,
     turn: 0,
     lastIdleSignature: null,
+    listsBackground: false,
     backgroundToolCalls: new Set(),
     toolCallTurns: new Map(),
     echoedUserMessages: new Set(),
@@ -688,6 +691,8 @@ export class AcpV2Connection implements AgentConnection {
   private readonly cancelTraces = new Map<string, AcpV2CancelTrace>()
   private readonly acpMetrics: AcpMetrics
   private readonly unprompted = new Set<string>()
+  /** Every session, open or not, that got a prompt and has not listed its background work since. */
+  private readonly unlisted = new Set<string>()
   private readonly agyHidden = new Set<string>()
   private readonly agyDirtyHidden = new Set<string>()
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
@@ -976,7 +981,7 @@ export class AcpV2Connection implements AgentConnection {
           let answer
           try {
             answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-              askInCard(ctx.params, asked, signal, (message) =>
+              askInCard(ctx.params, asked, signal, this.version, (message) =>
                 hooks.log('info', message, { sessionId }),
               ),
             )
@@ -1113,6 +1118,7 @@ export class AcpV2Connection implements AgentConnection {
     this.connection = app.connect(this.tap(transport.stream))
     this.acpMetrics = new AcpMetrics({
       target: (id) => this.targets.get(id),
+      ...(hooks.requestLog ? { log: hooks.requestLog } : {}),
     })
     void this.connection.closed.then(() => {
       this.agyStreamRetry?.stop()
@@ -1316,6 +1322,7 @@ export class AcpV2Connection implements AgentConnection {
       terminals: this.terminals,
       echoedUserMessages: run.echoedUserMessages,
       ...(skills ? { skills } : {}),
+      ...(this.hooks.stackableCommands ? { stackable: this.hooks.stackableCommands } : {}),
     })
     if (
       this.agy &&
@@ -1433,6 +1440,10 @@ export class AcpV2Connection implements AgentConnection {
     if (!state) return
     const messageId = state.messageId
     const text = state.stripper.finish(mode)
+    const removed = state.stripper.takeRemovedTurns()
+    if (removed > 0) {
+      this.hooks.log('info', 'agy made-up user turns removed', { sessionId, count: removed })
+    }
     state.messageId = null
     if (text !== '' && target) this.emitStrippedAgyText(sessionId, target, text, messageId)
   }
@@ -1494,6 +1505,9 @@ export class AcpV2Connection implements AgentConnection {
               }
             } else {
               hasNonText = true
+              // Held text belongs before this block, not at the end of the message.
+              const held = state.stripper.flushBoundary()
+              if (held !== '') blocks.push({ type: 'text', text: held })
               blocks.push(block)
             }
           }
@@ -1639,7 +1653,7 @@ export class AcpV2Connection implements AgentConnection {
           SessionUpdate.isAgentMessageChunk(update) ||
           SessionUpdate.isAgentThoughtChunk(update)
         ) {
-          this.acpMetrics.onOutput(sessionId)
+          this.acpMetrics.onOutput(sessionId, SessionUpdate.isAgentThoughtChunk(update))
           this.agyStreamRetry?.onActivity(sessionId)
         } else if (SessionUpdate.isToolCallUpdate(update)) {
           const done =
@@ -1658,7 +1672,7 @@ export class AcpV2Connection implements AgentConnection {
           SessionUpdate.isUsageUpdate(update) &&
           (run.activePrompt || run.agentTurnActive)
         ) {
-          const call = codebuddyCallSpeed(update)
+          const call = codebuddyCallSpeed(update, this.acpMetrics.showedThought(sessionId))
           if (call) this.acpMetrics.onTimedCall(sessionId, call)
         }
       }
@@ -1716,6 +1730,8 @@ export class AcpV2Connection implements AgentConnection {
     // Sync tracked background tool calls and emit background work snapshot whenever reported.
     const background = (update as { background?: readonly unknown[] | null }).background
     if (Array.isArray(background)) {
+      run.listsBackground = true
+      this.unlisted.delete(sessionId)
       run.backgroundToolCalls.clear()
       for (const raw of background) {
         if (typeof raw !== 'object' || raw === null) continue
@@ -1971,7 +1987,12 @@ export class AcpV2Connection implements AgentConnection {
       patches: [],
       effects: [
         { kind: 'tasks', tasks },
-        { kind: 'backgroundRunning', running, listed: true },
+        {
+          kind: 'backgroundRunning',
+          running,
+          listed: true,
+          ...(items.length > tasks.length ? { unnamed: true } : {}),
+        },
       ],
     })
   }
@@ -2042,6 +2063,10 @@ export class AcpV2Connection implements AgentConnection {
 
   get reportsBack(): boolean {
     return true
+  }
+
+  mayRunUntoldSubagents(sessionId: string): boolean {
+    return this.unlisted.has(sessionId)
   }
 
   close(): void {
@@ -2789,7 +2814,10 @@ export class AcpV2Connection implements AgentConnection {
       if (sameSkillNameSet(entry.skills, names)) continue
       if (this.agySkillCwdOf(id) !== cwd) continue
       entry.skills = names
-      this.applySetupCommands(id, mapV2Commands(entry.commands, names))
+      this.applySetupCommands(
+        id,
+        mapV2Commands(entry.commands, names, this.hooks.stackableCommands),
+      )
     }
   }
 
@@ -2858,7 +2886,10 @@ export class AcpV2Connection implements AgentConnection {
         this.agyRawCommands.delete(sessionId)
       }
     }
-    this.applySetupCommands(sessionId, mapV2Commands(availableCommands, skills))
+    this.applySetupCommands(
+      sessionId,
+      mapV2Commands(availableCommands, skills, this.hooks.stackableCommands),
+    )
   }
 
   private applySetupCommands(sessionId: string, commands: SlashCommand[]): void {
@@ -3530,6 +3561,7 @@ export class AcpV2Connection implements AgentConnection {
     }
     run.agyTurnNotice = null
     run.activePrompt = active
+    if (!run.listsBackground) this.unlisted.add(sessionId)
 
     try {
       const response = await this.call(() =>

@@ -309,6 +309,7 @@ class TaskScreenStateStore(
  */
 internal object TaskTimelineKeys {
     const val BRIEF = "section:brief"
+    const val KEPT_WORKTREES = "section:kept_worktrees"
     const val DELIVERABLES = "section:deliverables"
     const val STEPS_HEAD = "section:steps_head"
     const val NOTES_HEAD = "section:notes_head"
@@ -324,6 +325,9 @@ internal object TaskTimelineKeys {
      */
     fun allKeysFor(view: TaskView): List<String> = buildList {
         add(BRIEF)
+        if (view.keptWorktrees.orEmpty().isNotEmpty()) {
+            add(KEPT_WORKTREES)
+        }
         if (view.deliverables.orEmpty().isNotEmpty()) {
             add(DELIVERABLES)
         }
@@ -348,7 +352,7 @@ internal object TaskTimelineKeys {
  *   when notes exist or [TimelineInitialScrollTarget.Top] when nothing has started yet.
  *
  * Item indices mirror `TaskTimelineContent`'s `LazyColumn` order:
- * `0: brief`, optional `deliverables`, `steps_head`, then `view.workflow.steps`.
+ * `0: brief`, optional `kept_worktrees` and `deliverables`, `steps_head`, then `view.workflow.steps`.
  */
 internal fun resolveInitialTimelineScrollTarget(view: TaskView): TimelineInitialScrollTarget {
     if (view.status != TaskStatus.RUNNING) {
@@ -356,7 +360,9 @@ internal fun resolveInitialTimelineScrollTarget(view: TaskView): TimelineInitial
     }
 
     val steps = view.workflow.steps
-    val stepsStartIndex = 2 + if (view.deliverables.orEmpty().isNotEmpty()) 1 else 0
+    val stepsStartIndex = 2 +
+        (if (view.keptWorktrees.orEmpty().isNotEmpty()) 1 else 0) +
+        (if (view.deliverables.orEmpty().isNotEmpty()) 1 else 0)
     if (steps.isEmpty()) {
         return if (view.notes.isNotEmpty()) {
             TimelineInitialScrollTarget.Bottom

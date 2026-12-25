@@ -24,6 +24,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -67,14 +68,20 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarOpen
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarToggle
 import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
+import com.anzhiyu.yuyucode.android.ui.requests.answerable
 import com.anzhiyu.yuyucode.android.ui.requests.rememberGlobalWaitingEntries
 import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
 import com.anzhiyu.yuyucode.android.ui.teams.teamsOn
@@ -213,9 +220,18 @@ fun OverviewScreen(
         groupOverviewDecisions(filteredReviewItems) { it.group }
     }
 
-    val liveJobs = remember(scopedHostPairs, requestSnapshot.routinesByHost) {
-        buildOverviewLiveJobs(scopedHostPairs, requestSnapshot.routinesByHost)
+    val allHostPairs = remember(ui.hosts, allHostStates) {
+        ui.hosts.mapNotNull { host -> allHostStates[host.id]?.let { host to it } }
     }
+    val liveJobs = remember(scopedHostPairs, allHostPairs, effectiveHostFilter, requestSnapshot.routinesByHost) {
+        buildOverviewLiveJobs(
+            scopedHosts = scopedHostPairs,
+            routinesByHost = requestSnapshot.routinesByHost,
+            allHosts = allHostPairs,
+            hostFilter = effectiveHostFilter,
+        )
+    }
+    val runningJobsCount = remember(liveJobs) { runningLiveJobs(liveJobs).size }
     val teams = app.teamsOn(ui.activeInstance)?.teams.orEmpty()
     val resolvedEntries = remember(scopedHostPairs, inboxState, recentDoneBlocking, effectiveHostFilter, teams) {
         buildOverviewResolvedEntries(scopedHostPairs, inboxState, recentDoneBlocking, effectiveHostFilter, teams)
@@ -312,11 +328,15 @@ fun OverviewScreen(
         message: String,
         actionLabel: String? = null,
         onAction: (suspend () -> Unit)? = null,
+        duration: SnackbarDuration = SnackbarDuration.Short,
+        withDismissAction: Boolean = false,
     ) {
         snackbarController.show(
             message = message,
             actionLabel = actionLabel,
             onAction = onAction,
+            duration = duration,
+            withDismissAction = withDismissAction,
         )
     }
 
@@ -385,18 +405,18 @@ fun OverviewScreen(
     // Dynamic subtitle status summary for the left-aligned App Bar
     val subtitleText = remember(
         reviewCounts.total,
-        liveJobs.size,
+        runningJobsCount,
         effectiveHostFilter,
         scopedHostPairs,
         langVersion,
     ) {
         val status = when {
-            reviewCounts.total > 0 && liveJobs.isNotEmpty() ->
-                YuyuStrings.tf("%lld to review · %lld running", reviewCounts.total.toLong(), liveJobs.size.toLong())
+            reviewCounts.total > 0 && runningJobsCount > 0 ->
+                YuyuStrings.tf("%lld to review · %lld running", reviewCounts.total.toLong(), runningJobsCount.toLong())
             reviewCounts.total > 0 ->
                 YuyuStrings.tf("%lld to review", reviewCounts.total.toLong())
-            liveJobs.isNotEmpty() ->
-                YuyuStrings.tf("%lld running (overview)", liveJobs.size.toLong())
+            runningJobsCount > 0 ->
+                YuyuStrings.tf("%lld running (overview)", runningJobsCount.toLong())
             else -> YuyuStrings.t("All clear and quiet")
         }
         val scopedHostName = if (effectiveHostFilter != null) scopedHostPairs.firstOrNull()?.second?.name else null
@@ -421,24 +441,47 @@ fun OverviewScreen(
             }
         }
 
+        // Another filter is the user's own move, so it starts afresh.
+        val stagePause = remember(reviewFilter, effectiveHostFilter) { AnswerPause() }
+        val stageShown = tab == OverviewTab.REVIEW && (isWide || phoneStageOpen)
+        stagePause.show(
+            item = selectedItem?.takeIf { stageShown }?.answerable(),
+            waiting = orderedVisibleReview.map { it.key },
+        )
+        val pauseView = stagePause.view()
+        // While rows are being picked, one that goes moves the rest under the finger.
+        val rowsPause = remember(reviewFilter, effectiveHostFilter) { AnswerPause() }
+        rowsPause.watch(orderedVisibleReview.map { it.answerable() })
+
         // Full-screen pushed Decision Stage on phones when an item is tapped
         if (!isWide && tab == OverviewTab.REVIEW && phoneStageOpen && selectedItem != null) {
-            OverviewDecisionStage(
-                app = app,
-                item = selectedItem,
-                currentIndex = selectedIndex,
-                totalCount = orderedVisibleReview.size,
-                embeddedInSplit = false,
-                allHostStates = allHostStates,
-                outputsByHost = outputsByHost,
-                answersByHost = answersByHost,
-                requestSnapshot = requestSnapshot,
-                nowMs = nowMs,
-                onBack = { phoneStageOpen = false },
-                onStep = stepSelectedItem,
-                onNavigate = onNavigate,
-                onShowToast = { msg, undoLabel, onUndo -> showOverviewSnackbar(msg, undoLabel, onUndo) },
-            )
+            AnswerPauseScope(pauseView) {
+                OverviewDecisionStage(
+                    app = app,
+                    item = selectedItem,
+                    currentIndex = selectedIndex,
+                    totalCount = orderedVisibleReview.size,
+                    embeddedInSplit = false,
+                    allHostStates = allHostStates,
+                    outputsByHost = outputsByHost,
+                    answersByHost = answersByHost,
+                    requestSnapshot = requestSnapshot,
+                    nowMs = nowMs,
+                    onBack = { phoneStageOpen = false },
+                    onStep = stepSelectedItem,
+                    onNavigate = onNavigate,
+                    onShowToast = { msg, undoLabel, onUndo -> showOverviewSnackbar(msg, undoLabel, onUndo) },
+                    onShowNoteFailure = { msg, actionLabel, onAction ->
+                        showOverviewSnackbar(
+                            msg,
+                            actionLabel,
+                            onAction,
+                            duration = SnackbarDuration.Indefinite,
+                            withDismissAction = true,
+                        )
+                    },
+                )
+            }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
                 // 1. Left-aligned native App Bar + subtitle summary + ⋮ More menu
@@ -495,11 +538,7 @@ fun OverviewScreen(
                 )
 
                 // 2. Native 3-segment control (`Needs review / Panorama / Resolved`)
-                val reviewTabLabel = if (reviewCounts.total > 0) {
-                    "${YuyuStrings.t("Needs review (overview)")} (${reviewCounts.total})"
-                } else {
-                    YuyuStrings.t("Needs review (overview)")
-                }
+                val reviewTabLabel = YuyuStrings.t("Needs review (overview)")
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -590,7 +629,7 @@ fun OverviewScreen(
                                         requestSnapshot = requestSnapshot,
                                         showHostInRows = showHostInRows,
                                         nowMs = nowMs,
-                                        runningJobsCount = liveJobs.size,
+                                        runningJobsCount = runningJobsCount,
                                         showFloatingPanoramaFooter = false,
                                         onGoToPanorama = {
                                             tab = OverviewTab.PANORAMA
@@ -598,7 +637,8 @@ fun OverviewScreen(
                                         },
                                         modifier = Modifier
                                             .width(356.dp)
-                                            .fillMaxHeight(),
+                                            .fillMaxHeight()
+                                            .dropsPausedTaps(rowsPause.takeIf { selecting }),
                                     )
                                     VerticalDivider(thickness = 0.5.dp, color = colors.line)
                                     Box(
@@ -607,22 +647,33 @@ fun OverviewScreen(
                                             .fillMaxHeight(),
                                     ) {
                                         if (selectedItem != null) {
-                                            OverviewDecisionStage(
-                                                app = app,
-                                                item = selectedItem,
-                                                currentIndex = selectedIndex,
-                                                totalCount = orderedVisibleReview.size,
-                                                embeddedInSplit = true,
-                                                allHostStates = allHostStates,
-                                                outputsByHost = outputsByHost,
-                                                answersByHost = answersByHost,
-                                                requestSnapshot = requestSnapshot,
-                                                nowMs = nowMs,
-                                                onBack = {},
-                                                onStep = stepSelectedItem,
-                                                onNavigate = onNavigate,
-                                                onShowToast = { msg, undoLabel, onUndo -> showOverviewSnackbar(msg, undoLabel, onUndo) },
-                                            )
+                                            AnswerPauseScope(pauseView) {
+                                                OverviewDecisionStage(
+                                                    app = app,
+                                                    item = selectedItem,
+                                                    currentIndex = selectedIndex,
+                                                    totalCount = orderedVisibleReview.size,
+                                                    embeddedInSplit = true,
+                                                    allHostStates = allHostStates,
+                                                    outputsByHost = outputsByHost,
+                                                    answersByHost = answersByHost,
+                                                    requestSnapshot = requestSnapshot,
+                                                    nowMs = nowMs,
+                                                    onBack = {},
+                                                    onStep = stepSelectedItem,
+                                                    onNavigate = onNavigate,
+                                                    onShowToast = { msg, undoLabel, onUndo -> showOverviewSnackbar(msg, undoLabel, onUndo) },
+                                                    onShowNoteFailure = { msg, actionLabel, onAction ->
+                                                        showOverviewSnackbar(
+                                                            msg,
+                                                            actionLabel,
+                                                            onAction,
+                                                            duration = SnackbarDuration.Indefinite,
+                                                            withDismissAction = true,
+                                                        )
+                                                    },
+                                                )
+                                            }
                                         } else {
                                             Box(
                                                 modifier = Modifier
@@ -670,12 +721,13 @@ fun OverviewScreen(
                                     requestSnapshot = requestSnapshot,
                                     showHostInRows = showHostInRows,
                                     nowMs = nowMs,
-                                    runningJobsCount = liveJobs.size,
+                                    runningJobsCount = runningJobsCount,
                                     showFloatingPanoramaFooter = true,
                                     onGoToPanorama = {
                                         tab = OverviewTab.PANORAMA
                                         tabLocked = true
                                     },
+                                    modifier = Modifier.dropsPausedTaps(rowsPause.takeIf { selecting }),
                                 )
                             }
                         }
@@ -765,6 +817,13 @@ fun OverviewScreen(
             )
         }
     }
+}
+
+/** The item as a page that can answer it sees it. */
+private fun OverviewReviewItem.answerable(): AnswerableItem = when (this) {
+    is OverviewReviewItem.Blocking -> entry.answerable(id = key)
+    is OverviewReviewItem.BotWorktreeDelivery -> AnswerableItem(key) { host.answers.wasGivenHere(request.id) }
+    is OverviewReviewItem.InboxMessage -> AnswerableItem(key) { host.answers.wasGivenHere(key) }
 }
 
 /**

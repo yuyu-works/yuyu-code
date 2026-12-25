@@ -232,6 +232,8 @@ export function BreakdownCard({
     [donutLines],
   )
   const noSplit = grouping === 'type' && counted
+  // A turn counts for each of its models, so theirs can add up to more than there were.
+  const shared = grouping === 'model' && kind === 'turns' && total > facts.parts.turns
   const cache = fromCache(facts.parts)
   const tokensTotal = facts.tokens
   const spent = costsOf([facts.parts], currencies)
@@ -343,9 +345,15 @@ export function BreakdownCard({
             <div className="k-u-bd__sum">
               <strong
                 className="k-num"
-                title={grouping === 'type' || kind !== 'cost' ? exactCount(total) : undefined}
+                title={
+                  grouping === 'type' || kind !== 'cost'
+                    ? exactCount(shared ? facts.parts.turns : total)
+                    : undefined
+                }
               >
-                {grouping === 'type' ? formatCount(total) : format(total)}
+                {grouping === 'type'
+                  ? formatCount(total)
+                  : format(shared ? facts.parts.turns : total)}
               </strong>
               <span>
                 {grouping === 'type'
@@ -431,6 +439,7 @@ export function BreakdownCard({
               </button>
             )}
           </div>
+          {shared && <p className="k-u-bd__note">{t('breakdown.sharedTurns')}</p>}
           {canExpand && (
             <button
               type="button"

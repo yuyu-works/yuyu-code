@@ -10,6 +10,7 @@ import { errorMessage, hostAt } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { openMarketplace } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSessionHost } from './session-host'
 
 /**
@@ -31,6 +32,7 @@ export function WorkflowApprovedNotice({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const kept = useKeptPage(sessionId)
   const { hostId } = useSessionHost(sessionId)
   const library = useHostWorkflows(hostId)
   const [busy, setBusy] = useState(false)
@@ -39,6 +41,7 @@ export function WorkflowApprovedNotice({
   const gone =
     library.loaded && !library.error && !library.entries.some((entry) => entry.id === workflow.id)
   const undo = () => {
+    if (pageIsKept(sessionId)) return
     setBusy(true)
     setError(null)
     hostAt(hostId, 'workflows.remove', { workflowId: workflow.id })
@@ -69,7 +72,7 @@ export function WorkflowApprovedNotice({
           className={cn('flex gap-1.5', hasDetail ? 'top-2' : 'top-1/2 -translate-y-1/2')}
         >
           {workflow.saved && (
-            <Button size="xs" variant="ghost" disabled={busy} onClick={undo}>
+            <Button size="xs" variant="ghost" disabled={kept || busy} onClick={undo}>
               {t('thread.undoWorkflow')}
             </Button>
           )}

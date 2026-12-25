@@ -126,6 +126,7 @@ export function startTerminalHost(
     server = new PortServer(
       {
         'terminals.create': (port, params) => terminals.create(port, params),
+        'terminals.signIn': (port, params) => terminals.signIn(port, params),
         'terminals.list': (_, params) => terminals.list(params.projectPath),
         'terminals.assign': (_, params) => terminals.assign(params.projectPath, params.sessionId),
         'terminals.attach': (port, params) => terminals.attach(port, params.id),
@@ -192,6 +193,9 @@ export function startTerminalHost(
         break
       case 'terminal-host:projects':
         projects?.set(message.paths)
+        break
+      case 'terminal-host:project-moves':
+        manager?.projectsMoved(message.moves)
         break
       case 'terminal-host:sessions-ended':
         manager?.endSessions(message.sessionIds)

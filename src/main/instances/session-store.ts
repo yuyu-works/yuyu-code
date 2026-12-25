@@ -2,8 +2,10 @@
 // key that proves its requests, and whose and which server's it is. One record per server,
 // encrypted by the system's keychain and replaced as a whole.
 
-import { rm } from 'node:fs/promises'
+import { readdir, rm } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import type { SavedInstanceRecord } from '@shared/instances'
+import { TEMPORARY_NAME } from '../atomic-write'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { describeError, type Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
@@ -154,7 +156,7 @@ export class SessionStore {
   private async removeFiles(storageKey: string): Promise<void> {
     const path = this.path(storageKey)
     // A write cut short leaves its temporary file, which holds the same secrets.
-    for (const file of [path, `${path}.tmp`]) {
+    for (const file of [path, `${path}.tmp`, ...(await this.cutShort(path))]) {
       for (let attempt = 1; ; attempt++) {
         try {
           await rm(file, { force: true })
@@ -167,6 +169,21 @@ export class SessionStore {
           await new Promise((resolve) => setTimeout(resolve, 20 * attempt))
         }
       }
+    }
+  }
+
+  /** The temporary files of writes that never finished; earlier versions named them `<file>.tmp`. */
+  private async cutShort(path: string): Promise<string[]> {
+    const [folder, file] = [dirname(path), basename(path)]
+    try {
+      return (await readdir(folder))
+        .filter((name) => name !== file && name.replace(TEMPORARY_NAME, '') === file)
+        .map((name) => join(folder, name))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.options.log.warn(`Could not look for old company sign-ins: ${describeError(error)}`)
+      }
+      return []
     }
   }
 }

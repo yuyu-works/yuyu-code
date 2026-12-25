@@ -69,6 +69,8 @@ struct YuyuCodeApp: App {
             .tint(Palette.control)
             .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
             .onAppear { themeStore.syncWindowScenes() }
+        } else if CardGallery.isOn {
+          CardGallery()
         } else if UserDefaults.standard.bool(forKey: "KettuGallery") {
           KitGallery()
             .environment(themeStore)

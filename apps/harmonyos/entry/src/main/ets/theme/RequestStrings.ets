@@ -53,6 +53,17 @@ export interface RequestStrings {
   batchOfflineError: string;
   batchFailedError: string;
   waitingForYou: string;
+  targetCommand: string;
+  targetFile: string;
+  targetFiles: string;
+  targetAddress: string;
+  targetTool: string;
+  targetInput: string;
+  targetShowAll: string;
+  /** Stands where Allow would, while not all of a request is shown. */
+  targetOpen: string;
+  allowUnseenBody: string;
+  allowAnyway: string;
   autoDenyIn: string;
   closesIn: string;
   requestOf: string;
@@ -117,6 +128,9 @@ export interface RequestStrings {
   showAnswers: string;
   hideAnswers: string;
   secretHidden: string;
+  questionCancelled: string;
+  questionInterrupted: string;
+  questionReplaced: string;
 
   // MCP Elicitation
   asksForInput: string;
@@ -486,6 +500,16 @@ const EN: RequestStrings = {
   batchOfflineError: 'Computer is offline',
   batchFailedError: 'Failed to send response',
   waitingForYou: 'Waiting for your answer',
+  targetCommand: 'Command',
+  targetFile: 'File',
+  targetFiles: '{n} files',
+  targetAddress: 'Address',
+  targetTool: 'Tool',
+  targetInput: 'Input',
+  targetOpen: 'Open to read all of it',
+  allowUnseenBody: 'You can\'t see what it will do.',
+  allowAnyway: 'Allow anyway',
+  targetShowAll: 'Not all of it is shown. Show all (lines: {lines}, characters: {n})',
   autoDenyIn: 'Auto-deny in {time}',
   closesIn: 'Closes in {time}',
   requestOf: '{index} of {total}',
@@ -547,6 +571,9 @@ const EN: RequestStrings = {
   showAnswers: 'Show answers',
   hideAnswers: 'Hide answers',
   secretHidden: 'Secret answer (not saved)',
+  questionCancelled: 'You cancelled this question',
+  questionInterrupted: 'Interrupted: the agent or Yuyu Code stopped before an answer',
+  questionReplaced: 'Replaced by a new message',
 
   asksForInput: '{server} asks for input',
   openPage: 'Open page',
@@ -898,6 +925,16 @@ const ZH: RequestStrings = {
   batchOfflineError: '电脑当前离线',
   batchFailedError: '发送回复失败',
   waitingForYou: '等待你的确认',
+  targetCommand: '命令',
+  targetFile: '文件',
+  targetFiles: '{n} 个文件',
+  targetAddress: '地址',
+  targetTool: '工具',
+  targetInput: '输入',
+  targetOpen: '打开看全文',
+  allowUnseenBody: '看不到会执行什么。',
+  allowAnyway: '仍然允许',
+  targetShowAll: '没有显示完。查看全文（{lines} 行，{n} 个字符）',
   autoDenyIn: '{time} 后自动拒绝',
   closesIn: '{time} 后自动关闭',
   requestOf: '第 {index} / {total} 项',
@@ -959,6 +996,9 @@ const ZH: RequestStrings = {
   showAnswers: '查看回答',
   hideAnswers: '收起回答',
   secretHidden: '私密回答（未保存）',
+  questionCancelled: '用户已取消提问',
+  questionInterrupted: '提问已中断：智能体或服务在回答前停止或重启',
+  questionReplaced: '提问已被新消息取代',
 
   asksForInput: '{server} 请求输入',
   openPage: '打开页面',

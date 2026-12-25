@@ -120,11 +120,7 @@ fun PendingPairingBanner(
             names.joinToString(sep)
         }
     }
-    val prefix = if (dismissedCards.size == 1) {
-        YuyuStrings.t("1 pending approval: ")
-    } else {
-        YuyuStrings.tf("%lld pending approvals: ", dismissedCards.size)
-    }
+    val prefix = YuyuStrings.tf("%lld pending approvals: ", dismissedCards.size)
     val detail = "${first.device.name} → $targetNames (${first.formattedCode})"
     val shape = RoundedCornerShape(14.dp)
 

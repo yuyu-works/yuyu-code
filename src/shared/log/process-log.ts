@@ -195,6 +195,11 @@ export function addLogSecretSource(source: () => Iterable<string>): () => void {
   return () => void secretSources.delete(source)
 }
 
+/** The values masked in this process's log now, for a redactor of text that is shown elsewhere. */
+export function logSecrets(): Iterable<string> {
+  return heldSecrets()
+}
+
 /** Text masked as this process masks its log, with the secrets it holds now. */
 export function redactLogText(text: string): string {
   return redact(text)

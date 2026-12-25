@@ -1,7 +1,9 @@
+import { ReminderMenu } from '@renderer/features/reminders/reminder-menu'
+import { useRemindable } from '@renderer/features/reminders/use-remindable'
 import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowMoveDownRightIcon,
   ArrowMoveUpLeftIcon,
   Cancel01Icon,
@@ -26,14 +28,14 @@ import {
   SlidersHorizontalIcon,
   SparklesIcon,
   StopCircleIcon,
-  ViewIcon,
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
+import { resumeCommand } from '@shared/resume-command'
 import type { SessionSummary } from '@shared/agent-host'
-import { isActiveBotRequest } from '@shared/bots'
+import { botWorkVisibility, isActiveBotRequest, resolveShownBotChatSession } from '@shared/bots'
 import { canStartNewSessionInWorktree } from '@shared/existing-worktree'
 import { sessionPinScope } from '@shared/session-pin'
 import type { SessionView } from '@shared/thread'
@@ -88,8 +90,12 @@ import {
   evaluateSessionsForComposer,
   findFrontComposer,
 } from '@renderer/features/session/composer/composer-targets'
-import { exportConversation } from '@renderer/features/session/export-conversation'
+import {
+  exportConversation,
+  exportedConversation,
+} from '@renderer/features/session/export-conversation'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { ExportFormats, MenuSlot } from '@renderer/features/slots/menu-slot'
 import { ProjectScriptsMenu } from '@renderer/features/session/project-scripts-menu'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -112,14 +118,11 @@ import {
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
-import {
-  hostKeepsUnreadMarks,
-  useHostKeepsUnreadMarks,
-  useHostSupportsExistingWorktree,
-  useTerminalAllowed,
-} from '@renderer/stores/hosts'
+import { useHostSupportsExistingWorktree, useTerminalAllowed } from '@renderer/stores/hosts'
 import { hostSupportsTopLevel, useHostSupportsTopLevel } from '@renderer/stores/host-top-level'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
   isMarkedUnread,
@@ -142,9 +145,12 @@ import {
   openInSplit,
   openNewSubSession,
   openSession,
+  shownBotId,
+  shownLayoutSessions,
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
+import { askRestart, cancelRestart, continueInNewSession, useRestartOption } from './restart-model'
 import {
   ACCELERATORS,
   canArchiveSession,
@@ -155,7 +161,6 @@ import {
   multiSessionMenuGroups,
   PIN_SECONDARY,
   QUICK_DELETE,
-  resumeCommand,
   rootSessionIds,
   rowCopyItems,
   rowWorktreeItems,
@@ -183,6 +188,7 @@ import { markReturning } from './row-exit'
 import { sessionPullRequests } from './session-prs'
 import { MenuWhat } from './sidebar-menu-parts'
 import { SubagentsMenu } from './subagents-menu'
+import { UnreadMenuItem } from './unread-menu-item'
 import { listedSubagents } from './subagents'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import {
@@ -215,6 +221,16 @@ function useInFront(sessionId: string): boolean {
           pane.view.sessionId === sessionId,
       ),
   )
+}
+
+/** The sessions the host counts as in view: those of the panes, and the chat a Bot's page shows. */
+function useShownSessions(): readonly string[] {
+  const panes = useViewStore(useShallow(shownLayoutSessions))
+  const botId = useViewStore(shownBotId)
+  const chat = useBotsStore((s) =>
+    botId === null ? null : resolveShownBotChatSession(s.byId[botId], s.chatShown),
+  )
+  return chat === null ? panes : [...panes, chat]
 }
 
 /** How many unselected sub-sessions in the list these sessions have, which archiving alone leaves there. */
@@ -264,6 +280,8 @@ export function SessionMenuItems({
   subagents?: readonly SessionSummary[]
 }) {
   const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer', 'yuyu'])
+  const kept = useKeptPage(summary.id)
+  const keptPage = kept
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -281,6 +299,7 @@ export function SessionMenuItems({
     (s) => !!agentsOn(s, hostId).byId[summary.agentId]?.capabilities?.forkSession,
   )
   const inFront = useInFront(summary.id)
+  const restart = useRestartOption(summary)
   const frontComposer = place === 'row' ? findFrontComposer() : null
   const isCurrentForReference =
     frontComposer?.sessionId === summary.id || (frontComposer === null && inFront)
@@ -295,8 +314,7 @@ export function SessionMenuItems({
   const terminal = useTerminalAllowed(summary.projectPath)
   const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
   const unread = isMarkedUnread(summary)
-  // An older host drops the mark of a session in view at once.
-  const canMarkShown = useHostKeepsUnreadMarks(hostId)
+  const shownSessions = useShownSessions()
   const running = isRunning(summary)
   const botWorkActive = useBotsStore((s) =>
     summary.origin === 'bot_work'
@@ -304,6 +322,10 @@ export function SessionMenuItems({
       : false,
   )
   const botWorkVisibility = useBotWorkVisibility(summary)
+  const remind = useRemindable(
+    summary,
+    summary.origin === 'bot_work' && botWorkVisibility !== 'project',
+  )
   const canToggleBotWorkVisibility = useProjectsStore((s) =>
     Boolean(
       summary.origin === 'bot_work' &&
@@ -378,8 +400,10 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
+            disabled={keptPage}
             variant="destructive"
             onClick={(event) => {
+              if (pageIsKept(id)) return
               if (isAccidentalMenuStop(openedAtRef.current, performance.now(), event?.detail)) {
                 event?.preventBaseUIHandler?.()
                 return
@@ -396,11 +420,62 @@ export function SessionMenuItems({
         )
       case 'retry':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => void retrySession(id)}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) void retrySession(id)
+            }}
+          >
             <MenuGlyph icon={RefreshIcon} />
             {t('row.retry')}
             {shortcut}
           </DropdownMenuItem>
+        )
+      case 'restart':
+        if (!restart) return null
+        return (
+          <Fragment key={name}>
+            <DropdownMenuItem
+              {...props}
+              data-reason={restart.state === 'refused' ? '' : undefined}
+              disabled={restart.state === 'refused' || restart.state === 'running'}
+              title={restart.state === 'refused' ? restart.reason : undefined}
+              className={cn(restart.state === 'refused' && 'h-auto items-start py-1.5')}
+              onClick={() =>
+                restart.state === 'waiting' ? cancelRestart(id) : void askRestart(summary)
+              }
+            >
+              <Glyph
+                icon={RefreshIcon}
+                size={15}
+                className={cn('shrink-0 text-icon', restart.state === 'refused' && 'mt-0.5')}
+              />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">
+                  {t(
+                    restart.state === 'waiting'
+                      ? 'restart.cancelLong'
+                      : restart.state === 'running'
+                        ? 'restart.running'
+                        : 'restart.menu',
+                  )}
+                </span>
+                {restart.state === 'refused' && (
+                  <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                    {restart.reason}
+                  </span>
+                )}
+              </span>
+            </DropdownMenuItem>
+            {restart.state === 'refused' && restart.by === 'agent' && (
+              <DropdownMenuItem onClick={() => continueInNewSession(summary)}>
+                <MenuGlyph icon={MessageAdd01Icon} />
+                {t('restart.continueInNew')}
+              </DropdownMenuItem>
+            )}
+          </Fragment>
         )
       case 'open':
         return (
@@ -450,20 +525,29 @@ export function SessionMenuItems({
         )
       case 'unread':
         return (
-          <DropdownMenuItem
+          <UnreadMenuItem
             key={name}
-            {...props}
-            disabled={inFront && !canMarkShown}
-            onClick={() => void markSessionUnread(id, !unread)}
-          >
-            <MenuGlyph icon={ViewIcon} />
-            {unread ? t('row.markRead') : t('row.markUnread')}
-            {shortcut}
-          </DropdownMenuItem>
+            targets={[{ hostId, shown: shownSessions.includes(id) }]}
+            unread={!unread}
+            accelerator={accelerator}
+            shortcut={shortcut}
+            onMark={() =>
+              void markSessionUnread(id, !unread).catch((error: unknown) =>
+                toast(errorMessage(error)),
+              )
+            }
+          />
         )
       case 'rename':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={onRename}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) onRename?.()
+            }}
+          >
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('row.rename')}
             {shortcut}
@@ -474,10 +558,14 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            disabled={regeneratingTitle}
-            onClick={() =>
-              void regenerateSessionTitle(id).catch((error: unknown) => toast(errorMessage(error)))
-            }
+            disabled={keptPage || regeneratingTitle}
+            onClick={() => {
+              if (!pageIsKept(id)) {
+                void regenerateSessionTitle(id).catch((error: unknown) =>
+                  toast(errorMessage(error)),
+                )
+              }
+            }}
           >
             {regeneratingTitle ? (
               <TurnDots phase="working" className="size-3.5" />
@@ -492,9 +580,12 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() =>
-              void forkSession(id).catch((error: unknown) => toast(errorMessage(error)))
-            }
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) {
+                void forkSession(id).catch((error: unknown) => toast(errorMessage(error)))
+              }
+            }}
           >
             <ForkIcon />
             {summary.worktree && hasLiveWorktree(summary)
@@ -510,11 +601,14 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() =>
-              void forkSession(id, undefined, 'same').catch((error: unknown) =>
-                toast(errorMessage(error)),
-              )
-            }
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) {
+                void forkSession(id, undefined, 'same').catch((error: unknown) =>
+                  toast(errorMessage(error)),
+                )
+              }
+            }}
           >
             <ForkIcon />
             {t('worktree.forkSame')}
@@ -525,7 +619,9 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
+            disabled={keptPage}
             onClick={() => {
+              if (pageIsKept(id)) return
               if (!summary.worktree) return
               openNewSessionInWorktree(summary.projectPath, {
                 path: summary.worktree.path,
@@ -539,7 +635,14 @@ export function SessionMenuItems({
         )
       case 'removeWorktree':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => void askRemoveWorktree(summary)}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) void askRemoveWorktree(summary)
+            }}
+          >
             <MenuGlyph icon={FolderRemoveIcon} />
             {t('worktree.menu')}
           </DropdownMenuItem>
@@ -547,7 +650,7 @@ export function SessionMenuItems({
       case 'newSubSession':
         return (
           <DropdownMenuSub key={name}>
-            <DropdownMenuSubTrigger>
+            <DropdownMenuSubTrigger disabled={keptPage}>
               <MenuGlyph icon={ArrowMoveDownRightIcon} />
               {t('row.newSubSession')}
             </DropdownMenuSubTrigger>
@@ -557,7 +660,9 @@ export function SessionMenuItems({
                 {agents.map((agent) => (
                   <DropdownMenuItem
                     key={agent.id}
+                    disabled={keptPage}
                     onClick={() => {
+                      if (pageIsKept(id)) return
                       onNewSubSession()
                       openNewSubSession(summary, agent.id)
                     }}
@@ -574,7 +679,9 @@ export function SessionMenuItems({
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuItem
+                disabled={keptPage}
                 onClick={() => {
+                  if (pageIsKept(id)) return
                   onNewSubSession()
                   openNewSubSession(summary, summary.agentId)
                 }}
@@ -587,14 +694,28 @@ export function SessionMenuItems({
         )
       case 'moveToTopLevel':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => moveToTopLevelWithUndo([summary])}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) moveToTopLevelWithUndo([summary])
+            }}
+          >
             <MenuGlyph icon={ArrowMoveUpLeftIcon} />
             {t('yuyu:topLevel.move')}
           </DropdownMenuItem>
         )
       case 'moveSubSessionsToTopLevel':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => moveToTopLevelWithUndo(movable)}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={keptPage}
+            onClick={() => {
+              if (!pageIsKept(id)) moveToTopLevelWithUndo(movable)
+            }}
+          >
             <MenuGlyph icon={ArrowMoveUpLeftIcon} />
             {t('yuyu:topLevel.moveSubSessions')}
           </DropdownMenuItem>
@@ -639,41 +760,57 @@ export function SessionMenuItems({
             <DropdownMenuSubContent>{worktreeItems.map(item)}</DropdownMenuSubContent>
           </DropdownMenuSub>
         )
+      case 'remindMenu':
+        return <ReminderMenu key={name} summary={summary} />
       case 'copyMenu':
         return (
-          <DropdownMenuSub key={name}>
-            <DropdownMenuSubTrigger>
-              <MenuGlyph icon={Copy01Icon} />
-              {t('rowMenu.copy')}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              {copyItems.map((copyItem) =>
-                copyItem === 'copyResume' ? (
-                  resume && (
+          <Fragment key={name}>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <MenuGlyph icon={Copy01Icon} />
+                {t('rowMenu.copy')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent
+                onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+              >
+                {copyItems.map((copyItem) =>
+                  copyItem === 'copyResume' ? (
+                    resume && (
+                      <DropdownMenuItem
+                        key={copyItem}
+                        onClick={() => copyWithToast(resume, t('row.copiedResume'))}
+                      >
+                        <MenuGlyph icon={ComputerTerminal01Icon} />
+                        {t('rowMenu.copyResume')}
+                      </DropdownMenuItem>
+                    )
+                  ) : copyItem === 'copySessionId' ? (
                     <DropdownMenuItem
                       key={copyItem}
-                      onClick={() => copyWithToast(resume, t('row.copiedResume'))}
+                      onClick={() =>
+                        copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
+                      }
                     >
-                      <MenuGlyph icon={ComputerTerminal01Icon} />
-                      {t('rowMenu.copyResume')}
+                      <MenuGlyph icon={Copy01Icon} />
+                      {t('rowMenu.copySessionId')}
                     </DropdownMenuItem>
-                  )
-                ) : copyItem === 'copySessionId' ? (
-                  <DropdownMenuItem
-                    key={copyItem}
-                    onClick={() =>
-                      copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
-                    }
-                  >
-                    <MenuGlyph icon={Copy01Icon} />
-                    {t('rowMenu.copySessionId')}
-                  </DropdownMenuItem>
-                ) : (
-                  item(copyItem)
-                ),
-              )}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+                  ) : (
+                    item(copyItem)
+                  ),
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            {/* Export's key works from the top level as well, through this inert stand-in. */}
+            <span
+              hidden
+              data-accelerator={ACCELERATORS.exportConversation}
+              onClick={(event) => {
+                event.stopPropagation()
+                exportConversation(summary)
+                onClose?.()
+              }}
+            />
+          </Fragment>
         )
       case 'subagents':
         return (
@@ -686,6 +823,7 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
+            data-reason={reason ? '' : undefined}
             disabled={disabled}
             title={reason ?? undefined}
             className={cn(reason && 'h-auto items-start py-1.5')}
@@ -834,11 +972,14 @@ export function SessionMenuItems({
         )
       case 'exportConversation':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => exportConversation(summary)}>
-            <MenuGlyph icon={Download04Icon} />
-            {t('export.menu')}
-            {shortcut}
-          </DropdownMenuItem>
+          <Fragment key={name}>
+            <DropdownMenuItem {...props} onClick={() => exportConversation(summary)}>
+              <MenuGlyph icon={Download04Icon} />
+              {t('export.menu')}
+              {shortcut}
+            </DropdownMenuItem>
+            <ExportFormats hostId={hostId} exported={() => exportedConversation(summary)} />
+          </Fragment>
         )
       case 'showInParent':
         return (
@@ -874,7 +1015,7 @@ export function SessionMenuItems({
               disabled
               title={t('row.archiveBotWorkRunningTooltip')}
             >
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               {t('row.archive')}
               <span className="ml-auto pl-3 text-xs text-tertiary">
                 {t('row.archiveBotWorkRunningHint')}
@@ -886,15 +1027,17 @@ export function SessionMenuItems({
         const archiveIcon = archivePending ? (
           <RingSpinner aria-hidden className="size-3.5" />
         ) : (
-          <MenuGlyph icon={Archive01Icon} />
+          <MenuGlyph icon={Archive03Icon} />
         )
         if (subSessions === 0) {
           return (
             <DropdownMenuItem
               key={name}
               {...props}
-              disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title)}
+              disabled={keptPage || archiveChecking}
+              onClick={() => {
+                if (!pageIsKept(id)) archiveWithUndo([id], title)
+              }}
             >
               {archiveIcon}
               {t('row.archive')}
@@ -906,8 +1049,10 @@ export function SessionMenuItems({
           <Fragment key={name}>
             <DropdownMenuItem
               {...props}
-              disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, true)}
+              disabled={keptPage || archiveChecking}
+              onClick={() => {
+                if (!pageIsKept(id)) archiveWithUndo([id], title, true)
+              }}
             >
               {archiveIcon}
               {t('row.archiveAll')}
@@ -915,8 +1060,10 @@ export function SessionMenuItems({
             </DropdownMenuItem>
             <DropdownMenuItem
               data-accelerator={ARCHIVE_ALONE}
-              disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, false)}
+              disabled={keptPage || archiveChecking}
+              onClick={() => {
+                if (!pageIsKept(id)) archiveWithUndo([id], title, false)
+              }}
             >
               {archiveIcon}
               {t('row.archiveAlone')}
@@ -933,10 +1080,11 @@ export function SessionMenuItems({
             data-quick-accelerator={QUICK_DELETE}
             variant="destructive"
             // A session cannot be removed mid-write; Stop comes first.
-            disabled={running}
+            disabled={keptPage || running}
             // As drawn, a disabled Delete keeps its color and fades only its icon.
             className="data-disabled:opacity-100 data-disabled:[&>svg]:opacity-50"
             onClick={(event) => {
+              if (pageIsKept(id)) return
               if (event.metaKey || event.ctrlKey) void deleteUnlessAtStake([summary], onDelete)
               else onDelete()
             }}
@@ -951,14 +1099,16 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() =>
+            disabled={keptPage}
+            onClick={() => {
+              if (pageIsKept(id)) return
               void host('sessions.setBotWorkVisibility', {
                 sessionId: id,
                 visibility: 'project',
               })
                 .then(() => toast(t('bots:work.movedToProject')))
                 .catch((error: unknown) => toast(errorMessage(error)))
-            }
+            }}
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('row.showInProject')}
@@ -969,14 +1119,16 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() =>
+            disabled={keptPage}
+            onClick={() => {
+              if (pageIsKept(id)) return
               void host('sessions.setBotWorkVisibility', {
                 sessionId: id,
                 visibility: 'bot_private',
               })
                 .then(() => toast(t('bots:work.movedToBotPrivate')))
                 .catch((error: unknown) => toast(errorMessage(error)))
-            }
+            }}
           >
             <MenuGlyph icon={ViewOffSlashIcon} />
             {t('row.moveToBotPrivate')}
@@ -1005,7 +1157,9 @@ export function SessionMenuItems({
     botWorkActive,
     botWorkVisibility,
     canToggleBotWorkVisibility,
+    restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
+    remind,
   }
   const worktreeItems = rowWorktreeItems({
     topLevel: summary.parentId === null && summary.origin !== 'task',
@@ -1014,12 +1168,21 @@ export function SessionMenuItems({
     newInWorktree: context.newInWorktree,
     removeWorktree: context.removeWorktree,
   })
-  const copyItems = rowCopyItems({ resume: context.resume, rename: context.rename })
+  const copyItems = rowCopyItems({ resume: context.resume })
+  const groups = sessionMenuGroups(summary, context)
   return (
     <>
       {what && <MenuWhat name={sessionTitle(summary)} hostId={hostId} />}
-      {sessionMenuGroups(summary, context).map((group, index) => (
+      {groups.map((group, index) => (
         <DropdownMenuGroup key={group[0]}>
+          {index === groups.length - 1 && (
+            <MenuSlot
+              place="session"
+              hostId={hostId}
+              sessionId={id}
+              subject={() => ({ kind: 'session', id })}
+            />
+          )}
           {index > 0 && <DropdownMenuSeparator />}
           {group.map(item)}
         </DropdownMenuGroup>
@@ -1087,24 +1250,12 @@ export function MultiSessionMenuItems({
   const summaries = useSessionsStore(
     useShallow((s) => ids.map((id) => s.byId[id]).filter((x): x is SessionSummary => !!x)),
   )
+  const kept = useThreadsStore((s) => summaries.some((summary) => pageIsKept(summary.id, s)))
   const frontComposer = findFrontComposer()
   const referenceEval = evaluateSessionsForComposer(summaries, frontComposer, (key, options) =>
     String(t(key as never, options as never)),
   )
-  const front = useViewStore(
-    useShallow((s) =>
-      summaries.map(
-        (summary) =>
-          !s.settings.open &&
-          allPanes(s.layout).some(
-            (pane) =>
-              s.visiblePanes.includes(pane.id) &&
-              pane.view.kind === 'session' &&
-              pane.view.sessionId === summary.id,
-          ),
-      ),
-    ),
-  )
+  const shownSessions = useShownSessions()
   const openedAtRef = useRef<number | null>(null)
   useEffect(() => {
     openedAtRef.current = performance.now()
@@ -1126,6 +1277,15 @@ export function MultiSessionMenuItems({
       ),
     ),
   )
+  const projectBotWork = useBotsStore(
+    useShallow((s) =>
+      summaries.map(
+        (summary) =>
+          summary.origin === 'bot_work' &&
+          botWorkVisibility(summary, s.byId[summary.bot?.botId ?? '']) === 'project',
+      ),
+    ),
+  )
   const listed = summaries.map((s) => s.id)
   const subSessions = useListedSubSessions(listed)
   const archiveChecking = useAnyArchiveChecking(listed)
@@ -1140,7 +1300,7 @@ export function MultiSessionMenuItems({
   )
   const groups = multiSessionMenuGroups(
     summaries,
-    (index) => (front[index] ?? false) && !hostKeepsUnreadMarks(sessionHost(listed[index]!)),
+    (index) => projectBotWork[index] ?? false,
     (index) => activeBotWork[index] ?? false,
     (index) => movable[index] ?? false,
   )
@@ -1167,6 +1327,7 @@ export function MultiSessionMenuItems({
                   <DropdownMenuItem
                     key={name}
                     {...props}
+                    data-reason={reason ? '' : undefined}
                     disabled={disabled}
                     title={reason ?? undefined}
                     className={cn(reason && 'h-auto items-start py-1.5')}
@@ -1202,8 +1363,10 @@ export function MultiSessionMenuItems({
                   <DropdownMenuItem
                     key={name}
                     {...props}
+                    disabled={kept}
                     variant="destructive"
                     onClick={(event) => {
+                      if (summaries.some((summary) => pageIsKept(summary.id))) return
                       if (
                         isAccidentalMenuStop(openedAtRef.current, performance.now(), event?.detail)
                       ) {
@@ -1221,14 +1384,17 @@ export function MultiSessionMenuItems({
               case 'read':
               case 'unread':
                 return (
-                  <DropdownMenuItem
+                  <UnreadMenuItem
                     key={name}
-                    {...props}
-                    onClick={each((s) => markSessionUnread(s.id, name === 'unread'))}
-                  >
-                    <MenuGlyph icon={ViewIcon} />
-                    {name === 'read' ? t('row.markRead') : t('row.markUnread')}
-                  </DropdownMenuItem>
+                    targets={listed.map((id) => ({
+                      hostId: sessionHost(id),
+                      shown: shownSessions.includes(id),
+                    }))}
+                    unread={name === 'unread'}
+                    accelerator={accelerator}
+                    shortcut={shortcut(accelerator)}
+                    onMark={each((s) => markSessionUnread(s.id, name === 'unread'))}
+                  />
                 )
               case 'pin':
               case 'pinProject':
@@ -1271,7 +1437,9 @@ export function MultiSessionMenuItems({
                   <DropdownMenuItem
                     key={name}
                     {...props}
+                    disabled={kept}
                     onClick={() => {
+                      if (summaries.some((summary) => pageIsKept(summary.id))) return
                       clearSelection()
                       moveToTopLevelWithUndo(summaries)
                     }}
@@ -1288,15 +1456,17 @@ export function MultiSessionMenuItems({
                 const archiveIcon = archivePending ? (
                   <RingSpinner aria-hidden className="size-3.5" />
                 ) : (
-                  <MenuGlyph icon={Archive01Icon} />
+                  <MenuGlyph icon={Archive03Icon} />
                 )
                 if (subSessions === 0) {
                   return (
                     <DropdownMenuItem
                       key={name}
                       {...props}
-                      disabled={archiveChecking}
-                      onClick={archive()}
+                      disabled={kept || archiveChecking}
+                      onClick={() => {
+                        if (!summaries.some((summary) => pageIsKept(summary.id))) archive()()
+                      }}
                     >
                       {archiveIcon}
                       {t('row.archiveCount', { count })}
@@ -1306,15 +1476,23 @@ export function MultiSessionMenuItems({
                 }
                 return (
                   <Fragment key={name}>
-                    <DropdownMenuItem {...props} disabled={archiveChecking} onClick={archive(true)}>
+                    <DropdownMenuItem
+                      {...props}
+                      disabled={kept || archiveChecking}
+                      onClick={() => {
+                        if (!summaries.some((summary) => pageIsKept(summary.id))) archive(true)()
+                      }}
+                    >
                       {archiveIcon}
                       {t('row.archiveAll')}
                       {shortcut(accelerator)}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       data-accelerator={ARCHIVE_ALONE}
-                      disabled={archiveChecking}
-                      onClick={archive(false)}
+                      disabled={kept || archiveChecking}
+                      onClick={() => {
+                        if (!summaries.some((summary) => pageIsKept(summary.id))) archive(false)()
+                      }}
                     >
                       {archiveIcon}
                       {t('row.archiveAloneCount', { count })}
@@ -1329,7 +1507,9 @@ export function MultiSessionMenuItems({
                     key={name}
                     {...props}
                     variant="destructive"
+                    disabled={kept}
                     onClick={(event) => {
+                      if (summaries.some((summary) => pageIsKept(summary.id))) return
                       if (event.metaKey || event.ctrlKey) {
                         void deleteUnlessAtStake(summaries, onDelete)
                       } else onDelete()
@@ -1407,18 +1587,27 @@ function OpenInSplitItem({
   const { t } = useTranslation('sidebar')
   const accelerator = SPLIT_ACCELERATORS[side]
   return (
-    <DropdownMenuItem disabled={reason !== null} onClick={onClick} data-accelerator={accelerator}>
-      {side === 'right' ? (
-        <MenuGlyph icon={SidebarRightIcon} />
-      ) : (
-        <MenuGlyph icon={SidebarBottomIcon} />
-      )}
-      {label}
-      {reason ? (
-        <span className="ml-auto pl-3 text-xs text-tertiary">{t(`row.noRoom.${reason}`)}</span>
-      ) : (
-        <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
-      )}
+    <DropdownMenuItem
+      data-accelerator={accelerator}
+      data-reason={reason ? '' : undefined}
+      disabled={reason !== null}
+      className={cn(reason && 'h-auto items-start py-1.5')}
+      onClick={onClick}
+    >
+      <Glyph
+        icon={side === 'right' ? SidebarRightIcon : SidebarBottomIcon}
+        size={15}
+        className={cn('shrink-0 text-icon', reason && 'mt-0.5')}
+      />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate">{label}</span>
+        {reason && (
+          <span className="mt-0.5 text-caption leading-snug text-tertiary">
+            {t(`row.noRoom.${reason}`)}
+          </span>
+        )}
+      </span>
+      {!reason && <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>}
     </DropdownMenuItem>
   )
 }

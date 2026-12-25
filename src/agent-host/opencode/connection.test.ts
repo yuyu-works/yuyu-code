@@ -787,6 +787,28 @@ describe('options', () => {
     ])
   })
 
+  it('moves a session only when its project got another folder', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/session\/ses_moved$/, () => ({
+      data: {
+        id: 'ses_moved',
+        time: { created: 1, updated: 2 },
+        location: { directory: '/old/app' },
+        title: 'Moved',
+      },
+    }))
+    const resume = async (folderMoved: boolean): Promise<void> => {
+      setup.connection.register('ses_moved', new TestThread('ses_moved'))
+      await setup.connection.resumeSession('ses_moved', '/new/app', { folderMoved })
+    }
+    await resume(false)
+    expect(setup.server.posts(/\/move$/)).toEqual([])
+    await resume(true)
+    expect(setup.server.posts(/\/move$/)).toMatchObject([
+      { path: '/api/session/ses_moved/move', body: { directory: '/new/app' } },
+    ])
+  })
+
   it('invalidates Windows folder offers across case/slash variants and drops stale in-flight reads', async () => {
     const winCwd = 'C:\\work\\app'
     const setup = await connect(new FakeServer(), { platform: 'win32', offerRetryMs: 5 })
@@ -1510,6 +1532,184 @@ describe('steering', () => {
   })
 })
 
+describe('what OpenCode goes on with once its answer is out', () => {
+  /** A session whose loop runs for a prompt of the user, sent as `msg_1` unless it is a command. */
+  async function working(said = 'Thanks') {
+    const setup = await connect()
+    let sent = 0
+    setup.server.on('POST', /\/prompt$/, () => ({ data: { id: `msg_${++sent}` } }))
+    const { id, thread } = await session(setup)
+    const turn = setup.connection.prompt(id, text(said))
+    turn.catch(() => {})
+    await settle()
+    const push = (type: string, data: Record<string, unknown> = {}): void =>
+      setup.server.push({ type, data: { sessionID: id, ...data } })
+    push('session.execution.started')
+    let steps = 0
+    return {
+      setup,
+      id,
+      turn,
+      push,
+      steer: (words: string) => setup.connection.steer(id, text(words)),
+      queued: (inboxID: string, type = 'synthetic') =>
+        push('session.inbox.enqueued', { inboxID, item: { type } }),
+      /** Its next step, for the results of its tools and what it takes from its inbox. */
+      step: (...taken: string[]) => {
+        for (const inboxID of taken) push('session.inbox.delivered', { inboxID })
+        push('session.step.started', { assistantMessageID: `msg_a${++steps}` })
+      },
+      tool: (executed = false) =>
+        push('session.tool.called', {
+          assistantMessageID: `msg_a${steps}`,
+          id: 'call_1',
+          executed,
+        }),
+      /** The event stream drops, and `messages` are what OpenCode has when it is back. */
+      drops: async (...messages: object[]) => {
+        const { server } = setup
+        server.on('GET', /^\/api\/session\/active$/, () => ({ data: { [id]: {} } }))
+        server.on('GET', /\/message\?/, () => ({ data: [...messages].reverse(), cursor: {} }))
+        server.drop()
+        await new Promise((resolve) => setTimeout(resolve, 400))
+      },
+      told: () =>
+        thread.effects.flatMap((effect) => (effect.kind === 'agentTurn' ? [effect.phase] : [])),
+    }
+  }
+
+  const reply = (id: string, tool?: { executed: boolean }) => ({
+    type: 'assistant',
+    id,
+    content: tool
+      ? [
+          {
+            type: 'tool',
+            id: 'call_1',
+            name: 'x',
+            state: { status: 'running', input: {} },
+            ...tool,
+          },
+        ]
+      : [{ type: 'text', text: 'Done' }],
+    time: { created: Date.now() + 60_000 },
+  })
+
+  it('tells of it as of a turn of its own, but not of what it takes up as it works', async () => {
+    const { step, tool, queued, told, push, turn } = await working()
+    step('msg_1')
+    tool()
+    queued('msg_bg1')
+    step('msg_bg1')
+    expect(told()).toEqual([])
+    // That step called no tool, so the answer was out when the next command ended.
+    queued('msg_bg2')
+    expect(told()).toEqual([])
+    step('msg_bg2')
+    expect(told()).toEqual(['joined'])
+    push('session.execution.succeeded')
+    await turn
+    queued('msg_bg3')
+    step('msg_bg3')
+    step('msg_bg4')
+    expect(told()).toEqual(['joined', 'started'])
+  })
+
+  it('takes what a message of the user sets off for theirs, but not that of a plugin', async () => {
+    const { step, steer, queued, told } = await working()
+    step('msg_1')
+    await steer('And this')
+    queued('msg_bg1')
+    queued('msg_2', 'user')
+    step('msg_bg1', 'msg_2')
+    expect(told()).toEqual([])
+    queued('msg_plugin', 'user')
+    step('msg_plugin')
+    expect(told()).toEqual(['joined'])
+  })
+
+  it('knows when an answer is out', async () => {
+    // One that was cut off goes on for nothing new.
+    const cut = await working()
+    cut.step('msg_1')
+    cut.step()
+    expect(cut.told()).toEqual([])
+    // OpenCode does not go on for a tool that the model's provider ran.
+    const hosted = await working()
+    hosted.step('msg_1')
+    hosted.tool(true)
+    hosted.step('msg_bg1')
+    expect(hosted.told()).toEqual(['joined'])
+    // It does for a call it could not read.
+    const unread = await working()
+    unread.step('msg_1')
+    unread.push('session.tool.failed', { assistantMessageID: 'msg_a1', id: 'c', executed: false })
+    unread.step('msg_bg1')
+    expect(unread.told()).toEqual([])
+    const compact = await working('/compact')
+    compact.push('session.inbox.delivered', { inboxID: 'msg_compact' })
+    compact.push('session.compaction.started', { reason: 'manual' })
+    compact.push('session.compaction.ended', { text: 'So far' })
+    compact.step('msg_bg1')
+    expect(compact.told()).toEqual(['joined'])
+  })
+
+  it('knows a message of theirs before the answer that names it is in', async () => {
+    const { setup, steer, queued, step, told } = await working()
+    step('msg_1')
+    let answer!: (admitted: object) => void
+    const admitted = new Promise((resolve) => (answer = resolve))
+    setup.server.on('POST', /\/prompt$/, () => admitted)
+    const steering = steer('And this')
+    await settle()
+    queued('msg_2', 'user')
+    step('msg_2')
+    expect(told()).toEqual([])
+    queued('msg_bg1')
+    step('msg_bg1')
+    expect(told()).toEqual(['joined'])
+    answer({ data: { id: 'msg_2' } })
+    await steering
+  })
+
+  it('takes the first step of a turn for theirs, though no answer names a command', async () => {
+    const { setup, id, turn, push, step, drops, told } = await working()
+    step('msg_1')
+    push('session.execution.succeeded')
+    await turn
+    const command = { type: 'user', id: 'msg_command', text: 'Review it' }
+    setup.server.on('GET', /\/inbox$/, () => ({ data: [command] }))
+    setup.connection.prompt(id, text('/review it')).catch(() => {})
+    await settle()
+    push('session.execution.started')
+    push('session.compaction.started', { reason: 'auto' })
+    push('session.compaction.ended', { text: 'So far' })
+    step('msg_command')
+    expect(told()).toEqual([])
+    await drops(command, reply('msg_a2'))
+    expect(told()).toEqual([])
+  })
+
+  it('makes up for what a dropped event stream did not say of it', async () => {
+    const user = { type: 'user', id: 'msg_1', text: 'Thanks' }
+    const result = { type: 'synthetic', id: 'msg_bg1' }
+    const plugin = { type: 'user', id: 'msg_plugin', text: 'Go on' }
+    const own = await working()
+    own.step('msg_1')
+    const hosted = reply('msg_a1', { executed: true })
+    await own.drops(user, hosted, result, reply('msg_a2'), plugin, reply('msg_a3'))
+    expect(own.told()).toEqual(['joined', 'joined'])
+    // What the turn before went on with says nothing of this one, which still works.
+    const idle = { type: 'idle', id: 'msg_i1', outcome: 'succeeded' }
+    const before = [reply('msg_b1'), { ...result, id: 'msg_bg0' }, reply('msg_b2'), idle]
+    const theirs = await working()
+    theirs.step('msg_1')
+    await theirs.drops(...before, user, reply('msg_a1', { executed: false }))
+    theirs.step('msg_bg1')
+    expect(theirs.told()).toEqual([])
+  })
+})
+
 describe('what a prompt carries', () => {
   const size = async (file: string): Promise<number | null> =>
     file.endsWith('huge.bin') ? 50_000_000 : file.endsWith('gone.txt') ? null : 10
@@ -1609,6 +1809,28 @@ describe('permission requests', () => {
         body: { decision: 'always' },
       },
     ])
+  })
+
+  it('offers always only for a command that later words cannot turn into a write', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    thread.answer = () => ({ optionId: 'reject' })
+    const offered = async (action: string, save: string[]) => {
+      setup.server.push({
+        type: 'permission.asked',
+        data: { id: `per_${thread.asked.length}`, sessionID: id, action, resources: ['x'], save },
+      })
+      await settle()
+      return thread.asked.at(-1)!.options.some((option) => option.kind === 'allow_always')
+    }
+    expect(await offered('shell', ['git status *'])).toBe(true)
+    expect(await offered('shell', ['pnpm test *', 'git diff *'])).toBe(false)
+    expect(await offered('shell', ['git stash show *'])).toBe(false)
+    expect(await offered('shell', ['git add -f .env'])).toBe(false)
+    expect(await offered('shell', ['awk *'])).toBe(false)
+    expect(await offered('shell', ['*'])).toBe(false)
+    expect(await offered('edit', ['*'])).toBe(true)
+    expect(thread.asked).toHaveLength(7)
   })
 
   it('answers once, and denies with what the user wrote', async () => {
@@ -2047,6 +2269,49 @@ describe('sessions OpenCode has', () => {
       `/api/session/${SES}/message?order=asc&limit=100`,
       `/api/session/${SES}/message?cursor=next`,
     ])
+  })
+
+  it('replays a long history in slices, live events after it, and stops when told', async () => {
+    const setup = await connect()
+    const messages = Array.from({ length: 3_000 }, (_, i) => ({
+      type: 'user' as const,
+      id: `msg_${i}`,
+      text: `Prompt ${i}`,
+    }))
+    setup.server.on('GET', /\/message\?/, () => ({ data: messages, cursor: {} }))
+    const turnOfLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
+    const halfway = async (thread: TestThread): Promise<void> => {
+      const until = Date.now() + 10_000
+      while (thread.state.order.length === 0 && Date.now() < until) await turnOfLoop()
+      expect(thread.state.order.length).toBeGreaterThan(0)
+      expect(thread.state.order.length).toBeLessThan(3_000)
+    }
+    const thread = new TestThread(SES)
+    thread.replaying = true
+    setup.connection.register(SES, thread)
+    const loading = setup.connection.loadSession(SES, CWD, {})
+    await halfway(thread)
+    setup.server.push({
+      type: 'session.text.ended',
+      data: { sessionID: SES, assistantMessageID: 'msg_live', ordinal: 0, text: 'Live reply' },
+    })
+    await loading
+    thread.replaying = false
+    await turnOfLoop()
+    await turnOfLoop()
+    expect(thread.state.order).toHaveLength(3_001)
+    expect(thread.state.byId[thread.state.order.at(-1)!]).toMatchObject({ markdown: 'Live reply' })
+
+    const stopped = new TestThread(SES)
+    stopped.replaying = true
+    setup.connection.register(SES, stopped)
+    const abort = new AbortController()
+    const again = setup.connection.loadSession(SES, CWD, { signal: abort.signal })
+    again.catch(() => {})
+    await halfway(stopped)
+    abort.abort(new Error('stop'))
+    await expect(again).rejects.toThrow('stop')
+    expect(stopped.state.order.length).toBeLessThan(3_000)
   })
 
   it('lists a folder’s own sessions, not its subagents’ or the ones Kettu keeps hidden', async () => {

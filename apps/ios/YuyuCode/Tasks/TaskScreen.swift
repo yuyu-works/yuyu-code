@@ -8,6 +8,8 @@ struct TaskActions {
   let openDocument: (String) -> Void
   let openReview: (String) -> Void
   let pick: (String) -> Void
+  /// Asks about removing a worktree the ended task left on disk.
+  let removeWorktree: (TaskKeptWorktree) -> Void
 }
 
 /// A workflow task's page: its ring and name over its workflow and step in the bar, which opens its
@@ -23,6 +25,7 @@ struct TaskScreen: View {
   @State private var chart = true
   /// The dock is open over the Flowchart, rather than folded into its pill.
   @State private var docked = false
+  @State private var met = false
   /// What the dock shows when several wait, by its key; nil for the first.
   @State private var dockNeed: String?
   @State private var menu: TaskBarMenu?
@@ -31,6 +34,7 @@ struct TaskScreen: View {
   @State private var deleting = false
   @State private var panel: TaskPanel?
   @State private var picking: PickTarget?
+  @State private var removal: WorktreeQuestion?
   /// A step's session opened from the page, which goes back to it rather than pushing it again.
   @State private var stepOpened: StepOpened?
   @State private var panelSummary = PanelSummary()
@@ -121,7 +125,8 @@ struct TaskScreen: View {
     .onChange(of: panel) { _, next in if next != nil { menu = nil } }
     .onChange(of: stepOpened) { _, next in if next != nil { menu = nil } }
     .onDisappear { menu = nil }
-    .sheet(item: $picking) { target in pickSheet(target) }
+    .drawer(item: $picking) { target in pickSheet(target) }
+    .drawer(item: $removal) { WorktreeRemovalSheet(question: $0) }
     .task { await model.start() }
     .task(id: worktree) {
       guard let worktree, let sessionId = stepSession?.id else { return }
@@ -181,7 +186,10 @@ struct TaskScreen: View {
       openSession: { stepOpened = StepOpened(id: $0) },
       openDocument: { app.openDocument(of: taskRef, roundId: $0) },
       openReview: { openReview($0) },
-      pick: { picking = PickTarget(stepId: $0) })
+      pick: { picking = PickTarget(stepId: $0) },
+      removeWorktree: { kept in
+        removal = model.removal(of: kept) { app.toast = Toast(message: $0, action: String(localized: "OK")) {} }
+      })
   }
 
   /// Opens the dock on this round's review, not on whatever else waits first.
@@ -212,6 +220,8 @@ struct TaskScreen: View {
                 docked = true
               }
             }
+          } else if let kept = view.keptWorktrees, !kept.isEmpty {
+            TaskKeptPill(count: kept.count) { chart = false }
           }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -248,6 +258,10 @@ struct TaskScreen: View {
       TaskViewSwitch(chart: $chart)
         .padding(.top, 6)
         .padding(.bottom, 8)
+    }
+    // What waits is in front from the start; once put away it stays a pill until tapped.
+    .onAppear {
+      if !met { (met, docked) = (true, !needs.isEmpty) }
     }
     .onChange(of: needs.isEmpty) { _, empty in
       if empty { docked = false }
@@ -295,57 +309,22 @@ struct TaskScreen: View {
   /// The task's menu under its title: pin, mark unread and rename, then archive, Cancel task while
   /// it runs and Delete once it ended.
   private func titleButton(_ summary: TaskSummary) -> some View {
-    Menu {
-      Section {
-        Button {
-          Task { await model.update(pinned: summary.pinnedAt == nil) }
-        } label: {
-          if summary.pinnedAt == nil {
-            Label("Pin", image: .pin)
-          } else {
-            Label("Unpin", image: .unpin)
-          }
-        }
-        Button {
-          Task { await model.update(unread: !summary.unread) }
-        } label: {
-          if summary.unread {
-            Label("Mark as read", image: .circle)
-          } else {
-            Label("Mark as unread", image: .mailOpen)
-          }
-        }
-        Button {
-          renaming = true
-        } label: {
-          Label("Rename…", image: .edit)
-        }
-      }
-      // A system menu draws its icons in the tint; these stay ink.
-      .tint(Palette.ink)
-      Section {
-        Button {
-          archive(summary)
-        } label: {
-          Label("Archive", image: .archive)
-        }
-        .tint(Palette.ink)
-        if summary.status == .running {
-          Button(role: .destructive) {
-            cancelling = true
-          } label: {
-            Label("Cancel task…", image: .stopCircle)
-          }
-          .destructiveMenuIcon()
-        } else {
-          Button(role: .destructive) {
-            deleting = true
-          } label: {
-            Label("Delete…", image: .trash)
-          }
-          .destructiveMenuIcon()
-        }
-      }
+    PopButton {
+      [
+        summary.pinnedAt == nil
+          ? .row(String(localized: "Pin"), icon: .pin) { Task { await model.update(pinned: true) } }
+          : .row(String(localized: "Unpin"), icon: .unpin) { Task { await model.update(pinned: false) } },
+        .row(
+          summary.unread ? String(localized: "Mark as read") : String(localized: "Mark as unread"),
+          icon: summary.unread ? .circle : .mailOpen
+        ) { Task { await model.update(unread: !summary.unread) } },
+        .row(String(localized: "Rename…"), icon: .edit) { renaming = true },
+        .line,
+        .row(String(localized: "Archive"), icon: .archive) { archive(summary) },
+        summary.status == .running
+          ? .row(String(localized: "Cancel task…"), icon: .stopCircle, danger: true) { cancelling = true }
+          : .row(String(localized: "Delete…"), icon: .trash, danger: true) { deleting = true },
+      ]
     } label: {
       VStack(spacing: 1) {
         HStack(spacing: 7) {
@@ -528,6 +507,7 @@ private struct TaskComposer: View {
       Spacer(minLength: 6)
       Text("Adding doesn't advance the flow").foregroundStyle(.tertiary).lineLimit(1).minimumScaleFactor(0.8)
     }
+    .typing(connected ? $focused : nil)
   }
 
   private func send() {

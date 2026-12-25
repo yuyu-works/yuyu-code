@@ -711,6 +711,16 @@ public struct InstanceStorageScope: Hashable, Sendable {
     }
     return base.appending(path: "relay-regions.json")
   }
+
+  /// Host IDs whose shared per-host disk caches (`PictureCache`, `ArtifactCache`) may be deleted
+  /// when removing a server: every host known to the removed server except those still known to
+  /// any remaining server.
+  public static func hostIdsToPurge(
+    removed removedHostIds: some Sequence<String>,
+    remaining remainingHostIds: some Sequence<String>
+  ) -> Set<String> {
+    Set(removedHostIds).subtracting(remainingHostIds)
+  }
 }
 
 /// A configured server instance (either the official hosted service or a self-hosted company server).

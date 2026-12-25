@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_AGENT_PROXY, DEFAULT_SETTINGS, type AgentProxyMode } from '@shared/settings'
+import { wrongBypassRanges } from '@shared/proxy-bypass'
 import {
   agentProxyStatusNotice,
   chooseAgentProxyMode,
@@ -19,6 +20,7 @@ import {
 } from '@renderer/stores/agent-proxy-state'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettingsRow } from '@renderer/stores/view'
+import { BypassNote } from './bypass-note'
 import { ProxyTestRow } from './proxy-test-row'
 import { ControlError, Segmented, SetInput } from './controls'
 import { BlockLine, RowShell, RowText } from './rows'
@@ -43,7 +45,9 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
   }
 
   const urlInput = useRef<HTMLInputElement>(null)
+  const urlErrorId = useId()
   const noteId = useId()
+  const bypassNoteId = useId()
   const shownMode = displayedAgentProxyMode(agentProxy, draft)
   const issue = liveAgentProxyIssue(agentProxy, draft)
   const invalid = issue !== null
@@ -71,14 +75,14 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
 
   const openGlobalProxy = () => openSettingsRow('advanced', null, 'proxy')
 
-  const customNoteKey =
+  const urlErrorKey =
     notice.kind === 'custom-socks-credentials'
       ? 'agents.proxy.socksCredentials'
       : notice.kind === 'custom-invalid'
         ? 'agents.proxy.invalid'
-        : notice.kind === 'custom-draft'
-          ? 'agents.proxy.draftNote'
-          : 'agents.proxy.customActiveNote'
+        : null
+  const customNoteKey =
+    agentProxy.mode !== 'custom' ? 'agents.proxy.draftNote' : 'agents.proxy.customActiveNote'
 
   return (
     <RowShell id="proxy">
@@ -138,7 +142,7 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                 placeholder="http://proxy.example.com:8080"
                 spellCheck={false}
                 aria-invalid={invalid || undefined}
-                aria-describedby={noteId}
+                aria-describedby={urlErrorKey ? urlErrorId : noteId}
                 onChange={(e) =>
                   setDraft((current) => updateAgentProxyUrl(current, e.target.value))
                 }
@@ -147,12 +151,23 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                 className="k-input--wide"
               />
             </label>
+            {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
+            <p
+              id={urlErrorId}
+              role="status"
+              className="k-subnote"
+              data-invalid={invalid || undefined}
+            >
+              {urlErrorKey && t(urlErrorKey)}
+            </p>
             <label className="k-subrow">
               <span className="ui-sg-label">
                 <b>{t('agents.proxy.noProxyFor')}</b>
               </span>
               <SetInput
                 value={draft.noProxy}
+                aria-invalid={wrongBypassRanges(draft.noProxy).length > 0 || undefined}
+                aria-describedby={bypassNoteId}
                 placeholder="localhost, 127.0.0.1, .internal"
                 spellCheck={false}
                 onChange={(e) =>
@@ -163,13 +178,14 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                 className="k-input--wide"
               />
             </label>
+            <BypassNote id={bypassNoteId} list={draft.noProxy} />
             <ProxyTestRow
               agentId={status.id}
               url={draft.url}
               disabled={!draft.url.trim() || invalid}
               resetKey={`agent:${status.id}:${draft.url.trim()}`}
             />
-            <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
+            <p id={noteId} role="status" className="k-subnote">
               {t(customNoteKey)}
             </p>
           </div>
