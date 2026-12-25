@@ -68,10 +68,7 @@ import { openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { HomeFacts } from './home-agent-message'
-import {
-  answerOverviewPermission,
-  createOverviewNoteSender,
-} from './session-note-delivery'
+import { answerOverviewPermission, createOverviewNoteSender } from './session-note-delivery'
 import { blockingFactsOf } from './home-helpers'
 import {
   lastAgentMessageBefore,
@@ -192,10 +189,7 @@ export function HomeBlockingEntryBody({
   contextChips?: ReactNode
   replyRef: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
   onMarkActed: (hint?: 'allowed' | 'denied', note?: string) => void
-  onNoteDeliveryFailed?: (
-    error: unknown,
-    retryNote: (() => Promise<void>) | null,
-  ) => void
+  onNoteDeliveryFailed?: (error: unknown, retryNote: (() => Promise<void>) | null) => void
   onLater: () => void
   onEnlarge?: () => void
 }) {
@@ -940,10 +934,7 @@ export function NativeBotDeliveryDetail({
   replyRef: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
   onLater: () => void
   onActed: (action: BotDeliveryAction, note?: string) => void
-  onNoteDeliveryFailed?: (
-    error: unknown,
-    retryNote: (() => Promise<void>) | null,
-  ) => void
+  onNoteDeliveryFailed?: (error: unknown, retryNote: (() => Promise<void>) | null) => void
 }) {
   const { t } = useTranslation('overview')
   const { t: tb } = useTranslation('bots')

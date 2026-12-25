@@ -1,5 +1,13 @@
 import Foundation
 
+/// Whether resolving one permission request should clear its pending follow-up note.
+public func shouldClearPendingOverviewPermissionNote(
+  pendingPermissionRequestId: String?,
+  resolvedPermissionRequestId: String
+) -> Bool {
+  pendingPermissionRequestId == resolvedPermissionRequestId
+}
+
 private actor OverviewPermissionNoteDeliveryState {
   private var itemId: String?
   private var delivered = false

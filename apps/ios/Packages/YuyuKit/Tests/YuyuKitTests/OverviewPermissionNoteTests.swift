@@ -39,6 +39,18 @@ private final class OverviewPermissionNoteChannel: HostChannel {
 }
 
 @Suite struct OverviewPermissionNoteTests {
+  @Test func pendingNoteClearsOnlyWhenItsPermissionRequestResolves() {
+    #expect(
+      shouldClearPendingOverviewPermissionNote(
+        pendingPermissionRequestId: "permission-1", resolvedPermissionRequestId: "permission-1"))
+    #expect(
+      !shouldClearPendingOverviewPermissionNote(
+        pendingPermissionRequestId: "permission-1", resolvedPermissionRequestId: "permission-2"))
+    #expect(
+      !shouldClearPendingOverviewPermissionNote(
+        pendingPermissionRequestId: nil, resolvedPermissionRequestId: "permission-2"))
+  }
+
   @Test func onlyOptionsThatTakeNotesIncludeThemInThePermissionAnswer() {
     let approvedPlan = OverviewPermissionAnswerPlan(
       option: PendingPermission.Option(id: "continue-plan", name: "Continue planning", kind: .allowOnce, note: true),

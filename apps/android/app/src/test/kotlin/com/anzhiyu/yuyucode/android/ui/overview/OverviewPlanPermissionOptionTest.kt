@@ -70,4 +70,29 @@ class OverviewPlanPermissionOptionTest {
         assertEquals("reject", selected?.id)
         assertEquals("reject", permissionOptionId(options, "reject_once", planPermissionAnswerPayload(selected, "Revise it.")))
     }
+
+    @Test
+    fun `overview permission payload includes notes only when the selected option accepts them`() {
+        val noteFree = PendingPermission.Option(
+            id = "allow-once",
+            name = "Allow once",
+            kind = PermissionKind.ALLOW_ONCE,
+            note = false,
+        )
+        val noteTaking = noteFree.copy(id = "continue-plan", note = true)
+
+        val permissionPayload = overviewPermissionAnswerPayload(
+            mapOf("optionId" to noteFree.id, "note" to "stale note"),
+            noteFree,
+            " Keep it short. ",
+        )
+        val planPayload = planPermissionAnswerPayload(noteFree, "Keep it short.")
+
+        assertEquals(mapOf("optionId" to "allow-once"), permissionPayload)
+        assertEquals(mapOf("optionId" to "allow-once"), planPayload)
+        assertEquals(
+            mapOf("optionId" to "continue-plan", "note" to "Keep it short."),
+            planPermissionAnswerPayload(noteTaking, " Keep it short. "),
+        )
+    }
 }

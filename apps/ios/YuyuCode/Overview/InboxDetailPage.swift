@@ -2,6 +2,7 @@ import SwiftUI
 import YuyuKit
 
 private struct PendingOverviewPermissionNote {
+  let permissionRequestId: String
   let client: HostClient
   let sender: OverviewPermissionNoteSender
 }
@@ -895,6 +896,12 @@ struct InboxDetailPage: View {
         let answerPlan = OverviewPermissionAnswerPlan(option: option, note: note)
         try await item.host.client.respondToPermission(
           sessionId, requestId: requestId, optionId: option.id, note: answerPlan.responseNote)
+        if shouldClearPendingOverviewPermissionNote(
+          pendingPermissionRequestId: pendingPermissionNote?.permissionRequestId,
+          resolvedPermissionRequestId: requestId
+        ) {
+          pendingPermissionNote = nil
+        }
         app.agentInbox.recordDoneBlocking(
           DoneBlockingRecord(
             id: item.id,
@@ -921,9 +928,12 @@ struct InboxDetailPage: View {
             sessionId: sessionId, text: followUpNote, action: action, requestId: UUID().uuidString)
           do {
             try await sender.send(using: item.host.client)
-            pendingPermissionNote = nil
           } catch {
-            pendingPermissionNote = PendingOverviewPermissionNote(client: item.host.client, sender: sender)
+            pendingPermissionNote = PendingOverviewPermissionNote(
+              permissionRequestId: requestId,
+              client: item.host.client,
+              sender: sender
+            )
           }
         }
         advanceAfterAction(from: routes, index: index)

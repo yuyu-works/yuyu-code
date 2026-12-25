@@ -580,8 +580,7 @@ private fun permissionCall(
     payload: Map<String, Any?>,
 ): (suspend (HostClient) -> Any?)? {
     val optionId = permissionOptionId(permission.options, decision, payload) ?: return null
-    val acceptsNote = permission.options.firstOrNull { it.id == optionId }?.note == true
-    val note = (payload["note"] as? String)?.trim()?.takeIf { acceptsNote && it.isNotEmpty() }
+    val note = payload["note"] as? String
     return { client -> client.respondToPermission(sessionId, permission.requestId, optionId, note) }
 }
 

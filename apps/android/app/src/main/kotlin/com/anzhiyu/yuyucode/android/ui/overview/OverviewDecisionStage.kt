@@ -132,13 +132,25 @@ internal fun selectPlanPermissionOption(
     }
 }
 
-internal fun planPermissionAnswerPayload(
+internal fun overviewPermissionAnswerPayload(
+    payload: Map<String, Any?>,
     option: PendingPermission.Option?,
     note: String?,
 ): Map<String, Any?> = buildMap {
-    option?.let { put("optionId", it.id) }
-    note?.let { put("note", it) }
+    putAll(payload - "note")
+    if (option?.note == true) {
+        note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) }
+    }
 }
+
+internal fun planPermissionAnswerPayload(
+    option: PendingPermission.Option?,
+    note: String?,
+): Map<String, Any?> = overviewPermissionAnswerPayload(
+    payload = option?.let { mapOf("optionId" to it.id) } ?: emptyMap(),
+    option = option,
+    note = note,
+)
 
 internal typealias OverviewStageToast = (String, String?, (suspend () -> Unit)?) -> Unit
 
@@ -550,11 +562,7 @@ internal fun OverviewDecisionStage(
                             val optionId = permissionOptionId(req.permission.options, decision, payload)
                             val selectedOption = req.permission.options.firstOrNull { it.id == optionId }
                             val noteInAnswer = noteText != null && selectedOption?.note == true
-                            val fullPayload = if (noteText != null) {
-                                payload + ("note" to noteText)
-                            } else {
-                                payload
-                            }
+                            val fullPayload = overviewPermissionAnswerPayload(payload, selectedOption, noteText)
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,

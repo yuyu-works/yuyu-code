@@ -224,7 +224,7 @@ class RequestAnswererTest {
     }
 
     @Test
-    fun `permission and plan notes follow the selected option capability`() = runBlocking {
+    fun `session permission cards preserve notes for the host to validate`() = runBlocking {
         val channel = FixtureChannel().respondOk("permissions.respond")
         val answers = answerer(channel)
         val noteFreePermission = permission.copy(
@@ -257,13 +257,17 @@ class RequestAnswererTest {
                     payload = mapOf("optionId" to optionId, "note" to "Please keep this in mind"),
                 ),
             )
-            assertFalse("note" in channel.lastRequest!!.params, "$decision must omit an unsupported note")
+            assertEquals(
+                "Please keep this in mind",
+                channel.lastRequest!!.params["note"]!!.jsonPrimitive.content,
+                "$decision must preserve the session card note",
+            )
         }
 
         val planPermission = permission.copy(
             requestId = "p-plan-note",
             plan = PendingPermission.Plan(markdown = "# Plan"),
-            options = listOf(options.first().copy(note = true)),
+            options = listOf(options.first().copy(note = false)),
         )
         val planRequest = ThreadRequest.PlanApproval(
             ToolEntry(id = "tool-plan-note", title = "Run plan", permission = planPermission),
