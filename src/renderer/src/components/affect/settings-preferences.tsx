@@ -408,7 +408,7 @@ export function SettingsPreferencesScreen({ preferences = sample, providers = pr
 // Builds on the rows of Settings / General, the switches of Settings / Security and the pickers of Settings / Models
 export const css = /* css */ `
 .ui-spf-gap { margin-top: 12px; }
-.ui-spf .ui-sg-label b { display: flex; align-items: center; gap: 6px; }
+.ui-spf .ui-sg-label b:not(:has(mark)) { display: flex; align-items: center; gap: 6px; }
 .ui-spf-beta { font-size: 11px; line-height: 16px; }
 
 /* The nudge back to Auto: a gray block inside the card */

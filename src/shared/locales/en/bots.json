@@ -1172,7 +1172,7 @@
     "webhookRelayName": "Webhook ingress relay",
     "webhookRelayHint": "Choose which self-hosted relay receives external webhook calls. Switching updates external webhook URLs.",
     "webhookRelayConnectedVia": "Connected via {{relay}}",
-    "webhookRelayChangeInSettings": "Change in Remote control",
+    "webhookRelayChangeInSettings": "Change in Remote access",
     "webhookRelayAuto": "Auto (first supported self-hosted relay)",
     "webhookRelayAutoHint": "Automatically uses the highest-priority enabled self-hosted relay that supports webhooks",
     "webhookRelaySupported": "Supports webhooks",

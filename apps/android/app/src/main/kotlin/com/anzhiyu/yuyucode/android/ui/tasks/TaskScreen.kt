@@ -1790,6 +1790,7 @@ private fun TaskTimelineContent(
                         view = view,
                         step = step,
                         stepName = view.workflow.stepName(step.id, localeKey),
+                        localeKey = localeKey,
                         state = state,
                         pin = stepPin,
                         rounds = stepRounds,
@@ -1947,6 +1948,7 @@ private fun TaskStepCard(
     view: TaskView,
     step: WorkflowStep,
     stepName: String,
+    localeKey: String,
     state: StepState,
     pin: StepPick?,
     rounds: List<RoundView>,
@@ -2069,7 +2071,7 @@ private fun TaskStepCard(
                             )
                             if (!round.outcome.isNullOrBlank()) {
                                 YuyuTag(
-                                    text = round.outcome!!,
+                                    text = view.workflow.outcomeName(round.stepId, round.outcome!!, localeKey),
                                     color = colors.success,
                                     background = colors.successTint,
                                 )
@@ -2166,6 +2168,8 @@ private fun TaskStepCard(
                 TaskNeedActionBox(
                     need = need,
                     step = step,
+                    workflow = view.workflow,
+                    localeKey = localeKey,
                     busy = busy,
                     noteValue = noteValue,
                     onNoteChange = onNoteChange,
@@ -2247,6 +2251,8 @@ private fun TaskStepCard(
 private fun TaskNeedActionBox(
     need: TaskNeed,
     step: WorkflowStep,
+    workflow: Workflow,
+    localeKey: String,
     busy: Boolean,
     noteValue: String,
     onNoteChange: (String) -> Unit,
@@ -2373,7 +2379,7 @@ private fun TaskNeedActionBox(
                 ) {
                     choices.forEachIndexed { idx, outcome ->
                         YuyuButton(
-                            text = outcome.name,
+                            text = workflow.outcomeName(step.id, outcome.name, localeKey),
                             style = if (idx == 0) YuyuButtonStyle.Primary else YuyuButtonStyle.Subtle,
                             maxLines = Int.MAX_VALUE,
                             enabled = !busy,
@@ -2538,7 +2544,25 @@ private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, v
 // Flowchart 可拖动平移与双指缩放 Canvas 流程图（1:1 复刻 TaskFlowLayout.swift）
 // ============================================================================
 
-private data class FlowLayoutNode(
+internal const val FLOW_BACK_LABEL_WIDTH: Float = 140f
+internal const val FLOW_BACK_LABEL_HEIGHT: Float = 18f
+internal const val FLOW_BACK_LABEL_SPACING: Float = 4f
+internal const val FLOW_BACK_LABEL_BASELINE_OFFSET: Float = 4f
+
+internal data class FlowLabelRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+
+    fun intersects(other: FlowLabelRect): Boolean =
+        left < other.right && right > other.left && top < other.bottom && bottom > other.top
+}
+
+internal data class FlowLayoutNode(
     val stepId: String,
     val title: String,
     val state: StepState,
@@ -2549,25 +2573,47 @@ private data class FlowLayoutNode(
     val width: Float,
     val height: Float,
     val row: Int,
-)
+) {
+    fun rect(): FlowLabelRect = FlowLabelRect(x, y, x + width, y + height)
+}
 
-private data class FlowLayoutEnd(
+internal data class FlowLayoutEnd(
     val end: TaskEnd,
     val cx: Float,
     val cy: Float,
     val radius: Float,
 )
 
-private data class FlowLayoutEdge(
+internal data class FlowLayoutEdge(
     val points: List<Offset>,
     val label: String,
     val labelPos: Offset,
     val back: Boolean,
     val taken: Int,
     val join: Boolean = false,
-)
+    val labelCompact: Boolean = false,
+    val compactLabel: String = label,
+) {
+    fun labelRect(): FlowLabelRect {
+        if (!back) {
+            return FlowLabelRect(
+                left = labelPos.x - FLOW_BACK_LABEL_WIDTH / 2f,
+                top = labelPos.y - FLOW_BACK_LABEL_HEIGHT / 2f,
+                right = labelPos.x + FLOW_BACK_LABEL_WIDTH / 2f,
+                bottom = labelPos.y + FLOW_BACK_LABEL_HEIGHT / 2f,
+            )
+        }
+        val centerY = labelPos.y - FLOW_BACK_LABEL_BASELINE_OFFSET
+        return FlowLabelRect(
+            left = labelPos.x,
+            top = centerY - FLOW_BACK_LABEL_HEIGHT / 2f,
+            right = labelPos.x + FLOW_BACK_LABEL_WIDTH,
+            bottom = centerY + FLOW_BACK_LABEL_HEIGHT / 2f,
+        )
+    }
+}
 
-private data class FlowGraphLayout(
+internal data class FlowGraphLayout(
     val width: Float,
     val height: Float,
     val nodes: List<FlowLayoutNode>,
@@ -2575,13 +2621,155 @@ private data class FlowGraphLayout(
     val edges: List<FlowLayoutEdge>,
 )
 
+private data class BackLabelSpan(
+    val edgeIndex: Int,
+    val minY: Float,
+    val maxY: Float,
+    val idealY: Float,
+    val xMin: Float,
+    val xMax: Float,
+)
+
+private data class YInterval(
+    val lo: Float,
+    var hi: Float,
+)
+
+private fun findNonOverlappingCenter(
+    minY: Float,
+    maxY: Float,
+    idealY: Float,
+    height: Float,
+    xMin: Float,
+    xMax: Float,
+    placed: List<FlowLabelRect>,
+    spacing: Float,
+): Float? {
+    val halfH = height / 2f
+    val lo = minY + halfH
+    val hi = maxY - halfH
+
+    val forbidden = ArrayList<YInterval>()
+    for (r in placed) {
+        if (xMin < r.right && xMax > r.left) {
+            forbidden.add(YInterval(r.top - spacing - halfH, r.bottom + spacing + halfH))
+        }
+    }
+    forbidden.sortBy { it.lo }
+
+    val merged = ArrayList<YInterval>()
+    for (iv in forbidden) {
+        if (merged.isNotEmpty() && iv.lo < merged.last().hi) {
+            if (iv.hi > merged.last().hi) merged.last().hi = iv.hi
+        } else {
+            merged.add(iv)
+        }
+    }
+
+    if (lo > hi) {
+        for (iv in merged) {
+            if (iv.lo < idealY && idealY < iv.hi) return null
+        }
+        return idealY
+    }
+
+    val clamped = idealY.coerceIn(lo, hi)
+    for (iv in merged) {
+        if (iv.lo < clamped && clamped < iv.hi) {
+            if (iv.hi <= hi) return iv.hi
+            if (iv.lo >= lo) return iv.lo
+            return null
+        }
+    }
+    return clamped
+}
+
+private fun overlapAmountY(
+    centerY: Float,
+    height: Float,
+    xMin: Float,
+    xMax: Float,
+    placed: List<FlowLabelRect>,
+): Float {
+    val top = centerY - height / 2f
+    val bottom = centerY + height / 2f
+    var total = 0f
+    for (r in placed) {
+        if (xMin < r.right && xMax > r.left) {
+            val ov = min(bottom, r.bottom) - max(top, r.top)
+            if (ov > 0f) total += ov
+        }
+    }
+    return total
+}
+
+private fun separateBackLabels(edges: MutableList<FlowLayoutEdge>) {
+    val spans = ArrayList<BackLabelSpan>()
+    for (i in edges.indices) {
+        val e = edges[i]
+        if (!e.back || e.label.isBlank() || e.points.size < 2) continue
+        val minY = e.points.minOf { it.y }
+        val maxY = e.points.maxOf { it.y }
+        spans.add(
+            BackLabelSpan(
+                edgeIndex = i,
+                minY = minY,
+                maxY = maxY,
+                idealY = (minY + maxY) / 2f,
+                xMin = e.labelPos.x,
+                xMax = e.labelPos.x + FLOW_BACK_LABEL_WIDTH,
+            ),
+        )
+    }
+    if (spans.size <= 1) return
+
+    spans.sortWith(compareBy<BackLabelSpan> { it.maxY - it.minY }.thenBy { it.edgeIndex })
+    val placed = ArrayList<FlowLabelRect>()
+    for (sp in spans) {
+        val edge = edges[sp.edgeIndex]
+        val chosen = findNonOverlappingCenter(
+            minY = sp.minY,
+            maxY = sp.maxY,
+            idealY = sp.idealY,
+            height = FLOW_BACK_LABEL_HEIGHT,
+            xMin = sp.xMin,
+            xMax = sp.xMax,
+            placed = placed,
+            spacing = FLOW_BACK_LABEL_SPACING,
+        )
+        val updated = if (chosen != null) {
+            edge.copy(
+                labelPos = Offset(edge.labelPos.x, chosen + FLOW_BACK_LABEL_BASELINE_OFFSET),
+                labelCompact = false,
+            )
+        } else {
+            val halfH = FLOW_BACK_LABEL_HEIGHT / 2f
+            val lo = sp.minY + halfH
+            val hi = sp.maxY - halfH
+            val bestY = if (lo <= hi) {
+                val candidates = listOf(sp.idealY.coerceIn(lo, hi), lo, hi)
+                candidates.minBy { overlapAmountY(it, FLOW_BACK_LABEL_HEIGHT, sp.xMin, sp.xMax, placed) }
+            } else {
+                sp.idealY
+            }
+            edge.copy(
+                label = edge.compactLabel,
+                labelPos = Offset(edge.labelPos.x, bestY + FLOW_BACK_LABEL_BASELINE_OFFSET),
+                labelCompact = true,
+            )
+        }
+        edges[sp.edgeIndex] = updated
+        placed.add(updated.labelRect())
+    }
+}
+
 /**
  * Computes Canvas coordinates for workflow steps using the same topological row layout as iOS
  * `TaskFlowLayout.swift`: single steps use `232dp`, parallel steps sit side-by-side at `180dp`,
  * straight rows use a tight `22dp` gap while branching/merging rows open a `44dp` bus gap,
  * multi-incoming targets display a join dot, and send-back loops run in dedicated right-side lanes.
  */
-private fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraphLayout {
+internal fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraphLayout {
     val workflow = view.workflow
     val stepSummaries = view.summary.steps.associateBy { it.id }
     val arrowMap = view.arrows.associateBy { "${it.from}\u0000${it.outcome}" }
@@ -2715,7 +2903,7 @@ private fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraph
                     rawEdges.add(
                         targetKey to FlowLayoutEdge(
                             points = pts,
-                            label = if (forwardOutcomes.size > 1) outcome.name else "",
+                            label = if (forwardOutcomes.size > 1) workflow.outcomeName(step.id, outcome.name, localeKey) else "",
                             labelPos = Offset((exitX + endNode.cx) / 2f, busY - 6f),
                             back = false,
                             taken = taken,
@@ -2752,7 +2940,7 @@ private fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraph
                     rawEdges.add(
                         targetId to FlowLayoutEdge(
                             points = pts,
-                            label = if (forwardOutcomes.size > 1) outcome.name else "",
+                            label = if (forwardOutcomes.size > 1) workflow.outcomeName(step.id, outcome.name, localeKey) else "",
                             labelPos = Offset(tx, ty - 10f),
                             back = false,
                             taken = taken,
@@ -2778,26 +2966,32 @@ private fun computeFlowGraphLayout(view: TaskView, localeKey: String): FlowGraph
                     endPt,
                 )
                 val limitText = outcome.limit ?: workflow.sendBackLimit
-                val label = if (taken > 0) "${outcome.name} ($taken/$limitText)" else outcome.name
+                val shownOutcome = workflow.outcomeName(step.id, outcome.name, localeKey)
+                val label = if (taken > 0) "$shownOutcome ($taken/$limitText)" else shownOutcome
+                val centerY = (startPt.y + endPt.y) / 2f
                 rawEdges.add(
                     null to FlowLayoutEdge(
                         points = pts,
                         label = label,
-                        labelPos = Offset(laneX + 6f, (startPt.y + endPt.y) / 2f),
+                        labelPos = Offset(laneX + 6f, centerY + FLOW_BACK_LABEL_BASELINE_OFFSET),
                         back = true,
                         taken = taken,
+                        compactLabel = shownOutcome,
                     ),
                 )
             }
         }
     }
 
-    val edges = rawEdges.map { (targetKey, edge) ->
+    val edges = rawEdges.mapTo(ArrayList(rawEdges.size)) { (targetKey, edge) ->
         val isJoin = targetKey != null && !edge.back && (incomingCount[targetKey] ?: 0) > 1
         edge.copy(join = isJoin)
     }
+    separateBackLabels(edges)
 
-    val totalW = rightBaseX + padX + if (backLaneIdx > 0) laneStart + backLaneIdx * laneGap + 92f else 0f
+    val maxBackLabelRight = edges.filter { it.back }.maxOfOrNull { it.labelRect().right } ?: rightBaseX
+    val baseW = rightBaseX + padX + if (backLaneIdx > 0) laneStart + backLaneIdx * laneGap + 92f else 0f
+    val totalW = max(baseW, maxBackLabelRight + padX)
     val totalH = if (ends.isNotEmpty()) endY + endRadius + 36f else rowTops[rowCount] + 24f
     return FlowGraphLayout(width = totalW, height = totalH, nodes = nodes, ends = ends, edges = edges)
 }
@@ -3022,7 +3216,15 @@ private fun TaskFlowchartContent(
                     val lp = toScreen(edge.labelPos)
                     drawIntoCanvas { canvas ->
                         labelPaint.color = strokeColor.toArgb()
-                        canvas.nativeCanvas.drawText(edge.label, lp.x, lp.y, labelPaint)
+                        val maxLabelW = FLOW_BACK_LABEL_WIDTH * s
+                        val shownLabel = if (edge.back && labelPaint.measureText(edge.label) > maxLabelW) {
+                            val avail = (maxLabelW - labelPaint.measureText("…")).coerceAtLeast(1f)
+                            val count = labelPaint.breakText(edge.label, true, avail, null).coerceAtLeast(1)
+                            edge.label.take(count) + "…"
+                        } else {
+                            edge.label
+                        }
+                        canvas.nativeCanvas.drawText(shownLabel, lp.x, lp.y, labelPaint)
                     }
                 }
             }
@@ -3315,6 +3517,8 @@ private fun FlowNodeDetailSheet(
             TaskNeedActionBox(
                 need = need,
                 step = step,
+                workflow = view.workflow,
+                localeKey = localeKey,
                 busy = busy,
                 noteValue = noteValue,
                 onNoteChange = onNoteChange,
@@ -3346,7 +3550,7 @@ private fun FlowNodeDetailSheet(
                             color = colors.ink,
                         )
                         val meta = listOfNotNull(
-                            r.outcome,
+                            r.outcome?.let { view.workflow.outcomeName(r.stepId, it, localeKey) },
                             formatRoundDuration(r.startedAt, r.endedAt).takeIf { it.isNotEmpty() },
                         ).joinToString(" · ")
                         if (meta.isNotEmpty()) {

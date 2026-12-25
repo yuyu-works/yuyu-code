@@ -8635,6 +8635,9 @@ li[data-row-exit='dust'] > * {
   width: 100%;
   text-align: left;
 }
+:is(.kettu-settings, .kettu-sd) .k-result .ui-sg-label b {
+  display: block;
+}
 :is(.kettu-settings, .kettu-sd) .k-hl {
   border-radius: calc(var(--radius) * 0.5);
   background: var(--mark);

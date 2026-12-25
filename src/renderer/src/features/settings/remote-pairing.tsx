@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
 import { HOSTED_WEB_APP } from '@shared/yuyu/features'
+import { pairDeviceOtherComputerKey } from '@shared/yuyu/pair-link'
 import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
@@ -386,7 +387,7 @@ export function CodeBody({
           </>
         ) : (
           <p>
-            {t('remote.pair.scan')} {t('remote.pair.otherComputer')}
+            {t('remote.pair.scan')} {t(pairDeviceOtherComputerKey(cloudOff))}
             {activeOwnRelays.length === 1 && (
               <> {t('remote.pair.ownRelay', { host: relayHostName(activeOwnRelays[0]!.url) })}</>
             )}

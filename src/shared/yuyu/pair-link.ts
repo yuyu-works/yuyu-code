@@ -12,12 +12,49 @@ import type { Adding, PairApprovals, PairQuestion, PairRefusal } from './pair-ap
 
 export type PairInput = { link: string } | { code: string }
 
-/** What a user pasted or typed, or null when it is neither a link nor a short code. */
-export function pairInput(text: string): PairInput | null {
+export interface PairInputOptions {
+  /** Whether 8-character cloud short codes are accepted alongside full pairing links. */
+  allowShortCode?: boolean
+}
+
+/** What a user pasted or typed, or null when it is neither a link nor an allowed short code. */
+export function pairInput(text: string, options?: PairInputOptions): PairInput | null {
   const link = text.trim()
   if (parsePairingLink(link)) return { link }
+  if (options?.allowShortCode === false) return null
   const code = normalizeShortPairingCode(link)
   return code ? { code } : null
+}
+
+/** Selects the Settings copy key for pairing another computer in Add device. */
+export function pairDeviceOtherComputerKey(
+  cloudOff: boolean,
+): 'remote.pair.otherComputer' | 'remote.pair.otherComputerLocal' {
+  return cloudOff ? 'remote.pair.otherComputerLocal' : 'remote.pair.otherComputer'
+}
+
+export interface AddHostCopyKeys {
+  readonly hint: 'hosts.add.hint' | 'hosts.add.hintLocal'
+  readonly label: 'hosts.add.label' | 'hosts.add.labelLocal'
+  readonly placeholder: 'hosts.add.placeholder' | 'hosts.add.placeholderLocal'
+  readonly invalid: 'hosts.add.invalid' | 'hosts.add.invalidLocal'
+}
+
+/** Selects the Settings copy keys for Add computer based on whether cloud services are off. */
+export function addHostCopyKeys(cloudOff: boolean): AddHostCopyKeys {
+  return cloudOff
+    ? {
+        hint: 'hosts.add.hintLocal',
+        label: 'hosts.add.labelLocal',
+        placeholder: 'hosts.add.placeholderLocal',
+        invalid: 'hosts.add.invalidLocal',
+      }
+    : {
+        hint: 'hosts.add.hint',
+        label: 'hosts.add.label',
+        placeholder: 'hosts.add.placeholder',
+        invalid: 'hosts.add.invalid',
+      }
 }
 
 /** What a link says of its computer. Nothing checks it before the computer answers. */

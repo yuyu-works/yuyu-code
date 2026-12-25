@@ -400,7 +400,9 @@ internal fun TaskReviewDock(
                             val r = round
                             if (r != null) {
                                 val agentName = if (r.by != null) taskAgentName(r, agents) else YuyuStrings.t("You")
-                                val outcomeName = r.outcome?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Done")
+                                val outcomeName = r.outcome?.takeIf { it.isNotBlank() }
+                                    ?.let { view.workflow.outcomeName(r.stepId, it, localeKey) }
+                                    ?: YuyuStrings.t("Done")
                                 val said = r.note?.trim()?.takeIf { it.isNotEmpty() }
                                 Text(
                                     text = buildAnnotatedString {
@@ -518,7 +520,7 @@ internal fun TaskReviewDock(
                                                 }
                                             }
                                             Text(
-                                                text = outcome.name,
+                                                text = view.workflow.outcomeName(step.id, outcome.name, localeKey),
                                                 style = YuyuType.body.copy(fontSize = 15.sp),
                                                 color = colors.ink,
                                                 maxLines = 1,
@@ -705,7 +707,8 @@ internal fun TaskReviewDock(
                         if (step != null) {
                             val picked = chosenOutcome
                             YuyuButton(
-                                text = picked ?: YuyuStrings.t("Choose an outcome"),
+                                text = picked?.let { view.workflow.outcomeName(step.id, it, localeKey) }
+                                    ?: YuyuStrings.t("Choose an outcome"),
                                 icon = if (picked != null) YuyuIcon.Check else null,
                                 style = YuyuButtonStyle.Primary,
                                 enabled = !busy && picked != null,

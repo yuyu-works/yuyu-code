@@ -163,7 +163,7 @@ export const YUYU_STRINGS: Strings = {
           'share.failures.taken_down':
             'This page was taken down for breaking the rules, so it can no longer be changed. If this is a mistake, write to yu@anzhiyu.com.',
           'share.selfHosted.published':
-            'Yuyu Code cloud is off on this computer. Turn it on in Settings › General to change or unpublish this page.',
+            'Yuyu Code cloud is off on this computer. Turn it on in Settings › Account to change or unpublish this page.',
           'history.publishedHere': 'Published: the page shows this version',
           'viewer.previewOnly.published':
             'This view shows its preview. The published page opens in a new tab.',
@@ -205,6 +205,8 @@ export const YUYU_STRINGS: Strings = {
         'Scan with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview).',
       'remote.pair.otherComputer':
         'Or enter the 8-character code or paste the link in the app or under Settings › Computers › Add computer.',
+      'remote.pair.otherComputerLocal':
+        'Or paste the link in the app or under Settings › Computers › Add computer.',
       'remote.relay.note.pinned':
         'The desktop, iPhone, iPad, Android and HarmonyOS (community preview) apps support pinned certificates. Browsers need a relay with a domain.',
       ...(!CLOUD_SYNC && {
@@ -457,7 +459,7 @@ export const YUYU_STRINGS: Strings = {
           'share.failures.taken_down':
             '这个页面因违反规则被下架，不能再修改。如有疑问，请写信到 yu@anzhiyu.com 申诉。',
           'share.selfHosted.published':
-            '这台电脑关闭了鱼鱼 Code 云服务。在“设置 › 通用”里打开后，才能修改或取消发布这个页面。',
+            '这台电脑关闭了鱼鱼 Code 云服务。在“设置 › 账号”里打开后，才能修改或取消发布这个页面。',
           'history.publishedHere': '已发布：页面显示这一版',
           'viewer.previewOnly.published': '这里显示预览图。已发布的页面在新标签页中打开。',
           'viewer.previewOnly.unpublished':
@@ -494,6 +496,8 @@ export const YUYU_STRINGS: Strings = {
       'remote.pair.scan': '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。',
       'remote.pair.otherComputer':
         '也可以在手机 App 或另一台电脑的「设置 › 电脑 › 添加电脑」中输入 8 位配对码或粘贴链接。',
+      'remote.pair.otherComputerLocal':
+        '也可以在手机 App 或另一台电脑的「设置 › 电脑 › 添加电脑」中粘贴链接。',
       'remote.relay.note.pinned':
         '桌面版、iPhone、iPad、Android 和鸿蒙版（社区预览）都能按指纹验证证书。浏览器需要使用有域名的中继。',
       ...(!CLOUD_SYNC && {
