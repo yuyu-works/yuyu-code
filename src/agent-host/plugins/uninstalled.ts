@@ -1,5 +1,5 @@
-// Which plugins were uninstalled on this computer. Sync takes that for the reason why one is gone, as
-// a list that was lost looks the same.
+// Which plugins were uninstalled on this computer. Sync takes that for the reason why one is gone,
+// as a list that was lost looks the same.
 
 import type { PluginSource } from '@shared/plugins'
 import type { PluginsFile } from './store'
@@ -7,7 +7,7 @@ import type { PluginsFile } from './store'
 /** How many are kept, the last ones: sync takes each up within a round. */
 const KEPT = 200
 
-/** 计算与主进程 `provider.ts` 对齐的非开发插件稳定同步标识。 */
+/** The id a plugin has in sync, as `sanitizePluginItem` in the main process makes it. */
 export function stablePluginSyncId(source: PluginSource): string | null {
   if (source.kind === 'local') return null
   if (source.kind === 'kettu') return `kettu:${source.id}`

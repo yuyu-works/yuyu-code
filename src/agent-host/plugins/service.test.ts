@@ -20,7 +20,9 @@ import { tarball } from '../testing/tarball'
 import { reviewFixture } from './market-review-fixture'
 import { convertFolder } from './convert'
 import type { RecallSource } from './recall-hold'
-import { addedAccess } from './access'
+import { addedAccess, computePackageAccessDigests } from './access'
+import { agreedAccessOf } from './agreed-access'
+import { readPackage } from './package'
 import { pluginId, PluginsService, reviewPackageChange, type PluginSettings } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 
@@ -927,6 +929,15 @@ describe('updating a plugin', () => {
     return { ...files, 'plugin.json': JSON.stringify(manifest) }
   }
 
+  const installedElsewhere = readPackage(
+    Object.entries(packageFiles()).map(([name, text]) => ({
+      path: name,
+      data: Buffer.from(text),
+      mode: 0o644,
+    })),
+    '0.3.0',
+  )
+
   const syncItem = {
     id: 'kettu:' + LISTING,
     source: fromMarket,
@@ -934,6 +945,10 @@ describe('updating a plugin', () => {
     version: '1.0.0',
     hasScript: false,
     hasNativeBinary: true,
+    agreedAccess: agreedAccessOf(
+      installedElsewhere.contents,
+      computePackageAccessDigests(installedElsewhere),
+    ),
     permissions: [],
     values: {},
     channelKinds: {},
