@@ -55,6 +55,13 @@ export struct ProjectBotsAtWorkSheet {
     return items;
   }
 
+  private workItemKey(item: ResolvedProjectBotWork): string {
+    const botKey = item.bot !== undefined
+      ? `${item.bot.id}:${item.bot.name}:${item.bot.updatedAt}:${this.store.botAvatars[`${item.homeHostId}/${item.bot.id}`] ?? ''}`
+      : '';
+    return `pbw-${item.session.id}-${item.session.updatedAt}-${item.session.phase}-${item.homeHostId}-${item.canOpenBot ? 1 : 0}-${botKey}`;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column()
@@ -190,7 +197,7 @@ export struct ProjectBotsAtWorkSheet {
               .padding(12)
               .backgroundColor(this.palette.subtle)
               .borderRadius(14);
-            }, (item: ResolvedProjectBotWork): string => `pbw-${item.session.id}-${item.session.updatedAt}`);
+            }, (item: ResolvedProjectBotWork): string => this.workItemKey(item));
 
             Text(homeNewSessionStrings(this.lang).botWorkReadOnlyNote)
               .fontSize(scaledFont(12, this.store.textSizeIndex))

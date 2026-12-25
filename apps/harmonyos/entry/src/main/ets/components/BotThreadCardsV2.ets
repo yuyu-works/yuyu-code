@@ -1879,14 +1879,6 @@ export struct BotWorkRequestCard {
 
 // MARK: 9. BotWorkReadOnlyBar (SessionDetailPage bottom bar for session.origin === 'bot_work')
 
-interface BotWorkBarState {
-  homeHostId: string;
-  bot?: BotView;
-  botName: string;
-  canOpenBot: boolean;
-  executionLevel?: BotGrantLevel;
-}
-
 @Component
 export struct BotWorkReadOnlyBar {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -1973,24 +1965,31 @@ export struct BotWorkReadOnlyBar {
     return this.store.resolveBotHomeHost(this.sessionHostId(), this.botRef());
   }
 
-  private resolveBarState(): BotWorkBarState {
-    const ref = this.botRef();
-    const homeHostId = this.store.resolveBotHomeHost(this.sessionHostId(), ref);
-    const bot = ref !== undefined && ref.botId.length > 0
-      ? this.store.botById(homeHostId, ref.botId)
-      : undefined;
-    const botName = bot !== undefined
-      ? bot.name
-      : (ref?.botName !== undefined && ref.botName.length > 0 ? ref.botName : 'Bot');
-    const canOpenBot = this.store.hasPairedHost(homeHostId);
-    const bid = ref?.botId;
+  private canOpenBot(): boolean {
+    return this.store.hasPairedHost(this.homeHostId());
+  }
+
+  private bot(): BotView | undefined {
+    return this.store.resolveBotForSession(this.sessionHostId(), this.botRef());
+  }
+
+  private botName(): string {
+    const b = this.bot();
+    if (b !== undefined) return b.name;
+    const refName = this.botRef()?.botName;
+    if (refName !== undefined && refName.length > 0) return refName;
+    return 'Bot';
+  }
+
+  private executionLevel(): BotGrantLevel | undefined {
+    const homeHostId = this.homeHostId();
+    const bid = this.botRef()?.botId;
     const reqs: BotRequest[] = bid !== undefined && bid.length > 0
       ? this.store.requestsForBot(homeHostId, bid)
       : this.store.botRequests.filter((r: BotRequest): boolean => r.hostId === homeHostId);
-    const matchedReq = findBotWorkRequest(reqs, this.rawSessionId(), ref?.requestId);
+    const matchedReq = findBotWorkRequest(reqs, this.rawSessionId(), this.botRef()?.requestId);
     const agentId = this.summary?.agentId ?? this.thread.agentId ?? '';
-    const executionLevel = resolveBotWorkExecutionLevel(agentId, matchedReq, this.thread.config);
-    return { homeHostId, bot, botName, canOpenBot, executionLevel };
+    return resolveBotWorkExecutionLevel(agentId, matchedReq, this.thread.config);
   }
 
   private isRunning(): boolean {
@@ -2055,22 +2054,21 @@ export struct BotWorkReadOnlyBar {
     );
   }
 
-  @Builder
-  private BarContent(bar: BotWorkBarState) {
+  build() {
     Column() {
       Column({ space: 10 }) {
         Row({ space: 8 }) {
-          if (bar.bot !== undefined) {
+          if (this.bot() !== undefined) {
             BotAvatarView({
-              avatar: bar.bot.avatar,
+              avatar: this.bot()!.avatar,
               avatarSize: 22,
-              status: bar.bot.status,
-              fallbackName: bar.bot.name,
+              status: this.bot()!.status,
+              fallbackName: this.bot()!.name,
               ground: this.palette.card,
-              botHostId: bar.homeHostId,
-              botId: bar.bot.id,
-              botUpdatedAt: bar.bot.updatedAt,
-              customImageUrl: this.store.botAvatars[`${bar.homeHostId}/${bar.bot.id}`] ?? '',
+              botHostId: this.homeHostId(),
+              botId: this.bot()!.id,
+              botUpdatedAt: this.bot()!.updatedAt,
+              customImageUrl: this.store.botAvatars[`${this.homeHostId()}/${this.bot()!.id}`] ?? '',
               palette: this.palette,
               isDark: this.isDark,
               quiet: true,
@@ -2079,16 +2077,16 @@ export struct BotWorkReadOnlyBar {
           } else {
             YuyuIcon({ icon: 'bot', iconSize: 16, tint: this.palette.ink2 });
           }
-          Text(botV2Strings(this.lang).watchOnlyManagedBy.replace('{name}', bar.botName))
+          Text(botV2Strings(this.lang).watchOnlyManagedBy.replace('{name}', this.botName()))
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink2)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
-          if (bar.executionLevel !== undefined) {
+          if (this.executionLevel() !== undefined) {
             BotGrantLevelPill({
-              level: bar.executionLevel,
+              level: this.executionLevel()!,
               compact: true,
               palette: this.palette,
               lang: this.lang,
@@ -2140,10 +2138,10 @@ export struct BotWorkReadOnlyBar {
             .onClick((): void => { if (this.online && !this.isStopping()) void this.performStop(); });
           }
 
-          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0 && bar.canOpenBot) {
+          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0 && this.canOpenBot()) {
             Row({ space: 6 }) {
               YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.palette.primaryInk });
-              Text(botV2Strings(this.lang).tellBot.replace('{name}', bar.botName))
+              Text(botV2Strings(this.lang).tellBot.replace('{name}', this.botName()))
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.primaryInk)
@@ -2161,6 +2159,7 @@ export struct BotWorkReadOnlyBar {
               const title = this.summary?.title ?? this.thread.title ?? this.rawSessionId();
               const quote = this.lang === 'zh-CN' ? `关于“${title}”：` : `Regarding "${title}": `;
               const hid = this.homeHostId();
+              if (!this.store.hasPairedHost(hid)) return;
               this.onTellBot(hid, bid, this.resolveSourceChatId(bid, hid), quote);
             });
           }
@@ -2188,7 +2187,7 @@ export struct BotWorkReadOnlyBar {
           .backgroundColor(this.palette.subtle)
           .opacity(!this.isCopying() && this.online ? 1 : 0.45)
           .onClick((): void => {
-            if (!this.isCopying() && this.online) this.confirmCopyAsMine(this.resolveBarState().botName);
+            if (!this.isCopying() && this.online) this.confirmCopyAsMine(this.botName());
           });
         }
         .width('100%')
@@ -2207,9 +2206,5 @@ export struct BotWorkReadOnlyBar {
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: 4, bottom: 10 + this.bottomInset });
-  }
-
-  build() {
-    this.BarContent(this.resolveBarState());
   }
 }

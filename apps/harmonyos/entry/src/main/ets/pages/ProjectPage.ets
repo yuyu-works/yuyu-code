@@ -1034,7 +1034,7 @@ export struct ProjectPage {
                     quiet: true,
                     reduceMotion: this.store.reduceMotion,
                   });
-                }, (bot: BotView): string => bot.id);
+                }, (bot: BotView): string => `${bot.hostId}/${bot.id}/${bot.name}/${bot.updatedAt}/${bot.status}/${this.store.botAvatars[`${bot.hostId}/${bot.id}`] ?? ''}`);
               }
               .height(34)
               .padding({ left: 6, right: 6 })
