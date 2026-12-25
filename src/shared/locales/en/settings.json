@@ -3267,7 +3267,7 @@
       "label": "Pairing link or 8-character code",
       "labelLocal": "Pairing link",
       "placeholder": "K7M9-P4X2 or https://kettu.sh/pair#…",
-      "placeholderLocal": "https://kettu.sh/pair#…",
+      "placeholderLocal": "https://…/pair#…",
       "add": "Add",
       "connecting": "Connecting…",
       "waiting": "Waiting for the host…",

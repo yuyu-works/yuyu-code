@@ -3230,7 +3230,7 @@
       "label": "配对链接或 8 位配对码",
       "labelLocal": "配对链接",
       "placeholder": "K7M9-P4X2 或 https://kettu.sh/pair#…",
-      "placeholderLocal": "https://kettu.sh/pair#…",
+      "placeholderLocal": "https://…/pair#…",
       "add": "添加",
       "connecting": "正在连接…",
       "waiting": "等那台电脑确认…",
