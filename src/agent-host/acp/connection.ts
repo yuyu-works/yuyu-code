@@ -493,6 +493,8 @@ const AGY_ACP_USAGE_TIMEOUT_MS = 15_000
 const AGY_ACP_USAGE_SETTLE_MS = 400
 /** Default interval (ms) for reconciling running agy background commands against process/transcript state. */
 const DEFAULT_AGY_COMMAND_RECONCILE_MS = 5_000
+/** Max wait (ms) for an in-flight agy background command reconciliation before dispatching a prompt with a pending switch. */
+const AGY_RECONCILE_WAIT_TIMEOUT_MS = 3_000
 
 /** Whether a user prompt is a standalone `/usage` slash command for `agy acp`. */
 function isAgyUsagePrompt(prompt: readonly PromptBlock[]): boolean {
@@ -1138,8 +1140,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyBoundProbed = new Map<string, Set<string>>()
   /** Periodic liveness reconciler timers per agy session while background commands are running. */
   private readonly agyCommandReconcilers = new Map<string, ReturnType<typeof setInterval>>()
-  /** Single-flight guard preventing overlapping background-command reconciliations per session. */
-  private readonly agyReconciling = new Set<string>()
+  /** Single-flight in-flight promises preventing overlapping background-command reconciliations per session. */
+  private readonly agyReconciling = new Map<string, Promise<void>>()
   /** agy's sub-agents, once `initialize` named a version they were measured on. */
   private subagents: AgySubagents | null = null
   /** Antigravity Swarm 只读监听与无盘降级引擎。 */
@@ -4752,8 +4754,14 @@ export class AcpConnection implements AgentConnection {
       return { stopReason: 'cancelled', tokens: null, models: [] }
     }
     const runPrePrompt = async (): Promise<'ready' | 'cancelled'> => {
+      const reconcileWait = { done: false }
       pending.waitingConfig = true
-      const configReady = await this.waitForPendingConfig(sessionId, pending, settled)
+      const configReady = await this.waitForPendingConfig(
+        sessionId,
+        pending,
+        settled,
+        reconcileWait,
+      )
       if (!configReady || pending.cancelled) return 'cancelled'
       pending.waitingConfig = false
       if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
@@ -4770,9 +4778,20 @@ export class AcpConnection implements AgentConnection {
       await this.agyMetrics?.preparePrompt(sessionId, () => pending.settled)
       if (pending.cancelled) return 'cancelled'
       if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
-      if (this.configQueues.has(sessionId) || this.agyAccess.get(sessionId)?.restarting) {
+      if (
+        this.configQueues.has(sessionId) ||
+        this.agyAccess.get(sessionId)?.restarting ||
+        (!reconcileWait.done &&
+          this.agyAccess.get(sessionId)?.pending &&
+          this.agyReconciling.has(sessionId))
+      ) {
         pending.waitingConfig = true
-        const configReadyAfterMetrics = await this.waitForPendingConfig(sessionId, pending, settled)
+        const configReadyAfterMetrics = await this.waitForPendingConfig(
+          sessionId,
+          pending,
+          settled,
+          reconcileWait,
+        )
         if (!configReadyAfterMetrics || pending.cancelled) return 'cancelled'
         pending.waitingConfig = false
         if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
@@ -5304,7 +5323,10 @@ export class AcpConnection implements AgentConnection {
         appDataDir,
       )
       if (discovered) {
-        if (commands.setResolvedLogPath(toolCallId, discovered)) onSettled?.()
+        if (commands.setResolvedLogPath(toolCallId, discovered)) {
+          onSettled?.()
+          return null
+        }
         logPath = discovered
       }
     }
@@ -5323,19 +5345,40 @@ export class AcpConnection implements AgentConnection {
    * Converges tasks whose bound process exited, whose session root died, or whose transcript
    * confirms completion/cancellation so exited commands never remain stuck in running state.
    */
-  private async reconcileBackgroundCommands(
+  private reconcileBackgroundCommands(
     sessionId: string,
     commands: AgyCommands,
     options: { checkTranscript: boolean },
   ): Promise<void> {
-    if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
-    if (this.agyReconciling.has(sessionId)) return
+    if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return Promise.resolve()
+    if (this.agyReconciling.has(sessionId)) return Promise.resolve()
     const active = commands.activeBackgroundCommands()
     if (active.length === 0) {
       this.stopAgyCommandReconciler(sessionId)
-      return
+      return Promise.resolve()
     }
-    this.agyReconciling.add(sessionId)
+    let finished = false
+    let tracked: Promise<void> | null = null
+    const run = this.runReconcileBackgroundCommands(sessionId, commands, active, options, () => {
+      finished = true
+      if (tracked && this.agyReconciling.get(sessionId) === tracked) {
+        this.agyReconciling.delete(sessionId)
+      }
+    }).catch(() => {})
+    if (!finished) {
+      tracked = run
+      this.agyReconciling.set(sessionId, tracked)
+    }
+    return run
+  }
+
+  private async runReconcileBackgroundCommands(
+    sessionId: string,
+    commands: AgyCommands,
+    active: ReturnType<AgyCommands['activeBackgroundCommands']>,
+    options: { checkTranscript: boolean },
+    onFinally: () => void,
+  ): Promise<void> {
     try {
       const root = this.sessionProcessRoot(sessionId)
       const platform = this.hooks.platform ?? (process.platform as Platform)
@@ -5492,7 +5535,7 @@ export class AcpConnection implements AgentConnection {
       }
       this.syncAgyCommandReconciler(sessionId, commands)
     } finally {
-      this.agyReconciling.delete(sessionId)
+      onFinally()
     }
   }
 
@@ -6163,6 +6206,7 @@ export class AcpConnection implements AgentConnection {
     sessionId: string,
     pending: PendingPrompt,
     settled: Promise<'cancelled'>,
+    reconcileWait: { done: boolean } = { done: false },
   ): Promise<boolean> {
     for (;;) {
       if (pending.cancelled) return false
@@ -6177,6 +6221,36 @@ export class AcpConnection implements AgentConnection {
       if (restarting) {
         const outcome = await Promise.race([restarting.then(() => 'done' as const), settled])
         if (outcome === 'cancelled' || pending.cancelled) return false
+        continue
+      }
+      const reconciling =
+        !reconcileWait.done && this.agyAccess.get(sessionId)?.pending
+          ? this.agyReconciling.get(sessionId)
+          : undefined
+      if (reconciling) {
+        reconcileWait.done = true
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timeout = new Promise<'timeout'>((resolve) => {
+          const handle = setTimeout(() => resolve('timeout'), AGY_RECONCILE_WAIT_TIMEOUT_MS)
+          handle.unref?.()
+          timer = handle
+        })
+        try {
+          const outcome = await Promise.race([
+            reconciling.then(() => 'done' as const),
+            settled,
+            timeout,
+          ])
+          if (outcome === 'cancelled' || pending.cancelled) return false
+          if (outcome === 'timeout') {
+            this.hooks.log(
+              'warn',
+              `Timed out waiting for agy background command reconciliation before prompt for ${sessionId}`,
+            )
+          }
+        } finally {
+          clearTimeout(timer)
+        }
         continue
       }
       return true
