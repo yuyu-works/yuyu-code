@@ -769,6 +769,8 @@ internal data class OverviewLiveJob(
     val kind: OverviewLiveJobKind,
     val host: HostModel,
     val hostState: HostUiState,
+    val botHost: HostModel = host,
+    val botHostState: HostUiState = hostState,
     val targetId: String,
     val sessionId: String?,
     val runId: String?,
@@ -791,27 +793,61 @@ internal data class OverviewLiveJob(
 internal fun buildOverviewLiveJobs(
     scopedHosts: List<Pair<HostModel, HostUiState>>,
     routinesByHost: Map<String, List<Routine>>,
+    allHosts: List<Pair<HostModel, HostUiState>> = scopedHosts,
+    hostFilter: String? = null,
 ): List<OverviewLiveJob> {
     val out = mutableListOf<OverviewLiveJob>()
     val seenSessions = HashSet<String>()
+    val hostById = HashMap<String, Pair<HostModel, HostUiState>>(allHosts.size + scopedHosts.size)
+    for (pair in allHosts) hostById[pair.first.id] = pair
+    for (pair in scopedHosts) hostById[pair.first.id] = pair
+    val scopedHostIds = scopedHosts.mapTo(HashSet()) { it.first.id }
+    val requestSources = if (allHosts.isNotEmpty()) allHosts else scopedHosts
 
-    for ((host, state) in scopedHosts) {
-        // 1. Active Bot dispatches
-        for (req in state.botRequests) {
+    // 1. Active Bot dispatches across all hosts, scoped and deduplicated by target host.
+    for ((homeHost, homeState) in requestSources) {
+        for (req in homeState.botRequests) {
             if (req.archivedAt != null) continue
             val isLive = req.status == BotRequestStatus.Running ||
                 req.status == BotRequestStatus.Queued ||
                 req.status == BotRequestStatus.Received
             if (!isLive) continue
-            val bot = state.bot(req.botId)
-            val sid = req.sessionId
-            if (sid != null) seenSessions.add("${host.id}/$sid")
+            val targetHostId = req.targetHostId?.takeIf { it.isNotBlank() } ?: homeHost.id
+            if (hostFilter != null) {
+                if (targetHostId != hostFilter) continue
+            } else if (targetHostId !in scopedHostIds) {
+                continue
+            }
+            val targetPair = hostById[targetHostId]
+            val runHost = targetPair?.first ?: homeHost
+            val runState = targetPair?.second ?: homeState
+            val bot = homeState.bot(req.botId)
+            val sid = req.sessionId?.takeIf { it.isNotBlank() }
+            if (sid != null && !seenSessions.add("$targetHostId/$sid")) continue
+            val targetSession = sid?.let { runState.session(it) }
+            val waiting = targetSession != null && (
+                targetSession.permissionCount > 0 ||
+                    targetSession.attention == SessionAttention.PERMISSION ||
+                    targetSession.status == SessionStatus.AWAITING_PERMISSION
+                )
+            val jobState = when {
+                waiting -> OverviewLiveJobState.NeedsYou
+                req.status == BotRequestStatus.Queued -> OverviewLiveJobState.Queued
+                else -> OverviewLiveJobState.Running
+            }
+            val statusLine = when (jobState) {
+                OverviewLiveJobState.NeedsYou -> YuyuStrings.t("Needs you")
+                OverviewLiveJobState.Queued -> YuyuStrings.t("Queued")
+                else -> YuyuStrings.t("Working")
+            }
             out.add(
                 OverviewLiveJob(
-                    id = "botreq:${host.id}/${req.id}",
+                    id = "botreq:${homeHost.id}/${req.id}",
                     kind = OverviewLiveJobKind.Bot,
-                    host = host,
-                    hostState = state,
+                    host = runHost,
+                    hostState = runState,
+                    botHost = homeHost,
+                    botHostState = homeState,
                     targetId = req.id,
                     sessionId = sid,
                     runId = null,
@@ -819,25 +855,20 @@ internal fun buildOverviewLiveJobs(
                     agentId = req.agentId,
                     taskId = null,
                     projectPath = req.projectPath,
-                    projectLabel = req.projectName.ifBlank { state.projectName(req.projectPath) },
+                    projectLabel = req.projectName.ifBlank { runState.projectName(req.projectPath) },
                     title = req.title.ifBlank { bot?.name ?: YuyuStrings.t("Bot") },
                     stepBadge = bot?.name ?: YuyuStrings.t("Bot"),
-                    statusLine = if (req.status == BotRequestStatus.Queued) {
-                        YuyuStrings.t("Queued")
-                    } else {
-                        YuyuStrings.t("Working")
-                    },
+                    statusLine = statusLine,
                     startedAtMs = (req.startedAt ?: req.updatedAt).toLong(),
-                    state = if (req.status == BotRequestStatus.Queued) {
-                        OverviewLiveJobState.Queued
-                    } else {
-                        OverviewLiveJobState.Running
-                    },
-                    canStop = sid != null,
+                    state = jobState,
+                    canStop = sid != null && jobState == OverviewLiveJobState.Running,
                     canResume = false,
                 ),
             )
         }
+    }
+
+    for ((host, state) in scopedHosts) {
 
         // 2. Running workflow tasks
         for (task in state.tasks) {
@@ -905,7 +936,10 @@ internal fun buildOverviewLiveJobs(
             if (!waiting && !running && !paused) continue
             seenSessions.add(composite)
             val isBot = summary.isBotMain || summary.isBotWork
-            val bot = summary.bot?.botId?.let { state.bot(it) }
+            val homePair = summary.bot?.homeHostId?.takeIf { it.isNotBlank() }?.let { hostById[it] }
+            val botHost = homePair?.first ?: host
+            val botHostState = homePair?.second ?: state
+            val bot = summary.bot?.botId?.let { botHostState.bot(it) }
             val jobState = when {
                 waiting -> OverviewLiveJobState.NeedsYou
                 running -> OverviewLiveJobState.Running
@@ -917,6 +951,8 @@ internal fun buildOverviewLiveJobs(
                     kind = if (isBot) OverviewLiveJobKind.Bot else OverviewLiveJobKind.Session,
                     host = host,
                     hostState = state,
+                    botHost = botHost,
+                    botHostState = botHostState,
                     targetId = summary.id,
                     sessionId = summary.id,
                     runId = null,

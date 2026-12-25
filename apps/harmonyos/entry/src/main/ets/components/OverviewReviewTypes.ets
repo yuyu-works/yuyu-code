@@ -74,6 +74,7 @@ export interface PanoramaLiveJob {
   kind: PanoramaLiveJobKind;
   state: PanoramaLiveJobState;
   hostId: string;
+  botHostId?: string;
   hostName: string;
   title: string;
   projectName: string;
@@ -463,29 +464,37 @@ export function buildPanoramaLiveJobs(
   const s = overviewStrings(lang);
   const out: PanoramaLiveJob[] = [];
   const allowHost = (hid: string): boolean => hostScope === null || hid === hostScope;
-  const botRequestsHere = store.botRequests.filter((r: BotRequest): boolean => allowHost(r.hostId));
-  const seenSessionIds = botWorkAskedInChats(store.bots, botRequestsHere, store.botSessions);
+  const seenSessionIds = botWorkAskedInChats(store.bots, store.botRequests, store.botSessions);
   const botMap = new Map<string, BotView>();
   for (let i = 0; i < store.bots.length; i++) {
-    botMap.set(store.bots[i].id, store.bots[i]);
+    const b = store.bots[i];
+    botMap.set(`${b.hostId}/${b.id}`, b);
+    if (!botMap.has(b.id)) botMap.set(b.id, b);
   }
-  const botSessionById = new Map<string, SessionSummary>();
+  const sessionById = new Map<string, SessionSummary>();
+  for (let i = 0; i < store.sessions.length; i++) {
+    sessionById.set(store.sessions[i].id, store.sessions[i]);
+  }
   for (let i = 0; i < store.botSessions.length; i++) {
-    botSessionById.set(store.botSessions[i].id, store.botSessions[i]);
+    sessionById.set(store.botSessions[i].id, store.botSessions[i]);
   }
 
-  // 1. Active Bot dispatches (running / queued / received)
-  for (let i = 0; i < botRequestsHere.length; i++) {
-    const req = botRequestsHere[i];
+  // 1. Active Bot dispatches (running / queued / received), scoped and deduplicated by target computer.
+  for (let i = 0; i < store.botRequests.length; i++) {
+    const req = store.botRequests[i];
     if (req.archivedAt !== undefined) continue;
     if (req.status !== 'running' && req.status !== 'queued' && req.status !== 'received') continue;
+    const targetHostId = (req.targetHostId !== undefined && req.targetHostId !== null && req.targetHostId.length > 0)
+      ? req.targetHostId
+      : req.hostId;
+    if (!allowHost(targetHostId)) continue;
     const fullSid = req.sessionId !== undefined && req.sessionId.length > 0
-      ? (req.sessionId.includes('/') ? req.sessionId : `${req.hostId}/${req.sessionId}`)
+      ? (req.sessionId.includes('/') ? req.sessionId : `${targetHostId}/${req.sessionId}`)
       : undefined;
     if (fullSid !== undefined && seenSessionIds.has(fullSid)) continue;
     if (fullSid !== undefined) seenSessionIds.add(fullSid);
-    const bot = botMap.get(req.botId);
-    const sess = fullSid !== undefined ? botSessionById.get(fullSid) : undefined;
+    const bot = botMap.get(`${req.hostId}/${req.botId}`) ?? botMap.get(req.botId);
+    const sess = fullSid !== undefined ? sessionById.get(fullSid) : undefined;
     const waiting = sess !== undefined &&
       (sess.phase === 'needs_you' || sess.pendingRequestCount > 0 || sess.status === 'awaiting_permission');
     const state: PanoramaLiveJobState = waiting ? 'needs-you' : (req.status === 'queued' ? 'queued' : 'running');
@@ -499,12 +508,13 @@ export function buildPanoramaLiveJobs(
       id: `botreq:${req.hostId}/${req.id}`,
       kind: 'bot',
       state,
-      hostId: req.hostId,
-      hostName: hostDisplayNameOf(store, req.hostId),
+      hostId: targetHostId,
+      botHostId: req.hostId,
+      hostName: hostDisplayNameOf(store, targetHostId),
       title,
       projectName: req.projectName,
       agentId: req.agentId,
-      agentName: store.agentDisplayName(req.hostId, req.agentId),
+      agentName: store.agentDisplayName(targetHostId, req.agentId),
       botId: req.botId,
       stepText,
       doneSteps: sess?.plan?.done ?? 0,
@@ -589,7 +599,11 @@ export function buildPanoramaLiveJobs(
 
     const isBot = sess.origin === 'bot_work' || sess.origin === 'bot_main' || sess.bot !== undefined;
     const botId = sess.bot?.botId ?? '';
-    const botName = (botId.length > 0 ? botMap.get(botId)?.name : undefined) ?? sess.bot?.botName ?? '';
+    const botHomeHostId = (sess.bot?.homeHostId !== undefined && sess.bot.homeHostId.length > 0)
+      ? sess.bot.homeHostId
+      : sess.hostId;
+    const botName = (botId.length > 0 ? (botMap.get(`${botHomeHostId}/${botId}`) ?? botMap.get(botId))?.name : undefined)
+      ?? sess.bot?.botName ?? '';
     const baseTitle = sess.title.trim().length > 0 ? sess.title.trim() : sess.agentName;
     const title = isBot && botName.length > 0 && !baseTitle.startsWith(botName)
       ? `${botName} · ${baseTitle}`
@@ -604,6 +618,7 @@ export function buildPanoramaLiveJobs(
       kind: isBot ? 'bot' : 'session',
       state,
       hostId: sess.hostId,
+      botHostId: isBot ? botHomeHostId : undefined,
       hostName: hostDisplayNameOf(store, sess.hostId),
       title,
       projectName: sess.projectName,

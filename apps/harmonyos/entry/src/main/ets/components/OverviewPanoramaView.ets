@@ -831,7 +831,7 @@ export struct OverviewPanoramaView {
       } else if (job.sessionId !== undefined) {
         this.onOpenSession(job.sessionId);
       } else if (job.botId.length > 0) {
-        this.onOpenBot(job.hostId, job.botId);
+        this.onOpenBot(job.botHostId ?? job.hostId, job.botId);
       }
     });
   }

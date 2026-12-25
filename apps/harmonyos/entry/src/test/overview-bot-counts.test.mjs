@@ -408,3 +408,89 @@ test('Bot Tasks, Preview, and Home strip show listed Today count without cancell
   const paText = textOn(paTasksView).replace(/\s+/g, ' ');
   assert.ok(paText.includes('2 today · 0 working'), `Expected 2 today for 1 running today + 1 completed today handoffs (excluding old running handoff), got: ${paText}`);
 });
+
+test('cross-host Bot dispatch from host A to host B counts once, respects host scope, and detects remote waiting', () => {
+  const bot = makeBot({ id: 'bot-a', hostId: 'hA', name: 'Deployer' });
+  const runningRemoteSession = makeSession({
+    id: 'hB/s-remote',
+    rawId: 's-remote',
+    hostId: 'hB',
+    hostName: 'Linux',
+    title: 'Deploy on Linux',
+    origin: 'bot_work',
+    status: 'running',
+    phase: 'running',
+    bot: { botId: 'bot-a', botName: 'Deployer', homeHostId: 'hA' },
+  });
+  const remoteDispatch = makeRequest({
+    id: 'req-x',
+    hostId: 'hA',
+    botId: 'bot-a',
+    targetHostId: 'hB',
+    sessionId: 's-remote',
+    title: 'Deploy on Linux',
+    status: 'running',
+    endedAt: undefined,
+  });
+  const store = makeStore({
+    hosts: [
+      { id: 'hA', name: 'Mac', signal: 'connected', connection: 'direct' },
+      { id: 'hB', name: 'Linux', signal: 'connected', connection: 'direct' },
+    ],
+    bots: [bot],
+    botRequests: [remoteDispatch],
+    botSessions: [runningRemoteSession],
+  });
+
+  // All computers view deduplicates home A dispatch + target B session into one running job on B.
+  const allJobs = parts.buildPanoramaLiveJobs(store, null, 'en');
+  assert.equal(allJobs.length, 1, `Expected 1 deduplicated cross-host job, got ${allJobs.length}`);
+  assert.equal(parts.runningPanoramaLiveJobs(allJobs).length, 1);
+  assert.equal(allJobs[0].hostId, 'hB');
+  assert.equal(allJobs[0].botHostId, 'hA');
+  assert.equal(allJobs[0].sessionId, 'hB/s-remote');
+  assert.equal(allJobs[0].canStop, true);
+
+  // Host filter scopes by target host B, not home host A.
+  assert.equal(parts.buildPanoramaLiveJobs(store, 'hB', 'en').length, 1);
+  assert.equal(parts.buildPanoramaLiveJobs(store, 'hA', 'en').length, 0);
+
+  // Remote session waiting for permission downgrades the dispatch to needs-you (0 running).
+  const waitingStore = makeStore({
+    hosts: store.hosts,
+    bots: [bot],
+    botRequests: [remoteDispatch],
+    botSessions: [{
+      ...runningRemoteSession,
+      status: 'awaiting_permission',
+      phase: 'needs_you',
+      pendingRequestCount: 1,
+    }],
+  });
+  const waitingJobs = parts.buildPanoramaLiveJobs(waitingStore, null, 'en');
+  assert.equal(waitingJobs.length, 1);
+  assert.equal(waitingJobs[0].state, 'needs-you');
+  assert.equal(parts.runningPanoramaLiveJobs(waitingJobs).length, 0);
+  assert.equal(waitingJobs[0].canStop, false);
+
+  // A queued cross-host dispatch without sessionId keeps botHostId = home host A so opening the Bot targets hA.
+  const queuedStore = makeStore({
+    hosts: store.hosts,
+    bots: [bot],
+    botRequests: [makeRequest({
+      id: 'req-q',
+      hostId: 'hA',
+      botId: 'bot-a',
+      targetHostId: 'hB',
+      sessionId: undefined,
+      title: 'Queued on Linux',
+      status: 'queued',
+      endedAt: undefined,
+    })],
+  });
+  const queuedJobs = parts.buildPanoramaLiveJobs(queuedStore, 'hB', 'en');
+  assert.equal(queuedJobs.length, 1);
+  assert.equal(queuedJobs[0].hostId, 'hB');
+  assert.equal(queuedJobs[0].botHostId, 'hA');
+});
+

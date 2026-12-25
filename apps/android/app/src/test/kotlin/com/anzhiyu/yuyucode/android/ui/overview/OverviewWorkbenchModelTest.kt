@@ -40,6 +40,7 @@ import com.anzhiyu.yuyucode.kit.model.BotDeliveryStepKind
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryStepState
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -915,6 +916,93 @@ class OverviewWorkbenchModelTest {
         val short = asking("npm test\n")
         assertEquals("npm test", row(short).title)
         assertEquals("npm test", permissionDetail(short))
+    }
+
+    @Test
+    fun `cross-host Bot dispatch from host A to host B counts once, scopes to target host, and keeps open and stop host IDs intact`() {
+        val hostA = testHost("Mac", 21)
+        val hostB = testHost("Linux", 22)
+        val bot = BotView(id = "bot-a", name = "Deployer")
+        val remoteDispatch = BotRequest(
+            id = "req-remote",
+            botId = bot.id,
+            title = "Deploy on Linux",
+            targetHostId = hostB.id,
+            targetHostName = "Linux",
+            sessionId = "s-remote",
+            status = BotRequestStatus.Running,
+            createdAt = BASE_NOW_MS.toDouble(),
+            updatedAt = BASE_NOW_MS.toDouble(),
+        )
+        val remoteSession = session(
+            id = "s-remote",
+            status = SessionStatus.RUNNING,
+        ).copy(origin = SessionOrigin.BOT_WORK)
+        val stateA = HostUiState(
+            id = hostA.id,
+            name = "Mac",
+            linkVisual = HostLinkVisual.Online,
+            bots = listOf(bot),
+            botRequests = listOf(remoteDispatch),
+            loaded = true,
+        )
+        val stateB = HostUiState(
+            id = hostB.id,
+            name = "Linux",
+            linkVisual = HostLinkVisual.Online,
+            sessions = listOf(remoteSession),
+            loaded = true,
+        )
+        val allHosts = listOf(hostA to stateA, hostB to stateB)
+
+        // All computers view deduplicates the home-A request and target-B session into one running job on B.
+        val allJobs = buildOverviewLiveJobs(
+            scopedHosts = allHosts,
+            routinesByHost = emptyMap(),
+            allHosts = allHosts,
+            hostFilter = null,
+        )
+        assertEquals(1, allJobs.size)
+        assertEquals(1, runningOverviewLiveJobs(allJobs).size)
+        assertEquals(hostB.id, allJobs[0].host.id)
+        assertEquals(hostA.id, allJobs[0].botHost.id)
+        assertEquals("s-remote", allJobs[0].sessionId)
+        assertTrue(allJobs[0].canStop)
+
+        // Filtering by target host B shows the job; filtering by home host A excludes it.
+        val onlyB = buildOverviewLiveJobs(
+            scopedHosts = listOf(hostB to stateB),
+            routinesByHost = emptyMap(),
+            allHosts = allHosts,
+            hostFilter = hostB.id,
+        )
+        assertEquals(1, onlyB.size)
+        assertEquals(hostB.id, onlyB[0].host.id)
+        assertEquals(hostA.id, onlyB[0].botHost.id)
+
+        val onlyA = buildOverviewLiveJobs(
+            scopedHosts = listOf(hostA to stateA),
+            routinesByHost = emptyMap(),
+            allHosts = allHosts,
+            hostFilter = hostA.id,
+        )
+        assertTrue(onlyA.isEmpty())
+
+        // Waiting target session on host B downgrades the dispatch to NeedsYou (0 running).
+        val waitingStateB = stateB.copy(
+            sessions = listOf(remoteSession.copy(status = SessionStatus.AWAITING_PERMISSION)),
+        )
+        val waitingAll = listOf(hostA to stateA, hostB to waitingStateB)
+        val waitingJobs = buildOverviewLiveJobs(
+            scopedHosts = waitingAll,
+            routinesByHost = emptyMap(),
+            allHosts = waitingAll,
+            hostFilter = null,
+        )
+        assertEquals(1, waitingJobs.size)
+        assertEquals(OverviewLiveJobState.NeedsYou, waitingJobs[0].state)
+        assertEquals(0, runningOverviewLiveJobs(waitingJobs).size)
+        assertFalse(waitingJobs[0].canStop)
     }
 
     companion object {

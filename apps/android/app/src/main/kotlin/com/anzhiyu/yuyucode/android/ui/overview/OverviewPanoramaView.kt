@@ -387,7 +387,7 @@ internal fun OverviewPanoramaView(
                                 if (job.sessionId != null) {
                                     onNavigate(AppRoute.Session(SessionRef(job.host.id, job.sessionId)))
                                 } else if (job.botId != null) {
-                                    onNavigate(AppRoute.BotPage(job.host.id, job.botId))
+                                    onNavigate(AppRoute.BotPage(job.botHost.id, job.botId))
                                 }
                             }
                             OverviewLiveJobKind.Session -> job.sessionId?.let {
@@ -1190,14 +1190,14 @@ private fun PanoramaLiveJobRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val bot = job.botId?.let { job.hostState.bot(it) }
+        val bot = job.botId?.let { job.botHostState.bot(it) }
         when {
             bot != null -> BotAvatarView(
                 avatar = bot.avatar,
                 name = bot.name,
                 size = 24.dp,
                 botId = bot.id,
-                host = job.host,
+                host = job.botHost,
             )
             !job.agentId.isNullOrBlank() -> AgentMark(agentId = job.agentId, size = 20.dp)
             job.kind == OverviewLiveJobKind.Workflow -> YuyuIconView(icon = YuyuIcon.Workflow, size = 18.dp, tint = colors.ink2)
