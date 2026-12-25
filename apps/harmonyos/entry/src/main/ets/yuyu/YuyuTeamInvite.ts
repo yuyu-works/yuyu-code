@@ -20,6 +20,8 @@ export class TeamInviteFlow extends TeamFlow {
   private chosenId = '';
   private invalid = false;
   private otherServer = false;
+  /** The team that this phone has just asked to join. It opens once the pages may show. */
+  private joinedId = '';
   private readonly navigation: TeamInviteNavigation;
 
   constructor(stage: TeamStage, navigation: TeamInviteNavigation, invite: TeamInvitation | null) {
@@ -141,6 +143,15 @@ export class TeamInviteFlow extends TeamFlow {
     return 1000;
   }
 
+  settle(): void {
+    const teamId = this.joinedId;
+    this.joinedId = '';
+    if (teamId.length > 0 && this.previewServer === this.navigation.activeId() &&
+      this.previewAccount === this.navigation.accountId()) {
+      this.navigation.joined(teamId);
+    }
+  }
+
   protected goOn(): void {
     void this.read();
   }
@@ -222,9 +233,8 @@ export class TeamInviteFlow extends TeamFlow {
     if (await this.run((desk: TeamDesk): Promise<TeamObstacle | null> =>
       this.navigation.activeId() === active && this.navigation.accountId() === accountId && !this.host.isBlocked() ?
         desk.join(invite, preview, this.host.model()) : Promise.resolve(new TeamObstacle('refused')))) {
-      if (this.navigation.activeId() === active && this.navigation.accountId() === accountId) {
-        this.navigation.joined(preview.teamId);
-      }
+      this.joinedId = preview.teamId;
+      this.stage.update();
     }
   }
 }
