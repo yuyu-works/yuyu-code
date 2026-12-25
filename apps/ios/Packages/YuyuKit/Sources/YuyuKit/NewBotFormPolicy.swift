@@ -320,4 +320,20 @@ public enum NewBotFormPolicy {
       return false
     }
   }
+
+  /// Pops the next queued full-access confirmation that still matches `currentHomeId`, skipping
+  /// stale prompts queued for an earlier computer.
+  public static func nextPendingFullGrantConfirmation(
+    queue: [PendingFullGrantConfirmation],
+    currentHomeId: String
+  ) -> (next: PendingFullGrantConfirmation?, remaining: [PendingFullGrantConfirmation]) {
+    var rest = queue
+    while !rest.isEmpty {
+      let candidate = rest.removeFirst()
+      if !candidate.hostId.isEmpty, candidate.hostId == currentHomeId {
+        return (candidate, rest)
+      }
+    }
+    return (nil, [])
+  }
 }

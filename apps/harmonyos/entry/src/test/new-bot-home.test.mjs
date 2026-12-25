@@ -656,3 +656,161 @@ test('HarmonyOS NewBot text and Home computer row sanitize embedded newlines and
   const hostLabels = controls(page).map((c) => c.label).join(' ');
   assert.ok(!hostLabels.includes('\u202E') && !hostLabels.includes('Linux\r\n'), 'HostMenu leaked newline/BiDi');
 });
+
+test('HarmonyOS NewBotPage guards all 5 full-access paths: auto-switch re-confirm, clear verified marks, host check on confirm, queued dialog advance on cancel, and submitCreate verification', async () => {
+  const dialogs = [];
+  const authResolvers = [];
+  let autoAuthResult = true;
+  let holdAuth = false;
+  let sheetProps = null;
+  const createdCalls = [];
+
+  const { NewBotPage } = loadNewBotPage({
+    BotAddResourceSheet: (props) => {
+      sheetProps = props;
+    },
+    securityLock: {
+      confirmRoutineFullAccess() {
+        if (holdAuth) {
+          return new Promise((resolve) => {
+            authResolvers.push(resolve);
+          });
+        }
+        return Promise.resolve(autoAuthResult);
+      },
+    },
+  });
+
+  const store = makeStore(
+    [
+      { id: 'host-a', name: 'Office Mac', online: true },
+      { id: 'host-b', name: 'Linux Box', online: true },
+      { id: 'host-c', name: 'Build Server', online: true },
+    ],
+    {
+      'host-a': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-b': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-c': [{ id: 'claude-code', name: 'Claude Code' }],
+    },
+  );
+  store.createBot = async (hostId, draft) => {
+    createdCalls.push({ hostId, draft });
+    return { id: `bot-on-${hostId}`, name: draft.name };
+  };
+
+  const localFullComputer = { kind: 'computer', hostId: null, hostName: 'Office Mac', level: 'full' };
+  const localFullProject = {
+    kind: 'project',
+    hostId: null,
+    hostName: 'Office Mac',
+    path: '/work/app',
+    name: 'App',
+    level: 'full',
+  };
+
+  const page = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: {
+      name: 'Ops',
+      handle: 'ops',
+      description: '',
+      avatar: kit.defaultBotAvatar(),
+      agentId: 'claude-code',
+      grants: [localFullComputer, localFullProject],
+      roleMarkdown: '',
+      limits: kit.standardBotLimits(),
+    },
+    setAsPersonal: false,
+    palette,
+    strings: { language: 'zh-CN' },
+    isDark: false,
+    topInset: 0,
+    bottomInset: 0,
+    onBack: () => {},
+    onCreated: () => {},
+    getUIContext: () => ({
+      showAlertDialog(opts) {
+        dialogs.push(opts);
+      },
+    }),
+  });
+
+  // Guard 5: submitCreate() verifies prefilled unverified full access and aborts if denied.
+  autoAuthResult = false;
+  await page.submitCreate();
+  assert.equal(createdCalls.length, 0, 'submitCreate must abort when securityLock rejects unverified full access');
+
+  // Guard 4: Cancelling the 1st of 2 queued local full-access dialogs automatically opens the 2nd.
+  dialogs.length = 0;
+  autoAuthResult = true;
+  controls(page).find((c) => c.label.includes('Linux Box')).press();
+  assert.equal(page.hostId, 'host-b');
+  assert.equal(dialogs.length, 1, 'first queued local full grant dialog should open');
+  assert.match(dialogs[0].message, /Linux Box/);
+
+  // Cancel 1st dialog via primary Cancel button -> 2nd dialog opens immediately for host-b!
+  dialogs[0].primaryButton.action();
+  assert.equal(dialogs.length, 2, 'cancelling first queued dialog must open the second dialog');
+  assert.match(dialogs[1].message, /Linux Box/);
+  assert.match(dialogs[1].message, /\/work\/app/);
+
+  // Confirm 2nd dialog on host-b so localFullProject becomes verified on host-b.
+  dialogs[1].secondaryButton.action();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(page.grants.length, 1);
+  assert.equal(kit.botGrantId(page.grants[0]), kit.botGrantId(localFullProject));
+
+  // Guard 1: Automatic switch when host-b is removed from store.hosts re-confirms local full access for new host.
+  dialogs.length = 0;
+  store.setHosts([
+    { id: 'host-a', name: 'Office Mac', online: true },
+    { id: 'host-c', name: 'Build Server', online: true },
+  ]);
+  textOn(page);
+  assert.equal(page.hostId, 'host-a');
+  assert.equal(dialogs.length, 1, 'automatic switch on host removal must open re-confirmation dialog');
+  assert.match(dialogs[0].message, /Office Mac/);
+  assert.equal(page.grants.length, 0, 'automatic switch must remove unconfirmed local full grant');
+
+  // Guard 2: Switching home computer MUST have cleared verifiedFullGrantIds for localFullProject.
+  // Dismiss the auto-switch dialog via Back/cancel, re-add localFullProject through BotAddResourceSheet
+  // (unverified), and verify submitCreate() STILL requires securityLock!
+  dialogs[0].cancel();
+  page.addResourceOpen = true;
+  textOn(page);
+  sheetProps.onAddGrants([localFullProject]);
+  assert.equal(page.grants.length, 1);
+  autoAuthResult = false;
+  await page.submitCreate();
+  assert.equal(
+    createdCalls.length,
+    0,
+    'clearing verifiedFullGrantIds on home switch must force securityLock verification before creating on new host',
+  );
+
+  // Guard 3: Confirming a re-confirm dialog after switching to another host during biometric wait is IGNORED.
+  dialogs.length = 0;
+  holdAuth = true;
+  controls(page).find((c) => c.label.includes('Build Server')).press();
+  assert.equal(page.hostId, 'host-c');
+  assert.equal(dialogs.length, 1);
+  assert.match(dialogs[0].message, /Build Server/);
+
+  // User taps confirm on Build Server dialog -> awaits securityLock.
+  dialogs[0].secondaryButton.action();
+  assert.equal(authResolvers.length, 1);
+
+  // While biometrics is awaiting, switch back to Office Mac (host-a).
+  controls(page).find((c) => c.label.includes('Office Mac')).press();
+  assert.equal(page.hostId, 'host-a');
+
+  // Now the stale Build Server biometric promise resolves true -> MUST NOT add grant to host-a!
+  authResolvers.shift()(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(
+    page.grants.length,
+    0,
+    'stale confirmation for host-c must not grant full access after switching to host-a',
+  );
+});

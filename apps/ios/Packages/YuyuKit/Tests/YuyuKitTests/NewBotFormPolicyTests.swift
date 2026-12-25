@@ -353,4 +353,57 @@ struct NewBotFormPolicyTests {
     #expect(catalog.contains("This card was already handled."))
     #expect(catalog.contains("这张卡已经处理过了。"))
   }
+
+  @Test func fullGrantQueueAdvancesAfterDismissAndSkipsStaleOtherHostPrompts() throws {
+    let localComputer = BotGrant.computer(hostId: nil, hostName: "Office Mac", level: .full)
+    let localProject = BotGrant.project(
+      hostId: nil, hostName: "Office Mac", path: "/work/app", name: "App", level: .full)
+
+    let switched = NewBotFormPolicy.switchHomeGrants(
+      grants: [localComputer, localProject],
+      pendingFullGrants: [],
+      verifiedFullGrantIds: [localComputer.id, localProject.id]
+    )
+    let queueForB = switched.pendingFullGrants.map {
+      NewBotFormPolicy.PendingFullGrantConfirmation(grant: $0, hostId: "host-b")
+    }
+    let staleOnA = NewBotFormPolicy.PendingFullGrantConfirmation(grant: localComputer, hostId: "host-a")
+
+    // Stale host-a entry ahead of host-b queue is skipped; first host-b entry pops cleanly.
+    let step1 = NewBotFormPolicy.nextPendingFullGrantConfirmation(
+      queue: [staleOnA] + queueForB,
+      currentHomeId: "host-b"
+    )
+    #expect(step1.next == queueForB[0])
+    #expect(step1.remaining == [queueForB[1]])
+
+    // Dismissing 1st advances to 2nd entry on host-b.
+    let step2 = NewBotFormPolicy.nextPendingFullGrantConfirmation(
+      queue: step1.remaining,
+      currentHomeId: "host-b"
+    )
+    #expect(step2.next == queueForB[1])
+    #expect(step2.remaining.isEmpty)
+
+    // Confirming 2nd on host-b applies it; stale host-b queue when home already moved to host-c yields nil.
+    let confirmed = NewBotFormPolicy.applyFullGrantConfirmation(
+      pending: try #require(step2.next),
+      currentHomeId: "host-b",
+      grants: switched.grants,
+      verifiedFullGrantIds: switched.verifiedFullGrantIds
+    )
+    #expect(confirmed.applied)
+    #expect(confirmed.grants.map(\.id) == [localProject.id])
+    #expect(confirmed.verifiedFullGrantIds == [localProject.id])
+
+    let afterMoveToC = NewBotFormPolicy.nextPendingFullGrantConfirmation(
+      queue: queueForB,
+      currentHomeId: "host-c"
+    )
+    #expect(afterMoveToC.next == nil)
+    #expect(afterMoveToC.remaining.isEmpty)
+
+    let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
+    #expect(newBot.contains("NewBotFormPolicy.nextPendingFullGrantConfirmation("))
+  }
 }

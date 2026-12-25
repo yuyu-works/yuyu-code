@@ -370,12 +370,13 @@ struct NewBotPage: View {
   }
 
   private func advanceFullAlertQueue() {
-    guard full == nil, !queuedFullGrants.isEmpty else { return }
-    let next = queuedFullGrants.removeFirst()
-    guard next.hostId == home else {
-      advanceFullAlertQueue()
-      return
-    }
+    guard full == nil else { return }
+    let step = NewBotFormPolicy.nextPendingFullGrantConfirmation(
+      queue: queuedFullGrants,
+      currentHomeId: home
+    )
+    queuedFullGrants = step.remaining
+    guard let next = step.next else { return }
     Task { @MainActor in
       guard next.hostId == home else { return }
       if full == nil {
