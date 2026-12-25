@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
+import { UPDATER_CACHE_FOLDER } from '@shared/yuyu/brand'
 import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
 import type { Logger } from '../log'
 import { createStorageCleanupService } from '../storage-cleanup'
@@ -110,6 +111,17 @@ describe("our installers' names", () => {
 
     await cleanupStaleUpdateCache({ platform: 'win32', currentVersion: '0.2.0', cacheDir, log })
     expect(readdirSync(cacheDir)).toEqual(['installer.exe'])
+  })
+
+  it('leave nothing of the updater behind once the app is uninstalled from Windows', () => {
+    const script = read('build/installer.nsh')
+    const uninstall = script.split('!macro customUnInstall\n')[1]!.split('!macroend')[0]!
+    expect(uninstall).toContain(`RMDir /r "$LOCALAPPDATA\\${UPDATER_CACHE_FOLDER}"`)
+    // An installer that replaces the app runs its uninstaller too, and not always with --updated.
+    expect(uninstall).toContain('${GetOptions} $R0 "/KEEP_APP_DATA" $R1\n  ${if} ${Errors}\n')
+    const replacing = script.split('\n').filter((line) => /ExecWait .* _\?=/.test(line))
+    expect(replacing.length).toBeGreaterThan(0)
+    for (const line of replacing) expect(line).toContain(' /KEEP_APP_DATA ')
   })
 
   it('let the Windows installer be looked for while it runs', () => {
