@@ -24,7 +24,13 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
+import com.anzhiyu.yuyucode.kit.model.BotSessionRef
+import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -396,5 +402,90 @@ class PanoramaWorkflowCancelTest {
         assertEquals("取消 Ship release", YuyuStrings.tf("Cancel %@", "Ship release"))
         assertEquals("取消“Ship release”？", YuyuStrings.tf("Cancel “%@”?", "Ship release"))
         assertEquals("已取消「Ship release」", YuyuStrings.tf("Cancelled \"%@\"", "Ship release"))
+    }
+
+    @Test
+    fun `buildOverviewLiveJobs keeps session host while resolving Bot and avatar host from home host`() {
+        val hostA = testHost("Studio A", 41)
+        val hostB = testHost("Laptop B", 42)
+        val deviceA = "11111111111111111111111111111111"
+        val deviceUnknown = "99999999999999999999999999999999"
+        val sharedBotId = "bot-shared"
+        try {
+            val alphaBot = BotView(id = sharedBotId, name = "Alpha Bot")
+            val betaBot = BotView(id = sharedBotId, name = "Beta Bot")
+            val workFromA = SessionSummary(
+                id = "s-work-a",
+                agentId = "claude-code",
+                projectPath = "/repo",
+                title = "Build release",
+                status = SessionStatus.RUNNING,
+                origin = SessionOrigin.BOT_WORK,
+                updatedAt = 2_000.0,
+                bot = BotSessionRef(
+                    botId = sharedBotId,
+                    role = BotSessionRef.Role.WORK,
+                    homeHostId = deviceA,
+                    botName = "Snapshot A",
+                ),
+            )
+            val workFromUnknown = workFromA.copy(
+                id = "s-work-unknown",
+                bot = BotSessionRef(
+                    botId = sharedBotId,
+                    role = BotSessionRef.Role.WORK,
+                    homeHostId = deviceUnknown,
+                    botName = "Unknown Bot",
+                ),
+            )
+            val stateA = HostUiState(
+                id = hostA.id,
+                name = "Studio A",
+                linkVisual = HostLinkVisual.Online,
+                bots = listOf(alphaBot),
+                loaded = true,
+            )
+            val stateB = HostUiState(
+                id = hostB.id,
+                name = "Laptop B",
+                linkVisual = HostLinkVisual.Online,
+                bots = listOf(betaBot),
+                sessions = listOf(workFromA, workFromUnknown),
+                pairedDeviceHostIds = mapOf(deviceA to hostA.id),
+                loaded = true,
+            )
+
+            val jobs = buildOverviewLiveJobs(
+                scopedHosts = listOf(hostA to stateA, hostB to stateB),
+                routinesByHost = emptyMap(),
+            )
+            val jobA = jobs.first { it.sessionId == "s-work-a" }
+            assertEquals(hostB.id, jobA.host.id)
+            assertEquals(hostA.id, jobA.botHomeHost?.id)
+            assertEquals("Alpha Bot", jobA.resolvedBot()?.name)
+            assertTrue(jobA.title.startsWith("Alpha Bot"))
+
+            val jobUnknown = jobs.first { it.sessionId == "s-work-unknown" }
+            assertEquals(hostB.id, jobUnknown.host.id)
+            assertNull(jobUnknown.botHomeHost)
+            assertNull(jobUnknown.resolvedBot())
+            assertTrue(jobUnknown.title.startsWith("Unknown Bot"))
+
+            // When hostA is unpaired by the computer, avatar/Bot resolution no longer targets hostA or falls back to hostB.
+            val jobsUnpaired = buildOverviewLiveJobs(
+                scopedHosts = listOf(
+                    hostA to stateA.copy(closingReason = ClosingReason.REMOVED),
+                    hostB to stateB,
+                ),
+                routinesByHost = emptyMap(),
+            )
+            val jobUnpaired = jobsUnpaired.first { it.sessionId == "s-work-a" }
+            assertEquals(hostB.id, jobUnpaired.host.id)
+            assertNull(jobUnpaired.botHomeHost)
+            assertNull(jobUnpaired.resolvedBot())
+        } finally {
+            hostA.stop()
+            hostB.stop()
+        }
     }
 }

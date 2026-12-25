@@ -241,4 +241,27 @@ struct BotHomeHostTests {
       #expect(BotHomeHost.resolve(sessionHostId: hostB, bot: workRef, hosts: filtered) == deviceA)
     }
   }
+
+  @Test func pairedHomeHostIdReturnsOwningHostForAvatarsAndNilWhenUnpaired() {
+    let hosts = [
+      BotHomeHostSnapshot(hostId: hostA, botIds: [botId]),
+      BotHomeHostSnapshot(
+        hostId: hostB,
+        pairedDeviceHostIds: [deviceA: hostA],
+        botIds: [botId]
+      ),
+    ]
+    // Cross-host work returns owning hostA (not session hostB).
+    let crossRef = BotSessionRef(botId: botId, role: .work, homeHostId: deviceA)
+    #expect(BotHomeHost.pairedHomeHostId(sessionHostId: hostB, bot: crossRef, hosts: hosts) == hostA)
+
+    // Same-host work returns session hostB.
+    let sameRef = BotSessionRef(botId: botId, role: .work, homeHostId: nil)
+    #expect(BotHomeHost.pairedHomeHostId(sessionHostId: hostB, bot: sameRef, hosts: hosts) == hostB)
+
+    // Unknown or unpaired sender returns nil (never falls back to hostB for avatars/lookups).
+    let unknownRef = BotSessionRef(botId: botId, role: .work, homeHostId: deviceUnknown)
+    #expect(BotHomeHost.pairedHomeHostId(sessionHostId: hostB, bot: unknownRef, hosts: hosts) == nil)
+    #expect(BotHomeHost.pairedHomeHostId(sessionHostId: hostB, bot: crossRef, hosts: [hosts[1]]) == nil)
+  }
 }

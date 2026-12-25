@@ -108,11 +108,11 @@ struct InboxRunningSheet: View {
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
           HStack(spacing: 5) {
-            if let bot = item.bot {
+            if let bot = item.bot, let botHost = item.botHost {
               BotAvatarView(
                 avatar: bot.avatar,
                 size: 13,
-                host: item.host,
+                host: botHost,
                 botId: bot.id,
                 fallbackName: item.botFallbackName ?? bot.name
               )

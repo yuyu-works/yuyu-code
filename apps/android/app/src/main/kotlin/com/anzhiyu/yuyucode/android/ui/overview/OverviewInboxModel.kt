@@ -783,7 +783,16 @@ internal data class OverviewLiveJob(
     val canStop: Boolean,
     val canResume: Boolean,
     val taskBranch: String? = null,
-)
+    val botHomeHost: HostModel? = null,
+    val botHomeHostState: HostUiState? = null,
+) {
+    /** Owning Bot resolved from [botHomeHostState] (never falling back to session [hostState]). */
+    fun resolvedBot(): BotView? {
+        val bid = botId ?: return null
+        val homeState = botHomeHostState ?: return null
+        return if (homeState.isPairedBotHomeHost) homeState.bot(bid) else null
+    }
+}
 
 /** Projects all currently running / waiting / paused jobs across scoped hosts for Panorama & queue footer. */
 internal fun buildOverviewLiveJobs(
@@ -792,6 +801,7 @@ internal fun buildOverviewLiveJobs(
 ): List<OverviewLiveJob> {
     val out = mutableListOf<OverviewLiveJob>()
     val seenSessions = HashSet<String>()
+    val hostsById = scopedHosts.associate { (h, _) -> h.id to h }
     val hostStatesById = scopedHosts.associate { (h, st) -> h.id to st }
     var homeHostSnapshots: List<BotHomeHostSnapshot>? = null
 
@@ -827,6 +837,8 @@ internal fun buildOverviewLiveJobs(
                     state = OverviewLiveJobState.Running,
                     canStop = sid != null,
                     canResume = false,
+                    botHomeHost = host.takeIf { it.isPairedBotHomeHost },
+                    botHomeHostState = state.takeIf { it.isPairedBotHomeHost },
                 ),
             )
         }
@@ -894,12 +906,16 @@ internal fun buildOverviewLiveJobs(
             if (!waiting && !running && !paused) continue
             seenSessions.add(composite)
             val isBot = summary.isBotMain || summary.isBotWork
-            val bot = summary.bot?.let { ref ->
-                val homeId = resolveBotHomeHost(host.id, ref) {
+            val resolvedBotHomeId = summary.bot?.let { ref ->
+                resolveBotHomeHost(host.id, ref) {
                     homeHostSnapshots ?: buildBotHomeHostSnapshots(hostStatesById).also { homeHostSnapshots = it }
                 }
-                hostStatesById[homeId]?.bot(ref.botId)
             }
+            val botHomeHost = resolvedBotHomeId?.let { id ->
+                hostsById[id]?.takeIf { it.isPairedBotHomeHost && hostStatesById[id]?.isPairedBotHomeHost == true }
+            }
+            val botHomeHostState = botHomeHost?.let { hostStatesById[it.id] }
+            val bot = summary.bot?.let { ref -> botHomeHostState?.bot(ref.botId) }
             val jobState = when {
                 waiting -> OverviewLiveJobState.NeedsYou
                 running -> OverviewLiveJobState.Running
@@ -934,6 +950,8 @@ internal fun buildOverviewLiveJobs(
                     state = jobState,
                     canStop = running,
                     canResume = paused,
+                    botHomeHost = botHomeHost,
+                    botHomeHostState = botHomeHostState,
                 ),
             )
         }
@@ -966,6 +984,8 @@ internal fun buildOverviewLiveJobs(
                     state = OverviewLiveJobState.Running,
                     canStop = true,
                     canResume = false,
+                    botHomeHost = if (routine.botId != null) host.takeIf { it.isPairedBotHomeHost } else null,
+                    botHomeHostState = if (routine.botId != null) state.takeIf { it.isPairedBotHomeHost } else null,
                 ),
             )
         }

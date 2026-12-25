@@ -202,6 +202,7 @@ struct RunningNowItem: Identifiable {
   let subtitleSubject: String
   let agentId: String?
   let bot: BotView?
+  let botHost: HostModel?
   let botFallbackName: String?
   let ringStates: [StepState]
   let stepProgressText: String?
@@ -250,6 +251,7 @@ struct RunningNowItem: Identifiable {
               subtitleSubject: host.projectName(task.projectPath),
               agentId: activeAgent,
               bot: nil,
+              botHost: nil,
               botFallbackName: nil,
               ringStates: stepStates.isEmpty ? [node.needsYou ? .needsYou : .running] : stepStates,
               stepProgressText: group == .running ? stepText : nil,
@@ -280,6 +282,7 @@ struct RunningNowItem: Identifiable {
               subtitleSubject: subject,
               agentId: summary.agentId,
               bot: botInfo?.bot,
+              botHost: botInfo.flatMap { app.pairedBotHomeHost($0.ref.hostId) },
               botFallbackName: botInfo?.name,
               ringStates: ring,
               stepProgressText: group == .running ? stepText : nil,
@@ -311,6 +314,7 @@ struct RunningNowItem: Identifiable {
             subtitleSubject: botInfo?.name ?? String(localized: "Bot"),
             agentId: summary.agentId,
             bot: botInfo?.bot,
+            botHost: botInfo.flatMap { app.pairedBotHomeHost($0.ref.hostId) },
             botFallbackName: botInfo?.name,
             ringStates: ring,
             stepProgressText: group == .running ? stepText : nil,
@@ -337,6 +341,7 @@ struct RunningNowItem: Identifiable {
             subtitleSubject: subject,
             agentId: routine.agentId,
             bot: nil,
+            botHost: nil,
             botFallbackName: nil,
             ringStates: [waiting ? .needsYou : .running],
             stepProgressText: nil,

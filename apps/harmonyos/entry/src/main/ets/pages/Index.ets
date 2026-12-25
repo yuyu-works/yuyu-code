@@ -1527,6 +1527,7 @@ struct Index {
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
       void notificationController.publishTurnEvent({
         hostId: ev.hostId,
+        botHomeHostId: ev.botHomeHostId,
         hostName: ev.hostName,
         sessionId: ev.sessionId,
         sessionTitle: ev.sessionTitle,

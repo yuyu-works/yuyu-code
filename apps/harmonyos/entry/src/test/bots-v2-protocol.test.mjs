@@ -1146,3 +1146,109 @@ test('AppStore excludes computer-unpaired hosts from Bot home resolution and cle
   store.showHost(savedB, 'offline', 'removed');
   assert.equal(store.remoteAccessStatusByHost[HOST_B], undefined);
 });
+
+test('AppStore emitTurnCompletions targets home host for paired Bot links and session host when home host is unpaired', () => {
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const DEVICE_A = '11111111111111111111111111111111';
+  const DEVICE_UNKNOWN = '99999999999999999999999999999999';
+  const { store } = openApp(new Map(), {
+    collectWaitingBotWork, buildGlobalNeedItems, isSessionPending, pendingAskReadKey,
+    writeAppearancePref: () => {}, writeStoredStringListPref: () => {},
+    APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: 'unsent', APPEARANCE_KEY_STAR_RECORD: 'stars',
+    relayRegions: { officialPinOf: () => null, knownRegionRows: () => [] },
+    shownHostName: (h) => h.name,
+  });
+
+  const savedA = { id: HOST_A, name: 'Studio A', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  const savedB = { id: HOST_B, name: 'Laptop B', version: '0.2.6', platform: 'darwin', route: 'direct', addresses: [] };
+  store.showHost(savedA, 'connected');
+  store.showHost(savedB, 'connected');
+  store.personalAgentSupportedByHost = { [HOST_A]: true, [HOST_B]: true };
+  store.bots = [
+    parseBotView(sampleBotWire({
+      id: 'bot-dev', name: 'Alpha Bot', mainSessionId: 's-main-a',
+      chats: [{ id: 'c-a', kind: 'user', sessionId: 's-chat-a', title: 'Alpha Chat', archived: false, createdAt: 1, updatedAt: 1 }],
+    }), HOST_A),
+    parseBotView(sampleBotWire({
+      id: 'bot-dev', name: 'Beta Bot', mainSessionId: 's-main-b',
+      chats: [{ id: 'c-b', kind: 'user', sessionId: 's-chat-b', title: 'Beta Chat', archived: false, createdAt: 1, updatedAt: 1 }],
+    }), HOST_B),
+  ];
+  store.botRequests = [
+    {
+      id: 'req-a1', hostId: HOST_A, botId: 'bot-dev', title: 'Deploy', prompt: '',
+      source: { kind: 'main', sessionId: 's-chat-a' },
+      targetHostId: HOST_B, targetHostName: 'Laptop B', targetPlatform: 'darwin',
+      projectPath: '/repo', projectName: 'repo', agentId: 'claude-code',
+      scope: { level: 'commands', web: false }, worktree: false,
+      sessionId: 's-work-a', status: 'running', createdAt: 1, updatedAt: 2,
+    },
+  ];
+  store.receiveUpdate(HOST_B, {
+    remoteChanged: {
+      state: 'on', hostName: 'Laptop B', online: [DEVICE_A],
+      devices: [{ id: DEVICE_A, name: 'Studio A', platform: 'macOS', kind: 'desktop', twoWayHostId: HOST_A }],
+      relay: { state: 'off' },
+    },
+  });
+
+  const emitted = [];
+  store.onTurnCompleted = (ev) => emitted.push(ev);
+
+  const runningFromA = {
+    id: `${HOST_B}/s-work-a`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Deploy', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: DEVICE_A, requestId: 'req-a1', botName: 'Snapshot A' },
+    phase: 'running', status: 'running', updatedAt: 10, unread: false, pendingRequestCount: 0,
+  };
+  const runningFromUnknown = {
+    id: `${HOST_B}/s-work-unknown`, hostId: HOST_B, agentId: 'claude-code', agentName: 'Claude',
+    title: 'Other job', projectPath: '/repo', projectName: 'repo', origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: DEVICE_UNKNOWN, requestId: 'req-u1', botName: 'Unknown Bot' },
+    phase: 'running', status: 'running', updatedAt: 10, unread: false, pendingRequestCount: 0,
+  };
+
+  store.emitTurnCompletions(
+    HOST_B,
+    [runningFromA, runningFromUnknown],
+    [
+      { ...runningFromA, phase: 'error', lastTurnReason: 'error', updatedAt: 20 },
+      { ...runningFromUnknown, phase: 'error', lastTurnReason: 'error', updatedAt: 20 },
+    ],
+  );
+
+  assert.equal(emitted.length, 2);
+
+  // 1. Paired home host A: session stays on HOST_B, Bot deep link targets HOST_A.
+  const evA = emitted.find((e) => e.sessionId === `${HOST_B}/s-work-a`);
+  assert.ok(evA);
+  assert.equal(evA.hostId, HOST_B);
+  assert.equal(evA.botHomeHostId, HOST_A);
+  assert.equal(evA.botId, 'bot-dev');
+  assert.equal(evA.chatId, 'c-a');
+  const specA = kit.buildPersonalAgentNotificationSpec(
+    { ...evA, supportsPersonalAgent: true },
+    true,
+    false,
+    3001,
+  );
+  assert.equal(specA.primaryLink.kind, 'bot');
+  assert.equal(specA.primaryLink.hostId, HOST_A);
+
+  // 2. Unpaired sender: session stays on HOST_B, NO Bot link to HOST_B is generated.
+  const evUnknown = emitted.find((e) => e.sessionId === `${HOST_B}/s-work-unknown`);
+  assert.ok(evUnknown);
+  assert.equal(evUnknown.hostId, HOST_B);
+  assert.equal(evUnknown.botHomeHostId, null);
+  assert.equal(evUnknown.botId, undefined);
+  const specUnknown = kit.buildPersonalAgentNotificationSpec(
+    { ...evUnknown, supportsPersonalAgent: true },
+    true,
+    false,
+    3002,
+  );
+  assert.equal(specUnknown.primaryLink.kind, 'session');
+  assert.equal(specUnknown.primaryLink.hostId, HOST_B);
+  assert.equal(specUnknown.primaryLink.sessionId, `${HOST_B}/s-work-unknown`);
+});

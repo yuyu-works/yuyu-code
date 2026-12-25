@@ -1188,14 +1188,15 @@ private fun PanoramaLiveJobRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val bot = job.botId?.let { job.hostState.bot(it) }
+        val avatarHost = job.botHomeHost
+        val bot = job.resolvedBot()
         when {
-            bot != null -> BotAvatarView(
+            bot != null && avatarHost != null -> BotAvatarView(
                 avatar = bot.avatar,
                 name = bot.name,
                 size = 24.dp,
                 botId = bot.id,
-                host = job.host,
+                host = avatarHost,
             )
             !job.agentId.isNullOrBlank() -> AgentMark(agentId = job.agentId, size = 20.dp)
             job.kind == OverviewLiveJobKind.Workflow -> YuyuIconView(icon = YuyuIcon.Workflow, size = 18.dp, tint = colors.ink2)

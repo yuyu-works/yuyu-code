@@ -121,6 +121,17 @@ public enum BotHomeHost {
     return rawHome
   }
 
+  /// Returns the paired home host ID to fetch a Bot's view and avatar from, or `nil` when the
+  /// owning computer is not among `hosts` (never falling back to `sessionHostId`).
+  public static func pairedHomeHostId(
+    sessionHostId: String,
+    bot: BotSessionRef?,
+    hosts: [BotHomeHostSnapshot]
+  ) -> String? {
+    let homeId = resolve(sessionHostId: sessionHostId, bot: bot, hosts: hosts)
+    return hosts.contains { $0.hostId == homeId } ? homeId : nil
+  }
+
   /// Lazy overload of `resolve` that returns `sessionHostId` immediately without invoking
   /// `hostsProvider` when `bot.homeHostId` is absent or blank (same-host Bot).
   public static func resolve(
