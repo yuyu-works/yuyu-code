@@ -49,6 +49,7 @@ import type { BotManagerDeps, BotTargetAccessCardDraft } from './manager-deps'
 import { REMOTE_TARGETS_TTL_MS } from './manager-timings'
 import { targetPolicy } from './grants'
 import { botChangeError } from './agent-checks'
+import { saveBotPatch } from './bot-write'
 
 /** Why work waits on: its computer is offline, or gave no answer, which does not say it is. */
 export function stillAway(hostName: string, message: string): HostError {
@@ -1422,7 +1423,8 @@ export class BotTargets {
     if (params.cleanupGrants !== false && cleanupKeys.size > 0) {
       let nextBot: Bot | null = null
       await this.host.writeBot(bot.id, async () => {
-        const current = this.host.bots.get(bot.id) ?? bot
+        const current = this.host.bots.get(bot.id)
+        if (!current) return
         const kept: BotGrant[] = []
         for (const grant of current.grants) {
           if (grant.kind === 'project' && grant.hostId === null) {
@@ -1437,13 +1439,12 @@ export class BotTargets {
           kept.push(grant)
         }
         if (removedGrantCount > 0) {
-          nextBot = {
+          const draft: Bot = {
             ...current,
             grants: normalizeBotGrants(kept),
             updatedAt: this.host.now(),
           }
-          await this.host.storage.saveBotConfig(nextBot)
-          this.host.bots.set(current.id, nextBot)
+          nextBot = await saveBotPatch(this.host.bots, this.host.storage, current, draft)
         }
       })
       if (nextBot !== null) {
@@ -1570,7 +1571,8 @@ export class BotTargets {
       }
       let nextBot: Bot | null = null
       await this.host.writeBot(bot.id, async () => {
-        const current = this.host.bots.get(bot.id) ?? bot
+        const current = this.host.bots.get(bot.id)
+        if (!current) return
         // Never lower an existing grant level, and remove duplicate same-path project/folder
         // entries using platform-aware normalization (plus local realpath resolution).
         const replaced = new Set<BotGrant>()
@@ -1645,9 +1647,7 @@ export class BotTargets {
           ]),
           updatedAt: this.host.now(),
         }
-        await this.host.storage.saveBotConfig(next)
-        this.host.bots.set(bot.id, next)
-        nextBot = next
+        nextBot = await saveBotPatch(this.host.bots, this.host.storage, current, next)
       })
       if (nextBot !== null) {
         const changed: Bot = nextBot
@@ -1725,7 +1725,8 @@ export class BotTargets {
     let effectiveLevel: BotGrantLevel = level
     let nextBot: Bot = bot
     await this.host.writeBot(bot.id, async () => {
-      const current = this.host.bots.get(bot.id) ?? bot
+      const current = this.host.bots.get(bot.id)
+      if (!current) return
       const oldFolders: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
       const oldProjects: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
       for (const g of current.grants) {
@@ -1780,15 +1781,17 @@ export class BotTargets {
 
       nextBot = current
       if (grantsChanged) {
-        nextBot = { ...current, grants: nextGrants, updatedAt: this.host.now() }
-        await this.host.storage.saveBotConfig(nextBot)
-        this.host.bots.set(current.id, nextBot)
+        const draft: Bot = { ...current, grants: nextGrants, updatedAt: this.host.now() }
+        nextBot = (await saveBotPatch(this.host.bots, this.host.storage, current, draft)) ?? current
       }
     })
-    for (const sessionId of this.host.openChatSessions(nextBot)) {
-      this.host.deps.sessions.markBotContextDirty?.(sessionId)
+    const liveBot = this.host.bots.get(bot.id)
+    if (liveBot) {
+      for (const sessionId of this.host.openChatSessions(liveBot)) {
+        this.host.deps.sessions.markBotContextDirty?.(sessionId)
+      }
+      await this.host.emitBotChanged(liveBot)
     }
-    await this.host.emitBotChanged(nextBot)
     await this.reconcileRegisteredProjects([project], { excludeBotId: nextBot.id })
 
     const updatedHost: BotHostTarget = {
@@ -1947,9 +1950,7 @@ export class BotTargets {
           ...added,
         ])
         const nextBot: Bot = { ...current, grants: nextGrants, updatedAt: this.host.now() }
-        await this.host.storage.saveBotConfig(nextBot)
-        this.host.bots.set(botId, nextBot)
-        updatedBot = nextBot
+        updatedBot = await saveBotPatch(this.host.bots, this.host.storage, current, nextBot)
       })
       if (updatedBot !== null && !this.host.disposed() && !options?.silent) {
         const changed: Bot = updatedBot
@@ -1982,7 +1983,8 @@ export class BotTargets {
       )
       let savedBot: Bot | null = null
       await this.host.writeBot(bot.id, async () => {
-        const current = this.host.bots.get(bot.id) ?? bot
+        const current = this.host.bots.get(bot.id)
+        if (!current) return
         let had: BotGrant | undefined
         for (const g of current.grants) {
           if (g.kind !== 'folder' || g.hostId !== host.hostId) continue
@@ -2006,9 +2008,7 @@ export class BotTargets {
         const grants = normalizeBotGrants([...current.grants.filter((g) => g !== had), grant])
         this.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
         const next: Bot = { ...current, grants, updatedAt: this.host.now() }
-        await this.host.storage.saveBotConfig(next)
-        this.host.bots.set(current.id, next)
-        savedBot = next
+        savedBot = await saveBotPatch(this.host.bots, this.host.storage, current, next)
       })
       if (savedBot) {
         const changed: Bot = savedBot
