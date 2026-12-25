@@ -2,13 +2,24 @@
 // line where it changes.
 
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
-import type { Patch, SessionProviderView, ThreadState } from '@shared/thread'
+import { resolveProviderRoute, routedModel, routeUpstreamProtocol } from '@shared/agent-providers'
+import type { ProviderProtocol } from '@shared/providers'
+import {
+  harnessOf,
+  type AgentId,
+  type Patch,
+  type SessionProviderView,
+  type ThreadState,
+} from '@shared/thread'
+import { defaultProviderModel } from '@shared/yuyu/model-order'
 import { t } from '../i18n'
 import type { AgentProviderManager } from '../providers/manager'
 import type { SessionRecord } from '../storage'
 import { agentEntryBefore } from '../artifacts/entries'
 
-type Providers = Partial<Pick<AgentProviderManager, 'library' | 'resolveBoundProviderForModelSync'>>
+type Providers = Partial<
+  Pick<AgentProviderManager, 'getConfig' | 'library' | 'resolveBoundProviderForModelSync'>
+>
 
 export type SwitchTarget = 'agentId' | 'options' | 'provider'
 
@@ -64,4 +75,46 @@ export function providerLine(
     op: 'entry.add',
     entry: { kind: 'notice', id, severity: 'info', title, runsOn, after },
   }
+}
+
+/** Resolves the effective upstream protocol of a provider selection for earlier-session matching. */
+function providerProtocolOf(
+  providers: Providers | undefined,
+  agentId: AgentId,
+  view: SessionProviderView,
+): ProviderProtocol | null {
+  if (view.protocol) return view.protocol
+  const libraryProvider = providers?.library?.getProviderSync?.(view.providerId)
+  if (!libraryProvider) return null
+  const binding = providers
+    ?.getConfig?.(agentId)
+    ?.bindings.find((b) => b.providerId === view.providerId)
+  const model =
+    view.model?.trim() ||
+    binding?.mainModel?.trim() ||
+    defaultProviderModel(harnessOf(agentId), libraryProvider.models)
+  return routeUpstreamProtocol(
+    resolveProviderRoute(
+      harnessOf(agentId),
+      libraryProvider,
+      binding,
+      routedModel(libraryProvider, model),
+    ),
+  )
+}
+
+/** Whether an earlier native session ran under the same provider and upstream protocol as target. */
+export function sameEarlierProvider(
+  providers: Providers | undefined,
+  agentId: AgentId,
+  recorded: SessionProviderView | null,
+  target: SessionProviderView | null,
+): boolean {
+  if (recorded === null && target === null) return true
+  if (recorded === null || target === null) return false
+  if (recorded.providerId !== target.providerId) return false
+  return (
+    providerProtocolOf(providers, agentId, recorded) ===
+    providerProtocolOf(providers, agentId, target)
+  )
 }

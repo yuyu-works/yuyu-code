@@ -1302,6 +1302,7 @@ describe('the host files', () => {
         {
           agentId: 'claude-code',
           acpSessionId: 'acp-provider',
+          outsideTail: '128:deadbeef',
           provider: {
             providerId: 'prov-a',
             model: 'claude-sonnet-4-6',
