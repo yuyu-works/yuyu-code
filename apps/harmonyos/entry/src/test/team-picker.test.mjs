@@ -251,3 +251,28 @@ test('with teams switched off the switcher and the capsule are as before', async
   assert.deepEqual(tiles.map(({ backgroundColor }) => backgroundColor[0]), ['subtle', 'subtle', 'subtle']);
   assert.equal(textOn(pages.open('ComputerScopeCapsule')), 'layers 全部 chevron-down');
 });
+
+test('the server removal dialog explains the scope and recovery in both languages', async () => {
+  for (const [language, remove, scope, recovery] of [
+    ['zh-CN', '移除这台服务器…', /当前服务器.*所有团队.*注销/, /重新加入.*团队恢复码/],
+    ['en', 'Remove this server…', /current server.*revoked from every team on that server/, /recovery code to rejoin/],
+  ]) {
+    const { pages } = await twoTeams();
+    pages.language = language;
+    const removed = [];
+    pages.parts.instanceStore.removeCompanyServer = async (id) => { removed.push(id); return true; };
+    let dialog;
+    const page = pages.open('InstanceServerPage', {
+      getUIContext: () => ({ showAlertDialog: (options) => { dialog = options; } }),
+    });
+    press(page, remove);
+    assert.match(dialog.message, scope, language);
+    assert.match(dialog.message, recovery, language);
+    assert.deepEqual(removed, []);
+    dialog.primaryButton.action();
+    assert.deepEqual(removed, []);
+    press(page, remove);
+    dialog.secondaryButton.action();
+    assert.deepEqual(removed, [SHANQUE.id]);
+  }
+});

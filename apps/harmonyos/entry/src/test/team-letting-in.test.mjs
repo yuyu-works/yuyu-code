@@ -122,7 +122,10 @@ test('the approver focuses mounted security code fields and tolerates a failed f
   page.view = screen.view;
   const inputs = all(page, 'TextInput');
   assert.deepEqual(attempts, []);
-  for (const { id: [id] } of inputs) mounted.add(id);
+  for (const { id: [id], onAreaChange: [changeArea] } of inputs) {
+    mounted.add(id);
+    changeArea({}, { width: 100, height: 40 });
+  }
   pages.pass(0);
   assert.deepEqual(attempts, ['team-digits-0']);
 
@@ -1207,4 +1210,82 @@ test('a decline reply cannot close the page opened after leaving it', async () =
 
   assert.equal(screen.view?.id, `device ${requestId}`);
   assert.equal(waits(requestId)?.requestId, requestId);
+});
+
+test('a late code lookup cannot close or navigate away from a replacement flow', async () => {
+  const { app, flows, open, requestId, screen, world } = await forTang();
+  const reply = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  app.desk.readCode = (text) => {
+    started.resolve(text);
+    return reply.promise;
+  };
+  flows.open(new TeamLetInFlow(flows, world.teamId, '', 'scanned code'));
+  assert.equal(await started.promise, 'scanned code');
+  await open(requestId);
+  reply.resolve({ result: 'not-in', teamId: world.teamId, device: null, code: null });
+  await calm();
+
+  assert.equal(screen.view?.id, `device ${requestId}`);
+  assert.deepEqual(screen.did, []);
+});
+
+test('a camera result received after leaving does not start a lookup', async () => {
+  const { app, flows, open, requestId, screen, world } = await forTang();
+  const reading = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  flows.host.scan = () => {
+    started.resolve();
+    return reading.promise;
+  };
+  app.desk.readCode = () => assert.fail('The old camera must not start a lookup');
+  flows.open(new TeamLetInFlow(flows, world.teamId, ''));
+  await started.promise;
+  await open(requestId);
+
+  reading.resolve({ result: 'read', text: 'scanned code' });
+  await calm();
+  assert.equal(screen.view?.id, `device ${requestId}`);
+});
+
+test('a stale lookup cannot close the same flow after a newer device action', async () => {
+  const { app, flows, lin, pass, screen, tap, waits, world } = await approving();
+  const { requestId } = await askToJoin(world, lin, { kind: COMPUTER });
+  await app.desk.refresh();
+  const oldLookup = Promise.withResolvers();
+  const newLookup = Promise.withResolvers();
+  const oldStarted = Promise.withResolvers();
+  const newStarted = Promise.withResolvers();
+  app.desk.readCode = (text) => {
+    if (text === 'old code') {
+      oldStarted.resolve();
+      return oldLookup.promise;
+    }
+    assert.equal(text, 'new code');
+    newStarted.resolve();
+    return newLookup.promise;
+  };
+
+  flows.open(new TeamLetInFlow(flows, world.teamId, '', 'old code'));
+  await oldStarted.promise;
+  await screen.shows('lookup');
+
+  // Dispatch a device selection while the lookup is still pending. It changes
+  // the generation without replacing the flow. Lookups themselves are serialized.
+  flows.press('pick', requestId);
+  await screen.shows(`device ${requestId}`);
+  oldLookup.resolve({ result: 'not-in', teamId: world.teamId, device: null, code: null });
+  await calm();
+  assert.equal(screen.view?.id, `device ${requestId}`);
+  assert.deepEqual(screen.did, []);
+
+  flows.goBack();
+  await screen.shows('scan');
+  screen.willScan('new code');
+  tap('扫码');
+  await newStarted.promise;
+  await screen.shows('lookup');
+  newLookup.resolve({ result: 'device', teamId: world.teamId, device: waits(requestId), code: null });
+  await screen.shows(`device ${requestId}`);
+  assert.ok(flows.isOpen);
 });
