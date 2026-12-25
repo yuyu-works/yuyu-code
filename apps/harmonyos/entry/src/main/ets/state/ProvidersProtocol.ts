@@ -71,13 +71,43 @@ function strArray(v: unknown): string[] {
 
 export const PRESET_PICKER_CATEGORIES: ProviderCategory[] = ['builtin', 'aggregator', 'local'];
 
+export function matchesProviderPresetQuery(preset: ProviderPreset, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (q.length === 0) return true;
+  const fields: string[] = [
+    preset.id,
+    preset.name,
+    preset.zhName ?? '',
+    preset.description ?? '',
+    preset.zhDescription ?? '',
+  ];
+  for (let i = 0; i < fields.length; i++) {
+    if (fields[i].toLowerCase().includes(q)) return true;
+  }
+  const keywords = preset.modelKeywords ?? [];
+  for (let i = 0; i < keywords.length; i++) {
+    const kw = keywords[i].trim().toLowerCase();
+    if (kw.length > 0 && (kw.includes(q) || q.includes(kw))) return true;
+  }
+  for (let i = 0; i < preset.defaultModels.length; i++) {
+    const m = preset.defaultModels[i];
+    if (m.id.toLowerCase().includes(q) || (m.name !== undefined && m.name.toLowerCase().includes(q))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function filterPresetsByCategory(
   presets: ProviderPreset[],
   category: ProviderCategory,
+  query: string = '',
 ): ProviderPreset[] {
   const out: ProviderPreset[] = [];
   for (let i = 0; i < presets.length; i++) {
-    if (presets[i].category === category) out.push(presets[i]);
+    if (presets[i].category === category && matchesProviderPresetQuery(presets[i], query)) {
+      out.push(presets[i]);
+    }
   }
   return out;
 }
@@ -273,13 +303,17 @@ export function parseProviderPreset(raw: unknown): ProviderPreset | undefined {
   if (o === undefined) return undefined;
   const id = str(o.id);
   if (id.length === 0) return undefined;
+  const keywords = strArray(o.modelKeywords);
   return {
     id,
     name: str(o.name) || id,
+    zhName: optStr(o.zhName),
     category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.catalogGroup)),
     website: optStr(o.website),
     apiKeyUrl: optStr(o.apiKeyUrl),
     description: optStr(o.description),
+    zhDescription: optStr(o.zhDescription),
+    modelKeywords: keywords.length > 0 ? keywords : undefined,
     endpoints: parseProviderEndpoints(o.endpoints, optStr(o.baseUrl)),
     defaultModels: parsePresetModels(o.models),
     supportsBalance: optBool(o.supportsBalance),

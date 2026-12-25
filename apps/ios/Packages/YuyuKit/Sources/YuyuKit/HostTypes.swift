@@ -513,6 +513,15 @@ public struct ProviderBalance: Codable, Hashable, Sendable {
   public var label: String
   public var amount: Double
   public var currency: String
+  /// Optional expiry timestamp in epoch milliseconds when expiring credits or funds run out.
+  public var expiresAt: Double?
+
+  public init(label: String, amount: Double, currency: String, expiresAt: Double? = nil) {
+    self.label = label
+    self.amount = amount
+    self.currency = currency
+    self.expiresAt = expiresAt
+  }
 }
 
 /// A provider a harness that signs in to each one itself lists models from, by its own id.

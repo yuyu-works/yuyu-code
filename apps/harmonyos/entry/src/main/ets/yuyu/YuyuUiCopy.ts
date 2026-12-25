@@ -70,6 +70,7 @@ export interface YuyuUiCopy {
   pluginSubmit: string;
   thirdPartyNotices: string;
   noticeLoadFailed: string;
+  searchPresets: string;
 }
 
 const EN: YuyuUiCopy = {
@@ -134,6 +135,7 @@ const EN: YuyuUiCopy = {
   pluginSubmit: 'Submit',
   thirdPartyNotices: 'Third-party notices',
   noticeLoadFailed: 'Couldn’t load {name}',
+  searchPresets: 'Search presets',
 };
 
 const ZH: YuyuUiCopy = {
@@ -198,9 +200,18 @@ const ZH: YuyuUiCopy = {
   pluginSubmit: '提交',
   thirdPartyNotices: '第三方许可声明',
   noticeLoadFailed: '无法加载 {name}',
+  searchPresets: '搜索预设',
 };
 
 /** Returns Yuyu Code's own HarmonyOS UI copy for the given language code. */
 export function yuyuUiCopy(language: string): YuyuUiCopy {
   return language.toLowerCase().startsWith('zh') ? ZH : EN;
+}
+
+/** Formats a file count with singular/plural English and unchanged Chinese. */
+export function formatFileCount(count: number, language: string): string {
+  if (language.toLowerCase().startsWith('zh')) {
+    return `${count} 个文件`;
+  }
+  return count === 1 ? '1 file' : `${count} files`;
 }

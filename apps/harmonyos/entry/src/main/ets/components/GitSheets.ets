@@ -218,7 +218,7 @@ export struct CommitSheet {
           Column({ space: 6 }) {
             Text(this.language === 'zh-CN'
               ? `已选 ${this.selectedPaths.length} / ${this.files.length} 个文件`
-              : `${this.selectedPaths.length} of ${this.files.length} files`)
+              : `${this.selectedPaths.length} of ${this.files.length} ${this.files.length === 1 ? 'file' : 'files'}`)
               .fontSize(12.5)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink3);

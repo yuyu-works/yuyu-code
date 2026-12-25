@@ -797,11 +797,8 @@ export interface AgentTaskInfo {
 }
 
 export interface AgentProviderMethod {
-  id: string;
+  type: string;
   label: string;
-  kind: string;
-  url?: string;
-  hint?: string;
 }
 
 export interface AgentProviderAccount {
@@ -819,7 +816,8 @@ export interface AgentProviderInfo {
   apiKey?: AgentApiKeyInfo;
   account?: AgentAccountInfo;
   accounts: AgentProviderAccount[];
-  methods: AgentProviderMethod[];
+  /** Absent when an older host did not report sign-in methods. */
+  methods?: AgentProviderMethod[];
   modelsCount?: number;
   note?: string;
 }
@@ -854,6 +852,8 @@ export interface RichAgentStatus {
   takesBinary: boolean;
   cli?: AgentCliInfo;
   pkg?: AgentPackageInfo;
+  /** Version of the host's own release archive or uvx install, when one runs. */
+  releaseVersion?: string;
   apiKey?: AgentApiKeyInfo;
   account?: AgentAccountInfo;
   signIn?: 'unknown' | 'signed-in' | 'required' | 'expired';
@@ -1422,10 +1422,13 @@ export interface ProviderBalance {
 export interface ProviderPreset {
   id: string;
   name: string;
+  zhName?: string;
   category: ProviderCategory;
   website?: string;
   apiKeyUrl?: string;
   description?: string;
+  zhDescription?: string;
+  modelKeywords?: string[];
   endpoints: ProviderEndpoints;
   defaultModels: ProviderModel[];
   supportsBalance?: boolean;

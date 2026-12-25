@@ -49,8 +49,8 @@ export function shownOnHost(
  * Tracks foreground `sessions.show` synchronization with local and remote hosts.
  *
  * Key invariants:
- * - The deduplication key is only committed after the `sessions.show` RPC resolves, so a transient
- *   remote disconnect never permanently suppresses retries.
+ * - Sending clears the acknowledged key until the `sessions.show` RPC resolves, so an in-flight or
+ *   failed switch never suppresses switching back and a transient disconnect never blocks retries.
  * - While a request is in flight, identical non-forced syncs are coalesced, except when a visible
  *   session became unread (which must re-send immediately to beat race conditions).
  * - Out-of-order completions from superseded requests are ignored via a monotonic sequence number.
@@ -86,6 +86,7 @@ export class FrontSessionsTracker {
     }
 
     const seq = ++this.seq
+    this.acknowledgedKey = null
     this.inFlightKey = input.key
     void input.send(input.sessionIds).then(
       () => {
@@ -96,9 +97,6 @@ export class FrontSessionsTracker {
       () => {
         if (seq !== this.seq) return
         this.inFlightKey = null
-        if (this.acknowledgedKey === input.key) {
-          this.acknowledgedKey = null
-        }
       },
     )
     return true
@@ -178,8 +176,8 @@ function frontBotKey(
 /**
  * Tracks foreground `bots.show` synchronization with the same reliability invariants as
  * `FrontSessionsTracker`:
- * - Only commits the deduplication key after `bots.show` resolves, so transient startup/remote
- *   errors never suppress later retries.
+ * - Clears the acknowledged key on send until `bots.show` resolves, so an in-flight or failed
+ *   switch never suppresses switching back and transient startup/remote errors never block retries.
  * - Tracks which hosts previously heard a non-null `botId`, clears them when switching hosts or
  *   leaving the Bot workbench, and retains any host whose clear failed so the next sync retries.
  * - Coalesces identical in-flight non-forced syncs unless unread arrived on the shown Bot/chat.
@@ -208,6 +206,7 @@ export class FrontBotTracker {
     }
 
     const seq = ++this.seq
+    this.acknowledgedKey = null
     this.inFlightKey = key
     for (const hostId of staleHosts) this.shownHosts.delete(hostId)
     if (input.botId !== null) this.shownHosts.add(input.hostId)
@@ -248,8 +247,6 @@ export class FrontBotTracker {
       this.inFlightKey = null
       if (!anyRejected) {
         this.acknowledgedKey = key
-      } else if (this.acknowledgedKey === key) {
-        this.acknowledgedKey = null
       }
     })
     return true
