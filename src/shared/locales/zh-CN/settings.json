@@ -1760,7 +1760,7 @@
       "model-provider-managed": "套餐用量由你的模型服务商管理。",
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
       "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。",
-      "region-unavailable": "当前地区不可用。"
+      "region-unavailable": "Google 因地区限制拒绝了用量查询。若对话正常，请打开该账号的会话，再刷新用量。"
     },
     "modelApiReasons": {
       "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型服务商。",

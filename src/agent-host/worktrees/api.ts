@@ -72,6 +72,8 @@ export interface RemoveWorktreeOptions {
    * an inspection does not look; `HiddenWorkError` when something would.
    */
   onlySettled?: true
+  /** Checks for nested work before deleting, without requiring the worktree itself to be settled. */
+  checkHiddenWork?: true
   /** With `onlySettled`: finishes a removal that passed the check and left part of the folder. */
   finishLeftover?: true
   /** The branch `expected` was inspected with. */

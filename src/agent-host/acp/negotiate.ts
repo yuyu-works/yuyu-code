@@ -231,9 +231,7 @@ export class DualAcpConnection implements AgentConnection {
   readonly closed: Promise<void>
   private abortProbe: AbortController | null = null
 
-  readLiveLimits?: (
-    existingLimits?: readonly import('@shared/agent-host').PlanLimit[],
-  ) => Promise<import('@shared/agent-host').PlanLimit[] | null>
+  readLiveLimits?: AgentConnection['readLiveLimits']
   readContext?: (
     sessionId: string,
     cwd: string,

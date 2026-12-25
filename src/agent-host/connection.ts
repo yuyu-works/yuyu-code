@@ -915,6 +915,13 @@ export interface CollectOptions {
   onActivity?: () => void
 }
 
+/** Keep the entire reply together until the caller verifies the session's account. */
+export interface LiveUsage {
+  limits: PlanLimit[]
+  balances: ProviderBalance[]
+  adminManaged?: boolean
+}
+
 export interface AgentConnection {
   /** Settles once the connection has closed, from either side. */
   readonly closed: Promise<void>
@@ -1221,10 +1228,10 @@ export interface AgentConnection {
   /**
    * Reads refreshed account plan limits in-process over an already-running session connection
    * (e.g. `agy acp` 1.5.31+ `/usage`) without spawning a second CLI subprocess.
-   * Returns `[]` when `/usage` succeeds without a quota section, or `null` when unavailable,
+   * Returns empty limits when `/usage` succeeds without a quota section, or `null` when unavailable,
    * transiently unreadable, or unsupported.
    */
-  readLiveLimits?(existingLimits?: readonly PlanLimit[]): Promise<PlanLimit[] | null>
+  readLiveLimits?(existingLimits?: readonly PlanLimit[]): Promise<LiveUsage | null>
   /** A request of the agent's own protocol outside any session, for what only its harness has. */
   request?<T>(method: string, params?: unknown): Promise<T>
   /**

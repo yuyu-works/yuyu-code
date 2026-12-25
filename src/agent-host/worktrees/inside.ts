@@ -48,6 +48,10 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   const { platform, root, own, resolve } = at
   const p = platform === 'win32' ? path.win32 : path.posix
   const ownKeys = new Set(own.map((item) => pathKey(item.path, platform)))
+  /** Where git keeps what it has of each worktree that goes: it drops that too, if only later. */
+  const doomedGitDirs = new Set<string>()
+  /** Those of the worktrees in `own` alone, and not of one that somebody put in there. */
+  const ownGitDirs: string[] = []
   const isDotGit = (name: string): boolean =>
     (platform === 'linux' ? name : name.toLowerCase()) === '.git'
 
@@ -78,6 +82,10 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   const ask = (folder: string, ...args: string[]): Promise<string> =>
     git(folder, ['--git-dir=.git', '--work-tree=.', ...args])
 
+  /** Asks the repository in a `.git` folder, also once the folder that it names as its own is gone. */
+  const askGitDir = (gitDir: string, ...args: string[]): Promise<string> =>
+    git(gitDir, ['--git-dir=.', '--work-tree=.', ...args])
+
   const gitDirsOf = async (folder: string): Promise<{ gitDir: string; commonDir: string }> => {
     const named = await ask(folder, 'rev-parse', '--absolute-git-dir', '--git-common-dir')
     const [gitDir = '', commonDir = ''] = named.split(/\r?\n/)
@@ -87,9 +95,14 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   /** Whether a file differs that git takes for unchanged. One a sparse checkout left out does not. */
   const hidesChange = async (folder: string, commonDir: string): Promise<boolean> => {
     const files = (await ask(folder, 'ls-files', '-v', '-z')).split('\0')
-    if (!files.some((file) => /^(?:[a-z]|S) /.test(file))) return false
+    const hidden = new Set(
+      files.filter((file) => /^(?:[a-z]|S) /.test(file)).map((file) => file.slice(2)),
+    )
+    if (hidden.size === 0) return false
     const head = (await ask(folder, 'rev-parse', 'HEAD')).trim()
-    return (await changedFiles({ exec, platform, commonDir, folder }, head)).length > 0
+    return (await changedFiles({ exec, platform, commonDir, folder }, head)).some((file) =>
+      hidden.has(file),
+    )
   }
 
   /** What a worktree in there loses, but for the commits of a repository that goes along. */
@@ -103,20 +116,47 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     const shown = ['--untracked-files=normal', '--ignore-submodules=dirty']
     if ((await ask(folder, 'status', '--porcelain', '-z', ...shown)) !== '') return 'uncommitted'
     const { gitDir, commonDir } = await gitDirsOf(folder)
+    if (!samePath(gitDir, commonDir, platform)) doomedGitDirs.add(gitDir)
     if (await hidesChange(folder, commonDir)) return 'uncommitted'
-    if ((await readdir(gitDir)).includes('locked')) return 'unknown'
+    const entries = await readdir(gitDir)
+    if (entries.includes('locked')) return 'unknown'
+    // The repository of a submodule goes along with the worktree.
+    if ([...doomedGitDirs].some((doomed) => isInside(commonDir, doomed, platform))) {
+      return (await hasOwnCommits(gitDir, entries)) ? 'unpushed' : null
+    }
     if (samePath(commonDir, root, platform) || isInside(commonDir, root, platform)) return null
     const saved = ['--branches', '--tags', '--remotes']
     const commits = await ask(folder, 'rev-list', '--count', 'HEAD', '--not', ...saved)
     return commits.trim() === '0' ? null : 'unpushed'
   }
 
-  /** Whether the tags in a repository came with the clone: one made there may have a commit alone. */
-  const tagsCameAlong = async (gitDir: string): Promise<boolean> => {
+  /**
+   * What came from the remote of a clone besides its branches, if HEAD was only moved since. The tags,
+   * when all of them came with the clone: one made there may have a commit alone. And the commit that
+   * a submodule of `own` is at, when git wrote down that it fetched it by its id from there, as it does
+   * for a pinned one that no branch has: that would keep a folder after every failed round. Git writes
+   * the same of a commit it already had, so the log has to show that none was made there. One fetched
+   * from elsewhere looks no different after `git submodule update`.
+   */
+  const cameAlong = async (gitDir: string): Promise<string[]> => {
     const moves = await readRefLog(p.join(gitDir, 'logs', 'HEAD'))
-    if (!moves?.[0]?.why.startsWith('clone: ')) return false
-    if (!moves.every(({ why }) => MOVED_ONLY_RE.test(why))) return false
-    return (await readdir(p.join(gitDir, 'refs', 'tags')).catch(() => null))?.length === 0
+    if (!moves?.[0]?.why.startsWith('clone: ')) return []
+    if (!moves.every(({ why }) => MOVED_ONLY_RE.test(why))) return []
+    const known: string[] = []
+    const tags = await readdir(p.join(gitDir, 'refs', 'tags')).catch(() => null)
+    // A clone writes its log after this file. Git may have packed a tag made there since.
+    const packed = await stat(p.join(gitDir, 'packed-refs')).catch(() => null)
+    const packedAt = Math.floor((packed?.mtimeMs ?? Infinity) / 1000)
+    if (tags?.length === 0 && packedAt <= moves[0].at) known.push('--tags')
+    if (ownGitDirs.some((dir) => isInside(gitDir, dir, platform))) {
+      const { to } = moves.at(-1)!
+      const url = (await askGitDir(gitDir, 'ls-remote', '--get-url', 'origin')).trim()
+      // As git writes it down: without a user, a password, and slashes or `.git` at the end.
+      const from = url.replace(/^([^:/]+:\/\/)?[^@/]*@/, '$1').replace(/(?:\.git)?\/*$/, '')
+      const fetched = await readFile(p.join(gitDir, 'FETCH_HEAD'), 'utf8').catch(() => '')
+      if (fetched.split('\n').includes(`${to}\t\t'${to}' of ${from}`)) known.push(to)
+    }
+    return known
   }
 
   /** Whether it is a mirror of its remote that nothing was put in since. */
@@ -135,17 +175,19 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
 
   /** Whether it is a fixture that the repository around it keeps, whose files git compared. */
   const isTracked = async (gitDir: string): Promise<boolean> => {
-    const head = `${p.basename(gitDir)}/HEAD`
-    const args = ['--literal-pathspecs', 'ls-files', '--', head]
-    return (await git(p.dirname(gitDir), args).catch(() => '')) !== ''
+    const around = p.dirname(gitDir)
+    const args = ['--literal-pathspecs', 'ls-files', '--', `${p.basename(gitDir)}/HEAD`]
+    if ((await git(around, args).catch(() => '')) === '') return false
+    // In a `.git` folder, git answers for the files of the worktree.
+    return (await git(around, ['rev-parse', '--is-inside-work-tree'])).trim() === 'true'
   }
 
   /** Whether a repository that goes along has commits that no remote of it is known to have. */
   const hasOwnCommits = async (gitDir: string, entries: readonly string[]): Promise<boolean> => {
     if ((await isTracked(gitDir)) || (await isMirror(gitDir, entries))) return false
-    const known = ['--remotes', ...((await tagsCameAlong(gitDir)) ? ['--tags'] : [])]
-    const args = ['--git-dir=.', 'rev-list', '--count', '--all', '--not', ...known]
-    return (await git(gitDir, args)).trim() !== '0'
+    const known = ['--remotes', ...(await cameAlong(gitDir))]
+    const commits = await askGitDir(gitDir, 'rev-list', '--count', '--all', '--not', ...known)
+    return commits.trim() !== '0'
   }
 
   const look = async (folder: string): Promise<HiddenWork | null> => {
@@ -178,13 +220,24 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   for (const { path: folder, listed } of own) {
     if (!listed) continue
     try {
-      const { commonDir } = await gitDirsOf(folder)
+      const { gitDir, commonDir } = await gitDirsOf(folder)
+      doomedGitDirs.add(gitDir)
+      ownGitDirs.push(gitDir)
       if (await hidesChange(folder, commonDir)) return { path: folder, reason: 'uncommitted' }
     } catch (error) {
       return { path: folder, reason: 'unknown', cause: messageOf(error) }
     }
   }
-  return look(root)
+  const found = await look(root)
+  if (found !== null) return found
+  // A submodule that has lost its folder still has its repository there.
+  for (const gitDir of doomedGitDirs) {
+    const modules = p.join(gitDir, 'modules')
+    const isThere = await stat(modules).catch(({ code }) => code !== 'ENOENT')
+    const left = isThere ? await look(modules) : null
+    if (left !== null) return left
+  }
+  return null
 }
 
 function messageOf(error: unknown): string {

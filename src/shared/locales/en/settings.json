@@ -1769,7 +1769,7 @@
       "model-provider-managed": "Your model provider manages this plan usage.",
       "not-yet-supported": "Kettu does not read this agent's plan usage yet.",
       "console-managed": "With this sign-in, its usage is in Google AI Studio or Google Cloud.",
-      "region-unavailable": "Not available in your region."
+      "region-unavailable": "The Google usage command is not available in your region. If you can still chat, open a session with this account and refresh usage."
     },
     "modelApiReasons": {
       "vendor-models-only": "{{name}} only runs {{vendor}}'s own models, so it cannot use a model provider.",

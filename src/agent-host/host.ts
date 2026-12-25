@@ -5379,11 +5379,11 @@ export class AgentHost {
           first
             ? this.sessions.createTaskWorktree(projectPath, request, first)
             : this.worktrees.create(projectPath, request),
-        remove: async (projectPath, record, branch) => {
+        remove: async (projectPath, record, branch, options) => {
           const expected = await this.worktrees.inspect(projectPath, record)
           // Nothing the user was not shown is thrown away: a dirty worktree stays.
           if (expected.uncommitted > 0) return
-          await this.worktrees.remove(projectPath, record, { branch, expected })
+          await this.worktrees.remove(projectPath, record, { branch, expected, ...options })
         },
       },
       git: createTaskGit(this.execRunner.exec),
