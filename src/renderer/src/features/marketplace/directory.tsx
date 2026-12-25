@@ -7,6 +7,11 @@ import type { SkillRepository } from '@shared/marketplace'
 import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
+import {
+  catalogHasItems,
+  combineMarketErrorDetails,
+  extractMarketErrorDetail,
+} from '@shared/marketplace-discover'
 import { pluginsCommunityScope, type MarketplacePluginFilter } from '@shared/marketplace-sync'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -34,6 +39,7 @@ import { AppearanceDiscoverView, type AppearanceFilter } from './avatar-packs-ui
 import { LocalCatalogOffCard } from './catalog-off-card'
 import {
   buildDiscoverAllSections,
+  buildDiscoverAllState,
   buildSearchBuckets,
   buildThemesGalleryModel,
   searchFailedEmpty,
@@ -62,6 +68,7 @@ import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
 import { InstalledView, YourListingsPage } from './lazy-views'
 import { useListMemory } from './list-memory'
 import { MarketAway } from './parts'
+import { CatalogFailedState } from './catalog-failure'
 import { QuietNote, SkeletonSection } from './rows'
 import { useInstalledSearchMatches, type InstalledSearchMatches } from './search-installed-hooks'
 
@@ -319,9 +326,11 @@ export function Directory({
 function AppearanceKindPage({
   src,
   communityAvatarPacks,
+  notes,
 }: {
   src: DiscoverSources
   communityAvatarPacks: DiscoverSources['communityPages'][string]['items']
+  notes?: ReactNode
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -345,6 +354,7 @@ function AppearanceKindPage({
         subtitle={t('kindIntro.themes')}
         end={filter !== 'avatars' ? <SortDropdown sort={sort} onChange={setSort} /> : undefined}
       />
+      {notes}
       <AppearanceDiscoverView
         filter={filter}
         onFilterChange={setFilter}
@@ -414,43 +424,73 @@ function DiscoverBody({
     return buildDiscoverAllSections(src, locale, { omitFeatured: !SHOW_FEATURED || catalogOff })
   }, [isSearching, kind, src, locale, catalogOff])
 
+  const discoverState = useMemo(
+    () => (isSearching || kind !== 'all' ? null : buildDiscoverAllState(src, sections)),
+    [isSearching, kind, src, sections],
+  )
+
   const expandedSection = expandedSectionId
     ? (sections.find((s) => s.id === expandedSectionId) ?? null)
     : null
 
+  const discoverNotes = (
+    <DiscoverNotes
+      kind={kind}
+      registry={registry}
+      query={query}
+      communityScope={
+        searchBuckets?.communityScope ??
+        (kind === 'plugins' ? pluginsCommunityScope(pluginFilter) : undefined)
+      }
+      searchFailed={
+        searchBuckets !== null && searchFailedEmpty(searchBuckets, installedMatches.total)
+      }
+      src={src}
+    />
+  )
+
+  const retryDiscoverHome = async () => {
+    const store = useMarketplaceStore.getState()
+    const tasks: Promise<unknown>[] = []
+    if (discoverState?.catalogError) tasks.push(store.loadCatalog(true))
+    if (discoverState?.communityError && !catalogOff) tasks.push(store.loadCommunity({}, true))
+    if (discoverState && discoverState.skillsErrors.length > 0) tasks.push(store.loadSkills(true))
+    if (tasks.length === 0) {
+      tasks.push(store.loadCatalog(true), store.loadSkills(true))
+      if (!catalogOff) tasks.push(store.loadCommunity({}, true))
+    }
+    await Promise.all(tasks)
+  }
+
   return (
     <>
-      <DiscoverNotes
-        kind={kind}
-        registry={registry}
-        query={query}
-        communityScope={
-          searchBuckets?.communityScope ??
-          (kind === 'plugins' ? pluginsCommunityScope(pluginFilter) : undefined)
-        }
-        searchFailed={
-          searchBuckets !== null && searchFailedEmpty(searchBuckets, installedMatches.total)
-        }
-        src={src}
-      />
-
       {isSearching && searchBuckets ? (
         <DiscoverSearchView
           query={query}
           buckets={searchBuckets}
           installedMatches={installedMatches}
           onOpenAddGithub={onOpenAddGithub}
+          notes={discoverNotes}
         />
       ) : kind === 'skills' ? (
-        <SkillsKindPage src={src} />
+        <SkillsKindPage src={src} notes={discoverNotes} />
       ) : kind === 'mcp' ? (
-        <McpKindPage src={src} />
+        <McpKindPage src={src} notes={discoverNotes} />
       ) : kind === 'plugins' ? (
-        <PluginsKindPage src={src} filter={pluginFilter} onFilterChange={onPluginFilterChange} />
+        <PluginsKindPage
+          src={src}
+          filter={pluginFilter}
+          onFilterChange={onPluginFilterChange}
+          notes={discoverNotes}
+        />
       ) : kind === 'workflow' ? (
-        <WorkflowsKindPage src={src} />
+        <WorkflowsKindPage src={src} notes={discoverNotes} />
       ) : kind === 'themes' ? (
-        <AppearanceKindPage src={src} communityAvatarPacks={communityAvatarPacks} />
+        <AppearanceKindPage
+          src={src}
+          communityAvatarPacks={communityAvatarPacks}
+          notes={discoverNotes}
+        />
       ) : expandedSection ? (
         <section className="mx-dsec">
           <div className="mx-crumb-row">
@@ -471,6 +511,7 @@ function DiscoverBody({
               </span>
             )}
           </div>
+          {discoverNotes}
           <PagedRows
             list="section"
             entries={expandedSection.entries}
@@ -497,9 +538,27 @@ function DiscoverBody({
         <>
           <MarketPageHead title={t('v2.spaces.discover')} subtitle={t('rail.discoverSubtitle')} />
 
+          {discoverState?.viewState !== 'failed' && discoverNotes}
+
           {catalogOff && <LocalCatalogOffCard discover />}
 
-          {sections.length === 0 ? (
+          {discoverState?.viewState === 'loading' ? (
+            <SkeletonSection />
+          ) : discoverState?.viewState === 'failed' ? (
+            <CatalogFailedState
+              title={t('catalog.discoverFailedTitle')}
+              text={t('catalog.failedText')}
+              detail={combineMarketErrorDetails([
+                { label: t('sections.mcp'), error: discoverState.catalogError },
+                { label: t('v2.spaces.discover'), error: discoverState.communityError },
+                ...discoverState.skillsErrors.map((error) => ({
+                  label: t('page.tabs.skills'),
+                  error,
+                })),
+              ])}
+              onRetry={retryDiscoverHome}
+            />
+          ) : sections.length === 0 ? (
             <div className="ui-as-rise ui-as-int-empty">
               <EmptyState title={t('catalog.emptyTitle')} text={t('catalog.emptyText')} />
             </div>
@@ -620,9 +679,14 @@ function DiscoverNotes({
     showSkills &&
     ((skillsError && !src.skills) || (src.skills?.error && !src.skills.repositories))
   ) {
+    const rawError = skillsError ?? src.skills?.error ?? null
     notes.push(
-      <QuietNote key="skills" action={<Retry onRetry={() => store().loadSkills(true)} />}>
-        {t('notes.skills', { error: skillsError ?? src.skills?.error })}
+      <QuietNote
+        key="skills"
+        detail={extractMarketErrorDetail(rawError)}
+        action={<Retry onRetry={() => store().loadSkills(true)} />}
+      >
+        {t('notes.skillsBrief')}
       </QuietNote>,
     )
   }
@@ -630,20 +694,23 @@ function DiscoverNotes({
     // One note for each reason, since a network's trouble or GitHub's limit fails many at once.
     const failed = new Map<string, SkillRepository[]>()
     for (const r of src.skills?.repositories ?? []) {
-      if (r.error !== null) failed.set(r.error, [...(failed.get(r.error) ?? []), r])
+      if (r.error !== null) {
+        const key = extractMarketErrorDetail(r.error) ?? r.error
+        failed.set(key, [...(failed.get(key) ?? []), r])
+      }
     }
-    for (const [error, repositories] of failed) {
+    for (const [detail, repositories] of failed) {
       const [first] = repositories
+      if (!first) continue
       const retry = async () => {
         await Promise.all(repositories.map((r) => store().loadSkillRepository(r.id, true)))
       }
       notes.push(
-        <QuietNote key={`skills:${error}`} action={<Retry onRetry={retry} />}>
+        <QuietNote key={`skills:${detail}`} detail={detail} action={<Retry onRetry={retry} />}>
           {repositories.length > 1
-            ? t('notes.skillRepositories', { count: repositories.length, error })
-            : t(first!.read ? 'notes.skillRepositoryStale' : 'notes.skillRepository', {
-                repository: first!.id,
-                error,
+            ? t('notes.skillRepositoriesBrief', { count: repositories.length })
+            : t(first.read ? 'notes.skillRepositoryStaleBrief' : 'notes.skillRepositoryBrief', {
+                repository: first.id,
               })}
         </QuietNote>,
       )
@@ -651,10 +718,15 @@ function DiscoverNotes({
   }
   if (showMcp && (catalogError || src.catalog?.error)) {
     const fetchedAt = src.catalog?.fetchedAt ?? null
+    const rawCatalogError = catalogError ?? src.catalog?.error ?? null
     notes.push(
-      <QuietNote key="catalog" action={<Retry onRetry={() => store().loadCatalog(true)} />}>
-        {!src.catalog?.sections.length
-          ? t('notes.catalog', { error: catalogError ?? src.catalog?.error })
+      <QuietNote
+        key="catalog"
+        detail={extractMarketErrorDetail(rawCatalogError)}
+        action={<Retry onRetry={() => store().loadCatalog(true)} />}
+      >
+        {!catalogHasItems(src.catalog)
+          ? t('notes.catalogBrief')
           : fetchedAt === null
             ? t('catalog.stale')
             : t('catalog.staleSince', { ago: mediumAgo(fetchedAt) })}
@@ -667,8 +739,12 @@ function DiscoverNotes({
     workflows.entries.length === 0
   ) {
     notes.push(
-      <QuietNote key="workflows" action={<Retry onRetry={() => retryWorkflows(scope)} />}>
-        {t('workflow.readFailed', { error: workflows.error })}
+      <QuietNote
+        key="workflows"
+        detail={extractMarketErrorDetail(workflows.error)}
+        action={<Retry onRetry={() => retryWorkflows(scope)} />}
+      >
+        {t('workflow.readFailedTitle')}
       </QuietNote>,
     )
   }
@@ -678,18 +754,23 @@ function DiscoverNotes({
     notes.push(
       <QuietNote
         key="community"
+        detail={extractMarketErrorDetail(communityFailure)}
         action={<Retry onRetry={() => store().loadCommunity(community, true)} />}
       >
-        {t('notes.community', { error: communityFailure })}
+        {t('notes.communityBrief')}
       </QuietNote>,
     )
   }
   const search = registry !== null && src.search?.query === registry ? src.search : null
   const searchError = search?.error ?? search?.result?.error ?? null
-  if (showMcp && searchError && !searchFailed) {
+  if (showMcp && searchError && !searchFailed && registry !== null) {
     notes.push(
-      <QuietNote key="search" action={<Retry onRetry={() => store().find(registry!)} />}>
-        {t('notes.search', { error: searchError })}
+      <QuietNote
+        key="search"
+        detail={extractMarketErrorDetail(searchError)}
+        action={<Retry onRetry={() => store().find(registry)} />}
+      >
+        {t('notes.searchBrief')}
       </QuietNote>,
     )
   }

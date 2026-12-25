@@ -27,9 +27,11 @@ import {
   formatCatalogPublisher,
   inferMcpCategory,
   inferSkillScenario,
+  resolveCatalogViewState,
   scoreSearchCandidate,
   splitHighlightSegments,
   type CatalogSort,
+  type CatalogViewState,
   type HighlightSegment,
   type McpCategory,
   type SkillScenario,
@@ -73,6 +75,7 @@ export {
   inferSkillScenario,
   splitHighlightSegments,
   type CatalogSort,
+  type CatalogViewState,
   type HighlightSegment,
   type McpCategory,
   type SkillScenario,
@@ -106,10 +109,13 @@ export type DiscoverEntry =
 
 export interface DiscoverSources {
   catalog: MarketCatalog | null
+  catalogError?: string | null
   catalogPending: boolean
   skills: MarketSkills | null
+  skillsError?: string | null
   skillsPending: boolean
   workflows: WireWorkflowEntry[]
+  workflowsError?: string | null
   workflowsPending: boolean
   nativePlugins: NativePluginRecord[]
   search: MarketSearchState | null
@@ -581,6 +587,39 @@ export function buildDiscoverAllSections(
   return sections
 }
 
+export interface DiscoverAllState {
+  viewState: CatalogViewState
+  catalogError: string | null
+  communityError: string | null
+  skillsErrors: string[]
+}
+
+/** Classifies Discover home when no shelves have items: loading, failed, empty, or ready. */
+export function buildDiscoverAllState(
+  src: DiscoverSources,
+  sections: readonly DiscoverSectionModel[],
+): DiscoverAllState {
+  const communityPage = src.catalogOff ? undefined : src.communityPages[communityScopeKey({})]
+  const catalogError = src.catalog?.error ?? src.catalogError ?? null
+  const communityError = src.catalogOff ? null : (communityPage?.error ?? null)
+  const skillsErrors: string[] = []
+  const topSkillsError = src.skills?.error ?? src.skillsError ?? null
+  if (topSkillsError && !src.skills?.repositories) skillsErrors.push(topSkillsError)
+  for (const repo of src.skills?.repositories ?? []) {
+    if (repo.error) skillsErrors.push(repo.error)
+  }
+  const communityPending =
+    !src.catalogOff && (!communityPage || (communityPage.at === 0 && communityPage.loading))
+  const pending =
+    sections.length === 0 && (src.catalogPending || src.skillsPending || communityPending)
+  const viewState = resolveCatalogViewState({
+    itemCount: sections.length,
+    pending,
+    errors: [catalogError, communityError, ...skillsErrors],
+  })
+  return { viewState, catalogError, communityError, skillsErrors }
+}
+
 export interface KindPaginationMeta {
   totalCount: number
   totalIsOpen: boolean
@@ -601,6 +640,9 @@ export interface McpPageModel extends KindPaginationMeta {
   entries: DiscoverEntry[]
   categoryCounts: Record<McpCategory | 'all', number>
   pending: boolean
+  viewState: CatalogViewState
+  catalogError: string | null
+  communityError: string | null
   communityScope: { kind: 'mcp-server' }
 }
 
@@ -613,7 +655,9 @@ export function buildMcpPageModel(
   const scope = { kind: 'mcp-server' as const }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const comm = communityTotalOf(pages)
-  const pending = !src.catalog && src.catalogPending && (src.catalogOff || !pages || pages.loading)
+  const catalogError = src.catalog?.error ?? src.catalogError ?? null
+  const communityError = src.catalogOff ? null : (pages?.error ?? null)
+  const communityPending = !src.catalogOff && (!pages || (pages.at === 0 && pages.loading))
 
   interface RankedMcp {
     entry: DiscoverEntry
@@ -694,10 +738,20 @@ export function buildMcpPageModel(
     return a.order - b.order
   })
 
+  const pending = all.length === 0 && (src.catalogPending || communityPending)
+  const viewState = resolveCatalogViewState({
+    itemCount: all.length,
+    pending,
+    errors: [catalogError, communityError],
+  })
+
   return {
     entries: sorted.map((row) => row.entry),
     categoryCounts,
     pending,
+    viewState,
+    catalogError,
+    communityError,
     totalCount: opts.category === 'all' ? allTotal : filtered.length,
     totalIsOpen: opts.category === 'all' ? comm.isOpen : comm.hasMorePages,
     hasMorePages: comm.hasMorePages,
@@ -714,6 +768,8 @@ export function buildMcpPageModel(
 export interface SimpleKindPageModel extends KindPaginationMeta {
   entries: DiscoverEntry[]
   pending: boolean
+  viewState: CatalogViewState
+  error: string | null
   communityScope: { kind: 'agent-plugin' | 'workflow'; q?: string }
   showCatalogGate?: boolean
 }
@@ -768,9 +824,18 @@ export function buildPluginsPageModel(
   const filteredTotal =
     filter === 'sync' ? all.length : Math.max(all.length, nativeEntries.length + comm.count)
 
+  const error = src.catalogOff ? null : (pages?.error ?? null)
+  const viewState = resolveCatalogViewState({
+    itemCount: all.length,
+    pending,
+    errors: [error],
+  })
+
   return {
     entries: sorted.map((row) => row.entry),
     pending,
+    viewState,
+    error,
     totalCount: filteredTotal,
     totalIsOpen: filter === 'sync' ? comm.hasMorePages : comm.isOpen,
     hasMorePages: comm.hasMorePages,
@@ -827,9 +892,20 @@ export function buildWorkflowsPageModel(
     return a.order - b.order
   })
 
+  const communityError = src.catalogOff ? null : (pages?.error ?? null)
+  const workflowError = src.workflowsError ?? null
+  const error = communityError ?? workflowError
+  const viewState = resolveCatalogViewState({
+    itemCount: all.length,
+    pending,
+    errors: [communityError, workflowError],
+  })
+
   return {
     entries: sorted.map((row) => row.entry),
     pending,
+    viewState,
+    error,
     totalCount: Math.max(all.length, comm.count),
     totalIsOpen: comm.isOpen,
     hasMorePages: comm.hasMorePages,
@@ -963,6 +1039,9 @@ export interface SkillsPageModel extends KindPaginationMeta {
   scenarioCounts: Record<SkillScenario | 'all', number>
   publishers: { name: string; count: number }[]
   pending: boolean
+  viewState: CatalogViewState
+  skillsErrors: string[]
+  communityError: string | null
   communityScope: { kind: 'skill' }
 }
 
@@ -975,7 +1054,14 @@ export function buildSkillsPageModel(
   const scope = { kind: 'skill' as const }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const comm = communityTotalOf(pages)
-  const pending = !src.skills && src.skillsPending && (src.catalogOff || !pages || pages.loading)
+  const communityError = src.catalogOff ? null : (pages?.error ?? null)
+  const communityPending = !src.catalogOff && (!pages || (pages.at === 0 && pages.loading))
+  const skillsErrors: string[] = []
+  const topSkillsError = src.skills?.error ?? src.skillsError ?? null
+  if (topSkillsError && !src.skills?.repositories) skillsErrors.push(topSkillsError)
+  for (const repo of src.skills?.repositories ?? []) {
+    if (repo.error) skillsErrors.push(repo.error)
+  }
 
   interface RankedSkill {
     entry: DiscoverEntry
@@ -1058,12 +1144,22 @@ export function buildSkillsPageModel(
     return a.order - b.order
   })
 
+  const pending = all.length === 0 && (src.skillsPending || communityPending)
+  const viewState = resolveCatalogViewState({
+    itemCount: all.length,
+    pending,
+    errors: [...skillsErrors, communityError],
+  })
+
   const unfiltered = opts.publisher === 'all' && opts.scenario === 'all'
   return {
     entries: sorted.map((row) => row.entry),
     scenarioCounts,
     publishers,
     pending,
+    viewState,
+    skillsErrors,
+    communityError,
     totalCount: unfiltered ? allTotal : filtered.length,
     totalIsOpen: unfiltered ? comm.isOpen : comm.hasMorePages,
     hasMorePages: comm.hasMorePages,

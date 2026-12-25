@@ -145,6 +145,48 @@ export function countInstalledOnComputer(input: InstalledCountInput): InstalledC
   }
 }
 
+export interface InstalledTabsCountInput {
+  plugins: number
+  nativePlugins: number
+  mcp: number
+  skills: number
+  workflows: number
+  userThemes: number
+  avatarPacks: number
+}
+
+export interface InstalledTabsCount {
+  plugins: number
+  mcp: number
+  skills: number
+  workflows: number
+  themes: number
+  avatars: number
+  total: number
+}
+
+/**
+ * Computes Installed header and tab counts strictly from user-installed items so built-in items
+ * (such as the default theme and built-in tools) never inflate the installed total.
+ */
+export function countInstalledTabs(input: InstalledTabsCountInput): InstalledTabsCount {
+  const plugins = input.plugins + input.nativePlugins
+  const mcp = input.mcp
+  const skills = input.skills
+  const workflows = input.workflows
+  const themes = input.userThemes
+  const avatars = input.avatarPacks
+  return {
+    plugins,
+    mcp,
+    skills,
+    workflows,
+    themes,
+    avatars,
+    total: plugins + mcp + skills + workflows + themes + avatars,
+  }
+}
+
 /** Display order for Built into Kettu tool groups, putting everyday tools first. */
 export const BUILTIN_GROUP_DISPLAY_ORDER = [
   'sessions',

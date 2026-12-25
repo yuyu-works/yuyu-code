@@ -746,3 +746,94 @@ export function resolveCatalogServerEntry(
     null
   )
 }
+
+export type CatalogViewState = 'loading' | 'ready' | 'failed' | 'empty'
+
+export interface CatalogViewStateInput {
+  itemCount: number
+  pending: boolean
+  errors: readonly (string | null | undefined)[]
+}
+
+/** Whether a curated MCP catalog actually contains at least one server across its sections. */
+export function catalogHasItems(
+  catalog: Pick<MarketCatalog, 'sections'> | null | undefined,
+): boolean {
+  return catalog?.sections.some((section) => section.items.length > 0) ?? false
+}
+
+/**
+ * Classifies a Marketplace directory view so failed reads are never collapsed into an empty
+ * catalog. Non-empty items stay `ready` (inline notes cover partial/stale failures); zero items are
+ * `loading` while initial reads are in flight, `failed` if any backing read failed, and `empty`
+ * only when every read succeeded with zero items.
+ */
+export function resolveCatalogViewState(input: CatalogViewStateInput): CatalogViewState {
+  if (input.itemCount > 0) return 'ready'
+  if (input.pending) return 'loading'
+  if (input.errors.some((error) => typeof error === 'string' && error.trim().length > 0)) {
+    return 'failed'
+  }
+  return 'empty'
+}
+
+const DUPLICATE_ERROR_PREFIXES: readonly RegExp[] = [
+  /^(?:Could not reach|Couldn[’']t (?:reach|read|search)) [^:]+:\s*(.+)$/i,
+  /^(?:连不上|无法连接|无法读取|无法搜索|没能读到|读不到)[^：:]+[：:]\s*(.+)$/,
+]
+
+/**
+ * Strips repeated "Could not reach …:" / "连不上…：" prefixes from a Marketplace error so the
+ * technical detail shown inside Details does not echo the user-facing summary sentence.
+ */
+export function extractMarketErrorDetail(raw: string | null | undefined): string | null {
+  let text = raw?.trim() ?? ''
+  if (!text) return null
+  for (let i = 0; i < 3; i++) {
+    let stripped: string | null = null
+    for (const pattern of DUPLICATE_ERROR_PREFIXES) {
+      const match = pattern.exec(text)
+      const inner = match?.[1]?.trim()
+      if (inner) {
+        stripped = inner
+        break
+      }
+    }
+    if (!stripped || stripped === text) break
+    text = stripped
+  }
+  return text
+}
+
+/**
+ * Combines failure details from one or more Marketplace sources into a single deduplicated text
+ * block suitable for a collapsible Details panel.
+ */
+export function combineMarketErrorDetails(
+  entries: readonly (
+    string | { label?: string; error: string | null | undefined } | null | undefined
+  )[],
+): string | null {
+  const cleaned: { label?: string; detail: string }[] = []
+  for (const entry of entries) {
+    if (!entry) continue
+    const raw = typeof entry === 'string' ? entry : entry.error
+    const label = typeof entry === 'string' ? undefined : entry.label?.trim() || undefined
+    const detail = extractMarketErrorDetail(raw)
+    if (!detail) continue
+    cleaned.push({ label, detail })
+  }
+  if (cleaned.length === 0) return null
+  const uniqueDetails = [...new Set(cleaned.map((item) => item.detail))]
+  const [onlyDetail] = uniqueDetails
+  if (uniqueDetails.length === 1 && onlyDetail !== undefined) return onlyDetail
+  const seen = new Set<string>()
+  const lines: string[] = []
+  for (const item of cleaned) {
+    const line = item.label ? `${item.label}: ${item.detail}` : item.detail
+    if (seen.has(line)) continue
+    seen.add(line)
+    lines.push(line)
+  }
+  return lines.join('\n')
+}

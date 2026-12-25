@@ -6,8 +6,10 @@ import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { combineMarketErrorDetails } from '@shared/marketplace-discover'
 import { useHostScope } from '@renderer/stores/host-scope'
 import type { SearchBuckets } from './discover-model'
+import { ErrorDetailsDisclosure } from './catalog-failure'
 
 function useClearSearch(): () => void {
   const { useMarketplaceStore } = useHostScope()
@@ -54,25 +56,31 @@ export function SearchFailed({ query, buckets }: { query: string; buckets: Searc
     }
   }
 
-  const reasons = [buckets.communityError, buckets.registry === 'failed' ? registryError : null]
+  const detail = combineMarketErrorDetails([
+    buckets.communityError,
+    buckets.registry === 'failed' ? registryError : null,
+  ])
   return (
     <EmptyState
       title={t('search.failedTitle')}
-      text={t('search.failedText', { query, reason: reasons.filter(Boolean).join(' · ') })}
+      text={t('search.failedTextBrief', { query })}
       action={
-        <div className="mk4-search-acts">
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={busy}
-            icon={<Icon icon={RefreshIcon} size={14} />}
-            onClick={() => void retry()}
-          >
-            {tc('actions.retry')}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={clear}>
-            {t('search.clear')}
-          </Button>
+        <div className="k-mkt-failed-actions">
+          <div className="mk4-search-acts">
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={busy}
+              icon={<Icon icon={RefreshIcon} size={14} />}
+              onClick={() => void retry()}
+            >
+              {tc('actions.retry')}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={clear}>
+              {t('search.clear')}
+            </Button>
+          </div>
+          <ErrorDetailsDisclosure detail={detail} />
         </div>
       }
     />

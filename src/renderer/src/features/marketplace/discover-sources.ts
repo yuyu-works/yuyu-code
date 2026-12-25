@@ -1,6 +1,7 @@
 // What the Marketplace's lists and search are built from, on the computer shown.
 
 import { useEffect, useMemo } from 'react'
+import { catalogHasItems } from '@shared/marketplace-discover'
 import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { isWeb } from '@renderer/lib/platform'
@@ -20,23 +21,42 @@ export function useDiscoverSources(): DiscoverSources {
   const catalogOff = useMarketplaceCatalogOffHere()
   const scopedCatalog = useMarketplaceStore((s) => s.catalog)
   const scopedCatalogError = useMarketplaceStore((s) => s.catalogError)
+  const scopedCatalogLoading = useMarketplaceStore((s) => s.catalogLoading)
   const localCatalog = LOCAL_SCOPE.useMarketplaceStore((s) => s.catalog)
   const localCatalogError = LOCAL_SCOPE.useMarketplaceStore((s) => s.catalogError)
+  const localCatalogLoading = LOCAL_SCOPE.useMarketplaceStore((s) => s.catalogLoading)
   const catalog = scopedCatalog ?? (hostId !== null ? localCatalog : null)
-  const catalogPending = !catalog && !scopedCatalogError && (hostId === null || !localCatalogError)
+  const catalogError =
+    scopedCatalog !== null
+      ? scopedCatalog.error
+      : (scopedCatalogError ??
+        (hostId !== null ? (localCatalog?.error ?? localCatalogError) : null))
+  const catalogLoading = scopedCatalogLoading || (hostId !== null && localCatalogLoading)
+  const catalogPending =
+    (!catalog && !scopedCatalogError && (hostId === null || !localCatalogError)) ||
+    (!catalogHasItems(catalog) && !catalogError && catalogLoading)
 
   const scopedSkills = useMarketplaceStore((s) => s.skills)
   const scopedSkillsError = useMarketplaceStore((s) => s.skillsError)
+  const scopedSkillsLoading = useMarketplaceStore((s) => s.skillsLoading)
   const localSkills = LOCAL_SCOPE.useMarketplaceStore((s) => s.skills)
   const localSkillsError = LOCAL_SCOPE.useMarketplaceStore((s) => s.skillsError)
+  const localSkillsLoading = LOCAL_SCOPE.useMarketplaceStore((s) => s.skillsLoading)
   const skills = scopedSkills ?? (hostId !== null ? localSkills : null)
-  const skillsPending = !skills && !scopedSkillsError && (hostId === null || !localSkillsError)
+  const skillsError =
+    scopedSkills !== null
+      ? scopedSkills.error
+      : (scopedSkillsError ?? (hostId !== null ? (localSkills?.error ?? localSkillsError) : null))
+  const skillsLoading = scopedSkillsLoading || (hostId !== null && localSkillsLoading)
+  const skillsPending =
+    (!skills && !scopedSkillsError && (hostId === null || !localSkillsError)) ||
+    ((skills?.catalog.length ?? 0) === 0 && !skillsError && skillsLoading)
 
   const scopedSearch = useMarketplaceStore((s) => s.search)
   const localSearch = LOCAL_SCOPE.useMarketplaceStore((s) => s.search)
   const search = scopedSearch ?? (hostId !== null ? localSearch : null)
 
-  const { entries: workflows, loaded: workflowsLoaded } = useWorkflows()
+  const { entries: workflows, loaded: workflowsLoaded, error: workflowsError } = useWorkflows()
   const workflowsPending = !workflowsLoaded
   const nativeAll = useNativePlugins()
   const nativePlugins = useMemo(
@@ -68,10 +88,13 @@ export function useDiscoverSources(): DiscoverSources {
   return useMemo(
     () => ({
       catalog,
+      catalogError,
       catalogPending,
       skills,
+      skillsError,
       skillsPending,
       workflows,
+      workflowsError,
       workflowsPending,
       nativePlugins,
       search,
@@ -82,10 +105,13 @@ export function useDiscoverSources(): DiscoverSources {
     [
       featuredPicks,
       catalog,
+      catalogError,
       catalogPending,
       skills,
+      skillsError,
       skillsPending,
       workflows,
+      workflowsError,
       workflowsPending,
       nativePlugins,
       search,

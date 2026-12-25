@@ -3,6 +3,7 @@ import {
   BUILTIN_GROUPS_INITIAL_VISIBLE,
   BUILTIN_GROUP_DISPLAY_ORDER,
   countInstalledOnComputer,
+  countInstalledTabs,
   excludeLiftedItems,
   partitionNeedsYou,
   summarizeBuiltinContext,
@@ -272,5 +273,49 @@ describe('summarizeBuiltinContext', () => {
       'marketplace',
       'memory',
     ])
+  })
+})
+
+describe('countInstalledTabs', () => {
+  it('counts only user-installed items and leaves the built-in theme out of the total', () => {
+    expect(
+      countInstalledTabs({
+        plugins: 0,
+        nativePlugins: 0,
+        mcp: 0,
+        skills: 0,
+        workflows: 0,
+        userThemes: 0,
+        avatarPacks: 0,
+      }),
+    ).toEqual({
+      plugins: 0,
+      mcp: 0,
+      skills: 0,
+      workflows: 0,
+      themes: 0,
+      avatars: 0,
+      total: 0,
+    })
+
+    expect(
+      countInstalledTabs({
+        plugins: 1,
+        nativePlugins: 2,
+        mcp: 3,
+        skills: 4,
+        workflows: 1,
+        userThemes: 2,
+        avatarPacks: 1,
+      }),
+    ).toEqual({
+      plugins: 3,
+      mcp: 3,
+      skills: 4,
+      workflows: 1,
+      themes: 2,
+      avatars: 1,
+      total: 14,
+    })
   })
 })

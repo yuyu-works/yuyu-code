@@ -18,7 +18,11 @@ import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
 import type { ComputerFacts, OtherComputerItem } from '@shared/marketplace-computers'
 import { summarizeListDescription } from '@shared/marketplace-discover'
-import { partitionNeedsYou, type NeedsYouCandidate } from '@shared/marketplace-installed'
+import {
+  countInstalledTabs,
+  partitionNeedsYou,
+  type NeedsYouCandidate,
+} from '@shared/marketplace-installed'
 import type { MarketServer } from '@shared/marketplace'
 import { changedCount } from '@shared/mcp-insight'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
@@ -1037,20 +1041,22 @@ function HostInstalledView({
     [allWorkflows, attentionByKey],
   )
 
-  const hasBuiltInTheme = scope.hostId === null
-  const pluginsTabCount = (installedPlugins ?? []).length + allNativeInstalled.length
-  const mcpTabCount = allKeptServers.length
-  const skillsTabCount = keptSkills.length
-  const workflowsTabCount = allWorkflows.length
-  const themesTabCount = (hasBuiltInTheme ? 1 : 0) + installedThemes.length
-  const avatarsTabCount = installedAvatarPacks.length
-  const headerTotalCount =
-    pluginsTabCount +
-    mcpTabCount +
-    skillsTabCount +
-    workflowsTabCount +
-    themesTabCount +
-    avatarsTabCount
+  const installedCounts = countInstalledTabs({
+    plugins: (installedPlugins ?? []).length,
+    nativePlugins: allNativeInstalled.length,
+    mcp: allKeptServers.length,
+    skills: keptSkills.length,
+    workflows: allWorkflows.length,
+    userThemes: installedThemes.length,
+    avatarPacks: installedAvatarPacks.length,
+  })
+  const pluginsTabCount = installedCounts.plugins
+  const mcpTabCount = installedCounts.mcp
+  const skillsTabCount = installedCounts.skills
+  const workflowsTabCount = installedCounts.workflows
+  const themesTabCount = installedCounts.themes
+  const avatarsTabCount = installedCounts.avatars
+  const headerTotalCount = installedCounts.total
 
   const runBatchUpdates = async (items: readonly UpdateCandidate[], scopeKey: string) => {
     if (updatingScope !== null || items.length === 0) return

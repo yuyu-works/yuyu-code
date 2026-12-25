@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { CatalogServer, MarketCatalog } from './marketplace'
 import {
   buildSearchKindChips,
+  catalogHasItems,
+  combineMarketErrorDetails,
+  extractMarketErrorDetail,
+  resolveCatalogViewState,
   communityPaginationMeta,
   computeMarketPagination,
   formatCatalogPublisher,
@@ -584,5 +588,105 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
     expect(page2.needsMore).toBe(true)
     expect(page2.neededCommunity).toBe(38)
     expect(page2.pageLoading).toBe(true)
+  })
+})
+
+describe('catalogHasItems & resolveCatalogViewState', () => {
+  it('distinguishes empty sections from populated ones', () => {
+    expect(catalogHasItems(null)).toBe(false)
+    expect(catalogHasItems({ sections: [] })).toBe(false)
+    expect(catalogHasItems({ sections: [{ id: 'featured', items: [] }] })).toBe(false)
+    expect(
+      catalogHasItems({
+        sections: [
+          {
+            id: 'featured',
+            items: [
+              {
+                id: 'com.example/srv',
+                title: 'Example',
+                publisher: 'example',
+                official: true,
+                description: 'Example server',
+                version: '1.0.0',
+                updated: null,
+                spec: {
+                  type: 'http',
+                  transport: 'streamable-http',
+                  url: 'https://example.com/mcp',
+                  headers: [],
+                },
+                brand: null,
+              },
+            ],
+          },
+        ],
+      }),
+    ).toBe(true)
+  })
+
+  it('returns failed on catalog read failure and empty only when reads succeeded with zero items', () => {
+    expect(
+      resolveCatalogViewState({
+        itemCount: 0,
+        pending: false,
+        errors: ['Could not reach the MCP Registry: net::ERR_NAME_NOT_RESOLVED'],
+      }),
+    ).toBe('failed')
+    expect(
+      resolveCatalogViewState({
+        itemCount: 0,
+        pending: false,
+        errors: [null, undefined],
+      }),
+    ).toBe('empty')
+    expect(
+      resolveCatalogViewState({
+        itemCount: 0,
+        pending: true,
+        errors: [],
+      }),
+    ).toBe('loading')
+    expect(
+      resolveCatalogViewState({
+        itemCount: 2,
+        pending: false,
+        errors: ['Could not reach the MCP Registry: net::ERR_NAME_NOT_RESOLVED'],
+      }),
+    ).toBe('ready')
+  })
+})
+
+describe('extractMarketErrorDetail & combineMarketErrorDetails', () => {
+  it('strips duplicated unreachable prefixes and deduplicates identical errors', () => {
+    expect(
+      extractMarketErrorDetail(
+        '没能读到鱼鱼 Code 市场：连不上鱼鱼 Code 市场：net::ERR_NAME_NOT_RESOLVED',
+      ),
+    ).toBe('net::ERR_NAME_NOT_RESOLVED')
+    expect(
+      extractMarketErrorDetail(
+        'Couldn’t reach the MCP Registry: Could not reach the MCP Registry: fetch failed',
+      ),
+    ).toBe('fetch failed')
+    expect(extractMarketErrorDetail('MCP Registry 返回了 503。')).toBe('MCP Registry 返回了 503。')
+    expect(extractMarketErrorDetail('   ')).toBeNull()
+
+    expect(
+      combineMarketErrorDetails([
+        { label: 'MCP Registry', error: '连不上 MCP Registry：net::ERR_NAME_NOT_RESOLVED' },
+        { label: '市场', error: '连不上鱼鱼 Code 市场：net::ERR_NAME_NOT_RESOLVED' },
+      ]),
+    ).toBe('net::ERR_NAME_NOT_RESOLVED')
+
+    expect(
+      combineMarketErrorDetails([
+        { label: 'MCP Registry', error: 'Could not reach the MCP Registry: fetch failed' },
+        {
+          label: 'Marketplace',
+          error: 'Could not reach the Yuyu Code Marketplace: net::ERR_NAME_NOT_RESOLVED',
+        },
+      ]),
+    ).toBe('MCP Registry: fetch failed\nMarketplace: net::ERR_NAME_NOT_RESOLVED')
   })
 })
