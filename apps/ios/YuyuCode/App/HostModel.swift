@@ -615,8 +615,20 @@ final class HostModel: Identifiable {
   }
 
   /// Deletes the pictures that only sessions the computer deleted since it was heard used.
-  private func forgetPictures(ofSessionsDeletedSince before: [String: SessionSummary]) {
-    client.pictures.forget(sessions: cache.deletedSessions(since: before))
+  private func forgetPictures(
+    ofSessionsDeletedSince before: [String: SessionSummary], explicitlyRemoved: Set<String> = []
+  ) {
+    let missingFromList = cache.deletedSessions(since: before).subtracting(explicitlyRemoved)
+    client.pictures.forget(sessions: missingFromList)
+    client.pictures.forget(sessions: explicitlyRemoved)
+  }
+
+  /// Removes a deleted session's unsent pictures before its saved draft is discarded.
+  private func discardDrafts(of sessionIds: Set<String>) {
+    for sessionId in sessionIds {
+      if let draft = drafts?.draft(sessionId, on: id) { client.pictures.removed(draft: draft) }
+      drafts?.remove(sessionId, on: id)
+    }
   }
 
   /// The session's draft as this device kept it.
@@ -1246,11 +1258,10 @@ final class HostModel: Identifiable {
   func settleDeleteSession(_ id: String, at token: Double, deleted: Bool, removedIds: Set<String>) {
     cache.deleteSettled(id, at: token, deleted: deleted)
     if deleted {
-      deleteSavedThreads(of: removedIds.union([id]))
-      for sessionId in removedIds.union([id]) {
-        drafts?.remove(sessionId, on: self.id)
-      }
-      client.pictures.forget(sessions: removedIds.union([id]))
+      let sessionIds = removedIds.union([id])
+      deleteSavedThreads(of: sessionIds)
+      discardDrafts(of: sessionIds)
+      client.pictures.forget(sessions: sessionIds)
     }
   }
 
@@ -2303,6 +2314,7 @@ final class HostModel: Identifiable {
           viewers[sessionId] = nil
           browserTabs.forget(sessionId)
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
+          discardDrafts(of: [sessionId])
           client.pictures.forget(sessions: [sessionId])
         case .botRemoved(let botId):
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
@@ -2521,7 +2533,9 @@ final class HostModel: Identifiable {
       let before = cache.summaries
       if cache.finishSessionsSync(syncToken, sync: synced, clearPrepared: false) {
         hasLiveSessionSync = true
-        forgetPictures(ofSessionsDeletedSince: before)
+        let removed = synced.explicitlyRemovedSessionIds
+        discardDrafts(of: removed)
+        forgetPictures(ofSessionsDeletedSince: before, explicitlyRemoved: removed)
         if synced.runState {
           reportsRunState = true
         } else if synced.delta?.full != false {
@@ -2579,7 +2593,9 @@ final class HostModel: Identifiable {
       let before = cache.summaries
       if cache.finishSessionsSync(syncToken, sync: lists.0, clearPrepared: true) {
         hasLiveSessionSync = true
-        forgetPictures(ofSessionsDeletedSince: before)
+        let removed = lists.0.explicitlyRemovedSessionIds
+        discardDrafts(of: removed)
+        forgetPictures(ofSessionsDeletedSince: before, explicitlyRemoved: removed)
       }
       cache.loadMetadata(projects: lists.1, agents: lists.2, agentOptions: lists.3)
       if lists.0.runState {
@@ -2609,7 +2625,7 @@ final class HostModel: Identifiable {
       if let tasks {
         let before = cache.summaries
         cache.load(tasks: tasks)
-        forgetPictures(ofSessionsDeletedSince: before)
+        client.pictures.forget(sessions: cache.deletedSessions(since: before))
       }
       if let bots {
         cache.load(bots: bots, askedAt: botsAskedAt)

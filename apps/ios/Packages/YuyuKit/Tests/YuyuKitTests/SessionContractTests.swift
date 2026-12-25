@@ -87,6 +87,20 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
     #expect(summary.bot == nil)
   }
 
+  @Test func onlyAnIncrementalSessionListNamesDeletedDrafts() throws {
+    let full = SessionListSync(
+      delta: SessionListDelta(revision: 10, full: true, changed: [], removed: ["missing"]),
+      sessions: [], runState: false)
+    let incremental = SessionListSync(
+      delta: SessionListDelta(revision: 11, full: false, changed: [], removed: ["deleted"]),
+      sessions: [], runState: false)
+    let legacy = SessionListSync(delta: nil, sessions: [], runState: false)
+
+    #expect(full.explicitlyRemovedSessionIds.isEmpty)
+    #expect(incremental.explicitlyRemovedSessionIds == ["deleted"])
+    #expect(legacy.explicitlyRemovedSessionIds.isEmpty)
+  }
+
   @Test(arguments: [false, true]) func createsASession(older: Bool) async throws {
     let summary = try await ask("sessions.create", older: older) {
       try await $0.createSession(

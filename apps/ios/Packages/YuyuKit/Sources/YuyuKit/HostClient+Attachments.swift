@@ -46,6 +46,8 @@ extension HostClient {
 
   /// The picture a thread keeps under `hash`, asked of the host only when it is not on this device.
   public func picture(blob hash: String, in sessionId: String) async throws -> Data {
+    pictures.beginSessionUse(sessionId)
+    defer { pictures.finishSessionUse(sessionId) }
     let clearing = pictures.clearing
     if let kept = await pictures.bytes(hash, in: sessionId) { return kept }
     let read = try await blob(sessionId, hash: hash)

@@ -1315,7 +1315,7 @@ export struct SettingsPage {
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
       onTap: (): void => {
-        this.measureStorage();
+        void this.measureStorage();
         this.subPage = 'storage';
       },
     });
@@ -1326,12 +1326,13 @@ export struct SettingsPage {
   // by use, then a row per use with its size and Clear. -1 is "not measured yet".
   // ============================================================================
 
-  private measureStorage(): void {
+  private async measureStorage(): Promise<void> {
+    const pictures = await deviceCache()?.pictures?.size() ?? 0;
     // Debounced writes still waiting would land after the scan; flush first so sizes are current.
     deviceCache()?.flush();
     this.storageSizes = {
       sessions: deviceCache()?.size() ?? 0,
-      artifacts: folderSize(artifactCacheRoot()),
+      artifacts: folderSize(artifactCacheRoot()) + pictures,
       icons: folderSize(linkIconCacheRoot()) + folderSize(accountAvatarCacheRoot()) + folderSize(botAvatarCacheRoot()),
     };
   }
@@ -1371,6 +1372,7 @@ export struct SettingsPage {
         deviceCache()?.flush();
       } else if (part === 'artifacts') {
         removeFolder(artifactCacheRoot());
+        await deviceCache()?.pictures?.clearAll();
       } else {
         removeFolder(linkIconCacheRoot());
         await Promise.all([accountAvatarStore.clearCache(), botAvatarImageStore.clearCache()]);
@@ -1378,7 +1380,7 @@ export struct SettingsPage {
     } catch {
       this.toast(this.strings.storageClearFailed);
     } finally {
-      this.measureStorage();
+      await this.measureStorage();
       this.storageClearing = '';
     }
   }
