@@ -146,6 +146,9 @@ function paired(handlers = {}, { online = true } = {}) {
       connection: next ? 'direct' : 'offline',
       signal: next ? 'connected' : 'offline',
     }];
+    if (typeof store.notifyHostConnectionChanged === 'function') {
+      store.notifyHostConnectionChanged('h1');
+    }
   };
   setOnline(online);
   const mac = { store, asked: [], handlers: { ...handlers }, setOnline };
@@ -604,5 +607,204 @@ test('HostSharingSettingsPage keeps explicit host message on code unavailable in
     const reasonMac = paired({ 'sharing.status': { __error: { code: 'internal', message: 'Custom text', data: { reason: 'unavailable' } } } });
     const reasonPage = await openPage(HostSharingSettingsPage, reasonMac, lang);
     assert.ok(textOn(reasonPage).includes(expected), `[${lang}] reason=unavailable should map to fallback: ${textOn(reasonPage)}`);
+  }
+});
+
+
+test('ModelProvidersPage keeps unsaved detail and wizard drafts across reconnect reload', async () => {
+  const initial = {
+    id: 'prov-1',
+    name: 'OpenRouter',
+    category: 'compatible',
+    key: { set: false },
+    endpoints: {
+      anthropic: 'https://old.example',
+      openaiChat: 'https://chat-old.example',
+      openaiResponses: 'https://resp-old.example',
+    },
+    models: [{ id: 'm1', name: 'Model One', enabled: true }],
+  };
+  const refreshed = {
+    ...initial,
+    key: { set: true, last4: '9999' },
+    endpoints: {
+      anthropic: 'https://remote.example',
+      openaiChat: 'https://chat-remote.example',
+      openaiResponses: 'https://resp-remote.example',
+    },
+  };
+  const mac = paired({
+    'providers.list': [initial],
+    'providers.presets': [],
+    'providers.discover': [],
+    'providers.bindings': [],
+    'providers.update': refreshed,
+  });
+  const page = await openPage(ModelProvidersPage, mac, 'en');
+  assert.equal(page.providers.length, 1);
+
+  page.openDetail(page.providers[0]);
+  assert.equal(page.viewMode, 'detail');
+  assert.equal(page.endpointAnthropic, 'https://old.example');
+  page.apiKeyDraft = 'sk-my-typed-key';
+  page.endpointAnthropic = 'https://new-draft.example';
+  page.endpointChat = 'https://chat-draft.example';
+  page.endpointResponses = 'https://resp-draft.example';
+
+  // Host state changes while offline; reconnecting auto-reloads saved state without wiping drafts.
+  mac.handlers['providers.list'] = [refreshed];
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  assert.equal(mac.asked.filter((m) => m === 'providers.list').length, 2);
+  assert.equal(page.providers[0].hasKey, true, 'saved provider state should refresh on reconnect');
+  assert.equal(page.apiKeyDraft, 'sk-my-typed-key', 'reconnect reload must keep unsaved apiKeyDraft');
+  assert.equal(page.endpointAnthropic, 'https://new-draft.example', 'reconnect reload must keep unsaved endpointAnthropic');
+  assert.equal(page.endpointChat, 'https://chat-draft.example', 'reconnect reload must keep unsaved endpointChat');
+  assert.equal(page.endpointResponses, 'https://resp-draft.example', 'reconnect reload must keep unsaved endpointResponses');
+
+  // Manual refresh also preserves unsaved edits when drafts are dirty.
+  await page.reloadAll();
+  await settled();
+  assert.equal(page.apiKeyDraft, 'sk-my-typed-key', 'manual refresh must keep dirty apiKeyDraft');
+  assert.equal(page.endpointAnthropic, 'https://new-draft.example', 'manual refresh must keep dirty endpointAnthropic');
+
+  // Saving endpoints re-hydrates endpoint drafts from the saved provider without wiping an unsaved API key draft.
+  const saved = {
+    ...refreshed,
+    endpoints: {
+      anthropic: 'https://saved-normalized.example',
+      openaiChat: 'https://chat-draft.example',
+      openaiResponses: 'https://resp-draft.example',
+    },
+  };
+  mac.handlers['providers.list'] = [saved];
+  await page.saveEndpoints(page.providers[0]);
+  await settled();
+  assert.equal(page.endpointAnthropic, 'https://saved-normalized.example');
+  assert.equal(page.apiKeyDraft, 'sk-my-typed-key');
+
+  // Once all drafts match saved state, manual refresh hydrates new server endpoints.
+  page.apiKeyDraft = '';
+  mac.handlers['providers.list'] = [{
+    ...saved,
+    endpoints: {
+      anthropic: 'https://remote-clean.example',
+      openaiChat: 'https://chat-draft.example',
+      openaiResponses: 'https://resp-draft.example',
+    },
+  }];
+  await page.reloadAll();
+  await settled();
+  assert.equal(page.endpointAnthropic, 'https://remote-clean.example');
+
+  // Wizard drafts are also untouched across disconnect/reconnect.
+  page.startWizard();
+  page.wizardStep = 2;
+  page.wizardName = 'My Gateway';
+  page.wizardApiKey = 'sk-wiz-key';
+  page.wizardAnthropic = 'https://wiz.example';
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  assert.equal(page.viewMode, 'wizard');
+  assert.equal(page.wizardStep, 2);
+  assert.equal(page.wizardName, 'My Gateway');
+  assert.equal(page.wizardApiKey, 'sk-wiz-key');
+  assert.equal(page.wizardAnthropic, 'https://wiz.example');
+});
+
+test('SshServersPage and ModelProvidersPage reload automatically when disconnect interrupts a load and the host restarts', async () => {
+  // SshServersPage: disconnect mid-load -> host_restarted rejects async while reconnect notifies sync -> reloads.
+  let failFirstSsh;
+  const sshMac = paired({
+    'sshVault.get': () => new Promise((done) => {
+      failFirstSsh = () => done(rpcError('host_restarted', 'host_restarted'));
+    }),
+    'sshVault.leases': [],
+    'sshVault.forwards': [],
+  });
+  const sshPage = open(SshServersPage, {
+    store: sshMac.store, hostId: 'h1', palette: {}, strings: { language: 'en' }, language: 'en', lang: 'en',
+  });
+  await Promise.resolve();
+  assert.equal(sshPage.loading, true);
+  assert.equal(sshMac.asked.length, 1);
+
+  // Connection drops while request #1 is still in flight.
+  sshMac.setOnline(false);
+  assert.equal(sshPage.loading, false, 'disconnecting mid-load must stop SSH loading indicator');
+
+  // Host restarts and reconnects: failRequests rejects #1 (microtask) right before sync onConnected.
+  sshMac.handlers['sshVault.get'] = SSH_VAULT;
+  failFirstSsh();
+  sshMac.setOnline(true);
+  await settled();
+  assert.equal(sshMac.asked.filter((m) => m === 'sshVault.get').length, 2, 'reconnect after interrupted load must reload SSH vault');
+  assert.equal(sshPage.loadFailure, null, 'stale host_restarted must not overwrite recovered SSH state');
+  assert.ok(textOn(sshPage).includes('prod-box'), textOn(sshPage));
+
+  // Extra notifications while already online must not trigger another reload.
+  sshMac.store.notifyHostConnectionChanged('h1');
+  await settled();
+  assert.equal(sshMac.asked.filter((m) => m === 'sshVault.get').length, 2, 'staying online must not reload SSH vault again');
+
+  // ModelProvidersPage: same mid-load disconnect + host_restarted reconnect sequence.
+  let failFirstProv;
+  const provMac = paired({
+    'providers.list': () => new Promise((done) => {
+      failFirstProv = () => done(rpcError('host_restarted', 'host_restarted'));
+    }),
+    'providers.presets': [],
+    'providers.discover': [],
+    'providers.bindings': [],
+  });
+  const provPage = open(ModelProvidersPage, {
+    store: provMac.store, hostId: 'h1', palette: {}, strings: { language: 'en' }, language: 'en', lang: 'en',
+  });
+  await Promise.resolve();
+  assert.equal(provPage.loading, true);
+  assert.equal(provMac.asked.length, 1);
+
+  provMac.setOnline(false);
+  assert.equal(provPage.loading, false, 'disconnecting mid-load must stop providers loading indicator');
+
+  provMac.handlers['providers.list'] = [PROVIDER];
+  failFirstProv();
+  provMac.setOnline(true);
+  await settled();
+  assert.equal(provMac.asked.filter((m) => m === 'providers.list').length, 2, 'reconnect after interrupted load must reload providers');
+  assert.equal(provPage.loadFailure, null, 'stale host_restarted must not overwrite recovered providers state');
+  assert.ok(textOn(provPage).includes('OpenRouter'), textOn(provPage));
+
+  provMac.store.notifyHostConnectionChanged('h1');
+  await settled();
+  assert.equal(provMac.asked.filter((m) => m === 'providers.list').length, 2, 'staying online must not reload providers again');
+});
+
+test('Unseen snake_case error codes fall back to localized copy instead of showing raw code', async () => {
+  for (const [lang, expected] of [
+    ['zh-CN', '请求失败，请重试。'],
+    ['en', 'Request failed. Try again.'],
+  ]) {
+    const refusalMac = paired({ 'sharing.status': { failed: 'brand_new_reason', message: 'brand_new_reason' } });
+    const refusalPage = await openPage(HostSharingSettingsPage, refusalMac, lang);
+    const refusalText = textOn(refusalPage);
+    assert.ok(refusalText.includes(expected), `[${lang}] expected "${expected}" in: ${refusalText}`);
+    assert.ok(!refusalText.includes('brand_new_reason'), `[${lang}] must not expose raw code: ${refusalText}`);
+
+    const rpcMac = paired({
+      'sharing.status': { __error: { code: 'sharing_failed', message: 'brand_new_reason', data: { reason: 'brand_new_reason' } } },
+    });
+    const rpcPage = await openPage(HostSharingSettingsPage, rpcMac, lang);
+    const rpcText = textOn(rpcPage);
+    assert.ok(rpcText.includes(expected), `[${lang}] expected "${expected}" in: ${rpcText}`);
+    assert.ok(!rpcText.includes('brand_new_reason'), `[${lang}] must not expose raw code: ${rpcText}`);
+
+    const pluginMac = paired({ 'plugins.list': rpcError('brand_new_code', 'brand_new_code') });
+    const pluginPage = await openPage(HostPluginsSettingsPage, pluginMac, lang);
+    const pluginText = textOn(pluginPage);
+    assert.ok(pluginText.includes(expected), `[${lang}] expected "${expected}" in: ${pluginText}`);
+    assert.ok(!pluginText.includes('brand_new_code'), `[${lang}] must not expose raw code: ${pluginText}`);
   }
 });

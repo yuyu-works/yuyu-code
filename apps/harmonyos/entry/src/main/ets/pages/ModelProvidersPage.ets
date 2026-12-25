@@ -158,11 +158,13 @@ export struct ModelProvidersPage {
     const online = this.isOnline();
     if (online && !this.wasOnline) {
       this.wasOnline = true;
-      if (!this.loading) {
-        void this.reloadAll();
-      }
+      void this.reloadAll('none');
     } else if (!online) {
       this.wasOnline = false;
+      if (this.loading) {
+        this.loadSeq++;
+        this.loading = false;
+      }
     }
   }
 
@@ -178,7 +180,7 @@ export struct ModelProvidersPage {
     return undefined;
   }
 
-  private async reloadAll(): Promise<void> {
+  private async reloadAll(hydrateMode: 'none' | 'ifClean' | 'endpoints' = 'ifClean'): Promise<void> {
     if (!this.isOnline()) return;
     const seq = ++this.loadSeq;
     this.loading = true;
@@ -190,6 +192,8 @@ export struct ModelProvidersPage {
       const disc = await discoverConfigProviders(r).catch((): DiscoveredConfigProvider[] => []);
       const binds = await listAgentProviderBindings(r).catch((): AgentProviderBinding[] => []);
       if (seq === this.loadSeq) {
+        const prev = this.selectedProvider();
+        const dirty = this.hasUnsavedDetailDrafts(prev);
         this.providers = list;
         this.loaded = true;
         this.presets = pres;
@@ -197,7 +201,11 @@ export struct ModelProvidersPage {
         this.bindings = binds;
         const cur = this.selectedProvider();
         if (cur !== undefined) {
-          this.hydrateDetailDrafts(cur);
+          if (hydrateMode === 'endpoints') {
+            this.hydrateEndpointDrafts(cur);
+          } else if (hydrateMode === 'ifClean' && !dirty) {
+            this.hydrateDetailDrafts(cur);
+          }
         }
       }
     } catch (err) {
@@ -211,11 +219,23 @@ export struct ModelProvidersPage {
     }
   }
 
-  private hydrateDetailDrafts(p: HostModelProvider): void {
-    this.apiKeyDraft = '';
+  private hasUnsavedDetailDrafts(p: HostModelProvider | undefined): boolean {
+    if (this.apiKeyDraft.length > 0) return true;
+    if (p === undefined) return false;
+    return this.endpointAnthropic !== (p.endpoints.anthropic ?? '') ||
+      this.endpointChat !== (p.endpoints.openaiChat ?? '') ||
+      this.endpointResponses !== (p.endpoints.openaiResponses ?? '');
+  }
+
+  private hydrateEndpointDrafts(p: HostModelProvider): void {
     this.endpointAnthropic = p.endpoints.anthropic ?? '';
     this.endpointChat = p.endpoints.openaiChat ?? '';
     this.endpointResponses = p.endpoints.openaiResponses ?? '';
+  }
+
+  private hydrateDetailDrafts(p: HostModelProvider): void {
+    this.apiKeyDraft = '';
+    this.hydrateEndpointDrafts(p);
   }
 
   private openDetail(p: HostModelProvider): void {
@@ -347,7 +367,7 @@ export struct ModelProvidersPage {
         },
       });
       this.store.showToast(providersThemesStrings(this.lang).save, '', undefined, 'check');
-      await this.reloadAll();
+      await this.reloadAll('endpoints');
     } catch (err) {
       this.store.showToast((err as Error).message, '', undefined, 'alert');
     } finally {
@@ -469,7 +489,7 @@ export struct ModelProvidersPage {
         models: this.wizardModels,
         followPresetUpdates: this.wizardPresetId.length > 0,
       });
-      await this.reloadAll();
+      await this.reloadAll('none');
       if (created !== undefined) {
         this.openDetail(created);
       } else {

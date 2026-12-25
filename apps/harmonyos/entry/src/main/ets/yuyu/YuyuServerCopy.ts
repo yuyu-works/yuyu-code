@@ -479,17 +479,14 @@ export function formatRpcFailure(
     return zh ? '当前连接不允许此操作。' : 'This action is not allowed on this connection.';
   }
 
-  const messageIsSnakeReason = cleanReason.length > 0 &&
-    lowerMessage === cleanReason &&
-    /^[a-z][a-z0-9_]*$/.test(cleanReason);
+  const messageIsSnakeReason =
+    (cleanReason.length > 0 && lowerMessage === cleanReason && /^[a-z][a-z0-9_]*$/.test(cleanReason)) ||
+    (cleanCode.length > 0 && lowerMessage === cleanCode && /^[a-z][a-z0-9_]*$/.test(cleanCode));
   if (cleanMessage.length > 0 && cleanMessage !== DEFAULT_WIRE_ERROR_MESSAGE && !messageIsSnakeReason) {
     return cleanMessage;
   }
   if (fallback !== undefined && fallback.length > 0) {
     return fallback;
-  }
-  if (cleanMessage.length > 0 && cleanMessage !== DEFAULT_WIRE_ERROR_MESSAGE) {
-    return cleanMessage;
   }
   return zh ? '请求失败，请重试。' : 'Request failed. Try again.';
 }

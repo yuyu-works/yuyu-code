@@ -166,11 +166,13 @@ export struct SshServersPage {
     const online = this.isOnline();
     if (online && !this.wasOnline) {
       this.wasOnline = true;
-      if (!this.loading) {
-        void this.reloadAll();
-      }
+      void this.reloadAll();
     } else if (!online) {
       this.wasOnline = false;
+      if (this.loading) {
+        this.loadSeq++;
+        this.loading = false;
+      }
     }
   }
 
