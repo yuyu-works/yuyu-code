@@ -96,7 +96,7 @@ function makeSessionSummary(permissionCount = 1): SessionSummary {
     archivedAt: null,
     acpSessionId: null,
     turnStartedAt: NOW - 5_000,
-    phase: 'waiting_user',
+    phase: permissionCount > 0 ? 'approval' : null,
   }
 }
 
@@ -963,7 +963,6 @@ describe('Overview own-answer detection (#1453)', () => {
         ],
       },
       permissionResult: null,
-      after: null,
     }
     seedEntry(entry)
     const { container } = await renderOverview()
@@ -1041,7 +1040,6 @@ describe('Overview own-answer detection (#1453)', () => {
         options: [{ id: 'opt-0', name: 'Staging', kind: 'allow_once' }],
       },
       permissionResult: null,
-      after: null,
     }
     seedEntry(entry)
     const { container } = await renderOverview()
@@ -1121,7 +1119,6 @@ describe('Overview own-answer detection (#1453)', () => {
         ],
       },
       permissionResult: null,
-      after: null,
     }
     seedEntry(entry)
     const { container } = await renderOverview()
