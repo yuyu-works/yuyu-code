@@ -198,6 +198,8 @@ public final class DeviceCache: Sendable {
     var sizes: [URL: [String: (version: Int, size: Int)]] = [:]
     var sized: [URL] = []
     var bytesWritten = 0
+    /// Once discarded (as when its server is removed), nothing is scheduled or written again.
+    var discarded = false
   }
 
   private struct File<Content: Codable>: Codable {
@@ -276,6 +278,7 @@ public final class DeviceCache: Sendable {
   /// The notes of the host's threads by the names of their files, read once, on the queue. A thread
   /// without one, as an older version saved it, is read itself for it.
   private func notes(of hostId: String) -> [String: CachedThreadNote]? {
+    if state.withLock({ $0.discarded }) { return [:] }
     if let notes = state.withLock({ $0.notes[hostId] }) { return notes }
     let fileManager = FileManager.default
     let file = notesFile(hostId)
@@ -365,7 +368,8 @@ public final class DeviceCache: Sendable {
   }
 
   private func put(_ content: Content, at file: URL, for hostId: String) {
-    let schedule = state.withLock { state in
+    let schedule = state.withLock { state -> Bool in
+      guard !state.discarded else { return false }
       let change = state.changes[file, default: 0] + 1
       state.changes[file] = change
       state.pending[file] = Pending(
@@ -383,7 +387,14 @@ public final class DeviceCache: Sendable {
   /// Writes what is waiting now, as before the app is suspended, and tries again what could not be
   /// written while the phone was locked.
   public func flush() {
+    guard !state.withLock({ $0.discarded }) else { return }
     queue.async { self.writeLatest(then: false) }
+  }
+
+  /// Snapshots every waiting thread read through a live closure, as before leaving a server whose
+  /// models are about to be released while its cache stays on disk.
+  @MainActor public func settleAll() {
+    readLatest()
   }
 
   /// Writes once no save came for `delay` or the oldest waiting came `longestWait` ago, else waits
@@ -393,7 +404,7 @@ public final class DeviceCache: Sendable {
       case idle, wait(DispatchTime), write
     }
     let next = state.withLock { state -> Next in
-      guard let first = state.firstSave else {
+      guard !state.discarded, let first = state.firstSave else {
         state.scheduled = false
         return .idle
       }
@@ -410,7 +421,11 @@ public final class DeviceCache: Sendable {
   /// Writes what is waiting, the threads saved by where they are kept read first on the main actor;
   /// `then` goes on to what is saved after.
   private func writeLatest(then next: Bool) {
-    guard state.withLock({ $0.pending.values.contains { $0.content.isLatest } }) else {
+    let (discarded, hasLatest): (Bool, Bool) = state.withLock {
+      ($0.discarded, $0.pending.values.contains { $0.content.isLatest })
+    }
+    guard !discarded else { return }
+    guard hasLatest else {
       write(then: next)
       return
     }
@@ -436,7 +451,11 @@ public final class DeviceCache: Sendable {
 
   /// Reads each thread waiting to be read from where it is kept; one no longer there is not written.
   @MainActor private func readLatest() {
-    let waiting = state.withLock { $0.pending.filter { $0.value.content.isLatest } }
+    let waiting = state.withLock { state -> [URL: Pending] in
+      guard !state.discarded else { return [:] }
+      return state.pending.filter { $0.value.content.isLatest }
+    }
+    guard !waiting.isEmpty else { return }
     // Outside the lock, since `latest` reads the session's model.
     let read = waiting.mapValues { item -> Pending? in
       guard case .latest(let latest, let savedAt) = item.content, let thread = latest() else { return nil }
@@ -445,6 +464,7 @@ public final class DeviceCache: Sendable {
       return next
     }
     state.withLock { state in
+      guard !state.discarded else { return }
       // Unless removed or saved as a thread meanwhile.
       for (file, item) in read where state.pending[file]?.content.isLatest == true { state.pending[file] = item }
     }
@@ -463,6 +483,7 @@ public final class DeviceCache: Sendable {
     }
     // On the queue, so a write already under way cannot leave a file behind.
     queue.async {
+      guard !self.state.withLock({ $0.discarded }) else { return }
       for file in files where FileManager.default.fileExists(atPath: file.path) {
         do {
           try FileManager.default.removeItem(at: file)
@@ -501,6 +522,28 @@ public final class DeviceCache: Sendable {
     state.withLock { state in
       state.cleared += 1
       state.pending = [:]
+      state.firstSave = nil
+    }
+    let target = folder
+    queue.sync {
+      state.withLock { $0.notes = [:] }
+      guard FileManager.default.fileExists(atPath: target.path) else { return }
+      do {
+        try FileManager.default.removeItem(at: target)
+      } catch {
+        Logger.cache.error("Could not delete the cache: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Stops every scheduled, running, or future write and deletes everything this cache kept on disk.
+  public func discard() {
+    state.withLock { state in
+      state.discarded = true
+      state.cleared += 1
+      state.pending = [:]
+      state.firstSave = nil
+      state.scheduled = false
     }
     let target = folder
     queue.sync {
@@ -531,7 +574,12 @@ public final class DeviceCache: Sendable {
   }
 
   private func write(then next: Bool) {
-    let work = state.withLock { state in
+    let work = state.withLock { state -> [URL: Pending] in
+      guard !state.discarded else {
+        state.pending = [:]
+        state.firstSave = nil
+        return [:]
+      }
       // A thread saved after the main actor read the others is read on the next pass.
       let work = state.pending.filter { !$0.value.content.isLatest }
       state.pending = state.pending.filter { $0.value.content.isLatest }
@@ -541,13 +589,19 @@ public final class DeviceCache: Sendable {
     defer { if next { writeWhenDue() } }
     // Oldest first, so the files' dates order the threads as they were saved.
     for (file, item) in work.sorted(by: { $0.value.content.savedAt < $1.value.content.savedAt }) {
+      let isCurrent = state.withLock { state in
+        !state.discarded && state.changes[file] == item.change
+          && state.generations[item.hostId, default: 0] == item.generation && state.cleared == item.cleared
+      }
+      guard isCurrent else { continue }
       do {
         try write(item.content, to: file, of: item.hostId)
       } catch {
         Logger.cache.error("Could not write \(file.lastPathComponent): \(error.localizedDescription)")
         state.withLock { state in
           // Kept for the next write unless a newer save replaced it, or it or the host was removed since.
-          guard state.changes[file] == item.change, state.generations[item.hostId, default: 0] == item.generation,
+          guard !state.discarded, state.changes[file] == item.change,
+            state.generations[item.hostId, default: 0] == item.generation,
             state.cleared == item.cleared
           else {
             return
@@ -581,7 +635,8 @@ public final class DeviceCache: Sendable {
     // A save still waiting from before it was read is older, though one that was open.
     let (isCurrent, waiting) = state.withLock { state in
       (
-        state.generations[reading.hostId, default: 0] == reading.generation && state.cleared == reading.cleared
+        !state.discarded && state.generations[reading.hostId, default: 0] == reading.generation
+          && state.cleared == reading.cleared
           && state.changes[file, default: 0] == reading.change, state.pending[file]?.content.savedAt
       )
     }
@@ -620,7 +675,8 @@ public final class DeviceCache: Sendable {
   }
 
   private func keep(_ notes: [String: CachedThreadNote], of hostId: String) {
-    let isNew = state.withLock { state in
+    let isNew = state.withLock { state -> Bool in
+      guard !state.discarded else { return false }
       defer { state.notes[hostId] = notes }
       return state.notes[hostId] != notes
     }

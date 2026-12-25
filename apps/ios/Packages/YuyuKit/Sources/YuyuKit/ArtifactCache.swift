@@ -197,6 +197,8 @@ public final class ArtifactCache: Sendable {
     var fileCache: BoundedByteCache<FileKey, Data>
     var fileFlights: [FileKey: Flight<Data>] = [:]
     var diskGeneration: UInt64 = 0
+    /// Once discarded (as when its server is removed), nothing is written to disk again.
+    var discarded = false
 
     var contentCache: BoundedByteCache<ContentKey, ArtifactContent>
     var contentFlights: [ContentKey: Flight<ArtifactContent>] = [:]
@@ -385,7 +387,7 @@ public final class ArtifactCache: Sendable {
         return data
       },
       store: { state, data in
-        guard state.diskGeneration == startDiskGen else { return }
+        guard !state.discarded, state.diskGeneration == startDiskGen else { return }
         state.fileCache.set(key, value: data, bytes: data.count)
       }
     )
@@ -415,6 +417,13 @@ public final class ArtifactCache: Sendable {
   /// Clears both memory and on-disk caches and waits for the disk removal to finish.
   public func clearAllAndWait() {
     let target = invalidateAllState()
+    guard let target else { return }
+    diskQueue.sync { Self.removeDiskFolder(target) }
+  }
+
+  /// Stops every queued or future disk write, drops memory caches, and deletes the on-disk folder.
+  public func discard() {
+    let target = invalidateAllState(discard: true)
     guard let target else { return }
     diskQueue.sync { Self.removeDiskFolder(target) }
   }
@@ -557,8 +566,9 @@ public final class ArtifactCache: Sendable {
 
   // MARK: Disk persistence
 
-  private func invalidateAllState() -> URL? {
+  private func invalidateAllState(discard: Bool = false) -> URL? {
     state.withLock { state in
+      if discard { state.discarded = true }
       state.diskGeneration &+= 1
       state.fileCache.removeAll()
       state.contentCache.removeAll()
@@ -580,19 +590,21 @@ public final class ArtifactCache: Sendable {
   private func touchDiskFile(_ file: URL, diskGeneration: UInt64) {
     let timestamp = now()
     diskQueue.async {
-      guard self.state.withLock({ $0.diskGeneration }) == diskGeneration else { return }
+      guard self.state.withLock({ !$0.discarded && $0.diskGeneration == diskGeneration }) else { return }
       try? FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: file.path)
     }
   }
 
   private func writeDiskFile(_ data: Data, for key: FileKey, diskGeneration: UInt64) {
-    guard let folder = diskFolder, let file = diskFileURL(for: key), data.count <= limits.maxDiskFileBytes else {
+    guard let folder = diskFolder, let file = diskFileURL(for: key), data.count <= limits.maxDiskFileBytes,
+      !state.withLock({ $0.discarded })
+    else {
       return
     }
     let timestamp = now()
     let maxDiskBytes = limits.maxDiskFileBytes
     diskQueue.async {
-      guard self.state.withLock({ $0.diskGeneration }) == diskGeneration else { return }
+      guard self.state.withLock({ !$0.discarded && $0.diskGeneration == diskGeneration }) else { return }
       let manager = FileManager.default
       do {
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)

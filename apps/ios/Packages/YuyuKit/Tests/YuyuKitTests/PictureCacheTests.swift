@@ -762,4 +762,37 @@ struct PictureCacheTests {
     #expect(await pictures.bytes(attachment: "a1") == nil)
     #expect(!device.holds(picture))
   }
+
+  @Test func discardingPictureAndArtifactCachesStopsQueuedAndLateWrites() async throws {
+    let device = Device()
+    let pictures = device.pictures()
+    let pictureFolder = try #require(pictures.diskFolder)
+    let picture = Self.picture(1)
+    let before = pictures.clearing
+    pictures.keep(picture, attachment: "a1", since: before)
+    pictures.discard()
+    pictures.keep(picture, attachment: "a2", since: before)
+    pictures.keep(Self.picture(2), attachment: "a3", since: pictures.clearing)
+    pictures.flushDiskNow()
+    #expect(!FileManager.default.fileExists(atPath: pictureFolder.path))
+
+    let artifactFolder = device.root.appending(path: "artifacts", directoryHint: .isDirectory)
+    let artifacts = ArtifactCache(diskFolder: artifactFolder)
+    let gate = Gate()
+    let inFlight = Task {
+      try await artifacts.file(id: "art-1", version: 1, path: "index.html") {
+        await gate.pass()
+        return Data("<h1>old</h1>".utf8)
+      }
+    }
+    await gate.reached()
+    artifacts.discard()
+    gate.release()
+    _ = try? await inFlight.value
+    _ = try await artifacts.file(id: "art-2", version: 1, path: "index.html") {
+      Data("<h1>late</h1>".utf8)
+    }
+    artifacts.flushDiskNow()
+    #expect(!FileManager.default.fileExists(atPath: artifactFolder.path))
+  }
 }

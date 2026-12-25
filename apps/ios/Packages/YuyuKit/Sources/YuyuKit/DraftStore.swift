@@ -126,6 +126,9 @@ public final class DraftStore: Sendable {
     var pending: [URL: Pending] = [:]
     var scheduled = false
     var generations: [String: Int] = [:]
+    var cleared = 0
+    /// Once discarded (as when its server is removed), nothing is scheduled or written again.
+    var discarded = false
   }
 
   private struct File: Codable {
@@ -204,35 +207,40 @@ public final class DraftStore: Sendable {
 
   private func stage(_ draft: SessionDraft?, in file: URL, hostId: String?) {
     state.withLock { state in
+      guard !state.discarded else { return }
       state.pending[file] = Pending(
         hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft)
     }
   }
 
   private func put(_ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false) {
-    let schedule = state.withLock { state -> Bool in
+    enum Action { case none, immediate, delayed }
+    let action = state.withLock { state -> Action in
+      guard !state.discarded else { return .none }
       state.pending[file] = Pending(
         hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft)
-      if immediate { return false }
-      guard !state.scheduled else { return false }
+      if immediate { return .immediate }
+      guard !state.scheduled else { return .none }
       state.scheduled = true
-      return true
+      return .delayed
     }
-    if immediate {
-      queue.async { self.write() }
-    } else if schedule {
-      queue.asyncAfter(deadline: .now() + delay) { self.write() }
+    switch action {
+    case .none: break
+    case .immediate: queue.async { self.write() }
+    case .delayed: queue.asyncAfter(deadline: .now() + delay) { self.write() }
     }
   }
 
   /// Writes what is waiting now, as before the app is suspended, and tries again what could not be
   /// written while the phone was locked.
   public func flush() {
+    guard !state.withLock({ $0.discarded }) else { return }
     queue.async { self.write() }
   }
 
   /// Writes what is waiting now and resumes once the write pass has completed on disk.
   public func flushAndWait() async {
+    guard !state.withLock({ $0.discarded }) else { return }
     await withCheckedContinuation { continuation in
       queue.async {
         self.write()
@@ -245,16 +253,20 @@ public final class DraftStore: Sendable {
   /// keeps its text without the host's attachments.
   public func remove(host hostId: String) {
     let newSession = newSessionFile
-    state.withLock { state in
+    let active = state.withLock { state -> Bool in
+      guard !state.discarded else { return false }
       state.generations[hostId, default: 0] += 1
       state.pending = state.pending.filter { $0.key == newSession || $0.value.hostId != hostId }
       if let pending = state.pending[newSession], pending.hostId == hostId {
         state.pending[newSession] = Self.leaving(pending)
       }
+      return true
     }
+    guard active else { return }
     // On the queue, so a write already under way cannot leave a file behind.
     let target = hostFolder(hostId)
     queue.sync {
+      guard !state.withLock({ $0.discarded }) else { return }
       if FileManager.default.fileExists(atPath: target.path) {
         do {
           try FileManager.default.removeItem(at: target)
@@ -263,13 +275,33 @@ public final class DraftStore: Sendable {
         }
       }
       // A save still waiting writes over the file anyway.
-      guard state.withLock({ $0.pending[newSession] == nil }), let saved = readNewSession(), saved.hostId == hostId
+      guard state.withLock({ !$0.discarded && $0.pending[newSession] == nil }),
+        let saved = readNewSession(), saved.hostId == hostId
       else { return }
       do {
         try write(Self.leaving(Pending(hostId: hostId, generation: 0, draft: saved.draft)), to: newSession)
       } catch {
         Logger.drafts.error(
           "Could not take a host's attachments out of New session's draft: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Stops every scheduled, running, or future write and deletes everything this store kept on disk.
+  public func discard() {
+    state.withLock { state in
+      state.discarded = true
+      state.cleared += 1
+      state.pending = [:]
+      state.scheduled = false
+    }
+    let target = folder
+    queue.sync {
+      guard FileManager.default.fileExists(atPath: target.path) else { return }
+      do {
+        try FileManager.default.removeItem(at: target)
+      } catch {
+        Logger.drafts.error("Could not delete the drafts: \(error.localizedDescription)")
       }
     }
   }
@@ -286,12 +318,17 @@ public final class DraftStore: Sendable {
   }
 
   private func write() {
-    let work = state.withLock { state in
+    let (work, cleared) = state.withLock { state -> ([URL: Pending], Int) in
       state.scheduled = false
+      guard !state.discarded else {
+        state.pending = [:]
+        return ([:], state.cleared)
+      }
       defer { state.pending = [:] }
-      return state.pending
+      return (state.pending, state.cleared)
     }
     for (file, item) in work {
+      guard state.withLock({ !$0.discarded && $0.cleared == cleared }) else { break }
       do {
         try write(item, to: file)
       } catch {
@@ -299,7 +336,7 @@ public final class DraftStore: Sendable {
         state.withLock { state in
           // Kept for the next write unless a newer save replaced it or the host was removed since;
           // New session's then keeps its text alone.
-          guard state.pending[file] == nil else { return }
+          guard !state.discarded, state.cleared == cleared, state.pending[file] == nil else { return }
           let current = item.hostId.map { state.generations[$0, default: 0] == item.generation } ?? true
           if current {
             state.pending[file] = item
