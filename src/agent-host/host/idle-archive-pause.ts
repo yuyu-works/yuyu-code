@@ -2,6 +2,7 @@
 // auto-archive is enabled so removing backups resumes archiving without a restart.
 
 import type { FSWatcher } from 'node:fs'
+import type { LogFn } from '../storage'
 import { watchUntilGone } from '../watch-until-gone'
 
 export interface UnreadSource {
@@ -17,6 +18,7 @@ export interface IdleArchivePauseDeps {
   watchState?: (stateDir: string, listener: () => void) => Pick<FSWatcher, 'close' | 'on'>
   onChanged(files: string[]): void
   onResumed(): void
+  log: LogFn
 }
 
 /** Adapts a `JsonFile` (or compatible store) into an `UnreadSource`. */
@@ -85,7 +87,7 @@ export class IdleArchivePause {
       .catch(() => [])
       .then(async () => {
         if (this.stopped) return []
-        await Promise.all(this.sources.map((source) => source.refresh()))
+        await Promise.all(this.sources.map((source) => this.recheck(source)))
         if (this.stopped) return []
         const files = this.holdFiles()
         const key = files.join('\0')
@@ -102,10 +104,29 @@ export class IdleArchivePause {
     return next
   }
 
+  /** The host waits for the first look, so a source that fails must not keep it from starting. */
+  private async recheck(source: UnreadSource): Promise<void> {
+    try {
+      await source.refresh()
+    } catch (error) {
+      this.logFailure(error)
+    }
+  }
+
   private holdFiles(): string[] {
     const files: string[] = []
-    for (const source of this.sources) files.push(...source.holdFiles())
+    for (const source of this.sources) {
+      try {
+        files.push(...source.holdFiles())
+      } catch (error) {
+        this.logFailure(error)
+      }
+    }
     return [...new Set(files)].sort()
+  }
+
+  private logFailure(error: unknown): void {
+    this.deps.log('warn', `Could not check what may pause auto-archive: ${String(error)}`)
   }
 
   private closeWatcher(): void {

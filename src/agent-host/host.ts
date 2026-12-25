@@ -1895,6 +1895,7 @@ export class AgentHost {
       watchState: options.watchState,
       onChanged: (files) => this.hub.broadcast({ type: 'idleArchive.changed', pause: { files } }),
       onResumed: () => this.idleArchiver.resume(),
+      log,
     })
     const inboxFile = agentInboxFile(options.userDataPath, log)
     this.cardFiles.push(inboxFile)

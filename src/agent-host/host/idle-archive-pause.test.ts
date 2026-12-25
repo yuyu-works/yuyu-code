@@ -35,6 +35,7 @@ describe('IdleArchivePause', () => {
       active: () => false,
       onChanged: (next) => changed.push(next),
       onResumed: () => resumed++,
+      log: vi.fn(),
     })
     pause.add(source)
 
@@ -57,6 +58,34 @@ describe('IdleArchivePause', () => {
     expect(changed).toEqual([[]])
   })
 
+  it('starts and shows what the others hold when a source fails', async () => {
+    const log = vi.fn()
+    const pause = new IdleArchivePause({
+      stateDir: '/state',
+      active: () => false,
+      onChanged: vi.fn(),
+      onResumed: vi.fn(),
+      log,
+    })
+    pause.add(
+      { holdFiles: () => ['/state/a'], refresh: () => Promise.reject(new Error('refresh failed')) },
+      {
+        holdFiles: () => {
+          throw new Error('holdFiles failed')
+        },
+        refresh: async () => {},
+      },
+      { holdFiles: () => ['/state/b'], refresh: async () => {} },
+    )
+
+    expect(await pause.start()).toEqual(['/state/a', '/state/b'])
+    expect(await pause.refresh()).toEqual(['/state/a', '/state/b'])
+    expect(log.mock.calls.slice(0, 2)).toEqual([
+      ['warn', expect.stringContaining('refresh failed')],
+      ['warn', expect.stringContaining('holdFiles failed')],
+    ])
+  })
+
   it('opens and closes the state watcher with syncActive and stop', async () => {
     let active = false
     const files = ['/state/a.corrupt-1']
@@ -71,6 +100,7 @@ describe('IdleArchivePause', () => {
       },
       onChanged: vi.fn(),
       onResumed: vi.fn(),
+      log: vi.fn(),
     })
     pause.add({ holdFiles: () => files, refresh: async () => {} })
 
