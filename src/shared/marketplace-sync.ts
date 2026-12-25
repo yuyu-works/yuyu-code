@@ -7,15 +7,10 @@ export type MarketplacePluginFilter = 'all' | 'sync'
 /** Server query sent when browsing third-party cloud sync backend plugins in Marketplace. */
 export const SYNC_PLUGINS_MARKETPLACE_QUERY = 'sync'
 
-export type SyncPluginCandidate = Pick<
-  CommunityItem,
-  'kind' | 'slug' | 'name' | 'description' | 'tags' | 'adds' | 'locales'
->
+export type SyncPluginCandidate = Pick<CommunityItem, 'kind' | 'slug' | 'tags'>
 
-const SYNC_SLUG_RE = /^sync(?:[-_]|$)/i
-const SYNC_TAG_RE = /^(?:sync|sync-backend|cloud-sync|s3|webdav)$/i
-const SYNC_TEXT_RE =
-  /\bsync[-_\s]?backend\b|\b(?:s3|webdav)\b|云同步存储后端|同步存储后端|同步后端/i
+const SYNC_SLUG_RE = /^sync-/i
+const SYNC_TAG_RE = /^(?:sync-backend|cloud-sync)$/i
 
 /** Returns the Marketplace community directory scope for the Plugins tab under `filter`. */
 export function pluginsCommunityScope(filter: MarketplacePluginFilter): {
@@ -30,16 +25,8 @@ export function pluginsCommunityScope(filter: MarketplacePluginFilter): {
 /** Whether a Marketplace community listing is a third-party cloud sync backend plugin. */
 export function isSyncBackendCommunityPlugin(item: SyncPluginCandidate): boolean {
   if (item.kind !== 'agent-plugin') return false
-  if (item.adds?.some((entry) => entry.label === 'syncBackend')) return true
   if (SYNC_SLUG_RE.test(item.slug.trim())) return true
-  if (item.tags?.some((tag) => SYNC_TAG_RE.test(tag.trim()))) return true
-  const texts: (string | undefined)[] = [item.slug, item.name, item.description]
-  if (item.locales) {
-    for (const loc of Object.values(item.locales)) {
-      texts.push(loc.title, loc.description)
-    }
-  }
-  return texts.some((value) => typeof value === 'string' && SYNC_TEXT_RE.test(value))
+  return item.tags?.some((tag) => SYNC_TAG_RE.test(tag.trim())) ?? false
 }
 
 /** Filters native and community plugins for the Plugins tab and decides whether the catalog gate replaces the list. */

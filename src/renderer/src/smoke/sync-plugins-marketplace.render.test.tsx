@@ -83,6 +83,20 @@ const COMMUNITY_ITEMS: CommunityItem[] = [
     updatedAt: '2026-12-20T00:00:00Z',
   },
   {
+    id: 'listing-s3-uploader',
+    handle: 'community',
+    slug: 's3-image-uploader',
+    name: 'S3 Image Uploader',
+    kind: 'agent-plugin',
+    description: 'Upload images and screenshots to S3.',
+    tags: ['s3', 'images'],
+    visibility: 'public',
+    official: false,
+    version: '1.0.0',
+    installs: 120,
+    updatedAt: '2026-12-20T00:00:00Z',
+  },
+  {
     id: 'listing-sync-s3',
     handle: 'yuyu',
     slug: 'sync-s3',
@@ -237,8 +251,9 @@ describe.each(['en', 'zh-CN'] as const)('Sync plugins marketplace flow (%s)', (l
     await settle()
 
     const text = market.container.textContent ?? ''
-    expect(text).toContain('S3')
-    expect(text).toContain('WebDAV')
+    expect(text).toContain(locale === 'en' ? 'S3 Sync' : 'S3 云同步')
+    expect(text).toContain(locale === 'en' ? 'WebDAV Sync' : 'WebDAV 云同步')
+    expect(text).not.toContain('S3 Image Uploader')
     expect(text).not.toContain('Dynamic Island')
     expect(text).not.toContain('灵动岛')
     expect(text).not.toContain('Remote Desktop')
@@ -284,8 +299,9 @@ describe.each(['en', 'zh-CN'] as const)('Sync plugins marketplace flow (%s)', (l
     expect(communityCalls.length).toBeGreaterThan(0)
 
     const afterText = market.container.textContent ?? ''
-    expect(afterText).toContain('S3')
-    expect(afterText).toContain('WebDAV')
+    expect(afterText).toContain(locale === 'en' ? 'S3 Sync' : 'S3 云同步')
+    expect(afterText).toContain(locale === 'en' ? 'WebDAV Sync' : 'WebDAV 云同步')
+    expect(afterText).not.toContain('S3 Image Uploader')
     expect(afterText).not.toContain('Dynamic Island')
     expect(afterText).not.toContain('灵动岛')
     expect(afterText).not.toContain('WeChat Channel')

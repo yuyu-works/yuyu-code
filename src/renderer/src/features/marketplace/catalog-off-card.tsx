@@ -25,7 +25,7 @@ export function LocalCatalogOffCard({
   variant = 'default',
 }: {
   className?: string
-  /** Set on Discover, where GitHub skills and MCP servers are listed below the card. */
+  /** Set on Discover, where GitHub skills and MCP Registry servers are listed below the card. */
   discover?: boolean
   /** `sync-plugins` explains why sync backend plugins are absent and lets the user opt in directly. */
   variant?: 'default' | 'sync-plugins'

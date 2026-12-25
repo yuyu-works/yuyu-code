@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import type { CommunityItem } from './market-community'
 import {
   filterPluginsForPage,
   isSyncBackendCommunityPlugin,
   pluginsCommunityScope,
-  type SyncPluginCandidate,
 } from './marketplace-sync'
 import { brandResources } from './yuyu/brand-text'
+
+type TestSyncPlugin = Pick<CommunityItem, 'kind' | 'slug' | 'name' | 'description' | 'tags'>
 
 function readSettingsLocale(locale: 'en' | 'zh-CN'): Record<string, unknown> {
   return JSON.parse(
@@ -14,21 +16,53 @@ function readSettingsLocale(locale: 'en' | 'zh-CN'): Record<string, unknown> {
   ) as Record<string, unknown>
 }
 
-const SYNC_S3: SyncPluginCandidate = {
+const SYNC_S3: TestSyncPlugin = {
   kind: 'agent-plugin',
   slug: 'sync-s3',
   name: 'S3 Sync',
   description: 'Encrypted cloud sync backend for S3-compatible object storage.',
 }
 
-const SYNC_WEBDAV: SyncPluginCandidate = {
+const SYNC_WEBDAV: TestSyncPlugin = {
   kind: 'agent-plugin',
   slug: 'sync-webdav',
   name: 'WebDAV Sync',
   description: 'Encrypted cloud sync backend over WebDAV.',
 }
 
-const OTHER_PLUGIN: SyncPluginCandidate = {
+const TAGGED_SYNC_BACKEND: TestSyncPlugin = {
+  kind: 'agent-plugin',
+  slug: 'r2-storage',
+  name: 'R2 Storage',
+  description: 'Encrypted storage adapter.',
+  tags: ['sync-backend'],
+}
+
+const TAGGED_CLOUD_SYNC: TestSyncPlugin = {
+  kind: 'agent-plugin',
+  slug: 'nas-vault',
+  name: 'NAS Vault',
+  description: 'Personal backup target.',
+  tags: ['cloud-sync'],
+}
+
+const S3_IMAGE_UPLOADER: TestSyncPlugin = {
+  kind: 'agent-plugin',
+  slug: 's3-image-uploader',
+  name: 'S3 Image Uploader',
+  description: 'Upload images and screenshots to S3.',
+  tags: ['s3', 'images'],
+}
+
+const WEBDAV_NOTES: TestSyncPlugin = {
+  kind: 'agent-plugin',
+  slug: 'webdav-notes',
+  name: 'WebDAV Notes',
+  description: 'Read and edit notes stored on WebDAV.',
+  tags: ['webdav', 'sync'],
+}
+
+const OTHER_PLUGIN: TestSyncPlugin = {
   kind: 'agent-plugin',
   slug: 'wechat-channel',
   name: 'WeChat Channel',
@@ -63,23 +97,43 @@ describe('Cloud sync marketplace copy and filtering', () => {
     }
   })
 
-  it('scopes sync plugin queries and isolates S3 and WebDAV when catalog is on', () => {
+  it('scopes sync plugin queries and matches only sync- slugs or explicit sync backend tags', () => {
     expect(pluginsCommunityScope('all')).toEqual({ kind: 'agent-plugin' })
     expect(pluginsCommunityScope('sync')).toEqual({ kind: 'agent-plugin', q: 'sync' })
 
     expect(isSyncBackendCommunityPlugin(SYNC_S3)).toBe(true)
     expect(isSyncBackendCommunityPlugin(SYNC_WEBDAV)).toBe(true)
+    expect(isSyncBackendCommunityPlugin(TAGGED_SYNC_BACKEND)).toBe(true)
+    expect(isSyncBackendCommunityPlugin(TAGGED_CLOUD_SYNC)).toBe(true)
     expect(isSyncBackendCommunityPlugin(OTHER_PLUGIN)).toBe(false)
 
     const result = filterPluginsForPage({
       filter: 'sync',
       catalogOff: false,
       nativePlugins: ['island', 'remote-desktop'],
-      communityItems: [OTHER_PLUGIN, SYNC_S3, SYNC_WEBDAV],
+      communityItems: [OTHER_PLUGIN, SYNC_S3, SYNC_WEBDAV, TAGGED_SYNC_BACKEND, TAGGED_CLOUD_SYNC],
     })
     expect(result.showCatalogGate).toBe(false)
     expect(result.nativePlugins).toEqual([])
-    expect(result.communityItems.map((item) => item.slug)).toEqual(['sync-s3', 'sync-webdav'])
+    expect(result.communityItems.map((item) => item.slug)).toEqual([
+      'sync-s3',
+      'sync-webdav',
+      'r2-storage',
+      'nas-vault',
+    ])
+  })
+
+  it('excludes non-sync plugins even when their description and tags mention S3 or WebDAV', () => {
+    expect(isSyncBackendCommunityPlugin(S3_IMAGE_UPLOADER)).toBe(false)
+    expect(isSyncBackendCommunityPlugin(WEBDAV_NOTES)).toBe(false)
+
+    const result = filterPluginsForPage({
+      filter: 'sync',
+      catalogOff: false,
+      nativePlugins: ['island'],
+      communityItems: [S3_IMAGE_UPLOADER, WEBDAV_NOTES, SYNC_S3],
+    })
+    expect(result.communityItems.map((item) => item.slug)).toEqual(['sync-s3'])
   })
 
   it('replaces the list with the catalog gate when catalog is off in sync filter', () => {
