@@ -3723,13 +3723,39 @@ describe("an MCP server's request", () => {
         ...overrides,
       })
 
-    // Built-in server tool call: omit Codex's internal-name English prompt; title already names it.
+    // Built-in server tool call: omit Codex's exact default prompt (ignoring outer whitespace).
     const own = ask({})
     await own.answer
     expect(t.entry(`t:elicitation:${own.id}`)).toMatchObject({
       title: 'kettu: terminal_run',
       content: [],
     })
+
+    const ownPadded = ask({
+      message: '  Allow the kettu MCP server to run tool "terminal_run"?\n',
+    })
+    await ownPadded.answer
+    expect(t.entry(`t:elicitation:${ownPadded.id}`)).toMatchObject({
+      title: 'kettu: terminal_run',
+      content: [],
+    })
+
+    // Built-in server with extra text, different wording, or a different tool name keeps the message.
+    const extraSentence =
+      'Allow the kettu MCP server to run tool "terminal_run"?\nThis command runs outside the sandbox.'
+    const differentWording = 'Run terminal_run with elevated environment access?'
+    const mismatchedTool = 'Allow the kettu MCP server to run tool "other_tool"?'
+    const keptOwn = []
+    for (const msg of [extraSentence, differentWording, mismatchedTool]) {
+      const req = ask({ message: msg })
+      await req.answer
+      keptOwn.push(t.entry(`t:elicitation:${req.id}`))
+    }
+    expect(keptOwn).toMatchObject([
+      { title: 'kettu: terminal_run', content: [{ type: 'markdown', markdown: extraSentence }] },
+      { title: 'kettu: terminal_run', content: [{ type: 'markdown', markdown: differentWording }] },
+      { title: 'kettu: terminal_run', content: [{ type: 'markdown', markdown: mismatchedTool }] },
+    ])
 
     // Third-party server keeps Codex's message verbatim, even if the message mentions kettu.
     const thirdPartyMsg = 'Allow the linear MCP server to run tool "create_issue" for kettu?'
