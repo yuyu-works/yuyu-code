@@ -180,7 +180,7 @@ export const YUYU_STRINGS: Strings = {
     updates: {
       'browserExtension.dialog.sourceMetaMirror':
         'Downloads from yuyu-code-download.anzhiyu.com, checked with SHA-256.',
-      ...(!ACCOUNT_POINTS && {
+      ...(!(BETA_VERIFICATION && ACCOUNT_POINTS) && {
         'beta.signedOutDesc': 'Sign in to give feedback on this build.',
         'beta.attachLogsLabel': 'Attach diagnostic logs to the problem report',
         'beta.wellBlockedMetaPlain': 'Feedback received.',
@@ -474,7 +474,7 @@ export const YUYU_STRINGS: Strings = {
     updates: {
       'browserExtension.dialog.sourceMetaMirror':
         '从 yuyu-code-download.anzhiyu.com 下载，保存前校验 SHA-256。',
-      ...(!ACCOUNT_POINTS && {
+      ...(!(BETA_VERIFICATION && ACCOUNT_POINTS) && {
         'beta.signedOutDesc': '登录后可反馈这个版本的使用情况。',
         'beta.attachLogsLabel': '在问题报告中附上诊断日志',
         'beta.wellBlockedMetaPlain': '已收到反馈。',
