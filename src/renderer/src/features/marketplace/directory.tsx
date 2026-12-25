@@ -486,7 +486,21 @@ function DiscoverBody({
     const tasks: Promise<unknown>[] = []
     if (discoverState?.catalogError) tasks.push(store.loadCatalog(true))
     if (discoverState?.communityError && !catalogOff) tasks.push(store.loadCommunity({}, true))
-    if (discoverState && discoverState.skillsErrors.length > 0) tasks.push(store.loadSkills(true))
+    if (discoverState && discoverState.skillsErrors.length > 0) {
+      const hasTop = discoverState.skillsErrors.some((entry) => entry.repoId === null)
+      if (hasTop) {
+        tasks.push(store.loadSkills(true))
+      } else {
+        const failedRepos = [
+          ...new Set(
+            discoverState.skillsErrors
+              .map((entry) => entry.repoId)
+              .filter((id): id is string => id !== null),
+          ),
+        ]
+        for (const repoId of failedRepos) tasks.push(store.loadSkillRepository(repoId, true))
+      }
+    }
     if (tasks.length === 0) {
       tasks.push(store.loadCatalog(true), store.loadSkills(true))
       if (!catalogOff) tasks.push(store.loadCommunity({}, true))
@@ -709,14 +723,15 @@ function DiscoverNotes({
   const workflows = useWorkflows()
   const notes: ReactNode[] = []
 
+  if (searchFailed) return null
+
   const showSkills = kind === 'all' || kind === 'skills'
   const showMcp = kind === 'all' || kind === 'mcp'
+  const hasRepoErrors = (src.skills?.repositories ?? []).some((r) => r.error !== null)
+  const rawSkillsError = skillsError ?? src.skills?.error ?? null
 
-  if (
-    showSkills &&
-    ((skillsError && !src.skills) || (src.skills?.error && !src.skills.repositories))
-  ) {
-    const rawError = skillsError ?? src.skills?.error ?? null
+  if (showSkills && rawSkillsError && !hasRepoErrors) {
+    const rawError = rawSkillsError
     notes.push(
       <QuietNote
         key="skills"

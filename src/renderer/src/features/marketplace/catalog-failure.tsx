@@ -102,9 +102,13 @@ export function McpCatalogFailed({ model }: { model: McpPageModel }) {
       onRetry={async () => {
         const store = useMarketplaceStore.getState()
         const tasks: Promise<unknown>[] = []
-        if (model.catalogError || !model.communityError) tasks.push(store.loadCatalog(true))
-        if (!catalogOff && (model.communityError || !model.catalogError)) {
+        if (model.catalogError) tasks.push(store.loadCatalog(true))
+        if (!catalogOff && model.communityError) {
           tasks.push(store.loadCommunity(model.communityScope, true))
+        }
+        if (tasks.length === 0) {
+          tasks.push(store.loadCatalog(true))
+          if (!catalogOff) tasks.push(store.loadCommunity(model.communityScope, true))
         }
         await Promise.all(tasks)
       }}
@@ -153,10 +157,22 @@ export function WorkflowsCatalogFailed({
         i18n.language,
       )}
       onRetry={async () => {
-        await Promise.all([
-          scope.useMarketplaceStore.getState().loadCommunity(model.communityScope, true),
-          retryWorkflows(scope),
-        ])
+        const tasks: Promise<unknown>[] = []
+        if (!src.catalogOff && communityError) {
+          tasks.push(scope.useMarketplaceStore.getState().loadCommunity(model.communityScope, true))
+        }
+        if (src.workflowsError) {
+          tasks.push(retryWorkflows(scope))
+        }
+        if (tasks.length === 0) {
+          if (!src.catalogOff) {
+            tasks.push(
+              scope.useMarketplaceStore.getState().loadCommunity(model.communityScope, true),
+            )
+          }
+          tasks.push(retryWorkflows(scope))
+        }
+        await Promise.all(tasks)
       }}
     />
   )
@@ -185,8 +201,29 @@ export function SkillsCatalogFailed({ model }: { model: SkillsPageModel }) {
       )}
       onRetry={async () => {
         const store = useMarketplaceStore.getState()
-        const tasks: Promise<unknown>[] = [store.loadSkills(true)]
-        if (!catalogOff) tasks.push(store.loadCommunity(model.communityScope, true))
+        const tasks: Promise<unknown>[] = []
+        const hasTopError = model.skillsErrors.some((entry) => entry.repoId === null)
+        const failedRepos = [
+          ...new Set(
+            model.skillsErrors
+              .map((entry) => entry.repoId)
+              .filter((id): id is string => id !== null),
+          ),
+        ]
+        if (hasTopError) {
+          tasks.push(store.loadSkills(true))
+        } else {
+          for (const repoId of failedRepos) {
+            tasks.push(store.loadSkillRepository(repoId, true))
+          }
+        }
+        if (!catalogOff && model.communityError) {
+          tasks.push(store.loadCommunity(model.communityScope, true))
+        }
+        if (tasks.length === 0) {
+          tasks.push(store.loadSkills(true))
+          if (!catalogOff) tasks.push(store.loadCommunity(model.communityScope, true))
+        }
         await Promise.all(tasks)
       }}
     />

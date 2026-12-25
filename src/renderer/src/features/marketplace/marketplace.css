@@ -334,7 +334,8 @@
 .k-mkt-notes > .k-mkt-stale {
   margin: 0;
 }
-.mk4-head + .k-mkt-notes {
+.mk4-head + .k-mkt-notes,
+.pf-yl__head + .k-mkt-notes {
   margin-top: 16px;
 }
 .k-mkt-notes + .mk4-head {

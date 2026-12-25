@@ -45,12 +45,30 @@ export function SearchFailed({ query, buckets }: { query: string; buckets: Searc
     const store = useMarketplaceStore.getState()
     setBusy(true)
     try {
-      await Promise.all([
-        buckets.registry === 'failed' && search ? store.find(search.query) : null,
-        buckets.communityError !== null && buckets.communityScope
-          ? store.loadCommunity(buckets.communityScope, true)
-          : null,
-      ])
+      const tasks: Promise<unknown>[] = []
+      if (buckets.registry === 'failed' && search) tasks.push(store.find(search.query))
+      if (buckets.communityError !== null && buckets.communityScope) {
+        tasks.push(store.loadCommunity(buckets.communityScope, true))
+      }
+      if (buckets.registry === 'short') {
+        if (buckets.catalogError) tasks.push(store.loadCatalog(true))
+        if (buckets.skillsErrors.length > 0) {
+          const hasTop = buckets.skillsErrors.some((entry) => entry.repoId === null)
+          if (hasTop) {
+            tasks.push(store.loadSkills(true))
+          } else {
+            const failedRepos = [
+              ...new Set(
+                buckets.skillsErrors
+                  .map((entry) => entry.repoId)
+                  .filter((id): id is string => id !== null),
+              ),
+            ]
+            for (const repoId of failedRepos) tasks.push(store.loadSkillRepository(repoId, true))
+          }
+        }
+      }
+      await Promise.all(tasks)
     } finally {
       setBusy(false)
     }
@@ -61,8 +79,19 @@ export function SearchFailed({ query, buckets }: { query: string; buckets: Searc
       { label: t('page.title'), error: buckets.communityError },
       {
         label: t('notes.sourceMcpCatalog'),
-        error: buckets.registry === 'failed' ? registryError : null,
+        error:
+          buckets.registry === 'failed'
+            ? registryError
+            : buckets.registry === 'short'
+              ? buckets.catalogError
+              : null,
       },
+      ...(buckets.registry === 'short'
+        ? buckets.skillsErrors.map((entry) => ({
+            label: entry.repoId ?? t('page.tabs.skills'),
+            error: entry.error,
+          }))
+        : []),
     ],
     i18n.language,
   )

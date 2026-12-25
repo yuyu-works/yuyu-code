@@ -27,14 +27,12 @@ export function useDiscoverSources(): DiscoverSources {
   const localCatalogLoading = LOCAL_SCOPE.useMarketplaceStore((s) => s.catalogLoading)
   const catalog = scopedCatalog ?? (hostId !== null ? localCatalog : null)
   const catalogError =
-    scopedCatalog !== null
-      ? scopedCatalog.error
-      : (scopedCatalogError ??
-        (hostId !== null ? (localCatalog?.error ?? localCatalogError) : null))
+    scopedCatalogError ??
+    scopedCatalog?.error ??
+    (hostId !== null ? (localCatalogError ?? localCatalog?.error ?? null) : null)
   const catalogLoading = scopedCatalogLoading || (hostId !== null && localCatalogLoading)
   const catalogPending =
-    (!catalog && !scopedCatalogError && (hostId === null || !localCatalogError)) ||
-    (!catalogHasItems(catalog) && !catalogError && catalogLoading)
+    (!catalogHasItems(catalog) && catalogLoading) || (!catalog && !catalogError)
 
   const scopedSkills = useMarketplaceStore((s) => s.skills)
   const scopedSkillsError = useMarketplaceStore((s) => s.skillsError)
@@ -44,20 +42,24 @@ export function useDiscoverSources(): DiscoverSources {
   const localSkillsLoading = LOCAL_SCOPE.useMarketplaceStore((s) => s.skillsLoading)
   const skills = scopedSkills ?? (hostId !== null ? localSkills : null)
   const skillsError =
-    scopedSkills !== null
-      ? scopedSkills.error
-      : (scopedSkillsError ?? (hostId !== null ? (localSkills?.error ?? localSkillsError) : null))
+    scopedSkillsError ??
+    scopedSkills?.error ??
+    (hostId !== null ? (localSkillsError ?? localSkills?.error ?? null) : null)
   const skillsLoading = scopedSkillsLoading || (hostId !== null && localSkillsLoading)
   const skillsPending =
-    (!skills && !scopedSkillsError && (hostId === null || !localSkillsError)) ||
-    ((skills?.catalog.length ?? 0) === 0 && !skillsError && skillsLoading)
+    ((skills?.catalog.length ?? 0) === 0 && skillsLoading) || (!skills && !skillsError)
 
   const scopedSearch = useMarketplaceStore((s) => s.search)
   const localSearch = LOCAL_SCOPE.useMarketplaceStore((s) => s.search)
   const search = scopedSearch ?? (hostId !== null ? localSearch : null)
 
-  const { entries: workflows, loaded: workflowsLoaded, error: workflowsError } = useWorkflows()
-  const workflowsPending = !workflowsLoaded
+  const {
+    entries: workflows,
+    loaded: workflowsLoaded,
+    loading: workflowsLoading,
+    error: workflowsError,
+  } = useWorkflows()
+  const workflowsPending = !workflowsLoaded || (workflows.length === 0 && Boolean(workflowsLoading))
   const nativeAll = useNativePlugins()
   const nativePlugins = useMemo(
     // The protocol converter installs itself when a provider needs it, so it is never offered.

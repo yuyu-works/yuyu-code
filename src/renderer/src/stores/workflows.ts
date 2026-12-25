@@ -14,10 +14,17 @@ interface HostWorkflows {
   entries: WireWorkflowEntry[]
   settings: WorkflowSettings | null
   loaded: boolean
+  loading?: boolean
   error: string | null
 }
 
-const EMPTY: HostWorkflows = { entries: [], settings: null, loaded: false, error: null }
+const EMPTY: HostWorkflows = {
+  entries: [],
+  settings: null,
+  loaded: false,
+  loading: false,
+  error: null,
+}
 
 /** Hosts whose first read is under way, so a render does not start another. */
 const reading = new Set<string>()
@@ -38,6 +45,12 @@ export const useWorkflowsStore = create<WorkflowsStore>()((set, get) => ({
     const key = workflowsKey(hostId)
     const read = (latest.get(key) ?? 0) + 1
     latest.set(key, read)
+    set((state) => ({
+      byHost: {
+        ...state.byHost,
+        [key]: { ...(state.byHost[key] ?? EMPTY), loading: true, error: null },
+      },
+    }))
     try {
       const [entries, settings] = await Promise.all([
         hostAt(hostId, 'workflows.list', undefined),
@@ -45,14 +58,22 @@ export const useWorkflowsStore = create<WorkflowsStore>()((set, get) => ({
       ])
       if (latest.get(key) !== read) return
       set((state) => ({
-        byHost: { ...state.byHost, [key]: { entries, settings, loaded: true, error: null } },
+        byHost: {
+          ...state.byHost,
+          [key]: { entries, settings, loaded: true, loading: false, error: null },
+        },
       }))
     } catch (error) {
       if (latest.get(key) !== read) return
       set((state) => ({
         byHost: {
           ...state.byHost,
-          [key]: { ...(state.byHost[key] ?? EMPTY), loaded: true, error: errorMessage(error) },
+          [key]: {
+            ...(state.byHost[key] ?? EMPTY),
+            loaded: true,
+            loading: false,
+            error: errorMessage(error),
+          },
         },
       }))
     }

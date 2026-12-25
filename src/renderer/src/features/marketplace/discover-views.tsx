@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { kettuId, type CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
+import { extractMarketErrorDetail } from '@shared/marketplace-discover'
 import type { MarketplacePluginFilter } from '@shared/marketplace-sync'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import { themeVariant } from '@shared/themes'
@@ -52,6 +53,7 @@ import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { installServer, updateCommunitySkill, updateManagedSkill } from './actions'
 import {
+  ErrorDetailsDisclosure,
   McpCatalogFailed,
   PluginsCatalogFailed,
   SkillsCatalogFailed,
@@ -2144,47 +2146,49 @@ export function SkillsKindPage({ src, notes }: { src: DiscoverSources; notes?: R
         title={t('page.tabs.skills')}
         subtitle={t('skillsPage.intro')}
         end={
-          <>
-            <Popover open={pubOpen} onOpenChange={setPubOpen}>
-              <PopoverTrigger
-                render={<button type="button" className="mx-drop" aria-expanded={pubOpen} />}
-              >
-                <span>{t('skillsPage.publisherLabel')}</span>
-                <b>{publisher === 'all' ? t('page.tabs.all') : publisher}</b>
-                <Icon icon={ArrowDown01Icon} size={14} />
-              </PopoverTrigger>
-              <PopoverContent align="end" sideOffset={6} className="mx-menu">
-                <div ref={glideMenu} role="menu" aria-label={t('skillsPage.publisherLabel')}>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={publisher === 'all'}
-                    className="mx-mi"
-                    data-selected={publisher === 'all' || undefined}
-                    onClick={() => selectPublisher('all')}
-                  >
-                    <span>{t('page.tabs.all')}</span>
-                  </button>
-                  {model.publishers.map((item) => (
+          failed ? undefined : (
+            <>
+              <Popover open={pubOpen} onOpenChange={setPubOpen}>
+                <PopoverTrigger
+                  render={<button type="button" className="mx-drop" aria-expanded={pubOpen} />}
+                >
+                  <span>{t('skillsPage.publisherLabel')}</span>
+                  <b>{publisher === 'all' ? t('page.tabs.all') : publisher}</b>
+                  <Icon icon={ArrowDown01Icon} size={14} />
+                </PopoverTrigger>
+                <PopoverContent align="end" sideOffset={6} className="mx-menu">
+                  <div ref={glideMenu} role="menu" aria-label={t('skillsPage.publisherLabel')}>
                     <button
-                      key={item.name}
                       type="button"
                       role="menuitemradio"
-                      aria-checked={publisher === item.name}
+                      aria-checked={publisher === 'all'}
                       className="mx-mi"
-                      data-selected={publisher === item.name || undefined}
-                      onClick={() => selectPublisher(item.name)}
+                      data-selected={publisher === 'all' || undefined}
+                      onClick={() => selectPublisher('all')}
                     >
-                      <span>{item.name}</span>
-                      <span className="mx-mi__badge">{item.count}</span>
+                      <span>{t('page.tabs.all')}</span>
                     </button>
-                  ))}
-                </div>
-              </PopoverContent>
-            </Popover>
+                    {model.publishers.map((item) => (
+                      <button
+                        key={item.name}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={publisher === item.name}
+                        className="mx-mi"
+                        data-selected={publisher === item.name || undefined}
+                        onClick={() => selectPublisher(item.name)}
+                      >
+                        <span>{item.name}</span>
+                        <span className="mx-mi__badge">{item.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                </PopoverContent>
+              </Popover>
 
-            <SortDropdown sort={sort} onChange={setSort} />
-          </>
+              <SortDropdown sort={sort} onChange={setSort} />
+            </>
+          )
         }
       />
 
@@ -2388,12 +2392,13 @@ export function DiscoverSearchView({
     Boolean(buckets.moreError)
   const primaryOtherMatch =
     otherOnlyMatches.find((match) => match.hostOnline) ?? otherOnlyMatches[0] ?? null
+  const failedEmpty = searchFailedEmpty(buckets, installedMatches.total)
 
   return (
     <>
       <MarketPageHead title={t('search.resultsTitle', { query })} subtitle={subtitle} />
 
-      {notes}
+      {!failedEmpty && notes}
 
       {hasAnyMatches && (
         <div
@@ -2425,7 +2430,7 @@ export function DiscoverSearchView({
         </section>
       ) : activeEntries.length === 0 && visibleInstalledCount === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
-          {searchFailedEmpty(buckets, installedMatches.total) ? (
+          {failedEmpty ? (
             <SearchFailed query={query} buckets={buckets} />
           ) : buckets.hasMorePages ? (
             <EmptyState
@@ -2521,7 +2526,10 @@ export function DiscoverSearchView({
       {buckets.communityScope && buckets.moreError ? (
         <div className="mx-pager-wrap">
           <div className="mx-pager-error" role="status">
-            <span>{t('notes.communityMore', { error: buckets.moreError })}</span>
+            <div className="k-mkt-stale__main">
+              <span>{t('pagination.loadError')}</span>
+              <ErrorDetailsDisclosure detail={extractMarketErrorDetail(buckets.moreError)} />
+            </div>
             <Button
               size="sm"
               variant="secondary"

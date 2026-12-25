@@ -2,14 +2,23 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentsApi, HostMethod, HostRequestParams, HostResult } from '@shared/agent-host'
 import type { CommunityDirectory, CommunityItem } from '@shared/market-community'
-import type { MarketCatalog, MarketSkills } from '@shared/marketplace'
+import type { MarketPublished } from '@shared/market-publish'
+import type {
+  MarketCatalog,
+  MarketSearch,
+  MarketSkillRepository,
+  MarketSkills,
+} from '@shared/marketplace'
 import { DYNAMIC_ISLAND_PLUGIN_ID, type NativePluginRecord } from '@shared/native-plugins'
 import { applyLanguage } from '@renderer/lib/i18n'
 import MarketplacePage from '@renderer/features/marketplace/marketplace-page'
+import { YourListingsPage } from '@renderer/features/marketplace/your-listings'
 import { useNativePluginsStore } from '@renderer/features/marketplace/native-plugin-hooks'
 import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
+import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
-import { useMarketplaceStore } from '@renderer/stores/marketplace'
+import { publishedStore } from '@renderer/stores/market-published'
+import { communityScopeKey, useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
 import { useViewStore } from '@renderer/stores/view'
@@ -37,6 +46,13 @@ afterEach(() => {
     pluginsError: null,
   })
   useNativePluginsStore.setState({ plugins: [], loading: false, error: null })
+  useWorkflowsStore.setState({ byHost: {} })
+  publishedStore(null, LOCAL_SCOPE.request).setState({
+    account: undefined,
+    published: null,
+    error: null,
+    loading: false,
+  })
   vi.restoreAllMocks()
 })
 
@@ -91,9 +107,16 @@ function sampleNativePlugin(): NativePluginRecord {
 interface MockOptions {
   locale: 'en' | 'zh-CN'
   catalog: MarketCatalog
+  catalogOff?: boolean
   community: CommunityDirectory
   communityHandler?: (params: HostRequestParams<'market.community'>) => Promise<CommunityDirectory>
   skills?: MarketSkills
+  skillRepoHandler?: (
+    params: HostRequestParams<'market.skillRepository'>,
+  ) => Promise<MarketSkillRepository>
+  searchResult?: MarketSearch
+  workflowsHandler?: () => Promise<HostResult<'workflows.list'>>
+  published?: MarketPublished
   nativePlugins?: NativePluginRecord[]
 }
 
@@ -144,7 +167,7 @@ function setupMarketMocks(options: MockOptions) {
   useSettingsStore.setState((s) => ({
     settings: {
       ...s.settings,
-      cloud: { enabled: false, marketplaceCatalog: true },
+      cloud: { enabled: false, marketplaceCatalog: !(options.catalogOff ?? false) },
       marketplace: { ...s.settings.marketplace, mcp: [], skills: [] },
     },
   }))
@@ -158,7 +181,9 @@ function setupMarketMocks(options: MockOptions) {
   }))
   useAvatarPacksStore.setState({ packsByHost: {} })
   useWorkflowsStore.setState({
-    byHost: { local: { entries: [], loaded: true, loading: false, error: null } },
+    byHost: options.workflowsHandler
+      ? {}
+      : { '': { entries: [], settings: null, loaded: true, loading: false, error: null } },
   })
   useMarketplaceStore.setState({
     query: '',
@@ -193,6 +218,25 @@ function setupMarketMocks(options: MockOptions) {
     repositories: [],
     error: null,
   }
+  const skillsCalls = vi.fn(async () => skillsResult)
+  const skillRepoCalls = vi.fn(
+    async (params: HostRequestParams<'market.skillRepository'>): Promise<MarketSkillRepository> =>
+      options.skillRepoHandler
+        ? options.skillRepoHandler(params)
+        : {
+            repository: {
+              id: params.id,
+              publisher: params.id,
+              trust: 'official',
+              read: false,
+              error: null,
+            },
+            skills: [],
+          },
+  )
+  const workflowsCalls = vi.fn(async () =>
+    options.workflowsHandler ? options.workflowsHandler() : [],
+  )
 
   const handlers: {
     [K in HostMethod]?: (params: HostRequestParams<K>) => Promise<HostResult<K>>
@@ -202,9 +246,26 @@ function setupMarketMocks(options: MockOptions) {
     'avatarPacks.list': async () => ({ packs: [] }),
     'market.communityFeatured': async () => [],
     'market.communityInstalled': async () => ({ plugins: [], standings: {} }),
-    'market.skills': async () => skillsResult,
+    'market.skills': async () => skillsCalls(),
+    'market.skillRepository': async (params) => skillRepoCalls(params),
+    'market.search': async (params) =>
+      options.searchResult ?? {
+        query: params.query,
+        items: [],
+        error: null,
+      },
+    'market.account': async () => ({ account: options.published?.account ?? null }),
+    'market.published': async () =>
+      options.published ?? {
+        account: null,
+        mine: null,
+        error: null,
+        drafts: [],
+        origins: {},
+      },
     'plugins.list': async () => ({ plugins: [] }),
-    'workflows.list': async () => ({ workflows: [] }),
+    'workflows.list': async () => workflowsCalls(),
+    'workflows.settings': async () => ({ allowAutoRun: false }),
     'market.mcpTerminal': async () => [],
     'market.discoverMcp': async () => ({ items: [], found: [], checkedAt: Date.now(), errors: [] }),
     'market.connections': async () => ({}),
@@ -243,7 +304,7 @@ function setupMarketMocks(options: MockOptions) {
   })
   Object.defineProperty(window, 'kettu', { value: patchedKettu, configurable: true })
 
-  return { catalogCalls, communityCalls }
+  return { catalogCalls, communityCalls, skillsCalls, skillRepoCalls, workflowsCalls }
 }
 
 describe.each(['en', 'zh-CN'] as const)(
@@ -530,6 +591,242 @@ describe.each(['en', 'zh-CN'] as const)(
       resolveAvatars?.({ signedIn: true, items: [], yours: [], next: null, error: null })
       await settle()
       expect(view4.container.textContent).toContain(emptyDiscoverText)
+    })
+    it('prefers request-level errors, keeps top-level skills error with empty repositories, and hides Skills controls on failure', async () => {
+      // 1. Existing empty catalog object + newer request-level catalogError must still render failed (not empty).
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: false, items: [], yours: [], next: null, error: null },
+      })
+      useMarketplaceStore.setState({
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        catalogError: catalogRawError,
+        catalogLoading: false,
+      })
+      render(<MarketplacePage item={null} tab="mcp" />)
+      await settle()
+      expect(screen.queryByText(isZh ? '目录是空的' : 'The catalog is empty')).toBeNull()
+      expect(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeTruthy()
+      cleanup()
+
+      // 2. skills.repositories: [] with a top-level skills error must still render failed and hide top-right controls.
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        skills: {
+          catalog: [],
+          own: [],
+          repositories: [],
+          error: isZh
+            ? '连不上 GitHub：net::ERR_NAME_NOT_RESOLVED'
+            : 'Could not reach GitHub: net::ERR_NAME_NOT_RESOLVED',
+        },
+      })
+      const skillsView = render(<MarketplacePage item={null} tab="skills" />)
+      await settle()
+      expect(screen.queryByText(isZh ? '没有可显示的技能' : 'No skills to show')).toBeNull()
+      expect(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeTruthy()
+      expect(skillsView.container.querySelectorAll('header.mk4-head .mx-drop').length).toBe(0)
+    })
+
+    it('retries only failed sources on Workflows and Skills without flashing empty state during retry', async () => {
+      // 1. Workflows: only workflows.list failed; Retry calls only workflows.list and never flashes empty while loading.
+      let resolveRetryWorkflows: ((entries: HostResult<'workflows.list'>) => void) | null = null
+      let retryPending = false
+      const wfMocks = setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        workflowsHandler: async () => {
+          if (!retryPending) throw new Error('net::ERR_NAME_NOT_RESOLVED')
+          return new Promise<HostResult<'workflows.list'>>((resolve) => {
+            resolveRetryWorkflows = resolve
+          })
+        },
+      })
+      const wfView = render(<MarketplacePage item={null} tab="workflow" />)
+      await settle()
+      expect(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' })).toBeTruthy()
+      retryPending = true
+      wfMocks.communityCalls.mockClear()
+      wfMocks.workflowsCalls.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      await settle()
+      expect(wfMocks.workflowsCalls).toHaveBeenCalledTimes(1)
+      expect(wfMocks.communityCalls).not.toHaveBeenCalled()
+      expect(wfView.container.textContent).not.toContain(isZh ? '这里还没有' : 'Nothing here yet')
+      resolveRetryWorkflows?.([])
+      await settle()
+      cleanup()
+
+      // 2. Skills: only anthropics/skills failed (community + another repo succeeded); Retry calls only that repo.
+      let resolveRepoRetry: ((res: MarketSkillRepository) => void) | null = null
+      const skMocks = setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        skills: {
+          catalog: [],
+          own: [],
+          error: null,
+          repositories: [
+            {
+              id: 'anthropics/skills',
+              publisher: 'Anthropic',
+              trust: 'official',
+              read: false,
+              error: 'net::ERR_NAME_NOT_RESOLVED',
+            },
+            {
+              id: 'healthy/skills',
+              publisher: 'Healthy',
+              trust: 'official',
+              read: true,
+              error: null,
+            },
+          ],
+        },
+        skillRepoHandler: async () =>
+          new Promise<MarketSkillRepository>((resolve) => {
+            resolveRepoRetry = resolve
+          }),
+      })
+      const skView = render(<MarketplacePage item={null} tab="skills" />)
+      await settle()
+      skMocks.communityCalls.mockClear()
+      skMocks.skillsCalls.mockClear()
+      skMocks.skillRepoCalls.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: isZh ? '重试' : 'Retry' }))
+      await settle()
+      expect(skMocks.skillRepoCalls).toHaveBeenCalledTimes(1)
+      expect(skMocks.skillRepoCalls).toHaveBeenCalledWith({
+        id: 'anthropics/skills',
+        refresh: true,
+      })
+      expect(skMocks.communityCalls).not.toHaveBeenCalled()
+      expect(skMocks.skillsCalls).not.toHaveBeenCalled()
+      expect(skView.container.textContent).not.toContain(
+        isZh ? '没有可显示的技能' : 'No skills to show',
+      )
+      resolveRepoRetry?.({
+        repository: {
+          id: 'anthropics/skills',
+          publisher: 'Anthropic',
+          trust: 'official',
+          read: true,
+          error: null,
+        },
+        skills: [],
+      })
+      await settle()
+    })
+
+    it('suppresses duplicate notes on SearchFailed, treats offline short query with catalog off as failed, and folds pagination moreError', async () => {
+      // 1. Full search failure must not stack DiscoverNotes above SearchFailed.
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: null, error: catalogRawError },
+        community: { signedIn: false, items: [], yours: [], next: null, error: communityRawError },
+        searchResult: { query: 'figma', items: [], error: catalogRawError },
+      })
+      useMarketplaceStore.setState({ query: 'figma' })
+      const view1 = render(<MarketplacePage item={null} tab="all" />)
+      await settle()
+      expect(screen.getByText(isZh ? '搜索没有完成' : 'Couldn’t finish the search')).toBeTruthy()
+      expect(view1.container.querySelectorAll('.k-mkt-stale').length).toBe(0)
+      cleanup()
+
+      // 2. Catalog off + 2-char offline query must show SearchFailed, not "Nothing found".
+      setupMarketMocks({
+        locale,
+        catalogOff: true,
+        catalog: { sections: [], fetchedAt: null, error: catalogRawError },
+        community: { signedIn: false, items: [], yours: [], next: null, error: null },
+      })
+      useMarketplaceStore.setState({ query: 'ab' })
+      const view2 = render(<MarketplacePage item={null} tab="all" />)
+      await settle()
+      expect(screen.getByText(isZh ? '搜索没有完成' : 'Couldn’t finish the search')).toBeTruthy()
+      expect(view2.container.textContent).not.toContain(
+        isZh ? '没有找到“ab”' : 'Nothing found for “ab”',
+      )
+      cleanup()
+
+      // 3. Search pagination moreError must fold raw net::ERR into Details instead of exposing it inline.
+      const matchedItem = sampleCommunityItem('theme', 'figma-theme', 'Figma Theme')
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: {
+          signedIn: true,
+          items: [matchedItem],
+          yours: [],
+          next: 'cursor-2',
+          error: null,
+        },
+      })
+      useMarketplaceStore.setState({
+        query: 'figma',
+        communityPages: {
+          [communityScopeKey({ q: 'figma' })]: {
+            signedIn: true,
+            items: [matchedItem],
+            yours: [],
+            next: 'cursor-2',
+            total: 2,
+            loading: false,
+            error: null,
+            moreError: communityRawError,
+            at: Date.now(),
+          },
+        },
+      })
+      const view3 = render(<MarketplacePage item={null} tab="all" />)
+      await settle()
+      const pagerErr = view3.container.querySelector('.mx-pager-error')
+      expect(pagerErr).not.toBeNull()
+      expect(pagerErr?.textContent).not.toContain('net::ERR_NAME_NOT_RESOLVED')
+      const detailsBtn = pagerErr?.querySelector('button.k-mkt-details__toggle')
+      expect(detailsBtn).not.toBeNull()
+      if (detailsBtn) fireEvent.click(detailsBtn)
+      expect(pagerErr?.textContent).toContain('net::ERR_NAME_NOT_RESOLVED')
+    })
+
+    it('places Published read-failed note below page header and hides noHandle when mine is null', async () => {
+      const account = {
+        id: 'acct-1',
+        email: 'user@example.com',
+        name: 'Test User',
+        avatarUrl: null,
+      }
+      setupMarketMocks({
+        locale,
+        catalog: { sections: [], fetchedAt: Date.now(), error: null },
+        community: { signedIn: true, items: [], yours: [], next: null, error: null },
+        published: {
+          account,
+          mine: null,
+          error: communityRawError,
+          drafts: [],
+          origins: {},
+        },
+      })
+      const view = render(<YourListingsPage />)
+      await settle()
+
+      const head = view.container.querySelector('header.pf-yl__head')
+      const notes = view.container.querySelector('.k-mkt-notes')
+      expect(head).not.toBeNull()
+      expect(notes).not.toBeNull()
+      if (!head || !notes) throw new Error('Expected Published header and read-failed note')
+      expect(Boolean(head.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+        true,
+      )
+      expect(view.container.textContent).not.toContain(
+        isZh ? '第一次发布时定发布者名' : 'You choose your publisher name at your first publish',
+      )
     })
   },
 )
