@@ -42,10 +42,11 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { closeBotManage, openSession, openTask } from '@renderer/stores/view'
+import { TaskPart } from './bot-task-part'
 import { isInteractiveRowTarget } from './bot-tasks'
 import { ChannelMark } from './channel-mark'
 import { useChannelName, useChannelView } from './channel-view'
-import { TaskPart } from './bot-task-part'
+import { useChatWaitingDisplay } from './chat-waiting'
 
 const Sep = () => <span className="kbp-sep-dot">·</span>
 
@@ -287,19 +288,29 @@ export function ChatWaitingRow({
   summary,
   waitingCount,
   now,
+  offline,
 }: {
   bot: BotView
   chat: BotChat
   summary: SessionSummary
   waitingCount: number
   now: number
+  offline?: string | null
 }) {
   const { t } = useTranslation('bots')
   const showChat = useBotsStore((s) => s.showChat)
-  const title =
+  const chatTitle =
     chat.title ||
     sessionTitle(summary) ||
     (chat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
+  const display = useChatWaitingDisplay(bot, summary, chatTitle, offline)
+  const desc = !display.hasContent
+    ? t('needsYou.chatWaitingDesc', { count: waitingCount })
+    : display.moreCount > 0
+      ? t('needsYou.chatWaitingMore', { count: display.moreCount })
+      : chatTitle !== display.title
+        ? chatTitle
+        : t('needsYou.chatWaitingDesc', { count: 1 })
   const at = summary.updatedAt || chat.updatedAt
   const open = () => {
     closeBotManage()
@@ -327,12 +338,18 @@ export function ChatWaitingRow({
         <Glyph icon={BubbleChatIcon} size={15} />
       </span>
       <div className="kbp-it__main">
-        <span className="kbp-it__t" title={title}>
-          {title}
+        <span className="kbp-it__t" title={display.tooltip}>
+          {display.title}
         </span>
-        <span className="kbp-it__d">{t('needsYou.chatWaitingDesc', { count: waitingCount })}</span>
+        <span className="kbp-it__d">{desc}</span>
         <span className="kbp-it__m">
           <NeedsYouBadge>{t('needsYou.kinds.chat')}</NeedsYouBadge>
+          {display.hasContent && display.moreCount > 0 && (
+            <span className="min-w-0 max-w-full truncate" title={chatTitle}>
+              {chatTitle}
+            </span>
+          )}
+          {display.hasContent && display.moreCount > 0 && at > 0 && <Sep />}
           {at > 0 && <span>{shortAgo(at, now)}</span>}
         </span>
         <div className="kbp-ask__acts">
