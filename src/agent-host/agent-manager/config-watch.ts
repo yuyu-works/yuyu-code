@@ -869,7 +869,8 @@ export class ConfigWatch {
       const runtimeChanged =
         slot.codexRuntimeFingerprint !== null &&
         snapshot.fingerprint !== slot.codexRuntimeFingerprint
-      runtimeStale = slot.codexRestartPending || slot.codexOptionsDirty || runtimeChanged
+      // Dirty options alone do not make it so: it may have started since they went out of date.
+      runtimeStale = slot.codexRestartPending || runtimeChanged
     }
 
     const stale = optionsChanged || runtimeStale || slot.codexOptionsDirty

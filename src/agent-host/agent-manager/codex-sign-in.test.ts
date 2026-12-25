@@ -264,6 +264,18 @@ it('says another account waits for the busy session, then has it', async () => {
   expect(c.logs).toEqual([])
 })
 
+it('replaces the process once, also when a new session starts the next one meanwhile', async () => {
+  const c = await codex({ before: ADA, busy: true })
+  await c.signIn(GRACE)
+  c.state.busy = false
+  c.agents.sessionsChanged('codex')
+  await c.agents.ensureReady('codex')
+  // The options are read again once the process is replaced, which that one answers as it is.
+  await c.agents.readOptions('codex')
+  expect([c.stops(), c.launches()]).toEqual([1, 2])
+  expect(c.status()).toEqual(signedInAs(GRACE))
+})
+
 it('stays signed in when the busy process never has the account', async () => {
   const c = await codex({ busy: true, late: Infinity, waitMs: 5 })
   const sent = await c.signIn(ADA)
