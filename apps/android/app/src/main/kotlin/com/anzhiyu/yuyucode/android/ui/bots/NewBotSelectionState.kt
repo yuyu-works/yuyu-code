@@ -1,0 +1,389 @@
+package com.anzhiyu.yuyucode.android.ui.bots
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
+import com.anzhiyu.yuyucode.kit.model.BotGrant
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+
+internal data class NewBotHostChoice(
+    val id: String,
+    val name: String,
+    val online: Boolean,
+)
+
+internal data class NewBotHomeSwitchedNotice(
+    val fromName: String,
+    val toName: String,
+)
+
+internal fun formatNewBotHomeLabel(hostName: String?, hostId: String): String =
+    visibleRequestSingleLine(hostName?.takeIf { it.isNotBlank() } ?: hostId)
+
+internal object YuyuNewBotText {
+    fun homeComputerSwitched(fromName: String, toName: String): String {
+        val safeFrom = visibleRequestSingleLine(fromName)
+        val safeTo = visibleRequestSingleLine(toName)
+        return if (YuyuStrings.isChinese()) {
+            "「$safeFrom」已不可用，安家的电脑已换为「$safeTo」。"
+        } else {
+            "“$safeFrom” is no longer available. Home computer switched to “$safeTo”."
+        }
+    }
+
+    fun fullChatLevelConfirmation(hostName: String): String {
+        val safeHost = visibleRequestSingleLine(hostName).trim()
+        if (safeHost.isEmpty()) return BotV2Labels.grantLevelSummary(BotGrantLevel.FULL)
+        return if (YuyuStrings.isChinese()) {
+            "在「$safeHost」的对话里，这个 Bot 将可以直接编辑文件并运行命令，不再逐次确认。"
+        } else {
+            "In chats on “$safeHost”, this Bot will edit files and run commands without asking for confirmation each step."
+        }
+    }
+}
+
+internal fun BotGrant.isLocalHostGrant(): Boolean = when (this) {
+    is BotGrant.Project -> hostId.isNullOrBlank()
+    is BotGrant.Folder -> hostId.isNullOrBlank()
+    is BotGrant.Computer -> hostId.isNullOrBlank()
+    is BotGrant.Ssh -> false
+    is BotGrant.McpTool -> false
+}
+
+internal class NewBotHomeSelection(
+    val selectedHostId: String?,
+    val homeSwitchedNotice: NewBotHomeSwitchedNotice?,
+    private val onSelectHost: (String, String) -> Unit,
+) {
+    fun selectHost(id: String, name: String) = onSelectHost(id, name)
+}
+
+internal class NewBotAgentSelection(
+    val agentId: String,
+    private val onSelectAgent: (String) -> Unit,
+) {
+    fun selectAgent(id: String) = onSelectAgent(id)
+}
+
+internal data class PendingFullGrant(
+    val grant: BotGrant,
+    val hostId: String?,
+)
+
+internal class NewBotFullAccessState(
+    val grants: List<BotGrant>,
+    val defaultChatLevel: BotGrantLevel,
+    val confirmFullChatLevel: Boolean,
+    val confirmFullChatLevelHostId: String?,
+    val pendingFullGrantPrompt: PendingFullGrant?,
+    val hasUnverifiedFullAccess: Boolean,
+    private val onHomeSwitched: (String?) -> Unit,
+    private val onAddGrant: (BotGrant, String?) -> Unit,
+    private val onRemoveGrant: (String) -> Unit,
+    private val onConfirmPendingGrant: (String?, String) -> Unit,
+    private val onDismissPendingGrant: () -> Unit,
+    private val onRequestFullChatLevel: () -> Unit,
+    private val onConfirmFullChatLevel: (String?) -> Unit,
+    private val onDismissFullChatLevel: () -> Unit,
+    private val onSetChatLevel: (BotGrantLevel) -> Unit,
+) {
+    val pendingFullGrant: BotGrant?
+        get() = pendingFullGrantPrompt?.grant
+
+    fun onHomeComputerSwitched(toHostId: String?) = onHomeSwitched(toHostId)
+    fun requestAddGrant(grant: BotGrant, expectedHostId: String? = null) = onAddGrant(grant, expectedHostId)
+    fun removeGrant(grantId: String) = onRemoveGrant(grantId)
+    fun confirmCurrentPendingGrant(expectedHostId: String?, expectedGrantId: String) =
+        onConfirmPendingGrant(expectedHostId, expectedGrantId)
+    fun dismissCurrentPendingGrant() = onDismissPendingGrant()
+    fun confirmFullChatLevelPrompt() = onRequestFullChatLevel()
+    fun confirmFullChatLevelAccess(expectedHostId: String?) = onConfirmFullChatLevel(expectedHostId)
+    fun dismissFullChatLevel() = onDismissFullChatLevel()
+    fun setChatLevel(level: BotGrantLevel) = onSetChatLevel(level)
+}
+
+/**
+ * Keeps the user's chosen home computer stable across connects, disconnects, and unrelated host
+ * list changes. As long as the selected computer remains in [hosts], it stays selected (even while
+ * offline). Re-selects only when the selected computer is removed from [hosts], surfacing an
+ * explicit notice naming both computers.
+ */
+@Composable
+internal fun rememberNewBotHomeSelection(
+    initialHostId: String?,
+    hosts: List<NewBotHostChoice>,
+    onHomeComputerSwitched: (fromHostId: String?, toHostId: String, toHostName: String, automatic: Boolean) -> Unit = { _, _, _, _ -> },
+): NewBotHomeSelection {
+    val currentOnSwitched by rememberUpdatedState(onHomeComputerSwitched)
+    var selectedHostId by remember(initialHostId) {
+        mutableStateOf(
+            initialHostId?.takeIf { it.isNotBlank() }
+                ?: hosts.firstOrNull { it.online }?.id
+                ?: hosts.firstOrNull()?.id,
+        )
+    }
+    var lastKnownHostName by remember(initialHostId) {
+        mutableStateOf(
+            hosts.firstOrNull { it.id == selectedHostId }?.name?.takeIf { it.isNotBlank() }
+                ?: selectedHostId.orEmpty(),
+        )
+    }
+    var homeSwitchedNotice by remember(initialHostId) {
+        mutableStateOf<NewBotHomeSwitchedNotice?>(null)
+    }
+
+    LaunchedEffect(hosts) {
+        val online = hosts.filter { it.online }
+        val currentId = selectedHostId
+        val currentHost = currentId?.let { id -> hosts.firstOrNull { it.id == id } }
+        if (currentHost != null) {
+            if (currentHost.name.isNotBlank()) {
+                lastKnownHostName = currentHost.name
+            }
+            return@LaunchedEffect
+        }
+        if (currentId.isNullOrBlank()) {
+            val next = online.firstOrNull() ?: hosts.firstOrNull() ?: return@LaunchedEffect
+            selectedHostId = next.id
+            lastKnownHostName = next.name.ifBlank { next.id }
+            return@LaunchedEffect
+        }
+        val next = online.firstOrNull() ?: hosts.firstOrNull()
+        if (next != null) {
+            val fromName = lastKnownHostName.takeIf { it.isNotBlank() } ?: currentId
+            val toName = next.name.ifBlank { next.id }
+            selectedHostId = next.id
+            lastKnownHostName = toName
+            homeSwitchedNotice = NewBotHomeSwitchedNotice(
+                fromName = visibleRequestSingleLine(fromName),
+                toName = visibleRequestSingleLine(toName),
+            )
+            currentOnSwitched(currentId, next.id, toName, true)
+        }
+    }
+
+    return NewBotHomeSelection(
+        selectedHostId = selectedHostId,
+        homeSwitchedNotice = homeSwitchedNotice,
+        onSelectHost = { id, name ->
+            val previous = selectedHostId
+            val resolvedName = name.ifBlank { id }
+            homeSwitchedNotice = null
+            selectedHostId = id
+            lastKnownHostName = resolvedName
+            if (previous != id) {
+                currentOnSwitched(previous, id, resolvedName, false)
+            }
+        },
+    )
+}
+
+/**
+ * Keeps the user's chosen agent stable across unrelated agent list size changes.
+ * Re-selects only when no agent is selected yet or the chosen agent genuinely disappears from a
+ * non-empty list of available agents.
+ */
+@Composable
+internal fun rememberNewBotAgentSelection(
+    prefillKey: Any?,
+    prefillAgentId: String?,
+    selectedHostId: String?,
+    availableAgentIds: List<String>,
+    onAgentChanged: () -> Unit = {},
+): NewBotAgentSelection {
+    val currentOnAgentChanged by rememberUpdatedState(onAgentChanged)
+    var agentId by remember(prefillKey) {
+        mutableStateOf(
+            prefillAgentId?.takeIf { it.isNotBlank() }
+                ?: availableAgentIds.firstOrNull()
+                ?: "",
+        )
+    }
+
+    LaunchedEffect(selectedHostId, availableAgentIds) {
+        if (availableAgentIds.isEmpty()) return@LaunchedEffect
+        if (agentId.isNotBlank() && agentId in availableAgentIds) return@LaunchedEffect
+        val next = availableAgentIds.first()
+        val changed = agentId.isNotBlank() && agentId != next
+        agentId = next
+        if (changed) {
+            currentOnAgentChanged()
+        }
+    }
+
+    val effectiveAgentId = agentId.ifBlank { availableAgentIds.firstOrNull() ?: "claude-code" }
+    return NewBotAgentSelection(
+        agentId = effectiveAgentId,
+        onSelectAgent = { nextId ->
+            if (nextId != agentId) {
+                agentId = nextId
+                currentOnAgentChanged()
+            }
+        },
+    )
+}
+
+/**
+ * Tracks grants, default chat level, pending Full-access confirmations, and verified marks on
+ * NewBotScreen. Switching home computer clears all verified marks, pulls local (`hostId == null`)
+ * Full-access grants out for re-confirmation against the new computer, and downgrades Full default
+ * chat level until re-confirmed; non-full local grants and explicit remote grants stay as-is.
+ */
+@Composable
+internal fun rememberNewBotFullAccessState(
+    prefillKey: Any?,
+    currentHostId: String?,
+    initialGrants: List<BotGrant>,
+    initialDefaultChatLevel: BotGrantLevel,
+): NewBotFullAccessState {
+    val latestHostId by rememberUpdatedState(currentHostId)
+    var grants by remember(prefillKey) { mutableStateOf(initialGrants) }
+    var defaultChatLevel by remember(prefillKey) { mutableStateOf(initialDefaultChatLevel) }
+    var confirmFullChatLevel by remember(prefillKey) { mutableStateOf(false) }
+    var confirmFullChatLevelHostId by remember(prefillKey) { mutableStateOf<String?>(null) }
+    var pendingFullGrants by remember(prefillKey) { mutableStateOf<List<PendingFullGrant>>(emptyList()) }
+    var verifiedFullGrantIds by remember(prefillKey) { mutableStateOf<Set<String>>(emptySet()) }
+    var verifiedFullChatLevel by remember(prefillKey) { mutableStateOf(false) }
+
+    val hasUnverifiedFullAccess = (defaultChatLevel == BotGrantLevel.FULL && !verifiedFullChatLevel) ||
+        grants.any { it.isFullAccess && it.id !in verifiedFullGrantIds }
+
+    return NewBotFullAccessState(
+        grants = grants,
+        defaultChatLevel = defaultChatLevel,
+        confirmFullChatLevel = confirmFullChatLevel,
+        confirmFullChatLevelHostId = confirmFullChatLevelHostId,
+        pendingFullGrantPrompt = if (confirmFullChatLevel) null else pendingFullGrants.firstOrNull(),
+        hasUnverifiedFullAccess = hasUnverifiedFullAccess,
+        onHomeSwitched = { toHostId ->
+            verifiedFullGrantIds = emptySet()
+            verifiedFullChatLevel = false
+            val targetHostId = toHostId ?: latestHostId
+            val (localFull, kept) = grants.partition { it.isLocalHostGrant() && it.isFullAccess }
+            val stillPendingLocal = pendingFullGrants
+                .map { it.grant }
+                .filter { it.isLocalHostGrant() && it.isFullAccess }
+            val reconfirmQueue = linkedMapOf<String, PendingFullGrant>()
+            stillPendingLocal.forEach { reconfirmQueue[it.id] = PendingFullGrant(it, targetHostId) }
+            localFull.forEach { reconfirmQueue[it.id] = PendingFullGrant(it, targetHostId) }
+            grants = kept
+            pendingFullGrants = reconfirmQueue.values.toList()
+            if (defaultChatLevel == BotGrantLevel.FULL) {
+                defaultChatLevel = BotGrantLevel.COMMANDS
+                confirmFullChatLevel = true
+                confirmFullChatLevelHostId = targetHostId
+            } else {
+                confirmFullChatLevel = false
+                confirmFullChatLevelHostId = null
+            }
+        },
+        onAddGrant = { added, expectedHostId ->
+            if (expectedHostId != null && latestHostId != expectedHostId) {
+                return@NewBotFullAccessState
+            }
+            if (added.isFullAccess) {
+                pendingFullGrants = pendingFullGrants.filterNot { it.grant.id == added.id } +
+                    PendingFullGrant(added, latestHostId)
+            } else {
+                grants = BotGrant.merging(grants, listOf(added))
+                verifiedFullGrantIds = verifiedFullGrantIds - added.id
+            }
+        },
+        onRemoveGrant = { grantId ->
+            grants = grants.filterNot { it.id == grantId }
+            verifiedFullGrantIds = verifiedFullGrantIds - grantId
+        },
+        onConfirmPendingGrant = { expectedHostId, expectedGrantId ->
+            val head = pendingFullGrants.firstOrNull() ?: return@NewBotFullAccessState
+            if (head.grant.id != expectedGrantId || head.hostId != expectedHostId || latestHostId != expectedHostId) {
+                return@NewBotFullAccessState
+            }
+            pendingFullGrants = pendingFullGrants.drop(1)
+            grants = BotGrant.merging(grants, listOf(head.grant))
+            verifiedFullGrantIds = verifiedFullGrantIds + head.grant.id
+        },
+        onDismissPendingGrant = {
+            if (pendingFullGrants.isNotEmpty()) {
+                pendingFullGrants = pendingFullGrants.drop(1)
+            }
+        },
+        onRequestFullChatLevel = {
+            confirmFullChatLevel = true
+            confirmFullChatLevelHostId = latestHostId
+        },
+        onConfirmFullChatLevel = { expectedHostId ->
+            if (!confirmFullChatLevel || confirmFullChatLevelHostId != expectedHostId || latestHostId != expectedHostId) {
+                return@NewBotFullAccessState
+            }
+            confirmFullChatLevel = false
+            confirmFullChatLevelHostId = null
+            defaultChatLevel = BotGrantLevel.FULL
+            verifiedFullChatLevel = true
+        },
+        onDismissFullChatLevel = {
+            confirmFullChatLevel = false
+            confirmFullChatLevelHostId = null
+        },
+        onSetChatLevel = { lvl ->
+            defaultChatLevel = lvl
+            if (lvl != BotGrantLevel.FULL) {
+                verifiedFullChatLevel = false
+            }
+        },
+    )
+}
+
+/**
+ * Resolves the computer that owns the originating `bot_change` card.
+ * Always prefers `prefill.changeHostId` (or `initialHostId` for older callers), never the newly
+ * switched home computer.
+ */
+internal fun resolveBotChangeAnswerHostId(
+    prefill: NewBotPrefill?,
+    initialHostId: String?,
+): String? {
+    if (prefill?.changeSessionId.isNullOrBlank() || prefill?.changeRequestId.isNullOrBlank()) return null
+    return prefill.changeHostId?.takeIf { it.isNotBlank() }
+        ?: initialHostId?.takeIf { it.isNotBlank() }
+}
+
+internal data class BotChangeOriginAnswer(
+    val hostId: String,
+    val sessionId: String,
+    val entryId: String,
+    val decision: com.anzhiyu.yuyucode.kit.model.BotChangeEntry.Decision,
+    val createdBotId: String?,
+)
+
+/**
+ * Computes how to answer the originating `bot_change` card after Bot creation succeeds:
+ * - Same computer (`originHostId == createdOnHostId`): CONFIRM with `createdBotId`.
+ * - Different computer: DECLINE without `createdBotId`, because the origin computer only looks up
+ *   `createdBotId` in its own store and would mark the card failed ("Bot not found").
+ */
+internal fun resolveBotChangeOriginAnswer(
+    prefill: NewBotPrefill?,
+    initialHostId: String?,
+    createdOnHostId: String,
+    createdBotId: String,
+): BotChangeOriginAnswer? {
+    val originHostId = resolveBotChangeAnswerHostId(prefill, initialHostId) ?: return null
+    val sameHost = originHostId == createdOnHostId
+    return BotChangeOriginAnswer(
+        hostId = originHostId,
+        sessionId = prefill!!.changeSessionId!!,
+        entryId = prefill.changeRequestId!!,
+        decision = if (sameHost) {
+            com.anzhiyu.yuyucode.kit.model.BotChangeEntry.Decision.CONFIRM
+        } else {
+            com.anzhiyu.yuyucode.kit.model.BotChangeEntry.Decision.DECLINE
+        },
+        createdBotId = if (sameHost) createdBotId else null,
+    )
+}

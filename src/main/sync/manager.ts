@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
-import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
+import { INSTALL_BY_HAND, type SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -89,7 +89,7 @@ import {
   syncKeyId,
   type SyncKeyStore,
 } from './crypto'
-import { mayStillExist } from './deletions'
+import { lostPlugins, mayStillExist } from './deletions'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -226,6 +226,7 @@ const PERMANENT_DEFERRALS: ReadonlySet<string> = new Set([
   'unmapped_bot',
   'not_visible',
   'plugin_field_conflict',
+  INSTALL_BY_HAND,
 ])
 
 /** Deferrals where the copy here differs from the cloud's on purpose. */
@@ -1234,6 +1235,7 @@ export class ConfigSyncManager {
   private writeAbort: AbortController | null = null
   /** What a failed round left of each setting it was to replace, and the clock it had seen. */
   private readonly notWritten = new Map<string, { checksum: string | null; lamport: number }>()
+  private readonly isPluginLost = lostPlugins((message) => this.options.log?.warn(message))
   private readonly backend: SyncStorageBackend
   private pendingPeerSync: {
     promise: Promise<SyncRunResult | null>
@@ -5519,6 +5521,7 @@ export class ConfigSyncManager {
             continue
           }
         }
+        if (domain === 'plugins' && this.isPluginLost(itemId, local.exported)) continue
         this.markDeleted(round, entry)
       }
     }
@@ -5870,6 +5873,12 @@ export class ConfigSyncManager {
 
     if (existing.pendingApply) {
       const choice = this.choiceChecksum(local, itemId, value)
+      if (existing.pendingApplyReason === INSTALL_BY_HAND) {
+        delete existing.pendingApplyReason
+        // Installed as asked, it takes the settings in the cloud, unless its user chose some here.
+        if (local.exported.untouchedPlugins?.includes(itemId))
+          existing.pendingLocalChecksum = choice
+      }
       const isChangedHere =
         existing.pendingProvider !== undefined
           ? !this.isFilledInOnly(local, itemId, value, existing.pendingProvider)
@@ -6094,6 +6103,9 @@ export class ConfigSyncManager {
         title: '',
         reason: 'write_failed',
       })
+    }
+    for (const { pendingApplyReason: reason, record } of Object.values(round.state.items)) {
+      if (reason === INSTALL_BY_HAND) this.addIssue(round, 'plugins', record.itemId, reason)
     }
     this.state.issues = [...round.issues.values()]
   }

@@ -109,7 +109,7 @@ struct ApprovalLockGuardTests {
     let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
     let createFn = try slice(newBot, from: "private func create()")
     #expect(createFn.contains("AppLock.mayAllow()") || createFn.contains("AppLock.mayAuthorize("))
-    #expect(createFn.contains("host.loadedThread(session)"))
+    #expect(createFn.contains("originHost?.loadedThread(session)"))
 
     // 5. TaskPageModel review & answer
     let taskModel = try read("YuyuCode/Tasks/TaskModel.swift")
@@ -147,21 +147,24 @@ struct ApprovalLockGuardTests {
 
     // 9. ArtifactViewerModel.answer
     let artifactViewer = try read("YuyuCode/Artifacts/ArtifactViewer.swift")
-    let consentAnswer = try slice(artifactViewer, from: "func answer(_ ask: ArtifactConsentAsk", to: "private func applyDesktopView()")
+    let consentAnswer = try slice(
+      artifactViewer, from: "func answer(_ ask: ArtifactConsentAsk", to: "private func applyDesktopView()")
     #expect(consentAnswer.contains("if allow"))
     #expect(consentAnswer.contains("AppLock.mayAllow()"))
     #expect(consentAnswer.contains("asks.contains(where: { $0.requestId == ask.requestId })"))
 
     // 10. PublishCard.answer
     let publishCard = try read("YuyuCode/Session/PublishCard.swift")
-    let publishAnswer = try slice(publishCard, from: "private func answer(", to: "/// What the user changed on a waiting card")
+    let publishAnswer = try slice(
+      publishCard, from: "private func answer(", to: "/// What the user changed on a waiting card")
     #expect(publishAnswer.contains("if decision == .confirm"))
     #expect(publishAnswer.contains("AppLock.mayAllow()"))
     #expect(publishAnswer.contains("isStillOpen()"))
 
     // 11. PluginInstall & PluginActions
     let pluginInstall = try read("YuyuCode/Marketplace/PluginInstall.swift")
-    let installFn = try slice(pluginInstall, from: "private func install(_ plan: PluginPlan)", to: "private static func install(")
+    let installFn = try slice(
+      pluginInstall, from: "private func install(_ plan: PluginPlan)", to: "private static func install(")
     #expect(installFn.contains("AppLock.mayAllow()"))
     #expect(installFn.contains("current.token == plan.token"))
 
