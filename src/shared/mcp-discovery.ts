@@ -74,4 +74,6 @@ export type McpCheck =
       seconds?: number
       status?: number
       detail?: string
+      /** With `missing-variable`: the key is there, but was given for another address or command. */
+      held?: true
     }

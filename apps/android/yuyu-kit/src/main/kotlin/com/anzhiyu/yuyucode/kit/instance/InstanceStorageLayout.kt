@@ -32,6 +32,7 @@ data class InstanceStorageLayout(
     val avatarsDir: File,
     val faviconsDir: File,
     val artifactsCacheDir: File,
+    val picturesDir: File,
     val relayRegionsFile: File,
     val deviceIdDir: File,
     /** What was read of teams. The keys to it are in a vault of their own, apart from the sign-in. */
@@ -52,6 +53,7 @@ data class InstanceStorageLayout(
         ensurePrivateDir(avatarsDir)
         ensurePrivateDir(faviconsDir)
         ensurePrivateDir(artifactsCacheDir)
+        ensurePrivateDir(picturesDir)
         ensurePrivateDir(deviceCacheDir)
     }
 
@@ -76,6 +78,12 @@ data class InstanceStorageLayout(
         private const val TEAMS_DIRNAME = "teams"
         private const val TEAM_KEYSTORE_ALIAS_PREFIX = "com.anzhiyu.yuyucode.android.team_key.v1."
         private const val TEAM_VAULT_PREFIX = "yuyu_team_vault_"
+
+        private const val PICTURES_DIR = "pictures"
+
+        /** Where the servers this app has been used with keep pictures, which share one limit. */
+        fun allPicturesDirs(appCacheDir: File): List<File> =
+            (listOf(appCacheDir) + File(appCacheDir, "instances").listFiles().orEmpty()).map { File(it, PICTURES_DIR) }
 
         internal fun ensurePrivateDir(dir: File?) {
             if (dir == null) return
@@ -120,6 +128,7 @@ data class InstanceStorageLayout(
                     avatarsDir = File(appFilesDir, "account_avatars"),
                     faviconsDir = File(appCacheDir, "favicons"),
                     artifactsCacheDir = File(appCacheDir, "artifacts"),
+                    picturesDir = File(appCacheDir, PICTURES_DIR),
                     relayRegionsFile = File(appFilesDir, "relay_regions.json"),
                     deviceIdDir = appNoBackupDir,
                     teamsDir = File(appNoBackupDir, TEAMS_DIRNAME),
@@ -144,6 +153,7 @@ data class InstanceStorageLayout(
                 avatarsDir = File(instFiles, "account_avatars"),
                 faviconsDir = File(instCache, "favicons"),
                 artifactsCacheDir = File(instCache, "artifacts"),
+                picturesDir = File(instCache, PICTURES_DIR),
                 relayRegionsFile = File(instFiles, "relay_regions.json"),
                 deviceIdDir = instNoBackup,
                 teamsDir = File(instNoBackup, TEAMS_DIRNAME),

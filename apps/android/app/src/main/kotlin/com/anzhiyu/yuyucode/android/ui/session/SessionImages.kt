@@ -8,8 +8,8 @@ import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
-import com.anzhiyu.yuyucode.kit.client.blob
-import com.anzhiyu.yuyucode.kit.client.readAttachment
+import com.anzhiyu.yuyucode.kit.client.attachedPicture
+import com.anzhiyu.yuyucode.kit.client.sessionPicture
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.FilePath
@@ -285,7 +285,20 @@ internal fun imageBlobCacheKey(hostId: String, sessionId: String, blobHash: Stri
 internal fun attachmentReadCacheKey(hostId: String, attachmentId: String): String =
     "$hostId:att:$attachmentId"
 
-/** Reads a [ConversationImage]'s full bytes from inline data, cache, `sessions.blob`, or `attachments.read`. */
+/** A [ConversationImage]'s full bytes as this device keeps them, for when the host can't be asked. */
+internal suspend fun keptConversationImageBytes(
+    host: HostModel,
+    sessionId: String,
+    image: ConversationImage,
+): ByteArray? {
+    val attachment = (image as? ConversationImage.Attached)?.attachment
+    val hash = (if (image is ConversationImage.Inline) image.ref.blob else attachment?.blob)?.takeIf { it.isNotBlank() }
+    val pictures = host.client.pictures
+    return hash?.let { pictures.bytes(it, sessionId) }
+        ?: attachment?.id?.takeIf { it.isNotBlank() }?.let { pictures.bytes(attachmentId = it) }
+}
+
+/** Reads a [ConversationImage]'s full bytes from inline data or this device, or else from the host. */
 internal suspend fun loadConversationImageBytes(
     host: HostModel,
     sessionId: String,
@@ -303,7 +316,7 @@ internal suspend fun loadConversationImageBytes(
             val hash = image.ref.blob?.takeIf { it.isNotBlank() }
             if (hash != null) {
                 val key = imageBlobCacheKey(host.id, sessionId, hash)
-                cache.get(key) ?: host.client.blob(sessionId, hash).bytes.also { cache.put(key, it) }
+                cache.get(key) ?: host.client.sessionPicture(sessionId, hash).also { cache.put(key, it) }
             } else if (rawInline != null) {
                 throw IllegalStateException(YuyuStrings.t("Malformed image data"))
             } else {
@@ -318,12 +331,12 @@ internal suspend fun loadConversationImageBytes(
         if (hash != null) {
             val key = imageBlobCacheKey(host.id, sessionId, hash)
             cache.get(key) ?: runCatching {
-                host.client.blob(sessionId, hash).bytes.also { cache.put(key, it) }
+                host.client.sessionPicture(sessionId, hash).also { cache.put(key, it) }
             }.getOrElse { blobErr ->
                 if (att.id.isNotBlank()) {
                     val attKey = attachmentReadCacheKey(host.id, att.id)
                     cache.get(attKey) ?: runCatching {
-                        host.client.readAttachment(att.id).bytes.also { cache.put(attKey, it) }
+                        host.client.attachedPicture(att.id).also { cache.put(attKey, it) }
                     }.getOrElse {
                         fallbackThumb ?: throw blobErr
                     }
@@ -334,7 +347,7 @@ internal suspend fun loadConversationImageBytes(
         } else if (att.id.isNotBlank()) {
             val key = attachmentReadCacheKey(host.id, att.id)
             cache.get(key) ?: runCatching {
-                host.client.readAttachment(att.id).bytes.also { cache.put(key, it) }
+                host.client.attachedPicture(att.id).also { cache.put(key, it) }
             }.getOrElse { err ->
                 fallbackThumb ?: throw err
             }

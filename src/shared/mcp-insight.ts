@@ -28,7 +28,8 @@ export type McpRunState =
   | { state: 'starting' }
   | { state: 'needs-sign-in' }
   | { state: 'by-agent' }
-  | { state: 'error'; reason: string; at: number }
+  /** `held` when it waits for its saved keys to be confirmed, which `reason` says too. */
+  | { state: 'error'; reason: string; at: number; held?: true }
 
 export type McpToolTag = 'read-only' | 'changes' | 'deletes'
 

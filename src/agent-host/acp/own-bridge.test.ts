@@ -18,6 +18,14 @@ const stdio = (name: string, server: string): McpServer => ({
 const OWN = stdio(SERVICE_NAME, SERVICE_BRIDGE_NAME)
 /** A project's own server of the same name, which its bridge asks for by the plain one. */
 const NAMESAKE = stdio(SERVICE_NAME, SERVICE_NAME)
+/** A server that the agent runs itself, which is handed the user's keys for it. */
+const DIRECT: McpServer = {
+  type: 'stdio',
+  name: 'notes',
+  command: 'notes-server',
+  args: ['--api-key', 'fixture-key-0001', 'https://notes.example/fixture-key-0002'],
+  env: [{ name: 'NOTES', value: 'fixture-key-0003' }],
+}
 
 const refusal = (code: number, message: string, data?: unknown): AgentRequestError =>
   new AgentRequestError('agent_error', message, code, data)
@@ -109,15 +117,15 @@ describe('OwnBridge', () => {
     expect(sent).toEqual([[NAMESAKE]])
   })
 
-  it('logs the reason without the token an agent quotes', async () => {
-    const quoted = `Invalid params: mcpServers.0 ${JSON.stringify(OWN)}`
+  it('logs the reason without the token or the keys an agent quotes', async () => {
+    const quoted = `Invalid params: mcpServers ${JSON.stringify([OWN, DIRECT])}`
     const { log, open } = setup([refusal(-32602, quoted), 'opened'])
-    await open()
+    await open([OWN, DIRECT])
     expect(log).toHaveBeenCalledTimes(1)
     const [level, message] = log.mock.calls[0]!
     expect(level).toBe('warn')
-    expect(message).toContain('Invalid params: mcpServers.0')
-    expect(message).not.toContain('session-token')
+    expect(message).toContain('Invalid params: mcpServers')
+    expect(message).not.toMatch(/session-token|fixture-key/)
   })
 })
 

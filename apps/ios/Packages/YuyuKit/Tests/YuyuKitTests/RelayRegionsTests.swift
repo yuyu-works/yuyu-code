@@ -1473,7 +1473,8 @@ private final class TokenAsk: Sendable {
       recorder.reaches.compactMap { if case .relay(let origin, _, _, _) = $0 { origin } else { nil } }
     }
     try await waitFor { await setup.host.prefers.last?["regions"] == ["hk-1", "main"] }
-    #expect(origins() == [hkOrigin])
+    // The host may have the names before the recorder has the reach.
+    try await waitFor { origins() == [hkOrigin] }
 
     // The host is told of the fastest that do not keep failing, and again once the network is another.
     await service.failed(origin: main)

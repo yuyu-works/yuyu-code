@@ -10,8 +10,8 @@ import com.anzhiyu.yuyucode.android.ui.session.imageBlobCacheKey
 import com.anzhiyu.yuyucode.android.ui.session.inferImageMimeType
 import com.anzhiyu.yuyucode.android.ui.session.isImageAttachment
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
-import com.anzhiyu.yuyucode.kit.client.blob
-import com.anzhiyu.yuyucode.kit.client.readAttachment
+import com.anzhiyu.yuyucode.kit.client.attachedPicture
+import com.anzhiyu.yuyucode.kit.client.sessionPicture
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.FilePath
 import kotlinx.coroutines.CancellationException
@@ -352,8 +352,8 @@ internal fun reconcileComposerViewerState(
 }
 
 /**
- * Reads an uploaded composer attachment's full bytes from cache, `attachments.read`, or
- * `sessions.blob` (for attachments restored into the draft from a sent message).
+ * Reads an uploaded composer attachment's full bytes from this device, or else from
+ * the host (its session's for attachments restored into the draft from a sent message).
  */
 internal suspend fun loadHostComposerAttachmentBytes(
     host: HostModel,
@@ -365,7 +365,7 @@ internal suspend fun loadHostComposerAttachmentBytes(
         val key = attachmentReadCacheKey(host.id, attachment.id)
         sessionBlobCache.get(key)?.let { return it }
         try {
-            return host.client.readAttachment(attachment.id).bytes.also { sessionBlobCache.put(key, it) }
+            return host.client.attachedPicture(attachment.id).also { sessionBlobCache.put(key, it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -378,7 +378,7 @@ internal suspend fun loadHostComposerAttachmentBytes(
         val blobKey = imageBlobCacheKey(host.id, sid, hash)
         sessionBlobCache.get(blobKey)?.let { return it }
         try {
-            return host.client.blob(sid, hash).bytes.also { sessionBlobCache.put(blobKey, it) }
+            return host.client.sessionPicture(sid, hash).also { sessionBlobCache.put(blobKey, it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {

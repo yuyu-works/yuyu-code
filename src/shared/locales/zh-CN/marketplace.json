@@ -181,6 +181,7 @@
     },
     "input": {
       "set": "已设置",
+      "held": "待确认",
       "notSet": "未设置",
       "notSetRequired": "未设置 · 必填",
       "asked": "安装时填写",
@@ -258,6 +259,7 @@
       "title": "{{name}} 的密钥",
       "description": "输入新值即可替换这台电脑上保存的值。保密的值不会再显示。",
       "replace": "已设置 · 输入新值替换",
+      "held": "待确认 · 输入新值替换",
       "notSet": "未设置",
       "cleared": "保存后清除",
       "clear": "清除",
@@ -1933,6 +1935,26 @@
       "http": "检查设置里的服务器地址和凭据。",
       "cannot-connect": "确认地址正确，以及这台电脑能连到它。",
       "missing-variable": "在登录 Shell 或设置里填写这个值。"
+    },
+    "heldKeys": {
+      "pill": "密钥待确认",
+      "note": "确认已存的密钥能用于它现在的地址或命令后，智能体才能使用它",
+      "title": {
+        "address": "地址或请求头变了，已保存的密钥暂不使用",
+        "command": "启动命令变了，已保存的密钥暂不使用",
+        "unknown": "密钥还没确认，暂不使用"
+      },
+      "address": "确认密钥（{{names}}）属于下面的地址再使用，{{otherwise}}",
+      "address_web": "如果密钥（{{names}}）属于下面的地址，请到 {{host}} 上的 Kettu 里确认，{{otherwise}}",
+      "addressDaemon": "要使用下面的地址，请重新填写密钥（{{names}}）。",
+      "command": "确认下面的命令可以拿到密钥（{{names}}）再使用，{{otherwise}}",
+      "command_web": "如果下面的命令可以拿到密钥（{{names}}），请到 {{host}} 上的 Kettu 里确认，{{otherwise}}",
+      "commandDaemon": "要使用下面的命令，请重新填写密钥（{{names}}）。",
+      "change": "否则请修改密钥。",
+      "uninstall": "否则请卸载这个服务器。",
+      "ownDaemon": "这些密钥直接写在服务器的设置里：请先在那里删掉并保存，再重新加上。",
+      "given": "之前用于 {{given}}",
+      "confirm": "使用已存的密钥"
     },
     "page": {
       "running": "正在运行",

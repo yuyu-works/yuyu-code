@@ -173,6 +173,7 @@ enum McpWords {
     case .connected?: return String(localized: "Connected")
     case .needsSignIn?: return String(localized: "Needs sign-in")
     case .projectOnly?: return String(localized: "Only works in a project folder")
+    case .keysHeld?: return keysHeld
     case .error(let reason, let step, let seconds, let status, let detail)?:
       let host = spec.url.flatMap { URL(string: $0)?.host() } ?? ""
       switch reason {
@@ -190,6 +191,12 @@ enum McpWords {
       }
     case nil: return String(localized: "Idle")
     }
+  }
+
+  /// A server whose saved keys wait to be confirmed, and where its user does it.
+  static var keysHeld: String { String(localized: "Keys not confirmed", table: "Yuyu") }
+  static func keysHeldNote(_ host: HostModel) -> String {
+    String(localized: "Agents can use it once you confirm its saved keys on \(host.displayName).", table: "Yuyu")
   }
 
   /// What to do about a failed check.

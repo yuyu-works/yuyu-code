@@ -293,8 +293,7 @@ export struct WorkLine {
   }
 
   private requestEntryAssets(entry: ThreadEntry): void {
-    if (!this.online) return;
-    if (entry.tool?.digested === true) {
+    if (this.online && entry.tool?.digested === true) {
       this.onHydrateEntry(entry.id);
     }
     const blobs = entry.tool?.imageBlobs ?? [];
@@ -517,7 +516,7 @@ export struct WorkLine {
           Text(this.language === 'zh-CN' ? '正在加载图片…' : 'Loading image…')
             .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.threadMuted);
         }.padding(8).borderRadius(8).backgroundColor(this.palette.card)
-          .onAppear((): void => { if (this.online) this.onEnsureBlob(ref.hash); });
+          .onAppear((): void => this.onEnsureBlob(ref.hash));
       }, (ref: ImageBlobRef): string => ref.hash);
       if (this.nonDuplicateToolRefs(entry).length > 0) {
         ThreadCarriedRefsView({

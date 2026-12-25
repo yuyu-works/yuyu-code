@@ -5757,6 +5757,8 @@
       "unconfirmedKey": {
         "title": "The address changed, so the saved key is not used",
         "detail": "Use it only if the key belongs to the address below. Otherwise change the key.",
+        "detail_web": "If the key belongs to the address below, confirm it in Kettu on {{host}}. Otherwise change the key.",
+        "detailDaemon": "To use the address below, change the key.",
         "confirm": "Use saved key"
       },
       "connection": {

@@ -17,7 +17,7 @@ import type { MarkdownBlock, MarkdownSpan, MediaItem } from '@yuyu/kit';
 import { SIDE_INSET_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import { resolveMediaSwipeDelta } from '../state/AttachmentPreview';
-import { linkIconCacheRoot } from '../state/DeviceCacheStore';
+import { deviceCache, linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { readOrientation, writeOrientation } from '../state/MainWindow';
 import { MEDIA_CONTROLS_TOP, mediaVideoBox } from '../state/MediaViewerLayout';
 import {
@@ -587,8 +587,15 @@ export struct MediaViewerSheet {
     if (!force && existing !== undefined && (existing.status === 'ready' || existing.status === 'loading')) {
       return;
     }
-    this.setSlotState(item.sourceKey, { status: 'loading' });
+    this.setSlotState(item.sourceKey, { status: 'loading', dataUrl: item.mediaKind === 'image' ? item.thumb ?? item.dataUrl : undefined });
     try {
+      if (item.attachmentId !== undefined) {
+        // A restored draft has only the thumbnail at hand, but this device may have kept the original.
+        const kept = await deviceCache()?.pictures?.attached(item.attachmentId);
+        if (!this.alive) return;
+        this.setSlotState(item.sourceKey, { status: 'ready', dataUrl: kept ?? item.dataUrl, size: item.size });
+        return;
+      }
       if (item.dataUrl !== undefined && item.dataUrl.length > 0 && item.mediaKind === 'image') {
         this.setSlotState(item.sourceKey, {
           status: 'ready',
@@ -768,7 +775,8 @@ export struct MediaViewerSheet {
         ForEach(
           [this.currentItem() as MediaItem],
           (item: MediaItem) => {
-            if (this.slotStateOf(item.sourceKey).status === 'loading') {
+            if (this.slotStateOf(item.sourceKey).status === 'loading' &&
+              this.slotStateOf(item.sourceKey).dataUrl === undefined) {
               Column({ space: 10 }) {
                 TurnDots({ phase: 'read', color: VIEWER_MUTED, dotGridSize: 22 });
               }

@@ -702,14 +702,19 @@ function heldChanges(server: SessionMcpServer) {
     : null
 }
 
+/** Whether a server waits for its user: to sign in, or to confirm its saved keys. */
+function needsUser(state: McpRunState): boolean {
+  return state.state === 'needs-sign-in' || (state.state === 'error' && state.held === true)
+}
+
 /** Highest-severity attention tone across active session servers, or null when all are healthy. */
 function mcpAttentionTone(servers: readonly SessionMcpServer[] | null): 'error' | 'warn' | null {
   if (!servers) return null
   let warn = false
   for (const server of servers) {
     if (server.off) continue
-    if (server.state.state === 'error') return 'error'
-    if (server.state.state === 'needs-sign-in' || heldChanges(server) !== null) {
+    if (server.state.state === 'error' && !server.state.held) return 'error'
+    if (needsUser(server.state) || heldChanges(server) !== null) {
       warn = true
     }
   }
@@ -911,10 +916,10 @@ function McpServerRow({
         .join(' · ')
   const tone = server.off
     ? 'off'
-    : state.state === 'error'
-      ? 'error'
-      : state.state === 'needs-sign-in'
-        ? 'warn'
+    : needsUser(state)
+      ? 'warn'
+      : state.state === 'error'
+        ? 'error'
         : state.state === 'running'
           ? 'on'
           : 'idle'
@@ -972,9 +977,9 @@ function McpServerRow({
         <button type="button" className="kettu-ctx__mcp-act" data-tone="warn" onClick={review}>
           {t('usage.mcp.review')}
         </button>
-      ) : state.state === 'needs-sign-in' && !server.project ? (
+      ) : needsUser(state) && !server.project ? (
         <button type="button" className="kettu-ctx__mcp-act" onClick={open}>
-          {t('usage.mcp.signIn')}
+          {t(state.state === 'error' ? 'usage.mcp.review' : 'usage.mcp.signIn')}
         </button>
       ) : (
         <DropdownMenu>

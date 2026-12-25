@@ -486,7 +486,8 @@ function HostInstalledView({
           (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected')
         const specKey = lacksSpecKey(server)
         const unset = unsetInput(server.spec, marketKeys?.[server.id])
-        if (specKey || unset) {
+        const keysHeld = check?.state === 'error' && check.held === true
+        if (keysHeld || specKey || unset) {
           candidates.push({
             itemKey: `mcp:${server.id}`,
             kind: 'mcp',
@@ -497,14 +498,18 @@ function HostInstalledView({
               title: server.title,
               shortKind: 'setup',
               marker: t(
-                specKey || unset === 'key'
-                  ? 'marketplace:redesign.installed.keyMissing'
-                  : 'marketplace:redesign.installed.needsSetup',
+                keysHeld
+                  ? 'marketplace:mcp.heldKeys.pill'
+                  : specKey || unset === 'key'
+                    ? 'marketplace:redesign.installed.keyMissing'
+                    : 'marketplace:redesign.installed.needsSetup',
               ),
               note: t(
-                specKey
-                  ? 'marketplace:redesign.installed.keyMissingNote'
-                  : 'marketplace:redesign.installed.inputMissingNote',
+                keysHeld
+                  ? 'marketplace:mcp.heldKeys.note'
+                  : specKey
+                    ? 'marketplace:redesign.installed.keyMissingNote'
+                    : 'marketplace:redesign.installed.inputMissingNote',
               ),
               action: null,
               onOpen: openServer,

@@ -595,6 +595,12 @@ export interface LiveSessionUpdate {
   attachment?: AttachmentRecord;
   heldAttachments?: string[];
   removedSessionId?: string;
+  /** The sessions this event or answer says are deleted for good. */
+  removedSessionIds?: string[];
+  /** Sessions explicitly removed by an incremental `sessions.list` response. */
+  sessionListRemovedIds?: string[];
+  /** Every session in the host's list, those no list here shows included. */
+  listedSessionIds?: string[];
   ack?: LiveSessionAck;
   error?: LiveSessionError;
   resyncSessionId?: string;
@@ -1448,6 +1454,11 @@ function normalizeBase64(raw: string): string {
   return cleaned + '='.repeat(4 - rem);
 }
 
+function thumbSource(attachment: WireObject | undefined): string | undefined {
+  const thumb = text(attachment?.thumb);
+  return thumb.length <= 12000100 && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(thumb) ? thumb : undefined;
+}
+
 function imageBlobRefs(value: unknown): ImageBlobRef[] {
   if (!Array.isArray(value)) return [];
   const refs: ImageBlobRef[] = [];
@@ -1462,7 +1473,8 @@ function imageBlobRefs(value: unknown): ImageBlobRef[] {
       const mimeType = text(att?.mimeType) || 'image/png';
       if (blob.length > 0 && mimeType.startsWith('image/') && !seen.has(blob)) {
         seen.add(blob);
-        refs.push({ hash: blob, mimeType });
+        const thumb = thumbSource(att);
+        refs.push(thumb === undefined ? { hash: blob, mimeType } : { hash: blob, mimeType, thumb });
       }
       continue;
     }
@@ -1513,8 +1525,8 @@ function imageSources(value: unknown): string[] {
     const part = optionalObject(item);
     const ref = part?.type === 'ref' ? optionalObject(part.ref) : part;
     if (ref?.kind === 'attachment') {
-      const thumb = text(optionalObject(ref.attachment)?.thumb);
-      if (thumb.length <= 12000100 && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(thumb)) images.push(thumb);
+      const thumb = thumbSource(optionalObject(ref.attachment));
+      if (thumb !== undefined) images.push(thumb);
       continue;
     }
     if (ref === undefined || (ref.kind ?? ref.type) !== 'image') continue;
@@ -4539,7 +4551,9 @@ export class LiveSessions {
         const taskId = text(event.taskId);
         if (taskId.length === 0) return {};
         const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);
-        return dropped ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions } : { taskRemovedId: taskId };
+        return dropped.length > 0
+          ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions, removedSessionIds: dropped }
+          : { taskRemovedId: taskId };
       }
       if (event.type === 'session.summary' || event.type === 'session.removed') {
         const evRev = optionalNumber(event.rev);
@@ -4562,6 +4576,7 @@ export class LiveSessions {
             botSessions: lists.botSessions,
             taskSessions: lists.taskSessions,
             removedSessionId,
+            removedSessionIds: [removedSessionId],
           };
         }
         const summary = object(event.summary);
@@ -4993,7 +5008,9 @@ export class LiveSessions {
       const tasks = parseTaskList(result, this.hostId, this.hostName);
       const liveIds = new Set(tasks.map((t: TaskSummary): string => t.id));
       const dropped = this.dropTaskStepSessions((taskId: string): boolean => !liveIds.has(taskId));
-      return dropped ? { tasks, taskSessions: this.partitionedLists().taskSessions } : { tasks };
+      return dropped.length > 0
+        ? { tasks, taskSessions: this.partitionedLists().taskSessions, removedSessionIds: dropped }
+        : { tasks };
     }
     if (request.method === 'tasks.get' || request.method === 'tasks.update' ||
       request.method === 'tasks.start' || request.method === 'tasks.review' ||
@@ -5039,7 +5056,9 @@ export class LiveSessions {
       const taskId = text(request.params?.taskId);
       if (taskId.length === 0) return {};
       const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);
-      return dropped ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions } : { taskRemovedId: taskId };
+      return dropped.length > 0
+        ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions, removedSessionIds: dropped }
+        : { taskRemovedId: taskId };
     }
     if (request.method === 'tasks.sessions') {
       for (const value of array(result ?? [])) {
@@ -5391,12 +5410,16 @@ export class LiveSessions {
       this.summaries = summaries;
       this.latestListId = request.id;
       const lists = this.partitionedLists();
+      const sessionListRemovedIds = !Array.isArray(result) && !object(result).full
+        ? array(object(result).removed ?? []).map(identifier) : undefined;
       return {
         sessions: lists.topLevel,
         subSessions: lists.subSessions,
         archivedSessions: lists.archivedSessions,
         botSessions: lists.botSessions,
         taskSessions: lists.taskSessions,
+        listedSessionIds: Array.from(summaries.keys()),
+        ...(sessionListRemovedIds === undefined ? {} : { sessionListRemovedIds }),
       };
     }
     if (request.method === 'agents.list') {
@@ -5909,16 +5932,17 @@ export class LiveSessions {
     return false;
   }
 
-  private dropTaskStepSessions(shouldDrop: (taskId: string) => boolean): boolean {
-    let changed = false;
+  /** The ids of the sessions that went with their tasks. */
+  private dropTaskStepSessions(shouldDrop: (taskId: string) => boolean): string[] {
+    const dropped: string[] = [];
     for (const [id, raw] of this.summaries.entries()) {
       const taskRef = parseSessionTaskRef(raw.task);
       if (taskRef !== undefined && shouldDrop(taskRef.taskId)) {
         this.summaries.delete(id);
-        changed = true;
+        dropped.push(id);
       }
     }
-    return changed;
+    return dropped;
   }
 
   private partitionedLists(): {

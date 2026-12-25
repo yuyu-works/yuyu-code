@@ -367,6 +367,9 @@ sealed class McpCheck {
     data object NeedsSignIn : McpCheck()
     data object ProjectOnly : McpCheck()
 
+    /** Its saved keys were given for another address or command: the computer asks before it uses them. */
+    data object KeysHeld : McpCheck()
+
     /**
      * `reason`: `command-not-found`、`exited`、`timeout`、`http`、`cannot-connect`、`missing-variable` 等；
      * `step`: `start`、`initialize` 或 `tools`。
@@ -386,7 +389,7 @@ sealed class McpCheck {
             if (check is NeedsSignIn && connection is MarketConnection.Connected) return null
             if (oauth && connection != null) {
                 if (connection is MarketConnection.Connected) return check
-                if (check is Error) return check
+                if (check is Error || check is KeysHeld) return check
                 return NeedsSignIn
             }
             return check
@@ -409,6 +412,11 @@ private object McpCheckSerializer : KSerializer<McpCheck> {
             }
             McpCheck.NeedsSignIn -> buildJsonObject { put("state", "needs-sign-in") }
             McpCheck.ProjectOnly -> buildJsonObject { put("state", "project-only") }
+            McpCheck.KeysHeld -> buildJsonObject {
+                put("state", "error")
+                put("reason", "missing-variable")
+                put("held", true)
+            }
             is McpCheck.Error -> buildJsonObject {
                 put("state", "error")
                 put("reason", value.reason)
@@ -424,7 +432,9 @@ private object McpCheckSerializer : KSerializer<McpCheck> {
     override fun deserialize(decoder: Decoder): McpCheck {
         val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("McpCheck 仅支持 JSON 解码")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: throw SerializationException("McpCheck 必须是 JSON 对象")
-        return when (obj.str("state")) {
+        val state = obj.str("state")
+        if (state == "error" && obj.bool("held") == true) return McpCheck.KeysHeld
+        return when (state) {
             "checking" -> McpCheck.Checking
             "connected" -> McpCheck.Connected(
                 tools = obj.int("tools") ?: 0,

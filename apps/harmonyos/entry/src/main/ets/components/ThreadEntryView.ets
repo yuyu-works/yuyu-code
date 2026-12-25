@@ -8,6 +8,7 @@ import {
   isKettuInlineEvent,
   isPlanApproval,
   kettuEventOf,
+  mediaBlobSourceKey,
   mediaCarriedSourceKey,
   stepCheckDataOf,
   stepTime,
@@ -116,6 +117,12 @@ import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { GenUiCard, WorkflowSuggestionCard } from './WorkflowGenUiCards';
 
+interface ShownImage {
+  source: string;
+  /** The picture whose original is still on its way. */
+  waiting?: ImageBlobRef;
+}
+
 @Component
 export struct ThreadEntryView {
   @Prop row: ConversationRow;
@@ -171,12 +178,17 @@ export struct ThreadEntryView {
     }
   }
 
-  private resolvedImages(): string[] {
-    const out: string[] = (this.row.entries[0]?.images ?? []).slice();
+  /** The pictures in their order, each as its thumbnail until the original is here. */
+  private shownImages(): ShownImage[] {
     const blobs = this.row.entries[0]?.imageBlobs ?? [];
+    const out: ShownImage[] = (this.row.entries[0]?.images ?? [])
+      .filter((source: string): boolean => !blobs.some((it: ImageBlobRef): boolean => it.thumb === source))
+      .map((source: string): ShownImage => ({ source }));
     for (let i = 0; i < blobs.length; i++) {
-      const url = this.blobUrls[`${this.sessionId}:${blobs[i].hash}`];
-      if (url !== undefined && url.length > 0) out.push(url);
+      const url = this.blobUrls[`${this.sessionId}:${blobs[i].hash}`] ?? '';
+      const thumb = blobs[i].thumb ?? '';
+      if (url.length > 0) out.push({ source: url });
+      else if (thumb.length > 0) out.push({ source: thumb, waiting: blobs[i] });
     }
     return out;
   }
@@ -185,7 +197,7 @@ export struct ThreadEntryView {
     const blobs = this.row.entries[0]?.imageBlobs ?? [];
     const out: ImageBlobRef[] = [];
     for (let i = 0; i < blobs.length; i++) {
-      if (this.blobUrls[`${this.sessionId}:${blobs[i].hash}`] === undefined) {
+      if (this.blobUrls[`${this.sessionId}:${blobs[i].hash}`] === undefined && (blobs[i].thumb ?? '').length === 0) {
         out.push(blobs[i]);
       }
     }
@@ -229,13 +241,26 @@ export struct ThreadEntryView {
 
   @Builder
   private Images() {
-    ForEach(this.resolvedImages(), (source: string, index: number) => {
-      Image(source)
+    ForEach(this.shownImages(), (image: ShownImage, index: number) => {
+      Image(image.source)
         .constraintSize({ maxHeight: 260 })
         .objectFit(ImageFit.Contain)
         .borderRadius(8)
+        .onAppear((): void => { if (image.waiting !== undefined) this.onEnsureBlob(image.waiting.hash); })
         .onClick((): void => {
-          if (this.onOpenMedia !== undefined) {
+          if (image.waiting !== undefined) {
+            this.onOpenMedia?.({
+              sourceKey: mediaBlobSourceKey(this.sessionId, image.waiting.hash),
+              canonicalKey: canonicalMediaFileKey(`${this.sessionId}:${image.waiting.hash}`),
+              sourceKind: 'blob',
+              mediaKind: 'image',
+              name: `image-${index + 1}.png`,
+              sessionId: this.sessionId,
+              blobHash: image.waiting.hash,
+              mimeType: image.waiting.mimeType,
+              thumb: image.waiting.thumb,
+            });
+          } else if (this.onOpenMedia !== undefined) {
             const key = `${this.sessionId}/${this.row.entries[0]?.id ?? 'img'}#${index}`;
             this.onOpenMedia({
               sourceKey: mediaCarriedSourceKey(key),
@@ -244,12 +269,12 @@ export struct ThreadEntryView {
               mediaKind: 'image',
               name: `image-${index + 1}.png`,
               sessionId: this.sessionId,
-              dataUrl: source,
+              dataUrl: image.source,
               carriedKey: key,
             });
           }
         });
-    }, (_source: string, index: number): string => `${this.blobsRevision}:${index}`);
+    }, (image: ShownImage, index: number): string => `${this.blobsRevision}:${index}:${image.waiting?.hash ?? ''}`);
     ForEach(this.pendingBlobs(), (ref: ImageBlobRef) => {
       Row({ space: 6 }) {
         TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
