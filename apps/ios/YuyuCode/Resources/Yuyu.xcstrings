@@ -15968,6 +15968,50 @@
           }
         }
       }
+    },
+    "Generation only": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只算生成"
+          }
+        }
+      }
+    },
+    "Average first token": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平均等首 token"
+          }
+        }
+      }
+    },
+    "%@ s · %lld request": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 秒 · %2$lld 次请求"
+          }
+        }
+      }
+    },
+    "%@ s · %lld requests": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 秒 · %2$lld 次请求"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
