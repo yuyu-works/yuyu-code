@@ -6488,6 +6488,7 @@
     },
     "cache": {
       "catalogName": "按需迁移器缓存",
+      "cachedTitle": "迁移工具 v{{version}}（{{size}}）",
       "sha256Verified": "SHA-256 已校验",
       "cachedDescription": "按需下载并在执行前经 SHA-256 严格校验，迁移完成后自动清理。",
       "emptyTitle": "暂无本地缓存",

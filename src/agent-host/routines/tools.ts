@@ -7,7 +7,14 @@ import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { BotGrantLevel } from '@shared/bots'
 import { CONTROL_WAIT_MS } from '@shared/control'
+import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
 import { modelHasNoLevels } from '@shared/effort'
+import {
+  formatEffortChoiceLabel,
+  formatModelAndEffortLabels,
+  formatModelChoiceLabel,
+  type ModelChoiceProvider,
+} from '@shared/model-choice-label'
 import {
   isWorkflowPermissionMode,
   WORKFLOW_PERMISSION_MODES,
@@ -353,6 +360,8 @@ export interface RoutineToolsDeps {
   agents(): readonly AgentStatus[]
   /** The agent's effective options (including bound Model API providers); null before a read. */
   agentOptions(agentId: AgentId): AgentOptions | null
+  /** Model API providers known on this host, used to resolve display names even when unbound. */
+  providers?(): readonly ModelChoiceProvider[]
   /**
    * Whether native cached options exist for `agentId`, independent of custom provider models
    * merged into `agentOptions`. Used to avoid skipping official option probes when custom
@@ -999,24 +1008,40 @@ export class RoutineTools {
     options: readonly RoutineOption[],
   ): { model: string | null; effort: string | null } {
     const cached = this.deps.agentOptions(agentId)
+    const providers = this.deps.providers?.() ?? []
     const values = new Map(options.map((o) => [o.id, o.value]))
-    const named = (option: ConfigOption | undefined): string | null => {
-      const value = option ? values.get(option.id) : undefined
-      if (typeof value !== 'string') return null
-      return option!.choices?.find((choice) => choice.value === value)?.name ?? value
-    }
     const model = modelOption(cached)
-    const modelValue = model ? values.get(model.id) : undefined
+    const rawModel =
+      (model ? values.get(model.id) : undefined) ??
+      values.get('model') ??
+      options.find(
+        (o) => typeof o.value === 'string' && decodeProviderModelChoice(o.value) !== null,
+      )?.value
+    const modelValue = typeof rawModel === 'string' ? rawModel : null
     const level =
-      typeof modelValue === 'string' && modelHasNoLevels(cached?.noLevels, modelValue)
+      modelValue !== null && modelHasNoLevels(cached?.noLevels, modelValue)
         ? undefined
         : [
-            ...(typeof modelValue === 'string' && cached?.levels[modelValue]
+            ...(modelValue !== null && cached?.levels[modelValue]
               ? [cached.levels[modelValue]]
               : []),
             ...(cached?.config.filter((o) => o.category === 'thought_level') ?? []),
           ].find((o) => values.has(o.id))
-    return { model: named(model), effort: named(level) }
+    const fallbackEffortId = providerEffortOptionId(harnessOf(agentId))
+    const rawEffort =
+      modelValue !== null && modelHasNoLevels(cached?.noLevels, modelValue)
+        ? undefined
+        : ((level ? values.get(level.id) : undefined) ??
+          (fallbackEffortId ? values.get(fallbackEffortId) : undefined) ??
+          values.get('thought_level'))
+    const effortValue = typeof rawEffort === 'string' ? rawEffort : null
+    return formatModelAndEffortLabels({
+      agentId,
+      model: modelValue,
+      effort: effortValue,
+      options: cached,
+      providers,
+    })
   }
 
   private cardOf(
@@ -1036,22 +1061,25 @@ export class RoutineTools {
     const effectiveAgentId = bot && routine.inheritBotAgent ? bot.agentId : routine.agentId
     const names = this.optionNames(effectiveAgentId, routine.options)
     const cached = this.deps.agentOptions(effectiveAgentId)
-    const modelOptId = modelOption(cached)?.id ?? 'model'
-    const effortOptId =
-      (bot?.model ? cached?.levels[bot.model]?.id : undefined) ??
-      cached?.config.find((o) => o.category === 'thought_level')?.id ??
-      'thought_level'
+    const providers = this.deps.providers?.() ?? []
     const model =
       inherits && names.model === null && bot?.model
-        ? (this.optionNames(effectiveAgentId, [{ id: modelOptId, value: bot.model }]).model ??
-          bot.model)
+        ? formatModelChoiceLabel({
+            agentId: effectiveAgentId,
+            model: bot.model,
+            options: cached,
+            providers,
+          })
         : names.model
     const effort =
       inherits && names.effort === null && bot?.effort
-        ? (this.optionNames(effectiveAgentId, [
-            ...(bot.model ? [{ id: modelOptId, value: bot.model }] : []),
-            { id: effortOptId, value: bot.effort },
-          ]).effort ?? bot.effort)
+        ? formatEffortChoiceLabel({
+            agentId: effectiveAgentId,
+            model: bot.model,
+            effort: bot.effort,
+            options: cached,
+            providers,
+          })
         : names.effort
     return {
       name: routine.name,

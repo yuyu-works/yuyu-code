@@ -25,6 +25,7 @@ import {
   type BotGrant,
   type BotLimits,
 } from '@shared/bots'
+import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import type { BotChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
@@ -35,6 +36,8 @@ import { emitAppEvent } from '@renderer/app/events'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore, useResolveHostLabel } from '@renderer/stores/hosts'
@@ -84,6 +87,8 @@ function BotChangeCard({
   const { t } = useTranslation(['bots', 'session'])
   const { answering, error, away, send } = useAnswering(sessionId)
   const { hostId, name: sessionHostName } = useSessionHost(sessionId)
+  const optionsByAgent = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers } = useHostModelProviders(hostId)
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
   const resolveHostName = useResolveHostLabel(hostId)
   const proposerBot = useBotsStore((s) =>
@@ -120,10 +125,18 @@ function BotChangeCard({
   const proposerName = proposerBot?.name ?? entry.proposer?.botName ?? asker
   const homeHostLabel = sessionHostName ?? selfName ?? t('bots:thisComputer')
   const limits = entry.bot.limits ?? DEFAULT_BOT_LIMITS
-  const agentLabel = (fields: Entry['bot']): string =>
-    [agentName(fields.agentId, hostId), fields.model, formatEffort(fields.effort)]
+  const agentLabel = (fields: Entry['bot']): string => {
+    const labels = formatModelAndEffortLabels({
+      agentId: fields.agentId,
+      model: fields.model,
+      effort: fields.effort,
+      options: optionsByAgent[fields.agentId],
+      providers,
+    })
+    return [agentName(fields.agentId, hostId), labels.model, formatEffort(labels.effort)]
       .filter(Boolean)
       .join(' · ')
+  }
   const grantLabel = (grant: BotGrant): string =>
     `${grantName(grant, homeHostLabel, resolveHostName)} · ${levelName(grant, t)}`
   const limitsLabel = (value: BotLimits): string => {

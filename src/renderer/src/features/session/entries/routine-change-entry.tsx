@@ -12,6 +12,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import { WORKING_RUNS } from '@shared/routines'
 import type { RoutineAction, RoutineCardFields, RoutineChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -25,6 +26,8 @@ import { botKey, host } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
@@ -107,6 +110,8 @@ function useWords(hostId: string | null) {
   const { t: tr } = useTranslation('routines')
   const projects = useProjectsStore((s) => s.projects)
   const botsById = useBotsStore((s) => s.byId)
+  const optionsByAgent = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers } = useHostModelProviders(hostId)
   const botDisplay = (routine: RoutineCardFields): { label: string; name: string } | null => {
     if (!routine.botId) return null
     const live = botsById[botKey(hostId, routine.botId)]
@@ -130,10 +135,18 @@ function useWords(hostId: string | null) {
         const path = onHost(hostId, routine.projectPath)
         return findProjectForPath(projects, path)?.name ?? basename(routine.projectPath)
       }
-      case 'agent':
-        return [agentName(routine.agentId, hostId), routine.model, routine.effort]
+      case 'agent': {
+        const labels = formatModelAndEffortLabels({
+          agentId: routine.agentId,
+          model: routine.model,
+          effort: routine.effort,
+          options: optionsByAgent[routine.agentId],
+          providers,
+        })
+        return [agentName(routine.agentId, hostId), labels.model, labels.effort]
           .filter(Boolean)
           .join(' · ')
+      }
       case 'scope':
         return `${tr(`permission.level.${routine.scope.level}.name`)} · ${
           routine.scope.web ? t('routineChange.web') : t('routineChange.noWeb')

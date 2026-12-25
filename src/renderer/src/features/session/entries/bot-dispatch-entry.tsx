@@ -26,6 +26,9 @@ import { SourceKindBadge } from '@renderer/features/bots/source-kind-badge'
 import { botHost, errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { formatModelChoiceLabel } from '@shared/model-choice-label'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -58,6 +61,10 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   const namesHosts = useNamesHosts()
   const workSessionId = entry?.sessionId ?? null
   const workHostId = entry ? (entry.targetHostId ?? botHome) : null
+  const workOptions = useAgentOptionsStore((s) =>
+    entry ? optionsOn(s, workHostId)[entry.agentId] : undefined,
+  )
+  const { providers: workProviders } = useHostModelProviders(workHostId)
   const workSummary = useSessionsStore((s) => (workSessionId ? s.byId[workSessionId] : undefined))
   const workConfig = useThreadsStore((s) =>
     workSessionId ? s.replicas[workSessionId]?.state?.session.config : undefined,
@@ -73,6 +80,12 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   if (!entry) return null
   const showHost = namesHosts || entry.targetHostId !== null
   const botName = bot?.name ?? t('work.botFallback')
+  const modelLabel = formatModelChoiceLabel({
+    agentId: entry.agentId,
+    model: entry.model,
+    options: workOptions,
+    providers: workProviders,
+  })
   const effectiveEffort = resolveSessionEffectiveEffortLabel({
     summaryEffort: workSummary?.effort,
     config: workConfig,
@@ -150,7 +163,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
             <span className="ks-botsep">·</span>
             <span className="ks-botrow__shrink">
               {agentName(entry.agentId, entry.targetHostId)}
-              {entry.model ? ` · ${entry.model}` : ''}
+              {modelLabel ? ` · ${modelLabel}` : ''}
               {effectiveEffort ? ` · ${effectiveEffort}` : ''}
             </span>
             {entry.branch && (

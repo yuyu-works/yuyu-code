@@ -417,7 +417,7 @@
     "roleLabel": "角色引用",
     "rolePlaceholder": "可选角色名，如 reviewer",
     "mcpToolsLabel": "MCP 服务器",
-    "mcpPlaceholder": "服务器名或 kettu:… 标识",
+    "mcpPlaceholder": "服务器名",
     "skillsToolsLabel": "技能",
     "skillsPlaceholder": "技能名或目录标识",
     "addTag": "添加",

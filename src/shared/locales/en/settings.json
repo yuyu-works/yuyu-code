@@ -6607,6 +6607,7 @@
     },
     "cache": {
       "catalogName": "On-demand migrator cache",
+      "cachedTitle": "Migration tool v{{version}} ({{size}})",
       "sha256Verified": "SHA-256 verified",
       "cachedDescription": "Downloaded on demand and verified before execution. Automatically cleared after migration finishes.",
       "emptyTitle": "No cached migrator",

@@ -61,6 +61,7 @@ import { outcomeTitle } from '@renderer/features/tasks/model'
 import { cn } from '@renderer/lib/utils'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
@@ -356,6 +357,7 @@ export function WorkflowBlueprint({
     [otherHosts],
   )
 
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const resolveDisplayNames = useCallback(
     (spec: EffectiveStepSpec) => {
       if (!spec.agentId) return { agent: null, model: null, effort: null, effectiveHostId: hostId }
@@ -371,11 +373,16 @@ export function WorkflowBlueprint({
         effectiveHostId === null
           ? localAgentOptions[spec.agentId]
           : remoteAgentOptions[effectiveHostId]?.[spec.agentId]
-      const names = pickNames(entry, {
-        agentId: spec.agentId,
-        model: spec.model,
-        effort: spec.effort,
-      })
+      const hostProviders = hostProviderStateOf(providersByHost, effectiveHostId)?.providers ?? []
+      const names = pickNames(
+        entry,
+        {
+          agentId: spec.agentId,
+          model: spec.model,
+          effort: spec.effort,
+        },
+        hostProviders,
+      )
       return {
         agent: agentName(spec.agentId, effectiveHostId),
         model: names.model,
@@ -383,7 +390,7 @@ export function WorkflowBlueprint({
         effectiveHostId,
       }
     },
-    [hostId, otherHosts, localAgentOptions, remoteAgentOptions],
+    [hostId, otherHosts, localAgentOptions, remoteAgentOptions, providersByHost],
   )
 
   const selectedStep = selectedStepId ? (stepById.get(selectedStepId) ?? null) : null

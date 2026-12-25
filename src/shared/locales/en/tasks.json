@@ -429,7 +429,7 @@
     "roleLabel": "Role reference",
     "rolePlaceholder": "Optional role name, e.g. reviewer",
     "mcpToolsLabel": "MCP servers",
-    "mcpPlaceholder": "Server name or kettu:… id",
+    "mcpPlaceholder": "Server name",
     "skillsToolsLabel": "Skills",
     "skillsPlaceholder": "Skill name or catalog id",
     "addTag": "Add",

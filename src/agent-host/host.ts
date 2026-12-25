@@ -2174,6 +2174,7 @@ export class AgentHost {
       runNow: (routineId) => this.routines.runNow(routineId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
+      providers: () => this.providers.list(),
       hasRawOptions: (agentId) => this.agentOptions.get(agentId) !== null,
       optionsStale: (agentId) =>
         this.agentProviders?.isOfficialDisabled(agentId)

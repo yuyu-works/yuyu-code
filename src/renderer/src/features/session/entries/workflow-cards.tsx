@@ -8,6 +8,7 @@ import {
   type PickCheck,
   type ReportCheck,
 } from '@shared/workflow'
+import { formatProviderChoicesInText } from '@shared/model-choice-label'
 import type { AgentId, ToolEntry } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
@@ -20,6 +21,7 @@ import { hostWords } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry } from '@renderer/stores/threads'
@@ -317,6 +319,7 @@ function PickCard({
   const { hostId, task } = useCaller(sessionId)
   const { nameOf } = useStepText(task)
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers } = useHostModelProviders(hostId)
   const steps = [...new Set(call.picks.map((p) => p.step))]
   return (
     <CardShell tone={call.accepted ? 'good' : 'bad'}>
@@ -327,16 +330,23 @@ function PickCard({
       />
       {call.picks.map((pick, i) => {
         const agentId = pick.agent as AgentId
-        const names = pickNames(options[agentId], {
-          agentId,
-          model: pick.model,
-          effort: pick.effort,
-        })
+        const names = pickNames(
+          options[agentId],
+          {
+            agentId,
+            model: pick.model,
+            effort: pick.effort,
+          },
+          providers,
+        )
         const who = agentName(agentId, hostId)
         const lines = call.checks?.find((c) => c.step === pick.step)?.lines
         const label = (line: CheckLine<PickCheck>): string => {
           if (!line.ok && line.detail) {
-            return hostWords(line.detail, line.errorCode, line.errorParams)
+            return formatProviderChoicesInText(
+              hostWords(line.detail, line.errorCode, line.errorParams),
+              providers,
+            )
           }
           switch (line.check) {
             case 'step':

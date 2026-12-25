@@ -101,6 +101,7 @@ import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import {
@@ -2506,7 +2507,12 @@ function TaskDetail({
   const sender = request.source.kind === 'handoff' ? resolvedSource.name : null
   const targetHostId = hostOfPath(onHost(request.targetHostId, request.projectPath))
   const { providers: targetHostProviders } = useHostModelProviders(targetHostId)
-  const requestModelLabel = formatBotModelDisplay(request.model, targetHostProviders)
+  const targetHostOptions = useAgentOptionsStore((s) => optionsOn(s, targetHostId)[request.agentId])
+  const requestModelLabel = formatBotModelDisplay(
+    request.model,
+    targetHostProviders,
+    targetHostOptions,
+  )
   const workSummary = useSessionsStore((s) =>
     request.sessionId ? s.byId[request.sessionId] : undefined,
   )
