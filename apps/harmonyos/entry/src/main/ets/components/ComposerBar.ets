@@ -15,7 +15,10 @@ import {
   acceptedSuggestionText,
   activeChoice,
   activeSpeed,
+  cancelPendingConfigValue,
   canDisplaySuggestion,
+  choiceForValue,
+  choiceNameForValue,
   composerControls,
   extractComposerLinkChips,
   filterSlashCommands,
@@ -38,6 +41,7 @@ import type {
   ContentRefItem,
   HostSummary,
   MentionQuery,
+  PendingConfigWait,
   PromptSuggestionVisibilityInput,
   QueuedMessage,
   QueueMoveOutcome,
@@ -57,7 +61,9 @@ import type { DraftTile } from '../state/AttachmentDraft';
 import { visibleHeldCards } from '../state/DraftTypes';
 import type { HostMobileDevice, HostTerminalInfo } from '../state/LiveSessions';
 import {
+  cancelModeSwitchText,
   handingOverToText,
+  modePendingBannerText,
   sendingStatusText,
   slowConnectionWaitingText,
 } from '../yuyu/YuyuSessionText';
@@ -239,6 +245,7 @@ export struct ComposerBar {
   onMentionQueryChange: (query: string | null) => void = () => {};
   onPasteAttachment: (text: string) => boolean = () => false;
   onResume: () => Promise<boolean> = async () => false;
+  onCancelModeSwitch: (optionId: string, value: string | boolean) => void = () => {};
   onCardToggle: (kind: ComposerCardKind) => void = () => {};
   onOpenInfo: () => void = () => {};
   @Prop suppressLimitTab: boolean = false;
@@ -741,6 +748,42 @@ export struct ComposerBar {
     return this.config().find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
   }
 
+  private pendingModeOption(): SessionConfig | undefined {
+    if (this.draft.handingOver || this.switchWaits()) return undefined;
+    const option = this.modeOption();
+    return option !== undefined && option.pending !== undefined ? option : undefined;
+  }
+
+  private pendingModeWait(): PendingConfigWait {
+    return this.pendingModeOption()?.pending?.wait ?? 'turn';
+  }
+
+  private pendingModeTargetValue(): string {
+    return this.pendingModeOption()?.pending?.value ?? '';
+  }
+
+  private pendingModeRawName(): string {
+    const option = this.pendingModeOption();
+    const target = this.pendingModeTargetValue();
+    return option !== undefined && target.length > 0 ? choiceNameForValue(option, target) : '';
+  }
+
+  private pendingModeShownName(): string {
+    const option = this.pendingModeOption();
+    const target = this.pendingModeTargetValue();
+    if (option === undefined || target.length === 0) return '';
+    const choice = choiceForValue(option, target);
+    return wordedText(choice?.nameMessage, choice?.name ?? target, this.strings.language);
+  }
+
+  private handleCancelModeSwitch(): void {
+    const option = this.pendingModeOption();
+    if (option === undefined) return;
+    const cancelValue = cancelPendingConfigValue(option);
+    if (cancelValue === undefined) return;
+    this.onCancelModeSwitch(option.id, cancelValue);
+  }
+
   private modelOption(): SessionConfig | undefined {
     return this.config().find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
   }
@@ -1015,6 +1058,42 @@ export struct ComposerBar {
   }
 
   @Builder
+  private ModeSwitchBanner() {
+    Row({ space: 8 }) {
+      YuyuIcon({
+        icon: modeIconOf(this.pendingModeTargetValue(), this.pendingModeRawName()),
+        iconSize: 16,
+        tint: isFullAccessMode(this.pendingModeTargetValue(), this.pendingModeRawName())
+          ? this.palette.dangerStrong : this.palette.iconInk,
+      })
+        .flexShrink(0);
+      Text(modePendingBannerText(this.strings.language, this.pendingModeWait(), this.pendingModeShownName()))
+        .fontSize(scaledFont(12.5, this.textSizeIndex))
+        .fontColor(this.palette.ink2)
+        .layoutWeight(1);
+      if (this.pendingModeWait() !== 'restarting') {
+        Text(cancelModeSwitchText(this.strings.language))
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.control)
+          .flexShrink(0)
+          .maxLines(1)
+          .padding({ left: 6, right: 4, top: 6, bottom: 6 })
+          .opacity(this.online ? 1 : 0.45)
+          .onClick((): void => {
+            if (this.online) this.handleCancelModeSwitch();
+          });
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line })
+    .borderRadius(14);
+  }
+
+  @Builder
   private LimitSwitchTab() {
     Row({ space: 8 }) {
       YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.att });
@@ -1124,6 +1203,14 @@ export struct ComposerBar {
         }
         .width('100%')
         .padding({ left: 16, right: 16 });
+      }
+
+      if (this.pendingModeOption() !== undefined) {
+        Column() {
+          this.ModeSwitchBanner();
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 6 });
       }
 
       // Composer tray + card

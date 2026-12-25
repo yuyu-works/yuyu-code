@@ -434,6 +434,7 @@ import {
   parseVersionFilesResult,
   classifyExtensionChangeError,
   extensionChangeWaits,
+  matchesPendingConfig,
 } from '@yuyu/kit';
 import type { ExtensionChangeDecision, ExtensionChangeRpcOutcome, ThreadEntry } from '@yuyu/kit';
 import { accountSession, accountTransport, daemonRequests, refreshAccount } from './AccountState';
@@ -6629,7 +6630,7 @@ export class AppStore {
     const config = (thread.config ?? []).map((item: SessionConfig): SessionConfig => {
       const override = overrides.get(item.id);
       if (override === undefined) return item;
-      if (override.value === item.value) {
+      if ((override.value === item.value && item.pending === undefined) || matchesPendingConfig(item, override.value)) {
         overrides.delete(item.id);
         return item;
       }
@@ -8006,7 +8007,8 @@ export class AppStore {
   async setConfig(id: string, optionId: string, value: string | boolean): Promise<void> {
     const thread = this.getThread(id);
     const option = thread.config?.find((item: SessionConfig): boolean => item.id === optionId);
-    if (option === undefined || (option.idleOnly === true && this.running(id))) return;
+    if (option === undefined || (option.idleOnly === true && this.running(id) && option.pending === undefined)) return;
+    if (matchesPendingConfig(option, value)) return;
     const target = this.target(id);
     if (target === undefined || !this.isLive(id)) return;
     let overrides = this.configOverrides.get(id);

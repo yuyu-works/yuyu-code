@@ -7,6 +7,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
+import { modePendingShortHintText } from '../yuyu/YuyuSessionText';
 import { MenuRule } from './ComposerParts';
 
 /** A mode's icon, from its value or name: ask, accept edits, plan, auto or full access. */
@@ -52,6 +53,21 @@ export struct ModeMenuCard {
 
   private full(): ConfigChoice[] {
     return this.option.choices.filter((choice: ConfigChoice): boolean => isFullAccessMode(choice.value, choice.name));
+  }
+
+  private isChoicePending(choice: ConfigChoice): boolean {
+    return this.option.pending !== undefined && this.option.pending.value === choice.value;
+  }
+
+  private choiceSubtitle(choice: ConfigChoice): string {
+    const hint = this.option.pending !== undefined && this.option.pending.value === choice.value
+      ? modePendingShortHintText(this.lang, this.option.pending.wait)
+      : '';
+    const desc = choice.description !== undefined && choice.description.length > 0
+      ? wordedText(choice.descriptionMessage, choice.description, this.lang)
+      : '';
+    if (hint.length > 0 && desc.length > 0) return `${hint} · ${desc}`;
+    return hint.length > 0 ? hint : desc;
   }
 
   build() {
@@ -120,12 +136,12 @@ export struct ModeMenuCard {
       Column({ space: 2 }) {
         Text(wordedText(choice.nameMessage, choice.name, this.lang))
           .fontSize(scaledFont(16, this.textSizeIndex))
-          .fontWeight(this.option.value === choice.value ? FontWeight.Medium : FontWeight.Regular)
+          .fontWeight(this.option.value === choice.value || this.isChoicePending(choice) ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(full ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (choice.description !== undefined && choice.description.length > 0) {
-          Text(wordedText(choice.descriptionMessage, choice.description, this.lang))
+        if (this.choiceSubtitle(choice).length > 0) {
+          Text(this.choiceSubtitle(choice))
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(full ? this.palette.dangerStrong : this.palette.ink3)
             .opacity(full ? 0.85 : 1);
@@ -137,6 +153,8 @@ export struct ModeMenuCard {
         YuyuIcon({ icon: 'lock', iconSize: 14, tint: this.palette.faint });
       } else if (this.option.value === choice.value) {
         YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+      } else if (this.isChoicePending(choice)) {
+        YuyuIcon({ icon: 'clock', iconSize: 15, tint: full ? this.palette.dangerStrong : this.palette.control });
       }
     }
     .width('100%')

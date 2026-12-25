@@ -44,7 +44,7 @@ import {
   botRoutineTitle, buildMoveQueuedParams,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
-  parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseRequestTexts,
+  parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sanitizeOutlineEntries, sessionSwarmOf, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker,
@@ -2315,7 +2315,8 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
 function configOptions(value: unknown): SessionConfig[] {
   return array(value ?? []).map((value: unknown): SessionConfig => {
     const option = object(value);
-    return { id: identifier(option.id), category: text(option.category), name: text(option.name),
+    const pending = parsePendingConfig(option.pending);
+    const parsed: SessionConfig = { id: identifier(option.id), category: text(option.category), name: text(option.name),
       description: text(option.description) || undefined, type: text(option.type) || undefined,
       idleOnly: option.idleOnly === true,
       defaultValue: typeof option.defaultValue === 'boolean' ? option.defaultValue : option.defaultValue === null ? null : undefined,
@@ -2326,6 +2327,8 @@ function configOptions(value: unknown): SessionConfig[] {
           description: text(item.description) || undefined, modelId: text(item.modelId) || undefined,
           nameMessage: parseHostMessage(item.nameTemplate), descriptionMessage: parseHostMessage(item.descriptionTemplate) };
       }) };
+    if (pending !== undefined) parsed.pending = pending;
+    return parsed;
   });
 }
 

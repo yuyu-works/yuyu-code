@@ -3,7 +3,7 @@
 // session starts with. 1:1 port of Kettu for iOS ConfigOption/EffortLevels (Session.swift,
 // EffortLevels.swift, ComposerParts.swift).
 
-import type { ConfigChoice, SessionConfig } from './DomainModels';
+import type { ConfigChoice, PendingConfig, PendingConfigWait, SessionConfig } from './DomainModels';
 
 export interface EffortStop {
   value: string;
@@ -115,9 +115,55 @@ function isUltrafastSpeed(value: string): boolean {
   return /ultra[\s_-]*fast/i.test(value);
 }
 
+/** Normalizes a host-reported pending wait kind, treating unknown values as waiting for the current turn. */
+export function normalizePendingConfigWait(raw: unknown): PendingConfigWait {
+  if (typeof raw !== 'string') return 'turn';
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'background' || normalized === 'restarting' || normalized === 'turn') {
+    return normalized;
+  }
+  return 'turn';
+}
+
+/** Parses an optional host-reported pending config switch payload, ignoring absent or malformed values. */
+export function parsePendingConfig(raw: unknown): PendingConfig | undefined {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const record = raw as Record<string, unknown>;
+  if (typeof record.value !== 'string' || record.value.trim().length === 0) {
+    return undefined;
+  }
+  return {
+    value: record.value,
+    wait: normalizePendingConfigWait(record.wait),
+  };
+}
+
 export function activeChoice(option: SessionConfig): ConfigChoice | undefined {
   if (typeof option.value !== 'string') return undefined;
-  return option.choices.find((choice: ConfigChoice): boolean => choice.value === option.value);
+  return choiceForValue(option, option.value);
+}
+
+/** The choice matching `value`, if any. */
+export function choiceForValue(option: SessionConfig, value: string): ConfigChoice | undefined {
+  return option.choices.find((choice: ConfigChoice): boolean => choice.value === value);
+}
+
+/** The host's own name for `value`, or `value` itself when no choice names it. */
+export function choiceNameForValue(option: SessionConfig, value: string): string {
+  return choiceForValue(option, value)?.name ?? value;
+}
+
+/** Whether `value` matches the host-reported pending target value. */
+export function matchesPendingConfig(option: SessionConfig, value: string | boolean): boolean {
+  return option.pending !== undefined && typeof value === 'string' && option.pending.value === value;
+}
+
+/** Value to send when cancelling a pending switch (re-sending the current active value), or undefined during restart. */
+export function cancelPendingConfigValue(option: SessionConfig): string | boolean | undefined {
+  if (option.pending === undefined || option.pending.wait === 'restarting') return undefined;
+  return option.value;
 }
 
 /** The active non-standard speed tier of one option, or null when standard/off. */
@@ -176,7 +222,7 @@ export function optionTakes(option: SessionConfig, pick: string | boolean): bool
 }
 
 function cloneConfigWithValue(option: SessionConfig, value: string | boolean): SessionConfig {
-  return {
+  const cloned: SessionConfig = {
     id: option.id,
     category: option.category,
     name: option.name,
@@ -187,6 +233,8 @@ function cloneConfigWithValue(option: SessionConfig, value: string | boolean): S
     idleOnly: option.idleOnly,
     defaultValue: option.defaultValue,
   };
+  if (option.pending !== undefined) cloned.pending = option.pending;
+  return cloned;
 }
 
 /**
@@ -226,7 +274,7 @@ export function showingConfigOptions(
       }
     }
     const pick = picks.get(option.id);
-    if (pick !== undefined && optionTakes(option, pick)) {
+    if (pick !== undefined && optionTakes(option, pick) && !matchesPendingConfig(option, pick)) {
       resolved.push(cloneConfigWithValue(option, pick));
     } else {
       resolved.push(option);

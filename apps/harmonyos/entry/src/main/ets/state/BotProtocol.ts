@@ -167,6 +167,7 @@ import {
   isBotRoutingMode,
   isBotWebhookAuthMode,
   parseHostMessage,
+  parsePendingConfig,
   parsePermissionRisk,
   parsePermissionRuleMeta,
   parseRequestTexts,
@@ -2455,7 +2456,8 @@ function parseSingleConfigOption(value: unknown): SessionConfig | undefined {
       modelId: optStr(item.modelId),
     });
   }
-  return {
+  const pending = parsePendingConfig(option.pending);
+  const parsed: SessionConfig = {
     id,
     category: str(option.category),
     name: str(option.name),
@@ -2466,6 +2468,8 @@ function parseSingleConfigOption(value: unknown): SessionConfig | undefined {
     value: typeof option.value === 'boolean' ? option.value : str(option.value),
     choices,
   };
+  if (pending !== undefined) parsed.pending = pending;
+  return parsed;
 }
 
 export function parseAgentStartOptions(value: unknown): AgentStartOptions[] {
