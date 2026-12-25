@@ -274,7 +274,7 @@ struct RunningNowItem: Identifiable {
         case .session(let summary):
           guard
             let group = OverviewRunningNowLogic.sessionGroup(
-              summary, nodeNeedsYou: node.needsYou, nodeRunning: node.running
+              summary, nodeNeedsYou: node.needsYou, nodeRunning: OverviewRunningNowLogic.nodeWorks(node.core)
             )
           else { continue }
           let ref = RunningNowSessionKey(hostId: host.id, sessionId: summary.id)

@@ -10,7 +10,9 @@ private func makeOverviewSession(
   permissionCount: Int = 0,
   origin: SessionOrigin = .user,
   updatedAt: Double = 2_000,
-  archivedAt: Double? = nil
+  archivedAt: Double? = nil,
+  phase: String? = nil,
+  backgroundTasks: Int = 0
 ) throws -> SessionSummary {
   let json: JSONObject = [
     "id": .string(id),
@@ -32,6 +34,8 @@ private func makeOverviewSession(
     "model": .null,
     "pinnedAt": .null,
     "archivedAt": archivedAt.map(JSONValue.double) ?? .null,
+    "phase": phase.map(JSONValue.string) ?? .null,
+    "stillRunning": .object(["commands": .int(backgroundTasks), "subagents": .int(0)]),
   ]
   return try JSONValue.object(json).decode()
 }
@@ -126,6 +130,33 @@ struct OverviewRunningNowTests {
     ])
     #expect(items.count { $0.group == .needsYou } == 2)
     #expect(items.count { $0.group == .running } == 1)
+  }
+
+  @Test func turnHeldOpenForBackgroundTasksIsNotCountedAsRunning() throws {
+    let working = try makeOverviewSession(id: "s-work", status: .running, phase: "thinking", backgroundTasks: 1)
+    let holding = try makeOverviewSession(
+      id: "s-hold", status: .running, phase: "waiting_background", backgroundTasks: 1
+    )
+    let botHolding = try makeOverviewSession(
+      id: "s-bot-hold", status: .running, origin: .botMain, phase: "waiting_background", backgroundTasks: 1
+    )
+
+    #expect(OverviewRunningNowLogic.sessionGroup(working) == .running)
+    #expect(OverviewRunningNowLogic.sessionGroup(holding) == nil)
+    let items = OverviewRunningNowLogic.collect(hosts: [
+      OverviewRunningNowHostSnapshot(hostId: "mac", sessions: [working, holding, botHolding])
+    ])
+    #expect(items.map(\.id) == ["session:mac/s-work"])
+
+    // The row on Home still runs for what is at work under it.
+    let row = { (children: [HomeChild], subagents: [SessionSummary]) in
+      OverviewRunningNowLogic.nodeWorks(
+        HomeTreeNode(kind: .session(holding), children: children, subagents: subagents))
+    }
+    #expect(!row([], []))
+    #expect(!row([HomeChild(kind: .session(botHolding), level: 1)], []))
+    #expect(row([HomeChild(kind: .session(working), level: 1)], []))
+    #expect(row([], [working]))
   }
 
   @Test func activeBotDispatchesCountOnceAcrossHostsAndExcludeQueued() throws {

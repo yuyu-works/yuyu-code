@@ -676,7 +676,21 @@ public enum OverviewRunningNowLogic {
     summary.waits || summary.status == .awaitingPermission
   }
 
-  /// Classifies a session for Overview Running Now. Waiting always overrides `.working`.
+  /// Whether a session starts or its turn is at work. A turn held open only to wait on background
+  /// tasks is not, as on the desktop and in the Live Activity.
+  public static func sessionWorks(_ summary: SessionSummary) -> Bool {
+    summary.status == .starting || summary.work == .running
+  }
+
+  /// Whether a session's row on Home works: the session, or a sub-agent or sub-session under it.
+  public static func nodeWorks(_ node: HomeTreeNode) -> Bool {
+    node.session.map(sessionWorks) == true || node.subagents.contains(where: sessionWorks)
+      || node.children.contains { child in
+        child.session.map(sessionWorks) == true || child.subagents.contains(where: sessionWorks)
+      }
+  }
+
+  /// Classifies a session for Overview Running Now. Waiting always comes before working.
   public static func sessionGroup(
     _ summary: SessionSummary,
     nodeNeedsYou: Bool = false,
@@ -684,7 +698,7 @@ public enum OverviewRunningNowLogic {
   ) -> InboxOrdering.RunningNowGroup? {
     guard summary.archivedAt == nil else { return nil }
     if nodeNeedsYou || sessionWaits(summary) { return .needsYou }
-    if nodeRunning || summary.working { return .running }
+    if nodeRunning || sessionWorks(summary) { return .running }
     return nil
   }
 
