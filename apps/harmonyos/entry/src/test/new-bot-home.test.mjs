@@ -60,6 +60,18 @@ function makeStore(hosts, agentsByHost) {
     },
     async refreshAgentOptions() {},
     async refreshBotTargets() {},
+    selectableModelChoices() {
+      return [];
+    },
+    selectableEffortOption() {
+      return undefined;
+    },
+    formatModelChoiceLabel(_hostId, _agentId, model) {
+      return model;
+    },
+    formatEffortChoiceLabel(_hostId, _agentId, _model, effort) {
+      return effort;
+    },
     sshServersForHost(hostId) {
       return this.sshServersByHost[hostId] ?? [];
     },

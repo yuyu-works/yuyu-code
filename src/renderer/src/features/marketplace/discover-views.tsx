@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { kettuId, type CommunityItem } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
+import { extractMarketErrorDetail } from '@shared/marketplace-discover'
 import type { MarketplacePluginFilter } from '@shared/marketplace-sync'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import { themeVariant } from '@shared/themes'
@@ -51,6 +52,13 @@ import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { installServer, updateCommunitySkill, updateManagedSkill } from './actions'
+import {
+  ErrorDetailsDisclosure,
+  McpCatalogFailed,
+  PluginsCatalogFailed,
+  SkillsCatalogFailed,
+  WorkflowsCatalogFailed,
+} from './catalog-failure'
 import { LocalCatalogOffCard } from './catalog-off-card'
 import { pluginListingKey, useComputerThings, workflowListingKey } from './computer-things'
 import {
@@ -1766,7 +1774,7 @@ function RegistrySearchRow() {
 }
 
 /** MCP servers kind page: Sort menu, use filter chips with counts, one 2-col list, pagination. */
-export function McpKindPage({ src }: { src: DiscoverSources }) {
+export function McpKindPage({ src, notes }: { src: DiscoverSources; notes?: ReactNode }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
   const [category, setCategory] = useListMemory<McpCategory | 'all'>('mcp.category', 'all')
@@ -1794,55 +1802,62 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
     sectionRef,
   })
   const allOpen = category === 'all' && model.totalIsOpen
+  const failed = !model.pending && !pager.pageLoading && model.viewState === 'failed'
 
   return (
     <>
       <MarketPageHead
         title={t('sections.mcp')}
         subtitle={t('kindIntro.mcp')}
-        end={<SortDropdown sort={sort} onChange={setSort} />}
+        end={failed ? undefined : <SortDropdown sort={sort} onChange={setSort} />}
       />
 
-      <div
-        className="mx-filters"
-        style={{ marginTop: 20 }}
-        role="group"
-        aria-label={t('mcpPage.categoriesLabel')}
-      >
-        <button
-          type="button"
-          className="mx-fchip"
-          aria-pressed={category === 'all'}
-          onClick={() => setCategory('all')}
-        >
-          <span>{t('page.tabs.all')}</span>
-          <small>
-            {allOpen
-              ? t('sections.countOpen', { count: model.categoryCounts.all })
-              : model.categoryCounts.all}
-          </small>
-        </button>
-        {MCP_CATEGORY_ORDER.map((id) => {
-          const count = model.categoryCounts[id]
-          if (count === 0 && category !== id) return null
-          return (
-            <button
-              key={id}
-              type="button"
-              className="mx-fchip"
-              aria-pressed={category === id}
-              onClick={() => setCategory(id)}
-            >
-              <span>{t(`mcpPage.categories.${id}`)}</span>
-              <small>
-                {model.hasMorePages && count > 0 ? t('sections.countOpen', { count }) : count}
-              </small>
-            </button>
-          )
-        })}
-      </div>
+      {!failed && notes}
 
-      {!model.pending && !pager.pageLoading && model.entries.length === 0 ? (
+      {!failed && (
+        <div
+          className="mx-filters"
+          style={{ marginTop: 20 }}
+          role="group"
+          aria-label={t('mcpPage.categoriesLabel')}
+        >
+          <button
+            type="button"
+            className="mx-fchip"
+            aria-pressed={category === 'all'}
+            onClick={() => setCategory('all')}
+          >
+            <span>{t('page.tabs.all')}</span>
+            <small>
+              {allOpen
+                ? t('sections.countOpen', { count: model.categoryCounts.all })
+                : model.categoryCounts.all}
+            </small>
+          </button>
+          {MCP_CATEGORY_ORDER.map((id) => {
+            const count = model.categoryCounts[id]
+            if (count === 0 && category !== id) return null
+            return (
+              <button
+                key={id}
+                type="button"
+                className="mx-fchip"
+                aria-pressed={category === id}
+                onClick={() => setCategory(id)}
+              >
+                <span>{t(`mcpPage.categories.${id}`)}</span>
+                <small>
+                  {model.hasMorePages && count > 0 ? t('sections.countOpen', { count }) : count}
+                </small>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {failed ? (
+        <McpCatalogFailed model={model} />
+      ) : !model.pending && !pager.pageLoading && model.entries.length === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
           <EmptyState title={t('catalog.emptyTitle')} text={t('catalog.emptyText')} />
         </div>
@@ -1871,7 +1886,7 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
         </section>
       )}
 
-      {!model.pending && <RegistrySearchRow />}
+      {!model.pending && !failed && <RegistrySearchRow />}
     </>
   )
 }
@@ -1881,10 +1896,12 @@ export function PluginsKindPage({
   src,
   filter = 'all',
   onFilterChange,
+  notes,
 }: {
   src: DiscoverSources
   filter?: MarketplacePluginFilter
   onFilterChange?: (next: MarketplacePluginFilter) => void
+  notes?: ReactNode
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
@@ -1910,17 +1927,20 @@ export function PluginsKindPage({
     sectionRef,
   })
 
+  const failed = !catalogOff && !model.pending && !pager.pageLoading && model.viewState === 'failed'
   return (
     <>
       <MarketPageHead
         title={t('page.tabs.plugins')}
         subtitle={t('kindIntro.plugins')}
         end={
-          catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
+          (catalogOff || failed) && !model.pending && model.entries.length === 0 ? undefined : (
             <SortDropdown sort={sort} onChange={setSort} />
           )
         }
       />
+
+      {!failed && notes}
 
       {filter === 'sync' && onFilterChange && (
         <div
@@ -1952,6 +1972,8 @@ export function PluginsKindPage({
         model.entries.length === 0 ? (
         catalogOff ? (
           <LocalCatalogOffCard variant={filter === 'sync' ? 'sync-plugins' : 'default'} />
+        ) : failed ? (
+          <PluginsCatalogFailed model={model} />
         ) : (
           <div className="ui-as-rise ui-as-int-empty">
             <EmptyState
@@ -1992,7 +2014,7 @@ export function PluginsKindPage({
 }
 
 /** Workflows kind page: one unified 2-column list with Sort and numbered pagination. */
-export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
+export function WorkflowsKindPage({ src, notes }: { src: DiscoverSources; notes?: ReactNode }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
@@ -2017,21 +2039,26 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
     sectionRef,
   })
 
+  const failed = !catalogOff && !model.pending && !pager.pageLoading && model.viewState === 'failed'
   return (
     <>
       <MarketPageHead
         title={t('page.tabs.workflow')}
         subtitle={t('redesign.workflows.intro')}
         end={
-          catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
+          (catalogOff || failed) && !model.pending && model.entries.length === 0 ? undefined : (
             <SortDropdown sort={sort} onChange={setSort} />
           )
         }
       />
 
+      {!failed && notes}
+
       {!model.pending && !pager.pageLoading && model.entries.length === 0 ? (
         catalogOff ? (
           <LocalCatalogOffCard />
+        ) : failed ? (
+          <WorkflowsCatalogFailed model={model} src={src} />
         ) : (
           <div className="ui-as-rise ui-as-int-empty">
             <EmptyState title={t('page.tabs.workflow')} text={t('workflow.communityEmpty')} />
@@ -2069,7 +2096,7 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
 }
 
 /** Skills kind page: title + intro, Publisher/Sort dropdowns, 6 scenario chips, 2-col rows, pagination. */
-export function SkillsKindPage({ src }: { src: DiscoverSources }) {
+export function SkillsKindPage({ src, notes }: { src: DiscoverSources; notes?: ReactNode }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
   const [scenario, setScenario] = useListMemory<SkillScenario | 'all'>('skills.scenario', 'all')
@@ -2111,6 +2138,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
     scenario === 'all' ? t('skillsPage.allSkillsHeading') : scenarioLabel(scenario)
   const allChipOpen =
     publisher === 'all' ? model.totalIsOpen && scenario === 'all' : model.hasMorePages
+  const failed = !model.pending && !pager.pageLoading && model.viewState === 'failed'
 
   return (
     <>
@@ -2118,95 +2146,103 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
         title={t('page.tabs.skills')}
         subtitle={t('skillsPage.intro')}
         end={
-          <>
-            <Popover open={pubOpen} onOpenChange={setPubOpen}>
-              <PopoverTrigger
-                render={<button type="button" className="mx-drop" aria-expanded={pubOpen} />}
-              >
-                <span>{t('skillsPage.publisherLabel')}</span>
-                <b>{publisher === 'all' ? t('page.tabs.all') : publisher}</b>
-                <Icon icon={ArrowDown01Icon} size={14} />
-              </PopoverTrigger>
-              <PopoverContent align="end" sideOffset={6} className="mx-menu">
-                <div ref={glideMenu} role="menu" aria-label={t('skillsPage.publisherLabel')}>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={publisher === 'all'}
-                    className="mx-mi"
-                    data-selected={publisher === 'all' || undefined}
-                    onClick={() => selectPublisher('all')}
-                  >
-                    <span>{t('page.tabs.all')}</span>
-                  </button>
-                  {model.publishers.map((item) => (
+          failed ? undefined : (
+            <>
+              <Popover open={pubOpen} onOpenChange={setPubOpen}>
+                <PopoverTrigger
+                  render={<button type="button" className="mx-drop" aria-expanded={pubOpen} />}
+                >
+                  <span>{t('skillsPage.publisherLabel')}</span>
+                  <b>{publisher === 'all' ? t('page.tabs.all') : publisher}</b>
+                  <Icon icon={ArrowDown01Icon} size={14} />
+                </PopoverTrigger>
+                <PopoverContent align="end" sideOffset={6} className="mx-menu">
+                  <div ref={glideMenu} role="menu" aria-label={t('skillsPage.publisherLabel')}>
                     <button
-                      key={item.name}
                       type="button"
                       role="menuitemradio"
-                      aria-checked={publisher === item.name}
+                      aria-checked={publisher === 'all'}
                       className="mx-mi"
-                      data-selected={publisher === item.name || undefined}
-                      onClick={() => selectPublisher(item.name)}
+                      data-selected={publisher === 'all' || undefined}
+                      onClick={() => selectPublisher('all')}
                     >
-                      <span>{item.name}</span>
-                      <span className="mx-mi__badge">{item.count}</span>
+                      <span>{t('page.tabs.all')}</span>
                     </button>
-                  ))}
-                </div>
-              </PopoverContent>
-            </Popover>
+                    {model.publishers.map((item) => (
+                      <button
+                        key={item.name}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={publisher === item.name}
+                        className="mx-mi"
+                        data-selected={publisher === item.name || undefined}
+                        onClick={() => selectPublisher(item.name)}
+                      >
+                        <span>{item.name}</span>
+                        <span className="mx-mi__badge">{item.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                </PopoverContent>
+              </Popover>
 
-            <SortDropdown sort={sort} onChange={setSort} />
-          </>
+              <SortDropdown sort={sort} onChange={setSort} />
+            </>
+          )
         }
       />
 
-      <div
-        className="mx-filters"
-        style={{ marginTop: 20 }}
-        role="group"
-        aria-label={t('skillsPage.scenariosLabel')}
-      >
-        <button
-          type="button"
-          className="mx-fchip"
-          aria-pressed={scenario === 'all'}
-          onClick={() => setScenario('all')}
-        >
-          <span>{t('page.tabs.all')}</span>
-          <small>
-            {allChipOpen
-              ? t('sections.countOpen', { count: model.scenarioCounts.all })
-              : model.scenarioCounts.all}
-          </small>
-        </button>
-        {SKILL_SCENARIO_ORDER.map((id) => {
-          const count = model.scenarioCounts[id]
-          if (count === 0 && scenario !== id) return null
-          return (
-            <button
-              key={id}
-              type="button"
-              className="mx-fchip"
-              aria-pressed={scenario === id}
-              onClick={() => setScenario(id)}
-            >
-              <span
-                className="mx-fchip__sw"
-                style={{ background: SCENARIO_SWATCH_VAR[id] }}
-                aria-hidden="true"
-              />
-              <span>{scenarioLabel(id)}</span>
-              <small>
-                {model.hasMorePages && count > 0 ? t('sections.countOpen', { count }) : count}
-              </small>
-            </button>
-          )
-        })}
-      </div>
+      {!failed && notes}
 
-      {!model.pending && !pager.pageLoading && model.entries.length === 0 ? (
+      {!failed && (
+        <div
+          className="mx-filters"
+          style={{ marginTop: 20 }}
+          role="group"
+          aria-label={t('skillsPage.scenariosLabel')}
+        >
+          <button
+            type="button"
+            className="mx-fchip"
+            aria-pressed={scenario === 'all'}
+            onClick={() => setScenario('all')}
+          >
+            <span>{t('page.tabs.all')}</span>
+            <small>
+              {allChipOpen
+                ? t('sections.countOpen', { count: model.scenarioCounts.all })
+                : model.scenarioCounts.all}
+            </small>
+          </button>
+          {SKILL_SCENARIO_ORDER.map((id) => {
+            const count = model.scenarioCounts[id]
+            if (count === 0 && scenario !== id) return null
+            return (
+              <button
+                key={id}
+                type="button"
+                className="mx-fchip"
+                aria-pressed={scenario === id}
+                onClick={() => setScenario(id)}
+              >
+                <span
+                  className="mx-fchip__sw"
+                  style={{ background: SCENARIO_SWATCH_VAR[id] }}
+                  aria-hidden="true"
+                />
+                <span>{scenarioLabel(id)}</span>
+                <small>
+                  {model.hasMorePages && count > 0 ? t('sections.countOpen', { count }) : count}
+                </small>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {failed ? (
+        <SkillsCatalogFailed model={model} />
+      ) : !model.pending && !pager.pageLoading && model.entries.length === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
           <EmptyState title={t('empty.skillsTitle')} text={t('empty.skills')} />
         </div>
@@ -2254,11 +2290,13 @@ export function DiscoverSearchView({
   buckets,
   installedMatches,
   onOpenAddGithub,
+  notes,
 }: {
   query: string
   buckets: SearchBuckets
   installedMatches: InstalledSearchMatches
   onOpenAddGithub: () => void
+  notes?: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
@@ -2354,10 +2392,13 @@ export function DiscoverSearchView({
     Boolean(buckets.moreError)
   const primaryOtherMatch =
     otherOnlyMatches.find((match) => match.hostOnline) ?? otherOnlyMatches[0] ?? null
+  const failedEmpty = searchFailedEmpty(buckets, installedMatches.total)
 
   return (
     <>
       <MarketPageHead title={t('search.resultsTitle', { query })} subtitle={subtitle} />
+
+      {!failedEmpty && notes}
 
       {hasAnyMatches && (
         <div
@@ -2389,7 +2430,7 @@ export function DiscoverSearchView({
         </section>
       ) : activeEntries.length === 0 && visibleInstalledCount === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
-          {searchFailedEmpty(buckets, installedMatches.total) ? (
+          {failedEmpty ? (
             <SearchFailed query={query} buckets={buckets} />
           ) : buckets.hasMorePages ? (
             <EmptyState
@@ -2485,7 +2526,10 @@ export function DiscoverSearchView({
       {buckets.communityScope && buckets.moreError ? (
         <div className="mx-pager-wrap">
           <div className="mx-pager-error" role="status">
-            <span>{t('notes.communityMore', { error: buckets.moreError })}</span>
+            <div className="k-mkt-stale__main">
+              <span>{t('pagination.loadError')}</span>
+              <ErrorDetailsDisclosure detail={extractMarketErrorDetail(buckets.moreError)} />
+            </div>
             <Button
               size="sm"
               variant="secondary"

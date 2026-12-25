@@ -7,6 +7,8 @@ import {
   BOT_TOOLS_FOLD_LIMIT,
   botGrantDisplayLabel,
   botToolKindLabel,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
   listHasHidden,
   textShownWhole,
   visibleInlineText,
@@ -674,11 +676,17 @@ export struct BotChangeCard {
   }
 
   private changeSummary(): BotChangeSummary {
+    const opts = this.store.agentOptionsByHost !== undefined ? (this.store.agentOptionsByHost[this.hostId] ?? []) : [];
+    const provs = this.store.hostProvidersByHost !== undefined ? (this.store.hostProvidersByHost[this.hostId] ?? []) : [];
     return analyzeBotChange(
       this.entry,
       this.lang,
       (id: string): string => this.store.agentNameForHost(this.hostId, id),
       (g: BotGrant): string => this.grantLabel(g),
+      (agentId: string, model: string | undefined): string | null =>
+        formatModelChoiceLabel(agentId, model, opts, provs),
+      (agentId: string, model: string | undefined, effort: string | undefined): string | null =>
+        formatEffortChoiceLabel(agentId, model, effort, opts, provs),
     );
   }
 

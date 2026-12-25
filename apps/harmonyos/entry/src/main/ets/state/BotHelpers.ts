@@ -394,6 +394,25 @@ export function botHandoffTasks(bot: BotView, requests: BotRequest[], nowMs: num
   return tasks;
 }
 
+/** How many of the handed-off jobs listed in a Bot's Tasks view came in or ended today. */
+export function botHandoffTodayCount(tasks: BotHandoffTasks, nowMs: number = Date.now()): number {
+  const today = localStartOfDayMs(nowMs);
+  const listed: BotHandoffView[] = tasks.needsYou.concat(
+    tasks.running,
+    tasks.queued,
+    tasks.waitingHost,
+    tasks.todayDone,
+  );
+  let count = 0;
+  for (let i = 0; i < listed.length; i++) {
+    const ho = listed[i];
+    if (ho.createdAt >= today || (ho.status === 'completed' && (ho.endedAt ?? ho.createdAt) >= today)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /** The chat of `bot` that asks for a job it handed out, as the assistant's does; undefined when it asks nothing there. */
 export function botHandoffAskedIn(bot: BotView, handoff: BotHandoffView, requests: BotRequest[]): BotChat | undefined {
   const job = botHandoffState(bot.hostId, handoff, requests);

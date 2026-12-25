@@ -282,6 +282,7 @@ export function parseHostModelProvider(raw: unknown): HostModelProvider | undefi
     keyHeld: key?.held === true ? true : undefined,
     endpoints: parseProviderEndpoints(o.endpoints, baseUrl),
     models: parseProviderModels(o.models),
+    modelsPicked: optBool(o.modelsPicked),
     followPresetUpdates: optBool(o.followPresetUpdates),
     balance: parseProviderBalance(o.balance),
     status: parseProviderStatus(o.status),

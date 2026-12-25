@@ -32,6 +32,7 @@ import {
   effectiveBotGrants,
   isBotDefaultChat,
   isBotMcpToolGrant,
+  isDefaultChoice,
   mcpToolGrantsOf,
   MEMORY_DRAFT_BODY_CHARS,
   MEMORY_DRAFT_DESCRIPTION_CHARS,
@@ -504,29 +505,26 @@ export struct BotSettingsPage {
   }
 
   private modelChoices(bot: BotView): ConfigChoice[] {
-    return this.agentOptionsFor(bot.agentId)?.config.find((c): boolean => c.category === 'model')?.choices ?? [];
+    return this.store.selectableModelChoices(this.hostId, bot.agentId, bot.model);
   }
 
   private effortChoices(bot: BotView): ConfigChoice[] {
     const opt = this.agentOptionsFor(bot.agentId);
-    if (opt === undefined) return [];
-    const activeModel = bot.model ?? '';
-    if (activeModel.length > 0 && opt.noLevels !== undefined && opt.noLevels.includes(activeModel)) {
-      return [];
-    }
-    return opt.config.find((c): boolean => c.category === 'thought_level')?.choices ?? [];
+    const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
+    const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
+    const activeModel = bot.model !== undefined && bot.model.length > 0 ? bot.model : defaultModel;
+    const choices = this.store.selectableEffortOption(this.hostId, bot.agentId, activeModel)?.choices ?? [];
+    return choices.filter((c: ConfigChoice): boolean => !isDefaultChoice(c));
   }
 
   private currentModelLabel(bot: BotView): string {
     if (bot.model === undefined || bot.model.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.modelChoices(bot).find((c: ConfigChoice): boolean => c.value === bot.model);
-    return hit !== undefined ? hit.name : bot.model;
+    return this.store.formatModelChoiceLabel(this.hostId, bot.agentId, bot.model) ?? bot.model;
   }
 
   private currentEffortLabel(bot: BotView): string {
     if (bot.effort === undefined || bot.effort.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.effortChoices(bot).find((c: ConfigChoice): boolean => c.value === bot.effort);
-    return hit !== undefined ? hit.name : bot.effort;
+    return this.store.formatEffortChoiceLabel(this.hostId, bot.agentId, bot.model, bot.effort) ?? bot.effort;
   }
 
   private grants(bot: BotView): BotGrant[] {
@@ -887,10 +885,15 @@ export struct BotSettingsPage {
       ForEach(this.modelChoices(bot), (choice: ConfigChoice) => {
         MenuItem({ content: (bot.model === choice.value ? '✓ ' : '') + choice.name })
           .onClick((): void => {
-            const hidesEffort = this.agentOptionsFor(bot.agentId)?.noLevels?.includes(choice.value) === true;
+            const nextEffort = this.store.selectableEffortOption(this.hostId, bot.agentId, choice.value);
+            const currentEffort = bot.effort ?? '';
+            const keepEffort =
+              currentEffort.length > 0 &&
+              nextEffort !== undefined &&
+              nextEffort.choices.some((c: ConfigChoice): boolean => c.value === currentEffort);
             void this.patchBot({
               model: choice.value,
-              clearEffort: hidesEffort ? true : undefined,
+              clearEffort: currentEffort.length > 0 && !keepEffort ? true : undefined,
             });
           });
       }, (c: ConfigChoice): string => `sm-${c.value}`);
@@ -900,7 +903,7 @@ export struct BotSettingsPage {
   @Builder
   private EffortMenu(bot: BotView) {
     Menu() {
-      MenuItem({ content: ((bot.effort?.length ?? 0) === 0 ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
+      MenuItem({ content: ((bot.effort ?? '').length === 0 || bot.effort === 'default' ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
         .onClick((): void => { void this.patchBot({ clearEffort: true }); });
       ForEach(this.effortChoices(bot), (choice: ConfigChoice) => {
         MenuItem({ content: (bot.effort === choice.value ? '✓ ' : '') + choice.name })

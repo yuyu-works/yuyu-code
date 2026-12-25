@@ -706,6 +706,7 @@ fun TaskScreen(
                 currentPin = currentView.pins[pickStep.id],
                 agents = hostUi.agents.menuAgents(),
                 agentOptions = hostUi.agentOptions,
+                formatModelLabel = { agentId, model -> hostUi.formatModelChoiceLabel(agentId, model, includeProvider = false) },
                 onSelect = { pick ->
                     pickingStepId = null
                     runTaskAction(
@@ -3700,6 +3701,7 @@ private fun StepPickSheet(
     currentPin: StepPick?,
     agents: List<AgentStatus>,
     agentOptions: List<AgentOptions>,
+    formatModelLabel: (String, String?) -> String? = { _, raw -> raw },
     onSelect: (StepPick?) -> Unit,
 ) {
     val colors = Palette.colors
@@ -3783,7 +3785,9 @@ private fun StepPickSheet(
                     AgentMark(agentId = agent.id, size = 20.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = agent.name, style = YuyuType.rowTitle, color = colors.ink)
-                        val detail = currentPin?.takeIf { isPickedAgent }?.model
+                        val detail = currentPin?.takeIf { isPickedAgent }?.model?.let {
+                            formatModelLabel(agent.id, it)
+                        }
                             ?: agent.account?.label
                             ?: agent.version
                         if (!detail.isNullOrBlank()) {

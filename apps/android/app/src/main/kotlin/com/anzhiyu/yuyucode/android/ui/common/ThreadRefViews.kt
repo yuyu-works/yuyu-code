@@ -72,6 +72,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.ThreadRefMark
@@ -414,7 +415,8 @@ private fun ThreadRefFacts(app: AppModel, refs: ThreadRefs, record: ThreadRefRec
     val model = session?.model ?: request?.model
     val agent = listOfNotNull(
         runsOn?.agents?.firstOrNull { it.id == agentId }?.name ?: agentId,
-        runsOn?.formatModelChoiceLabel(agentId, model) ?: model,
+        runsOn?.formatModelChoiceLabel(agentId, model)
+            ?: AgentProviderRouting.formatModelChoiceLabel(model),
     )
 
     Row(

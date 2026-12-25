@@ -295,6 +295,42 @@ describe('Marketplace curated catalog', () => {
     const stillStale = await service.catalog(false, true)
     expect(stillStale.stale).toBe(true)
   })
+
+  it('returns empty sections with an error when the registry cannot be reached and no cache exists', async () => {
+    const dir = await makeTempDir()
+    const fetchMock = vi.fn(async () => {
+      throw new Error('net::ERR_NAME_NOT_RESOLVED')
+    })
+    const service = new MarketCatalogService({
+      file: catalogFile(dir, () => {}),
+      log: () => {},
+      fetch: fetchMock as typeof fetch,
+      now: () => 1_700_000_000_000,
+    })
+
+    const result = await service.catalog(false, false)
+    expect(result.sections).toEqual([])
+    expect(result.fetchedAt).toBeNull()
+    expect(result.error).toContain('net::ERR_NAME_NOT_RESOLVED')
+  })
+
+  it('returns empty sections with no error when the registry succeeds with no available servers', async () => {
+    const dir = await makeTempDir()
+    const now = 1_700_000_000_000
+    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }))
+    const service = new MarketCatalogService({
+      file: catalogFile(dir, () => {}),
+      log: () => {},
+      fetch: fetchMock as typeof fetch,
+      now: () => now,
+    })
+
+    const result = await service.catalog(false, false)
+    expect(result.sections).toEqual([])
+    expect(result.fetchedAt).toBe(now)
+    expect(result.error).toBeNull()
+    await service.flush()
+  })
 })
 
 describe('the command of a registry package', () => {

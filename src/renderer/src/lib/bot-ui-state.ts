@@ -2,6 +2,7 @@
 // BotWorkBar so core state transitions stay testable without DOM/platform imports.
 
 import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { formatModelChoiceLabel, type ModelChoiceOptions } from '@shared/model-choice-label'
 import type { SessionSummary } from '@shared/agent-host'
 import { botWorkExecutionLevel } from '@shared/bot-grants'
 import { formatBotMutationError, type BotMutationErrorDescriptor } from '@shared/bot-handle'
@@ -168,15 +169,9 @@ export function resolveTriggerModelName(
 export function formatBotModelDisplay(
   model: string | null | undefined,
   providers: readonly ModelProvider[] = [],
+  options?: ModelChoiceOptions | null,
 ): string | null {
-  const raw = model?.trim()
-  if (!raw) return null
-  const decoded = decodeProviderModelChoice(raw)
-  if (!decoded) return raw
-  const provider = providers.find((p) => p.id === decoded.providerId)
-  const entry = provider?.models.find((m) => m.id === decoded.modelId)
-  const modelName = resolveProviderModelName(decoded.modelId, entry?.name)
-  return provider ? `${provider.name} · ${modelName}` : modelName
+  return formatModelChoiceLabel({ model, providers, options })
 }
 
 export interface PickerHostHydrationDeps {

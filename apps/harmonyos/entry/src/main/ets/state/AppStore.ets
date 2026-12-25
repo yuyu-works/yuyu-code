@@ -55,10 +55,16 @@ import {
   CodexDeviceSignInTransport,
   CodexSignInTransportError,
   defaultProviderViewFor,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
+  formatProviderChoicesInText,
+  selectableEffortOption,
+  selectableModelChoices,
   HostModelProvider,
   isOfficialDisabledFor,
   offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
+  ConfigChoice,
   SessionProviderView,
   appendLiveLoad,
   BotAvatarCrop,
@@ -716,6 +722,10 @@ import type { PendingSendStatus, RawSessionThreadState, SendRequestInput, Sessio
 import { deliverOverviewDecisionNote } from './OverviewDecisionNote';
 import type { OverviewDecisionNoteResult, PermissionResolveResult } from './OverviewDecisionNote';
 import type { DeviceCache } from './DeviceCache';
+import { ThreadReadAhead } from './ThreadReadAhead';
+import type {
+  ReadAheadClock, ReadAheadRequestHandle, ThreadReadAheadLimits, ThreadReadAheadNetwork, ThreadReadAheadSource,
+} from './ThreadReadAhead';
 import {
   APPEARANCE_KEY_DEVICE_NAME, APPEARANCE_KEY_HOME_BOT_ORDER, APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT,
   APPEARANCE_KEY_HOST_FILTER, APPEARANCE_KEY_LANGUAGE,
@@ -1604,6 +1614,12 @@ export class AppStore implements BotGrantLabelStore {
   private daemonDecision: ((approved: boolean) => void) | null = null;
   // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
   deviceCache: DeviceCache | null = null;
+  private readAheads: Map<string, ThreadReadAhead> = new Map();
+  private hostSummariesByHost: Map<string, Map<string, SessionSummary>> = new Map();
+  private deletedSessionsByHost: Map<string, Set<string>> = new Map();
+  private readAheadNetwork: ThreadReadAheadNetwork | undefined = undefined;
+  readAheadClock: ReadAheadClock | undefined = undefined;
+  readAheadLimits: ThreadReadAheadLimits | undefined = undefined;
   onServerChosen: (() => void) | null = null;
   isOfficialRelayAllowedByPolicy: (() => boolean) | null = null;
   /** Answers true where a computer cannot be added, after it told the user where it can. */
@@ -8618,6 +8634,71 @@ export class AppStore implements BotGrantLabelStore {
     return this.hostProvidersByHost[hostId] ?? [];
   }
 
+  formatModelChoiceLabel(
+    hostId: string,
+    agentId: string,
+    rawValue: string | null | undefined,
+    includeProvider: boolean = true,
+  ): string | null {
+    return formatModelChoiceLabel(
+      agentId,
+      rawValue,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+      includeProvider,
+    );
+  }
+
+  formatEffortChoiceLabel(
+    hostId: string,
+    agentId: string,
+    modelRawValue: string | null | undefined,
+    effortRawValue: string | null | undefined,
+  ): string | null {
+    return formatEffortChoiceLabel(
+      agentId,
+      modelRawValue,
+      effortRawValue,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+    );
+  }
+
+  formatProviderChoicesInText(
+    hostId: string,
+    text: string,
+    includeProvider: boolean = true,
+  ): string {
+    return formatProviderChoicesInText(text, this.providersForHost(hostId), includeProvider);
+  }
+
+  selectableModelChoices(
+    hostId: string,
+    agentId: string,
+    currentModel?: string | null,
+  ): ConfigChoice[] {
+    return selectableModelChoices(
+      agentId,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+      this.agentProviderConfig(hostId, agentId),
+      currentModel,
+    );
+  }
+
+  selectableEffortOption(
+    hostId: string,
+    agentId: string,
+    model?: string | null,
+  ): SessionConfig | undefined {
+    return selectableEffortOption(
+      agentId,
+      model,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+    );
+  }
+
   providerForHost(hostId: string, providerId: string): HostModelProvider | undefined {
     const list = this.providersForHost(hostId);
     for (let i = 0; i < list.length; i++) {
@@ -9013,6 +9094,7 @@ export class AppStore implements BotGrantLabelStore {
       const slash = id.indexOf('/');
       if (slash > 0) this.saveThreadToCache(id.substring(0, slash), id.substring(slash + 1));
     }
+    this.notifyReadAheadUpdate();
   }
 
   setDesktopLocked(locked: boolean): void {
@@ -9037,6 +9119,7 @@ export class AppStore implements BotGrantLabelStore {
       this.deviceCache?.flush();
     }
     for (const link of this.connections.values()) link.setForeground(foreground);
+    this.notifyReadAheadUpdate();
     if (returning) {
       // The store may be readable by now.
       if (this.hostsUnread) void this.restoreHosts();
@@ -9063,12 +9146,31 @@ export class AppStore implements BotGrantLabelStore {
     if (foreground) this.scheduleHeld(active);
   }
 
+  setNetworkCost(cost: string): void {
+    let next: ThreadReadAheadNetwork | undefined = undefined;
+    if (cost === 'free') {
+      next = { isExpensive: false, isConstrained: false };
+    } else if (cost === 'metered') {
+      next = { isExpensive: true, isConstrained: false };
+    }
+    const same = (this.readAheadNetwork === undefined && next === undefined) ||
+      (this.readAheadNetwork !== undefined && next !== undefined &&
+        this.readAheadNetwork.isExpensive === next.isExpensive &&
+        this.readAheadNetwork.isConstrained === next.isConstrained);
+    if (same) return;
+    this.readAheadNetwork = next;
+    this.notifyReadAheadUpdate();
+  }
+
   networkChanged(cellularOnly: boolean): void {
     this.cellularOnly = cellularOnly;
     if (typeof relayRegions.networkChanged === 'function') {
       relayRegions.networkChanged();
     }
     for (const link of this.connections.values()) link.networkChanged(cellularOnly);
+    this.readAheads.forEach((ahead: ThreadReadAhead): void => {
+      ahead.networkChanged();
+    });
     this.notifyHostAvailabilityChanged('');
     if (this.foreground) void this.refreshDevices();
   }
@@ -9101,6 +9203,9 @@ export class AppStore implements BotGrantLabelStore {
     this.closeSession();
     this.dismissedExtensionChangesBySession = {};
     this.sendCoordinator.disposeAll();
+    this.stopAllReadAheads();
+    this.hostSummariesByHost.clear();
+    this.deletedSessionsByHost.clear();
     this.deviceCache?.flush();
     for (const id of this.clients.keys()) this.closeClient(id);
     this.optimisticQueueBySession.clear();
@@ -9273,9 +9378,203 @@ export class AppStore implements BotGrantLabelStore {
     }));
   }
 
+  private isArchivedInSummaries(sessionId: string, summaries: Map<string, SessionSummary>): boolean {
+    const seen = new Set<string>();
+    let current = summaries.get(sessionId);
+    while (current !== undefined && !seen.has(current.id)) {
+      seen.add(current.id);
+      if (current.archivedAt !== undefined) return true;
+      const parentId = current.parentId;
+      if (parentId === undefined || parentId.length === 0) break;
+      current = summaries.get(parentId);
+    }
+    return false;
+  }
+
+  private isSessionArchivedOnHost(hostId: string, sessionId: string): boolean {
+    const live = this.hostSummariesByHost.get(hostId);
+    if (live !== undefined && live.size > 0) {
+      return this.isArchivedInSummaries(sessionId, live);
+    }
+    const byId = new Map<string, SessionSummary>();
+    const all = this.allHostSessions(hostId)
+      .concat(this.archivedSessions.filter((s: SessionSummary): boolean => s.hostId === hostId));
+    for (let i = 0; i < all.length; i++) {
+      const s = all[i];
+      const rawId = rawSessionIdOf(s.id, hostId);
+      const rawParent = s.parentId !== undefined && s.parentId.length > 0
+        ? rawSessionIdOf(s.parentId, hostId) : undefined;
+      byId.set(rawId, withSessionChanges(s, { id: rawId, parentId: rawParent }));
+    }
+    return this.isArchivedInSummaries(sessionId, byId);
+  }
+
+  private isSessionDeletedOnHost(hostId: string, sessionId: string): boolean {
+    const deleted = this.deletedSessionsByHost.get(hostId);
+    if (deleted === undefined || !deleted.has(sessionId)) return false;
+    const live = this.hostSummariesByHost.get(hostId);
+    if (live !== undefined && live.has(sessionId)) return false;
+    return true;
+  }
+
+  private deleteSavedThreads(hostId: string, sessionIds: string[]): void {
+    if (sessionIds.length === 0) return;
+    let deleted = this.deletedSessionsByHost.get(hostId);
+    if (deleted === undefined) {
+      deleted = new Set<string>();
+      this.deletedSessionsByHost.set(hostId, deleted);
+    }
+    for (let i = 0; i < sessionIds.length; i++) {
+      deleted.add(sessionIds[i]);
+    }
+    this.deviceCache?.removeSessions(hostId, sessionIds);
+  }
+
+  private forgetMissingSavedThreads(hostId: string, known: SessionSummary[], listed: string[]): void {
+    const present = new Set<string>(listed);
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    const check = (id: string, origin: string | undefined): void => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      if (origin !== 'task' && origin !== 'routine' && origin !== 'unknown' && !present.has(id)) {
+        missing.push(id);
+      }
+    };
+    for (let i = 0; i < known.length; i++) {
+      check(rawSessionIdOf(known[i].id, hostId), known[i].origin);
+    }
+    const prev = this.hostSummariesByHost.get(hostId);
+    if (prev !== undefined) {
+      prev.forEach((summary: SessionSummary, id: string): void => {
+        check(id, summary.origin);
+      });
+    }
+    if (missing.length > 0) this.deleteSavedThreads(hostId, missing);
+  }
+
+  private notifyReadAheadUpdate(): void {
+    this.readAheads.forEach((ahead: ThreadReadAhead): void => {
+      ahead.update();
+    });
+  }
+
+  private stopReadAhead(hostId: string): void {
+    const existing = this.readAheads.get(hostId);
+    if (existing !== undefined) {
+      this.readAheads.delete(hostId);
+      existing.stop();
+    }
+  }
+
+  private stopAllReadAheads(): void {
+    const list = Array.from(this.readAheads.values());
+    this.readAheads.clear();
+    for (let i = 0; i < list.length; i++) {
+      list[i].stop();
+    }
+  }
+
+  private ensureReadAhead(hostId: string, client: HostSessions): ThreadReadAhead | undefined {
+    const existing = this.readAheads.get(hostId);
+    if (existing !== undefined) return existing;
+    const cache = this.deviceCache;
+    if (cache === null) return undefined;
+    const source: ThreadReadAheadSource = {
+      summaries: (): Map<string, SessionSummary> => {
+        const liveClient = this.clients.get(hostId);
+        if (liveClient !== undefined) {
+          const current = liveClient.wire.allSummaries();
+          if (current.size > 0 || !this.hostSummariesByHost.has(hostId)) return current;
+        }
+        return this.hostSummariesByHost.get(hostId) ?? new Map<string, SessionSummary>();
+      },
+      isInFront: (): boolean => this.foreground,
+      isAwaited: (): boolean => {
+        let waiting = false;
+        this.clients.forEach((c: HostSessions): void => {
+          if (c.isAwaited) waiting = true;
+        });
+        return waiting;
+      },
+      network: (): ThreadReadAheadNetwork | undefined => this.readAheadNetwork,
+      follows: (sessionId: string): boolean => this.activeSessionId === hostId + '/' + sessionId,
+      didReadAhead: (sessionId: string): void => {
+        const fullId = hostId + '/' + sessionId;
+        if (this.activeSessionId === fullId) return;
+        if (this.threads[fullId] !== undefined) {
+          this.threads = recordDropKey(this.threads, fullId);
+        }
+      },
+    };
+    const ahead = new ThreadReadAhead(
+      hostId,
+      cache,
+      source,
+      (sessionId: string): ReadAheadRequestHandle => {
+        const active = client.startReadAhead(sessionId);
+        const handle: ReadAheadRequestHandle = {
+          promise: active.promise,
+          cancel: (): void => client.cancelRequest(active.requestId),
+        };
+        return handle;
+      },
+      this.readAheadLimits,
+      this.readAheadClock,
+    );
+    this.readAheads.set(hostId, ahead);
+    return ahead;
+  }
+
+  private syncReadAheadSummaries(hostId: string): void {
+    const client = this.clients.get(hostId);
+    if (client === undefined) return;
+    const prev = this.hostSummariesByHost.get(hostId);
+    const next = client.wire.allSummaries();
+    this.hostSummariesByHost.set(hostId, next);
+    const ahead = this.readAheads.get(hostId);
+    if (ahead === undefined) return;
+    let touched = false;
+    let newlyArchived = false;
+    next.forEach((summary: SessionSummary, id: string): void => {
+      const old = prev?.get(id);
+      if (old !== undefined) {
+        if (old.updatedAt !== summary.updatedAt ||
+            old.status !== summary.status ||
+            old.attention !== summary.attention ||
+            old.pendingRequestCount !== summary.pendingRequestCount ||
+            old.archivedAt !== summary.archivedAt ||
+            old.parentId !== summary.parentId ||
+            old.origin !== summary.origin ||
+            old.prepared !== summary.prepared) {
+          touched = true;
+          ahead.changed(old, summary);
+        }
+      } else {
+        touched = true;
+      }
+      if (summary.archivedAt !== undefined && old?.archivedAt === undefined) {
+        newlyArchived = true;
+      }
+    });
+    if (prev !== undefined) {
+      prev.forEach((_old: SessionSummary, id: string): void => {
+        if (!next.has(id)) touched = true;
+      });
+    }
+    if (newlyArchived) ahead.tidy();
+    if (touched) ahead.update();
+  }
+
   private saveThreadToCache(hostId: string, sessionId: string): void {
+    if (this.isSessionArchivedOnHost(hostId, sessionId) || this.isSessionDeletedOnHost(hostId, sessionId)) {
+      return;
+    }
     const id = hostId + '/' + sessionId;
     this.deviceCache?.saveThread(hostId, sessionId, () => {
+      if (this.isSessionArchivedOnHost(hostId, sessionId) || this.isSessionDeletedOnHost(hostId, sessionId)) {
+        return undefined;
+      }
       const thread = this.threads[id];
       return thread === undefined ? undefined : { savedAt: Date.now(), thread };
     });
@@ -9285,10 +9584,12 @@ export class AppStore implements BotGrantLabelStore {
     if (update.sessionListRemovedIds !== undefined) {
       for (const sessionId of update.sessionListRemovedIds) this.discardSessionDraft(hostId + '/' + sessionId);
       this.deviceCache?.pictures?.of(hostId).forget(update.sessionListRemovedIds);
+      this.deleteSavedThreads(hostId, update.sessionListRemovedIds);
     } else if (update.listedSessionIds !== undefined) {
       const known = this.allHostSessions(hostId)
         .concat(this.archivedSessions.filter((s: SessionSummary): boolean => s.hostId === hostId));
       this.deviceCache?.pictures?.of(hostId).forgetMissing(known, update.listedSessionIds);
+      this.forgetMissingSavedThreads(hostId, known, update.listedSessionIds);
     }
     if (update.publishedMarks !== undefined) {
       const marks = new Map(this.publishedArtifacts);
@@ -9644,16 +9945,25 @@ export class AppStore implements BotGrantLabelStore {
       const key = hostId + '/' + update.preparedSessionId;
       this.preparedConfigsByKey = recordSet(this.preparedConfigsByKey, key, update.preparedConfig);
     }
+    if (update.sessions !== undefined || update.subSessions !== undefined ||
+        update.archivedSessions !== undefined || update.botSessions !== undefined ||
+        update.taskSessions !== undefined || update.summary !== undefined ||
+        update.removedSessionIds !== undefined || update.removedSessionId !== undefined ||
+        update.listedSessionIds !== undefined) {
+      this.syncReadAheadSummaries(hostId);
+    }
     if (update.removedSessionIds !== undefined) {
       for (const sessionId of update.removedSessionIds) {
         this.clearPreparedState(hostId, sessionId);
         this.discardSessionDraft(hostId + '/' + sessionId);
       }
       this.deviceCache?.pictures?.of(hostId).forget(update.removedSessionIds);
+      this.deleteSavedThreads(hostId, update.removedSessionIds);
     }
     if (update.removedSessionId) {
       this.clearPreparedState(hostId, update.removedSessionId);
       this.discardSessionDraft(hostId + '/' + update.removedSessionId);
+      this.deleteSavedThreads(hostId, [update.removedSessionId]);
     }
     if (update.removedSessionId && this.activeSessionId === hostId + '/' + update.removedSessionId) {
       this.closeSession();
@@ -9774,6 +10084,9 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private closeClient(hostId: string): void {
+    this.stopReadAhead(hostId);
+    this.hostSummariesByHost.delete(hostId);
+    this.deletedSessionsByHost.delete(hostId);
     this.cancelSessionShow(hostId);
     this.clients.get(hostId)?.close();
     this.clients.delete(hostId);
@@ -9876,6 +10189,7 @@ export class AppStore implements BotGrantLabelStore {
       void client.call(client.wire.unwatchSession(id.substring(hostId.length + 1))).catch(() => {});
       this.reportSession(hostId, null);
     }
+    this.readAheads.get(hostId)?.update();
     this.scheduleNotificationSync();
   }
 
@@ -9906,7 +10220,7 @@ export class AppStore implements BotGrantLabelStore {
     const hostId = id.split('/')[0];
     const cached = this.deviceCache?.thread(hostId, id.substring(hostId.length + 1));
     if (cached === undefined) return;
-    this.threads = withThread(this.threads, id, cached.thread);
+    this.threads = withThread(this.threads, id, withSessionChanges(cached.thread, { sessionId: id }));
   }
 
   get sessionSyncPending(): boolean {
@@ -10172,7 +10486,11 @@ export class AppStore implements BotGrantLabelStore {
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
     const deleted = await this.call(fullSessionId, target, target.client.wire.deleteSession(target.id));
-    if (deleted) this.discardSessionDraft(fullSessionId);
+    if (deleted) {
+      this.discardSessionDraft(fullSessionId);
+      const slash = fullSessionId.indexOf('/');
+      if (slash > 0) this.deleteSavedThreads(fullSessionId.substring(0, slash), [target.id]);
+    }
     return deleted;
   }
 
@@ -10716,6 +11034,7 @@ export class AppStore implements BotGrantLabelStore {
       if (this.clients.get(id) !== client || this.listRequests.get(id) !== request.id) return;
       this.listRequests.set(id, 0);
       if (this.failedListHosts.includes(id)) this.failedListHosts = this.failedListHosts.filter(host => host !== id);
+      this.readAheads.get(id)?.synced();
       return;
     }
   }
@@ -11609,6 +11928,14 @@ export class AppStore implements BotGrantLabelStore {
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
         this.clients.get(id)?.setConnected(false);
+        if (reason === 'removed' || reason === 'rejected') {
+          this.stopReadAhead(id);
+          this.hostSummariesByHost.delete(id);
+          this.deletedSessionsByHost.delete(id);
+          this.deviceCache?.remove(id);
+        } else {
+          this.readAheads.get(id)?.disconnected();
+        }
         this.hostConnectionGenByHost.delete(id);
         this.cancelSessionShow(id);
         this.botScreensByHost.get(id)?.disconnected();
@@ -11718,9 +12045,11 @@ export class AppStore implements BotGrantLabelStore {
     }
     client.wire.identify(shownHostName(host), deviceId, resumed);
     client.setConnected(true);
+    const ahead = this.ensureReadAhead(host.id, client);
     if (!resumed) {
       client.cancelCalls('agents.authenticate');
       this.botChatsOrder.reconnected(host.id);
+      ahead?.connected();
     }
     this.showHost(host, 'connected');
     const nextConnGen = this.connections.get(host.id)?.connectionGeneration ?? 0;
@@ -11765,9 +12094,12 @@ export class AppStore implements BotGrantLabelStore {
         this.scheduleHeld(active);
       }
     }
-    if (!resumed || (!wasOnline && !this.listRequests.has(host.id)) ||
-        (client.wire.needsSessionsSync === true && (this.listRequests.get(host.id) ?? 0) === 0)) {
+    const needsListLoad = !resumed || (!wasOnline && !this.listRequests.has(host.id)) ||
+      (client.wire.needsSessionsSync === true && (this.listRequests.get(host.id) ?? 0) === 0);
+    if (needsListLoad) {
       void this.loadHostList(host.id, client);
+    } else if (resumed && this.listRequests.get(host.id) === 0) {
+      ahead?.synced();
     }
     this.readChangingLists(host.id);
     void this.refreshBots(host.id);
@@ -11993,15 +12325,20 @@ export class AppStore implements BotGrantLabelStore {
     this.connections.set(id, link);
     this.sshLeasesLoadedHosts.delete(id);
     this.sshLeasesInFlight.delete(id);
-    this.clients.set(id, new HostSessions(
+    const client = new HostSessions(
       id,
       shownHostName(host),
-      (raw: string, upload?: Uint8Array): Promise<void> => link.send(raw, upload),
+      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void): Promise<void> =>
+        link.send(raw, upload, onRawResponse),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
       (slow: boolean): void => this.setHostSlow(id, slow),
       this.deviceCache?.pictures?.of(id),
-    ));
+      (): void => this.notifyReadAheadUpdate(),
+    );
+    this.clients.set(id, client);
+    this.stopReadAhead(id);
+    this.ensureReadAhead(id, client);
     try {
       await link.connect(host);
     } catch {
@@ -12189,6 +12526,9 @@ export class AppStore implements BotGrantLabelStore {
       this.hostStorageError = true;
       return;
     }
+    this.stopReadAhead(hostId);
+    this.hostSummariesByHost.delete(hostId);
+    this.deletedSessionsByHost.delete(hostId);
     this.deviceCache?.remove(hostId);
     this.usageFeed?.forget(hostId);
     this.usageLimitsFeed?.forget(hostId);

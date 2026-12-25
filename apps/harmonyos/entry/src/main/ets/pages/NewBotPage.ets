@@ -13,6 +13,7 @@ import {
   botGrantId,
   botGrantIsFullAccess,
   defaultBotAvatar,
+  isDefaultChoice,
   mergeBotGrants,
   partitionGrantsForHomeSwitch,
   reconcileNewBotAgent,
@@ -351,28 +352,26 @@ export struct NewBotPage {
   }
 
   private modelChoices(): ConfigChoice[] {
-    return this.agentOpt()?.config.find((c): boolean => c.category === 'model')?.choices ?? [];
+    return this.store.selectableModelChoices(this.hostId, this.agentId, this.model);
   }
 
   private effortChoices(): ConfigChoice[] {
     const opt = this.agentOpt();
-    if (opt === undefined) return [];
-    if (this.model.length > 0 && opt.noLevels !== undefined && opt.noLevels.includes(this.model)) {
-      return [];
-    }
-    return opt.config.find((c): boolean => c.category === 'thought_level')?.choices ?? [];
+    const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
+    const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
+    const activeModel = this.model.length > 0 ? this.model : defaultModel;
+    const choices = this.store.selectableEffortOption(this.hostId, this.agentId, activeModel)?.choices ?? [];
+    return choices.filter((c: ConfigChoice): boolean => !isDefaultChoice(c));
   }
 
   private currentModelLabel(): string {
     if (this.model.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.modelChoices().find((c: ConfigChoice): boolean => c.value === this.model);
-    return hit !== undefined ? hit.name : this.model;
+    return this.store.formatModelChoiceLabel(this.hostId, this.agentId, this.model) ?? this.model;
   }
 
   private currentEffortLabel(): string {
     if (this.effort.length === 0) return botV2Strings(this.lang()).agentDefault;
-    const hit = this.effortChoices().find((c: ConfigChoice): boolean => c.value === this.effort);
-    return hit !== undefined ? hit.name : this.effort;
+    return this.store.formatEffortChoiceLabel(this.hostId, this.agentId, this.model, this.effort) ?? this.effort;
   }
 
   private canCreate(): boolean {
@@ -517,7 +516,12 @@ export struct NewBotPage {
         MenuItem({ content: (this.model === c.value ? '✓ ' : '') + c.name })
           .onClick((): void => {
             this.model = c.value;
-            if (this.agentOpt()?.noLevels?.includes(c.value) === true) {
+            const nextEffort = this.store.selectableEffortOption(this.hostId, this.agentId, c.value);
+            if (
+              this.effort.length > 0 &&
+              (nextEffort === undefined ||
+                !nextEffort.choices.some((ch: ConfigChoice): boolean => ch.value === this.effort))
+            ) {
               this.effort = '';
             }
           });

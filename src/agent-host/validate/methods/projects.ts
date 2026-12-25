@@ -56,6 +56,7 @@ import {
   gitPaths,
   gitPath,
   gitChangeEntries,
+  optionalCommitOid,
   optionalStashOid,
   stashRef,
   WATCHED_REFERENCES,
@@ -629,10 +630,16 @@ export function projectsValidators(
     },
     'git.switchBranch': (params) => {
       const o = fields(params)
+      const create = flag(o, 'create')
+      const expectedHead = optionalCommitOid(o, 'expectedHead')
+      if (expectedHead !== undefined && !create) {
+        throw invalidParams('expectedHead requires create')
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         branch: refName(o, 'branch'),
-        create: flag(o, 'create'),
+        create,
+        ...(expectedHead === undefined ? {} : { expectedHead }),
       }
     },
     'git.publishBranch': (params) => {

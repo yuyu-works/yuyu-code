@@ -37,6 +37,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -124,6 +125,8 @@ internal fun buildRoutineChangeRows(
     resolveProjectName: (String) -> String,
     resolveAgentName: (String) -> String,
     isChinese: Boolean = YuyuStrings.isChinese(),
+    resolveModelName: (String, String?) -> String? = { _, model -> model },
+    resolveEffortName: (String, String?, String?) -> String? = { _, _, effort -> effort },
 ): List<RoutineChangeRow> {
     val rows = ArrayList<RoutineChangeRow>()
     for (field in routineChangeFieldsFor(entry.action)) {
@@ -133,11 +136,27 @@ internal fun buildRoutineChangeRows(
             if (field == RoutineChangeField.READ_ROOTS && entry.routine.readRoots.isNullOrEmpty()) continue
         }
         val to = visibleRequestText(
-            formatRoutineFieldValue(field, entry.routine, resolveProjectName, resolveAgentName, isChinese),
+            formatRoutineFieldValue(
+                field = field,
+                routine = entry.routine,
+                resolveProjectName = resolveProjectName,
+                resolveAgentName = resolveAgentName,
+                isChinese = isChinese,
+                resolveModelName = resolveModelName,
+                resolveEffortName = resolveEffortName,
+            ),
         )
         val from = entry.before?.let {
             visibleRequestText(
-                formatRoutineFieldValue(field, it, resolveProjectName, resolveAgentName, isChinese),
+                formatRoutineFieldValue(
+                    field = field,
+                    routine = it,
+                    resolveProjectName = resolveProjectName,
+                    resolveAgentName = resolveAgentName,
+                    isChinese = isChinese,
+                    resolveModelName = resolveModelName,
+                    resolveEffortName = resolveEffortName,
+                ),
             )
         }
         if (entry.before != null && field != RoutineChangeField.NAME && from == to) continue
@@ -175,6 +194,8 @@ internal fun formatRoutineFieldValue(
     resolveProjectName: (String) -> String,
     resolveAgentName: (String) -> String,
     isChinese: Boolean = YuyuStrings.isChinese(),
+    resolveModelName: (String, String?) -> String? = { _, model -> model },
+    resolveEffortName: (String, String?, String?) -> String? = { _, _, effort -> effort },
 ): String = when (field) {
     RoutineChangeField.NAME -> routine.name
     RoutineChangeField.ENABLED -> if (routine.enabled) YuyuStrings.t("On") else YuyuStrings.t("Off")
@@ -189,8 +210,8 @@ internal fun formatRoutineFieldValue(
         ?: YuyuStrings.t("None")
     RoutineChangeField.AGENT -> listOfNotNull(
         resolveAgentName(routine.agentId),
-        routine.model,
-        routine.effort,
+        resolveModelName(routine.agentId, routine.model),
+        resolveEffortName(routine.agentId, routine.model, routine.effort),
     ).filter { it.isNotBlank() }.joinToString(" · ")
     RoutineChangeField.SCOPE -> formatRoutineScope(routine.scope)
     RoutineChangeField.PERMISSION_MODE -> formatRoutinePermissionMode(routine.permissionMode)
@@ -881,6 +902,14 @@ private fun RoutineChangeDetailedBody(
             resolveProjectName = { path -> resolveProjectLabel(hostState, path) },
             resolveAgentName = { agentId -> resolveAgentLabel(hostState, agentId) },
             isChinese = isChinese,
+            resolveModelName = { agentId, model ->
+                hostState?.formatModelChoiceLabel(agentId, model)
+                    ?: AgentProviderRouting.formatModelChoiceLabel(model)
+            },
+            resolveEffortName = { agentId, model, effort ->
+                hostState?.formatEffortChoiceLabel(agentId, model, effort)
+                    ?: AgentProviderRouting.formatEffortChoiceLabel(agentId, model, effort)
+            },
         )
     }
     val showPrompt = remember(entry) { shouldShowRoutinePrompt(entry) }

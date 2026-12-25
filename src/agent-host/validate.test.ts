@@ -3866,6 +3866,80 @@ describe('computer use requests', () => {
     )
   })
 
+  it('validates git.switchBranch optional expectedHead and rejects unsafe formats', () => {
+    expect(
+      posix['git.switchBranch']({ projectPath: '/p', branch: 'feat/a', create: true, extra: 1 }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/a',
+      create: true,
+    })
+    expect(posix['git.switchBranch']({ projectPath: '/p', branch: 'main', create: false })).toEqual(
+      {
+        projectPath: '/p',
+        branch: 'main',
+        create: false,
+      },
+    )
+    expect(
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'fix/loose',
+        create: true,
+        expectedHead: 'A'.repeat(40),
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'fix/loose',
+      create: true,
+      expectedHead: 'a'.repeat(40),
+    })
+    expect(
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'fix/loose',
+        create: true,
+        expectedHead: 'f'.repeat(64),
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'fix/loose',
+      create: true,
+      expectedHead: 'f'.repeat(64),
+    })
+    rejects(() =>
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'fix/loose',
+        create: false,
+        expectedHead: 'a'.repeat(40),
+      }),
+    )
+    for (const bad of [
+      '',
+      'abc1234',
+      '0'.repeat(40),
+      '0'.repeat(64),
+      'z'.repeat(40),
+      '--force',
+      '-b',
+      'HEAD',
+      `${'a'.repeat(40)}\n`,
+      `${'a'.repeat(40)}\0`,
+      123,
+      null,
+    ]) {
+      rejects(() =>
+        posix['git.switchBranch']({
+          projectPath: '/p',
+          branch: 'fix/loose',
+          create: true,
+          expectedHead: bad,
+        }),
+      )
+    }
+  })
+
   it('validates git stash RPCs and rejects option injection or unsafe stash refs', () => {
     expect(posix['git.stashes']({ projectPath: '/p', extra: 1 })).toEqual({ projectPath: '/p' })
     rejects(() => posix['git.stashes']({ projectPath: 'relative' }))

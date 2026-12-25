@@ -28,6 +28,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { useHostContext } from '@renderer/lib/host-features'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
+import { useSuggestedModelLabel } from '@renderer/features/agents/suggested-model'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
@@ -49,6 +50,7 @@ import './roles.css'
 function renderRoleMetaPills(
   role: EditableKettuRole,
   hostId: string | null,
+  modelLabel: (agent: string | undefined, model: string | undefined) => string | null,
   labels: {
     followCurrent: string
     needsSkills: (items: string) => string
@@ -57,7 +59,7 @@ function renderRoleMetaPills(
 ) {
   const { agent, model, effort } = role.suggests
   const agentLabel = agent ? agentName(agent as Parameters<typeof agentName>[0], hostId) : null
-  const configParts = [agentLabel || agent, model, effort].filter(Boolean)
+  const configParts = [agentLabel || agent, modelLabel(agent, model), effort].filter(Boolean)
   return (
     <div className="kro-row__meta">
       <Pill>{configParts.length > 0 ? configParts.join(' · ') : labels.followCurrent}</Pill>
@@ -125,6 +127,7 @@ export function useRolesSection(): SectionDef {
   const scope = useHostScope()
   const { hostId, request } = scope
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'roles')
+  const modelLabel = useSuggestedModelLabel(hostId)
   const [hostState, setHostState] = useState<RolesHostState | null>(null)
   const [actionError, setActionError] = useState<{
     hostId: string | null
@@ -411,7 +414,7 @@ export function useRolesSection(): SectionDef {
                       }
                     >
                       {role.description && <ItemLine wrap>{role.description}</ItemLine>}
-                      {renderRoleMetaPills(role, hostId, metaLabels)}
+                      {renderRoleMetaPills(role, hostId, modelLabel, metaLabels)}
                     </Thing>
                   }
                 >
@@ -483,7 +486,7 @@ export function useRolesSection(): SectionDef {
                       }
                     >
                       {role.description && <ItemLine wrap>{role.description}</ItemLine>}
-                      {renderRoleMetaPills(role, hostId, metaLabels)}
+                      {renderRoleMetaPills(role, hostId, modelLabel, metaLabels)}
                     </Thing>
                   }
                 >

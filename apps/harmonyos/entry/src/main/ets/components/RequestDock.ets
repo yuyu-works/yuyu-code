@@ -11,6 +11,8 @@ import {
   BOT_TOOLS_FOLD_LIMIT,
   botToolKindLabel,
   folderTrustTitleText,
+  formatEffortChoiceLabel,
+  formatModelChoiceLabel,
   handoffTargetDisplay,
   handoffTitleText,
   ASKED_ACCESS_FOLD_LIMIT,
@@ -1446,11 +1448,17 @@ export struct RequestDock {
   }
 
   private botChangeSummaryFor(entry: BotChangeEntry): BotChangeSummary {
+    const opts = this.store.agentOptionsByHost !== undefined ? (this.store.agentOptionsByHost[this.hostId] ?? []) : [];
+    const provs = this.store.hostProvidersByHost !== undefined ? (this.store.hostProvidersByHost[this.hostId] ?? []) : [];
     return analyzeBotChange(
       entry,
       this.lang,
       (id: string): string => this.store.agentNameForHost(this.hostId, id),
       (g: BotGrant): string => this.botChangeGrantSummary(g),
+      (agentId: string, model: string | undefined): string | null =>
+        formatModelChoiceLabel(agentId, model, opts, provs),
+      (agentId: string, model: string | undefined, effort: string | undefined): string | null =>
+        formatEffortChoiceLabel(agentId, model, effort, opts, provs),
     );
   }
 
@@ -1533,6 +1541,7 @@ export struct RequestDock {
             diff: permissionDiffs(this.current()!.entry!.permission!)[0],
             palette: this.approvalPalette(),
             textSizeIndex: this.textSizeIndex,
+            language: this.lang,
           });
         }
         .width('100%')
@@ -1550,7 +1559,7 @@ export struct RequestDock {
         Scroll() {
           Column({ space: 8 }) {
             ForEach(permissionDiffs(this.current()!.entry!.permission!), (diff: DiffFile, idx: number) => {
-              DiffBlock({ diff, palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex });
+              DiffBlock({ diff, palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex, language: this.lang });
             }, (diff: DiffFile, idx: number): string => `dock-diff-${diff.path}:${idx}`);
           }
           .width('100%');

@@ -31,11 +31,13 @@ import type {
   ExtensionChangeRpcOutcome,
   FromHandoff,
   GenUiStateMap,
+  HostModelProvider,
   ImageBlobRef,
   MarketPublishDecision,
   MarketPublishVisibility,
   McpChangeDecision,
   MediaItem,
+  ModelChoiceOptionEntry,
   NoticeCardActions,
   ProblemReportOutcome,
   ProjectHooksChoice,
@@ -51,6 +53,7 @@ import type {
   WorkflowSuggestionReply,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { LiveAgent } from '../state/LiveSessions';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -151,6 +154,9 @@ export struct ThreadEntryView {
   @Prop noticeActionBusy: boolean = false;
   @Prop noticeCanSwitchAgent: boolean = false;
   @Prop noticeBackupName: string = '';
+  @Prop agentOptions: ModelChoiceOptionEntry[] = [];
+  @Prop providers: HostModelProvider[] = [];
+  @Prop hostAgents: LiveAgent[] = [];
   onEditFromHere: (entryId: string) => void = () => {};
   onForkFromEntry: (entryId: string) => void = () => {};
   onEnsureBlob: (hash: string) => void = () => {};
@@ -367,6 +373,9 @@ export struct ThreadEntryView {
           durationLabel: this.row.entries[0].tool?.durationMs !== undefined
             ? stepTime(this.row.entries[0].tool.durationMs, this.strings.language === 'zh-CN')
             : '',
+          agentOptions: this.agentOptions,
+          providers: this.providers,
+          hostAgents: this.hostAgents,
           palette: this.palette,
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,

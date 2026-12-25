@@ -431,11 +431,16 @@ struct NewBotPage: View {
   private func agentRow(_ host: HostModel) -> some View {
     let entry = host.agentOptions.first { $0.agentId == agent }
     let models = entry?.config.first { $0.category == .model && !$0.isBoolean }
-    let current = model ?? models?.stringValue
-    let stops = entry?.effortOption(for: current)
-    let modelName = models?.choices?.first { $0.value == current }?.name ?? host.agentName(agent)
+    let current = (model?.isEmpty == false ? model : nil) ?? models?.stringValue
+    let stops = host.selectableEffortOption(agentId: agent, model: current)
+    let choices = host.modelPickerChoices(for: agent, currentModel: model)
+    let modelName =
+      host.formatModelChoiceLabel(agentId: agent, model: current)
+      ?? host.agentName(agent)
     let effortValue = effort ?? stops?.stringValue
-    let effortName = stops?.effortStops.first { $0.value == effortValue }?.name
+    let effortName =
+      host.formatEffortChoiceLabel(agentId: agent, model: current, effort: effortValue)
+      ?? stops?.effortStops.first { $0.value == effortValue }?.name
     return BotChoiceRow(
       title: Text("Agent"), art: AnyView(AgentMark(agent, size: 20)),
       value: [modelName, effortName].compactMap(\.self).joined(separator: " · ")
@@ -448,7 +453,6 @@ struct NewBotPage: View {
           effort = nil
         }
       }
-      let choices = models?.choices ?? []
       if !choices.isEmpty || stops?.effortStops.isEmpty == false { items.append(.line) }
       if !choices.isEmpty {
         items.append(
@@ -456,8 +460,15 @@ struct NewBotPage: View {
             String(localized: "Model"), icon: .cpu, value: modelName,
             choices.map { choice in
               .row(choice.name, on: choice.value == current) {
+                guard choice.value != model else { return }
                 model = choice.value
-                effort = nil
+                let currentEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !currentEffort.isEmpty {
+                  let nextEffort = host.selectableEffortOption(agentId: agent, model: choice.value)
+                  if !(nextEffort?.effortStops.contains(where: { $0.value == currentEffort }) ?? false) {
+                    effort = nil
+                  }
+                }
               }
             }))
       }
@@ -465,7 +476,14 @@ struct NewBotPage: View {
         items.append(
           .more(
             String(localized: "Reasoning effort"), icon: .think, value: effortName,
-            steps.map { step in .row(step.name, on: step.value == effortValue) { effort = step.value } }))
+            steps.map { step in
+              .row(step.name, on: step.value == effortValue) {
+                // Default is no level of its own, so the Bot keeps none.
+                let picked = step.isDefault ? nil : step.value
+                guard picked != effort else { return }
+                effort = picked
+              }
+            }))
       }
       return items
     }

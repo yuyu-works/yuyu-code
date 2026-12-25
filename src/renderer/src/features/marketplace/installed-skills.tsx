@@ -2,7 +2,7 @@
 // Group by menus for people with dozens, a 30-day unused hint with one-step Turn all off, and
 // "Found elsewhere" last: what the agents keep in their own folders, ready to import.
 
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -337,6 +337,7 @@ export function InstalledSkillsTab({
   now,
   onOpenDiscover,
   onOpenImport,
+  elsewhereNote,
 }: {
   items: readonly EnrichedInstalledSkill[]
   unusedCount: number
@@ -344,6 +345,7 @@ export function InstalledSkillsTab({
   onOpenDiscover: () => void
   /** Imports everything the agents keep themselves. */
   onOpenImport: () => void
+  elsewhereNote?: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -516,9 +518,12 @@ export function InstalledSkillsTab({
             title={t('installedView.skillsTab.emptyTitle')}
             text={t('installedView.skillsTab.emptyBody')}
             action={
-              <Button size="sm" variant="primary" onClick={onOpenDiscover}>
-                {t('redesign.empty.browseDiscover')}
-              </Button>
+              <div className="mk5-empty-acts">
+                {elsewhereNote}
+                <Button size="sm" variant="primary" onClick={onOpenDiscover}>
+                  {t('redesign.empty.browseDiscover')}
+                </Button>
+              </div>
             }
           />
         </div>

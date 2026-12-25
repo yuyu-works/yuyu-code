@@ -29,6 +29,7 @@ import {
   type BotGrant,
   type BotLimits,
 } from '@shared/bots'
+import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import { markHidden } from '@shared/hidden-text'
 import { botToolTitle, findBotTool, mayUninstallBotTool, type BotToolItem } from '@shared/bot-tools'
 import type { BotChangeEntry as Entry } from '@shared/thread'
@@ -43,6 +44,8 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { host } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { scopeOfHost } from '@renderer/stores/host-scope'
@@ -90,6 +93,8 @@ function BotChangeCard({
   const { t } = useTranslation(['bots', 'session'])
   const { answering, error, away, send } = useAnswering(sessionId)
   const { hostId, name: sessionHostName } = useSessionHost(sessionId)
+  const optionsByAgent = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers } = useHostModelProviders(hostId)
   const { useSettingsStore } = scopeOfHost(hostId)
   const library = useSettingsStore((s) => s.settings.marketplace)
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
@@ -148,10 +153,22 @@ function BotChangeCard({
       ? (sessionHostName ?? hostId)
       : (sessionHostName ?? selfName ?? t('bots:thisComputer'))
   const limits = entry.bot.limits ?? DEFAULT_BOT_LIMITS
-  const agentLabel = (fields: Entry['bot']): string =>
-    [agentName(fields.agentId, hostId), fields.model, fields.effort && effortName(fields.effort)]
+  const agentLabel = (fields: Entry['bot']): string => {
+    const labels = formatModelAndEffortLabels({
+      agentId: fields.agentId,
+      model: fields.model,
+      effort: fields.effort,
+      options: optionsByAgent[fields.agentId],
+      providers,
+    })
+    return [
+      agentName(fields.agentId, hostId),
+      labels.model,
+      fields.effort && effortName(fields.effort, labels.effort),
+    ]
       .filter(Boolean)
       .join(' · ')
+  }
   const resolveGrantHost = (grantHostId: string | null): string => {
     if (grantHostId === null) return resolveHostName(null, homeHostLabel)
     if (selfHostId && grantHostId === selfHostId && selfName) return selfName

@@ -816,12 +816,10 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
     />
   )
 
+  const readError = published.error ?? error
+
   return (
     <div className="pf-yl">
-      {(published.error ?? error) && (
-        <ReadFailed error={(published.error ?? error)!} store={store} quiet />
-      )}
-
       {mine !== null && empty ? (
         <>
           <MarketPageHead
@@ -837,6 +835,7 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
               </Button>
             }
           />
+          {readError && <ReadFailed error={readError} store={store} quiet />}
           <div className="mk4-prof">
             <span className="mk4-prof__av" aria-hidden="true">
               <AccountPicture account={identity.account}>
@@ -945,40 +944,44 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
                 <h1 className="ui-as-page-title">{t('publishPage.list.title')}</h1>
               </div>
               <p className="pf-yl__sub">{t('publishPage.list.subtitle')}</p>
-              <p className="pf-yl__by">
-                {publisher ? (
-                  <>
-                    <span className="pf-yl__who">
-                      <span className="mx-av" data-size="sm" aria-hidden="true">
-                        <AccountPicture account={identity.account}>
-                          {identity.initial || publisher.handle.charAt(0).toUpperCase()}
-                        </AccountPicture>
-                      </span>
-                      <b>@{publisher.handle}</b>
-                    </span>
-                    {publisher.since && (
-                      <>
-                        <span className="pf-yl__sep" aria-hidden="true">
-                          ·
+              {(publisher || mine !== null) && (
+                <p className="pf-yl__by">
+                  {publisher ? (
+                    <>
+                      <span className="pf-yl__who">
+                        <span className="mx-av" data-size="sm" aria-hidden="true">
+                          <AccountPicture account={identity.account}>
+                            {identity.initial || publisher.handle.charAt(0).toUpperCase()}
+                          </AccountPicture>
                         </span>
-                        <span>{t('published.me.since', { date: monthYear(publisher.since) })}</span>
-                      </>
-                    )}
-                    <span className="pf-yl__sep" aria-hidden="true">
-                      ·
-                    </span>
-                    <button
-                      type="button"
-                      className="pf-link pf-link--under"
-                      onClick={() => setEditing({ kind: 'profile', handle: publisher.handle })}
-                    >
-                      {t('published.me.editProfile')}
-                    </button>
-                  </>
-                ) : (
-                  <span>{t('publishFlow.listings.noHandle')}</span>
-                )}
-              </p>
+                        <b>@{publisher.handle}</b>
+                      </span>
+                      {publisher.since && (
+                        <>
+                          <span className="pf-yl__sep" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>
+                            {t('published.me.since', { date: monthYear(publisher.since) })}
+                          </span>
+                        </>
+                      )}
+                      <span className="pf-yl__sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <button
+                        type="button"
+                        className="pf-link pf-link--under"
+                        onClick={() => setEditing({ kind: 'profile', handle: publisher.handle })}
+                      >
+                        {t('published.me.editProfile')}
+                      </button>
+                    </>
+                  ) : (
+                    <span>{t('publishFlow.listings.noHandle')}</span>
+                  )}
+                </p>
+              )}
             </div>
             {mine !== null && (
               <div className="pf-yl__act">
@@ -1001,6 +1004,8 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
               </div>
             )}
           </header>
+
+          {readError && <ReadFailed error={readError} store={store} quiet />}
 
           {mine === null ? null : (
             <>

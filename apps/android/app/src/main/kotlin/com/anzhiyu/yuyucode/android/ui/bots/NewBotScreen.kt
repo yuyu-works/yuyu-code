@@ -67,6 +67,7 @@ import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.filterEffectiveOnlineHosts
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.client.answerBotChange
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDraft
@@ -513,7 +514,7 @@ fun NewBotScreen(
                     // Model row
                     Box {
                         val modelDisplay = hostState?.formatModelChoiceLabel(agentId, model)
-                            ?: model.takeIf { it.isNotBlank() }
+                            ?: AgentProviderRouting.formatModelChoiceLabel(model)
                             ?: YuyuStrings.t("Agent default")
                         Row(
                             modifier = Modifier
@@ -548,6 +549,7 @@ fun NewBotScreen(
                                 } else null,
                                 onClick = {
                                     model = ""
+                                    effort = ""
                                     modelMenuOpen = false
                                 },
                             )
@@ -559,6 +561,13 @@ fun NewBotScreen(
                                     } else null,
                                     onClick = {
                                         model = ch.value
+                                        val nextEffort = hostState?.selectableEffortOption(agentId, ch.value)
+                                        if (
+                                            effort.isNotBlank() &&
+                                            (nextEffort == null || nextEffort.choices.orEmpty().none { it.value == effort })
+                                        ) {
+                                            effort = ""
+                                        }
                                         modelMenuOpen = false
                                     },
                                 )

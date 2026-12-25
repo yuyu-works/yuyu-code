@@ -363,7 +363,13 @@ struct RoutineChangeDock: View {
       let roots = routine.normalizedReadRoots
       return roots.isEmpty ? String(localized: "None") : roots.joined(separator: "\n")
     case .agent:
-      return [host.agentName(routine.agentId), routine.model, routine.effort]
+      let model = host.formatModelChoiceLabel(agentId: routine.agentId, model: routine.model)
+      let effort = host.formatEffortChoiceLabel(
+        agentId: routine.agentId,
+        model: routine.model,
+        effort: routine.effort
+      )
+      return [host.agentName(routine.agentId), model, effort]
         .compactMap(\.self)
         .filter { !$0.isEmpty }
         .joined(separator: " · ")

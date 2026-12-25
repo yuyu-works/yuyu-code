@@ -142,7 +142,7 @@ import { RequestDock } from '../components/RequestDock';
 import { RunStatusLine } from '../components/RunStatusLine';
 import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
-import { SessionHeader } from '../components/SessionHeader';
+import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { PullRequestPreviewSheet, SessionPanelSheet } from '../components/SessionPanelSheets';
 import {
@@ -2281,6 +2281,23 @@ export struct SessionDetailPage {
             onCloseFind: (): void => this.closeFinding(),
             onBarHeightChange: (h: number): void => { this.headerBarHeight = h; },
           });
+        } else if (this.finding) {
+          Column() {
+            SessionFindBar({
+              findQuery: this.findQuery,
+              findIndex: this.findIndex,
+              findTotal: this.findMatches.length,
+              palette: this.palette,
+              strings: this.strings,
+              textSizeIndex: this.store.textSizeIndex,
+              isDark: this.isDark,
+              onFindQueryChange: (val: string): void => this.onFindQueryChange(val),
+              onFindStep: (delta: number): void => this.stepFind(delta),
+              onCloseFind: (): void => this.closeFinding(),
+            });
+          }
+          .width('100%')
+          .padding({ top: 4 });
         }
         if (!this.hideHeader && (this.showsBotWorkHeaderPill() || this.showsAlsoOpenCapsule())) {
           Row({ space: 8 }) {
@@ -2467,6 +2484,9 @@ export struct SessionDetailPage {
                     noticeActionBusy: this.noticeActionBusy,
                     noticeCanSwitchAgent: this.switchAgentChoices().targets.length > 0,
                     noticeBackupName: this.switchAgentChoices().backup?.name ?? '',
+                    agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
+                    providers: this.store.providersForHost(this.resolvedHostId()),
+                    hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
                     onRetryNotice: (): void => { void this.handleRetryNotice(); },
                     onResumeNotice: (): void => { void this.handleResumeNotice(); },
                     onSwitchAgentNotice: (): void => this.openSwitchAgentPicker('notice_card'),
@@ -2921,6 +2941,7 @@ export struct SessionDetailPage {
             activeProvider: this.activeSessionProvider(),
             activeProviderName: this.activeProviderName(),
             activeProviderModelName: this.activeProviderModelName(),
+            providers: this.store.providersForHost(this.resolvedHostId()),
             officialDisabled: this.sessionOfficialDisabled(),
             hasUsableProvider: this.sessionBoundProviders().length > 0,
             items: this.store.activeTiles,
@@ -3012,6 +3033,8 @@ export struct SessionDetailPage {
           agentDisplayName: this.store.agentNameForHost(
             this.resolvedHostId(), this.store.activeThread.agentId || this.store.activeSummary?.agentId || ''),
           hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
+          agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
+          providers: this.store.providersForHost(this.resolvedHostId()),
           viewers: this.store.viewersForSession(this.sessionId),
           gitStatus: this.currentGitStatus(),
           sessionArtifactsCount: this.sessionArtifactsCount(),

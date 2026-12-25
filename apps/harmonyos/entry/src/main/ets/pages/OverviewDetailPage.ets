@@ -1743,6 +1743,7 @@ export struct OverviewDetailPage {
                 diff: permissionDiffs(perm)[0],
                 palette: this.approvalPalette(),
                 textSizeIndex: this.textStep(),
+                language: this.lang,
               });
             }
             .width('100%')
@@ -1761,6 +1762,7 @@ export struct OverviewDetailPage {
                 diff,
                 palette: this.approvalPalette(),
                 textSizeIndex: this.textStep(),
+                language: this.lang,
               });
             }, (diff: DiffFile, idx: number): string => `ov-diff-${diff.path}:${idx}`);
           }

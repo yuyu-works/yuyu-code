@@ -50,13 +50,19 @@ export function turnHasFailed(
   )
 }
 
+/** Whether a session's last turn was interrupted by a restart/crash or cancelled before finishing. */
+export function turnWasInterrupted(
+  summary: Pick<SessionSummary, 'interrupted' | 'lastTurn'>,
+): boolean {
+  return summary.interrupted != null || summary.lastTurn?.reason === 'cancelled'
+}
+
 /** yuyu: a retry can start and end between two frames, leaving two ready summaries. */
 export function turnEndAnnouncement(
   before: SessionSummary,
   current: SessionSummary,
 ): 'finished' | 'failed' | null {
-  if (before.id !== current.id || current.interrupted || current.lastTurn?.reason === 'cancelled')
-    return null
+  if (before.id !== current.id || turnWasInterrupted(current)) return null
   const stopped =
     isActivelyRunning(before) &&
     (current.status === 'ready' || current.phase === 'waiting_background')
@@ -67,6 +73,47 @@ export function turnEndAnnouncement(
     (before.lastTurn == null || current.lastTurn.endedAt > before.lastTurn.endedAt)
   if (!stopped && !batched) return null
   return turnHasFailed(current) ? 'failed' : 'finished'
+}
+
+export type PickupState = 'waiting' | 'working' | 'failed' | 'signIn' | 'interrupted' | 'finished'
+
+/** What a session to pick up is doing, as its row says it. */
+export function pickupState(
+  session: Pick<
+    SessionSummary,
+    'status' | 'phase' | 'attention' | 'permissionCount' | 'lastTurn' | 'interrupted'
+  >,
+): PickupState {
+  if (session.status === 'awaiting_permission' || session.permissionCount > 0) return 'waiting'
+  if (isActivelyRunning(session) || session.status === 'starting') return 'working'
+  if (session.status === 'auth_required') return 'signIn'
+  if (turnHasFailed(session)) return 'failed'
+  if (turnWasInterrupted(session)) return 'interrupted'
+  return 'finished'
+}
+
+/** When a session reached its ended pickup state (`interrupted`, `failed`, or `finished`). */
+export function pickupStatusAt(
+  session: Pick<SessionSummary, 'updatedAt' | 'lastTurn' | 'interrupted'>,
+  state: Extract<PickupState, 'failed' | 'interrupted' | 'finished'>,
+): number {
+  if (state === 'interrupted') {
+    if (session.interrupted && session.interrupted.at > 0) return session.interrupted.at
+    if (session.lastTurn?.reason === 'cancelled' && session.lastTurn.endedAt > 0) {
+      return session.lastTurn.endedAt
+    }
+    return session.updatedAt
+  }
+  if (state === 'failed') {
+    if (
+      (session.lastTurn?.reason === 'failed' || session.lastTurn?.reason === 'limit') &&
+      session.lastTurn.endedAt > 0
+    ) {
+      return session.lastTurn.endedAt
+    }
+    return session.updatedAt
+  }
+  return session.updatedAt
 }
 
 // Entries that carry no output of their own, so the phase comes from what is before them.

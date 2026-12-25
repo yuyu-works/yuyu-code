@@ -2525,6 +2525,67 @@ final class HostModel: Identifiable {
     providers.first { $0.id == providerId }
   }
 
+  /// Formats a stored model value (official id or `kettu-provider:...`) for display.
+  func formatModelChoiceLabel(
+    agentId: String,
+    model rawValue: String?,
+    includeProvider: Bool = true
+  ) -> String? {
+    AgentProviderRouting.formatModelChoiceLabel(
+      agentId: agentId,
+      rawValue: rawValue,
+      agentOptions: agentOptions,
+      providers: providers,
+      includeProvider: includeProvider
+    )
+  }
+
+  /// Formats a stored reasoning-effort value for display using agent options or provider metadata.
+  func formatEffortChoiceLabel(
+    agentId: String,
+    model: String?,
+    effort: String?
+  ) -> String? {
+    AgentProviderRouting.formatEffortChoiceLabel(
+      agentId: agentId,
+      modelRawValue: model,
+      effortRawValue: effort,
+      agentOptions: agentOptions,
+      providers: providers
+    )
+  }
+
+  /// Replaces embedded `kettu-provider:<id>/<model>` tokens in user-facing diagnostic text.
+  func formatProviderChoicesInText(_ text: String, includeProvider: Bool = true) -> String {
+    AgentProviderRouting.formatProviderChoicesInText(
+      text,
+      providers: providers,
+      includeProvider: includeProvider
+    )
+  }
+
+  /// Builds selectable model choices including bound provider models, official models (when enabled),
+  /// and a fallback entry for the currently stored model when its provider was deleted or unbound.
+  func modelPickerChoices(for agentId: String, currentModel: String?) -> [ConfigOption.Choice] {
+    AgentProviderRouting.selectableModelChoices(
+      agentId: agentId,
+      agentOptions: agentOptions,
+      providers: providers,
+      config: agentProviderConfig(for: agentId),
+      currentValue: currentModel
+    )
+  }
+
+  /// Resolves the selectable reasoning-effort option for either a provider model or an official model.
+  func selectableEffortOption(agentId: String, model: String?) -> ConfigOption? {
+    AgentProviderRouting.selectableEffortOption(
+      agentId: agentId,
+      model: model,
+      agentOptions: agentOptions,
+      providers: providers
+    )
+  }
+
   /// Returns the cached provider bindings and default selection for one agent.
   func agentProviderConfig(for agentId: String) -> AgentProvidersConfig {
     agentProviders[agentId] ?? AgentProvidersConfig()
@@ -2558,17 +2619,11 @@ final class HostModel: Identifiable {
   func boundProviders(for agentId: String) -> [(
     provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String
   )] {
-    guard AgentProviderRouting.supportsModelProviders(agentId) else { return [] }
-    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    var out: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] = []
-    for binding in agentProviderConfig(for: agentId).bindings {
-      guard var provider = byId[binding.providerId] else { continue }
-      let route = AgentProviderRouting.resolveRoute(agentId: agentId, provider: provider, binding: binding)
-      guard let proto = route.upstreamProtocol else { continue }
-      provider.models.removeAll { !AgentProviderRouting.takesModel($0.id, agentId: agentId) }
-      out.append((provider, proto, binding.mainModel))
-    }
-    return out
+    AgentProviderRouting.boundProviders(
+      for: agentId,
+      config: agentProviderConfig(for: agentId),
+      providers: providers
+    )
   }
 
   /// Resolves the agent's default provider selection for new sessions, or nil when official is default.

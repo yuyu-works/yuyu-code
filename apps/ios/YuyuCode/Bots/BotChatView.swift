@@ -394,6 +394,7 @@ struct BotChatView: View {
         switchToChat(chatId)
       }
     }
+    .trackBotChatFindLifecycle(host: host, sessionId: resolvedSessionId)
     .onChange(of: resolvedSessionId, initial: true) { _, sid in
       if let sid, !sid.isEmpty {
         if bot?.chat(id: currentChatId)?.sessionId?.isEmpty == false {
@@ -627,16 +628,35 @@ struct BotChatView: View {
       new: { startNewChat(bot) }, archived: { showArchived = true }, this: thisChatItems(bot))
   }
 
+  private func findInChatSessionId(_ bot: BotView) -> String? {
+    BotChatFindTarget.sessionId(
+      bot: bot,
+      hostId: host.id,
+      requestedChatId: currentChatId,
+      allowDefaultFallback: seenPopulatedChatId == currentChatId,
+      firstSendState: firstSendState
+    )
+  }
+
   /// What can be done with the chat on screen.
   private func thisChatItems(_ bot: BotView) -> [PopItem] {
-    guard let chat, !isSoleEmptyChat else { return [] }
+    var items: [PopItem] = []
+    if let sessionId = findInChatSessionId(bot) {
+      items.append(
+        .row(String(localized: "Find in session"), icon: .search) {
+          withAnimation(.easeOut(duration: 0.18)) {
+            host.session(sessionId).finding = true
+          }
+        })
+    }
+    guard let chat, !isSoleEmptyChat else { return items }
     let offline = !host.state.isConnected
-    var items: [PopItem] = [
+    items.append(
       .row(String(localized: "Rename"), icon: .rename, disabled: offline) {
         renameDraft = displayTitle(for: chat, bot: bot)
         renameTarget = chat
       }
-    ]
+    )
     if chat.isDefaultCandidate, !bot.isDefaultChat(chat) {
       items.append(
         .row(String(localized: "Make it the main chat"), icon: .home, disabled: offline) {
@@ -1196,6 +1216,20 @@ struct BotChatView: View {
     let agentId = firstAgentId(for: bot)
     let options = firstOptions(for: bot)
     let modeOption = options.first { $0.category == .mode }
+    let activeModelValue = activeBotModel(for: bot).model
+    let decodedActiveModel = activeModelValue.flatMap {
+      AgentProviderRouting.decodeProviderModelChoice($0)
+    }
+    let activeProviderName = decodedActiveModel.flatMap {
+      host.provider(id: $0.providerId)?.name
+    }
+    let activeModelOverride = decodedActiveModel != nil
+      ? host.formatModelChoiceLabel(
+        agentId: agentId,
+        model: activeModelValue,
+        includeProvider: false
+      )
+      : nil
 
     // No row under the box: the header already says where the Bot is and what it does.
     return ComposerTray(dimmed: !connected, folded: true) {
@@ -1320,7 +1354,9 @@ struct BotChatView: View {
                 agentId: agentId,
                 options: options,
                 fallback: host.agentName(agentId),
-                online: connected
+                online: connected,
+                providerName: activeProviderName,
+                modelOverride: activeModelOverride
               )
             }
             .buttonStyle(ComposerChipStyle(open: choosingFirstModel, inset: 10))
@@ -1335,7 +1371,14 @@ struct BotChatView: View {
             }
             .disabled(!connected)
             .opacity(connected ? 1 : 0.38)
-            .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: host.agentName(agentId)))
+            .accessibilityLabel(
+              ComposerOptions.modelLabel(
+                options,
+                fallback: host.agentName(agentId),
+                providerName: activeProviderName,
+                modelOverride: activeModelOverride
+              )
+            )
 
             VoiceMicButton(enabled: connected && !sendingFirst, compactHitArea: true) {
               firstFocused = false
@@ -1414,7 +1457,7 @@ struct BotChatView: View {
     let selectedModel =
       active.model.flatMap { $0.isEmpty ? nil : $0 }
       ?? modelOption?.stringValue
-    let effortOption = entry.effortOption(for: selectedModel)
+    let effortOption = host.selectableEffortOption(agentId: active.agentId, model: selectedModel)
     if let effort = active.effort, !effort.isEmpty, let effortOption {
       picks[effortOption.id] = .string(effort)
       if let baseEffort = entry.config.first(where: { $0.category == .thoughtLevel && !$0.isBoolean }) {
@@ -1460,7 +1503,7 @@ struct BotChatView: View {
     case .model:
       guard active.model != stringValue else { return }
       let entry = host.agentOptions.first { $0.agentId == active.agentId }
-      let nextEffortOption = entry?.effortOption(for: stringValue)
+      let nextEffortOption = host.selectableEffortOption(agentId: active.agentId, model: stringValue)
       let keepEffort: Bool
       if entry?.hasNoLevels(for: stringValue) == true {
         // 目标模型已知不支持思考等级，切模型时同步清空原 effort 配置。
@@ -1890,5 +1933,44 @@ struct BotWorkApprovalDock: View {
     if !item.hostName.isEmpty { parts.append(item.hostName) }
     if !item.projectName.isEmpty { parts.append(item.projectName) }
     return parts.joined(separator: " · ")
+  }
+}
+
+/// Closes in-session find whenever a Bot chat switches chats, Bots, computers, or leaves the screen.
+private struct BotChatFindLifecycleModifier: ViewModifier {
+  let host: HostModel
+  let sessionId: String?
+
+  @Environment(AppModel.self) private var app
+  @State private var lifecycle = BotChatFindLifecycle()
+
+  private var activeTarget: RunningNowSessionKey? {
+    guard let sessionId, !sessionId.isEmpty else { return nil }
+    return RunningNowSessionKey(hostId: host.id, sessionId: sessionId)
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .onAppear {
+        closeFind(on: lifecycle.update(hostId: host.id, sessionId: sessionId))
+      }
+      .onChange(of: activeTarget, initial: true) { _, next in
+        closeFind(on: lifecycle.update(hostId: next?.hostId ?? host.id, sessionId: next?.sessionId))
+      }
+      .onDisappear {
+        closeFind(on: lifecycle.leave())
+      }
+  }
+
+  private func closeFind(on target: RunningNowSessionKey?) {
+    guard let target else { return }
+    let targetHost = target.hostId == host.id ? host : app.host(target.hostId)
+    targetHost?.session(target.sessionId).finding = false
+  }
+}
+
+private extension View {
+  func trackBotChatFindLifecycle(host: HostModel, sessionId: String?) -> some View {
+    modifier(BotChatFindLifecycleModifier(host: host, sessionId: sessionId))
   }
 }

@@ -57,6 +57,7 @@ import {
   reviewItemTagLabel,
   reviewItemTitle,
   reviewItemTone,
+  runningPanoramaLiveJobs,
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { PageTitleBar } from '../components/PageTitleBar';
@@ -169,7 +170,7 @@ export struct OverviewPage {
       || next.some((item: UnifiedReviewItem, i: number): boolean => item.unread !== this.review[i].unread)) {
       this.review = next;
     }
-    const running = buildPanoramaLiveJobs(this.store, hostId, this.lang()).length;
+    const running = runningPanoramaLiveJobs(buildPanoramaLiveJobs(this.store, hostId, this.lang())).length;
     if (running !== this.runningCount) this.runningCount = running;
     if (hostId !== this.shownScope) {
       // Another computer was chosen, here or in the sidebar, so the item open beside the list makes way unless listed.

@@ -18,6 +18,7 @@ import type {
   ChannelFileKind,
   ManagedSshServer,
 } from './BotModelsV2';
+import { formatEffortChoiceLabel, formatModelChoiceLabel } from './AgentProviderModels';
 import type { HostSummary, Project } from './DomainModels';
 import { visibleInlineText } from './PermissionTarget';
 import type { ProjectMcpAnswer } from './ThreadRequestModels';
@@ -271,13 +272,22 @@ export interface BotChangeSummary {
   unlistedDiff: boolean;
 }
 
-function botAgentSummary(fields: BotChangeCardFields, resolveAgent: (id: string) => string): string {
+function botAgentSummary(
+  fields: BotChangeCardFields,
+  resolveAgent: (id: string) => string,
+  resolveModel?: (agentId: string, model: string | undefined) => string | null,
+  resolveEffort?: (agentId: string, model: string | undefined, effort: string | undefined) => string | null,
+): string {
   const parts: string[] = [];
   const agent = resolveAgent(fields.agentId).trim();
   if (agent.length > 0) parts.push(agent);
-  const model = fields.model?.trim() ?? '';
+  const model = (resolveModel !== undefined
+    ? resolveModel(fields.agentId, fields.model)
+    : formatModelChoiceLabel(fields.agentId, fields.model, [], [])) ?? '';
   if (model.length > 0) parts.push(model);
-  const effort = fields.effort?.trim() ?? '';
+  const effort = (resolveEffort !== undefined
+    ? resolveEffort(fields.agentId, fields.model, fields.effort)
+    : formatEffortChoiceLabel(fields.agentId, fields.model, fields.effort, [], [])) ?? '';
   if (effort.length > 0) parts.push(effort);
   return parts.join(' · ');
 }
@@ -364,6 +374,8 @@ export function analyzeBotChange(
   language: string,
   resolveAgent: (agentId: string) => string,
   resolveGrant: (grant: BotGrant) => string,
+  resolveModel?: (agentId: string, model: string | undefined) => string | null,
+  resolveEffort?: (agentId: string, model: string | undefined, effort: string | undefined) => string | null,
 ): BotChangeSummary {
   const c = approvalCardCopy(language);
   const rows: BotChangeDiffRow[] = [];
@@ -404,7 +416,7 @@ export function analyzeBotChange(
       key: 'agent',
       label: c.botChangeAgentModelLabel,
       before: '',
-      after: botAgentSummary(bot, resolveAgent),
+      after: botAgentSummary(bot, resolveAgent, resolveModel, resolveEffort),
     });
     if (bot.description.length > 0) {
       rows.push({ key: 'description', label: c.botChangeAboutLabel, before: '', after: bot.description });
@@ -497,8 +509,8 @@ export function analyzeBotChange(
       after: avatarLabelOf(bot.avatar),
     });
   }
-  const beforeAgent = botAgentSummary(before, resolveAgent);
-  const afterAgent = botAgentSummary(bot, resolveAgent);
+  const beforeAgent = botAgentSummary(before, resolveAgent, resolveModel, resolveEffort);
+  const afterAgent = botAgentSummary(bot, resolveAgent, resolveModel, resolveEffort);
   if (before.agentId !== bot.agentId || (before.model ?? '') !== (bot.model ?? '') || (before.effort ?? '') !== (bot.effort ?? '')) {
     rows.push({ key: 'agent', label: c.botChangeAgentModelLabel, before: beforeAgent, after: afterAgent });
   }

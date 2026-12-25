@@ -113,6 +113,7 @@ export struct BotChatPage {
   @State columnOpen: boolean = false;
   @State renameOpen: boolean = false;
   @State renameDraft: string = '';
+  @State findActionSignal: string = '';
 
   // Blank-chat native start overrides (passed as BotChatStart on first message)
   @State pickedAgentId: string = '';
@@ -125,6 +126,7 @@ export struct BotChatPage {
   private shownChat: string = '';
   private lastTrackedSessionId: string = '';
   private appliedDraftQuote: string = '';
+  private findActionSeq: number = 0;
   private firstBox: AttachmentDraft | null = null;
   /** The first message came from elsewhere in part, so it is stored until it is sent. */
   private firstDraftStored: boolean = false;
@@ -224,6 +226,7 @@ export struct BotChatPage {
     this.messageInstead = false;
     this.activeSessionId = '';
     this.appliedDraftQuote = '';
+    this.findActionSignal = '';
     this.seedDefaultsFromBot();
     this.restoreFirstDraft();
     this.syncSessionAndVisibility();
@@ -287,6 +290,12 @@ export struct BotChatPage {
     if (nextChatId === this.currentChatId) return;
     this.currentChatId = nextChatId;
     this.resetForChatSwitch();
+  }
+
+  private openFindInChat(): void {
+    if (this.resolvedFullSessionId().length === 0) return;
+    this.findActionSeq += 1;
+    this.findActionSignal = `${this.findActionSeq}:findInSession`;
   }
 
   private async startAndSwitchNewChat(): Promise<void> {
@@ -576,11 +585,9 @@ export struct BotChatPage {
 
   private firstModelLabel(bot: BotView): string {
     const activeModel = this.pickedModel.length > 0 ? this.pickedModel : (bot.model ?? '');
-    const cfg = this.modelConfig();
-    if (activeModel.length > 0 && cfg !== undefined) {
-      const choice = cfg.choices.find((c: ConfigChoice): boolean => c.value === activeModel);
-      if (choice !== undefined) return choice.name;
-      return activeModel;
+    if (activeModel.length > 0) {
+      const formatted = this.store.formatModelChoiceLabel(this.hostId, this.effectiveAgentId(), activeModel);
+      if (formatted !== null) return formatted;
     }
     return this.store.agentNameForHost(this.hostId, this.effectiveAgentId());
   }
@@ -1748,6 +1755,7 @@ export struct BotChatPage {
                   showBackButton: false,
                   hideHeader: true,
                   hideComposer: this.shouldShowApprovalDock(),
+                  externalActionSignal: this.findActionSignal,
                   isDark: this.isDark,
                   topInset: this.topInset,
                   botChatCeiling: this.chatCeiling(),
@@ -1836,7 +1844,9 @@ export struct BotChatPage {
           onDismiss: (): void => { this.switcherOpen = false; },
           onSelectChat: (cId: string): void => this.switchToChat(cId),
           onNewChat: (): void => { void this.startAndSwitchNewChat(); },
+          canFindCurrent: this.resolvedFullSessionId().length > 0,
           onOpenArchived: (): void => { this.archivedOpen = true; },
+          onFindCurrent: (): void => this.openFindInChat(),
           onRenameCurrent: (): void => {
             if (this.liveBot() !== undefined) {
               this.renameDraft = this.chatDisplayTitle(this.liveBot()!);

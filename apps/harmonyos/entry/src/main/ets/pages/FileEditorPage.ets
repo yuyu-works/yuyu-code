@@ -13,12 +13,13 @@ import {
   parseMarkdown,
   replaceAllEditorMatches,
   replaceEditorMatch,
+  resolveGitFileDiffView,
   tokenizeCodeLine,
   utf8ByteLength,
 } from '@yuyu/kit';
 import type {
   DiffFile,
-  DiffLine,
+  GitFileDiffView,
   EditorFindMatch,
   EditorFindOptions,
   EditorLineChanges,
@@ -41,6 +42,7 @@ import { DiffBlock } from '../components/DiffBlock';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
+import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from '../components/BackStep';
 
 const MAX_UNDO_STACK: number = 60;
@@ -74,44 +76,6 @@ function formatByteSize(bytes: number): string {
 
 function formatCopyTemplate(template: string, key: string, value: string): string {
   return template.split(`{${key}}`).join(value);
-}
-
-function buildSingleFileDiff(result: GitFileDiffResult): DiffFile {
-  const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
-  const newLines = result.newText !== undefined ? result.newText.split('\n') : [];
-  let prefix = 0;
-  let suffix = 0;
-  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
-    prefix++;
-  }
-  while (
-    suffix < oldLines.length - prefix &&
-    suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
-  ) {
-    suffix++;
-  }
-  const removed = oldLines.length - prefix - suffix;
-  const added = newLines.length - prefix - suffix;
-  const lines: DiffLine[] = [];
-  for (let i = Math.max(0, prefix - 3); i < prefix; i++) {
-    lines.push({ kind: 'context', oldLine: i + 1, newLine: i + 1, text: oldLines[i] });
-  }
-  for (let i = prefix; i < prefix + removed; i++) {
-    lines.push({ kind: 'remove', oldLine: i + 1, text: oldLines[i] });
-  }
-  for (let i = prefix; i < prefix + added; i++) {
-    lines.push({ kind: 'add', newLine: i + 1, text: newLines[i] });
-  }
-  for (let i = 0; i < Math.min(suffix, 3); i++) {
-    lines.push({
-      kind: 'context',
-      oldLine: prefix + removed + 1 + i,
-      newLine: prefix + added + 1 + i,
-      text: newLines[prefix + added + i],
-    });
-  }
-  return { path: result.path, added, removed, lines };
 }
 
 function lineNumberAtOffset(text: string, offset: number): number {
@@ -839,6 +803,7 @@ export struct FilePreviewPage {
   @State private errorText: string = '';
   @State private content: HostFileContent | null = null;
   @State private diffResult: GitFileDiffResult | null = null;
+  @State private diffView: GitFileDiffView | null = null;
   @State private markdownReading: boolean = true;
   @State private showingDiff: boolean = false;
   @State private editing: boolean = false;
@@ -871,7 +836,7 @@ export struct FilePreviewPage {
           .catch((): GitFileDiffResult | null => null),
       ]);
       this.content = results[0];
-      this.diffResult = results[1];
+      this.setDiffResult(results[1]);
       if (this.editOnOpen && !this.autoEditTriggered && this.canEdit()) {
         this.autoEditTriggered = true;
         this.editing = true;
@@ -915,9 +880,33 @@ export struct FilePreviewPage {
     return '';
   }
 
+  private setDiffResult(diff: GitFileDiffResult | null): void {
+    this.diffResult = diff;
+    this.diffView = diff !== null ? resolveGitFileDiffView(diff) : null;
+  }
+
+  private resolvedDiffKind(): string {
+    return this.diffView !== null ? this.diffView.kind : '';
+  }
+
+  private resolvedDiffFile(): DiffFile {
+    const view = this.diffView;
+    if (view !== null && (view.kind === 'patch' || view.kind === 'full')) {
+      return view.diff;
+    }
+    return { path: this.diffResult?.path ?? this.relativePath, added: 0, removed: 0, lines: [] };
+  }
+
+  private resolvedDiffNotice(): string {
+    const view = this.diffView;
+    return view !== null ? gitFileDiffNoticeText(view, this.language) : '';
+  }
+
   private hasUncommittedDiff(): boolean {
     if (this.gitStatus.length > 0) return true;
-    if (this.diffResult === null || this.diffResult.binary || this.diffResult.tooLarge) return false;
+    if (this.diffResult === null || this.diffResult.binary) return false;
+    if (this.diffView !== null && this.diffView.kind === 'patch') return true;
+    if (this.diffResult.tooLarge) return false;
     const oldText = this.diffResult.oldText ?? '';
     const newText = this.diffResult.newText ?? this.fileText();
     return oldText !== newText;
@@ -997,13 +986,13 @@ export struct FilePreviewPage {
             this.content = updated;
           }
           if (this.diffResult !== null) {
-            this.diffResult = {
+            this.setDiffResult({
               path: this.diffResult.path,
               oldText: this.diffResult.oldText,
               newText: nextText,
               binary: this.diffResult.binary,
               tooLarge: this.diffResult.tooLarge,
-            };
+            });
           }
           this.onSaved?.();
         },
@@ -1031,12 +1020,29 @@ export struct FilePreviewPage {
         Divider().color(this.palette.lineSubtle);
 
         Scroll() {
-          Column() {
-            DiffBlock({
-              diff: buildSingleFileDiff(this.diffResult),
-              palette: this.palette,
-              textSizeIndex: this.store.textSizeIndex,
-            });
+          Column({ space: 10 }) {
+            if (this.resolvedDiffKind() === 'patch' || this.resolvedDiffKind() === 'full') {
+              if (this.resolvedDiffKind() === 'patch') {
+                Text(yuyuUiCopy(this.language).diffPartialPatchNotice)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%')
+                  .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                  .borderRadius(8)
+                  .backgroundColor(this.palette.subtle);
+              }
+              DiffBlock({
+                diff: this.resolvedDiffFile(),
+                palette: this.palette,
+                textSizeIndex: this.store.textSizeIndex,
+                language: this.language,
+              });
+            } else {
+              Text(this.resolvedDiffNotice())
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .width('100%');
+            }
           }.padding(12);
         }
         .align(Alignment.Top)

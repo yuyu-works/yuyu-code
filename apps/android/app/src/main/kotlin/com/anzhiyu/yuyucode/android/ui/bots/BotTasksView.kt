@@ -571,11 +571,17 @@ fun BotTasksView(
 }
 
 /**
- * How many jobs [bot] has had today, those done and those handed on among them, so that it is never fewer than
- * the list below counts as done. The computer's own count is only of the jobs the Bot took on itself.
+ * How many of the jobs listed for [bot] came in or ended today, those handed on among them.
+ * The host's `todayCount` is for the daily limit, which cancelled and repeated work uses up too.
  */
-internal fun jobsToday(bot: BotView, ownRequests: List<BotRequest>, handedOff: HandedOffJobs): Int =
-    maxOf(BotTaskSections.build(ownRequests).todayDone.size, bot.todayCount) + handedOff.todayDone.size
+internal fun jobsToday(
+    bot: BotView,
+    ownRequests: List<BotRequest>,
+    handedOff: HandedOffJobs,
+    nowMs: Double = System.currentTimeMillis().toDouble(),
+    zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+): Int = BotTaskSections.build(ownRequests, nowMs = nowMs, zoneId = zoneId)
+    .todayCount(nowMs = nowMs, zoneId = zoneId) + handedOff.todayCount(nowMs = nowMs, zoneId = zoneId)
 
 @Composable
 private fun BotQuotaMeterCard(
@@ -1668,9 +1674,11 @@ fun BotTaskDetailScreen(
                         BotDetailKeyValueRow(YuyuStrings.t("Branch"), req.branch!!, mono = true)
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                    val agentDisplay = hostState.agents.firstOrNull { it.id == req.agentId }?.name ?: req.agentId
+                    val modelDisplay = hostState.formatModelChoiceLabel(req.agentId, req.model)
                     BotDetailKeyValueRow(
                         YuyuStrings.t("Agent"),
-                        listOfNotNull(req.agentId, req.model?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                        listOfNotNull(agentDisplay, modelDisplay).joinToString(" · "),
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                     BotDetailKeyValueRow(

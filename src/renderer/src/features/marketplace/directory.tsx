@@ -7,6 +7,11 @@ import type { SkillRepository } from '@shared/marketplace'
 import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
+import {
+  catalogHasItems,
+  combineMarketErrorDetails,
+  extractMarketErrorDetail,
+} from '@shared/marketplace-discover'
 import { pluginsCommunityScope, type MarketplacePluginFilter } from '@shared/marketplace-sync'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -30,10 +35,16 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
+import {
+  avatarPackHostKey,
+  EMPTY_AVATAR_PACKS,
+  useAvatarPacksStore,
+} from '@renderer/stores/avatar-packs'
 import { AppearanceDiscoverView, type AppearanceFilter } from './avatar-packs-ui'
 import { LocalCatalogOffCard } from './catalog-off-card'
 import {
   buildDiscoverAllSections,
+  buildDiscoverAllState,
   buildSearchBuckets,
   buildThemesGalleryModel,
   searchFailedEmpty,
@@ -62,6 +73,7 @@ import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
 import { InstalledView, YourListingsPage } from './lazy-views'
 import { useListMemory } from './list-memory'
 import { MarketAway } from './parts'
+import { CatalogFailedState } from './catalog-failure'
 import { QuietNote, SkeletonSection } from './rows'
 import { useInstalledSearchMatches, type InstalledSearchMatches } from './search-installed-hooks'
 
@@ -318,16 +330,22 @@ export function Directory({
 
 function AppearanceKindPage({
   src,
+  avatarPackPage,
   communityAvatarPacks,
 }: {
   src: DiscoverSources
+  avatarPackPage: DiscoverSources['communityPages'][string] | null
   communityAvatarPacks: DiscoverSources['communityPages'][string]['items']
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const [filter, setFilter] = useListMemory<AppearanceFilter>('themes.filter', 'all')
   const [sort, setSort] = useListMemory<CatalogSort>('themes.sort', 'popular')
   const [mode, setMode] = useListMemory<ThemeModeFilter>('themes.mode', 'all')
+  const installedAvatarCount = useAvatarPacksStore(
+    (s) => (s.packsByHost[avatarPackHostKey(scope.hostId)] ?? EMPTY_AVATAR_PACKS).length,
+  )
 
   const themesSummary = useMemo(() => {
     const model = buildThemesGalleryModel(
@@ -338,6 +356,15 @@ function AppearanceKindPage({
     return { count: model.modeCounts.all, isOpen: model.totalIsOpen }
   }, [src, sort, scope.hostId, i18n.language])
 
+  const avatarSectionShowsFailed =
+    filter !== 'themes' &&
+    !catalogOff &&
+    Boolean(avatarPackPage?.error) &&
+    !avatarPackPage?.loading &&
+    (avatarPackPage?.items.length ?? 0) === 0 &&
+    installedAvatarCount === 0
+  const hideTopNotes = filter === 'avatars' && avatarSectionShowsFailed
+
   return (
     <>
       <MarketPageHead
@@ -345,10 +372,25 @@ function AppearanceKindPage({
         subtitle={t('kindIntro.themes')}
         end={filter !== 'avatars' ? <SortDropdown sort={sort} onChange={setSort} /> : undefined}
       />
+      {!hideTopNotes && (
+        <DiscoverNotes
+          kind="themes"
+          registry={null}
+          query=""
+          searchFailed={false}
+          src={src}
+          appearanceFilter={filter}
+          suppressAvatarError={avatarSectionShowsFailed}
+        />
+      )}
       <AppearanceDiscoverView
         filter={filter}
         onFilterChange={setFilter}
         communityAvatarPacks={communityAvatarPacks}
+        avatarPackPage={catalogOff ? undefined : avatarPackPage}
+        onRetryAvatarPacks={() =>
+          scope.useMarketplaceStore.getState().loadCommunity({ kind: 'avatar-pack' }, true)
+        }
         themesCount={themesSummary.count}
         themesCountOpen={themesSummary.isOpen}
         themesContent={
@@ -403,54 +445,100 @@ function DiscoverBody({
     }
   }, [kind, catalogOff, useMarketplaceStore, generation])
 
-  const communityAvatarPacks = useMemo(() => {
-    if (catalogOff) return []
+  const avatarPackPage = useMemo(() => {
+    if (catalogOff) return null
     const scopeKey = communityScopeKey({ kind: 'avatar-pack' })
-    return src.communityPages[scopeKey]?.items ?? []
+    return src.communityPages[scopeKey] ?? null
   }, [catalogOff, src.communityPages])
+
+  const communityAvatarPacks = useMemo(() => avatarPackPage?.items ?? [], [avatarPackPage])
 
   const sections = useMemo(() => {
     if (isSearching || kind !== 'all') return []
     return buildDiscoverAllSections(src, locale, { omitFeatured: !SHOW_FEATURED || catalogOff })
   }, [isSearching, kind, src, locale, catalogOff])
 
+  const discoverState = useMemo(
+    () => (isSearching || kind !== 'all' ? null : buildDiscoverAllState(src, sections)),
+    [isSearching, kind, src, sections],
+  )
+
   const expandedSection = expandedSectionId
     ? (sections.find((s) => s.id === expandedSectionId) ?? null)
     : null
 
+  const discoverNotes = (
+    <DiscoverNotes
+      kind={kind}
+      registry={registry}
+      query={query}
+      communityScope={
+        searchBuckets?.communityScope ??
+        (kind === 'plugins' ? pluginsCommunityScope(pluginFilter) : undefined)
+      }
+      searchFailed={
+        searchBuckets !== null && searchFailedEmpty(searchBuckets, installedMatches.total)
+      }
+      src={src}
+    />
+  )
+
+  const retryDiscoverHome = async () => {
+    const store = useMarketplaceStore.getState()
+    const tasks: Promise<unknown>[] = []
+    if (discoverState?.catalogError) tasks.push(store.loadCatalog(true))
+    if (discoverState?.communityError && !catalogOff) tasks.push(store.loadCommunity({}, true))
+    if (discoverState && discoverState.skillsErrors.length > 0) {
+      const hasTop = discoverState.skillsErrors.some((entry) => entry.repoId === null)
+      if (hasTop) {
+        tasks.push(store.loadSkills(true))
+      } else {
+        const failedRepos = [
+          ...new Set(
+            discoverState.skillsErrors
+              .map((entry) => entry.repoId)
+              .filter((id): id is string => id !== null),
+          ),
+        ]
+        for (const repoId of failedRepos) tasks.push(store.loadSkillRepository(repoId, true))
+      }
+    }
+    if (tasks.length === 0) {
+      tasks.push(store.loadCatalog(true), store.loadSkills(true))
+      if (!catalogOff) tasks.push(store.loadCommunity({}, true))
+    }
+    await Promise.all(tasks)
+  }
+
   return (
     <>
-      <DiscoverNotes
-        kind={kind}
-        registry={registry}
-        query={query}
-        communityScope={
-          searchBuckets?.communityScope ??
-          (kind === 'plugins' ? pluginsCommunityScope(pluginFilter) : undefined)
-        }
-        searchFailed={
-          searchBuckets !== null && searchFailedEmpty(searchBuckets, installedMatches.total)
-        }
-        src={src}
-      />
-
       {isSearching && searchBuckets ? (
         <DiscoverSearchView
           query={query}
           buckets={searchBuckets}
           installedMatches={installedMatches}
           onOpenAddGithub={onOpenAddGithub}
+          notes={discoverNotes}
         />
       ) : kind === 'skills' ? (
-        <SkillsKindPage src={src} />
+        <SkillsKindPage src={src} notes={discoverNotes} />
       ) : kind === 'mcp' ? (
-        <McpKindPage src={src} />
+        <McpKindPage src={src} notes={discoverNotes} />
       ) : kind === 'plugins' ? (
-        <PluginsKindPage src={src} filter={pluginFilter} onFilterChange={onPluginFilterChange} />
+        <PluginsKindPage
+          src={src}
+          filter={pluginFilter}
+          onFilterChange={onPluginFilterChange}
+          notes={discoverNotes}
+        />
       ) : kind === 'workflow' ? (
-        <WorkflowsKindPage src={src} />
+        <WorkflowsKindPage src={src} notes={discoverNotes} />
       ) : kind === 'themes' ? (
-        <AppearanceKindPage src={src} communityAvatarPacks={communityAvatarPacks} />
+        <AppearanceKindPage
+          src={src}
+          avatarPackPage={avatarPackPage}
+          communityAvatarPacks={communityAvatarPacks}
+        />
       ) : expandedSection ? (
         <section className="mx-dsec">
           <div className="mx-crumb-row">
@@ -471,6 +559,7 @@ function DiscoverBody({
               </span>
             )}
           </div>
+          {discoverNotes}
           <PagedRows
             list="section"
             entries={expandedSection.entries}
@@ -497,9 +586,30 @@ function DiscoverBody({
         <>
           <MarketPageHead title={t('v2.spaces.discover')} subtitle={t('rail.discoverSubtitle')} />
 
+          {discoverState?.viewState !== 'failed' && discoverNotes}
+
           {catalogOff && <LocalCatalogOffCard discover />}
 
-          {sections.length === 0 ? (
+          {discoverState?.viewState === 'loading' ? (
+            <SkeletonSection />
+          ) : discoverState?.viewState === 'failed' ? (
+            <CatalogFailedState
+              title={t('catalog.discoverFailedTitle')}
+              text={t('catalog.failedText')}
+              detail={combineMarketErrorDetails(
+                [
+                  { label: t('notes.sourceMcpCatalog'), error: discoverState.catalogError },
+                  { label: t('page.title'), error: discoverState.communityError },
+                  ...discoverState.skillsErrors.map((entry) => ({
+                    label: entry.repoId ?? t('page.tabs.skills'),
+                    error: entry.error,
+                  })),
+                ],
+                locale,
+              )}
+              onRetry={retryDiscoverHome}
+            />
+          ) : sections.length === 0 ? (
             <div className="ui-as-rise ui-as-int-empty">
               <EmptyState title={t('catalog.emptyTitle')} text={t('catalog.emptyText')} />
             </div>
@@ -595,6 +705,8 @@ function DiscoverNotes({
   communityScope,
   searchFailed,
   src,
+  appearanceFilter = 'all',
+  suppressAvatarError = false,
 }: {
   kind: DiscoverKind
   registry: string | null
@@ -603,8 +715,10 @@ function DiscoverNotes({
   /** The page itself says that the search failed, and why. */
   searchFailed: boolean
   src: DiscoverSources
+  appearanceFilter?: AppearanceFilter
+  suppressAvatarError?: boolean
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
   const { useMarketplaceStore } = scope
   const catalogError = useMarketplaceStore((s) => s.catalogError)
@@ -613,16 +727,22 @@ function DiscoverNotes({
   const workflows = useWorkflows()
   const notes: ReactNode[] = []
 
+  if (searchFailed) return null
+
   const showSkills = kind === 'all' || kind === 'skills'
   const showMcp = kind === 'all' || kind === 'mcp'
+  const hasRepoErrors = (src.skills?.repositories ?? []).some((r) => r.error !== null)
+  const rawSkillsError = skillsError ?? src.skills?.error ?? null
 
-  if (
-    showSkills &&
-    ((skillsError && !src.skills) || (src.skills?.error && !src.skills.repositories))
-  ) {
+  if (showSkills && rawSkillsError && !hasRepoErrors) {
+    const rawError = rawSkillsError
     notes.push(
-      <QuietNote key="skills" action={<Retry onRetry={() => store().loadSkills(true)} />}>
-        {t('notes.skills', { error: skillsError ?? src.skills?.error })}
+      <QuietNote
+        key="skills"
+        detail={extractMarketErrorDetail(rawError)}
+        action={<Retry onRetry={() => store().loadSkills(true)} />}
+      >
+        {t('notes.skillsBrief')}
       </QuietNote>,
     )
   }
@@ -630,20 +750,23 @@ function DiscoverNotes({
     // One note for each reason, since a network's trouble or GitHub's limit fails many at once.
     const failed = new Map<string, SkillRepository[]>()
     for (const r of src.skills?.repositories ?? []) {
-      if (r.error !== null) failed.set(r.error, [...(failed.get(r.error) ?? []), r])
+      if (r.error !== null) {
+        const key = extractMarketErrorDetail(r.error) ?? r.error
+        failed.set(key, [...(failed.get(key) ?? []), r])
+      }
     }
-    for (const [error, repositories] of failed) {
+    for (const [detail, repositories] of failed) {
       const [first] = repositories
+      if (!first) continue
       const retry = async () => {
         await Promise.all(repositories.map((r) => store().loadSkillRepository(r.id, true)))
       }
       notes.push(
-        <QuietNote key={`skills:${error}`} action={<Retry onRetry={retry} />}>
+        <QuietNote key={`skills:${detail}`} detail={detail} action={<Retry onRetry={retry} />}>
           {repositories.length > 1
-            ? t('notes.skillRepositories', { count: repositories.length, error })
-            : t(first!.read ? 'notes.skillRepositoryStale' : 'notes.skillRepository', {
-                repository: first!.id,
-                error,
+            ? t('notes.skillRepositoriesBrief', { count: repositories.length })
+            : t(first.read ? 'notes.skillRepositoryStaleBrief' : 'notes.skillRepositoryBrief', {
+                repository: first.id,
               })}
         </QuietNote>,
       )
@@ -651,10 +774,15 @@ function DiscoverNotes({
   }
   if (showMcp && (catalogError || src.catalog?.error)) {
     const fetchedAt = src.catalog?.fetchedAt ?? null
+    const rawCatalogError = catalogError ?? src.catalog?.error ?? null
     notes.push(
-      <QuietNote key="catalog" action={<Retry onRetry={() => store().loadCatalog(true)} />}>
-        {!src.catalog?.sections.length
-          ? t('notes.catalog', { error: catalogError ?? src.catalog?.error })
+      <QuietNote
+        key="catalog"
+        detail={extractMarketErrorDetail(rawCatalogError)}
+        action={<Retry onRetry={() => store().loadCatalog(true)} />}
+      >
+        {!catalogHasItems(src.catalog)
+          ? t('notes.catalogBrief')
           : fetchedAt === null
             ? t('catalog.stale')
             : t('catalog.staleSince', { ago: mediumAgo(fetchedAt) })}
@@ -667,29 +795,85 @@ function DiscoverNotes({
     workflows.entries.length === 0
   ) {
     notes.push(
-      <QuietNote key="workflows" action={<Retry onRetry={() => retryWorkflows(scope)} />}>
-        {t('workflow.readFailed', { error: workflows.error })}
+      <QuietNote
+        key="workflows"
+        detail={extractMarketErrorDetail(workflows.error)}
+        action={<Retry onRetry={() => retryWorkflows(scope)} />}
+      >
+        {t('workflow.readFailedTitle')}
       </QuietNote>,
     )
   }
-  const community = communityScope ?? communityScopeFor(kind, query)
-  const communityFailure = src.communityPages[communityScopeKey(community)]?.error ?? null
-  if (communityFailure && !searchFailed) {
-    notes.push(
-      <QuietNote
-        key="community"
-        action={<Retry onRetry={() => store().loadCommunity(community, true)} />}
-      >
-        {t('notes.community', { error: communityFailure })}
-      </QuietNote>,
-    )
+  if (kind === 'themes' && !query) {
+    const themeScope: CommunityScope = { kind: 'theme' }
+    const avatarScope: CommunityScope = { kind: 'avatar-pack' }
+    const themeError =
+      appearanceFilter === 'avatars'
+        ? null
+        : (src.communityPages[communityScopeKey(themeScope)]?.error ?? null)
+    const avatarError =
+      appearanceFilter === 'themes' || suppressAvatarError
+        ? null
+        : (src.communityPages[communityScopeKey(avatarScope)]?.error ?? null)
+    const failedScopes: { scope: CommunityScope; label: string; error: string }[] = []
+    if (themeError) {
+      failedScopes.push({ scope: themeScope, label: t('appearance.subThemes'), error: themeError })
+    }
+    if (avatarError) {
+      failedScopes.push({
+        scope: avatarScope,
+        label: t('appearance.avatarPacksHeading'),
+        error: avatarError,
+      })
+    }
+    if (failedScopes.length > 0) {
+      const retryAppearance = async () => {
+        await Promise.all(failedScopes.map((entry) => store().loadCommunity(entry.scope, true)))
+      }
+      const message =
+        failedScopes.length === 2
+          ? t('notes.communityBrief')
+          : themeError
+            ? t('notes.themesBrief')
+            : t('notes.avatarPacksBrief')
+      notes.push(
+        <QuietNote
+          key="community"
+          detail={combineMarketErrorDetails(
+            failedScopes.map((entry) => ({ label: entry.label, error: entry.error })),
+            i18n.language,
+          )}
+          action={<Retry onRetry={retryAppearance} />}
+        >
+          {message}
+        </QuietNote>,
+      )
+    }
+  } else {
+    const community = communityScope ?? communityScopeFor(kind, query)
+    const communityFailure = src.communityPages[communityScopeKey(community)]?.error ?? null
+    if (communityFailure && !searchFailed) {
+      notes.push(
+        <QuietNote
+          key="community"
+          detail={extractMarketErrorDetail(communityFailure)}
+          action={<Retry onRetry={() => store().loadCommunity(community, true)} />}
+        >
+          {t('notes.communityBrief')}
+        </QuietNote>,
+      )
+    }
   }
   const search = registry !== null && src.search?.query === registry ? src.search : null
   const searchError = search?.error ?? search?.result?.error ?? null
-  if (showMcp && searchError && !searchFailed) {
+  if (showMcp && searchError && !searchFailed && registry !== null) {
     notes.push(
-      <QuietNote key="search" action={<Retry onRetry={() => store().find(registry!)} />}>
-        {t('notes.search', { error: searchError })}
+      <QuietNote
+        key="search"
+        detail={extractMarketErrorDetail(searchError)}
+        action={<Retry onRetry={() => store().find(registry)} />}
+      >
+        {t('notes.searchBrief')}
       </QuietNote>,
     )
   }

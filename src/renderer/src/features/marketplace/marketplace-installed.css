@@ -1195,6 +1195,40 @@
   color: var(--thread-muted);
 }
 
+.mk5-empty-acts {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.mk5-elsewhere {
+  margin: 8px 0 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+
+.mk5-empty-acts .mk5-elsewhere {
+  margin: 0;
+  text-align: center;
+}
+
+.mk5-elsewhere__link {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.mk5-elsewhere__link:hover {
+  color: var(--text-primary);
+}
+
 /* One table per kind: name, the kind's middle column, state, switch */
 .mk5-table {
   margin-top: 14px;

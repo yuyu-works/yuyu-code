@@ -1038,6 +1038,7 @@ internal fun StepCheckCard(
     tool: ToolEntry,
     modifier: Modifier = Modifier,
     showSpinner: Boolean = false,
+    formatText: (String) -> String = { it },
 ) {
     val colors = Palette.colors
     var showFeedback by remember(tool.id) { mutableStateOf(false) }
@@ -1065,8 +1066,8 @@ internal fun StepCheckCard(
     }
     val running = tool.status == ToolEntry.Status.IN_PROGRESS || tool.status == ToolEntry.Status.PENDING
 
-    val checkLines = remember(structuredObj, outcome, LocalLanguageVersion.current) {
-        parseStepCheckLines(structuredObj, outcome)
+    val checkLines = remember(structuredObj, outcome, formatText, LocalLanguageVersion.current) {
+        parseStepCheckLines(structuredObj, outcome, formatText)
     }
 
     val cardShape = RoundedCornerShape(14.dp)
@@ -1202,7 +1203,11 @@ internal fun StepCheckCard(
     }
 }
 
-private fun parseStepCheckLines(structured: JsonObject?, outcome: String?): List<Pair<Boolean, String>> {
+private fun parseStepCheckLines(
+    structured: JsonObject?,
+    outcome: String?,
+    formatText: (String) -> String = { it },
+): List<Pair<Boolean, String>> {
     val checks = structured?.get("checks") as? JsonArray ?: return emptyList()
     val out = ArrayList<Pair<Boolean, String>>()
     for (el in checks) {
@@ -1211,23 +1216,27 @@ private fun parseStepCheckLines(structured: JsonObject?, outcome: String?): List
         if (nested != null) {
             for (lineEl in nested) {
                 val lo = lineEl as? JsonObject ?: continue
-                parseOneCheckLine(lo, outcome)?.let { out.add(it) }
+                parseOneCheckLine(lo, outcome, formatText)?.let { out.add(it) }
             }
         } else {
-            parseOneCheckLine(obj, outcome)?.let { out.add(it) }
+            parseOneCheckLine(obj, outcome, formatText)?.let { out.add(it) }
         }
     }
     return out
 }
 
-private fun parseOneCheckLine(obj: JsonObject, outcome: String?): Pair<Boolean, String>? {
+private fun parseOneCheckLine(
+    obj: JsonObject,
+    outcome: String?,
+    formatText: (String) -> String = { it },
+): Pair<Boolean, String>? {
     val check = (obj["check"] as? JsonPrimitive)?.content ?: return null
     val ok = (obj["ok"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
     val detail = HostMessage.worded(
         text = (obj["detail"] as? JsonPrimitive)?.content,
         code = (obj["errorCode"] as? JsonPrimitive)?.content,
         params = obj["errorParams"] as? JsonObject,
-    )?.takeIf { it.isNotBlank() }
+    )?.takeIf { it.isNotBlank() }?.let(formatText)
     if (ok && (check == "step_open" || check == "step")) return null
     if (!ok && detail != null) return false to detail
     val label = when (check) {

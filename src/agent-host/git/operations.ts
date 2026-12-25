@@ -2,19 +2,34 @@
 // switching branches, and committing or discarding changed files.
 // Nothing here forces a push or merges; a branch that has diverged is refused before this runs.
 
-import { copyFile, lstat, mkdtemp, readdir, realpath, rm } from 'node:fs/promises'
+import {
+  copyFile,
+  lstat,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  type FileHandle,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   GITHUB_PULL_REQUEST_URL,
   isRepositoryName,
+  isValidBranchName,
+  isValidStashOid,
   isValidTagName,
   type ChangedFile,
   type ChangeTarget,
   type PullRequest,
   type RepositoryVisibility,
 } from '@shared/git'
+import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
+import { renameWithRetry } from '../storage'
 import { insideRoot } from './details'
 import {
   expectOk,
@@ -42,6 +57,24 @@ export function logOf(result: ExecResult): string {
   return log.length > LOG_LIMIT ? log.slice(log.length - LOG_LIMIT) : log
 }
 
+function commandError(
+  file: 'git' | 'gh',
+  args: readonly string[],
+  result: ExecResult,
+  timeoutMs: number,
+  idleTimeout = false,
+): Error {
+  const log = logOf(result)
+  if (result.failure === 'timeout') {
+    const command = file === 'git' ? gitSubcommand(args) : args.find((arg) => !arg.startsWith('-'))
+    const timing = idleTimeout
+      ? `timed out after ${timeoutMs / 1000} s without output`
+      : `timed out after ${timeoutMs / 1000} s`
+    return new Error(`${file} ${command} ${timing}\n${log}`.trim())
+  }
+  return new Error(log || failureText(result))
+}
+
 async function run(
   exec: Exec,
   cwd: string,
@@ -58,16 +91,10 @@ async function run(
     ...(env ? { env } : {}),
   })
   const cleaned = idleTimeout ? { ...result, stderr: stripGitProgress(result.stderr) } : result
-  const log = logOf(cleaned)
-  if (result.failure === 'timeout') {
-    const command = file === 'git' ? gitSubcommand(args) : args.find((arg) => !arg.startsWith('-'))
-    const timing = idleTimeout
-      ? `timed out after ${timeoutMs / 1000} s without output`
-      : `timed out after ${timeoutMs / 1000} s`
-    throw new Error(`${file} ${command} ${timing}\n${log}`.trim())
+  if (result.failure !== null || result.code !== 0) {
+    throw commandError(file, args, cleaned, timeoutMs, idleTimeout)
   }
-  if (result.failure !== null || result.code !== 0) throw new Error(log || failureText(cleaned))
-  return log
+  return logOf(cleaned)
 }
 
 export interface PullSource {
@@ -113,13 +140,209 @@ function checkTagName(tag: string): string {
   return tag
 }
 
+const SYMREF_UPDATE_UNSUPPORTED_RE = /unknown command:\s*symref-update\b/i
+const HEAD_LOCK_MISMATCH_RE =
+  /cannot lock ref 'HEAD':\s*(?:is at .+ but expected|unable to resolve reference)/i
+const MULTIPLE_UPDATES_RE = /multiple updates for/i
+/** All a reftable repository keeps in its HEAD file; Git 2.45 and newer makes them. */
+const REFTABLE_HEAD = 'ref: refs/heads/.invalid'
+const HEAD_LOCK_RETRY_MS = 50
+const HEAD_LOCK_TIMEOUT_MS = 1_000
+
+/** Validates a full commit OID (SHA-1 or SHA-256) and normalizes it to lowercase. */
+export function checkCommitOid(oid: string): string {
+  if (!isValidStashOid(oid) || /^0+$/.test(oid)) {
+    throw invalidParams('expectedHead must be a full commit id')
+  }
+  return oid.toLowerCase()
+}
+
+export function headChangedError(expected: string): HostError {
+  return new HostError('conflict', t('git.headChanged', { commit: expected.slice(0, 7) }))
+}
+
+function headLockedError(): HostError {
+  return new HostError('busy', t('git.headLocked'))
+}
+
+type HeadRead =
+  { kind: 'oid'; oid: string } | { kind: 'unborn' } | { kind: 'unknown'; result: ExecResult }
+
+async function readHeadState(exec: Exec, cwd: string): Promise<HeadRead> {
+  const result = await exec('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], {
+    cwd,
+    timeoutMs: SWITCH_TIMEOUT_MS,
+  })
+  if (result.failure !== null) return { kind: 'unknown', result }
+  if (result.code === 0) {
+    const oid = result.stdout.trim().toLowerCase()
+    return isValidStashOid(oid) && !/^0+$/.test(oid)
+      ? { kind: 'oid', oid }
+      : { kind: 'unknown', result }
+  }
+  if (result.code === 1 && result.stderr.trim() === '') return { kind: 'unborn' }
+  return { kind: 'unknown', result }
+}
+
+async function acquireHeadLock(lockPath: string, mode: number): Promise<FileHandle> {
+  const deadline = Date.now() + HEAD_LOCK_TIMEOUT_MS
+  for (;;) {
+    try {
+      return await open(lockPath, 'wx', mode)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw headLockedError()
+      await new Promise((resolveWait) =>
+        setTimeout(resolveWait, Math.min(HEAD_LOCK_RETRY_MS, remaining)),
+      )
+    }
+  }
+}
+
+async function createBranchWithHeadLock(
+  exec: Exec,
+  cwd: string,
+  ref: string,
+  expected: string,
+  reason: string,
+): Promise<string> {
+  const headPathResult = await exec('git', ['rev-parse', '--git-path', 'HEAD'], {
+    cwd,
+    timeoutMs: SWITCH_TIMEOUT_MS,
+  })
+  if (headPathResult.failure !== null || headPathResult.code !== 0) {
+    throw commandError(
+      'git',
+      ['rev-parse', '--git-path', 'HEAD'],
+      headPathResult,
+      SWITCH_TIMEOUT_MS,
+    )
+  }
+  const rawHeadPath = headPathResult.stdout.replace(/\r?\n$/, '')
+  if (rawHeadPath === '') {
+    throw new Error(logOf(headPathResult) || failureText(headPathResult))
+  }
+  const headPath = resolve(cwd, rawHeadPath)
+  // The real HEAD of a reftable repository is in its tables: Git ignores a lock on this file, and
+  // renaming over it would report a switch that never happened.
+  if ((await readFile(headPath, 'utf8')).trim() === REFTABLE_HEAD) {
+    throw new Error(t('git.reftableNeedsGit'))
+  }
+  const headMode = (await stat(headPath)).mode & 0o777
+  const lockPath = `${headPath}.lock`
+
+  const handle = await acquireHeadLock(lockPath, headMode)
+  let renamed = false
+  try {
+    try {
+      const head = await readHeadState(exec, cwd)
+      if (head.kind === 'unknown') {
+        throw commandError(
+          'git',
+          ['rev-parse', '--verify', '--quiet', 'HEAD'],
+          head.result,
+          SWITCH_TIMEOUT_MS,
+        )
+      }
+      if (head.kind === 'unborn' || head.oid !== expected) {
+        throw headChangedError(expected)
+      }
+
+      await handle.writeFile(`ref: ${ref}\n`, 'utf8')
+      await handle.sync()
+      if (process.platform !== 'win32') await handle.chmod(headMode)
+    } finally {
+      await handle.close()
+    }
+
+    const created = await run(
+      exec,
+      cwd,
+      'git',
+      ['update-ref', '--create-reflog', '-m', reason, ref, expected, '0'.repeat(expected.length)],
+      SWITCH_TIMEOUT_MS,
+    )
+
+    try {
+      await renameWithRetry(lockPath, headPath)
+      renamed = true
+    } catch (renameError) {
+      await exec('git', ['update-ref', '-d', ref, expected], {
+        cwd,
+        timeoutMs: SWITCH_TIMEOUT_MS,
+      }).catch(() => undefined)
+      throw renameError
+    }
+    return created
+  } finally {
+    if (!renamed) {
+      await rm(lockPath, { force: true }).catch(() => {})
+    }
+  }
+}
+
+async function createBranchAtExpectedHead(
+  exec: Exec,
+  cwd: string,
+  branch: string,
+  expected: string,
+): Promise<string> {
+  const checkedBranch = checkBranchName(branch)
+  if (!isValidBranchName(checkedBranch)) {
+    throw new Error(t('git.unusableBranch', { branch }))
+  }
+  const ref = `refs/heads/${checkedBranch}`
+  const reason = `checkout: moving from ${expected} to ${checkedBranch}`
+
+  // Git >= 2.46 verifies HEAD, creates the branch, and attaches HEAD in one atomic transaction.
+  const atomic = await exec(
+    'git',
+    ['update-ref', '--create-reflog', '-m', reason, '-z', '--stdin'],
+    {
+      cwd,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+      input: `symref-update HEAD\0${ref}\0oid\0${expected}\0create ${ref}\0${expected}\0`,
+    },
+  )
+  if (atomic.failure === null && atomic.code === 0) {
+    return logOf(atomic)
+  }
+  if (atomic.failure !== null || !SYMREF_UPDATE_UNSUPPORTED_RE.test(logOf(atomic))) {
+    if (atomic.failure !== null) {
+      throw commandError('git', ['update-ref'], atomic, SWITCH_TIMEOUT_MS)
+    }
+    const log = logOf(atomic)
+    if (HEAD_LOCK_MISMATCH_RE.test(log)) {
+      throw headChangedError(expected)
+    }
+    const head = await readHeadState(exec, cwd)
+    if (head.kind === 'unborn' || (head.kind === 'oid' && head.oid !== expected)) {
+      throw headChangedError(expected)
+    }
+    if (MULTIPLE_UPDATES_RE.test(log)) {
+      throw new Error(`fatal: a branch named '${checkedBranch}' already exists`)
+    }
+    throw new Error(log || failureText(atomic))
+  }
+
+  // Git < 2.46 fallback: take Git's own HEAD.lock so concurrent Git writes cannot move HEAD.
+  return createBranchWithHeadLock(exec, cwd, ref, expected, reason)
+}
+
 /** Switches to a local branch, never one made from a remote's, or creates one from HEAD. */
-export function switchBranch(
+export async function switchBranch(
   exec: Exec,
   cwd: string,
   branch: string,
   create: boolean,
+  expectedHead?: string,
 ): Promise<string> {
+  if (expectedHead !== undefined) {
+    if (!create) throw invalidParams('expectedHead requires create')
+    const expected = checkCommitOid(expectedHead)
+    return createBranchAtExpectedHead(exec, cwd, branch, expected)
+  }
   return run(
     exec,
     cwd,

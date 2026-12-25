@@ -20,6 +20,8 @@ import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { mediumAgo } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
@@ -352,6 +354,12 @@ function CardRows({ rows }: { rows: [string, ReactNode][] }) {
 function BotCard({ botId, hostId }: { botId: string; hostId: string | null }) {
   const { t } = useTranslation('sidebar')
   const bot = useBotsStore((s) => s.byId[botId])
+  const modelChoices = useAgentOptionsStore((s) =>
+    bot
+      ? optionsOn(s, hostId)[bot.agentId]?.config.find((o) => o.category === 'model')?.choices
+      : undefined,
+  )
+  const { providers } = useHostModelProviders(hostId)
   const [chats, lastChatAt] = useSessionsStore(
     useShallow((s): [number, number] => {
       let count = 0
@@ -367,7 +375,7 @@ function BotCard({ botId, hostId }: { botId: string; hostId: string | null }) {
   )
   if (!bot) return <HostWhere hostId={hostId} className="kettu-host-card__where" />
   const agent = agentName(bot.agentId, hostId)
-  const model = formatBotModelShort(bot.agentId, bot.model, agent)
+  const model = formatBotModelShort(bot.agentId, bot.model, agent, modelChoices, providers)
   const state = bot.paused
     ? ['paused', t('hostHover.state.paused')]
     : bot.needsYouCount > 0

@@ -5,6 +5,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotGrant
@@ -399,6 +400,12 @@ private fun formatBotAvatarLabel(avatar: BotAvatar): String = when (avatar) {
 internal fun buildBotChangePresentation(
     entry: BotChangeEntry,
     grantLookup: BotGrantLookup = BotGrantLookup.EMPTY,
+    resolveModelName: (String, String?) -> String? = { _, model ->
+        AgentProviderRouting.formatModelChoiceLabel(model)
+    },
+    resolveEffortName: (String, String?, String?) -> String? = { agentId, model, effort ->
+        AgentProviderRouting.formatEffortChoiceLabel(agentId, model, effort)
+    },
 ): BotChangePresentation {
     fun toCreateGrantRows(grants: List<BotGrant>): List<BotChangeGrantRow> = grants.map { grant ->
         val display = resolveBotGrantDisplay(grant, grantLookup)
@@ -447,14 +454,14 @@ internal fun buildBotChangePresentation(
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Model"),
                 beforeText = null,
-                afterText = visibleRequestSingleLine(model),
+                afterText = visibleRequestSingleLine(resolveModelName(after.agentId, model) ?: model),
             )
         }
         after.effort?.takeIf { it.isNotBlank() }?.let { effort ->
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Effort"),
                 beforeText = null,
-                afterText = visibleRequestSingleLine(effort),
+                afterText = visibleRequestSingleLine(resolveEffortName(after.agentId, after.model, effort) ?: effort),
             )
         }
         if (after.limits != BotLimits.STANDARD) {
@@ -537,17 +544,29 @@ internal fun buildBotChangePresentation(
             )
         }
         if (before.model != after.model) {
+            val beforeModel = before.model?.takeIf { it.isNotBlank() }
+                ?.let { resolveModelName(before.agentId, it) ?: it }
+                ?: YuyuStrings.t("Default")
+            val afterModel = after.model?.takeIf { it.isNotBlank() }
+                ?.let { resolveModelName(after.agentId, it) ?: it }
+                ?: YuyuStrings.t("Default")
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Model"),
-                beforeText = visibleRequestSingleLine(before.model?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
-                afterText = visibleRequestSingleLine(after.model?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
+                beforeText = visibleRequestSingleLine(beforeModel),
+                afterText = visibleRequestSingleLine(afterModel),
             )
         }
         if (before.effort != after.effort) {
+            val beforeEffort = before.effort?.takeIf { it.isNotBlank() }
+                ?.let { resolveEffortName(before.agentId, before.model, it) ?: it }
+                ?: YuyuStrings.t("Default")
+            val afterEffort = after.effort?.takeIf { it.isNotBlank() }
+                ?.let { resolveEffortName(after.agentId, after.model, it) ?: it }
+                ?: YuyuStrings.t("Default")
             diffRows += BotChangeDiffRow(
                 label = YuyuStrings.t("Effort"),
-                beforeText = visibleRequestSingleLine(before.effort?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
-                afterText = visibleRequestSingleLine(after.effort?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Default")),
+                beforeText = visibleRequestSingleLine(beforeEffort),
+                afterText = visibleRequestSingleLine(afterEffort),
             )
         }
         if (before.limits != after.limits) {

@@ -1086,8 +1086,14 @@ struct BotChangeDock: View {
 
   private func agentSummary(_ fields: BotChangeEntry.CardFields) -> String {
     var parts = [host.agentName(fields.agentId)]
-    if let model = fields.model, !model.isEmpty { parts.append(VisibleText.marked(model)) }
-    if let effort = fields.effort, !effort.isEmpty { parts.append(VisibleText.marked(effort)) }
+    if let model = host.formatModelChoiceLabel(agentId: fields.agentId, model: fields.model), !model.isEmpty {
+      parts.append(VisibleText.marked(model))
+    }
+    if let effort = host.formatEffortChoiceLabel(
+      agentId: fields.agentId, model: fields.model, effort: fields.effort), !effort.isEmpty
+    {
+      parts.append(VisibleText.marked(effort))
+    }
     return parts.joined(separator: " · ")
   }
 

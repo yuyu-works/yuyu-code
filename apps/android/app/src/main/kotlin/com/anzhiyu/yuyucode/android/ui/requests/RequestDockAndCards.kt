@@ -127,6 +127,7 @@ import com.anzhiyu.yuyucode.android.ui.session.sshAccessHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshExecHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshRolloutHeadline
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.ControlAskEntry
@@ -4651,7 +4652,20 @@ private fun BotChangeRequestBody(
         onRefreshBotTargets = { host?.refreshBotTargets() ?: Result.failure<Unit>(IllegalStateException("Host unavailable")) },
         onRefreshSshServers = { host?.refreshSshServers() ?: Result.failure<Unit>(IllegalStateException("Host unavailable")) },
     )
-    val presentation = remember(entry, grantLookup) { buildBotChangePresentation(entry, grantLookup) }
+    val presentation = remember(entry, grantLookup, hostState?.agentOptions, hostState?.providers) {
+        buildBotChangePresentation(
+            entry = entry,
+            grantLookup = grantLookup,
+            resolveModelName = { agentId, model ->
+                hostState?.formatModelChoiceLabel(agentId, model)
+                    ?: AgentProviderRouting.formatModelChoiceLabel(model)
+            },
+            resolveEffortName = { agentId, model, effort ->
+                hostState?.formatEffortChoiceLabel(agentId, model, effort)
+                    ?: AgentProviderRouting.formatEffortChoiceLabel(agentId, model, effort)
+            },
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val targetLabel = buildString {

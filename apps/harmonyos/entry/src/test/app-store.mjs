@@ -12,6 +12,7 @@ import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 
@@ -35,7 +36,7 @@ export function openApp(disk = new Map(), system = {}) {
   const deps = {
     ...kit, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
-    personalAgentCopy, restoredTile, SessionSendCoordinator, withSessionChanges, withThread,
+    personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',
     sessionStrings: () => ({ maybeArrived: '{host}' }),
     util: { generateRandomUUID: randomUUID },

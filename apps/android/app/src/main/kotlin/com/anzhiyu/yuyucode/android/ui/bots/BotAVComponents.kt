@@ -662,7 +662,7 @@ internal fun BotAVSegmentPreview(
                     val waitingHost = taskSections.waitingHost.size + handedOff.waitingHost.size
                     if (queued > 0) add(YuyuStrings.tf("Queued %lld", queued.toLong()))
                     if (waitingHost > 0) add(YuyuStrings.tf("For a computer %lld", waitingHost.toLong()))
-                    add(YuyuStrings.tf("Today %lld", (taskSections.todayDone.size + handedOff.todayDone.size).toLong()))
+                    add(YuyuStrings.tf("Today %lld", (taskSections.todayCount() + handedOff.todayCount()).toLong()))
                 }.joinToString(" · ")
                 BotAVSegmentFooterRow(
                     summary = summaryParts,
@@ -1134,6 +1134,7 @@ fun BotChatSwitcherSheet(
     isEmptyCurrent: Boolean,
     onSelectChat: (String) -> Unit,
     onNewChat: () -> Unit,
+    onFindInChat: (() -> Unit)? = null,
     onOpenBotPage: () -> Unit,
     onRenameCurrent: () -> Unit,
     onSetDefaultCurrent: () -> Unit,
@@ -1351,7 +1352,19 @@ fun BotChatSwitcherSheet(
             if (currentChat != null) {
                 BotFormSectionCard(title = YuyuStrings.t("This chat")) {
                     var rows = 0
+                    if (onFindInChat != null) {
+                        BotSwitcherActionRow(
+                            icon = YuyuIcon.Search,
+                            title = YuyuStrings.t("Find in session"),
+                            onClick = {
+                                onDismiss()
+                                onFindInChat()
+                            },
+                        )
+                        rows++
+                    }
                     if (isOnline && !currentChat.archived) {
+                        if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         BotSwitcherActionRow(
                             icon = YuyuIcon.Edit,
                             title = YuyuStrings.t("Rename chat"),
@@ -1659,7 +1672,7 @@ fun BotColumnSheet(
                 Text(
                     text = YuyuStrings.tf(
                         "%lld today · %lld working",
-                        (taskSections.todayDone.size + handedOff.todayDone.size).toLong(),
+                        (taskSections.todayCount() + handedOff.todayCount()).toLong(),
                         activeCount.toLong(),
                     ),
                     style = YuyuType.tag.tabular,

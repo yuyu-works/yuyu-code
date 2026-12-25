@@ -402,43 +402,56 @@ struct BotAgentPage: View {
   var body: some View {
     let models = entry?.config.first { $0.category == .model && !$0.isBoolean }
     let model = (bot.model?.isEmpty == false ? bot.model : nil) ?? models?.stringValue
-    let effort = entry?.effortOption(for: model)
+    let effort = host.selectableEffortOption(agentId: bot.agentId, model: model)
+    let choices = host.modelPickerChoices(for: bot.agentId, currentModel: bot.model)
     Form {
       Section {
         BotChoiceRow(
           title: Text(verbatim: host.agentName(bot.agentId)), note: usage.map { Text(verbatim: $0) },
           art: AnyView(AgentMark(bot.agentId, size: 20)), value: String(localized: "Change"), items: agents
         )
-        if let choices = models?.choices, !choices.isEmpty {
+        if !choices.isEmpty {
           BotChoiceRow(
             title: Text("Model"), icon: .cpu,
-            value: bot.model.flatMap { picked in choices.first { $0.value == picked }?.name ?? picked }
+            value: host.formatModelChoiceLabel(agentId: bot.agentId, model: bot.model)
               ?? String(localized: "Agent default")
           ) {
             [
               .row(String(localized: "Agent default"), on: bot.model == nil, disabled: !online) {
+                guard bot.model != nil else { return }
                 save(BotChanges(clearModel: true, clearEffort: true))
               }
             ]
               + choices.map { choice in
                 .row(choice.name, on: bot.model == choice.value, disabled: !online) {
-                  save(BotChanges(model: choice.value, clearEffort: true))
+                  guard bot.model != choice.value else { return }
+                  let currentEffort = bot.effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                  let nextEffort = host.selectableEffortOption(agentId: bot.agentId, model: choice.value)
+                  let clearEffort =
+                    !currentEffort.isEmpty
+                    && !(nextEffort?.effortStops.contains(where: { $0.value == currentEffort }) ?? false)
+                  save(BotChanges(model: choice.value, clearEffort: clearEffort))
                 }
               }
           }
         }
-        if let stops = effort?.effortStops, !stops.isEmpty {
+        // The row above the levels already stands for the agent's own Default.
+        if let stops = effort?.effortStops.filter({ !$0.isDefault }), !stops.isEmpty {
           BotChoiceRow(
             title: Text("Reasoning effort"), icon: .think,
             value: BotDisplay.effortDisplayName(for: bot, on: host) ?? String(localized: "Model default")
           ) {
             [
-              .row(String(localized: "Model default"), on: bot.effort == nil, disabled: !online) {
+              .row(
+                String(localized: "Model default"), on: bot.effort == nil || bot.effort == "default", disabled: !online
+              ) {
+                guard bot.effort != nil else { return }
                 save(BotChanges(clearEffort: true))
               }
             ]
               + stops.map { stop in
                 .row(stop.name, on: bot.effort == stop.value, disabled: !online) {
+                  guard bot.effort != stop.value else { return }
                   save(BotChanges(effort: stop.value))
                 }
               }

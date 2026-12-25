@@ -133,6 +133,10 @@ object AgentProviderRouting {
     private val claudeDefaultEffortLevels = listOf("low", "medium", "high", "max")
     private val piEffortLevels = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
     private val piDefaultEffortLevels = listOf("off", "minimal", "low", "medium", "high")
+    private val opencodeEffortLevels = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    private val opencodeDefaultEffortLevels = listOf("low", "medium", "high", "max")
+    private val deepseekEffortLevels = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
+    private val deepseekDefaultEffortLevels = listOf("low", "medium", "high", "max")
     private val effortOrder = listOf("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
     private val nonTunableEffortValues = setOf("", "none", "off", "default")
 
@@ -321,6 +325,7 @@ object AgentProviderRouting {
         "claude-code" -> "effort"
         "pi" -> "thought_level"
         "opencode" -> "effort"
+        "deepseek" -> "effort"
         else -> null
     }
 
@@ -359,6 +364,23 @@ object AgentProviderRouting {
                 } else {
                     piDefaultEffortLevels
                 }
+            }
+            "opencode" -> {
+                val raw = model?.reasoningLevels
+                if (!raw.isNullOrEmpty()) {
+                    val levels = normalize(raw, opencodeEffortLevels)
+                    if (levels.isNotEmpty()) return levels
+                }
+                if (model?.reasoning == true) opencodeDefaultEffortLevels else emptyList()
+            }
+            "deepseek" -> {
+                val raw = model?.reasoningLevels
+                if (!raw.isNullOrEmpty()) {
+                    val levels = normalize(raw, deepseekEffortLevels, mapOf("none" to "off"))
+                    if (levels.any { it != "off" }) return levels
+                    if (levels.isNotEmpty()) return emptyList()
+                }
+                if (model?.reasoning == true) deepseekDefaultEffortLevels else emptyList()
             }
             else -> emptyList()
         }
@@ -416,27 +438,40 @@ object AgentProviderRouting {
 
         val fallbackValue = if (hasUsableEffortChoices(fallbackOption)) fallbackOption?.stringValue else null
         val currentVal = pickedValue ?: fallbackValue
-        if (modelMeta?.reasoningLevels.isNullOrEmpty()) {
-            val known = knownLevels?.get(providerView.model)
+        val harness = harnessId(agentId)
+        val knownKey = if (harness == "opencode") {
+            encodeProviderModelChoice(providerView.providerId, providerView.model)
+        } else {
+            providerView.model
+        }
+        if (harness != "deepseek" && modelMeta?.reasoningLevels.isNullOrEmpty()) {
+            val known = knownLevels?.get(knownKey)
             if (known != null && hasUsableEffortChoices(known)) {
                 val values = known.choices.orEmpty().map { it.value }
                 val carried = carriedEffort(values, currentVal) ?: known.stringValue ?: values.first()
                 return known.copy(value = ConfigValue.Text(carried))
             }
         }
-
-        val harness = harnessId(agentId)
         val optionId = effortOptionId(harness) ?: return fallbackOption
         val levels = effortLevels(harness, modelMeta)
         if (levels.isEmpty()) return null
-        val carried = carriedEffort(levels, currentVal)
-        val chosen = carried ?: if ("medium" in levels) "medium" else levels.first()
+        val offered = if (harness == "opencode" && "default" !in levels) {
+            listOf("default") + levels
+        } else {
+            levels
+        }
+        val carried = carriedEffort(offered, currentVal)
+        val chosen = carried ?: when {
+            "default" in offered -> "default"
+            "medium" in offered -> "medium"
+            else -> offered.firstOrNull { it !in nonTunableEffortValues } ?: offered.first()
+        }
         val optionName = when (harness) {
             "codex" -> "Reasoning effort"
             "pi" -> "Thinking"
             else -> "Effort"
         }
-        val choices = levels.map { level ->
+        val choices = offered.map { level ->
             val title = if (harness == "pi") {
                 "Thinking: $level"
             } else {
@@ -457,6 +492,139 @@ object AgentProviderRouting {
     fun displayModelName(modelId: String, modelName: String?): String {
         val trimmed = modelName?.trim()
         return if (!trimmed.isNullOrEmpty()) trimmed else modelId
+    }
+
+    /**
+     * Formats an encoded `kettu-provider:<id>/<model>` choice (or plain model id) without requiring
+     * a live `HostUiState`, e.g. while a computer is offline or still loading.
+     */
+    fun formatModelChoiceLabel(
+        rawValue: String?,
+        providers: List<HostModelProvider> = emptyList(),
+        includeProvider: Boolean = true,
+    ): String? {
+        val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val decoded = decodeProviderModelChoice(trimmed) ?: return trimmed
+        val (providerId, modelId) = decoded
+        val prov = providers.firstOrNull { it.id == providerId }
+        val display = displayModelName(
+            modelId,
+            prov?.models?.firstOrNull { it.id == modelId }?.name,
+        )
+        val provName = prov?.name?.trim()?.takeIf { it.isNotEmpty() }
+        return if (includeProvider && provName != null) "$provName · $display" else display
+    }
+
+    /** Formats a stored reasoning-effort value without requiring a live `HostUiState`. */
+    fun formatEffortChoiceLabel(
+        agentId: String,
+        modelRawValue: String?,
+        effortRawValue: String?,
+        providers: List<HostModelProvider> = emptyList(),
+    ): String? {
+        val trimmedEffort = effortRawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val decoded = modelRawValue?.trim()?.takeIf { it.isNotEmpty() }?.let(::decodeProviderModelChoice)
+        if (decoded != null) {
+            val (providerId, modelId) = decoded
+            val prov = providers.firstOrNull { it.id == providerId }
+            val opt = resolveEffortOption(
+                agentId = agentId,
+                providerView = SessionProviderView(providerId = providerId, model = modelId),
+                providerRecord = prov,
+                knownLevels = null,
+                fallbackOption = null,
+                pickedValue = trimmedEffort,
+            )
+            val resolved = opt?.choices
+                ?.firstOrNull { it.value == trimmedEffort }
+                ?.name
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (resolved != null) return resolved
+        }
+        return trimmedEffort
+    }
+
+    /** True when the user explicitly cleared all models on this provider (matching desktop `providerModelsCleared`). */
+    fun providerModelsCleared(provider: HostModelProvider): Boolean =
+        provider.modelsPicked == true && provider.models.isNotEmpty() && provider.models.none { it.enabled }
+
+    /**
+     * Models a provider offers in pickers (matching desktop `offeredProviderModels`):
+     * enabled non-missing models, or all non-missing models while the user has not explicitly picked yet.
+     */
+    fun offeredProviderModels(provider: HostModelProvider): List<ProviderModel> {
+        val available = provider.models.filter { it.missingUpstream != true }
+        val enabled = available.filter { it.enabled }
+        return if (enabled.isNotEmpty() || provider.modelsPicked == true) enabled else available
+    }
+
+    /**
+     * Resolves the selectable reasoning-effort option for either an encoded `kettu-provider:` model
+     * or an official model choice (falling back to `AgentOptions.effortOption`).
+     */
+    fun selectableEffortOption(
+        agentId: String,
+        model: String?,
+        agentOptions: List<AgentOptions>,
+        providers: List<HostModelProvider>,
+    ): ConfigOption? {
+        val trimmedModel = model?.trim()?.takeIf { it.isNotEmpty() }
+        val entry = agentOptions.firstOrNull { it.agentId == agentId }
+        val decoded = trimmedModel?.let(::decodeProviderModelChoice)
+        if (decoded != null) {
+            val (providerId, modelId) = decoded
+            val prov = providers.firstOrNull { it.id == providerId }
+            val resolved = resolveEffortOption(
+                agentId = agentId,
+                providerView = SessionProviderView(providerId = providerId, model = modelId),
+                providerRecord = prov,
+                knownLevels = entry?.levels,
+                fallbackOption = null,
+                pickedValue = null,
+            )
+            return resolved?.takeIf { !it.choices.isNullOrEmpty() }
+        }
+        return entry?.effortOption(trimmedModel)
+    }
+
+    private fun isModelIdWordChar(ch: Char): Boolean =
+        ch in '0'..'9' || ch in 'A'..'Z' || ch in 'a'..'z' || ch == '-' || ch == '_' || ch == '.'
+
+    /**
+     * Matches a registered provider model id immediately after `kettu-provider:` in [text],
+     * longest id first, rejecting matches where a word-char ending continues into another word char.
+     */
+    fun matchRegisteredProviderModelEnd(
+        text: String,
+        afterPrefix: Int,
+        providers: List<HostModelProvider>,
+    ): Int {
+        if (providers.isEmpty() || afterPrefix >= text.length) return -1
+        val slash = text.indexOf('/', afterPrefix)
+        if (slash <= afterPrefix || slash + 1 >= text.length) return -1
+        val rawProvider = text.substring(afterPrefix, slash)
+        if (rawProvider.contains(PROVIDER_CHOICE_PREFIX)) return -1
+        val providerId = runCatching { URLDecoder.decode(rawProvider, "UTF-8") }.getOrElse { rawProvider }
+        val provider = providers.firstOrNull { it.id == providerId } ?: return -1
+        if (provider.models.isEmpty()) return -1
+        val restStart = slash + 1
+        val ordered = provider.models.sortedByDescending { it.id.length }
+        for (model in ordered) {
+            val modelId = model.id
+            if (modelId.isEmpty()) continue
+            if (!text.startsWith(modelId, restStart)) continue
+            val matchEnd = restStart + modelId.length
+            if (
+                matchEnd < text.length &&
+                isModelIdWordChar(modelId[modelId.length - 1]) &&
+                isModelIdWordChar(text[matchEnd])
+            ) {
+                continue
+            }
+            return matchEnd
+        }
+        return -1
     }
 }
 

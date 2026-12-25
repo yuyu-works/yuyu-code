@@ -845,6 +845,8 @@ export interface SessionRecord {
   lastViewedAt: number | null
   /** The user marked it unread, which only opening it, or writing in it, takes back. */
   manualUnread?: true
+  /** A failure happened while the session was not in view; cleared on view or the next turn. */
+  unseenError?: true
   parentId: string | null
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   routine?: RoutineRef // a routine's run, when origin is 'routine'
@@ -2468,6 +2470,7 @@ export function parseSessionsFile(
       updatedAt: item.updatedAt,
       lastViewedAt: item.lastViewedAt,
       ...(item.manualUnread === true ? { manualUnread: true as const } : {}),
+      ...(item.unseenError === true ? { unseenError: true as const } : {}),
       parentId: item.parentId,
       origin,
       ...routineRefOf(item.routine),

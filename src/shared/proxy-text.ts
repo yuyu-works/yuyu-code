@@ -24,6 +24,11 @@ export function redactProxyCredentials(url: string): string {
   return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1•••@')
 }
 
+/** Removes any `user:pass@` credentials embedded in arbitrary network error text. */
+export function redactCredentialsInText(text: string): string {
+  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]+@/gi, '$1')
+}
+
 /** Who a proxy's text sends the traffic to: `follow`, `direct` or the address's host alone. */
 export function proxyTarget(text: string): string | null {
   const value = normalizeBrowserProxyCatalogValue(text)
