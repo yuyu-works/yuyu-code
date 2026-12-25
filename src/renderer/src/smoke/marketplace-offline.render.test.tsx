@@ -578,7 +578,7 @@ describe.each(['en', 'zh-CN'] as const)(
       cleanup()
 
       // 4. Avatar-pack loading shows skeleton (never emptyDiscover), then truly empty shows emptyDiscover.
-      let resolveAvatars: ((dir: CommunityDirectory) => void) | null = null
+      let resolveAvatars: (dir: CommunityDirectory) => void = () => {}
       setupMarketMocks({
         locale,
         catalog: { sections: [], fetchedAt: null, error: null },
@@ -595,7 +595,7 @@ describe.each(['en', 'zh-CN'] as const)(
       const view4 = render(<MarketplacePage item={null} tab="themes" />)
       await settle()
       expect(view4.container.textContent).not.toContain(emptyDiscoverText)
-      resolveAvatars?.({ signedIn: true, items: [], yours: [], next: null, error: null })
+      resolveAvatars({ signedIn: true, items: [], yours: [], next: null, error: null })
       await settle()
       expect(view4.container.textContent).toContain(emptyDiscoverText)
     })
@@ -640,7 +640,7 @@ describe.each(['en', 'zh-CN'] as const)(
 
     it('retries only failed sources on Workflows and Skills without flashing empty state during retry', async () => {
       // 1. Workflows: only workflows.list failed; Retry calls only workflows.list and never flashes empty while loading.
-      let resolveRetryWorkflows: ((entries: HostResult<'workflows.list'>) => void) | null = null
+      let resolveRetryWorkflows: (entries: HostResult<'workflows.list'>) => void = () => {}
       let retryPending = false
       const wfMocks = setupMarketMocks({
         locale,
@@ -664,12 +664,12 @@ describe.each(['en', 'zh-CN'] as const)(
       expect(wfMocks.workflowsCalls).toHaveBeenCalledTimes(1)
       expect(wfMocks.communityCalls).not.toHaveBeenCalled()
       expect(wfView.container.textContent).not.toContain(isZh ? '这里还没有' : 'Nothing here yet')
-      resolveRetryWorkflows?.([])
+      resolveRetryWorkflows([])
       await settle()
       cleanup()
 
       // 2. Skills: only anthropics/skills failed (community + another repo succeeded); Retry calls only that repo.
-      let resolveRepoRetry: ((res: MarketSkillRepository) => void) | null = null
+      let resolveRepoRetry: (res: MarketSkillRepository) => void = () => {}
       const skMocks = setupMarketMocks({
         locale,
         catalog: { sections: [], fetchedAt: Date.now(), error: null },
@@ -719,7 +719,7 @@ describe.each(['en', 'zh-CN'] as const)(
       expect(skView.container.textContent).not.toContain(
         isZh ? '没有可显示的技能' : 'No skills to show',
       )
-      resolveRepoRetry?.({
+      resolveRepoRetry({
         repository: {
           id: 'anthropics/skills',
           publisher: 'Anthropic',
