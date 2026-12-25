@@ -1,7 +1,20 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CommunityDirectory, CommunityItem } from '@shared/market-community'
-import type { NativePluginRecord } from '@shared/native-plugins'
+import type { AgentsApi, HostMethod, HostRequestParams, HostResult } from '@shared/agent-host'
+import {
+  DEFAULT_SYNC_OPTIONAL_DOMAINS,
+  OFFICIAL_SYNC_BACKEND_ID,
+  type ConfigSyncCoreDomain,
+  type ConfigSyncState,
+} from '@shared/config-sync'
+import type { CommunityItem } from '@shared/market-community'
+import {
+  DYNAMIC_ISLAND_PLUGIN_ID,
+  REMOTE_DESKTOP_PLUGIN_ID,
+  type NativePluginId,
+  type NativePluginRecord,
+} from '@shared/native-plugins'
+import type { SettingsFile, SettingsPatch } from '@shared/settings'
 import { applyLanguage } from '@renderer/lib/i18n'
 import MarketplacePage from '@renderer/features/marketplace/marketplace-page'
 import { useNativePluginsStore } from '@renderer/features/marketplace/native-plugin-hooks'
@@ -20,26 +33,76 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function nativePlugin(
-  id: 'sh.kettu.island' | 'sh.kettu.remote-desktop',
-  enTitle: string,
-  zhTitle: string,
-): NativePluginRecord {
+const IDLE_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
+  settings: true,
+  themes: true,
+  skills: true,
+  mcp: true,
+  workflows: true,
+  'commands-roles': true,
+  plugins: true,
+  memory: true,
+  secrets: true,
+  'hosts-network': true,
+  'tasks-board': true,
+  'client-prefs': true,
+}
+
+const FREE_SYNC_STATE: ConfigSyncState = {
+  enabled: false,
+  status: 'disabled',
+  plan: 'free',
+  cloudOff: true,
+  keyInitialized: false,
+  keyFingerprint: null,
+  lastKeyVerifiedAt: null,
+  lastSyncAt: null,
+  vaultGeneration: 0,
+  objectCount: 0,
+  syncedDomainCount: 0,
+  usedBytes: 0,
+  quotaBytes: null,
+  coreDomains: IDLE_CORE_DOMAINS,
+  optionalDomains: { ...DEFAULT_SYNC_OPTIONAL_DOMAINS },
+  remoteBotBackups: [],
+  backendId: OFFICIAL_SYNC_BACKEND_ID,
+  availableBackends: [],
+  relayPushEnabled: false,
+  autoTrustPairedKeyHandoff: true,
+  requireExecutableGate: false,
+  pendingApprovals: [],
+  conflicts: [],
+  snapshots: [],
+  maxSnapshots: 0,
+  handoff: null,
+  onlinePeers: [],
+  managePlanUrl: '',
+  error: null,
+}
+
+function nativePlugin(id: NativePluginId, enTitle: string, zhTitle: string): NativePluginRecord {
   return {
     id,
     manifest: {
       id,
       name: enTitle,
-      publisher: 'kettu',
-      official: true,
       version: '1.0.0',
-      description: `${enTitle} description`,
+      publisher: 'yuyu',
+      official: true,
+      runtimeTier: 3,
+      category: 'desktop',
+      platforms: ['darwin'],
+      binaryName: id,
+      sizeBytes: 1024,
+      sha256: '0'.repeat(64),
+      urls: {},
+      minProtocolVersion: 1,
+      maxProtocolVersion: 1,
       locales: {
         en: { title: enTitle, description: `${enTitle} description` },
         'zh-CN': { title: zhTitle, description: `${zhTitle}说明` },
       },
-      platforms: ['darwin'],
-    } as unknown as NativePluginRecord['manifest'],
+    },
     compatible: true,
     platformLabel: 'macOS',
     installState: 'not-installed',
@@ -50,22 +113,24 @@ function nativePlugin(
     installedPath: null,
     diskBytes: null,
     enabled: false,
-    runState: { state: 'stopped' },
+    runState: { state: 'off' },
     runDetail: null,
     permissions: {
-      required: [],
-      granted: [],
-      missing: [],
-      allGranted: true,
-    } as unknown as NativePluginRecord['permissions'],
+      transport: 'stdio-json',
+      tccPermissions: [],
+      notarized: true,
+      sha256Verified: true,
+      signingIdentity: null,
+      summary: 'Local stdio IPC only',
+    },
     where: [],
     settings: [],
   }
 }
 
 const NATIVE_PLUGINS: NativePluginRecord[] = [
-  nativePlugin('sh.kettu.island', 'Dynamic Island', '灵动岛'),
-  nativePlugin('sh.kettu.remote-desktop', 'Remote Desktop', '远程桌面'),
+  nativePlugin(DYNAMIC_ISLAND_PLUGIN_ID, 'Dynamic Island', '灵动岛'),
+  nativePlugin(REMOTE_DESKTOP_PLUGIN_ID, 'Remote Desktop', '远程桌面'),
 ]
 
 const COMMUNITY_ITEMS: CommunityItem[] = [
@@ -141,78 +206,80 @@ function setupSyncAndMarketMocks(options: { marketplaceCatalog: boolean }) {
     },
   }))
   useConfigSyncStore.setState({
-    state: {
-      enabled: false,
-      status: 'disabled',
-      plan: 'free',
-      availableBackends: [],
-      remoteBotBackups: [],
-    } as never,
+    state: FREE_SYNC_STATE,
     busy: null,
   })
-  useNativePluginsStore.setState({ plugins: NATIVE_PLUGINS, loaded: true, loading: false })
+  useNativePluginsStore.setState({ plugins: NATIVE_PLUGINS, loading: false, error: null })
   useMarketplaceStore.setState({
     query: '',
     communityPages: {},
     communityGeneration: 0,
     catalog: { sections: [], fetchedAt: Date.now(), error: null },
     catalogLoading: false,
-    skills: { repositories: [], fetchedAt: Date.now(), error: null },
+    skills: { catalog: [], own: [], repositories: [], error: null },
     skillsLoading: false,
   })
 
-  const communityCalls: unknown[] = []
-  const updateSpy = vi.fn(async (patch: { cloud?: { marketplaceCatalog?: boolean } }) => {
+  const communityCalls: HostRequestParams<'market.community'>[] = []
+  const updateSpy = vi.fn(async (patch: SettingsPatch): Promise<SettingsFile> => {
     const prev = useSettingsStore.getState().settings
-    const next = {
+    const next: SettingsFile = {
       ...prev,
-      ...patch,
       cloud: {
-        ...prev.cloud,
-        ...(patch.cloud ?? {}),
+        enabled: patch.cloud?.enabled ?? prev.cloud.enabled,
+        marketplaceCatalog: patch.cloud?.marketplaceCatalog ?? prev.cloud.marketplaceCatalog,
       },
     }
     useSettingsStore.setState({ settings: next })
     return next
   })
 
-  const agentsProxy = new Proxy(BASE_KETTU.agents as unknown as Record<PropertyKey, unknown>, {
-    get(target, prop) {
-      if (prop === 'request') {
-        return async (method: string, params?: unknown) => {
-          if (method === 'market.community') {
-            communityCalls.push(params)
-            const dir: CommunityDirectory = {
-              signedIn: false,
-              items: COMMUNITY_ITEMS,
-              next: null,
-              total: COMMUNITY_ITEMS.length,
-              yours: [],
-              error: null,
-            }
-            return dir
-          }
-          if (method === 'market.communityFeatured') return []
-          if (method === 'market.communityInstalled') return { standings: {}, items: [] }
-          return Reflect.get(target, prop)(method, params)
-        }
+  const handlers: {
+    [K in HostMethod]?: (params: HostRequestParams<K>) => Promise<HostResult<K>>
+  } = {
+    'market.community': async (params) => {
+      communityCalls.push(params)
+      return {
+        signedIn: false,
+        items: COMMUNITY_ITEMS,
+        next: null,
+        total: COMMUNITY_ITEMS.length,
+        yours: [],
+        error: null,
       }
-      return Reflect.get(target, prop)
+    },
+    'market.communityFeatured': async () => [],
+    'market.communityInstalled': async () => ({ plugins: [], standings: {} }),
+  }
+
+  const baseRequest = BASE_KETTU.agents.request
+  const requestAgents: AgentsApi['request'] = <M extends HostMethod>(
+    method: M,
+    params: HostRequestParams<M>,
+  ): Promise<HostResult<M>> => {
+    const handler = handlers[method]
+    return handler ? handler(params) : baseRequest(method, params)
+  }
+
+  const agentsProxy = new Proxy(BASE_KETTU.agents, {
+    get(target, prop, receiver) {
+      if (prop === 'request') return requestAgents
+      return Reflect.get(target, prop, receiver)
     },
   })
 
-  const settingsProxy = new Proxy(BASE_KETTU.settings as unknown as Record<PropertyKey, unknown>, {
-    get(target, prop) {
+  const settingsProxy = new Proxy(BASE_KETTU.settings, {
+    get(target, prop, receiver) {
       if (prop === 'update') return updateSpy
-      return Reflect.get(target, prop)
+      return Reflect.get(target, prop, receiver)
     },
   })
 
-  const patchedKettu = new Proxy(BASE_KETTU as unknown as Record<PropertyKey, unknown>, {
-    get(target, prop) {
+  const patchedKettu = new Proxy(BASE_KETTU, {
+    get(target, prop, receiver) {
       if (prop === 'agents') return agentsProxy
       if (prop === 'settings') return settingsProxy
-      return Reflect.get(target, prop)
+      return Reflect.get(target, prop, receiver)
     },
   })
   Object.defineProperty(window, 'kettu', { value: patchedKettu, configurable: true })
