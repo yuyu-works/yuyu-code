@@ -1009,6 +1009,9 @@ class ThreadReadAheadTest {
         }
     }
 
+    private fun currentThreadBaseName(): String =
+        Thread.currentThread().name.substringBefore(" @")
+
     private class CountingDispatcher(
         private val delegate: CoroutineDispatcher,
         private val onBeforeDispatch: ((Int) -> Unit)? = null,
@@ -1040,31 +1043,31 @@ class ThreadReadAheadTest {
             private val backing = mapOf("s" to summary("s"))
             override val summaries: Map<String, SessionSummary>
                 get() {
-                    sourceThreads += Thread.currentThread().name
+                    sourceThreads += currentThreadBaseName()
                     return backing
                 }
             override val isInForeground: Boolean
                 get() {
-                    sourceThreads += Thread.currentThread().name
+                    sourceThreads += currentThreadBaseName()
                     return true
                 }
             override val isAwaited: Boolean
                 get() {
-                    sourceThreads += Thread.currentThread().name
+                    sourceThreads += currentThreadBaseName()
                     return false
                 }
             override val network: ThreadReadAhead.Network?
                 get() {
-                    sourceThreads += Thread.currentThread().name
+                    sourceThreads += currentThreadBaseName()
                     return ThreadReadAhead.Network()
                 }
             val completed = CopyOnWriteArrayList<String>()
             override fun follows(sessionId: String): Boolean {
-                sourceThreads += Thread.currentThread().name
+                sourceThreads += currentThreadBaseName()
                 return false
             }
             override fun didReadAhead(sessionId: String) {
-                sourceThreads += Thread.currentThread().name
+                sourceThreads += currentThreadBaseName()
                 completed += sessionId
             }
         }
@@ -1074,7 +1077,7 @@ class ThreadReadAheadTest {
             source = source,
             scope = scope,
             read = { id ->
-                readThreads += Thread.currentThread().name
+                readThreads += currentThreadBaseName()
                 snapshotFor(id)
             },
             sleep = { ms -> if (ms == 3_000L) awaitCancellation() },
