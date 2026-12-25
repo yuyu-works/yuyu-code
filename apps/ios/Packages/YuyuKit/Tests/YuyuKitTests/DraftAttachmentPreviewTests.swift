@@ -616,11 +616,12 @@ struct DraftAttachmentPreviewTests {
     }
     for await _ in blobInFlight { break }
     cachedBlobTask.cancel()
-    blobReleaseCont.yield()
-    blobReleaseCont.finish()
+    // The shared fetch is told of the cancellation by the time the caller is, and fails after that.
     await #expect(throws: CancellationError.self) {
       _ = try await cachedBlobTask.value
     }
+    blobReleaseCont.yield()
+    blobReleaseCont.finish()
     for await _ in innerDone { break }
     #expect(attachmentFetchCount.withLock { $0 } == 0)
 
