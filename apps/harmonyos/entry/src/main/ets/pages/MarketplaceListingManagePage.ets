@@ -32,6 +32,7 @@ import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
 
 function copyListingLink(text: string): void {
   try {
@@ -363,6 +364,7 @@ export struct MarketplaceListingManagePage {
           .backgroundColor(this.palette.card)
           .clip(true);
         }
+        .align(Alignment.Top)
         .layoutWeight(1);
       }
     }
@@ -476,7 +478,7 @@ export struct MarketplaceListingManagePage {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+          BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
         }
         .width(40)
         .height(40)
@@ -789,6 +791,7 @@ export struct MarketplaceListingManagePage {
         .width('100%')
         .padding({ left: 16, right: 16, top: 4, bottom: 32 + this.bottomInset });
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
 

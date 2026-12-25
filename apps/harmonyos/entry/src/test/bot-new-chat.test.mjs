@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
+import { firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText } from '../main/ets/state/DraftTypes.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
@@ -39,6 +40,7 @@ let meanwhile;
 const parts = {
   ...kit, joinDraftText, pendingErrorMessage, personalAgentCopy, scaledFont: (size) => size,
   botStarterSuggestions: () => [], isFullAccessMode: () => false, modeIconOf: () => 'mode',
+  firstMessageDraftId,
   BotChatSwitcherSheet: (props) => { switcher = props; },
   SessionDetailPage: (props) => { session = props.sessionId; },
   PendingActionTracker: class extends PendingActionTracker {

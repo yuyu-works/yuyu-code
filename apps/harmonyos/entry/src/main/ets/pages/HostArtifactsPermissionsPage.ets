@@ -14,6 +14,7 @@ import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BackArrow } from '../components/BackStep';
 
 @Component
 export struct HostArtifactsPermissionsPage {
@@ -97,7 +98,7 @@ export struct HostArtifactsPermissionsPage {
   build() {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
-        Row() { YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink }); }
+        Row() { BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() }); }
           .width(36).height(36).borderRadius(18).backgroundColor(this.palette.subtle)
           .justifyContent(FlexAlign.Center).onClick((): void => this.onBack());
         Text(this.copy().pagePermissions)
@@ -171,7 +172,7 @@ export struct HostArtifactsPermissionsPage {
               .alignItems(VerticalAlign.Center);
             }, (c: ArtifactConsent): string => c.artifactId);
           }.padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset });
-        }.layoutWeight(1).width('100%');
+        }.align(Alignment.Top).layoutWeight(1).width('100%');
       }
     }
     .width('100%').height('100%').backgroundColor(this.palette.app);

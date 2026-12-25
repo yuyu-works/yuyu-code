@@ -18,7 +18,7 @@ import type {
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
-  MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
+  McpToolRef, MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
   MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
   OutlineEntry, OutputSpeed, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingSessionProvider, PermissionOption,
@@ -35,19 +35,21 @@ import type {
   SshAccessDecision, SshAccessLease, SshExecDecision, SshLeaseDurationMinutes, SshRolloutDecision,
   SshVaultSnapshot, StepPick, SubagentEntryInfo, SubmittedReport, SubmittedReportResult, SurfaceAccessChoice, TakeoverEntry,
   TaskStartInput, TaskSummary, TaskViewSummary, ThreadEntry, ToolContentDigest, ToolInputDigest, ToolKind, ToolStatus,
-  UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, WorkflowEntry, WorkflowFile, WorkflowRefresh, WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply,
-  LooseCommits, WorktreeFailure, WorktreeInspection, WorktreeRepositoryInspection,
+  StillRunning, UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, WorkflowEntry, WorkflowFile, WorkflowRefresh,
+  WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply, WorktreeFailure, WorktreeHold, WorktreeInspection,
+  WorktreeSavedCommits,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
-  buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
-  botRoutineTitle, buildMoveQueuedParams,
-  DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
+  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
-  parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseRequestTexts,
-  parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
+  parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
+  parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
+  parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
+  registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
-  sanitizeOutlineEntries, sessionSwarmOf, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker,
+  sanitizeOutlineEntries, sessionSwarmOf, sessionWork, sessionWorkPhase, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker, worktreeExpected,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   MAX_DISCOVERY_DEVICE_NAME_LENGTH,
@@ -493,6 +495,12 @@ export interface BotMemoryProposalsUpdate {
   proposals: BotMemoryProposal[];
 }
 
+/** What removing a task's worktree left: the parts still on disk, and the commits to get back. */
+export interface TaskWorktreeRemoved {
+  kept: WorktreeHold[];
+  saved: WorktreeSavedCommits[];
+}
+
 export interface LiveSessionUpdate {
   result?: unknown;
   publishes?: boolean;
@@ -633,6 +641,8 @@ export interface LiveSessionUpdate {
   sessionFind?: SessionFindResult;
   sideAgents?: SideChatAgent[];
   worktreeInspection?: WorktreeInspection;
+  taskWorktreeRemoved?: TaskWorktreeRemoved;
+  savedCommits?: WorktreeSavedCommits[];
   taskOutput?: TaskOutputResult;
   modelRequestsOverview?: ModelRequestsOverviewData | null;
   modelRequestsPage?: ModelRequestsPageData | null;
@@ -995,6 +1005,10 @@ function mapSessionWorktree(value: unknown): SessionWorktree | undefined {
     if (code !== undefined) failure.exitCode = Math.round(code);
     wt.failure = failure;
   }
+  const kept = parseWorktreeKept(raw.kept);
+  if (kept.length > 0) wt.kept = kept;
+  const saved = parseWorktreeSaved(raw.saved);
+  if (saved.length > 0) wt.saved = saved;
   return wt;
 }
 
@@ -1141,59 +1155,6 @@ function mapGitPanelStatus(value: unknown): GitPanelStatus | undefined {
   const headOid = text(head?.oid);
   if (headOid.length > 0) status.headOid = headOid;
   return status;
-}
-
-function mapLooseCommits(value: unknown): LooseCommits | undefined {
-  const raw = optionalObject(value);
-  if (raw === undefined) return undefined;
-  const count = Math.max(0, Math.round(number(raw.count)));
-  const head = typeof raw.head === 'string' ? raw.head : '';
-  if (count <= 0) return undefined;
-  return { count, head };
-}
-
-function mapWorktreeInspection(value: unknown): WorktreeInspection {
-  const raw = object(value);
-  const others: string[] = [];
-  if (Array.isArray(raw.others)) {
-    for (const item of raw.others) {
-      const id = text(item);
-      if (id.length > 0) others.push(id);
-    }
-  }
-  const res: WorktreeInspection = {
-    exists: raw.exists === true,
-    branchExists: raw.branchExists === true,
-    uncommitted: Math.max(0, Math.round(number(raw.uncommitted))),
-    unpushed: Math.max(0, Math.round(number(raw.unpushed))),
-    merged: raw.merged === true,
-    others,
-  };
-  if (typeof raw.head === 'string') res.head = raw.head;
-  const loose = mapLooseCommits(raw.loose);
-  if (loose !== undefined) res.loose = loose;
-  if (Array.isArray(raw.repositories)) {
-    const repositories: WorktreeRepositoryInspection[] = [];
-    for (const item of raw.repositories) {
-      const part = optionalObject(item);
-      if (part === undefined) continue;
-      const entry: WorktreeRepositoryInspection = {
-        repo: text(part.repo),
-        path: text(part.path),
-        exists: part.exists === true,
-        branchExists: part.branchExists === true,
-        uncommitted: Math.max(0, Math.round(number(part.uncommitted))),
-        unpushed: Math.max(0, Math.round(number(part.unpushed))),
-        merged: part.merged === true,
-      };
-      if (typeof part.head === 'string') entry.head = part.head;
-      const partLoose = mapLooseCommits(part.loose);
-      if (partLoose !== undefined) entry.loose = partLoose;
-      repositories.push(entry);
-    }
-    res.repositories = repositories;
-  }
-  return res;
 }
 
 function mapGitChangedFiles(value: unknown): GitChangedFile[] {
@@ -1523,6 +1484,13 @@ function imageBlobRefs(value: unknown): ImageBlobRef[] {
     }
   }
   return refs;
+}
+
+function parseMcpToolRef(value: unknown): McpToolRef | undefined {
+  const raw = optionalObject(value);
+  const server = text(raw?.server);
+  const tool = text(raw?.tool);
+  return server.length > 0 && tool.length > 0 ? { server, tool } : undefined;
 }
 
 function parseToolInputDigest(value: unknown): ToolInputDigest | undefined {
@@ -1911,18 +1879,44 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     }
     const output = contentText(raw.content);
     const locations = Array.isArray(raw.locations) ? raw.locations : [];
-    const command = text(params?.command) || text(params?.cmd) || text(raw.command);
-    const sshSummary = parseSshBuiltInTool(text(raw.title), input)?.summary ?? '';
-    const target = sshSummary || command || text(optionalObject(locations[0])?.path) || text(params?.file_path) ||
-      text(params?.path) || text(params?.query) || text(params?.pattern) || text(params?.url) || text(raw.description) ||
-      (category === 'execute' && params === undefined ? input : '');
+    // What the computer sent as the command, and nothing else, is the command: neither a path nor the
+    // agent's description of the call stands in for it.
+    const command = category === 'execute' ? commandOfInput(input) || text(raw.command)
+      : text(params?.command) || text(params?.cmd) || text(raw.command);
+    const sshBuiltIn = parseSshBuiltInTool(text(raw.title), input);
+    const target = (sshBuiltIn !== null && sshBuiltIn.summary.length > 0 ? sshBuiltIn.summary : '') ||
+      command || text(optionalObject(locations[0])?.path) || text(params?.file_path) ||
+      text(params?.path) || text(params?.query) || text(params?.pattern) || text(params?.url) ||
+      (category === 'execute' ? '' : text(raw.description));
     const detail = diffs(raw.content);
     const toolStatus: ToolStatus = raw.status === 'completed' ? 'done' :
       raw.status === 'failed' ? 'error' : raw.status === 'cancelled' ? 'cancelled' :
         raw.status === 'pending' ? 'pending' : 'running';
+    const locationPaths: string[] = [];
+    for (const locVal of locations) {
+      const locPath = text(optionalObject(locVal)?.path);
+      if (locPath.length > 0) locationPaths.push(locPath);
+    }
+    const rawInputDigest = parseToolInputDigest(raw.rawInputDigest);
     const permission = optionalObject(raw.permission);
     const answered = optionalObject(raw.permissionResult);
     const askedElicitation = parseAskedElicitation(raw.elicitation);
+    const questionEnd = parseQuestionEnd(raw.questionEnd);
+    if (questionEnd !== undefined && permission === undefined && answered === undefined) {
+      const ended: AgentQuestion = {
+        requestId: id,
+        sessionId,
+        title: text(raw.title) || undefined,
+        prompt: questionFirstLine(text(raw.question)) || text(raw.title),
+        multiSelect: false,
+        choices: [],
+        selectedIds: [],
+        submitted: true,
+        resultKind: text(raw.permissionResult) || undefined,
+        questionEnd,
+      };
+      return { id, kind: 'question', createdAt, question: ended };
+    }
     if (permission !== undefined || answered !== undefined || typeof raw.permissionResult === 'string') {
       const requestId = text(permission?.requestId) || id;
       const answeredDevice = parseFromDevice(answered?.device);
@@ -1995,6 +1989,7 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
         ? { markdown: text(pendingPlanObj.markdown), previous: typeof pendingPlanObj.previous === 'string' ? pendingPlanObj.previous : undefined }
         : undefined;
       const planVersion = optionalNumber(raw.planVersion);
+      const mcpTool = parseMcpToolRef(permission?.mcpTool);
       const elicitation = parsePendingElicitation(permission?.elicitation);
       const isElicitation = elicitation !== undefined && elicitation.kind !== 'other' || askedElicitation !== undefined;
       return {
@@ -2012,10 +2007,12 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
           risky: typeof permission?.risky === 'boolean' ? permission.risky : undefined,
           reason: text(permission?.reason) || undefined,
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
-          // Only what would run: the agent's description of it is no command to allow.
-          command: category === 'execute' ? sshSummary || command || input || undefined : undefined,
-          filePath: text(optionalObject(locations[0])?.path) || undefined,
+          command: permissionCommandOf(category, text(raw.title), input || text(raw.command), mcpTool),
+          filePath: locationPaths[0],
+          locationPaths: locationPaths.length > 0 ? locationPaths : undefined,
+          mcpTool,
           rawInput: input || undefined,
+          rawInputDigest: input.length === 0 ? rawInputDigest : undefined,
           description: text(raw.description) || undefined,
           questionText: text(raw.question) || undefined,
           diff: detail[0],
@@ -2054,12 +2051,6 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
       };
     }
     const workflowSuggestionId = extractWorkflowSuggestionId(raw, output);
-    const locationPaths: string[] = [];
-    for (const locVal of locations) {
-      const locPath = text(optionalObject(locVal)?.path);
-      if (locPath.length > 0) locationPaths.push(locPath);
-    }
-    const rawInputDigest = parseToolInputDigest(raw.rawInputDigest);
     const contentDigests = parseToolContentDigests(raw.content);
     const digestedDiffPaths: string[] = [];
     if (Array.isArray(raw.digestedDiffPaths)) {
@@ -2280,6 +2271,15 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
       botWorkRequest.step = mapEntry({
         ...raw, kind: 'tool', title: raw.toolTitle, titleTemplate: raw.toolTitleTemplate, description: raw.reason,
       }, sessionId) ?? undefined;
+      const stepPerm = botWorkRequest.step?.permission;
+      if (botWorkRequest.permission !== undefined && stepPerm !== undefined) {
+        if (botWorkRequest.permission.diff === undefined && stepPerm.diff !== undefined) {
+          botWorkRequest.permission.diff = stepPerm.diff;
+        }
+        if (botWorkRequest.permission.diffs === undefined && stepPerm.diffs !== undefined) {
+          botWorkRequest.permission.diffs = stepPerm.diffs;
+        }
+      }
       return { id, kind: 'bot_work_request', createdAt, botWorkRequest };
     }
   }
@@ -2435,6 +2435,11 @@ function applyBatch(current: WireThread, batch: WireObject): WireThread {
   }
   if (session.id !== current.session.id) throw new Error('Session identity changed in a patch');
   return { session, entries, seq, older, plan };
+}
+
+/** An event as the pages that listen for it take it, beside what the store reads from it. */
+function wireEvent(event: WireObject): HostWireEvent {
+  return { type: text(event.type), raw: event as Object };
 }
 
 export class LiveSessions {
@@ -2662,6 +2667,15 @@ export class LiveSessions {
   deleteTask(taskId: string): LiveSessionRequest {
     return this.request('tasks.delete', { taskId: identifier(taskId) });
   }
+  /** What removing a worktree an ended task left on disk would lose. */
+  inspectTaskWorktree(taskId: string, lane: string): LiveSessionRequest {
+    return this.request('tasks.inspectWorktree', { taskId: identifier(taskId), lane: identifier(lane) });
+  }
+  removeTaskWorktree(taskId: string, lane: string, inspected: WorktreeInspection): LiveSessionRequest {
+    return this.request('tasks.removeWorktree', {
+      taskId: identifier(taskId), lane: identifier(lane), expected: worktreeExpected(inspected),
+    });
+  }
   saveTaskWorkflow(taskId: string): LiveSessionRequest {
     return this.request('tasks.saveWorkflow', { taskId: identifier(taskId) });
   }
@@ -2738,8 +2752,10 @@ export class LiveSessions {
     attachments: AttachmentRecord[] = [],
     start?: BotChatStart,
     refs: ContentRefItem[] = [],
+    requestId?: string,
   ): LiveSessionRequest {
     const params: WireObject = { botId: identifier(botId), chatId: identifier(chatId), text: botText(textValue) };
+    if (requestId !== undefined) params.requestId = requestId;
     if (textValue.length > BOT_TEXT_MAX || attachments.length > 0 || refs.length > 0) {
       params.content = messageContent(textValue, attachments, refs);
     }
@@ -2866,8 +2882,14 @@ export class LiveSessions {
   cancelBotRequest(requestId: string): LiveSessionRequest {
     return this.request('bots.cancelRequest', { requestId: identifier(requestId) });
   }
-  botDeliveryAction(requestId: string, action: BotDeliveryAction): LiveSessionRequest {
-    return this.request('bots.deliveryAction', { requestId: identifier(requestId), action });
+  /**
+   * `inspected` is what the user was shown before a discard that loses work: refused with `conflict`
+   * when it changed since. Without it, a host that knows of such work keeps the worktree.
+   */
+  botDeliveryAction(requestId: string, action: BotDeliveryAction, inspected?: WorktreeInspection): LiveSessionRequest {
+    const params: WireObject = { requestId: identifier(requestId), action };
+    if (inspected !== undefined) params.expected = worktreeExpected(inspected);
+    return this.request('bots.deliveryAction', params);
   }
   moveBotRequest(requestId: string, hostId: string | null): LiveSessionRequest {
     return this.request('bots.moveRequest', { requestId: identifier(requestId), hostId });
@@ -2890,10 +2912,12 @@ export class LiveSessions {
     decision: BotChangeDecision,
     keepSessions?: boolean,
     createdBotId?: string,
+    shown?: string[],
   ): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId), entryId: identifier(entryId), decision };
     if (keepSessions !== undefined) params.keepSessions = keepSessions;
     if (createdBotId !== undefined && createdBotId.length > 0) params.createdBotId = createdBotId;
+    if (decision === 'confirm' && shown !== undefined && shown.length > 0) params.shown = shown;
     return this.request('bots.answerChange', params);
   }
   answerBotTargetAccess(
@@ -2904,12 +2928,14 @@ export class LiveSessions {
     projectPaths?: string[],
     level?: BotGrantLevel,
     registerProject?: boolean,
+    shown?: string[],
   ): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId), entryId: identifier(entryId), decision };
     if (projectMode !== undefined) params.projectMode = projectMode;
     if (projectPaths !== undefined) params.projectPaths = projectPaths;
     if (level !== undefined) params.level = level;
     if (registerProject === true) params.registerProject = true;
+    if (decision !== 'decline' && shown !== undefined && shown.length > 0) params.shown = shown;
     return this.request('sessions.answerBotTargetAccess', params);
   }
   answerBotSshAccess(
@@ -3023,6 +3049,7 @@ export class LiveSessions {
     replyId: string,
     sendToChannel: boolean,
     replyText?: string,
+    shown?: string[],
   ): LiveSessionRequest {
     const params: WireObject = {
       botId: identifier(botId),
@@ -3030,6 +3057,7 @@ export class LiveSessions {
       action: sendToChannel ? 'send' : 'keep',
     };
     if (replyText !== undefined) params.text = replyText;
+    if (sendToChannel && shown !== undefined && shown.length > 0) params.shown = shown;
     return this.request('bots.channelReplyAnswer', params);
   }
   testBotChannel(channelKey: string, botId?: string): LiveSessionRequest {
@@ -3239,8 +3267,9 @@ export class LiveSessions {
     return this.request('sessions.find', { sessionId: identifier(sessionId), query });
   }
 
-  sideAsk(sessionId: string, question: string, quote?: string, agentId?: string): LiveSessionRequest {
+  sideAsk(sessionId: string, question: string, quote?: string, agentId?: string, requestId?: string): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId), question };
+    if (requestId !== undefined) params.requestId = requestId;
     if (quote !== undefined && quote.length > 0) params.quote = quote;
     if (agentId !== undefined && agentId.length > 0) params.agentId = agentId;
     return this.request('sessions.sideAsk', params);
@@ -3264,18 +3293,16 @@ export class LiveSessions {
     return this.request('worktrees.inspect', { sessionId: identifier(sessionId) });
   }
 
+  /** One session as the host has it now. */
+  sessionSummary(sessionId: string): LiveSessionRequest {
+    return this.request('sessions.summary', { sessionId: identifier(sessionId) });
+  }
+
   removeWorktree(sessionId: string, deleteBranch: boolean, inspected: WorktreeInspection): LiveSessionRequest {
     return this.request('worktrees.remove', {
       sessionId: identifier(sessionId),
       branch: deleteBranch ? 'delete' : 'keep',
-      expected: {
-        exists: inspected.exists,
-        branchExists: inspected.branchExists,
-        head: inspected.head ?? null,
-        uncommitted: inspected.uncommitted,
-        unpushed: inspected.unpushed,
-        merged: inspected.merged,
-      },
+      expected: worktreeExpected(inspected),
     });
   }
 
@@ -3561,8 +3588,9 @@ export class LiveSessions {
     message: string,
     attachments: AttachmentRecord[] = [],
     refs: ContentRefItem[] = [],
+    requestId?: string,
   ): LiveSessionRequest {
-    return this.textRequest('sessions.prompt', sessionId, message, attachments, refs);
+    return this.textRequest('sessions.prompt', sessionId, message, attachments, refs, requestId);
   }
 
   queueText(
@@ -3573,6 +3601,14 @@ export class LiveSessions {
     requestId?: string,
   ): LiveSessionRequest {
     return this.textRequest('sessions.queue', sessionId, message, attachments, refs, requestId);
+  }
+
+  /**
+   * Whether the message sent with this `requestId` to `scope`, a session or a Bot, arrived. Older
+   * computers answer `unknown_method`, and run a message sent again a second time.
+   */
+  checkSend(scope: string, requestId: string): LiveSessionRequest {
+    return this.request('sessions.checkSend', { scope: identifier(scope), requestId: identifier(requestId) });
   }
 
   rewindSession(
@@ -3589,6 +3625,15 @@ export class LiveSessions {
     });
   }
 
+  /** Sends the message again whose turn ended at the `turn_end` entry `entryId` with nothing. */
+  retryEmptyReply(sessionId: string, entryId: string, requestId: string): LiveSessionRequest {
+    return this.request('sessions.retryEmpty', {
+      sessionId: identifier(sessionId),
+      entryId: identifier(entryId),
+      requestId,
+    });
+  }
+
   putBackSession(sessionId: string): LiveSessionRequest {
     return this.request('sessions.putBack', { sessionId: identifier(sessionId) });
   }
@@ -3602,10 +3647,12 @@ export class LiveSessions {
     attachments: AttachmentRecord[] = [],
     refs: ContentRefItem[] = [],
     provider?: SessionProviderView | null,
+    requestId?: string,
   ): LiveSessionRequest {
     const content = messageContent(message, attachments, refs);
     if (content.length === 0) throw new Error('Message text is empty');
     const params: WireObject = { sessionId: identifier(sessionId), agentId: identifier(agentId), content };
+    if (requestId !== undefined) params.requestId = requestId;
     if (Object.keys(options).length > 0) params.options = options;
     if (summarize) params.summarize = true;
     if (provider !== undefined) params.provider = encodeSessionProviderView(provider);
@@ -3776,16 +3823,20 @@ export class LiveSessions {
     return this.request('devices.revokeAccess', { sessionId: identifier(sessionId), deviceId: identifier(deviceId) });
   }
 
-  answerProjectMcp(sessionId: string, entryId: string, decision: ProjectMcpChoice): LiveSessionRequest {
-    return this.request('sessions.answerProjectMcp', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
+  answerProjectMcp(sessionId: string, entryId: string, decision: ProjectMcpChoice, shown?: string[]): LiveSessionRequest {
+    const params: WireObject = { sessionId: identifier(sessionId), entryId: identifier(entryId), decision };
+    if (decision !== 'skip' && shown !== undefined && shown.length > 0) params.shown = shown;
+    return this.request('sessions.answerProjectMcp', params);
   }
 
   answerProjectHooks(sessionId: string, entryId: string, decision: ProjectHooksChoice): LiveSessionRequest {
     return this.request('sessions.answerProjectHooks', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
   }
 
-  answerExtensionChange(sessionId: string, entryId: string, decision: ExtensionChangeDecision): LiveSessionRequest {
-    return this.request('market.answerExtensionChange', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
+  answerExtensionChange(sessionId: string, entryId: string, decision: ExtensionChangeDecision, shown?: string[]): LiveSessionRequest {
+    const params: WireObject = { sessionId: identifier(sessionId), entryId: identifier(entryId), decision };
+    if (decision === 'confirm' && shown !== undefined && shown.length > 0) params.shown = shown;
+    return this.request('market.answerExtensionChange', params);
   }
 
   answerMcpChange(sessionId: string, entryId: string, decision: McpChangeDecision): LiveSessionRequest {
@@ -3871,6 +3922,11 @@ export class LiveSessions {
   /** `trash` also moves a folder the host made for the agent to the trash. */
   removeAgent(agentId: string, trash: boolean): LiveSessionRequest {
     return this.request('settings.removeAgent', { agentId: identifier(agentId), trash });
+  }
+
+  removeCustomAgent(agentId: string): LiveSessionRequest {
+    // The page does not ask about the agent's folder, so the folder stays.
+    return this.request('settings.removeAgent', { agentId: identifier(agentId), trash: false });
   }
 
   renameAgent(agentId: string, name: string): LiveSessionRequest {
@@ -3983,7 +4039,7 @@ export class LiveSessions {
     return this.request('plugins.setEnabled', { pluginId: identifier(id), enabled });
   }
 
-  setPluginSetting(id: string, key: string, value: boolean | string): LiveSessionRequest {
+  setPluginSetting(id: string, key: string, value: boolean | string | null): LiveSessionRequest {
     return this.request('plugins.setSetting', { pluginId: identifier(id), key, value });
   }
 
@@ -4124,7 +4180,11 @@ export class LiveSessions {
     return this.request('agents.refreshAccount', { agentId: identifier(agentId) });
   }
 
-  setAgentApiKey(agentId: string, key: string): LiveSessionRequest {
+  /** Saves a key for the agent, or for one of the providers it signs in to by itself. */
+  setAgentApiKey(agentId: string, key: string, providerId?: string): LiveSessionRequest {
+    if (providerId !== undefined && providerId.length > 0) {
+      return this.setAgentProviderKey(agentId, providerId, key);
+    }
     return this.request('agents.setApiKey', { agentId: identifier(agentId), key });
   }
 
@@ -4333,7 +4393,9 @@ export class LiveSessions {
     identifier(sessionId);
     const content = messageContent(message, attachments, refs);
     if (content.length === 0) throw new Error('Message text is empty');
-    return this.request(method, requestId === undefined ? { sessionId, content } : { sessionId, content, requestId });
+    const params: WireObject = { sessionId, content };
+    if (requestId !== undefined) params.requestId = requestId;
+    return this.request(method, params);
   }
 
   // Clear pending requests on transport loss. Request IDs stay monotonic to reject late replies.
@@ -4410,6 +4472,7 @@ export class LiveSessions {
         return {
           publishedMarks: publishedMarks(event.status),
           sharingStatus: parseSharingStatus(event.status),
+          hostEvent: wireEvent(event),
         };
       }
       if (event.type === 'diagnostics.changed') {
@@ -4424,7 +4487,10 @@ export class LiveSessions {
       }
       if (event.type === 'plugins.changed') {
         const list = event.plugins !== undefined ? parseInstalledPlugins(event.plugins) : undefined;
-        return list !== undefined ? { installedPlugins: list, pluginsChanged: true } : { pluginsChanged: true };
+        const hostEvent = wireEvent(event);
+        return list !== undefined
+          ? { installedPlugins: list, pluginsChanged: true, hostEvent }
+          : { pluginsChanged: true, hostEvent };
       }
       if (event.type === 'agent.status') {
         const rich = parseRichAgentStatus(event.agent ?? event.status ?? event);
@@ -4445,10 +4511,10 @@ export class LiveSessions {
         return { memoryChanged: true };
       }
       if (event.type === 'providers.changed') {
-        return { providersChanged: true };
+        return { providersChanged: true, hostEvent: wireEvent(event) };
       }
       if (event.type === 'agentProviders.changed') {
-        return { agentProvidersChanged: text(event.agentId) };
+        return { agentProvidersChanged: text(event.agentId), hostEvent: wireEvent(event) };
       }
       if (event.type === REMOTE_DISCOVERY_EVENT) {
         const discoveryEvent = parseDiscoveryRequestEvent(event.event);
@@ -4477,6 +4543,7 @@ export class LiveSessions {
         const update: LiveSessionUpdate = {
           settingsChanged: rawSettings as Object | null,
           hostSettings: parseHostSettings(rawSettings),
+          hostEvent: wireEvent(event),
         };
         if (cloud !== undefined && typeof cloud.enabled === 'boolean') update.cloudEnabled = cloud.enabled;
         if (general !== undefined && typeof general.promptSuggestions === 'boolean') {
@@ -4502,7 +4569,7 @@ export class LiveSessions {
           ? mapNoProject(event.noProject) : undefined;
         return noProject !== undefined ? { projects, noProject } : { projects };
       }
-      if (event.type === 'artifacts.changed') return { artifactsChanged: true };
+      if (event.type === 'artifacts.changed') return { artifactsChanged: true, hostEvent: wireEvent(event) };
       if (event.type === 'session.viewers') {
         const sid = text(event.sessionId);
         return sid.length > 0 ? { viewers: { sessionId: sid, viewers: mapSessionViewers(event.viewers) } } : {};
@@ -4567,7 +4634,7 @@ export class LiveSessions {
       }
       if (event.type === 'routine.changed') {
         const routineChanged = parseRoutine(event.routine, this.hostId);
-        return routineChanged !== undefined ? { routineChanged } : {};
+        return routineChanged !== undefined ? { routineChanged, hostEvent: wireEvent(event) } : {};
       }
       if (event.type === 'routine.removed') {
         const routineRemovedId = text(event.routineId);
@@ -4575,7 +4642,7 @@ export class LiveSessions {
       }
       if (event.type === 'routine.run') {
         const routineRunEvent = parseRoutineRun(event.run);
-        return routineRunEvent !== undefined ? { routineRunEvent } : {};
+        return routineRunEvent !== undefined ? { routineRunEvent, hostEvent: wireEvent(event) } : {};
       }
       if (event.type === 'task.changed') {
         const taskView = parseTaskView(event.task, this.hostId, this.hostName);
@@ -4669,7 +4736,7 @@ export class LiveSessions {
         eventType === 'artifacts.consentAsked' ||
         eventType === 'artifacts.consentSettled' ||
         eventType === 'artifacts.consentsChanged') {
-        return { hostEvent: { type: eventType, raw: event as Object } };
+        return { hostEvent: wireEvent(event) };
       }
       return null;
     } catch (cause) {
@@ -5057,6 +5124,15 @@ export class LiveSessions {
       if (taskView !== undefined) return { taskView, taskChanged: taskView.summary };
       const taskChanged = parseTaskSummary(result, this.hostId, this.hostName);
       return taskChanged !== undefined ? { taskChanged } : {};
+    }
+    if (request.method === 'tasks.removeWorktree') {
+      const raw = object(result);
+      const taskView = parseTaskView(raw.task, this.hostId, this.hostName);
+      const taskWorktreeRemoved: TaskWorktreeRemoved = {
+        kept: parseWorktreeHolds(raw.kept), saved: parseWorktreeSaved(raw.saved),
+      };
+      return taskView !== undefined
+        ? { taskView, taskChanged: taskView.summary, taskWorktreeRemoved } : { taskWorktreeRemoved };
     }
     if (request.method === 'tasks.saveWorkflow') {
       const workflowEntry = parseWorkflowEntry(result, this.hostId);
@@ -5628,8 +5704,11 @@ export class LiveSessions {
       }
       return { sideAgents };
     }
-    if (request.method === 'worktrees.inspect') {
-      return { worktreeInspection: mapWorktreeInspection(result) };
+    if (request.method === 'sessions.summary') {
+      return { savedCommits: parseSummarySavedCommits(result) };
+    }
+    if (request.method === 'worktrees.inspect' || request.method === 'tasks.inspectWorktree') {
+      return { worktreeInspection: parseWorktreeInspection(result) };
     }
     if (request.method === 'git.status') {
       const gitStatus = mapGitPanelStatus(result);
@@ -5902,6 +5981,9 @@ export class LiveSessions {
       suggestion: queue?.waiting ? undefined : text(raw.session.suggestion).trim() || undefined,
       status: text(raw.session.status) as SessionStatus,
       waitingBackground: raw.session.waitingBackground === true ? true : undefined,
+      emptyReplies: emptyReplies(raw.entries, {
+        origin: rawOrigin, waitingBackground: raw.session.waitingBackground === true,
+      }),
       noRewind: raw.session.noRewind === true ? true : undefined,
       rewound: parseSessionRewound(raw.session.rewound),
       heldOutside: raw.session.heldOutside === true,
@@ -6088,6 +6170,13 @@ export class LiveSessions {
     const worktree = mapSessionWorktree(raw.worktree);
     const lastTurn = mapLastTurn(raw.lastTurn);
     const lastTurnReason = lastTurn?.reason;
+    const still = mapStillRunning(raw.stillRunning);
+    const work = sessionWork({
+      status: validStatus,
+      holdsTurn: raw.phase === 'waiting_background',
+      failed: raw.attention === 'error' || lastTurnReason === 'failed' || lastTurnReason === 'limit',
+      still,
+    });
     const rawLastTurn = optionalObject(raw.lastTurn);
     const continuesAt = optionalNumber(rawLastTurn?.continuesAt);
     const fullSummaryId = `${this.hostId}/${id}`;
@@ -6150,15 +6239,34 @@ export class LiveSessions {
       branch: text(raw.branch) || undefined, agentId, agentName: this.agentNames.get(agentId) ?? agentId,
       model: text(raw.model), effort: 'medium', permissionMode: 'default',
       status: validStatus, attention,
-      phase: needsYou ? 'needs_you' : status === 'failed' || raw.attention === 'error' ? 'error' : status === 'running' || status === 'starting' ? 'running' : 'idle',
+      phase: needsYou ? 'needs_you' : status === 'failed' || raw.attention === 'error' ? 'error' : sessionWorkPhase(work),
       needsYouReason: needsYou ? status : undefined, pendingRequestCount,
       contextPercent: limit > 0 ? Math.min(100, Math.max(0, number(usage.used) * 100 / limit)) : 0,
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
       unread: raw.attention === 'unread', pinned: raw.pinnedAt != null, pinnedAt,
       parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, canRetryBotWorkWithAgent, botWorkBackup, archivedAt, mcpChanged, provider, pendingProvider, computer,
+      waitsOnBackground: raw.phase === 'waiting_background' ? true : undefined,
+      backgroundWork: still === undefined ? undefined : work.kind === 'background',
+      backgroundTasks: work.tasks,
+      interrupted: raw.interrupted !== undefined && raw.interrupted !== null ? true : undefined,
     };
   }
+}
+
+/** A summary's `stillRunning`: null means none is running, undefined that the host is too old to tell. */
+function mapStillRunning(raw: unknown): StillRunning | null | undefined {
+  if (raw === null) return null;
+  const still = optionalObject(raw);
+  if (still === undefined) return undefined;
+  return {
+    commands: number(still.commands),
+    subagents: number(still.subagents),
+    monitors: number(still.monitors),
+    workflows: number(still.workflows),
+    scheduled: number(still.scheduled),
+    unnamed: still.unnamed === true,
+  };
 }
 
 function parseSessionSort(raw: unknown): SessionSort | undefined {

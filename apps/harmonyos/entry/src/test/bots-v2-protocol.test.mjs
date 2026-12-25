@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
@@ -591,11 +592,11 @@ test('AppStore coordinates BotScreens visibility, optimistic unread clearing, an
   const factory = new Function(...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
-    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
+    'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
   const Store = factory(...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder',
-    { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {}, normalizeLoadedDraft, SessionSendCoordinator);
+    { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
   const store = new Store();
   const wire = new LiveSessions('h1', 'Mac');
   const calls = [];
@@ -824,11 +825,11 @@ test('AppStore handles bot_work direct approval and transparent restricted fallb
   const factory = new Function(...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
-    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
+    'util', ...Object.keys(drafts), 'PreferencesDraftStorage', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
   const Store = factory(...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder',
-    { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {}, normalizeLoadedDraft, SessionSendCoordinator);
+    { generateRandomUUID: randomUUID }, ...Object.values(drafts), class { read() { return ''; } async write() {} }, normalizeLoadedDraft, SessionSendCoordinator);
   const store = new Store();
   const wire = new LiveSessions('h1', 'Mac');
   const calls = [];
@@ -906,4 +907,108 @@ test('AppStore handles bot_work direct approval and transparent restricted fallb
   rejectFallback = true;
   await store.resolvePermission('h1/s-work', 'p-1', 'allow');
   assert.equal(store.isBotWorkDirectRestricted('h1/s-work'), true);
+});
+
+test('webhook and external channel grant pickers cap selectable levels at commands', () => {
+  assert.deepEqual(kit.BOT_EXTERNAL_GRANT_LEVELS, ['read', 'write', 'commands']);
+  assert.equal(kit.BOT_EXTERNAL_GRANT_LEVELS.includes('full'), false);
+  assert.deepEqual(kit.botExternalGrantLevels(), ['read', 'write', 'commands']);
+  assert.deepEqual(kit.botExternalGrantLevels('read'), ['read', 'write', 'commands']);
+  assert.deepEqual(kit.botExternalGrantLevels('write'), ['read', 'write', 'commands']);
+  assert.deepEqual(kit.botExternalGrantLevels('commands'), ['read', 'write', 'commands']);
+  // Legacy full selection stays visible only while still set to full; switching away removes it.
+  assert.deepEqual(kit.botExternalGrantLevels('full'), ['read', 'write', 'commands', 'full']);
+  assert.equal(kit.botExternalGrantLevels('commands').includes('full'), false);
+
+  const webhookPage = readFileSync(new URL('../main/ets/pages/BotWebhookDetailPage.ets', import.meta.url), 'utf8');
+  assert.doesNotMatch(webhookPage, /ForEach\(BOT_GRANT_LEVELS\b/);
+  assert.match(webhookPage, /ForEach\(BOT_EXTERNAL_GRANT_LEVELS,/);
+  assert.match(webhookPage, /ForEach\(botExternalGrantLevels\(this\.maxLevelDraft\),/);
+  assert.match(webhookPage, /if \(lvl !== 'full'\) \{ this\.maxLevelDraft = lvl; \}/);
+
+  const channelPage = readFileSync(new URL('../main/ets/pages/BotChannelEntryPage.ets', import.meta.url), 'utf8');
+  assert.doesNotMatch(channelPage, /ForEach\(BOT_GRANT_LEVELS\b/);
+  assert.match(channelPage, /ForEach\(botExternalGrantLevels\(this\.binding\(\)\?\.maxLevel\),/);
+  assert.match(channelPage, /if \(lvl !== 'full'\) \{ void this\.patchBinding\(\{ maxLevel: lvl \}\); \}/);
+});
+
+test('extractPendingAsk requires clean allow_once and blocks destructive, incomplete, takesNote, and plan requests', () => {
+  const askOf = (permission) => extractPendingAsk('h1', 's-work', {
+    sessionId: 's-work',
+    hostId: 'h1',
+    fullSessionId: 'h1/s-work',
+    seq: 1,
+    hasOlder: false,
+    entries: [{
+      id: 'p-1',
+      kind: 'permission',
+      createdAt: 1,
+      permission: {
+        requestId: 'req-1',
+        sessionId: 's-work',
+        actionKind: 'execute',
+        toolKind: 'execute',
+        title: 'Run command',
+        command: 'npm test',
+        summary: '',
+        options: [
+          { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+          { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+        ],
+        ...permission,
+      },
+    }],
+  });
+
+  // Only allow_always with tone primary -> must NOT return approveOptionId.
+  const alwaysOnly = askOf({
+    options: [
+      { optionId: 'always', label: 'Always allow', kind: 'allow_always', tone: 'primary' },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+    ],
+  });
+  assert.equal(alwaysOnly?.approveOptionId, undefined);
+
+  // Only non-danger reject option -> must NOT fall back via tone !== 'danger'.
+  const rejectNonDanger = askOf({
+    options: [{ optionId: 'cancel', label: 'Cancel', kind: 'reject_once', tone: 'secondary' }],
+  });
+  assert.equal(rejectNonDanger?.approveOptionId, undefined);
+
+  // allow_once with takesNote -> must NOT return approveOptionId.
+  const noteOpt = askOf({
+    options: [
+      { optionId: 'once-note', label: 'Allow with note', kind: 'allow_once', takesNote: true, tone: 'primary' },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+    ],
+  });
+  assert.equal(noteOpt?.approveOptionId, undefined);
+
+  // Destructive permission -> must block BOTH approveOptionId and botMcpOptionId.
+  const destructive = askOf({
+    risk: 'destructive',
+    command: 'rm -rf /tmp/demo',
+    options: [
+      { optionId: kit.KETTU_ALLOW_BOT_MCP_OPTION_ID, label: 'Always allow for this Bot', kind: 'allow_always', tone: 'primary' },
+      { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+    ],
+  });
+  assert.equal(destructive?.approveOptionId, undefined);
+  assert.equal(destructive?.botMcpOptionId, undefined);
+  assert.equal(destructive?.declineOptionId, 'deny');
+
+  // Incomplete permission (cut short by host) -> must block quick approval.
+  const cutShort = askOf({
+    command: undefined,
+    rawInput: undefined,
+    rawInputDigest: { kind: 'cut', bytes: 80000, sha256: 'abc', preview: 'echo ...' },
+  });
+  assert.equal(cutShort?.approveOptionId, undefined);
+
+  // Plan permission -> must block quick approval.
+  const planAsk = askOf({
+    plan: { markdown: '# Plan' },
+  });
+  assert.equal(planAsk?.approveOptionId, undefined);
 });

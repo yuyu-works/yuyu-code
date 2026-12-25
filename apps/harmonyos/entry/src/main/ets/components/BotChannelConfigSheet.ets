@@ -24,7 +24,7 @@ import {
   botStrings,
 } from '../theme/BotStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { botChannelDotColor, BotPluginIconTile } from './BotBadges';
+import { BotPluginIconTile } from './BotBadges';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -256,11 +256,6 @@ export struct BotChannelConfigSheet {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
           Row({ space: 5 }) {
-            Column()
-              .width(6.5)
-              .height(6.5)
-              .borderRadius(3.5)
-              .backgroundColor(botChannelDotColor(this.liveChannel(), this.palette));
             Text(this.stateWord(this.liveChannel()))
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.stateColor(this.liveChannel()));

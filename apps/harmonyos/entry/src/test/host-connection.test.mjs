@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { SLOW_LOOK_MS, SLOW_PING_MS } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
@@ -276,7 +277,7 @@ function storeFixture() {
     failed(origin) { notices.push(origin === undefined ? ['failed'] : ['failed', origin]); },
     regionPenalty(origin) { return f.penalties?.[origin] ?? 0; },
   };
-  const f = { account, regions, saved, pairings, links, notices, appVersion: '0.1.7',
+  const f = { account, regions, saved, pairings, links, notices, LiveHost: null, appVersion: '0.1.7',
     key: async () => ({ publicKey: new Uint8Array(32), privateKey: new Uint8Array(32) }) };
   class Pairing {
     constructor(host, key, hello, connect, onStep) {
@@ -294,7 +295,7 @@ function storeFixture() {
     constructor(options, callbacks) { Object.assign(this, { options, callbacks, controls: [], relayUpdates: [], routePrefs: [], retries: 0 }); links.push(this); }
     static async savePairedHost(host, privateKey) { saved.push(host); if (f.save) await f.save(); }
     static async updatePairedHost(host) { saved.push({ updated: host }); }
-    static async loadPairedHosts() { return []; }
+    static async loadPairedHosts() { return { hosts: [], unreadable: [], copied: [], copyProblem: '' }; }
     static async forgetHost() {}
     setForeground() {}
     setDesktopLocked(locked) { this.desktopLocked = locked; }
@@ -309,7 +310,11 @@ function storeFixture() {
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
-  const deps = { ...kit, ...languageSync, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
+  f.LiveHost = LiveHost;
+  const deps = { ...kit, ...languageSync, ...drafts,
+    PreferencesDraftStorage: class { read() { return ''; } async write() {} },
+    currentHostStorageScope: () => 'official',
+    HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
     AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     APPEARANCE_KEY_LANGUAGE: 'appearance.language',
     writeAppearancePref: (key, value) => { f.appearancePrefs = (f.appearancePrefs ?? []).concat([[key, value]]); },
@@ -1803,4 +1808,146 @@ test('AppStore language switch re-translates active fallback errors, does not re
   assert.equal(usageTicks, 2);
   f.store.onSystemLanguageChanged();
   assert.equal(usageTicks, 3);
+});
+
+// Paired computers of which a stored record is damaged, or that are out of reach for a while.
+
+const hostKeyOf = byte => kit.encodeBase64Url(new Uint8Array(32).fill(byte));
+const desk = { id: hostKeyOf(0x11), hostKey: hostKeyOf(0x11), name: 'desk-linux', platform: 'linux', addresses: [] };
+/** `attic-pc` with addresses that are no list, and a field no version of the app knows. */
+const damagedAttic = { id: hostKeyOf(0x22), hostKey: hostKeyOf(0x22), name: 'attic-pc', platform: 'win32', addresses: 'front door', shelf: [1, 2] };
+const travel = { id: hostKeyOf(0x33), hostKey: hostKeyOf(0x33), name: 'travel-mac', platform: 'darwin', addresses: [] };
+
+/** The store of the app over the real `LiveHost` storage and a made-up asset store. */
+function pairedFixture(...records) {
+  const f = storeFixture();
+  f.regions.onStateChange = () => {};
+  const Tag = { ALIAS: 'alias', DATA_LABEL_NORMAL_1: 'group', DATA_LABEL_NORMAL_2: 'data', SECRET: 'secret',
+    ACCESSIBILITY: 'accessibility', SYNC_TYPE: 'sync', CONFLICT_RESOLUTION: 'conflict', RETURN_TYPE: 'return' };
+  const NOT_FOUND = 24000002;
+  const rows = new Map();
+  const missing = () => Object.assign(new Error('not found'), { code: NOT_FOUND });
+  const alias = query => kit.utf8Decode(query.get(Tag.ALIAS));
+  const asset = {
+    Tag, ReturnType: { ATTRIBUTES: 0, ALL: 1 }, ErrorCode: { NOT_FOUND }, Accessibility: {}, SyncType: {}, ConflictResolution: {},
+    async query(query) {
+      if (f.locked) throw Object.assign(new Error('locked'), { code: 24000005 });
+      const group = kit.utf8Decode(query.get(Tag.DATA_LABEL_NORMAL_1));
+      const found = [...rows.values()].filter(row => row.has(Tag.DATA_LABEL_NORMAL_1) && kit.utf8Decode(row.get(Tag.DATA_LABEL_NORMAL_1)) === group);
+      if (found.length === 0) throw missing();
+      return found;
+    },
+    async add(attributes) {
+      if (f.full) throw Object.assign(new Error('no room'), { code: 24000006 });
+      rows.set(alias(attributes), new Map(attributes));
+    },
+    async remove(query) {
+      if (f.locked) throw Object.assign(new Error('locked'), { code: 24000005 });
+      assert.equal(query.has(Tag.ALIAS), true);
+      if (!rows.delete(alias(query))) throw missing();
+    },
+    async update(query, attributes) { for (const [tag, value] of attributes) rows.get(alias(query)).set(tag, value); },
+  };
+  const deps = { ...kit, asset, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
+  const code = source('state/LiveHost.ets').replace(/^\{ LiveHostCallbacks[^\n]*\n/m, '');
+  const Real = new Function(...Object.keys(deps), code + '\nreturn LiveHost;')(...Object.values(deps));
+  for (const name of ['loadPairedHosts', 'savePairedHost', 'updatePairedHost', 'forgetHost']) f.LiveHost[name] = Real[name];
+  f.connected = [];
+  f.store.reconnect = async id => { f.connected.push(f.store.savedHosts.get(id).name); };
+  f.put = (id, text) => rows.set(`kettu.host.${id}`, new Map([
+    [Tag.ALIAS, kit.utf8Encode(`kettu.host.${id}`)], [Tag.DATA_LABEL_NORMAL_1, kit.utf8Encode('kettu.paired-host.v1')],
+    [Tag.DATA_LABEL_NORMAL_2, kit.utf8Encode(text)],
+  ]));
+  f.stored = id => kit.utf8Decode(rows.get(`kettu.host.${id}`)?.get(Tag.DATA_LABEL_NORMAL_2) ?? new Uint8Array(0));
+  f.copy = id => rows.get(`kettu.damaged-host.${id}`);
+  f.copied = id => kit.utf8Decode(f.copy(id)?.get(Tag.DATA_LABEL_NORMAL_2) ?? new Uint8Array(0));
+  f.names = () => f.store.hosts.map(host => host.name);
+  for (const record of records) f.put(record.id, JSON.stringify(record));
+  return f;
+}
+
+test('a damaged pairing hides no other computer and stays as it is stored', async () => {
+  for (const bad of [JSON.stringify(damagedAttic), JSON.stringify(damagedAttic).slice(0, 40)]) {
+    const f = pairedFixture();
+    f.put(damagedAttic.id, bad);
+    f.put(desk.id, JSON.stringify(desk));
+    await f.store.restoreHosts();
+    assert.deepEqual(f.names(), ['desk-linux']);
+    assert.deepEqual(f.connected, ['desk-linux']);
+    assert.deepEqual(f.store.unreadableHostIds, [damagedAttic.id]);
+    assert.equal(f.store.hostsUnread, false);
+
+    // A save of a good record, and a new pairing.
+    await f.LiveHost.updatePairedHost({ ...desk, name: 'desk-2' });
+    await f.store.finishAccountPairing(travel, new Uint8Array(32), f.store.pairingGeneration);
+    await f.store.removeHost(desk.id);
+    assert.equal(f.stored(damagedAttic.id), bad);
+    assert.deepEqual(f.names(), ['travel-mac']);
+    assert.deepEqual(f.store.unreadableHostIds, [damagedAttic.id]);
+  }
+});
+
+test('pairing the computer again replaces its damaged record', async () => {
+  const f = pairedFixture(damagedAttic, desk);
+  await f.store.restoreHosts();
+  await f.store.finishAccountPairing({ ...damagedAttic, addresses: [] }, new Uint8Array(32), f.store.pairingGeneration);
+  assert.deepEqual(f.store.unreadableHostIds, []);
+  assert.deepEqual((await f.LiveHost.loadPairedHosts()).hosts.map(host => host.name), ['attic-pc', 'desk-linux']);
+});
+
+test('removing takes the damaged records only, and says why when it does not work', async () => {
+  const f = pairedFixture(damagedAttic, desk);
+  await f.store.restoreHosts();
+  f.locked = true;
+  assert.equal(await f.store.removeUnreadableHosts(), 'locked');
+  assert.deepEqual(f.store.unreadableHostIds, [damagedAttic.id]);
+  assert.equal(f.stored(damagedAttic.id), JSON.stringify(damagedAttic));
+  f.locked = false;
+  assert.equal(await f.store.removeUnreadableHosts(), null);
+  assert.deepEqual(f.store.unreadableHostIds, []);
+  assert.equal(f.stored(damagedAttic.id), '');
+  assert.equal(f.stored(desk.id), JSON.stringify(desk));
+  assert.equal(f.copied(damagedAttic.id), JSON.stringify(damagedAttic));
+  assert.equal(kit.utf8Decode(f.copy(damagedAttic.id).get('secret')), 'no key');
+  // The copy is no paired computer.
+  await f.store.restoreHosts();
+  assert.deepEqual(f.store.unreadableHostIds, []);
+  assert.deepEqual(f.names(), ['desk-linux']);
+});
+
+test('a damaged record without a copy cannot be removed, and the reason is there', async () => {
+  const f = pairedFixture(damagedAttic, desk);
+  f.full = true;
+  await f.store.restoreHosts();
+  assert.deepEqual(f.store.unreadableHostIds, [damagedAttic.id]);
+  assert.deepEqual(f.store.removableHostIds, []);
+  assert.equal(f.store.hostCopyProblem, 'no room');
+  assert.equal(await f.store.removeUnreadableHosts(), null);
+  assert.equal(f.stored(damagedAttic.id), JSON.stringify(damagedAttic));
+  // Trying again when there is room makes the copy.
+  f.full = false;
+  await f.store.restoreHosts();
+  assert.deepEqual(f.store.removableHostIds, [damagedAttic.id]);
+  assert.equal(f.store.hostCopyProblem, '');
+});
+
+test('pairings out of reach at first are read when the app is opened again', async () => {
+  const f = pairedFixture(desk);
+  f.locked = true;
+  await f.store.restoreHosts();
+  assert.deepEqual(f.names(), []);
+  assert.equal(f.store.hostsUnread, true);
+  // Nothing is damaged as far as it can tell, so there is nothing to remove.
+  assert.deepEqual(f.store.removableHostIds, []);
+  assert.equal(f.store.showsOnboarding, false);
+  assert.equal(f.store.nothingPaired, false, 'Home does not say that no computer is paired');
+  // A new pairing has a record of its own.
+  await f.store.finishAccountPairing(travel, new Uint8Array(32), f.store.pairingGeneration);
+  assert.equal(f.stored(desk.id), JSON.stringify(desk));
+  f.locked = false;
+  f.store.setForeground(false);
+  f.store.setForeground(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.hostsUnread, false);
+  assert.deepEqual(f.names().sort(), ['desk-linux', 'travel-mac']);
 });

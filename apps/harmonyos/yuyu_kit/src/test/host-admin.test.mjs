@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   appendLiveLoad,
   compareSemver,
@@ -30,13 +31,16 @@ import {
   isOwnRelayLoopbackHost,
   isOwnRelayOfficialHost,
   isValidComputerUseShortcut,
+  groupPluginAllowances,
   listPluginPermissions,
   normalizeHostFolderForComparison,
   offeredNotificationKinds,
   ownRelayKeyTail,
   ownRelayUrlProblem,
+  parseInspectedPluginPlan,
   parseOwnRelayDiscoveryLink,
   parseOwnRelayLink,
+  parsePluginPermission,
   pickPluginText,
   primaryPowerReading,
   resolveComputerUsePlatformDisplay,
@@ -290,4 +294,100 @@ test('Own relay links validate keys, pins and connection origins', () => {
     parseOwnRelayDiscoveryLink(`kettu://relay?url=https%3A%2F%2Fmy.relay.test%2F&pin=${validPin}&key=${validKey}`),
     { url: 'https://my.relay.test', accessKey: validKey, pin: validPin },
   );
+});
+
+
+test('parsePluginPermission classifies PERMISSION_TABLE, network:* and unknown names as high risk', () => {
+  const normal = [
+    'sessions.summary', 'system.notify', 'system.open', 'providers.read',
+    'tools', 'workspace.read', 'usage.read', 'remote.hosts',
+    'network:api.example.com', 'network:*.github.com',
+  ];
+  for (const raw of normal) {
+    assert.equal(parsePluginPermission(raw).risk, 'normal', `expected normal for ${raw}`);
+  }
+
+  const caution = [
+    'prompt.attach', 'requests.check', 'git.read', 'system.clipboard',
+    'system.shortcuts', 'background', 'models.ask', 'plugins.call',
+    'projects.paths', 'projects.add', 'artifacts',
+  ];
+  for (const raw of caution) {
+    assert.equal(parsePluginPermission(raw).risk, 'caution', `expected caution for ${raw}`);
+  }
+
+  const high = [
+    'sessions.content', 'sessions.start', 'sessions.control', 'prompt.rewrite',
+    'requests.answer', 'requests.decide', 'files.read', 'files.write',
+    'files.anywhere', 'process.run', 'native', 'terminal', 'git.write',
+    'network:*', 'network.custom', 'network.listen', 'providers.register',
+    'agents.register', 'extensions.register', 'memory', 'automation',
+    'bots.bridge', 'bots.manage', 'settings.write', 'browser.control',
+    'devices.control', 'computer.control', 'ssh', 'remote.stream',
+    'remote.forward', 'kettu.connector', 'desktop.control',
+    'network:', 'network:not-a-domain', 'future.unknown.permission',
+  ];
+  for (const raw of high) {
+    assert.equal(parsePluginPermission(raw).risk, 'high', `expected high for ${raw}`);
+  }
+  assert.equal(parsePluginPermission('network:*').kind, 'network:*');
+  assert.equal(parsePluginPermission('network:api.example.com').kind, 'network');
+  assert.equal(parsePluginPermission('network:api.example.com').domain, 'api.example.com');
+});
+
+test('parseInspectedPluginPlan decodes allows and native programs and UI renders risk tiers without bullets', () => {
+  const plan = parseInspectedPluginPlan({
+    token: 'tok_risk',
+    blocked: 'Requires desktop consent',
+    program: { bar: null, own: { platform: 'darwin', arch: 'arm64', run: 'bin/helper', url: 'https://example.com/helper.tar.gz', sha256: 'abc', size: 10 }, build: null },
+    contents: {
+      name: 'risky-plugin',
+      title: 'Risky Plugin',
+      description: 'Desc',
+      native: true,
+      programs: { source: 'owner/repo', start: 'demand', headless: true, programs: [] },
+      permissions: ['files.write', 'network:*', 'network:api.example.com'],
+      allows: [
+        { item: 'skill', name: 'deploy', kind: 'tool', what: 'Bash(rm -rf *)', high: true },
+        { item: 'command', name: 'ship', kind: 'tool', what: 'Bash(rm -rf *)', high: false },
+        { item: 'skill', name: 'info', kind: 'tool', what: 'Read', high: false },
+      ],
+    },
+  });
+  assert.ok(plan !== null);
+  assert.equal(plan.blocked, 'Requires desktop consent');
+  assert.equal(plan.native, true);
+  assert.deepEqual(plan.nativePrograms, ['helper']);
+  assert.equal(plan.nativeSource, 'owner/repo');
+  const rows = groupPluginAllowances(plan.allows);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].high, true);
+  assert.equal(rows[0].what, 'Bash(rm -rf *)');
+  assert.deepEqual(rows[0].items, ['deploy', '/ship']);
+  assert.equal(rows[1].high, false);
+
+  const installSheet = readFileSync(
+    new URL('../../../entry/src/main/ets/components/MarketplaceInstallSheet.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(installSheet, /listPluginPermissions\(plan\.permissions\)/);
+  assert.match(installSheet, /yuyuPluginHighRisk\(/);
+  assert.match(installSheet, /groupPluginAllowances\(plan\.allows\)/);
+  assert.match(installSheet, /plan\.nativePrograms/);
+  assert.doesNotMatch(installSheet, /Text\(`• \$\{perm\}`\)/);
+
+  const pluginPage = readFileSync(
+    new URL('../../../entry/src/main/ets/pages/MarketplacePluginPage.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(pluginPage, /listPluginPermissions\(p\.held\.permissions\)/);
+  assert.match(pluginPage, /yuyuPluginHighRisk\(/);
+  assert.doesNotMatch(pluginPage, /Text\(`• \$\{perm\.raw\}`\)/);
+
+  const marketProto = readFileSync(
+    new URL('../../../entry/src/main/ets/state/MarketplaceProtocol.ts', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(marketProto, /platform:\s*2/);
+  assert.doesNotMatch(marketProto, /['"]access['"]/);
 });

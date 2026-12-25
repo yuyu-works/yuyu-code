@@ -3,6 +3,7 @@
 
 import { webview } from '@kit.ArkWeb';
 import {
+  AnswerNotShown,
   decisionArtifactPreview,
   decisionCanUndo,
   decisionHasVisualPreviews,
@@ -13,8 +14,10 @@ import {
   isCurrentDecisionOption,
   orderedDecisionOptions,
   rawSessionIdOf,
+  sendAnswer,
 } from '@yuyu/kit';
 import type {
+  AnswerCheck,
   DecisionAnswerKind,
   DecisionCompareMode,
   DecisionEntry,
@@ -1002,6 +1005,8 @@ export struct DecisionCompareSheet {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+  /** Asked right before an answer is sent; throws to stop it. */
+  check: AnswerCheck | undefined = undefined;
   onDismiss: () => void = () => {};
   onOpenArtifact?: (artifactId: string, version?: number) => void;
   onAnswered?: () => void;
@@ -1097,13 +1102,15 @@ export struct DecisionCompareSheet {
       `compare:${kind}`,
       async (): Promise<void> => {
         const optId = kind === 'pick' ? this.selectedOption()?.id : undefined;
-        await submitDecisionAnswer(this.store, this.hostId, this.fullSessionId, this.entry.id, kind, optId);
+        await sendAnswer(this.entry.id, this.check, (): Promise<void> =>
+          submitDecisionAnswer(this.store, this.hostId, this.fullSessionId, this.entry.id, kind, optId));
         if (this.onAnswered !== undefined) this.onAnswered();
         this.onDismiss();
       },
       {
         groupKey: 'compare',
         onError: (err: Error, timedOut: boolean): void => {
+          if (err instanceof AnswerNotShown) return;
           const msg = pendingErrorMessage(err, timedOut, this.lang);
           this.errorText = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
@@ -1509,6 +1516,7 @@ export struct DecisionCompareSheet {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 16 });
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off);
 

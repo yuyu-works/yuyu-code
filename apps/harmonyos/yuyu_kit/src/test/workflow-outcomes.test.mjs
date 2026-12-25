@@ -10,7 +10,7 @@ import {
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 
 const workflowStrings = load('theme/WorkflowStrings.ets', { ...kit });
-const { TaskDock } = load('components/TaskDock.ets', { ...kit, ...workflowStrings });
+const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', { ...kit, ...workflowStrings, resolveProtectedPalette: () => ({}) });
 const { TaskFlowchart } = load('components/TaskFlowchart.ets', { ...kit, ...workflowStrings });
 const { TaskTimeline } = load('components/TaskTimeline.ets', { ...kit, ...workflowStrings });
 
@@ -220,7 +220,7 @@ test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while 
   // TaskDock: review card shows localized outcome; person choice shows localized label but submits raw outcome name.
   const reviewPage = open(TaskDock, {
     taskView: view,
-    shownNeed: 'review:integration:r1',
+    shownNeed: taskNeedKey(view.needs[0]),
     hostId: 'mac',
     hostOnline: true,
     busy: false,
@@ -233,7 +233,7 @@ test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while 
   const answers = [];
   const personPage = open(TaskDock, {
     taskView: view,
-    shownNeed: 'person:decide:r3',
+    shownNeed: taskNeedKey(view.needs[1]),
     hostId: 'mac',
     hostOnline: true,
     busy: false,

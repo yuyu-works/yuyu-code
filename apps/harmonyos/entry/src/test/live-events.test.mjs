@@ -1,0 +1,300 @@
+// What a computer tells through events has to reach the screens: LiveSessions reads an event,
+// HostSessions passes it on, and AppStore shows it (#214).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import * as sends from '../main/ets/state/PendingSend.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
+import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+import { listAllAgentProviders, listModelProviders } from '../main/ets/state/ProvidersProtocol.ts';
+import { buildGlobalNeedItems, isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
+
+const read = (path) => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
+const liveSource = read('state/LiveSessions.ts');
+const storeSource = read('state/AppStore.ets');
+
+const AT = 1_798_000_000_000;
+
+const task = (id, over = {}) => ({
+  id, title: `Task ${id}`, workflowId: 'wf', workflowName: 'Review', projectPath: '/demo', status: 'running',
+  running: true, needsYou: true, error: false, unread: false, agents: [], createdAt: AT, updatedAt: AT,
+  steps: [{ id: 's1', name: 'Plan', state: 'waiting' }], rounds: [], needs: [], ...over,
+});
+const run = (id, over = {}) => ({
+  id, routineId: 'r1', trigger: 'schedule', count: 1, status: 'running', startedAt: AT, workingMs: 0,
+  changedFiles: [], seen: true, ...over,
+});
+const routine = (over = {}) => ({
+  id: 'r1', name: 'Nightly', prompt: 'Check', agentId: 'claude-code', options: {}, timeLimitMinutes: 30,
+  trigger: { kind: 'schedule', schedule: { kind: 'daily', time: '09:00' } }, scope: { level: 'read', web: false },
+  enabled: true, state: 'on', createdAt: AT, updatedAt: AT, sessions: 0, ...over,
+});
+const summary = (id) => ({
+  id, agentId: 'claude-code', projectPath: '/demo', status: 'ready', title: id, createdAt: AT, updatedAt: AT, origin: 'user',
+});
+
+/** One event of every kind the app reads, with content it understands. */
+const EVENTS = {
+  'sharing.changed': { status: {} },
+  'diagnostics.changed': { status: {} },
+  'updates.changed': { status: {} },
+  'host.load': { load: { cpu: { percent: 10 }, memory: { used: 1, total: 2, state: 'plenty' } } },
+  'plugins.changed': {},
+  'agent.status': { status: { id: 'codex', name: 'Codex', state: 'ready' } },
+  'agents.signInLink': { agentId: 'codex', url: 'https://auth.openai.com/codex/device', signInId: 's1', deviceCode: 'ABCD-1234' },
+  'environment.changed': { environment: {} },
+  'memory.changed': {},
+  'providers.changed': {},
+  'agentProviders.changed': { agentId: 'codex' },
+  'remote.changed': { status: {} },
+  'forwards.changed': { status: { enabled: false, active: [] } },
+  'inbox.changed': { status: { enabled: false, items: [] } },
+  'settings.changed': { settings: {} },
+  'star.changed': { state: { gh: { installed: true, account: 'demo' }, starred: false } },
+  'browser.tabs': { sessionId: 's1', tabs: [{ id: 't1', title: 'Docs', url: 'https://example.com' }] },
+  'projects.changed': { projects: [{ path: '/demo', name: 'Demo' }], noProject: {} },
+  'artifacts.changed': {},
+  'session.viewers': { sessionId: 's1', viewers: [] },
+  'git.changed': { status: { projectPath: '/demo', branch: 'main', files: [] } },
+  'bot.changed': { bot: { id: 'b1', name: 'Bot' } },
+  'bot.removed': { botId: 'b1' },
+  'bot.personalChanged': { personalBotId: 'b1', routingMode: 'auto' },
+  'bot.orderChanged': { order: ['b1'] },
+  'bot.request': { request: { id: 'q1', botId: 'b1', status: 'pending' } },
+  'bot.memoryProposals': { botId: 'b1', proposals: [] },
+  'bot.channelsChanged': { channels: [] },
+  'bot.targetsChanged': {},
+  'sshVault.changed': { snapshot: {} },
+  'ssh.leases': { leases: [] },
+  'agentInbox.changed': { removedId: 'i1' },
+  'workflows.suggestion': { suggestion: { id: 'g1', sessionId: 's1', status: 'open' } },
+  'workflows.changed': {},
+  'routine.changed': { routine: routine() },
+  'routine.removed': { routineId: 'r1' },
+  'routine.run': { run: run('run1') },
+  'task.changed': { task: task('t1') },
+  'task.removed': { taskId: 't1' },
+  'session.summary': { summary: summary('s1') },
+  'session.removed': { sessionId: 's1' },
+};
+/** Read, and rightly saying nothing by themselves. */
+const SILENT = ['bot.hostOnline'];
+/** Covered with an open thread by the session tests. */
+const THREAD = ['session.patches'];
+
+function published(event) {
+  const updates = [];
+  const client = new HostSessions('h1', 'Mac', async () => {}, (update) => updates.push(update));
+  client.receive({ type: 'event', event });
+  client.close();
+  return updates;
+}
+
+test('every kind of event the app reads is named here, so a new one is checked too', () => {
+  const body = liveSource.slice(liveSource.indexOf('  receive(message: unknown)'), liveSource.indexOf('  private response('));
+  const kinds = new Set([...body.matchAll(/event\.type === '([^']+)'/g)].map((m) => m[1]));
+  assert.ok(kinds.size > 30);
+  const known = [...Object.keys(EVENTS), ...SILENT, ...THREAD];
+  assert.deepEqual([...kinds].filter((kind) => !known.includes(kind)), []);
+});
+
+test('every event that is read is passed on, and the store takes each of its fields', () => {
+  const body = storeSource.slice(storeSource.indexOf('  private receiveUpdate('), storeSource.indexOf('  private emitTurnCompletions('));
+  // Said beside the fields the store takes.
+  const beside = new Set(['summary']);
+  const lost = Object.keys(EVENTS).filter((type) => published({ type, ...EVENTS[type] }).length !== 1);
+  assert.deepEqual(lost, []);
+  for (const [type, content] of Object.entries(EVENTS)) {
+    const updates = published({ type, ...content });
+    for (const [field, value] of Object.entries(updates[0])) {
+      if (value === undefined || beside.has(field)) continue;
+      assert.match(body, new RegExp(`update\\.${field}\\b`), `${type}: the store ignores ${field}`);
+    }
+  }
+  for (const type of ['git.pr', 'themes.changed', 'terminal.output', 'device.changed', 'market.changed']) {
+    assert.equal(published({ type }).length, 1, `${type} was lost`);
+  }
+});
+
+test('a page hears every event it listens for, after the store has taken it', () => {
+  const wanted = new Set(['pages', 'components'].flatMap((folder) => readdirSync(new URL(`../main/ets/${folder}`, import.meta.url))
+    .filter((name) => name.endsWith('.ets'))
+    .flatMap((name) => [...read(`${folder}/${name}`).matchAll(/\bev\.type === '([^']+)'/g)].map((m) => m[1]))));
+  for (const type of ['providers.changed', 'agentProviders.changed', 'routine.run']) assert.ok(wanted.has(type), type);
+  const unheard = [...wanted].filter((type) => published({ type, ...EVENTS[type] })[0]?.hostEvent?.type !== type);
+  assert.deepEqual(unheard, []);
+
+  const { store, hosts } = connect('h1');
+  const heard = [];
+  store.onHostEvent((hostId, ev) => heard.push([hostId, ev.type, store.routineFor('h1', 'r1')?.prompt]));
+  hosts.h1.event({ type: 'routine.changed', routine: routine({ prompt: 'New' }) });
+  assert.deepEqual(heard, [['h1', 'routine.changed', 'New']]);
+});
+
+test('an event that says nothing or is unknown is not passed on', () => {
+  for (const event of [{ type: 'bot.hostOnline' }, { type: 'task.changed', task: {} }, { type: 'something.new' }]) {
+    assert.deepEqual(published(event), []);
+  }
+});
+
+test('a Bot renamed or given another avatar on the computer is drawn again in every list', () => {
+  const bot = { id: 'b1', name: 'Bot', avatar: { kind: 'image', file: 'avatar.1.png' } };
+  const key = kit.botFaceKey(bot);
+  assert.equal(kit.botFaceKey({ ...bot, status: 'running' }), key);
+  assert.notEqual(kit.botFaceKey({ ...bot, name: 'Other' }), key);
+  assert.notEqual(kit.botFaceKey({ ...bot, avatar: { kind: 'image', file: 'avatar.2.png' } }), key);
+  for (const [file, lists] of [['components/HomeBotsStrip', 2], ['components/OverviewPanoramaView', 1], ['pages/ProjectPage', 1], ['pages/HostMemoryPage', 1]]) {
+    const source = read(`${file}.ets`);
+    assert.equal(source.split('${botFaceKey(bot)}').length - 1, lists, file);
+  }
+});
+
+test('a list inside a group is read again, not kept from when the group was drawn', () => {
+  assert.match(read('pages/ProjectPage.ets'), /ForEach\(this\.groupNodes\(group\.key\)/);
+  assert.match(read('pages/WorkflowLibraryPage.ets'), /ForEach\(\s*this\.workflowsInGroup\(grp\.group\)/);
+});
+
+function storeClass() {
+  const source = stripTypeScriptTypes(storeSource.replace(/^@Observed\r?\n/gm, ''))
+    .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+  const deps = {
+    ...kit, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
+    writeAppearancePref: () => {},
+    APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
+    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator,
+    currentHostStorageScope: () => 'official',
+    PreferencesDraftStorage: class { read() { return ''; } async write() {} },
+  };
+  return new Function(...Object.keys(deps), source + '\nreturn AppStore;')(...Object.values(deps));
+}
+
+const Store = storeClass();
+
+/** A store connected to computers that answer from `answers`, and note what they were asked. */
+function connect(...ids) {
+  const store = new Store();
+  store.refreshDevices = async () => {};
+  store.pruneExpiredPairingRequests = () => {};
+  store.hosts = ids.map((id) => ({ id, name: id, connection: 'direct', signal: 'connected' }));
+  const hosts = {};
+  for (const id of ids) {
+    const host = { asked: [], answers: { 'tasks.list': [] } };
+    const client = new HostSessions(id, id, async (raw) => {
+      const { id: requestId, method } = JSON.parse(raw);
+      host.asked.push(method);
+      queueMicrotask(() => client.receive(method in host.answers
+        ? { type: 'response', id: requestId, result: host.answers[method] }
+        : { type: 'error', id: requestId, error: { code: 'unknown_method', message: method } }));
+    }, (update) => store.receiveUpdate(id, update));
+    host.event = (event) => client.receive({ type: 'event', event });
+    store.clients.set(id, client);
+    hosts[id] = host;
+  }
+  return { store, hosts };
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test('a task started, answered and removed on one computer shows at once, and only there', () => {
+  const { store, hosts } = connect('h1', 'h2');
+  hosts.h1.event({ type: 'task.changed', task: task('t1') });
+  hosts.h2.event({ type: 'task.changed', task: task('t1', { title: 'Other' }) });
+  assert.deepEqual(store.tasks.map((t) => [t.hostId, t.needsYou]), [['h1', true], ['h2', true]]);
+
+  hosts.h1.event({ type: 'task.changed', task: task('t1', { status: 'done', running: false, needsYou: false, updatedAt: AT + 1 }) });
+  assert.equal(store.taskViewFor('h1', 't1').summary.status, 'done');
+  assert.equal(store.taskViewFor('h2', 't1').summary.title, 'Other');
+  assert.deepEqual(store.tasks.map((t) => [t.hostId, t.needsYou]), [['h1', false], ['h2', true]]);
+
+  hosts.h1.event({ type: 'task.removed', taskId: 't1' });
+  assert.deepEqual(store.tasks.map((t) => t.hostId), ['h2']);
+  assert.equal(store.taskViewFor('h1', 't1'), undefined);
+  assert.notEqual(store.taskViewFor('h2', 't1'), undefined);
+});
+
+test('projects, routines, browser tabs and the star follow the computer they came from', () => {
+  const { store, hosts } = connect('h1', 'h2');
+  hosts.h1.event({ type: 'projects.changed', ...EVENTS['projects.changed'] });
+  hosts.h1.event({ type: 'routine.changed', routine: routine() });
+  hosts.h1.event({ type: 'browser.tabs', ...EVENTS['browser.tabs'] });
+  hosts.h1.event({ type: 'star.changed', ...EVENTS['star.changed'] });
+  assert.deepEqual(store.hostProjectsByHost.h1.map((p) => p.path), ['/demo']);
+  assert.equal(store.hostProjectsByHost.h2, undefined);
+  assert.deepEqual(store.routines.map((r) => r.hostId), ['h1']);
+  assert.equal(store.browserTabsForSession('h1/s1').length, 1);
+  assert.equal(store.browserTabsForSession('h2/s1').length, 0);
+  assert.equal(store.starHostId(), 'h1');
+  hosts.h1.event({ type: 'routine.removed', routineId: 'r1' });
+  assert.deepEqual(store.routines, []);
+});
+
+test('changed workflows and providers are read again from the computer that changed', async () => {
+  const { store, hosts } = connect('h1', 'h2');
+  hosts.h1.event({ type: 'workflows.changed' });
+  hosts.h1.event({ type: 'providers.changed' });
+  hosts.h1.event({ type: 'agentProviders.changed', agentId: 'codex' });
+  await settle();
+  assert.deepEqual(hosts.h1.asked.sort(), ['agentProviders.listAll', 'providers.list', 'workflows.list']);
+  assert.deepEqual(hosts.h2.asked, []);
+  assert.ok(store);
+});
+
+test('coming to the front reads the lists of every connected computer again', async () => {
+  const { store, hosts } = connect('h1', 'h2');
+  hosts.h1.event({ type: 'task.changed', task: task('gone') });
+  hosts.h1.event({ type: 'task.changed', task: task('t1') });
+  hosts.h1.answers['tasks.list'] = [task('t1', { needsYou: false, updatedAt: AT + 5 })];
+  hosts.h1.answers['tasks.get'] = task('t1', { needsYou: false, updatedAt: AT + 5 });
+  store.hosts[1].signal = 'offline';
+
+  store.setForeground(true);
+  await settle();
+  assert.deepEqual(hosts.h1.asked, [], 'it was in front already');
+
+  store.setForeground(false);
+  store.setForeground(true);
+  await settle();
+  for (const method of ['tasks.list', 'routines.list', 'workflows.list', 'projects.list', 'providers.list']) {
+    assert.ok(hosts.h1.asked.includes(method), method);
+  }
+  assert.deepEqual(hosts.h2.asked, [], 'a computer that is away is read when it connects');
+  assert.deepEqual(store.tasks.map((t) => [t.id, t.needsYou]), [['t1', false]]);
+  assert.equal(store.taskViewFor('h1', 't1').summary.needsYou, false);
+  assert.equal(store.taskViewFor('h1', 'gone'), undefined);
+});
+
+test('the end of a routine run is told once, and an old run sent again changes nothing', () => {
+  const { store, hosts } = connect('h1');
+  const told = [];
+  store.onTurnCompleted = (event) => told.push([event.isError, event.sessionId]);
+  const send = (value) => hosts.h1.event({ type: 'routine.run', run: value });
+  hosts.h1.event({ type: 'routine.changed', routine: routine() });
+  store.routineRunsByKey = { 'h1/r1': [] };
+
+  send(run('a'));
+  const failed = run('a', { status: 'failed', endedAt: AT + 10, error: { message: 'No agent' } });
+  send(failed);
+  send(failed);
+  assert.deepEqual(told, [[true, '']]);
+
+  // The end of its turn tells about a run with a session, unless it was stopped for time.
+  send(run('b', { startedAt: AT + 20, sessionId: 's1' }));
+  send(run('b', { startedAt: AT + 20, sessionId: 's1', status: 'succeeded', endedAt: AT + 30 }));
+  assert.equal(told.length, 1);
+  send(run('c', { startedAt: AT + 40, sessionId: 's2' }));
+  send(run('c', { startedAt: AT + 40, sessionId: 's2', status: 'timed_out', endedAt: AT + 50 }));
+  assert.deepEqual(told[1], [true, 'h1/s2']);
+
+  send(run('b', { startedAt: AT + 20, status: 'succeeded', endedAt: AT + 30 }));
+  send(run('older', { startedAt: AT - 90, status: 'succeeded', endedAt: AT - 80 }));
+  assert.equal(told.length, 2);
+  assert.equal(store.routines[0].lastRun.id, 'c');
+  assert.deepEqual(store.routineRunsFor('h1', 'r1').map((r) => r.id), ['c', 'b', 'a']);
+});
