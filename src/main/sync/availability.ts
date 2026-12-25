@@ -13,6 +13,12 @@ import type {
   SyncUnavailableItem,
   SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
+import {
+  effectiveSetting,
+  sameSettingValue,
+  type PluginSetting,
+  type PluginSettingValue,
+} from '@shared/plugin-settings'
 import type { PortablePluginItem } from './provider'
 
 type CollectionDomain = Exclude<ConfigSyncDomain, 'settings'>
@@ -43,10 +49,21 @@ export function isUntouchedItem(domain: CollectionDomain, itemId: string, value:
 }
 
 /** Whether a plugin is as its installation left it: its user chose nothing for it yet. */
-export function isAsInstalled(value: unknown): boolean {
-  const { enabled, values, toolAgents, channelKinds } = value as PortablePluginItem
-  const chosen = Object.keys({ ...values, ...channelKinds })
-  return enabled && toolAgents === 'all' && chosen.length === 0
+export function isAsInstalled(
+  { enabled, values, toolAgents, channelKinds = {} }: PortablePluginItem,
+  settings: readonly PluginSetting[],
+): boolean {
+  // A setting nobody touched is there too, with what it holds by itself.
+  const isUntouched = ([key, value]: [string, PluginSettingValue]): boolean =>
+    settings.some(
+      (setting) => setting.key === key && sameSettingValue(effectiveSetting(setting, null), value),
+    )
+  return (
+    enabled &&
+    toolAgents === 'all' &&
+    Object.keys(channelKinds).length === 0 &&
+    Object.entries(values).every(isUntouched)
+  )
 }
 
 /** Matches a logical ID by its prefix, also when the ID was hashed for being too long. */

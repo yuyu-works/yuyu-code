@@ -59,7 +59,6 @@ import { readJsonFile, UnreadFileError } from '../json-file'
 import { t } from '../i18n'
 import {
   folderScope,
-  isAsInstalled,
   isUntouchedItem,
   optionalDomainKeyOf,
   scopeOfItem,
@@ -5877,7 +5876,8 @@ export class ConfigSyncManager {
       if (existing.pendingApplyReason === INSTALL_BY_HAND) {
         delete existing.pendingApplyReason
         // Installed as asked, it takes the settings in the cloud, unless its user chose some here.
-        if (isAsInstalled(value)) existing.pendingLocalChecksum = choice
+        if (local.exported.untouchedPlugins?.includes(itemId))
+          existing.pendingLocalChecksum = choice
       }
       const isChangedHere =
         existing.pendingProvider !== undefined
