@@ -160,7 +160,6 @@ function ExtensionProfileRow({
       >
         <ItemLine wrap>
           <span className="k-ext-inline-meta">
-            <span className="k-ext-dot" data-live="true" />
             <span>
               {inst.activeTabs > 0
                 ? t('browser.engine.extensionConnectedMeta', {
@@ -607,7 +606,6 @@ export function BrowserExternalConnectionRow() {
             >
               <ItemLine wrap>
                 <span className="k-ext-inline-meta">
-                  <span className="k-ext-dot" data-live={isLive || undefined} />
                   <span>{subText}</span>
                 </span>
               </ItemLine>

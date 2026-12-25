@@ -611,17 +611,9 @@
 
 .k-ext-inline-meta {
   display: inline-flex;
-  align-items: flex-start;
+  align-items: center;
   gap: calc(6px * var(--spacing-scale));
   max-width: 100%;
-  min-width: 0;
-}
-
-.k-ext-inline-meta > .k-ext-dot {
-  margin-top: calc(4.5px * var(--ui-scale));
-}
-
-.k-ext-inline-meta > :not(.k-ext-dot) {
   min-width: 0;
 }
 

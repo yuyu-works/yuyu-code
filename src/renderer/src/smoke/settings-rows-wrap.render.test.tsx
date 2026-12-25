@@ -222,6 +222,13 @@ describe.each(['en', 'zh-CN'] as const)(
         locale === 'en' ? 'Native Messaging host not registered' : '尚未注册 Native Messaging 宿主'
       expect(within(extRow).getByText(nativeHostTitle)).not.toBeNull()
 
+      expect(extRow.querySelector('.k-ext-dot')).toBeNull()
+      const browserStatusText =
+        locale === 'en'
+          ? 'Installed · Native Messaging not registered'
+          : '已安装 · 尚未注册 Native Messaging'
+      expect(within(extRow).getByText(browserStatusText)).not.toBeNull()
+
       for (const row of rows) {
         const noteEl = must(row.querySelector<HTMLElement>('.k-lines > small'), 'row note')
         expect(noteEl.hasAttribute('data-wrap')).toBe(true)
@@ -289,6 +296,13 @@ describe.each(['en', 'zh-CN'] as const)(
         expect(getComputedStyle(titleEl).flexWrap).toBe('wrap')
         expect(titleEl.querySelector('.truncate')).toBeNull()
       }
+
+      expect(extRow.querySelector('.k-ext-dot')).toBeNull()
+      const connectedStatusText =
+        locale === 'en'
+          ? 'Extension v0.1.0 connected · Native Messaging · 3 active tabs'
+          : '扩展 v0.1.0 已连接 · Native Messaging · 3 个活跃标签'
+      expect(within(extRow).getByText(connectedStatusText)).not.toBeNull()
 
       const notes = [...extRow.querySelectorAll<HTMLElement>('.k-lines > small')]
       expect(notes.length).toBeGreaterThanOrEqual(2)
