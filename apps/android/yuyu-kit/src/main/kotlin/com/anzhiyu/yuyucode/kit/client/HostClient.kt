@@ -309,11 +309,13 @@ class HostClient(
         sessionId: String,
         content: List<UserContent>,
         comments: QueuedComments? = null,
+        requestId: String? = null,
     ): String? {
         val params = buildJsonObject {
             put("sessionId", sessionId)
             put("content", ModelJson.encodeToJsonElement(content))
             if (comments != null) put("comments", ModelJson.encodeToJsonElement(comments))
+            if (requestId != null) put("requestId", requestId)
         }
         val result = channel.request("sessions.queue", params) as? JsonObject
         return result?.str("itemId")

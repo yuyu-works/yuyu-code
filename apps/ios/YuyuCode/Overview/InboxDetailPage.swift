@@ -1,5 +1,10 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
+
+private struct PendingOverviewPermissionNote {
+  let client: HostClient
+  let sender: OverviewPermissionNoteSender
+}
 
 /// Pushed reading & answering detail page for any Inbox item (`g15-inbox-perm`, `m-pick`, `m-handoff`),
 /// with centered section position (`1 of 3 · Needs you`), prev/next navigation chevrons, kind-specific
@@ -19,6 +24,8 @@ struct InboxDetailPage: View {
   @State private var selectedOptionId: String?
   @State private var busy = false
   @State private var inlineError: String?
+  @State private var pendingPermissionNote: PendingOverviewPermissionNote?
+  @State private var toast: MarketToast?
   @State private var bottomInset: CGFloat = 0
   @State private var dockHeight: CGFloat = 132
 
@@ -129,6 +136,31 @@ struct InboxDetailPage: View {
     .task(id: current) {
       await loadContext(for: current)
     }
+    .overlay(alignment: .top) {
+      if pendingPermissionNote != nil {
+        Banner(tone: .bad, icon: .alert) {
+          HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("The decision was saved, but the note wasn't sent.")
+              .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Retry") { retryPendingPermissionNote() }
+              .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
+              .disabled(busy)
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+      }
+    }
+    .overlay(alignment: .bottom) {
+      if let toast {
+        MarketToastView(toast: toast) { self.toast = nil }
+          .padding(.bottom, 12)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+    }
+    .animation(.easeOut(duration: 0.2), value: toast)
+    .animation(.easeOut(duration: 0.2), value: pendingPermissionNote != nil)
   }
 
   // MARK: - Navigation & Draft Lifecycle
@@ -152,7 +184,7 @@ struct InboxDetailPage: View {
   private func advanceAfterAction(from routes: [InboxDetailRoute], index: Int?) {
     let remaining = routes.filter { $0 != current }
     guard !remaining.isEmpty else {
-      if !embedded { dismiss() }
+      if pendingPermissionNote == nil, !embedded { dismiss() }
       return
     }
     let nextIdx = min(index ?? 0, remaining.count - 1)
@@ -860,8 +892,9 @@ struct InboxDetailPage: View {
       if option.kind.allows, !(await AppLock.mayAllow()) { return }
       asks.answered(item.host, sessionId, entryId: entryId)
       do {
+        let answerPlan = OverviewPermissionAnswerPlan(option: option, note: note)
         try await item.host.client.respondToPermission(
-          sessionId, requestId: requestId, optionId: option.id, note: note)
+          sessionId, requestId: requestId, optionId: option.id, note: answerPlan.responseNote)
         app.agentInbox.recordDoneBlocking(
           DoneBlockingRecord(
             id: item.id,
@@ -883,6 +916,17 @@ struct InboxDetailPage: View {
             answeredAt: Date.now.timeIntervalSince1970 * 1000
           )
         )
+        if let followUpNote = answerPlan.followUpNote, let action = answerPlan.followUpAction {
+          let sender = OverviewPermissionNoteSender(
+            sessionId: sessionId, text: followUpNote, action: action, requestId: UUID().uuidString)
+          do {
+            try await sender.send(using: item.host.client)
+            pendingPermissionNote = nil
+          } catch {
+            pendingPermissionNote = PendingOverviewPermissionNote(client: item.host.client, sender: sender)
+            showPermissionNoteRetryToast()
+          }
+        }
         advanceAfterAction(from: routes, index: index)
       } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
         advanceAfterAction(from: routes, index: index)
@@ -892,6 +936,32 @@ struct InboxDetailPage: View {
         inlineError = message
       }
     }
+  }
+
+  private func retryPendingPermissionNote() {
+    guard !busy, let pending = pendingPermissionNote else { return }
+    busy = true
+    Task { @MainActor in
+      defer { busy = false }
+      do {
+        try await pending.sender.send(using: pending.client)
+        if pendingPermissionNote?.sender.requestId == pending.sender.requestId {
+          pendingPermissionNote = nil
+        }
+        toast = MarketToast(text: String(localized: "The note was sent."), ok: true)
+      } catch {
+        showPermissionNoteRetryToast()
+      }
+    }
+  }
+
+  private func showPermissionNoteRetryToast() {
+    toast = MarketToast(
+      text: String(localized: "The decision was saved, but the note wasn't sent."),
+      ok: false,
+      actionTitle: String(localized: "Retry"),
+      action: { retryPendingPermissionNote() }
+    )
   }
 
   private func submitDecision(

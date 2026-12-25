@@ -56,11 +56,15 @@ import type {
   QuestionAnswer,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { permissionAnswerNote } from '../state/OverviewDecisionNote';
+import type { OverviewDecisionNoteResult } from '../state/OverviewDecisionNote';
+import { overviewNoteStrings } from '../yuyu/YuyuOverviewNoteStrings';
 import type { NeedItem } from '../state/RequestStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { stringsFor } from '../theme/Strings';
 import { fmtOverviewCount, overviewStrings } from '../theme/OverviewStrings';
+import type { OverviewStrings } from '../theme/OverviewStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
 import { AskedAccessRows, showsAskedAccess } from '../components/AskedAccessRows';
@@ -358,6 +362,55 @@ export struct OverviewDetailPage {
     return undefined;
   }
 
+  private showNoteRetry(
+    item: UnifiedReviewItem,
+    sessionId: string,
+    note: string,
+    allows: boolean,
+    pendingItemId: string | null,
+    pendingRequestId: string | null,
+    failureMessage: string,
+    successLabel: string,
+    undoLabel: string,
+    onUndo?: () => void,
+  ): void {
+    const retry = (): void => {
+      void this.store.deliverOverviewDecisionNote(sessionId, note, allows, pendingItemId, pendingRequestId)
+        .then((result: OverviewDecisionNoteResult): void => {
+          if (result.delivered) {
+            if (this.noteText.trim() === note) this.noteText = '';
+            this.store.showToast(successLabel, undoLabel, onUndo, 'check-circle', 4);
+            return;
+          }
+          this.showNoteRetry(
+            item,
+            sessionId,
+            note,
+            allows,
+            result.pendingItemId,
+            result.pendingRequestId,
+            failureMessage,
+            successLabel,
+            undoLabel,
+            onUndo,
+          );
+        });
+    };
+    this.store.showToast(failureMessage, overviewNoteStrings(this.lang).sendNote, retry, 'alert', 6);
+  }
+
+  private undoApprovalAction(sessionId: string, s: OverviewStrings): () => void {
+    return (): void => {
+      void this.store.sendMessage(sessionId, s.detailUndoPrompt, 'now')
+        .then((ok: boolean): void => {
+          this.store.showToast(ok ? s.toastUndone : s.toastUndoFailed);
+        })
+        .catch((): void => {
+          this.store.showToast(s.toastUndoFailed);
+        });
+    };
+  }
+
   // -------------------------------------------------------------------------
   // Action Handlers with Undo Toast
   // -------------------------------------------------------------------------
@@ -373,17 +426,21 @@ export struct OverviewDetailPage {
     const s = overviewStrings(this.lang);
     const note = this.noteText.trim();
     const isDeny = option.tone === 'danger' || option.kind === 'reject_once' || option.kind === 'reject_always';
+    const inlineNote = permissionAnswerNote(note, option.takesNote);
     try {
       const err = await this.store.resolvePermissionWithReason(
         need.sessionId,
         perm.requestId,
         option.optionId,
-        note.length > 0 ? note : undefined,
+        inlineNote,
       );
       if (err !== undefined && err.length > 0) {
         this.store.showToast(err);
         return;
       }
+      const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
+        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, !isDeny)
+        : undefined;
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
       const answerLabel = option.label.length > 0
         ? permissionOptionLabel(option, this.lang)
@@ -401,27 +458,27 @@ export struct OverviewDetailPage {
         agentName: need.session?.agentName,
         botId: need.botId,
         projectName: need.projectName,
-        note: note.length > 0 ? note : undefined,
+        note: inlineNote !== undefined || noteResult?.delivered === true ? note : undefined,
       });
 
       const targetSessionId = need.sessionId;
-      this.store.showToast(
-        answerLabel,
-        !isDeny ? s.detailUndo : '',
-        !isDeny
-          ? (): void => {
-            void this.store.sendMessage(targetSessionId, s.detailUndoPrompt, 'now')
-              .then((ok: boolean): void => {
-                this.store.showToast(ok ? s.toastUndone : s.toastUndoFailed);
-              })
-              .catch((): void => {
-                this.store.showToast(s.toastUndoFailed);
-              });
-          }
-          : undefined,
-        'check-circle',
-        4,
-      );
+      const undoAction = !isDeny ? this.undoApprovalAction(targetSessionId, s) : undefined;
+      if (noteResult !== undefined && !noteResult.delivered) {
+        this.showNoteRetry(
+          item,
+          targetSessionId,
+          note,
+          !isDeny,
+          noteResult.pendingItemId,
+          noteResult.pendingRequestId,
+          isDeny ? overviewNoteStrings(this.lang).deniedNoteFailed : overviewNoteStrings(this.lang).allowedNoteFailed,
+          answerLabel,
+          !isDeny ? s.detailUndo : '',
+          undoAction,
+        );
+      } else {
+        this.store.showToast(answerLabel, !isDeny ? s.detailUndo : '', undoAction, 'check-circle', 4);
+      }
       this.advanceAfterResolve(item.key);
     } finally {
       this.submitting = false;
@@ -447,17 +504,24 @@ export struct OverviewDetailPage {
     if (optionId.length === 0) return;
 
     this.submitting = true;
+    const selectedOption: PermissionOption | undefined = perm.options.find(
+      (option: PermissionOption): boolean => option.optionId === optionId,
+    );
+    const inlineNote = permissionAnswerNote(note, selectedOption?.takesNote);
     try {
       const err = await this.store.resolvePermissionWithReason(
         need.sessionId,
         perm.requestId,
         optionId,
-        note.length > 0 ? note : undefined,
+        inlineNote,
       );
       if (err !== undefined && err.length > 0) {
         this.store.showToast(err);
         return;
       }
+      const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
+        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, approve)
+        : undefined;
       this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
       const label = approve ? s.detailApprovePlan : s.detailRequestChanges;
       this.store.recordOverviewResolved({
@@ -473,23 +537,26 @@ export struct OverviewDetailPage {
         agentName: need.session?.agentName,
         botId: need.botId,
         projectName: need.projectName,
-        note: note.length > 0 ? note : undefined,
+        note: inlineNote !== undefined || noteResult?.delivered === true ? note : undefined,
       });
       const sid = need.sessionId;
-      this.store.showToast(
-        label,
-        approve ? s.detailUndo : '',
-        approve
-          ? (): void => {
-            void this.store.sendMessage(sid, s.detailUndoPrompt, 'now')
-              .then((ok: boolean): void => {
-                this.store.showToast(ok ? s.toastUndone : s.toastUndoFailed);
-              });
-          }
-          : undefined,
-        'check-circle',
-        4,
-      );
+      const undoAction = approve ? this.undoApprovalAction(sid, s) : undefined;
+      if (noteResult !== undefined && !noteResult.delivered) {
+        this.showNoteRetry(
+          item,
+          sid,
+          note,
+          approve,
+          noteResult.pendingItemId,
+          noteResult.pendingRequestId,
+          overviewNoteStrings(this.lang).planNoteFailed,
+          label,
+          approve ? s.detailUndo : '',
+          undoAction,
+        );
+      } else {
+        this.store.showToast(label, approve ? s.detailUndo : '', undoAction, 'check-circle', 4);
+      }
       this.advanceAfterResolve(item.key);
     } finally {
       this.submitting = false;

@@ -133,16 +133,25 @@ class RequestAnswererTest {
         val channel = FixtureChannel().fail("permissions.respond", "offline", "主机当前离线")
         val failed = mutableListOf<String>()
         var succeeded = 0
+        var postAnswerCalls = 0
         val changed = mutableListOf<SessionAnswers>()
         val answers = answerer(channel, changed = changed)
 
-        answers.answer("s1", request, "allow_once", onFailed = { failed += it }, onAnswered = { succeeded += 1 })
+        answers.answer(
+            "s1",
+            request,
+            "allow_once",
+            onFailed = { failed += it },
+            onAnswered = { succeeded += 1 },
+            onAnsweredSuspend = { postAnswerCalls += 1 },
+        )
 
         val now = answers.of("s1")
         assertFalse(now.hides(request))
         assertEquals("Studio isn't connected. Try again once it's back.", now.failure(request))
         assertEquals(listOf("Studio isn't connected. Try again once it's back."), failed)
         assertEquals(0, succeeded)
+        assertEquals(0, postAnswerCalls)
         assertEquals(listOf(true, false), changed.map { it.hides(request) })
     }
 
@@ -212,6 +221,62 @@ class RequestAnswererTest {
 
         assertEquals(0, asked)
         assertEquals("reject-once", channel.lastRequest!!.params["optionId"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `permission and plan notes follow the selected option capability`() = runBlocking {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val answers = answerer(channel)
+        val noteFreePermission = permission.copy(
+            requestId = "p-note-free",
+            options = listOf(
+                options.first().copy(note = false),
+                options.last().copy(note = false),
+                PendingPermission.Option(
+                    id = "allow-always",
+                    name = "Always allow",
+                    kind = PermissionKind.ALLOW_ALWAYS,
+                    note = false,
+                ),
+            ),
+        )
+        val noteFreeRequest = ThreadRequest.Permission(
+            ToolEntry(id = "tool-note-free", title = "Run tests", permission = noteFreePermission),
+            noteFreePermission,
+        )
+        for ((decision, optionId) in listOf(
+            "allow_once" to "allow-once",
+            "reject_once" to "reject-once",
+            "allow_always" to "allow-always",
+        )) {
+            assertTrue(
+                answers.answer(
+                    "s1",
+                    noteFreeRequest,
+                    decision,
+                    payload = mapOf("optionId" to optionId, "note" to "Please keep this in mind"),
+                ),
+            )
+            assertFalse("note" in channel.lastRequest!!.params, "$decision must omit an unsupported note")
+        }
+
+        val planPermission = permission.copy(
+            requestId = "p-plan-note",
+            plan = PendingPermission.Plan(markdown = "# Plan"),
+            options = listOf(options.first().copy(note = true)),
+        )
+        val planRequest = ThreadRequest.PlanApproval(
+            ToolEntry(id = "tool-plan-note", title = "Run plan", permission = planPermission),
+            planPermission,
+            planPermission.plan!!,
+        )
+        assertTrue(answers.answer(
+            "s1",
+            planRequest,
+            "allow_once",
+            payload = mapOf("optionId" to "allow-once", "note" to "Please keep this in mind"),
+        ))
+        assertEquals("Please keep this in mind", channel.lastRequest!!.params["note"]!!.jsonPrimitive.content)
     }
 
     @Test

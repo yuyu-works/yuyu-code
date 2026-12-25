@@ -694,6 +694,8 @@ import {
 import type { OptimisticReceipt } from './OptimisticSend';
 import { SessionSendCoordinator } from './SessionSendCoordinator';
 import type { RawSessionThreadState, SendRequestInput, SessionSendAdapter } from './SessionSendCoordinator';
+import { deliverOverviewDecisionNote } from './OverviewDecisionNote';
+import type { OverviewDecisionNoteResult } from './OverviewDecisionNote';
 import type { DeviceCache } from './DeviceCache';
 import {
   APPEARANCE_KEY_DEVICE_NAME, APPEARANCE_KEY_HOME_BOT_ORDER, APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT,
@@ -7895,6 +7897,39 @@ export class AppStore {
       },
     };
     return await this.sendCoordinator.send(sessionId, req);
+  }
+
+  /** Queues an Overview note, then steers allowed decisions or immediately sends denied ones. */
+  async deliverOverviewDecisionNote(
+    sessionId: string,
+    text: string,
+    allows: boolean,
+    pendingItemId: string | null = null,
+    pendingRequestId: string | null = null,
+  ): Promise<OverviewDecisionNoteResult> {
+    const requestId = pendingRequestId ?? util.generateRandomUUID();
+    return await deliverOverviewDecisionNote({
+      queue: async (sid: string, note: string, queueRequestId: string): Promise<string | null> => {
+        const target = this.target(sid);
+        if (target === undefined) throw new Error('offline');
+        const update = await target.client.call(
+          target.client.wire.queueText(target.id, note, [], [], queueRequestId),
+        );
+        return update.ack?.itemId ?? null;
+      },
+      steer: async (sid: string, itemId: string): Promise<void> => {
+        const target = this.target(sid);
+        if (target === undefined) throw new Error('offline');
+        await target.client.call(target.client.wire.queueAction('steer', target.id, itemId));
+      },
+      sendNow: async (sid: string, itemId: string): Promise<void> => {
+        const target = this.target(sid);
+        if (target === undefined) throw new Error('offline');
+        await this.sendNow(sid, target, itemId);
+      },
+      canLeaveAllowedNoteQueued: (error: Error): boolean =>
+        error instanceof HostCallError && (error.code === 'restricted' || error.code === 'busy'),
+    }, sessionId, text, allows, requestId, pendingItemId);
   }
 
   running(id: string): boolean {

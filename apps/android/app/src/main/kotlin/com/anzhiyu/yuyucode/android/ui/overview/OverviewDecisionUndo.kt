@@ -105,23 +105,26 @@ internal suspend fun sendOverviewUndoHoldOff(
     sessionId: String,
     onShowFeedback: (String) -> Unit,
 ): Result<Unit> = sendOverviewUndoHoldOff(
-    sendPrompt = { sid, text ->
-        host.client.prompt(
+    sendQueue = { sid, text ->
+        host.client.queue(
             sessionId = sid,
             content = listOf(UserContent.Text(text)),
         )
     },
+    sendNow = { sid, itemId -> host.client.sendNow(sid, itemId) },
     sessionId = sessionId,
     onShowFeedback = onShowFeedback,
 )
 
 internal suspend fun sendOverviewUndoHoldOff(
-    sendPrompt: suspend (sessionId: String, text: String) -> Unit,
+    sendQueue: suspend (sessionId: String, text: String) -> String?,
+    sendNow: suspend (sessionId: String, itemId: String) -> Unit,
     sessionId: String,
     onShowFeedback: (String) -> Unit,
 ): Result<Unit> {
     return try {
-        sendPrompt(sessionId, YuyuStrings.t(OVERVIEW_UNDO_HOLD_OFF_PROMPT_KEY))
+        val itemId = sendQueue(sessionId, YuyuStrings.t(OVERVIEW_UNDO_HOLD_OFF_PROMPT_KEY))
+        if (itemId != null) sendNow(sessionId, itemId)
         onShowFeedback(YuyuStrings.t("Undone — asked the agent to hold off"))
         Result.success(Unit)
     } catch (e: CancellationException) {

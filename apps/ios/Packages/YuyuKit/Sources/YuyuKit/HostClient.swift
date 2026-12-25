@@ -180,11 +180,13 @@ public struct HostClient: Sendable {
 
   /// Queues a prompt behind the running turn; nil when the host sent it at once. `comments` marks
   /// a message built from comments on passages, for its queue row; hosts before 0.1.15 drop it.
-  public func queue(_ sessionId: String, content: [UserContent], comments: QueuedComments? = nil) async throws
-    -> String?
-  {
+  /// `requestId` is an idempotency key for safely retrying an enqueue.
+  public func queue(
+    _ sessionId: String, content: [UserContent], comments: QueuedComments? = nil, requestId: String? = nil
+  ) async throws -> String? {
     var params: JSONObject = ["sessionId": .string(sessionId), "content": try JSONValue(encoding: content)]
     if let comments { params["comments"] = try JSONValue(encoding: comments) }
+    if let requestId { params["requestId"] = .string(requestId) }
     let result = try await channel.request("sessions.queue", .object(params))
     sent(content, to: sessionId)
     return result["itemId"]?.stringValue

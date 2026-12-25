@@ -878,9 +878,10 @@ test('notice actions match desktop/iOS/Android for Resume, out_of_credit, bot_wo
   });
   assert.equal(cutActions['n-cut']?.primaryAction, 'resume');
   assert.equal(cutActions['n-cut']?.allowAgentSwitch, false);
-  const queueReq = wire.queueText('s-cut', noticeContinuePromptText('en'));
+  const queueReq = wire.queueText('s-cut', noticeContinuePromptText('en'), [], [], 'note-queue-1');
   assert.equal(queueReq.method, 'sessions.queue');
   assert.deepEqual(queueReq.params.content, [{ type: 'text', text: 'Continue' }]);
+  assert.equal(queueReq.params.requestId, 'note-queue-1');
 
   // out_of_credit offers Retry + View usage + Copy details with warning tone.
   const creditOpen = openSessionFromWire(wire, {
