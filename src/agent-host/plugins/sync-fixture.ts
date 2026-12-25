@@ -1,0 +1,109 @@
+// Plugins of GitHub repositories that exist only in memory, and the computers they are installed on,
+// for the tests of what syncs.
+
+import { gzipSync } from 'node:zlib'
+import { applyListEdit } from '@shared/settings'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
+import type { LogFn } from '../storage'
+import { COMMIT, tarball } from '../testing/tarball'
+import { PluginsService, type PluginSettings } from './service'
+import { pluginsFile } from './store'
+
+export const REVIEW_KIT = 'https://github.com/example/review-kit'
+export const SHIP_KIT = 'https://github.com/example/ship-kit'
+
+type Files = Record<string, string>
+
+/** The files of a package with one skill and a secret, and what else is given. */
+export function pluginPackage(name: string, more: Files = {}): Files {
+  return {
+    'plugin.json': JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+      name,
+      version: '1.0.0',
+      extensions: {
+        'sh.kettu': { format: 1, settings: [{ key: 'token', title: 'Token', type: 'secret' }] },
+      },
+    }),
+    'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews a change.\n---\nReview.\n',
+    ...more,
+  }
+}
+
+export interface PluginRepos {
+  /** Each repository's files as it has them now, by its address. */
+  files: Record<string, Files>
+  fetch: typeof globalThis.fetch
+}
+
+export function pluginRepos(): PluginRepos {
+  const files: PluginRepos['files'] = {
+    [REVIEW_KIT]: pluginPackage('review-kit'),
+    [SHIP_KIT]: pluginPackage('ship-kit'),
+  }
+  return {
+    files,
+    fetch: async (input) => {
+      const [owner, repo] = new URL(String(input)).pathname.split('/').filter(Boolean)
+      const found = files[`https://github.com/${owner}/${repo}`]
+      if (!found) return new Response(null, { status: 404 })
+      const entries = Object.entries(found).map(([name, data]) => ({
+        name: `${repo}-${COMMIT}/${name}`,
+        data,
+      }))
+      return new Response(new Uint8Array(gzipSync(tarball(entries))))
+    },
+  }
+}
+
+export interface PluginComputer {
+  plugins: PluginsService
+  /** While `fails`, the list of plugins cannot be read, as when the process has no file handles. */
+  disk: { fails: boolean }
+  install(url: string): Promise<InstalledYuyuPlugin>
+}
+
+/** The plugins of the computer with this data folder, as a host that just started has them. */
+export function pluginsOf(
+  dir: string,
+  repos: PluginRepos,
+  options: { onChanged?: () => void; onRemoved?: (id: string) => void; log?: LogFn } = {},
+): PluginComputer {
+  const log = options.log ?? (() => {})
+  const file = pluginsFile(dir, log)
+  const disk = { fails: false }
+  const read = file.load.bind(file)
+  file.load = async () => {
+    if (!disk.fails) return read()
+    throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' })
+  }
+  let settings: PluginSettings = { skills: [], servers: [] }
+  const notUsed = async (): Promise<never> => {
+    throw new Error('not used')
+  }
+  const plugins = new PluginsService({
+    userDataPath: dir,
+    file,
+    log,
+    appVersion: '0.3.0',
+    settings: async () => settings,
+    editSettings: async ({ skills, servers }) => {
+      settings = {
+        skills: skills ? applyListEdit([...settings.skills], skills) : settings.skills,
+        servers: servers ? applyListEdit([...settings.servers], servers) : settings.servers,
+      }
+    },
+    keepSkill: async () => {},
+    workflows: { install: notUsed, remove: async () => {}, changed: () => {} },
+    kettu: notUsed,
+    listing: notUsed,
+    removed: (id) => options.onRemoved?.(id),
+    changed: () => options.onChanged?.(),
+    fetch: repos.fetch,
+  })
+  return {
+    plugins,
+    disk,
+    install: async (url) => plugins.install((await plugins.inspect({ kind: 'github', url })).token),
+  }
+}

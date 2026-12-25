@@ -90,9 +90,10 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
   /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生能力/原生二进制/本地命令特征标记。 */
   async list(): Promise<HostSyncInstalledPlugin[]> {
     const file = await this.host.load()
-    if (this.deps.file.status === 'newer') {
-      throw new Error('kettu-plugins.json is from a newer version')
-    }
+    const { status } = this.deps.file
+    if (status === 'newer') throw new Error('kettu-plugins.json is from a newer version')
+    // It was set aside, so this run does not know all that was installed.
+    if (status === 'corrupt') throw new Error('kettu-plugins.json was damaged')
     const records = Object.values(file.plugins).sort((a, b) =>
       a.contents.title.localeCompare(b.contents.title),
     )

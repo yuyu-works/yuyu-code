@@ -152,7 +152,6 @@ import { pluginId } from './plugin-id'
 import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { fingerprintOf, RecallHold, type RecallSource } from './recall-hold'
 import {
-  emptyPluginsFile,
   foldersOf,
   newRecord,
   parsePendingRemoval,
@@ -496,6 +495,8 @@ export class PluginsService {
   private data: PluginsFile | null = null
   readonly choices = new PluginChoices((id) => this.data?.plugins[id])
   private loading: Promise<PluginsFile> | null = null
+  /** The list could not be read, and the host, which went on without plugins, does not have it yet. */
+  private unread = false
   private readonly plans = new Map<string, Plan>()
   /** Changes run one at a time. */
   private queue: Promise<unknown> = Promise.resolve()
@@ -613,7 +614,7 @@ export class PluginsService {
   start(): void {
     this.stopped = false
     const check = (): void => {
-      void this.cleanupPendingRemovals()
+      this.cleanUp()
       void this.checkUpdates().catch((error: unknown) => {
         this.deps.log('warn', `Could not check the plugins for updates: ${logText(error)}`)
       })
@@ -623,7 +624,24 @@ export class PluginsService {
     first.unref()
     every.unref()
     this.timers = [first, every]
-    void this.cleanupPendingRemovals()
+    this.tellLate()
+    this.cleanUp()
+  }
+
+  /** Removes what waits for it. A list that cannot be read for now is read again soon, by this too. */
+  private cleanUp(): void {
+    void this.cleanupPendingRemovals().catch(() => this.schedulePendingRemovalRetry())
+  }
+
+  /** Has the host take up the plugins that it could not read at first, once both are there. */
+  private tellLate(): void {
+    if (!this.unread || !this.data || this.timers.length === 0) return
+    this.unread = false
+    this.deps.workflows.changed()
+    this.deps.changed()
+    void this.applyRecalls().catch((error: unknown) => {
+      this.deps.log('error', `Could not apply the recalls: ${logText(error)}`)
+    })
   }
 
   stop(): void {
@@ -1857,7 +1875,7 @@ export class PluginsService {
     this.pendingRemovalTimer = setTimeout(() => {
       this.pendingRemovalTimer = null
       if (this.stopped) return
-      void this.cleanupPendingRemovals()
+      this.cleanUp()
     }, delay)
     this.pendingRemovalTimer.unref?.()
   }
@@ -2916,37 +2934,57 @@ export class PluginsService {
     this.deps.changed()
   }
 
+  /**
+   * The installed plugins, read once. A file that cannot be read says nothing of what is installed,
+   * so the call fails, nothing is written, and the next call reads it again.
+   */
   load(): Promise<PluginsFile> {
     if (this.data) return Promise.resolve(this.data)
-    this.loading ??= this.deps.file.load().then(
-      async (file) => {
-        await readAllowances(Object.values(file.plugins), (record) => this.packageDir(record))
-        let changed = false
-        for (const record of Object.values(file.plugins)) {
-          const platform = record.contents.platform
-          if (
-            platform &&
-            (platform.settings.length || platform.profiles.length) &&
-            !record.profileBindings
-          ) {
-            record.profileEpoch ??= randomUUID()
-            record.profileBindings = profileBindings(platform)
-            changed = true
-          }
-          const issues = this.platformIssues(record.contents)
-          if (!issues.length) continue
-          // Disable the skill and MCP entries too, keeping the package and its data for a newer host.
-          if (await this.setEnabledLocked(record, false)) changed = true
-          record.updateError = issues.join(' ')
-        }
-        if (changed) this.deps.file.save(file)
-        return (this.data = file)
+    this.loading ??= this.read().then(
+      (file) => {
+        this.data = file
+        this.tellLate()
+        return file
       },
       (error: unknown) => {
-        this.deps.log('warn', `Could not read the installed plugins: ${(error as Error).message}`)
-        return (this.data = emptyPluginsFile())
+        this.loading = null
+        if (!this.unread) {
+          this.deps.log('warn', `Could not read the installed plugins: ${(error as Error).message}`)
+        }
+        this.unread = true
+        throw new HostError('unavailable', t('plugins.listUnread'))
       },
     )
     return this.loading
+  }
+
+  private async read(): Promise<PluginsFile> {
+    const file = await this.deps.file.load()
+    const records = Object.values(file.plugins)
+    await readAllowances(records, (record) => this.packageDir(record))
+    let changed = false
+    for (const record of records) {
+      const platform = record.contents.platform
+      if (
+        platform &&
+        (platform.settings.length || platform.profiles.length) &&
+        !record.profileBindings
+      ) {
+        record.profileEpoch ??= randomUUID()
+        record.profileBindings = profileBindings(platform)
+        changed = true
+      }
+      const issues = this.platformIssues(record.contents)
+      if (!issues.length) continue
+      // Disable the skill and MCP entries too, keeping the package and its data for a newer host.
+      if (await this.setEnabledLocked(record, false)) changed = true
+      record.updateError = issues.join(' ')
+    }
+    // The host's own look at the recalls, before the first script starts, may be over by now.
+    if (this.unread && (await this.recalls.holdBack(records, (record) => this.touch(record)))) {
+      changed = true
+    }
+    if (changed) this.deps.file.save(file)
+    return file
   }
 }

@@ -90,6 +90,7 @@ import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor, type Listing } f
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
+import { PluginsUnread } from './parts'
 import {
   useInstalledPlugins,
   usePluginItemOff,
@@ -1222,6 +1223,17 @@ function HostInstalledView({
           <p className="mk5-intro">{t(`marketplace:v5.installed.intro.${subtab}`)}</p>
 
           {subtab === 'plugins' &&
+            installedPlugins === null &&
+            (pluginsError ? (
+              <div className="mk4-tab-empty">
+                <PluginsUnread error={pluginsError} />
+              </div>
+            ) : (
+              <SkeletonRows rows={4} />
+            ))}
+
+          {subtab === 'plugins' &&
+            (installedPlugins !== null || pluginsTabCount > 0) &&
             (pluginsTabCount === 0 ? (
               <div className="mk4-tab-empty">
                 <EmptyState

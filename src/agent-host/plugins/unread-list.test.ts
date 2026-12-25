@@ -1,0 +1,99 @@
+// A list of installed plugins that cannot be read says nothing about what is installed: nothing is
+// taken for uninstalled, nothing is written over it, and it is read again.
+
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LogFn } from '../storage'
+import { pluginRepos, pluginsOf, REVIEW_KIT, SHIP_KIT } from './sync-fixture'
+
+const LIST = path.join('state', 'kettu-plugins.json')
+const UNREAD = { code: 'unavailable' }
+
+let dir: string
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), 'yuyu-plugin-list-'))
+})
+
+afterEach(async () => {
+  vi.useRealTimers()
+  await rm(dir, { recursive: true, force: true })
+})
+
+const list = (): Promise<string> => readFile(path.join(dir, LIST), 'utf8')
+
+/** A computer with the review kit installed, whose host starts again. */
+async function restarted(options: { onChanged?: () => void; log?: LogFn } = {}) {
+  const repos = pluginRepos()
+  const before = pluginsOf(dir, repos)
+  const plugin = await before.install(REVIEW_KIT)
+  await before.plugins.flush()
+  return { plugin, repos, text: await list(), ...pluginsOf(dir, repos, options) }
+}
+
+describe('a list of plugins that cannot be read for now', () => {
+  it('gives no list, changes nothing and keeps the file as it is', async () => {
+    const { plugin, plugins, disk, install, text } = await restarted()
+    disk.fails = true
+    await expect(plugins.listForSync()).rejects.toMatchObject(UNREAD)
+    await expect(plugins.list()).rejects.toMatchObject(UNREAD)
+    await expect(install(SHIP_KIT)).rejects.toMatchObject(UNREAD)
+    await expect(plugins.setEnabled(plugin.id, false)).rejects.toMatchObject(UNREAD)
+    await expect(plugins.uninstall(plugin.id)).rejects.toMatchObject(UNREAD)
+    await expect(plugins.syncRemove(`github:${REVIEW_KIT}`)).rejects.toMatchObject(UNREAD)
+    await plugins.flush()
+    expect(await list()).toBe(text)
+    expect(existsSync(plugins.folderOf(plugin.id))).toBe(true)
+  })
+
+  it('works as before once it reads', async () => {
+    const { plugin, plugins, disk, install } = await restarted()
+    disk.fails = true
+    await expect(plugins.list()).rejects.toMatchObject(UNREAD)
+    disk.fails = false
+    expect((await plugins.listForSync()).map(({ id }) => id)).toEqual([plugin.id])
+    const other = await install(SHIP_KIT)
+    await plugins.flush()
+    expect(Object.keys(JSON.parse(await list()).plugins).sort()).toEqual(
+      [plugin.id, other.id].sort(),
+    )
+  })
+
+  it('is read again without being asked, and the host hears of the plugins then', async () => {
+    const onChanged = vi.fn()
+    const { plugin, plugins, disk } = await restarted({ onChanged })
+    disk.fails = true
+    await plugins.load().catch(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'] })
+    plugins.start()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(plugins.on(plugin.id)).toBe(false)
+    expect(onChanged).not.toHaveBeenCalled()
+    disk.fails = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    vi.useRealTimers()
+    await vi.waitFor(() => expect(plugins.on(plugin.id)).toBe(true))
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled())
+    plugins.stop()
+  })
+})
+
+describe('a list of plugins that is damaged or missing', () => {
+  it('sets a damaged one aside, and does not sync it as empty', async () => {
+    const { plugins } = await restarted()
+    await writeFile(path.join(dir, LIST), '{"version":1,"plugins":{')
+    expect(await plugins.list()).toEqual([])
+    await expect(plugins.listForSync()).rejects.toThrow()
+    const names = await readdir(path.join(dir, 'state'))
+    expect(names.filter((name) => name.includes('.corrupt-'))).toHaveLength(1)
+  })
+
+  it('is empty when there is no file', async () => {
+    const { plugins } = pluginsOf(dir, pluginRepos())
+    expect(await plugins.list()).toEqual([])
+    expect(await plugins.listForSync()).toEqual([])
+  })
+})

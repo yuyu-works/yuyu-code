@@ -2289,6 +2289,7 @@
     "recalled": "Yuyu Code recalled this plugin: {{reason}}",
     "noRestore": "Nothing waits to be restored for this plugin.",
     "notSaved": "The change couldn’t be saved, so the plugin is as it was before.",
+    "listUnread": "The list of installed plugins can’t be read right now. Try again later.",
     "noSetting": "This plugin has no setting {{key}} to set.",
     "setting": {
       "noFolder": "There’s no folder at {{path}}.",

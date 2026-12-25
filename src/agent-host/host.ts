@@ -2927,7 +2927,8 @@ export class AgentHost {
     })
     this.roles = new RolesService({
       userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('roles'),
+      // The user's own do not wait for a list of plugins that cannot be read, here and below.
+      plugins: () => this.plugins.resources('roles').catch(() => []),
       kept: () => ({
         skills: this.settings.marketplace.skills,
         mcp: this.settings.marketplace.mcp,
@@ -2937,7 +2938,7 @@ export class AgentHost {
     })
     this.commands = new CommandsService({
       userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('commands'),
+      plugins: () => this.plugins.resources('commands').catch(() => []),
       kept: () => ({
         skills: this.settings.marketplace.skills,
         mcp: this.settings.marketplace.mcp,
@@ -3098,7 +3099,7 @@ export class AgentHost {
       writers: this.artifactWriters,
       types: this.artifactTypes,
       templates: (this.pluginTemplates = new PluginTemplates({
-        resources: () => this.plugins.resources('templates'),
+        resources: () => this.plugins.resources('templates').catch(() => []),
         log,
       })),
       sessionTitle: (sessionId) => this.sessions.title(sessionId),
@@ -5876,7 +5877,8 @@ export class AgentHost {
       host.routines.load(),
       host.memory.load(),
       host.workflowLibrary.load(),
-      host.plugins.load(),
+      // It says so itself, reads the list again soon and tells of the plugins then.
+      host.plugins.load().catch(() => null),
       host.workflowSuggestions.load(),
       // Atomically consume update-resume.json before host:ready so a crash or restart can never
       // trigger post-update recovery more than once.
@@ -7822,7 +7824,7 @@ export class AgentHost {
       // As above.
     }
     const plugins = pluginCatalog(
-      (await this.plugins.list()).map((plugin) => ({
+      (await this.plugins.list().catch(() => [])).map((plugin) => ({
         ...plugin,
         contents: {
           ...plugin.contents,
@@ -8634,7 +8636,7 @@ export class AgentHost {
         } else if (external.length > 0) {
           for (const id of external) {
             void this.pluginDomains.changed(id, 'settings')
-            void this.plugins.secretChanged(id)
+            void this.plugins.secretChanged(id).catch(() => null)
           }
         }
       }
