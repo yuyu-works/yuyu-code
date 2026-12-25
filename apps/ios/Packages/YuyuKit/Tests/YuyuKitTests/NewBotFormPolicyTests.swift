@@ -290,4 +290,29 @@ struct NewBotFormPolicyTests {
     #expect(!newBot.contains("let expectedHome = home"))
     #expect(newBot.contains("app.host(pending.hostId)"))
   }
+
+  @Test func homeRowAndAlertBotNameSanitizeEmbeddedNewlinesAndBidiControls() throws {
+    let dirtyFrom = "Office\nFake\u{202E}Mac"
+    let dirtyTo = "Linux\r\n\u{202E}Box"
+    let switched = NewBotFormPolicy.reconcileHome(
+      currentHomeId: "host-a",
+      lastKnownHomeName: dirtyFrom,
+      initialHostId: "host-a",
+      hosts: [NewBotHostChoice(id: "host-b", name: dirtyTo, online: true)]
+    )
+    let notice = try #require(switched.notice)
+    #expect(!notice.fromName.contains("\n"))
+    #expect(!notice.fromName.contains("\u{202E}"))
+    #expect(!notice.toName.contains("\n"))
+    #expect(!notice.toName.contains("\u{202E}"))
+
+    let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
+    // Full-access alert message must sanitize Bot name with VisibleText.singleLine.
+    #expect(newBot.contains("VisibleText.singleLine(trimmedName)"))
+    // Home computer row and menu must sanitize displayName with VisibleText.singleLine.
+    #expect(newBot.contains("VisibleText.singleLine(host.displayName)"))
+    #expect(newBot.contains("VisibleText.singleLine(other.displayName)"))
+    #expect(!newBot.contains("value: host.displayName"))
+    #expect(!newBot.contains("Text(verbatim: host.displayName)"))
+  }
 }

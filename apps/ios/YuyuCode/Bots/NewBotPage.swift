@@ -224,8 +224,9 @@ struct NewBotPage: View {
       let placeName =
         targetHost.map { BotPlaces.dialogTarget(pending.grant, on: $0, app: app) }
         ?? VisibleText.singleLine(pending.grant.displayName)
+      let safeBotName = VisibleText.singleLine(trimmedName)
       Text(
-        "\(trimmedName.isEmpty ? String(localized: "It") : trimmedName) then edits files and runs commands in \(placeName) without asking."
+        "\(safeBotName.isEmpty ? String(localized: "It") : safeBotName) then edits files and runs commands in \(placeName) without asking."
       )
     }
     .failureAlert($failure)
@@ -401,11 +402,13 @@ struct NewBotPage: View {
 
   @ViewBuilder private func homeRow(_ host: HostModel) -> some View {
     let art = AnyView(HostIcon(host.info, size: 20).foregroundStyle(Palette.iconInk))
+    let hostLabel = VisibleText.singleLine(host.displayName)
     if app.hosts.count > 1 {
-      BotChoiceRow(title: Text("Home computer"), art: art, value: host.displayName) {
+      BotChoiceRow(title: Text("Home computer"), art: art, value: hostLabel) {
         app.hosts.map { other in
           .row(
-            other.displayName, art: HostIcon(other.info, size: 18).foregroundStyle(Palette.iconInk),
+            VisibleText.singleLine(other.displayName),
+            art: HostIcon(other.info, size: 18).foregroundStyle(Palette.iconInk),
             on: other.id == host.id, disabled: !other.state.isConnected
           ) {
             guard other.id != host.id else { return }
@@ -418,7 +421,7 @@ struct NewBotPage: View {
         art.frame(width: 20, height: 20).padding(.horizontal, 1)
         Text("Home computer").foregroundStyle(Palette.ink)
         Spacer(minLength: 12)
-        Text(verbatim: host.displayName).font(Typography.scaled(15, relativeTo: .subheadline))
+        Text(verbatim: hostLabel).font(Typography.scaled(15, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink3)
       }
     }

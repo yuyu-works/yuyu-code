@@ -600,3 +600,59 @@ test('HarmonyOS BotAddResourceSheet does not pre-verify added full-access grants
   assert.equal(authCalls.length, 2);
   assert.equal(createdCalls.length, 1);
 });
+
+test('HarmonyOS NewBot text and Home computer row sanitize embedded newlines and BiDi controls', () => {
+  const dirtyHostFrom = 'Office\nFake\u202EMac';
+  const dirtyHostTo = 'Linux\r\n\u202EBox';
+  const dirtyBot = 'Helper\nBot\u202E';
+  const dirtyTarget = 'Linux\nBox · /work\u202E';
+
+  for (const lang of ['zh-CN', 'en']) {
+    const sw = homeComputerSwitchedText(lang, dirtyHostFrom, dirtyHostTo);
+    assert.ok(!sw.includes('\n') && !sw.includes('\r') && !sw.includes('\u202E'), `homeComputerSwitchedText(${lang}) leaked newline/BiDi: ${JSON.stringify(sw)}`);
+
+    const grantMsg = reconfirmFullAccessGrantMessage(lang, dirtyBot, dirtyTarget);
+    assert.ok(!grantMsg.includes('\n') && !grantMsg.includes('\r') && !grantMsg.includes('\u202E'), `reconfirmFullAccessGrantMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(grantMsg)}`);
+
+    const chatMsg = reconfirmFullChatLevelMessage(lang, dirtyBot, dirtyHostTo);
+    assert.ok(!chatMsg.includes('\n') && !chatMsg.includes('\r') && !chatMsg.includes('\u202E'), `reconfirmFullChatLevelMessage(${lang}) leaked newline/BiDi: ${JSON.stringify(chatMsg)}`);
+  }
+
+  // Rendered Home computer row on NewBotPage (pick step, form step, offline banner, and HostMenu)
+  const { NewBotPage } = loadNewBotPage();
+  const store = makeStore(
+    [
+      { id: 'host-a', name: dirtyHostFrom, online: false },
+      { id: 'host-b', name: dirtyHostTo, online: true },
+    ],
+    {
+      'host-a': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-b': [{ id: 'claude-code', name: 'Claude Code' }],
+    },
+  );
+  const page = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: null,
+    setAsPersonal: false,
+    palette,
+    strings: { language: 'zh-CN' },
+    isDark: false,
+    topInset: 0,
+    bottomInset: 0,
+    onBack: () => {},
+    onCreated: () => {},
+    getUIContext: () => ({ showAlertDialog() {} }),
+  });
+
+  const pickText = textOn(page);
+  assert.ok(!pickText.includes('\u202E'), 'pick step home row leaked BiDi character');
+  assert.ok(!pickText.includes('Office\nFake'), 'pick step home row leaked raw newline');
+
+  page.step = 'form';
+  const formText = textOn(page);
+  assert.ok(!formText.includes('\u202E'), 'form step home row leaked BiDi character');
+  assert.ok(!formText.includes('Office\nFake'), 'form step home row leaked raw newline');
+  const hostLabels = controls(page).map((c) => c.label).join(' ');
+  assert.ok(!hostLabels.includes('\u202E') && !hostLabels.includes('Linux\r\n'), 'HostMenu leaked newline/BiDi');
+});

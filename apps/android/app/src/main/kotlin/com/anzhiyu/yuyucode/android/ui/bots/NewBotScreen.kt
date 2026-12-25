@@ -375,9 +375,11 @@ fun NewBotScreen(
                                     tint = colors.ink2,
                                 )
                                 Text(
-                                    text = hostState?.name ?: host.id,
+                                    text = formatNewBotHomeLabel(hostState?.name, host.id),
                                     style = YuyuType.rowTitle.copy(fontSize = 15.sp),
                                     color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (canSwitchHost) {
@@ -391,7 +393,18 @@ fun NewBotScreen(
                             ) {
                                 onlineHostPairs.forEach { (candidate, st) ->
                                     DropdownMenuItem(
-                                        text = { Text(st.name, style = YuyuType.facts, color = colors.ink) },
+                                        text = {
+                                            Text(
+                                                text = formatNewBotHomeLabel(
+                                                    st.name.ifBlank { candidate.knownHost.name },
+                                                    candidate.id,
+                                                ),
+                                                style = YuyuType.facts,
+                                                color = colors.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
                                         trailingIcon = if (candidate.id == host.id) {
                                             { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                                         } else null,

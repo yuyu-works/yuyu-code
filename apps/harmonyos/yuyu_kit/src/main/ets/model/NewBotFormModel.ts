@@ -1,4 +1,5 @@
 import { botGrantId, botGrantIsFullAccess } from './BotModelsV2';
+import { visibleInlineText } from './PermissionTarget';
 import type { BotChangeDecision } from './BotModels';
 import type { BotGrant } from './BotModelsV2';
 
@@ -74,7 +75,7 @@ export function reconcileNewBotHome(
           hostId: fallback.id,
           hostName: toName,
           switched: true,
-          notice: { fromName: initialHostId, toName },
+          notice: { fromName: visibleInlineText(initialHostId), toName: visibleInlineText(toName) },
         };
       }
       return { hostId: initialHostId, hostName: initialHostId, switched: false, notice: null };
@@ -100,7 +101,7 @@ export function reconcileNewBotHome(
       hostId: next.id,
       hostName: toName,
       switched: true,
-      notice: { fromName, toName },
+      notice: { fromName: visibleInlineText(fromName), toName: visibleInlineText(toName) },
     };
   }
 

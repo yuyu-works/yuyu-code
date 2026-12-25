@@ -21,6 +21,7 @@ import {
   sanitizeBotHandleInput,
   shouldSetCreatedBotAsPersonal,
   standardBotLimits,
+  visibleInlineText,
 } from '@yuyu/kit';
 import type {
   BotAvatar,
@@ -474,11 +475,15 @@ export struct NewBotPage {
     }
   }
 
+  private homeHostDisplayName(hostId: string): string {
+    return visibleInlineText(this.store.hostById(hostId)?.name ?? hostId);
+  }
+
   @Builder
   private HostMenu() {
     Menu() {
       ForEach(this.onlineHosts(), (h: HostSummary) => {
-        MenuItem({ content: (this.hostId === h.id ? '✓ ' : '') + h.name })
+        MenuItem({ content: (this.hostId === h.id ? '✓ ' : '') + visibleInlineText(h.name) })
           .onClick((): void => {
             this.selectHomeHost(h);
           });
@@ -608,7 +613,7 @@ export struct NewBotPage {
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
-                Text(this.store.hostById(this.hostId)?.name ?? this.hostId)
+                Text(this.homeHostDisplayName(this.hostId))
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3);
                 YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
@@ -628,7 +633,7 @@ export struct NewBotPage {
                   YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.ink3 });
                   Text(botV2Strings(this.lang()).hostOfflineTitle.replace(
                     '{host}',
-                    this.store.hostById(this.hostId)?.name ?? this.hostId,
+                    this.homeHostDisplayName(this.hostId),
                   ))
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3)
@@ -835,7 +840,7 @@ export struct NewBotPage {
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
-                Text(this.store.hostById(this.hostId)?.name ?? this.hostId)
+                Text(this.homeHostDisplayName(this.hostId))
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3);
                 YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
@@ -907,7 +912,7 @@ export struct NewBotPage {
                 YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.ink3 });
                 Text(botV2Strings(this.lang()).hostOfflineTitle.replace(
                   '{host}',
-                  this.store.hostById(this.hostId)?.name ?? this.hostId,
+                  this.homeHostDisplayName(this.hostId),
                 ))
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3)

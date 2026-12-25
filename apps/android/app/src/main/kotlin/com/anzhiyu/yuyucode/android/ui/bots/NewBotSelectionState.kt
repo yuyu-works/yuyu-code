@@ -23,6 +23,9 @@ internal data class NewBotHomeSwitchedNotice(
     val toName: String,
 )
 
+internal fun formatNewBotHomeLabel(hostName: String?, hostId: String): String =
+    visibleRequestSingleLine(hostName?.takeIf { it.isNotBlank() } ?: hostId)
+
 internal object YuyuNewBotText {
     fun homeComputerSwitched(fromName: String, toName: String): String {
         val safeFrom = visibleRequestSingleLine(fromName)

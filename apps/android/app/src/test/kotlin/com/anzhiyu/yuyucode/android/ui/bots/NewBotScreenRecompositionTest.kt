@@ -519,4 +519,24 @@ class NewBotScreenRecompositionTest {
             assertTrue("confirmFullChatLevelAccess(expectedHostId)" in newBotSrc)
             assertTrue("confirmCurrentPendingGrant(expectedHostId, expectedGrantId)" in newBotSrc)
         }
+
+    @Test
+    fun `home computer row and notices sanitize embedded newlines and BiDi controls`() {
+        val dirtyFrom = "Office\nFake\u202EMac"
+        val dirtyTo = "Linux\r\n\u202EBox"
+
+        val label = formatNewBotHomeLabel(dirtyFrom, "host-a")
+        assertFalse('\n' in label || '\r' in label || '\u202E' in label, "home label must strip newlines and BiDi: $label")
+
+        YuyuStrings.currentLocale = "zh-CN"
+        val zhNotice = YuyuNewBotText.homeComputerSwitched(dirtyFrom, dirtyTo)
+        assertFalse('\n' in zhNotice || '\r' in zhNotice || '\u202E' in zhNotice)
+        val zhChat = YuyuNewBotText.fullChatLevelConfirmation(dirtyTo)
+        assertFalse('\n' in zhChat || '\r' in zhChat || '\u202E' in zhChat)
+
+        val newBotSrc = java.io.File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/NewBotScreen.kt").readText()
+        assertTrue("formatNewBotHomeLabel(" in newBotSrc, "NewBotScreen home computer row must sanitize host names")
+        assertFalse("text = hostState?.name ?: host.id" in newBotSrc, "raw host name must not render in Home computer row")
+        assertFalse("Text(st.name," in newBotSrc, "raw host name must not render in Home computer dropdown")
+    }
 }

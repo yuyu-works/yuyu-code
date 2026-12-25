@@ -1,38 +1,44 @@
 // Yuyu Code's own bilingual copy for NewBotPage notices and full-access re-confirmation.
 // Upstream sync replaces entry/src/main/ets/theme/*Strings.ets verbatim, so Yuyu-only copy lives here.
 
+import { visibleInlineText } from '@yuyu/kit';
+
 function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
 
-/** Notice shown when the selected home computer goes offline or disappears and another is picked. */
+/** Notice shown when the selected home computer disappears and another is picked. */
 export function homeComputerSwitchedText(language: string, fromName: string, toName: string): string {
+  const safeFrom = visibleInlineText(fromName);
+  const safeTo = visibleInlineText(toName);
   if (isZh(language)) {
-    return `「${fromName}」已不可用，安家的电脑已换为「${toName}」。`;
+    return `「${safeFrom}」已不可用，安家的电脑已换为「${safeTo}」。`;
   }
-  return `“${fromName}” is no longer available. Home computer switched to “${toName}”.`;
+  return `“${safeFrom}” is no longer available. Home computer switched to “${safeTo}”.`;
 }
 
 /** Re-confirmation dialog copy naming the newly selected home computer for a local full-access grant. */
 export function reconfirmFullAccessGrantMessage(language: string, botName: string, targetLabel: string): string {
-  const cleanBot = botName.trim();
+  const cleanBot = visibleInlineText(botName.trim());
+  const safeTarget = visibleInlineText(targetLabel);
   if (isZh(language)) {
     const subject = cleanBot.length > 0 ? `「${cleanBot}」` : '该 Bot';
-    return `${subject}将可以在「${targetLabel}」里直接编辑文件并运行命令，不再逐次确认。`;
+    return `${subject}将可以在「${safeTarget}」里直接编辑文件并运行命令，不再逐次确认。`;
   }
   const subject = cleanBot.length > 0 ? cleanBot : 'This Bot';
-  return `${subject} will be able to edit files and run commands in “${targetLabel}” without asking each step.`;
+  return `${subject} will be able to edit files and run commands in “${safeTarget}” without asking each step.`;
 }
 
 /** Re-confirmation dialog copy naming the newly selected home computer when default chat level is full access. */
 export function reconfirmFullChatLevelMessage(language: string, botName: string, computerName: string): string {
-  const cleanBot = botName.trim();
+  const cleanBot = visibleInlineText(botName.trim());
+  const safeComputer = visibleInlineText(computerName);
   if (isZh(language)) {
     const subject = cleanBot.length > 0 ? `「${cleanBot}」` : '该 Bot';
-    return `在「${computerName}」的对话里，${subject}将可以直接编辑文件并运行命令，不再逐次确认。`;
+    return `在「${safeComputer}」的对话里，${subject}将可以直接编辑文件并运行命令，不再逐次确认。`;
   }
   const subject = cleanBot.length > 0 ? cleanBot : 'this Bot';
-  return `In chats on “${computerName}”, ${subject} will be able to edit files and run commands without asking each step.`;
+  return `In chats on “${safeComputer}”, ${subject} will be able to edit files and run commands without asking each step.`;
 }
 
 /** Biometric / device-lock verification prompt title when granting full access on NewBotPage. */
