@@ -350,4 +350,41 @@ class BareTexFencerTest {
         assertEquals("$expected\n\n", liveState.settledOutput)
         assertTrue(elapsedMs < 5_000L, "expected linear scan under 5000ms, took ${elapsedMs}ms")
     }
+
+    @Test
+    fun `validator inspects math font args requires two args on textcolor and rejects unescaped hash`() {
+        val rejected = listOf(
+            """\mathbf{\notareal{x}} = \frac{a}{b}""",
+            """\mathrm{\frac{a}} = b""",
+            """\mathbf{\left( a} = \frac{b}{c}""",
+            """\textcolor{red} = \frac{a}{b}""",
+            """####### \frac{a}{b} = c""",
+            """\textcolor{red}{\notareal{x}} = \frac{a}{b}""",
+            """\textcolor{red}{\frac{a}} = b""",
+            """\mathbf{\left( a} \right) = \frac{b}{c}""",
+            """\text{price #1} + \frac{a}{b} = c""",
+        )
+        for (input in rejected) {
+            assertEquals(
+                input,
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "invalid TeX must stay plain text: $input",
+            )
+        }
+
+        val accepted = listOf(
+            """\mathbf{x} + \mathrm{d}x = \frac{a}{b}""",
+            """\textcolor{red}{\frac{a}{b}} = c""",
+            """\textcolor{#ff0000}{\frac{a}{b}} = c""",
+            """\text{price \#1} + \frac{a}{b} = c""",
+            """\operatorname*{arg\,min}_{x} \frac{a}{b} = c""",
+        )
+        for (input in accepted) {
+            assertEquals(
+                "$$\n$input\n$$",
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "valid TeX must still be wrapped: $input",
+            )
+        }
+    }
 }

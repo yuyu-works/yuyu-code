@@ -279,3 +279,39 @@ test('streaming safety, fail-closed validation, mid-text rewrite, and throwing v
   };
   assert.equal(kit.fenceBareMath('a = \\frac{b}{c},\\qquad d = \\sqrt{e}', false, throwingValidator), 'a = \\frac{b}{c},\\qquad d = \\sqrt{e}');
 });
+
+test('validator inspects math font args, requires two args on \\textcolor, and rejects unescaped #', () => {
+  const rejected = [
+    '\\mathbf{\\notareal{x}} = \\frac{a}{b}',
+    '\\mathrm{\\frac{a}} = b',
+    '\\mathbf{\\left( a} = \\frac{b}{c}',
+    '\\textcolor{red} = \\frac{a}{b}',
+    '####### \\frac{a}{b} = c',
+    '\\textcolor{red}{\\notareal{x}} = \\frac{a}{b}',
+    '\\textcolor{red}{\\frac{a}} = b',
+    '\\mathbf{\\left( a} \\right) = \\frac{b}{c}',
+    '\\text{price #1} + \\frac{a}{b} = c',
+  ];
+  for (const input of rejected) {
+    assert.equal(
+      kit.fenceBareMath(input, false, kit.validateBareDisplayTex),
+      input,
+      `invalid TeX must stay plain text: ${input}`,
+    );
+  }
+
+  const accepted = [
+    '\\mathbf{x} + \\mathrm{d}x = \\frac{a}{b}',
+    '\\textcolor{red}{\\frac{a}{b}} = c',
+    '\\textcolor{#ff0000}{\\frac{a}{b}} = c',
+    '\\text{price \\#1} + \\frac{a}{b} = c',
+    '\\operatorname*{arg\\,min}_{x} \\frac{a}{b} = c',
+  ];
+  for (const input of accepted) {
+    assert.equal(
+      kit.fenceBareMath(input, false, kit.validateBareDisplayTex),
+      `$$\n${input}\n$$`,
+      `valid TeX must still be wrapped: ${input}`,
+    );
+  }
+});

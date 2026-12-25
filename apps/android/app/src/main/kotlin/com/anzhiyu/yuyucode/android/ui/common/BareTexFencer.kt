@@ -96,6 +96,11 @@ internal object BareTexFencer {
         "tag", "color", "textcolor",
     )
 
+    private val PLAIN_TEXT_ARG_COMMANDS = setOf(
+        "text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal",
+        "mbox", "hbox", "tag",
+    )
+
     private val STRUCTURAL_MATH_COMMANDS = setOf(
         "frac", "dfrac", "tfrac", "cfrac", "sqrt", "binom", "dbinom", "tbinom", "choose",
         "sum", "prod", "coprod", "int", "iint", "iiint", "oint", "oiint",
@@ -193,6 +198,8 @@ internal object BareTexFencer {
         "vec", "overrightarrow", "overleftarrow", "dot", "ddot", "dddot",
         "overbrace", "underbrace", "boxed", "cancel", "bcancel", "xcancel", "substack",
         "phantom", "vphantom", "hphantom",
+        "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
+        "boldsymbol", "bm", "operatorname",
     )
 
     private val DELIMITER_COMMANDS = setOf(
@@ -321,6 +328,20 @@ internal object BareTexFencer {
             ) {
                 return true
             }
+        }
+        return false
+    }
+
+    private fun hasUnescapedHash(text: String, start: Int, end: Int): Boolean {
+        var i = start
+        while (i < end) {
+            val ch = text[i]
+            if (ch == '\\') {
+                i += 2
+                continue
+            }
+            if (ch == '#') return true
+            i += 1
         }
         return false
     }
@@ -497,7 +518,7 @@ internal object BareTexFencer {
         if (inspectEnvironments(trimmed) == EnvState.INVALID) return false
 
         var braceDepth = 0
-        var leftRightDepth = 0
+        val leftRightBraceDepths = ArrayList<Int>()
         var i = 0
         while (i < trimmed.length) {
             val ch = trimmed[i]
@@ -507,11 +528,15 @@ internal object BareTexFencer {
                 continue
             }
             if (ch == '}') {
+                if (leftRightBraceDepths.isNotEmpty() && leftRightBraceDepths[leftRightBraceDepths.lastIndex] == braceDepth) {
+                    return false
+                }
                 braceDepth -= 1
                 if (braceDepth < 0) return false
                 i += 1
                 continue
             }
+            if (ch == '#') return false
             if (ch == '\\') {
                 if (i + 1 >= trimmed.length) return false
                 if (!isAsciiLetter(trimmed[i + 1])) {
@@ -527,15 +552,17 @@ internal object BareTexFencer {
                 if (cmd == "left") {
                     val delimEnd = readDelimiterEnd(trimmed, i)
                     if (delimEnd == -1) return false
-                    leftRightDepth += 1
+                    leftRightBraceDepths.add(braceDepth)
                     i = delimEnd
                     continue
                 }
                 if (cmd == "right") {
                     val delimEnd = readDelimiterEnd(trimmed, i)
                     if (delimEnd == -1) return false
-                    leftRightDepth -= 1
-                    if (leftRightDepth < 0) return false
+                    if (leftRightBraceDepths.isEmpty() || leftRightBraceDepths[leftRightBraceDepths.lastIndex] != braceDepth) {
+                        return false
+                    }
+                    leftRightBraceDepths.removeAt(leftRightBraceDepths.lastIndex)
                     i = delimEnd
                     continue
                 }
@@ -554,17 +581,45 @@ internal object BareTexFencer {
                     }
                     continue
                 }
-                if (cmd in TEXT_ARG_COMMANDS) {
-                    if ((cmd == "operatorname" || cmd == "tag") && i < trimmed.length && trimmed[i] == '*') i++
+                if (cmd in PLAIN_TEXT_ARG_COMMANDS) {
+                    if (cmd == "tag" && i < trimmed.length && trimmed[i] == '*') i++
                     var scan = i
                     while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
                     if (scan < trimmed.length && trimmed[scan] == '{') {
                         val closeArg = skipBalancedBraces(trimmed, scan)
                         if (closeArg == -1) return false
+                        if (hasUnescapedHash(trimmed, scan + 1, closeArg - 1)) return false
                         i = closeArg
                         continue
                     }
-                    if (readTexArgEnd(trimmed, i) == -1) return false
+                    if (scan >= trimmed.length || trimmed[scan] == '#') return false
+                    val argEnd = readTexArgEnd(trimmed, scan)
+                    if (argEnd == -1) return false
+                    i = argEnd
+                    continue
+                }
+                if (cmd == "color") {
+                    var scan = i
+                    while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
+                    val colorEnd = skipBalancedBraces(trimmed, scan)
+                    if (colorEnd == -1) return false
+                    i = colorEnd
+                    continue
+                }
+                if (cmd == "textcolor") {
+                    var scan = i
+                    while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
+                    val colorEnd = skipBalancedBraces(trimmed, scan)
+                    if (colorEnd == -1) return false
+                    var bodyStart = colorEnd
+                    while (
+                        bodyStart < trimmed.length &&
+                        (trimmed[bodyStart] == ' ' || trimmed[bodyStart] == '\t' || trimmed[bodyStart] == '\n' || trimmed[bodyStart] == '\r')
+                    ) {
+                        bodyStart++
+                    }
+                    if (skipBalancedBraces(trimmed, bodyStart) == -1) return false
+                    i = bodyStart
                     continue
                 }
                 if (cmd in TWO_ARG_COMMANDS) {
@@ -579,6 +634,7 @@ internal object BareTexFencer {
                     continue
                 }
                 if (cmd in ONE_ARG_COMMANDS) {
+                    if (cmd == "operatorname" && i < trimmed.length && trimmed[i] == '*') i++
                     var scan = i
                     if (cmd == "sqrt") {
                         scan = skipOptionalBracketArg(trimmed, scan)
@@ -592,7 +648,7 @@ internal object BareTexFencer {
             i += 1
         }
 
-        return braceDepth == 0 && leftRightDepth == 0
+        return braceDepth == 0 && leftRightBraceDepths.isEmpty()
     }
 
     /**

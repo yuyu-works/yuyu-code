@@ -94,6 +94,11 @@ public enum BareTex {
     "tag", "color", "textcolor",
   ]
 
+  private static let plainTextArgCommands: Set<String> = [
+    "text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal",
+    "mbox", "hbox", "tag",
+  ]
+
   private static let structuralMathCommands: Set<String> = [
     "frac", "dfrac", "tfrac", "cfrac", "sqrt", "binom", "dbinom", "tbinom", "choose",
     "sum", "prod", "coprod", "int", "iint", "iiint", "oint", "oiint",
@@ -191,6 +196,8 @@ public enum BareTex {
     "vec", "overrightarrow", "overleftarrow", "dot", "ddot", "dddot",
     "overbrace", "underbrace", "boxed", "cancel", "bcancel", "xcancel", "substack",
     "phantom", "vphantom", "hphantom",
+    "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
+    "boldsymbol", "bm", "operatorname",
   ]
 
   private static let delimiterCommands: Set<String> = [
@@ -335,6 +342,20 @@ public enum BareTex {
       {
         return true
       }
+    }
+    return false
+  }
+
+  private static func hasUnescapedHash(_ scalars: [Unicode.Scalar], start: Int, end: Int) -> Bool {
+    var i = start
+    while i < end {
+      let ch = scalars[i]
+      if ch == "\\" {
+        i += 2
+        continue
+      }
+      if ch == "#" { return true }
+      i += 1
     }
     return false
   }
@@ -523,7 +544,7 @@ public enum BareTex {
 
     let scalars = Array(trimmed.unicodeScalars)
     var braceDepth = 0
-    var leftRightDepth = 0
+    var leftRightBraceDepths: [Int] = []
     var i = 0
     while i < scalars.count {
       let ch = scalars[i]
@@ -533,11 +554,13 @@ public enum BareTex {
         continue
       }
       if ch == "}" {
+        if leftRightBraceDepths.last == braceDepth { return false }
         braceDepth -= 1
         if braceDepth < 0 { return false }
         i += 1
         continue
       }
+      if ch == "#" { return false }
       if ch == "\\" {
         guard i + 1 < scalars.count else { return false }
         if !isAsciiLetter(scalars[i + 1]) {
@@ -553,15 +576,15 @@ public enum BareTex {
         if cmd == "left" {
           let delimEnd = readDelimiterEnd(scalars, start: i)
           if delimEnd == -1 { return false }
-          leftRightDepth += 1
+          leftRightBraceDepths.append(braceDepth)
           i = delimEnd
           continue
         }
         if cmd == "right" {
           let delimEnd = readDelimiterEnd(scalars, start: i)
           if delimEnd == -1 { return false }
-          leftRightDepth -= 1
-          if leftRightDepth < 0 { return false }
+          guard leftRightBraceDepths.last == braceDepth else { return false }
+          leftRightBraceDepths.removeLast()
           i = delimEnd
           continue
         }
@@ -581,17 +604,45 @@ public enum BareTex {
           }
           continue
         }
-        if textArgCommands.contains(cmd) {
-          if (cmd == "operatorname" || cmd == "tag") && i < scalars.count && scalars[i] == "*" { i += 1 }
+        if plainTextArgCommands.contains(cmd) {
+          if cmd == "tag" && i < scalars.count && scalars[i] == "*" { i += 1 }
           var scan = i
           while scan < scalars.count && (scalars[scan] == " " || scalars[scan] == "\t") { scan += 1 }
           if scan < scalars.count && scalars[scan] == "{" {
             let closeArg = skipBalancedBraces(scalars, start: scan)
             if closeArg == -1 { return false }
+            if hasUnescapedHash(scalars, start: scan + 1, end: closeArg - 1) { return false }
             i = closeArg
             continue
           }
-          if readTexArgEnd(scalars, start: i) == -1 { return false }
+          if scan >= scalars.count || scalars[scan] == "#" { return false }
+          let argEnd = readTexArgEnd(scalars, start: scan)
+          if argEnd == -1 { return false }
+          i = argEnd
+          continue
+        }
+        if cmd == "color" {
+          var scan = i
+          while scan < scalars.count && (scalars[scan] == " " || scalars[scan] == "\t") { scan += 1 }
+          let colorEnd = skipBalancedBraces(scalars, start: scan)
+          if colorEnd == -1 { return false }
+          i = colorEnd
+          continue
+        }
+        if cmd == "textcolor" {
+          var scan = i
+          while scan < scalars.count && (scalars[scan] == " " || scalars[scan] == "\t") { scan += 1 }
+          let colorEnd = skipBalancedBraces(scalars, start: scan)
+          if colorEnd == -1 { return false }
+          var bodyStart = colorEnd
+          while bodyStart < scalars.count
+            && (scalars[bodyStart] == " " || scalars[bodyStart] == "\t" || scalars[bodyStart] == "\n"
+              || scalars[bodyStart] == "\r")
+          {
+            bodyStart += 1
+          }
+          if skipBalancedBraces(scalars, start: bodyStart) == -1 { return false }
+          i = bodyStart
           continue
         }
         if twoArgCommands.contains(cmd) {
@@ -606,6 +657,7 @@ public enum BareTex {
           continue
         }
         if oneArgCommands.contains(cmd) {
+          if cmd == "operatorname" && i < scalars.count && scalars[i] == "*" { i += 1 }
           var scan = i
           if cmd == "sqrt" {
             scan = skipOptionalBracketArg(scalars, start: scan)
@@ -619,7 +671,7 @@ public enum BareTex {
       i += 1
     }
 
-    return braceDepth == 0 && leftRightDepth == 0
+    return braceDepth == 0 && leftRightBraceDepths.isEmpty
   }
 
   /// Returns whether a standalone Markdown paragraph satisfies high-confidence multi-signal

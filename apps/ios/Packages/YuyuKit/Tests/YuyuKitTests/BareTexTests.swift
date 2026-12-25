@@ -307,4 +307,32 @@ struct BareTexTests {
     #expect(liveState.settledOutput == expected + "\n\n")
     #expect(elapsed < 5.0)
   }
+
+  @Test func validatorInspectsMathFontArgsTextcolorAndUnescapedHash() {
+    let rejected = [
+      #"\mathbf{\notareal{x}} = \frac{a}{b}"#,
+      #"\mathrm{\frac{a}} = b"#,
+      #"\mathbf{\left( a} = \frac{b}{c}"#,
+      #"\textcolor{red} = \frac{a}{b}"#,
+      #"####### \frac{a}{b} = c"#,
+      #"\textcolor{red}{\notareal{x}} = \frac{a}{b}"#,
+      #"\textcolor{red}{\frac{a}} = b"#,
+      #"\mathbf{\left( a} \right) = \frac{b}{c}"#,
+      #"\text{price #1} + \frac{a}{b} = c"#,
+    ]
+    for input in rejected {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input)
+    }
+
+    let accepted = [
+      #"\mathbf{x} + \mathrm{d}x = \frac{a}{b}"#,
+      #"\textcolor{red}{\frac{a}{b}} = c"#,
+      #"\textcolor{#ff0000}{\frac{a}{b}} = c"#,
+      #"\text{price \#1} + \frac{a}{b} = c"#,
+      #"\operatorname*{arg\,min}_{x} \frac{a}{b} = c"#,
+    ]
+    for input in accepted {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$")
+    }
+  }
 }
