@@ -45,6 +45,21 @@ const NO_RIGHTS = PLATFORM === 'win32' || process.getuid?.() === 0
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', args, { cwd, env: ENV, encoding: 'utf8', stdio: 'pipe' }).trim()
 
+/** Runs git with a clock from before everything else here. */
+const gitLongAgo = (cwd: string, ...args: string[]): string => {
+  const env = { ...ENV, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' }
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' }).trim()
+}
+
+/** Whether the repository with that `.git` folder still has the commit. */
+const hasCommit = (gitDir: string, oid: string): boolean => {
+  try {
+    return git(gitDir, '--git-dir=.', '--work-tree=.', 'cat-file', '-t', oid) === 'commit'
+  } catch {
+    return false
+  }
+}
+
 async function commit(cwd: string, file: string, text = `${file}\n`): Promise<void> {
   await writeFile(path.join(cwd, file), text)
   git(cwd, 'add', file)
@@ -174,24 +189,45 @@ const clone = (work: Work, name: string, ...options: string[]): string => {
   return path.join(work.inside, name)
 }
 
-async function addSubmodule(work: Work, pushed: boolean, commitWork = true): Promise<string> {
-  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'modules/part')
-  const part = path.join(work.at, 'modules/part')
-  if (!commitWork) return part
+/** Adds a submodule `part` to `folder`, with a commit on a branch of its own that is not pushed. */
+async function addPart(folder: string, origin: string): Promise<string> {
+  git(folder, 'submodule', '--quiet', 'add', origin, 'part')
+  git(folder, 'commit', '-q', '-m', 'add part')
+  const part = path.join(folder, 'part')
   git(part, 'switch', '-q', '-c', 'topic')
   await commit(part, 'new.txt')
-  if (pushed) git(part, 'push', '-q', 'origin', 'HEAD:refs/heads/topic')
+  git(folder, 'commit', '-q', '-a', '-m', 'move part')
   return part
 }
 
-async function addSettledSubmodule(work: Work, pushed: boolean): Promise<string> {
-  const part = await addSubmodule(work, pushed, pushed)
-  git(work.at, 'add', '.gitmodules', 'modules/part')
-  git(work.at, 'commit', '-q', '-m', 'add submodule')
-  const owner = work.record.repositories?.at(-1)?.repo ?? work.project
-  git(owner, 'merge', '-q', '--no-ff', '--no-edit', work.record.branch)
-  return part
-}
+/** Where a worktree has the repository of its submodule, also once the submodule's folder is gone. */
+const partGitDir = (folder: string): string =>
+  path.join(git(folder, 'rev-parse', '--absolute-git-dir'), 'modules', 'part')
+
+/** Ways a submodule loses its folder that leave the worktree without a change. */
+const DROP_PART: [string, (at: string) => Promise<void> | void][] = [
+  [
+    'removed',
+    (at) => {
+      git(at, 'rm', '-q', 'part')
+      git(at, 'commit', '-q', '-m', 'drop part')
+    },
+  ],
+  [
+    // A tracked `part/HEAD` is also what tells a repository that the project keeps as a fixture.
+    'replaced by plain files',
+    async (at) => {
+      git(at, 'rm', '-q', 'part')
+      await mkdir(path.join(at, 'part'))
+      await commit(at, path.join('part', 'HEAD'))
+    },
+  ],
+  ['deinitialized', (at) => git(at, 'submodule', '--quiet', 'deinit', 'part')],
+  [
+    'left on another branch',
+    (at) => git(at, '-c', 'submodule.recurse=true', 'switch', '-q', '-c', 'without', 'HEAD~2'),
+  ],
+]
 
 /** Pushes a commit from a clone outside of the worktree. */
 async function pushFromElsewhere(work: Work, to: string): Promise<void> {
@@ -201,10 +237,15 @@ async function pushFromElsewhere(work: Work, to: string): Promise<void> {
   git(folder, 'push', '-q', to, 'main')
 }
 
+/** A commit that the remote has on none of its branches. */
+function commitOffBranch(origin: string): string {
+  const tree = git(origin, 'rev-parse', 'main^{tree}')
+  return gitLongAgo(origin, 'commit-tree', tree, '-p', 'main', '-m', 'release')
+}
+
 /** A tag that is on none of the remote's branches, as releases have them. */
 function tagOffBranch(origin: string): void {
-  const tree = git(origin, 'rev-parse', 'main^{tree}')
-  git(origin, 'tag', 'v1', git(origin, 'commit-tree', tree, '-p', 'main', '-m', 'release'))
+  git(origin, 'tag', 'v1', commitOffBranch(origin))
 }
 
 /** Puts something in the worktree, and tells the folder it is in. */
@@ -213,13 +254,8 @@ type Put = (work: Work) => Promise<string> | string
 /** A clone with a submodule that has a commit which is on a branch of its own, and not pushed. */
 async function cloneWithPart(work: Work): Promise<string> {
   const folder = clone(work, 'copy')
-  git(folder, 'submodule', '--quiet', 'add', work.origin, 'part')
-  git(folder, 'commit', '-q', '-m', 'add part')
-  const part = path.join(folder, 'part')
-  git(part, 'switch', '-q', '-c', 'topic')
-  await commit(part, 'new.txt')
+  await addPart(folder, work.origin)
   // The clone has nothing to lose, and even names that commit in what it pushed.
-  git(folder, 'commit', '-q', '-a', '-m', 'move part')
   git(folder, 'push', '-q', 'origin', 'HEAD:refs/heads/with-part')
   return folder
 }
@@ -323,6 +359,29 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
       await appendFile(path.join(folder, 'a.txt'), 'only here\n')
       git(folder, 'tag', 'before-cleanup', git(folder, 'stash', 'create'))
       git(folder, 'checkout', '-q', '--', 'a.txt')
+      return folder
+    },
+  ],
+  [
+    'a clone at a commit made in a worktree of it that is gone',
+    'unpushed',
+    async (work) => {
+      const folder = clone(work, 'copy')
+      const beside = path.join(dir, `beside-${made}`)
+      git(folder, 'worktree', 'add', '-q', '--detach', beside)
+      await commit(beside, 'new.txt')
+      git(folder, 'checkout', '-q', git(beside, 'rev-parse', 'HEAD'))
+      git(folder, 'worktree', 'remove', beside)
+      return folder
+    },
+  ],
+  [
+    'a clone with a commit on no branch that has an old date',
+    'unpushed',
+    (work) => {
+      const folder = clone(work, 'copy')
+      git(folder, 'switch', '-q', '--detach')
+      gitLongAgo(folder, 'commit', '-q', '--allow-empty', '-m', 'only here')
       return folder
     },
   ],
@@ -438,6 +497,26 @@ const ELSEWHERE_TOO: [string, Put][] = [
       const from = `file://${work.origin}`
       git(work.inside, 'clone', '-q', '--depth', '1', '--branch', 'v1', from, 'copy')
       return path.join(work.inside, 'copy')
+    },
+  ],
+  [
+    // As the one a submodule is pinned to may be.
+    'a clone at a commit that no branch there has',
+    (work) => {
+      const folder = clone(work, 'copy')
+      const pin = commitOffBranch(work.origin)
+      git(folder, 'fetch', '-q', 'origin', pin)
+      git(folder, 'checkout', '-q', pin)
+      return folder
+    },
+  ],
+  [
+    // So is the commit in its submodule, which is not pushed.
+    'a clone whose .git folder is elsewhere',
+    async (work) => {
+      const folder = clone(work, 'copy', '--separate-git-dir', path.join(dir, `beside-${made}`))
+      await addPart(folder, work.origin)
+      return folder
     },
   ],
   [
@@ -565,49 +644,74 @@ describe.each(REPOSITORIES)('a worktree of %s that nobody asked to remove', (_na
     await expectWhole(work)
   })
 
+  /** The clean-up stops for `found`, and the submodule's repository keeps its commit. */
+  const expectCommitStays = async (work: Work, gitDir: string, only: string, found: object) => {
+    const removal = cleanUpHidden(work)
+    await removal.catch(() => {})
+    // Git drops what it has of a worktree some time after its folder is gone.
+    git(work.record.repositories?.at(-1)?.repo ?? work.project, 'worktree', 'prune')
+    expect(hasCommit(gitDir, only)).toBe(true)
+    await expect(removal).rejects.toMatchObject({ code: 'conflict', found })
+    for (const folder of work.folders) expect(await isThere(path.join(folder, 'a.txt'))).toBe(true)
+  }
+
   it('keeps an unpushed submodule commit with only the nested-work check', async () => {
     const work = await makeWork(names)
-    const folder = await addSubmodule(work, false)
-    git(work.at, 'add', '.gitmodules', 'modules/part')
-    git(work.at, 'commit', '-q', '-m', 'add submodule')
-    const owner = work.record.repositories?.at(-1)?.repo ?? work.project
-    git(owner, 'merge', '-q', '--no-ff', '--no-edit', work.record.branch)
-    await expect(cleanUpHidden(work)).rejects.toMatchObject({
-      code: 'conflict',
-      found: { path: folder, reason: 'unpushed' },
-    })
-    expect(await isThere(folder)).toBe(true)
-    expect(git(folder, 'branch', '--show-current')).toBe('topic')
+    const part = await addPart(work.at, work.origin)
+    // Git removes one with changes of its own by force, and what it has of submodules along.
+    await writeFile(path.join(work.at, 'more.txt'), 'more\n')
+    const found = { path: part, reason: 'unpushed' }
+    await expectCommitStays(work, partGitDir(work.at), git(part, 'rev-parse', 'HEAD'), found)
   })
 
-  it.each([false, true])(
-    'removes a clean submodule with only the nested-work check',
-    async (pushed) => {
-      const work = await makeWork(names)
-      await addSettledSubmodule(work, pushed)
-      expect(await cleanUpHidden(work)).toEqual({ branchDeleted: true })
-      expect(await isThere(work.record.path)).toBe(false)
-    },
-  )
+  it.each(DROP_PART)('keeps such a commit after the submodule was %s', async (_how, drop) => {
+    const work = await makeWork(names)
+    const part = await addPart(work.at, work.origin)
+    const only = git(part, 'rev-parse', 'HEAD')
+    const gitDir = partGitDir(work.at)
+    await drop(work.at)
+    expect(await isThere(path.join(part, '.git'))).toBe(false)
+    const found = { path: gitDir, reason: 'unpushed' }
+    const more = path.join(work.at, 'more.txt')
+    await writeFile(more, 'more\n')
+    await expectCommitStays(work, gitDir, only, found)
+    await rm(more)
+    await expectCommitStays(work, gitDir, only, found)
+  })
+
+  it('keeps such a commit in a submodule of a worktree inside', async () => {
+    const work = await makeWork(names)
+    const nested = path.join(work.inside, 'nested')
+    git(work.at, 'worktree', 'add', '-q', '-b', 'nested', nested)
+    const part = await addPart(nested, work.origin)
+    const found = { path: part, reason: 'unpushed' }
+    await expectCommitStays(work, partGitDir(nested), git(part, 'rev-parse', 'HEAD'), found)
+  })
 
   it.each([
-    { withSubmodule: false, description: 'without submodules' },
-    { withSubmodule: true, description: 'with a clean submodule' },
-  ])('keeps a file written during inspection $description', async ({ withSubmodule }) => {
+    ['came with it', false],
+    ['is pushed', true],
+  ])('stays when all in its submodule %s, since git refuses', async (_what, moved) => {
+    const work = await makeWork(names)
+    const part = path.join(work.at, 'part')
+    if (moved) {
+      await addPart(work.at, work.origin)
+      git(part, 'push', '-q', 'origin', 'topic')
+    } else {
+      git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+      git(work.at, 'commit', '-q', '-m', 'add part')
+    }
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'git_error' })
+    expect(await isThere(path.join(part, 'a.txt'))).toBe(true)
+    expect(git(work.at, 'branch', '--show-current')).toBe(work.record.branch)
+  })
+
+  it('keeps a file written during inspection', async () => {
     const { manager, arm } = createLateFileWorktrees()
     const work = await makeWork(names, manager)
-    if (withSubmodule) await addSettledSubmodule(work, false)
     arm(work.at)
-
-    const expected = await manager.inspect(work.project, work.record)
-    const removal = manager.remove(work.project, work.record, {
-      branch: 'delete',
-      expected,
-      checkHiddenWork: true,
-    })
-    await expect(removal).rejects.toMatchObject(withSubmodule ? { code: 'conflict' } : {})
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'git_error' })
     expect(await readFile(path.join(work.at, 'late-arrival.txt'), 'utf8')).toBe('keep me\n')
-    expect(await isThere(work.record.path)).toBe(true)
   })
 
   it('goes when it is a sparse checkout', async () => {

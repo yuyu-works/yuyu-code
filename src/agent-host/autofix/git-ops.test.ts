@@ -168,9 +168,11 @@ async function resolveCommonGitDir(workDir: string): Promise<string> {
   return realpath(path.resolve(workDir, raw))
 }
 
-async function makeSingleAutoFixSetup(tmp: string) {
+/** AutoFix's worktree of the pull request `feature`, to which `seed` may add something before. */
+async function makeSingleAutoFixSetup(tmp: string, seed?: (repoDir: string) => Promise<void>) {
   const repoDir = await initCommittedRepo(path.join(tmp, 'single'))
   const { bareDir, featureSha } = await setupBareOriginWithFeature(tmp, repoDir, 'feature')
+  await seed?.(repoDir)
   const wtRoot = path.join(tmp, 'wt-root')
   await mkdir(wtRoot, { recursive: true })
   const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
@@ -187,17 +189,52 @@ async function makeSingleAutoFixSetup(tmp: string) {
     env: async () => ({ ...process.env, ...GIT_ENV }),
     log: () => {},
   })
-  const prepared = await prepareAutoFixWorkspace({
-    exec,
-    worktrees,
-    projectPath: repoDir,
-    prNumber: 5,
-    headBranch: 'feature',
-    baseBranch: 'main',
-    hasActiveSiblingWrites: false,
-    platform: PLATFORM,
-  })
-  return { repoDir, bareDir, featureSha, wtRoot, exec, worktrees, prepared }
+  const prepare = () =>
+    prepareAutoFixWorkspace({
+      exec,
+      worktrees,
+      projectPath: repoDir,
+      prNumber: 5,
+      headBranch: 'feature',
+      baseBranch: 'main',
+      hasActiveSiblingWrites: false,
+      platform: PLATFORM,
+    })
+  const prepared = await prepare()
+  return { repoDir, bareDir, featureSha, wtRoot, exec, worktrees, prepare, prepared }
+}
+
+const runSubmodule = (cwd: string, ...args: string[]): string =>
+  runGit(cwd, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', ...args)
+
+/**
+ * Pins a submodule `part` of the pull request to a commit that a clone has on no branch: one behind
+ * the tip that a shallow clone gets, or one of a branch that was deleted since.
+ */
+async function pinSubmodule(repoDir: string, how: 'shallow' | 'deleted'): Promise<void> {
+  const library = await initCommittedRepo(path.join(path.dirname(repoDir), 'library'))
+  runGit(library, 'switch', '-q', '-c', 'pinned')
+  const args = ['commit', '-q', '--allow-empty', '-m', 'pinned']
+  // What a project is pinned to is older than its clones.
+  const env = { ...process.env, ...GIT_ENV, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' }
+  execFileSync('git', args, { cwd: library, env })
+  const pin = runGit(library, 'rev-parse', 'HEAD')
+  if (how === 'shallow') runGit(library, 'commit', '-q', '--allow-empty', '-m', 'newer')
+  runGit(library, 'switch', '-q', 'main')
+  if (how === 'shallow') runGit(library, 'merge', '-q', '--ff-only', 'pinned')
+  runGit(library, 'branch', '-q', '-D', 'pinned')
+
+  runGit(repoDir, 'switch', '-q', 'feature')
+  const setting = (name: string, value: string) =>
+    runGit(repoDir, 'config', '-f', '.gitmodules', `submodule.part.${name}`, value)
+  setting('path', 'part')
+  setting('url', `file://${library}`)
+  if (how === 'shallow') setting('shallow', 'true')
+  runGit(repoDir, 'add', '.gitmodules')
+  runGit(repoDir, 'update-index', '--add', '--cacheinfo', `160000,${pin},part`)
+  runGit(repoDir, 'commit', '-q', '-m', 'pin part')
+  runGit(repoDir, 'push', '-q', 'origin', 'feature')
+  runGit(repoDir, 'switch', '-q', 'main')
 }
 
 describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7596)', () => {
@@ -889,46 +926,162 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     }
   }, 15_000)
 
-  it('preserves enclosing repository dirt when a failed removal has lost its gitfile', async () => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-enclosing-dirt-'))
+  it('leaves the repository around a kept worktree alone once its gitfile is gone', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-enclosing-'))
     try {
-      const {
-        repoDir,
-        exec,
-        worktrees: baseWorktrees,
-        prepared,
-      } = await makeSingleAutoFixSetup(tmp)
       const outer = await initCommittedRepo(path.join(tmp, 'outer'))
-      await writeFile(path.join(outer, '.gitignore'), '.nested/\n')
-      runGit(outer, 'add', '.gitignore')
-      runGit(outer, 'commit', '-q', '-m', 'ignore nested worktrees')
+      const group = path.join(await realpath(tmp), 'group')
+      const apiRepo = await initCommittedRepo(path.join(group, 'api'))
+      const webRepo = await initCommittedRepo(path.join(group, 'web'))
+      const { featureSha } = await setupBareOriginWithFeature(tmp, apiRepo, 'feature')
+      const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
+      const manager = new WorktreeManager({
+        git: createWorktreeGit({ exec, platform: PLATFORM, homeDir: tmp }),
+        platform: PLATFORM,
+        root: () => path.join(outer, 'worktrees'),
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: [],
+          setup: null,
+          waitForSetup: false,
+        }),
+        env: async () => ({ ...process.env, ...GIT_ENV }),
+        projectRepositories: async () => ({
+          projectRoot: group,
+          repositories: [apiRepo, webRepo],
+        }),
+        log: () => {},
+      })
+      const record = await manager.create(apiRepo, {
+        base: 'origin/feature',
+        text: 'autofix pr-5 feature',
+      })
+      const workPath = record.repositories!.find((entry) => entry.repo === apiRepo)!.path
+      await writeFile(path.join(workPath, 'partial.txt'), 'partial attempt\n')
       await writeFile(path.join(outer, 'README.md'), 'outer user change\n')
-
-      const movedPath = path.join(outer, '.nested', 'autofix')
-      await mkdir(path.dirname(movedPath), { recursive: true })
-      runGit(repoDir, 'worktree', 'move', prepared.workPath, movedPath)
-      const moved = {
-        ...prepared,
-        workPath: movedPath,
-        worktreeRecord: { ...prepared.worktreeRecord!, path: movedPath },
-      }
-      let first = true
+      const kept: string[] = []
       const worktrees: AutoFixWorktrees = {
-        create: baseWorktrees.create.bind(baseWorktrees),
-        inspect: baseWorktrees.inspect.bind(baseWorktrees),
-        remove: async (projectPath, record, options) => {
-          if (first) {
-            first = false
-            await rm(path.join(movedPath, '.git'))
-            throw new Error('worktree removal stopped after gitfile removal')
-          }
-          return baseWorktrees.remove(projectPath, record, options)
+        create: manager.create.bind(manager),
+        inspect: manager.inspect.bind(manager),
+        remove: async (projectPath, target, options) => {
+          const removed = await manager.remove(projectPath, target, options)
+          kept.push(...(removed.kept ?? []).map((entry) => entry.path))
+          await rm(path.join(workPath, '.git'))
+          return removed
         },
       }
 
-      await cleanupAutoFixWorkspace(worktrees, moved, exec, PLATFORM)
+      await cleanupAutoFixWorkspace(
+        worktrees,
+        {
+          workPath,
+          projectPath: apiRepo,
+          isolated: true,
+          worktreeRecord: record,
+          headBranch: 'feature',
+          baseBranch: 'main',
+          baseSha: featureSha,
+        },
+        exec,
+        PLATFORM,
+      )
 
+      expect(kept).toEqual([workPath])
       expect(await readFile(path.join(outer, 'README.md'), 'utf8')).toBe('outer user change\n')
+      // Without its gitfile, this is one of that repository's files that are in no commit.
+      expect(await isThere(path.join(workPath, 'partial.txt'))).toBe(true)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it.each([
+    ['keeps', 'is not pushed', false],
+    ['drops', 'is pushed', true],
+  ])(
+    '%s a removed submodule whose commit %s',
+    async (_what, _how, pushed) => {
+      const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-submodule-gone-'))
+      try {
+        const { repoDir, wtRoot, exec, worktrees, prepared } = await makeSingleAutoFixSetup(tmp)
+        const library = await initCommittedRepo(path.join(tmp, 'library'))
+        const { workPath } = prepared
+        runSubmodule(workPath, 'add', library, 'part')
+        const part = path.join(workPath, 'part')
+        runGit(part, 'switch', '-q', '-c', 'topic')
+        runGit(part, 'commit', '-q', '--allow-empty', '-m', 'work in part')
+        if (pushed) runGit(part, 'push', '-q', 'origin', 'topic')
+        const work = runGit(part, 'rev-parse', 'HEAD')
+        const gitDir = runGit(part, 'rev-parse', '--absolute-git-dir')
+        runGit(workPath, 'add', 'part')
+        runGit(workPath, 'commit', '-q', '-m', 'add part')
+        runGit(workPath, 'rm', '-q', 'part')
+        runGit(workPath, 'commit', '-q', '-m', 'drop part')
+        expect(await isThere(part)).toBe(false)
+        await writeFile(path.join(workPath, 'partial.txt'), 'partial attempt\n')
+
+        await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+
+        if (pushed) {
+          expect(await readdir(wtRoot)).toEqual([])
+          expect(listLocalBranches(repoDir)).toEqual(['feature', 'main'])
+          return
+        }
+        expect(await isThere(gitDir)).toBe(true)
+        expect(runGit(gitDir, '--git-dir=.', '--work-tree=.', 'cat-file', '-t', work)).toBe(
+          'commit',
+        )
+        expect(await isThere(path.join(workPath, 'partial.txt'))).toBe(true)
+        expect(listLocalBranches(repoDir)).toContain(prepared.worktreeRecord!.branch)
+      } finally {
+        await rm(tmp, { recursive: true, force: true })
+      }
+    },
+    15_000,
+  )
+
+  it.each(['shallow', 'deleted'] as const)(
+    'leaves nothing of three failed rounds with a pinned submodule (%s)',
+    async (how) => {
+      const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-pinned-'))
+      try {
+        const setup = await makeSingleAutoFixSetup(tmp, (repoDir) => pinSubmodule(repoDir, how))
+        let { prepared } = setup
+        for (let round = 1; ; round++) {
+          runSubmodule(prepared.workPath, 'update', '--init')
+          const part = path.join(prepared.workPath, 'part')
+          expect(runGit(part, 'branch', '--remotes', '--contains', 'HEAD')).toBe('')
+          await writeFile(path.join(prepared.workPath, 'partial.txt'), 'partial attempt\n')
+          await cleanupAutoFixWorkspace(setup.worktrees, prepared, setup.exec, PLATFORM)
+          if (round === 3) break
+          prepared = await setup.prepare()
+        }
+        expect(await readdir(setup.wtRoot)).toEqual([])
+        expect(listLocalBranches(setup.repoDir)).toEqual(['feature', 'main'])
+      } finally {
+        await rm(tmp, { recursive: true, force: true })
+      }
+    },
+    30_000,
+  )
+
+  it('keeps a commit that is made in a pinned submodule and not pushed', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-pinned-work-'))
+    try {
+      const { repoDir, exec, worktrees, prepared } = await makeSingleAutoFixSetup(tmp, (project) =>
+        pinSubmodule(project, 'shallow'),
+      )
+      runSubmodule(prepared.workPath, 'update', '--init')
+      const part = path.join(prepared.workPath, 'part')
+      await writeFile(path.join(part, 'only-here.txt'), 'only here\n')
+      runGit(part, 'add', 'only-here.txt')
+      runGit(part, 'commit', '-q', '-m', 'work in part')
+
+      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+
+      expect(await isThere(path.join(part, 'only-here.txt'))).toBe(true)
+      expect(runGit(part, 'log', '-1', '--format=%s')).toBe('work in part')
+      expect(listLocalBranches(repoDir)).toContain(prepared.worktreeRecord!.branch)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
