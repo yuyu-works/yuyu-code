@@ -118,6 +118,7 @@ import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { ContextDrawer, ReviewContextChips } from './context-drawer'
 import { HomeAgentMessageBody, HomeEnlargedPick, HomeSentView } from './home-agent-message'
+import { createOverviewNoteSender } from './session-note-delivery'
 import {
   HomeBatchDetail,
   HomeBlockingEntryBody,
@@ -241,6 +242,32 @@ function categoryOfMessage(item: AgentInboxItem): ReviewCategory {
   return 'delivery'
 }
 
+function showNoteDeliveryFailure(
+  error: unknown,
+  retryNote: (() => Promise<void>) | null,
+  failureTitle: string,
+  retryLabel: string,
+  successTitle: string,
+): void {
+  const action = retryNote
+    ? {
+        label: retryLabel,
+        onClick: () => {
+          void retryNote().then(
+            () => toast(successTitle, undefined, { tone: 'success' }),
+            (nextError) =>
+              showNoteDeliveryFailure(nextError, retryNote, failureTitle, retryLabel, successTitle),
+          )
+        },
+      }
+    : undefined
+  toast(failureTitle, action, {
+    tone: 'warning',
+    description: errorMessage(error),
+    duration: Infinity,
+  })
+}
+
 export default function OverviewPage() {
   const { t, i18n } = useTranslation(['overview', 'yuyu'])
   const { t: ts } = useTranslation('sidebar')
@@ -329,6 +356,7 @@ export default function OverviewPage() {
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const holdEpochRef = useRef(0)
   const undoInFlightEpochRef = useRef<number | null>(null)
+  const undoNoteSendersRef = useRef(new Map<string, () => Promise<void>>())
   const archivingReportsRef = useRef(false)
   const mountedRef = useRef(true)
   const msgSentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1482,11 +1510,17 @@ export default function OverviewPage() {
       const prompt = t('inbox.answered.undoPrompt')
       const summary = await undoOverviewSessions(
         hold.targets,
-        (sessionId) =>
-          host('sessions.prompt', {
-            sessionId,
-            content: [{ type: 'text', text: prompt }],
-          }),
+        (sessionId) => {
+          const senderKey = `${epoch}:${sessionId}`
+          let sendNote = undoNoteSendersRef.current.get(senderKey)
+          if (!sendNote) {
+            sendNote = createOverviewNoteSender(sessionId, prompt, 'denied')
+            undoNoteSendersRef.current.set(senderKey, sendNote)
+          }
+          return sendNote().then(() => {
+            undoNoteSendersRef.current.delete(senderKey)
+          })
+        },
         errorMessage,
       )
       const nextHold = applyOverviewUndoResult(hold, summary)
@@ -2661,6 +2695,15 @@ export default function OverviewPage() {
                         onMarkActed={(hint, note) =>
                           markActed(selectedReview.item as InboxEntryItem, hint, note)
                         }
+                        onNoteDeliveryFailed={(error, retryNote) =>
+                          showNoteDeliveryFailure(
+                            error,
+                            retryNote,
+                            t('workbench.stage.noteSendFailed'),
+                            t('workbench.stage.noteRetry'),
+                            t('workbench.stage.noteRetrySent'),
+                          )
+                        }
                         onLater={() => void handleLaterSelected()}
                         onEnlarge={
                           selectedReview.item.entry.kind === 'decision'
@@ -2708,6 +2751,15 @@ export default function OverviewPage() {
                       onLater={() => void handleLaterSelected()}
                       onActed={(action, note) =>
                         handleBotDeliveryActed(selectedReview.request, action, note)
+                      }
+                      onNoteDeliveryFailed={(error, retryNote) =>
+                        showNoteDeliveryFailure(
+                          error,
+                          retryNote,
+                          t('workbench.stage.noteSendFailed'),
+                          t('workbench.stage.noteRetry'),
+                          t('workbench.stage.noteRetrySent'),
+                        )
                       }
                     />
                   ) : (

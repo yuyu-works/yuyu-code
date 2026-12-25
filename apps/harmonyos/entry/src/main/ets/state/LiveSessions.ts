@@ -3534,8 +3534,9 @@ export class LiveSessions {
     message: string,
     attachments: AttachmentRecord[] = [],
     refs: ContentRefItem[] = [],
+    requestId?: string,
   ): LiveSessionRequest {
-    return this.textRequest('sessions.queue', sessionId, message, attachments, refs);
+    return this.textRequest('sessions.queue', sessionId, message, attachments, refs, requestId);
   }
 
   rewindSession(
@@ -4291,11 +4292,12 @@ export class LiveSessions {
     message: string,
     attachments: AttachmentRecord[],
     refs: ContentRefItem[] = [],
+    requestId?: string,
   ): LiveSessionRequest {
     identifier(sessionId);
     const content = messageContent(message, attachments, refs);
     if (content.length === 0) throw new Error('Message text is empty');
-    return this.request(method, { sessionId, content });
+    return this.request(method, requestId === undefined ? { sessionId, content } : { sessionId, content, requestId });
   }
 
   // Clear pending requests on transport loss. Request IDs stay monotonic to reject late replies.
