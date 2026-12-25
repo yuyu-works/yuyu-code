@@ -546,6 +546,16 @@ public struct ContextList: Codable, Hashable, Sendable {
       self.detail = detail
       self.tokens = tokens
     }
+
+    /// Display title and optional detail for a context breakdown list row: built-in Yuyu Code tools
+    /// show their localized brand title and omit the redundant `kettu` server detail.
+    public func displayRow(listName: String) -> (name: String, detail: String?) {
+      let titled = YuyuBrand.toolTitle(name)
+      let isBuiltin = titled != name
+      let showsDetail = listName.caseInsensitiveCompare("skills") != .orderedSame && !isBuiltin
+      let shownDetail = showsDetail ? detail?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+      return (titled, shownDetail?.isEmpty == false ? detail : nil)
+    }
   }
 
   public var name: String
