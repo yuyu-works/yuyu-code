@@ -5060,7 +5060,7 @@ export class AcpConnection implements AgentConnection {
         this.subagents?.turnEnded(sessionId)
         this.agySwarm?.onPromptEnd(sessionId)
         // 同步占位后异步执行挂起的完全访问切换，避免重启进程阻塞 prompt() 退出与 cancel 收敛。
-        pendingSwitch = this.triggerSwitchPending(sessionId, { aborted })
+        pendingSwitch = this.triggerSwitchPending(sessionId)
         if (failed) {
           this.acpMetrics?.onPromptEnd(sessionId, 'error', null)
           this.logCancelTiming(sessionId, {
@@ -5286,6 +5286,7 @@ export class AcpConnection implements AgentConnection {
     toolCallId: string,
     task: { command: string; startedAt: number; taskId: string | null; logPath: string | null },
     commands: AgyCommands,
+    onSettled?: () => void,
   ): Promise<AgyTaskTranscriptCompletion | null> {
     const appDataDir =
       this.agyAppDataDirOf(sessionId) ??
@@ -5303,7 +5304,7 @@ export class AcpConnection implements AgentConnection {
         appDataDir,
       )
       if (discovered) {
-        commands.setResolvedLogPath(toolCallId, discovered)
+        if (commands.setResolvedLogPath(toolCallId, discovered)) onSettled?.()
         logPath = discovered
       }
     }
@@ -5350,7 +5351,15 @@ export class AcpConnection implements AgentConnection {
           if (rootGone) {
             for (const item of active) {
               const completed = options.checkTranscript
-                ? await this.resolveAgyTaskCompletion(sessionId, item.toolCallId, item, commands)
+                ? await this.resolveAgyTaskCompletion(
+                    sessionId,
+                    item.toolCallId,
+                    item,
+                    commands,
+                    () => {
+                      changed = true
+                    },
+                  )
                 : null
               if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
               if (
@@ -5384,7 +5393,15 @@ export class AcpConnection implements AgentConnection {
                 )
                 if (fallbackRoots.length > 0) continue
                 const completed = options.checkTranscript
-                  ? await this.resolveAgyTaskCompletion(sessionId, item.toolCallId, item, commands)
+                  ? await this.resolveAgyTaskCompletion(
+                      sessionId,
+                      item.toolCallId,
+                      item,
+                      commands,
+                      () => {
+                        changed = true
+                      },
+                    )
                   : null
                 if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
                 if (
@@ -5448,6 +5465,9 @@ export class AcpConnection implements AgentConnection {
             item.toolCallId,
             item,
             commands,
+            () => {
+              changed = true
+            },
           )
           if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
           if (!completed) continue
@@ -7630,9 +7650,9 @@ export class AcpConnection implements AgentConnection {
    * 同步在会话配置队列（及无前序阻塞时的重启态）占位后异步执行挂起的 agy 完全访问切换，
    * 确保不阻塞当前回合结束与取消收敛，同时兜底捕获异常防止产生 unhandledRejection。
    */
-  private triggerSwitchPending(sessionId: string, options: { aborted?: boolean } = {}): boolean {
+  private triggerSwitchPending(sessionId: string): boolean {
     if (!this.agyAccess.get(sessionId)?.pending) return false
-    void this.switchPending(sessionId, options).catch((error: unknown) => {
+    void this.switchPending(sessionId).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error)
       this.hooks.log(
         'warn',
@@ -7646,10 +7666,7 @@ export class AcpConnection implements AgentConnection {
    * Executes a pending full-access switch once turns and background work finish, serialized behind
    * any in-flight config mutation so restarts snapshot settled config.
    */
-  private async switchPending(
-    sessionId: string,
-    options: { aborted?: boolean } = {},
-  ): Promise<void> {
+  private async switchPending(sessionId: string): Promise<void> {
     if (!this.agyAccess.get(sessionId)?.pending) return
     await this.serializeConfig(sessionId, async () => {
       const access = this.agyAccess.get(sessionId)
@@ -7660,17 +7677,6 @@ export class AcpConnection implements AgentConnection {
         return
       }
       if (this.prompting.has(sessionId) || this.runsCommands(sessionId)) {
-        // When a turn was aborted and persistent background work still blocks restart, clear the
-        // pending switch instead of stranding the session in an indefinite wait state.
-        if (options.aborted && !this.prompting.has(sessionId)) {
-          access.pending = null
-          access.config = this.formatAgyConfig(this.knownAgyConfig(sessionId, access), access)
-          this.targets.get(sessionId)?.apply({
-            patches: [{ op: 'session.update', changes: { config: access.config } }],
-            effects: [],
-          })
-          return
-        }
         const next = this.pendingState(sessionId, access)
         const prev = access.config.find((option) => option.id === MODE_OPTION)?.pending
         if (next && (prev?.wait !== next.wait || prev?.value !== next.value)) {

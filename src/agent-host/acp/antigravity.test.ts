@@ -1963,6 +1963,7 @@ function flaggedAgy(
   flag: string | null,
   refusesFlag = false,
   defaults: { model?: string; thought_level?: string; mode?: string } = {},
+  extraHooks: Partial<AcpHooks> = {},
 ) {
   const logs: { level: string; message: string; data?: Record<string, unknown> }[] = []
   let cancelHandler: ((sessionId: string) => void) | null = null
@@ -2078,6 +2079,7 @@ function flaggedAgy(
     log: (level, message, data) => logs.push({ level, message, ...(data ? { data } : {}) }),
     agentId: 'antigravity',
     name: 'Google Antigravity',
+    ...extraHooks,
   })
   const hold = () => {
     let release!: () => void
@@ -3715,9 +3717,9 @@ describe("agy's commands that outlive their turn", () => {
     connection.close()
   })
 
-  it('clears a pending full-access switch when a cancelled turn still leaves a daemon running', async () => {
+  it('keeps a pending full-access switch when a cancelled turn still leaves a daemon running and switches once it ends', async () => {
     const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
-    const { connection } = agy
+    const { connection, sent } = agy
     await connection.initialize('1.0.0')
     const { sessionId } = await connection.newSession('/repo')
     const { target } = threadTarget()
@@ -3725,7 +3727,7 @@ describe("agy's commands that outlive their turn", () => {
     target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
     connection.register(sessionId, target)
     agy.setStopReason('cancelled')
-    let client!: AgentContext
+    let client: AgentContext | null = null
     agy.send(async (agent, id) => {
       client = agent
       await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
@@ -3733,7 +3735,7 @@ describe("agy's commands that outlive their turn", () => {
 
     const release = agy.hold()
     const turn = connection.prompt(sessionId, text('serve it'))
-    await vi.waitFor(() => expect(client).toBeDefined())
+    await vi.waitFor(() => expect(client).not.toBeNull())
 
     config = await connection.setConfigOption(sessionId, 'mode', FULL)
     expect(config.find((option) => option.id === 'mode')?.pending).toEqual({
@@ -3743,11 +3745,398 @@ describe("agy's commands that outlive their turn", () => {
 
     release()
     await turn
-    const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
-    expect(mode.value).toBe('auto')
-    expect(mode.pending).toBeUndefined()
+    const mode = target.context().thread.session.config.find((option) => option.id === 'mode')
+    expect(mode?.value).toBe('auto')
+    expect(mode?.pending).toEqual({ value: FULL, wait: 'background' })
     expect(agy.methods()).not.toContain('resume')
+
+    if (!client) throw new Error('expected agent client')
+    const agentClient: AgentContext = client
+    await agentClient.notify(methods.client.session.update, update(sessionId, daemon('completed')))
+    await vi.waitFor(() =>
+      expect(valueOf(target.context().thread.session.config, 'mode')).toBe(FULL),
+    )
+    expect(
+      target.context().thread.session.config.find((option) => option.id === 'mode')?.pending,
+    ).toBeUndefined()
+    const resumeCall = sent.find((item) => item.method === 'resume')
+    expect(resumeCall?.params._meta).toMatchObject({ 'sh.kettu/session-flag': true })
     connection.close()
+  })
+
+  it('keeps a pending full-access switch after a failed turn leaves a daemon running and still lets re-selecting current mode cancel it', async () => {
+    const failedRun = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    await failedRun.connection.initialize('1.0.0')
+    const { sessionId: failedSessionId } = await failedRun.connection.newSession('/repo')
+    const failedTarget = threadTarget().target
+    let failedConfig = await failedRun.connection.setConfigOption(failedSessionId, 'mode', 'auto')
+    failedTarget.apply({
+      patches: [{ op: 'session.update', changes: { config: failedConfig } }],
+      effects: [],
+    })
+    failedRun.connection.register(failedSessionId, failedTarget)
+    let failedClient: AgentContext | null = null
+    let rejectPrompt: (() => void) | null = null
+    failedRun.send(async (agent, id) => {
+      failedClient = agent
+      await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
+      await new Promise<void>((resolve) => {
+        rejectPrompt = resolve
+      })
+      throw new RequestError(-32603, 'turn failed')
+    })
+
+    const failedTurn = failedRun.connection.prompt(failedSessionId, text('serve it'))
+    await vi.waitFor(() => expect(rejectPrompt).not.toBeNull())
+
+    failedConfig = await failedRun.connection.setConfigOption(failedSessionId, 'mode', FULL)
+    expect(failedConfig.find((option) => option.id === 'mode')?.pending).toEqual({
+      value: FULL,
+      wait: 'turn',
+    })
+
+    if (!rejectPrompt) throw new Error('expected prompt gate')
+    const triggerFail: () => void = rejectPrompt
+    triggerFail()
+    await expect(failedTurn).rejects.toThrow()
+    expect(
+      failedTarget.context().thread.session.config.find((option) => option.id === 'mode')?.pending,
+    ).toEqual({ value: FULL, wait: 'background' })
+    expect(failedRun.methods()).not.toContain('resume')
+
+    if (!failedClient) throw new Error('expected failed run agent client')
+    const failedAgentClient: AgentContext = failedClient
+    await failedAgentClient.notify(
+      methods.client.session.update,
+      update(failedSessionId, daemon('completed')),
+    )
+    await vi.waitFor(() =>
+      expect(valueOf(failedTarget.context().thread.session.config, 'mode')).toBe(FULL),
+    )
+    failedRun.connection.close()
+
+    const cancelRun = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    await cancelRun.connection.initialize('1.0.0')
+    const { sessionId: cancelSessionId } = await cancelRun.connection.newSession('/repo')
+    const cancelTarget = threadTarget().target
+    let cancelConfig = await cancelRun.connection.setConfigOption(cancelSessionId, 'mode', 'auto')
+    cancelTarget.apply({
+      patches: [{ op: 'session.update', changes: { config: cancelConfig } }],
+      effects: [],
+    })
+    cancelRun.connection.register(cancelSessionId, cancelTarget)
+    cancelRun.setStopReason('cancelled')
+    let cancelClient: AgentContext | null = null
+    cancelRun.send(async (agent, id) => {
+      cancelClient = agent
+      await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
+    })
+
+    const releaseCancel = cancelRun.hold()
+    const cancelTurn = cancelRun.connection.prompt(cancelSessionId, text('serve it'))
+    await vi.waitFor(() => expect(cancelClient).not.toBeNull())
+
+    cancelConfig = await cancelRun.connection.setConfigOption(cancelSessionId, 'mode', FULL)
+    expect(cancelConfig.find((option) => option.id === 'mode')?.pending).toEqual({
+      value: FULL,
+      wait: 'turn',
+    })
+
+    releaseCancel()
+    await cancelTurn
+    expect(
+      cancelTarget.context().thread.session.config.find((option) => option.id === 'mode')?.pending,
+    ).toEqual({ value: FULL, wait: 'background' })
+
+    cancelRun.sent.length = 0
+    const undone = await cancelRun.connection.setConfigOption(cancelSessionId, 'mode', 'auto')
+    expect(valueOf(undone, 'mode')).toBe('auto')
+    expect(undone.find((option) => option.id === 'mode')?.pending).toBeUndefined()
+    expect(cancelRun.methods()).toEqual([])
+
+    if (!cancelClient) throw new Error('expected cancel run agent client')
+    const cancelAgentClient: AgentContext = cancelClient
+    await cancelAgentClient.notify(
+      methods.client.session.update,
+      update(cancelSessionId, daemon('completed')),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(valueOf(cancelTarget.context().thread.session.config, 'mode')).toBe('auto')
+    expect(cancelRun.methods()).toEqual([])
+    cancelRun.connection.close()
+  })
+
+  it.each(['cancelled', 'failed'] as const)(
+    'keeps a pending leave-full-access switch after a %s turn leaves a daemon running and leaves once it ends',
+    async (outcome) => {
+      const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+      const { connection, sent } = agy
+      await connection.initialize('1.0.0')
+      const { sessionId, config: openedConfig } = await connection.newSession('/repo', {
+        fullAccess: true,
+      })
+      const { target, asked } = threadTarget()
+      target.apply({
+        patches: [{ op: 'session.update', changes: { config: openedConfig } }],
+        effects: [],
+      })
+      connection.register(sessionId, target)
+      sent.length = 0
+
+      let client: AgentContext | null = null
+      let releaseFail: (() => void) | null = null
+      if (outcome === 'cancelled') {
+        agy.setStopReason('cancelled')
+        agy.send(async (agent, id) => {
+          client = agent
+          await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
+        })
+      } else {
+        agy.send(async (agent, id) => {
+          client = agent
+          await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
+          await new Promise<void>((resolve) => {
+            releaseFail = resolve
+          })
+          throw new RequestError(-32603, 'turn failed')
+        })
+      }
+
+      const releaseTurn = outcome === 'cancelled' ? agy.hold() : null
+      const turn = connection.prompt(sessionId, text('serve it'))
+      await vi.waitFor(() => expect(client).not.toBeNull())
+
+      const leaving = await connection.setConfigOption(sessionId, 'mode', 'auto')
+      expect(valueOf(leaving, 'mode')).toBe(FULL)
+      expect(leaving.find((option) => option.id === 'mode')?.pending).toEqual({
+        value: 'auto',
+        wait: 'turn',
+      })
+
+      if (outcome === 'cancelled') {
+        releaseTurn?.()
+        await turn
+      } else {
+        await vi.waitFor(() => expect(releaseFail).not.toBeNull())
+        if (!releaseFail) throw new Error('expected fail gate')
+        const triggerFail: () => void = releaseFail
+        triggerFail()
+        await expect(turn).rejects.toThrow()
+      }
+
+      const modeAfterAbort = target
+        .context()
+        .thread.session.config.find((option) => option.id === 'mode')
+      expect(modeAfterAbort?.value).toBe(FULL)
+      expect(modeAfterAbort?.pending).toEqual({ value: 'auto', wait: 'background' })
+      expect(agy.methods()).not.toContain('resume')
+
+      // While leaving full access is still pending, permissions must not auto-allow as full access.
+      if (!client) throw new Error('expected agent client')
+      const agentClient: AgentContext = client
+      await agentClient.request(methods.client.session.requestPermission, {
+        sessionId,
+        toolCall: { ...edit.toolCall, toolCallId: `pending-leave-${outcome}` },
+        options: edit.options,
+      } as never)
+      expect(asked).toContain(`pending-leave-${outcome}`)
+
+      await agentClient.notify(
+        methods.client.session.update,
+        update(sessionId, daemon('completed')),
+      )
+      await vi.waitFor(() =>
+        expect(valueOf(target.context().thread.session.config, 'mode')).toBe('auto'),
+      )
+      expect(
+        target.context().thread.session.config.find((option) => option.id === 'mode')?.pending,
+      ).toBeUndefined()
+      const resumeCall = sent.find((item) => item.method === 'resume')
+      expect(resumeCall).toBeDefined()
+      const resumeMeta = resumeCall?.params._meta as Record<string, unknown> | undefined
+      expect(resumeMeta?.['sh.kettu/session-flag']).toBeUndefined()
+      connection.close()
+    },
+  )
+
+  it.each(['enter', 'leave'] as const)(
+    'starts a prompt sent right after a background command ends under the newly switched permissions (%s full access)',
+    async (direction) => {
+      const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+      const { connection, sent } = agy
+      await connection.initialize('1.0.0')
+      const { sessionId, config: openedConfig } = await connection.newSession('/repo', {
+        fullAccess: direction === 'leave',
+      })
+      const { target } = threadTarget()
+      const initConfig =
+        direction === 'enter'
+          ? await connection.setConfigOption(sessionId, 'mode', 'auto')
+          : openedConfig
+      target.apply({
+        patches: [{ op: 'session.update', changes: { config: initConfig } }],
+        effects: [],
+      })
+      connection.register(sessionId, target)
+
+      let client: AgentContext | null = null
+      agy.send(async (agent, id) => {
+        client = agent
+        await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
+      })
+      await connection.prompt(sessionId, text('start daemon'))
+      agy.send(async () => {})
+      sent.length = 0
+
+      const targetMode = direction === 'enter' ? FULL : 'auto'
+      const queued = await connection.setConfigOption(sessionId, 'mode', targetMode)
+      expect(queued.find((option) => option.id === 'mode')?.pending).toEqual({
+        value: targetMode,
+        wait: 'background',
+      })
+
+      let releaseResume: (() => void) | null = null
+      agy.onResume(async () => {
+        await new Promise<void>((resolve) => {
+          releaseResume = resolve
+        })
+      })
+
+      if (!client) throw new Error('expected agent client')
+      const agentClient: AgentContext = client
+      await agentClient.notify(
+        methods.client.session.update,
+        update(sessionId, daemon('completed')),
+      )
+      await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+
+      // Sending a message immediately after the background command finishes must wait behind resume.
+      const nextTurn = connection.prompt(sessionId, text('continue with new permissions'))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(agy.methods()).toEqual(['resume'])
+
+      if (!releaseResume) throw new Error('expected resume gate')
+      const finishResume: () => void = releaseResume
+      finishResume()
+      expect((await nextTurn).stopReason).toBe('end_turn')
+
+      const resumeIndex = agy.methods().indexOf('resume')
+      const promptIndex = agy.methods().indexOf('prompt')
+      expect(resumeIndex).toBeGreaterThanOrEqual(0)
+      expect(promptIndex).toBeGreaterThan(resumeIndex)
+      const resumeCall = sent.find((item) => item.method === 'resume')
+      const resumeMeta = resumeCall?.params._meta as Record<string, unknown> | undefined
+      if (direction === 'enter') {
+        expect(resumeMeta?.['sh.kettu/session-flag']).toBe(true)
+      } else {
+        expect(resumeMeta?.['sh.kettu/session-flag']).toBeUndefined()
+      }
+      expect(valueOf(target.context().thread.session.config, 'mode')).toBe(targetMode)
+      expect(
+        target.context().thread.session.config.find((option) => option.id === 'mode')?.pending,
+      ).toBeUndefined()
+      connection.close()
+    },
+  )
+
+  it('triggers pending full-access switch and serializes next prompt when reconciling an unmatched session_message completion via transcript logPath', async () => {
+    const fakeHome = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-pending-reconcile-'))
+    try {
+      const { pathToFileURL } = await import('node:url')
+      const agy = flaggedAgy(
+        '1.5.30',
+        '--dangerously-skip-permissions',
+        false,
+        {},
+        { home: fakeHome },
+      )
+      const { connection, sent } = agy
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const { target } = threadTarget()
+      const initConfig = await connection.setConfigOption(sessionId, 'mode', 'auto')
+      target.apply({
+        patches: [{ op: 'session.update', changes: { config: initConfig } }],
+        effects: [],
+      })
+      connection.register(sessionId, target)
+
+      const base = path.join(fakeHome, '.gemini', 'antigravity-cli', 'brain', sessionId)
+      const logsDir = path.join(base, '.system_generated', 'logs')
+      const tasksDir = path.join(base, '.system_generated', 'tasks')
+      await mkdir(logsDir, { recursive: true })
+      await mkdir(tasksDir, { recursive: true })
+      const log77 = path.join(tasksDir, 'task-77.log')
+      await writeFile(log77, 'started\n', 'utf8')
+      const startLine = JSON.stringify({
+        step_index: 10,
+        type: 'GENERIC',
+        status: 'RUNNING',
+        created_at: new Date().toISOString(),
+        content:
+          `Tool is running as a background task with task id: ${sessionId}/task-77\n` +
+          `Task Description: ${DAEMON.CommandLine}\n` +
+          `Task logs are available at: ${pathToFileURL(log77).href}`,
+      })
+      await writeFile(path.join(logsDir, 'transcript.jsonl'), `${startLine}\n`, 'utf8')
+
+      let client: AgentContext | null = null
+      agy.send(async (agent, id) => {
+        client = agent
+        await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
+      })
+      await connection.prompt(sessionId, text('serve it'))
+      agy.send(async () => {})
+      sent.length = 0
+
+      const queued = await connection.setConfigOption(sessionId, 'mode', FULL)
+      expect(queued.find((option) => option.id === 'mode')?.pending).toEqual({
+        value: FULL,
+        wait: 'background',
+      })
+
+      let releaseResume: (() => void) | null = null
+      agy.onResume(async () => {
+        await new Promise<void>((resolve) => {
+          releaseResume = resolve
+        })
+      })
+
+      if (!client) throw new Error('expected agent client')
+      const agentClient: AgentContext = client
+      await agentClient.notify(
+        methods.client.session.update,
+        update(sessionId, {
+          sessionUpdate: 'session_message',
+          messageId: 'sm-unmatched-77',
+          senderSessionId: `${sessionId}/task-77`,
+          content: [
+            {
+              type: 'text',
+              text:
+                `Task id "${sessionId}/task-77" finished with result:\n` +
+                'Duration: 1s\nCommand exited with code 0.',
+            },
+          ],
+        } as unknown as SessionUpdate),
+      )
+
+      await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+
+      const nextTurn = connection.prompt(sessionId, text('run unsandboxed'))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(agy.methods()).toEqual(['resume'])
+
+      if (!releaseResume) throw new Error('expected resume gate')
+      const finishResume: () => void = releaseResume
+      finishResume()
+      expect((await nextTurn).stopReason).toBe('end_turn')
+      expect(agy.methods()).toEqual(['resume', 'prompt'])
+      expect(valueOf(target.context().thread.session.config, 'mode')).toBe(FULL)
+      connection.close()
+    } finally {
+      await rm(fakeHome, { recursive: true, force: true })
+    }
   })
 
   it('clears prompting and pending switch on unregister so a reopened session is unaffected by a late old prompt exit', async () => {
