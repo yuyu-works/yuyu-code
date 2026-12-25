@@ -1,11 +1,7 @@
 export type OverviewNoteAction = 'allowed' | 'denied'
 
 export interface OverviewNoteTransport {
-  queue: (
-    sessionId: string,
-    text: string,
-    requestId: string,
-  ) => Promise<{ itemId: string | null }>
+  queue: (sessionId: string, text: string, requestId: string) => Promise<{ itemId: string | null }>
   steer: (sessionId: string, itemId: string) => Promise<void>
   sendNow: (sessionId: string, itemId: string) => Promise<void>
   errorCode: (error: unknown) => string | null
@@ -41,7 +37,14 @@ export function createOverviewNoteSender(
       }
       delivered = true
     } catch (error) {
-      if (action === 'allowed' && ['busy', 'restricted'].includes(transport.errorCode(error) ?? '')) {
+      if (transport.errorCode(error) === 'not_found') {
+        delivered = true
+        return
+      }
+      if (
+        action === 'allowed' &&
+        ['busy', 'restricted'].includes(transport.errorCode(error) ?? '')
+      ) {
         delivered = true
         return
       }

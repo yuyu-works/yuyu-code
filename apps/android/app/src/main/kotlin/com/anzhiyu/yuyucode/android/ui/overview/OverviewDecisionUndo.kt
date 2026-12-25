@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AgentInboxStore
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import java.util.concurrent.atomic.AtomicBoolean
@@ -64,6 +65,7 @@ internal class OverviewSnackbarController(
         message: String,
         actionLabel: String? = null,
         duration: SnackbarDuration = SnackbarDuration.Short,
+        withDismissAction: Boolean = false,
         onAction: (suspend () -> Unit)? = null,
     ) {
         val currentGen = generation.incrementAndGet()
@@ -80,6 +82,7 @@ internal class OverviewSnackbarController(
                 message = message,
                 actionLabel = actionLabel,
                 duration = duration,
+                withDismissAction = withDismissAction,
             )
             if (
                 result == SnackbarResult.ActionPerformed &&
@@ -124,7 +127,13 @@ internal suspend fun sendOverviewUndoHoldOff(
 ): Result<Unit> {
     return try {
         val itemId = sendQueue(sessionId, YuyuStrings.t(OVERVIEW_UNDO_HOLD_OFF_PROMPT_KEY))
-        if (itemId != null) sendNow(sessionId, itemId)
+        if (itemId != null) {
+            try {
+                sendNow(sessionId, itemId)
+            } catch (error: HostRpcException) {
+                if (error.code != "not_found") throw error
+            }
+        }
         onShowFeedback(YuyuStrings.t("Undone — asked the agent to hold off"))
         Result.success(Unit)
     } catch (e: CancellationException) {

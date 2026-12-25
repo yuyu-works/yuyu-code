@@ -1,5 +1,15 @@
 import Foundation
 
+private actor OverviewPermissionNoteDeliveryState {
+  private var itemId: String?
+  private var delivered = false
+
+  func currentItemId() -> String? { itemId }
+  func isDelivered() -> Bool { delivered }
+  func keep(_ itemId: String) { self.itemId = itemId }
+  func markDelivered() { delivered = true }
+}
+
 /// Where a follow-up note goes after its permission answer has been accepted.
 public enum OverviewPermissionNoteAction: Equatable, Sendable {
   /// Try to add the note to the turn that the permission answer just resumed.
@@ -37,6 +47,7 @@ public struct OverviewPermissionNoteSender: Equatable, Sendable {
   public let text: String
   public let action: OverviewPermissionNoteAction
   public let requestId: String
+  private let deliveryState = OverviewPermissionNoteDeliveryState()
 
   public init(sessionId: String, text: String, action: OverviewPermissionNoteAction, requestId: String) {
     self.sessionId = sessionId
@@ -45,14 +56,29 @@ public struct OverviewPermissionNoteSender: Equatable, Sendable {
     self.requestId = requestId
   }
 
+  public static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.sessionId == rhs.sessionId && lhs.text == rhs.text && lhs.action == rhs.action && lhs.requestId == rhs.requestId
+  }
+
   public func send(using client: HostClient) async throws {
-    guard
-      let itemId = try await client.queue(
-        sessionId,
-        content: [.text(text)],
-        requestId: requestId
-      )
-    else { return }
+    if await deliveryState.isDelivered() { return }
+    let itemId: String
+    if let pendingItemId = await deliveryState.currentItemId() {
+      itemId = pendingItemId
+    } else {
+      guard
+        let queuedItemId = try await client.queue(
+          sessionId,
+          content: [.text(text)],
+          requestId: requestId
+        )
+      else {
+        await deliveryState.markDelivered()
+        return
+      }
+      itemId = queuedItemId
+      await deliveryState.keep(queuedItemId)
+    }
 
     do {
       switch action {
@@ -61,8 +87,18 @@ public struct OverviewPermissionNoteSender: Equatable, Sendable {
       case .sendNow:
         try await client.sendNow(sessionId, itemId: itemId)
       }
-    } catch let error as HostRequestError where action == .steer && ["busy", "restricted"].contains(error.code) {
-      // Leave it queued. A restricted agent cannot be steered, and busy can mean its turn just ended.
+      await deliveryState.markDelivered()
+    } catch let error as HostRequestError {
+      if error.code == "not_found" {
+        await deliveryState.markDelivered()
+        return
+      }
+      if action == .steer && ["busy", "restricted"].contains(error.code) {
+        // Leave it queued. A restricted agent cannot be steered, and busy can mean its turn just ended.
+        await deliveryState.markDelivered()
+        return
+      }
+      throw error
     }
   }
 }

@@ -37,7 +37,7 @@ internal suspend fun deliverOverviewDecisionNote(
         try {
             if (allows) client.steer(sessionId, itemId) else client.sendNow(sessionId, itemId)
         } catch (error: HostRpcException) {
-            if (!allows || error.code !in setOf("busy", "restricted")) throw error
+            if (error.code != "not_found" && (!allows || error.code !in setOf("busy", "restricted"))) throw error
         }
         OverviewDecisionNoteDeliveryResult()
     } catch (error: CancellationException) {

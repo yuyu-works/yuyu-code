@@ -102,6 +102,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxPrimaryNudge
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSentFeedback
 import com.anzhiyu.yuyucode.kit.model.AgentInboxViewMode
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
@@ -117,6 +118,29 @@ import com.anzhiyu.yuyucode.kit.model.resolveAgentInboxSentFeedback
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal fun selectPlanPermissionOption(
+    options: List<PendingPermission.Option>,
+    allows: Boolean,
+): PendingPermission.Option? {
+    return if (allows) {
+        options.firstOrNull { it.kind.allows && it.preferred == true }
+            ?: options.firstOrNull { it.kind.allows }
+    } else {
+        options.firstOrNull { !it.kind.allows && it.note == true }
+            ?: options.firstOrNull { !it.kind.allows }
+    }
+}
+
+internal fun planPermissionAnswerPayload(
+    option: PendingPermission.Option?,
+    note: String?,
+): Map<String, Any?> = buildMap {
+    option?.let { put("optionId", it.id) }
+    note?.let { put("note", it) }
+}
+
+internal typealias OverviewStageToast = (String, String?, (suspend () -> Unit)?) -> Unit
 
 /**
  * Single-layer Decision Desk detail stage covering all review item types:
@@ -143,7 +167,8 @@ internal fun OverviewDecisionStage(
     onBack: () -> Unit,
     onStep: (delta: Int) -> Unit,
     onNavigate: (AppRoute) -> Unit,
-    onShowToast: (message: String, undoLabel: String?, onUndo: (suspend () -> Unit)?) -> Unit,
+    onShowToast: OverviewStageToast,
+    onShowNoteFailure: OverviewStageToast? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -360,6 +385,7 @@ internal fun OverviewDecisionStage(
         undoLabel: String?,
         onUndo: (suspend () -> Unit)?,
     ) {
+        val showFailure = onShowNoteFailure ?: onShowToast
         var pendingItemId = initial.pendingItemId
         var pendingRequestId = initial.pendingRequestId
         lateinit var retry: suspend () -> Unit
@@ -378,10 +404,10 @@ internal fun OverviewDecisionStage(
                 if (targetActive.get() && draftNote.trim() == note) draftNote = ""
                 onShowToast(successMessage, undoLabel, onUndo)
             } else {
-                onShowToast(failureMessage, YuyuStrings.t("Send note"), retry)
+                showFailure(failureMessage, YuyuStrings.t("Send note"), retry)
             }
         }
-        onShowToast(failureMessage, YuyuStrings.t("Send note"), retry)
+        showFailure(failureMessage, YuyuStrings.t("Send note"), retry)
     }
 
     val connected = item.hostState.linkVisual == HostLinkVisual.Online
@@ -610,12 +636,9 @@ internal fun OverviewDecisionStage(
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
                             val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
-                            val selectedOption = req.permission.options.firstOrNull { it.kind.allows }
+                            val selectedOption = selectPlanPermissionOption(req.permission.options, allows = true)
                             val decision = selectedOption?.kind?.rawValue ?: "allow_once"
-                            val payload = buildMap<String, Any?> {
-                                selectedOption?.let { put("optionId", it.id) }
-                                noteText?.let { put("note", it) }
-                            }
+                            val payload = planPermissionAnswerPayload(selectedOption, noteText)
                             val noteInAnswer = noteText != null && selectedOption?.note == true
                             targetHost.answers.answer(
                                 sessionId = sid,
@@ -676,12 +699,9 @@ internal fun OverviewDecisionStage(
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
                             val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
-                            val selectedOption = req.permission.options.firstOrNull { !it.kind.allows }
+                            val selectedOption = selectPlanPermissionOption(req.permission.options, allows = false)
                             val decision = selectedOption?.kind?.rawValue ?: "reject_once"
-                            val payload = buildMap<String, Any?> {
-                                selectedOption?.let { put("optionId", it.id) }
-                                noteText?.let { put("note", it) }
-                            }
+                            val payload = planPermissionAnswerPayload(selectedOption, noteText)
                             val noteInAnswer = noteText != null && selectedOption?.note == true
                             targetHost.answers.answer(
                                 sessionId = sid,

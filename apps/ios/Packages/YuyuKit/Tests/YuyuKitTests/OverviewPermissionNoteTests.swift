@@ -95,13 +95,54 @@ private final class OverviewPermissionNoteChannel: HostChannel {
       try await sender.send(using: client)
       try await sender.send(using: client)
 
-      #expect(
-        channel.requests.map(\.method) == ["sessions.queue", "sessions.steer", "sessions.queue", "sessions.steer"])
+      #expect(channel.requests.map(\.method) == ["sessions.queue", "sessions.steer"])
       #expect(channel.requests[0].params["requestId"] == .string("retry-2"))
-      #expect(channel.requests[2].params["requestId"] == .string("retry-2"))
       #expect(channel.requests[1].params["itemId"] == .string("note-1"))
-      #expect(channel.requests[3].params["itemId"] == .string("note-1"))
     }
+  }
+
+  @Test(arguments: [OverviewPermissionNoteAction.steer, .sendNow])
+  func aQueuedNoteIsDeliveredWhenDispatchReturnsNotFound(action: OverviewPermissionNoteAction) async throws {
+    let method = action == .steer ? "sessions.steer" : "sessions.sendNow"
+    let channel = OverviewPermissionNoteChannel(
+      failures: [method: [HostRequestError(code: "not_found", message: "No longer queued")]]
+    )
+    let client = HostClient(channel: channel)
+    let sender = OverviewPermissionNoteSender(
+      sessionId: "session-not-found", text: "Already delivered.", action: action, requestId: "not-found-1")
+
+    try await sender.send(using: client)
+
+    #expect(channel.requests.map(\.method) == ["sessions.queue", method])
+    #expect(channel.requests.filter { $0.method == "sessions.queue" }.count == 1)
+  }
+
+  @Test(arguments: [OverviewPermissionNoteAction.steer, .sendNow])
+  func retrySettlesWhenTheQueuedNoteDispatchReturnsNotFound(action: OverviewPermissionNoteAction) async throws {
+    let method = action == .steer ? "sessions.steer" : "sessions.sendNow"
+    let channel = OverviewPermissionNoteChannel(
+      failures: [
+        method: [
+          HostRequestError(code: "offline", message: "Offline"),
+          HostRequestError(code: "not_found", message: "No longer queued"),
+        ]
+      ]
+    )
+    let client = HostClient(channel: channel)
+    let sender = OverviewPermissionNoteSender(
+      sessionId: "session-retry-not-found", text: "Already delivered.", action: action, requestId: "retry-not-found")
+
+    await #expect(throws: HostRequestError(code: "offline", message: "Offline")) {
+      try await sender.send(using: client)
+    }
+    try await sender.send(using: client)
+
+    #expect(channel.requests.filter { $0.method == method }.count == 2)
+    #expect(channel.requests.filter { $0.method == "sessions.queue" }.count == 1)
+    #expect(
+      channel.requests.filter { $0.method == "sessions.queue" }.map { $0.params["requestId"] } == [
+        .string("retry-not-found")
+      ])
   }
 
   @Test func aFailedFollowUpCanRetryWithoutQueueingOrAnsweringAgain() async throws {
@@ -117,11 +158,10 @@ private final class OverviewPermissionNoteChannel: HostChannel {
     }
     try await sender.send(using: client)
 
-    #expect(
-      channel.requests.map(\.method) == ["sessions.queue", "sessions.sendNow", "sessions.queue", "sessions.sendNow"])
+    #expect(channel.requests.map(\.method) == ["sessions.queue", "sessions.sendNow", "sessions.sendNow"])
+    #expect(channel.requests.filter { $0.method == "sessions.queue" }.count == 1)
     #expect(channel.requests[0].params["requestId"] == .string("retry-3"))
-    #expect(channel.requests[2].params["requestId"] == .string("retry-3"))
     #expect(channel.requests[1].params["itemId"] == .string("note-1"))
-    #expect(channel.requests[3].params["itemId"] == .string("note-1"))
+    #expect(channel.requests[2].params["itemId"] == .string("note-1"))
   }
 }

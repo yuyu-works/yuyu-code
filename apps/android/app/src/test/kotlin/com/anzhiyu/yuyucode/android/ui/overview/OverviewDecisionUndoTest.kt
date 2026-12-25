@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -370,6 +371,61 @@ class OverviewDecisionUndoTest {
             overviewUiScope.cancel()
             appActionScope.cancel()
             host.stop()
+        }
+    }
+
+    @Test
+    fun `hold off succeeds when sendNow returns not_found after queueing`() = runTest {
+        var queueCalls = 0
+        var sendNowCalls = 0
+        val feedback = mutableListOf<String>()
+
+        val result = sendOverviewUndoHoldOff(
+            sendQueue = { _, _ ->
+                queueCalls += 1
+                "q-already-sent"
+            },
+            sendNow = { _, _ ->
+                sendNowCalls += 1
+                throw HostRpcException("not_found", "The message has already left the queue")
+            },
+            sessionId = "s-1",
+            onShowFeedback = { feedback += it },
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(1, queueCalls)
+        assertEquals(1, sendNowCalls)
+        assertEquals(listOf("Undone — asked the agent to hold off"), feedback)
+    }
+
+    @Test
+    fun `note delivery failure snackbar stays open and can be dismissed`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val snackbarHostState = SnackbarHostState()
+        val uiScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val controller = OverviewSnackbarController(
+            snackbarHostState = snackbarHostState,
+            uiScope = uiScope,
+            actionScope = uiScope,
+        )
+
+        try {
+            controller.show(
+                message = "The decision was saved, but the note wasn't sent.",
+                actionLabel = "Send note",
+                duration = SnackbarDuration.Indefinite,
+                withDismissAction = true,
+                onAction = {},
+            )
+            advanceUntilIdle()
+
+            val visuals = snackbarHostState.currentSnackbarData?.visuals
+            assertNotNull(visuals)
+            assertEquals(SnackbarDuration.Indefinite, visuals?.duration)
+            assertTrue(visuals?.withDismissAction == true)
+        } finally {
+            uiScope.cancel()
         }
     }
 

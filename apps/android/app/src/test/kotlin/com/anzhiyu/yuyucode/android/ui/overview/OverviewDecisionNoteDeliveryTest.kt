@@ -64,6 +64,49 @@ class OverviewDecisionNoteDeliveryTest {
     }
 
     @Test
+    fun `allow and deny notes are delivered when dispatch returns not_found`() = runTest {
+        for (allows in listOf(true, false)) {
+            val method = if (allows) "sessions.steer" else "sessions.sendNow"
+            val channel = FixtureChannel()
+                .handle("sessions.queue") { buildJsonObject { put("itemId", "q-not-found") } }
+                .handle(method) { throw HostRpcException("not_found", "The note is no longer queued") }
+
+            val result = deliverOverviewDecisionNote(HostClient(channel), "s-1", "note", allows)
+
+            assertTrue(result.delivered, method)
+            assertEquals(1, channel.recorded.count { it.method == "sessions.queue" }, method)
+            assertEquals(1, channel.recorded.count { it.method == method }, method)
+        }
+    }
+
+    @Test
+    fun `retry treats not_found as delivered without queueing the note again`() = runTest {
+        for (allows in listOf(true, false)) {
+            var dispatchCount = 0
+            val method = if (allows) "sessions.steer" else "sessions.sendNow"
+            val channel = FixtureChannel()
+                .handle("sessions.queue") { buildJsonObject { put("itemId", "q-retry-not-found") } }
+                .handle(method) {
+                    dispatchCount += 1
+                    if (dispatchCount == 1) throw HostRpcException("offline", "Host unreachable")
+                    throw HostRpcException("not_found", "The note is no longer queued")
+                }
+
+            val first = deliverOverviewDecisionNote(HostClient(channel), "s-1", "note", allows)
+            assertFalse(first.delivered, method)
+            assertEquals("q-retry-not-found", first.pendingItemId, method)
+
+            val retry = deliverOverviewDecisionNote(
+                HostClient(channel), "s-1", "note", allows, pendingItemId = first.pendingItemId,
+            )
+
+            assertTrue(retry.delivered, method)
+            assertEquals(1, channel.recorded.count { it.method == "sessions.queue" }, method)
+            assertEquals(2, channel.recorded.count { it.method == method }, method)
+        }
+    }
+
+    @Test
     fun `a failed dispatch retries its existing queue item without adding a second note`() = runTest {
         var failSteer = true
         val channel = FixtureChannel()

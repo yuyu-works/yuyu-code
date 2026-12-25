@@ -396,7 +396,7 @@ export struct OverviewDetailPage {
           );
         });
     };
-    this.store.showToast(failureMessage, overviewNoteStrings(this.lang).sendNote, retry, 'alert', 6);
+    this.store.showToast(failureMessage, overviewNoteStrings(this.lang).sendNote, retry, 'alert', 60);
   }
 
   private undoApprovalAction(sessionId: string, s: OverviewStrings): () => void {

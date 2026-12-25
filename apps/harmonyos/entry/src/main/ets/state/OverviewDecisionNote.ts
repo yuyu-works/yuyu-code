@@ -40,6 +40,9 @@ export async function deliverOverviewDecisionNote(
       if (allows) await adapter.steer(sessionId, itemId);
       else await adapter.sendNow(sessionId, itemId);
     } catch (error) {
+      if (error instanceof Error && (error as Error & { code?: string }).code === 'not_found') {
+        return { delivered: true, pendingItemId: null, pendingRequestId: null };
+      }
       if (!allows || !(error instanceof Error) || !adapter.canLeaveAllowedNoteQueued(error)) throw error;
     }
     return { delivered: true, pendingItemId: null, pendingRequestId: null };

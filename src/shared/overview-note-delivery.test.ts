@@ -159,26 +159,84 @@ describe('Overview permission notes', () => {
     expect(result).toEqual({ noteError: null, retryNote: null })
   })
 
-  it.each(['busy', 'restricted'])('keeps an allowed note queued when steer returns %s', async (code) => {
+  it.each(['busy', 'restricted'])(
+    'keeps an allowed note queued when steer returns %s',
+    async (code) => {
+      const host = transport({
+        errorCode: (error) => (error instanceof Error ? error.message : null),
+        steer: vi.fn(async () => {
+          throw new Error(code)
+        }),
+      })
+
+      const result = await answerOverviewPermission({
+        sessionId: 'session-5',
+        option: { id: 'allow-once', note: false },
+        note: 'Please continue after this turn.',
+        action: 'allowed',
+        respond: vi.fn(async () => {}),
+        transport: host,
+      })
+
+      expect(result).toEqual({ noteError: null, retryNote: null })
+      expect(host.queue).toHaveBeenCalledOnce()
+      expect(host.steer).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each([
+    { action: 'allowed' as const, method: 'steer' as const },
+    { action: 'denied' as const, method: 'sendNow' as const },
+  ])(
+    'treats a queued $action note as delivered when $method returns not_found',
+    async ({ action, method }) => {
+      const dispatch = vi.fn(async () => {
+        throw new Error('not_found')
+      })
+      const host = transport({
+        errorCode: (error) => (error instanceof Error ? error.message : null),
+        [method]: dispatch,
+      })
+
+      const result = await answerOverviewPermission({
+        sessionId: `session-${action}-not-found`,
+        option: { id: action, note: false },
+        note: 'This was already delivered.',
+        action,
+        respond: vi.fn(async () => {}),
+        transport: host,
+      })
+
+      expect(result).toEqual({ noteError: null, retryNote: null })
+      expect(host.queue).toHaveBeenCalledOnce()
+      expect(dispatch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each([
+    { action: 'allowed' as const, method: 'steer' as const },
+    { action: 'denied' as const, method: 'sendNow' as const },
+  ])('settles a $action note retry when $method returns not_found', async ({ action, method }) => {
+    const dispatch = vi
+      .fn<OverviewNoteTransport['steer']>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('not_found'))
     const host = transport({
       errorCode: (error) => (error instanceof Error ? error.message : null),
-      steer: vi.fn(async () => {
-        throw new Error(code)
-      }),
+      [method]: dispatch,
     })
+    const sender = createOverviewNoteSender(
+      `session-${action}-retry-not-found`,
+      'A note',
+      action,
+      host,
+    )
 
-    const result = await answerOverviewPermission({
-      sessionId: 'session-5',
-      option: { id: 'allow-once', note: false },
-      note: 'Please continue after this turn.',
-      action: 'allowed',
-      respond: vi.fn(async () => {}),
-      transport: host,
-    })
+    await expect(sender()).rejects.toThrow('offline')
+    await expect(sender()).resolves.toBeUndefined()
 
-    expect(result).toEqual({ noteError: null, retryNote: null })
     expect(host.queue).toHaveBeenCalledOnce()
-    expect(host.steer).toHaveBeenCalledOnce()
+    expect(dispatch).toHaveBeenCalledTimes(2)
   })
 
   it('preserves a failed note for retry without answering the permission again', async () => {

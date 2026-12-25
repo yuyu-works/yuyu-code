@@ -924,7 +924,6 @@ struct InboxDetailPage: View {
             pendingPermissionNote = nil
           } catch {
             pendingPermissionNote = PendingOverviewPermissionNote(client: item.host.client, sender: sender)
-            showPermissionNoteRetryToast()
           }
         }
         advanceAfterAction(from: routes, index: index)
@@ -950,18 +949,9 @@ struct InboxDetailPage: View {
         }
         toast = MarketToast(text: String(localized: "The note was sent."), ok: true)
       } catch {
-        showPermissionNoteRetryToast()
+        // The persistent banner remains available for another attempt.
       }
     }
-  }
-
-  private func showPermissionNoteRetryToast() {
-    toast = MarketToast(
-      text: String(localized: "The decision was saved, but the note wasn't sent."),
-      ok: false,
-      actionTitle: String(localized: "Retry"),
-      action: { retryPendingPermissionNote() }
-    )
   }
 
   private func submitDecision(

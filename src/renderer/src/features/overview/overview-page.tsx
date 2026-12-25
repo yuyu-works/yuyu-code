@@ -256,22 +256,16 @@ function showNoteDeliveryFailure(
           void retryNote().then(
             () => toast(successTitle, undefined, { tone: 'success' }),
             (nextError) =>
-              showNoteDeliveryFailure(
-                nextError,
-                retryNote,
-                failureTitle,
-                retryLabel,
-                successTitle,
-              ),
+              showNoteDeliveryFailure(nextError, retryNote, failureTitle, retryLabel, successTitle),
           )
         },
       }
     : undefined
-  toast(
-    failureTitle,
-    action,
-    { tone: 'warning', description: errorMessage(error) },
-  )
+  toast(failureTitle, action, {
+    tone: 'warning',
+    description: errorMessage(error),
+    duration: Infinity,
+  })
 }
 
 export default function OverviewPage() {
@@ -1517,13 +1511,14 @@ export default function OverviewPage() {
       const summary = await undoOverviewSessions(
         hold.targets,
         (sessionId) => {
-          let sendNote = undoNoteSendersRef.current.get(sessionId)
+          const senderKey = `${epoch}:${sessionId}`
+          let sendNote = undoNoteSendersRef.current.get(senderKey)
           if (!sendNote) {
             sendNote = createOverviewNoteSender(sessionId, prompt, 'denied')
-            undoNoteSendersRef.current.set(sessionId, sendNote)
+            undoNoteSendersRef.current.set(senderKey, sendNote)
           }
           return sendNote().then(() => {
-            undoNoteSendersRef.current.delete(sessionId)
+            undoNoteSendersRef.current.delete(senderKey)
           })
         },
         errorMessage,

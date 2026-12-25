@@ -62,6 +62,48 @@ test('busy or restricted steer leaves an allowed note queued without error', asy
   }
 });
 
+test('a queued allow or deny note is delivered when its dispatch returns not_found', async () => {
+  for (const allows of [true, false]) {
+    const calls = [];
+    const code = 'not_found';
+    const host = adapter(calls, {
+      ...(allows
+        ? { steerError: Object.assign(new Error(code), { code }) }
+        : { sendNowError: Object.assign(new Error(code), { code }) }),
+    });
+    const result = await deliverOverviewDecisionNote(host, 's-1', 'note', allows, `req-${allows}`);
+    assert.equal(result.delivered, true);
+    assert.equal(calls.filter((entry) => entry[0] === 'queue').length, 1);
+    assert.deepEqual(calls.map((entry) => entry[0]), ['queue', allows ? 'steer' : 'sendNow']);
+  }
+});
+
+test('retry treats not_found as delivered without queueing the note a second time', async () => {
+  for (const allows of [true, false]) {
+    const calls = [];
+    const hooks = allows
+      ? { steerError: Object.assign(new Error('offline'), { code: 'offline' }) }
+      : { sendNowError: Object.assign(new Error('offline'), { code: 'offline' }) };
+    const host = adapter(calls, hooks);
+    const requestId = `req-retry-${allows}`;
+    const first = await deliverOverviewDecisionNote(host, 's-1', 'note', allows, requestId);
+    assert.equal(first.delivered, false);
+
+    const notFound = Object.assign(new Error('not_found'), { code: 'not_found' });
+    if (allows) hooks.steerError = notFound;
+    else hooks.sendNowError = notFound;
+    const retry = await deliverOverviewDecisionNote(
+      host, 's-1', 'note', allows, requestId, first.pendingItemId,
+    );
+
+    assert.equal(retry.delivered, true);
+    assert.equal(calls.filter((entry) => entry[0] === 'queue').length, 1);
+    assert.deepEqual(calls.map((entry) => entry[0]), [
+      'queue', allows ? 'steer' : 'sendNow', allows ? 'steer' : 'sendNow',
+    ]);
+  }
+});
+
 test('retry reuses a queued item after dispatch failed', async () => {
   const calls = [];
   const hooks = { steerError: Object.assign(new Error('offline'), { code: 'offline' }) };
