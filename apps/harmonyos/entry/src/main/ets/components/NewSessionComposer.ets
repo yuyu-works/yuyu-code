@@ -25,6 +25,7 @@ import {
   insertMentionSign,
   isBooleanOption,
   mentionQueryAt,
+  modeMenuPickAction,
   replaceMentionQuery,
   shownEffortName,
   ultracodeOn,
@@ -756,7 +757,9 @@ export struct ComposerMenuLayer {
             },
             onPick: (value: string): void => {
               const option = this.modeOption();
-              if (option !== undefined) this.onPick(option.id, value);
+              if (option !== undefined && modeMenuPickAction(option, value) === 'pick') {
+                this.onPick(option.id, value);
+              }
               this.onClose();
             },
           });

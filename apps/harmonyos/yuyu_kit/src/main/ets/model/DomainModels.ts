@@ -861,6 +861,13 @@ export interface ConfigChoice {
   modelId?: string;
 }
 
+export type PendingConfigWait = 'turn' | 'background' | 'restarting';
+
+export interface PendingConfig {
+  value: string;
+  wait: PendingConfigWait;
+}
+
 export interface SessionConfig {
   id: string;
   category: string;
@@ -873,6 +880,8 @@ export interface SessionConfig {
   idleOnly?: boolean;
   // A boolean's inherited value when value is 'default'; null until resolved.
   defaultValue?: boolean | null;
+  // Target value scheduled to apply once the current turn, background work, or restart finishes.
+  pending?: PendingConfig;
 }
 
 export interface SessionCommand {

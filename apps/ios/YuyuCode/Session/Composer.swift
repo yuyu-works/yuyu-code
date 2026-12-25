@@ -121,6 +121,17 @@ struct ComposerArea: View {
     }
   }
 
+  /// Host-reported pending permission mode switch on the active session.
+  private var pendingModeSwitch: (option: ConfigOption, pending: ConfigOption.Pending)? {
+    guard model.handover == nil, !switchingOtherAgent,
+      let shown = model.config.first(where: { $0.category == .mode && !$0.isBoolean }),
+      let pending = shown.pending,
+      let live = session.config.first(where: { $0.id == shown.id }),
+      live.pending != nil
+    else { return nil }
+    return (live, pending)
+  }
+
   /// The permission request a typed reply answers: it is denied with the words as what to do instead.
   private var waiting: ToolEntry? {
     if case .permission(let tool) = model.dockRequest { tool } else { nil }
@@ -368,7 +379,7 @@ struct ComposerArea: View {
         }
         // Also under those: a limit pauses the queue, and what waits in it goes on with its Resume.
         if !displayedQueue.isEmpty {
-          let canTuckUnderTray = model.heldCards.isEmpty
+          let canTuckUnderTray = model.heldCards.isEmpty && pendingModeSwitch == nil
           ComposerQueue(
             model: model,
             queue: displayedQueue,
@@ -380,6 +391,17 @@ struct ComposerArea: View {
             tuckedUnderTray: canTuckUnderTray
           )
           .zIndex(0)
+        }
+        if let pendingSwitch = pendingModeSwitch {
+          ModeSwitchTab(
+            option: pendingSwitch.option,
+            pending: pendingSwitch.pending,
+            online: connected,
+            onCancel: pendingSwitch.option.cancelPendingValue.map { cancelValue in
+              { setOption(pendingSwitch.option.id, cancelValue) }
+            }
+          )
+          .transition(.move(edge: .bottom).combined(with: .opacity))
         }
       }
       if !model.heldCards.isEmpty {
@@ -468,6 +490,7 @@ struct ComposerArea: View {
       completedSlash = nil
     }
     .animation(.easeOut(duration: 0.22), value: model.switchingTo)
+    .animation(.easeOut(duration: 0.22), value: pendingModeSwitch?.pending)
     .animation(.easeOut(duration: 0.22), value: handingOver)
     .animation(.easeOut(duration: 0.22), value: model.heldCards.count)
     .animation(.easeOut(duration: 0.22), value: historyOpen)
@@ -1270,6 +1293,54 @@ struct ComposerArea: View {
       return "Keep chatting; this doesn’t change the task"
     }
     return "Reply…"
+  }
+}
+
+/// Notice banner shown over the composer while a permission mode switch waits to apply.
+private struct ModeSwitchTab: View {
+  let option: ConfigOption
+  let pending: ConfigOption.Pending
+  let online: Bool
+  let onCancel: (() -> Void)?
+
+  var body: some View {
+    let rawModeName = option.choiceName(for: pending.value)
+    let shownModeName = option.shownChoiceName(for: pending.value)
+    let dangerous = ModeIcon.isFullAccess(pending.value, name: rawModeName)
+    let message = ModeSwitchCopy.bannerMessage(pending: pending, modeName: shownModeName)
+    HStack(alignment: .center, spacing: 9) {
+      Image(icon: ModeIcon.icon(pending.value, name: rawModeName))
+        .font(Typography.icon(16))
+        .foregroundStyle(dangerous ? Palette.dangerStrong : Palette.iconInk)
+        .accessibilityHidden(true)
+      Text(verbatim: message)
+        .foregroundStyle(Palette.ink2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+      if pending.wait != .restarting, let onCancel {
+        Button(action: onCancel) {
+          Text(verbatim: String(localized: "Cancel"))
+            .fontWeight(.medium)
+            .foregroundStyle(Palette.control)
+            .fixedSize()
+            .padding(.horizontal, 4)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .offline(!online)
+        .layoutPriority(1)
+      }
+    }
+    .font(.footnote)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5)
+    )
+    .padding(.horizontal, 8)
+    .padding(.bottom, 6)
   }
 }
 
