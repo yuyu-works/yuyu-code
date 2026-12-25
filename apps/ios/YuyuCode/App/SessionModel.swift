@@ -354,9 +354,8 @@ final class SessionModel {
     var shown = session?.config ?? []
     if !pendingOptions.isEmpty {
       shown = shown.map { option in
-        var copy = option
-        if let value = pendingOptions[option.id], !option.matchesPending(value) { copy.value = value }
-        return copy
+        guard let value = pendingOptions[option.id] else { return option }
+        return option.applyingOptimisticPick(value)
       }
     }
     if let activeProvider = effectiveProvider, let currentAgentId = session?.agentId ?? agentId {

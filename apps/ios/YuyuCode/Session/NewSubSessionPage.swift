@@ -343,7 +343,7 @@ struct NewSubSessionPage: View {
         .padding(.bottom, bottom)
         .transition(cardTransition(anchor: .bottomTrailing))
       } else if card == .mode, let mode {
-        ModeMenu(option: mode, maxHeight: room) { value in
+        ModeMenu(option: mode, maxHeight: room, close: closeCard) { value in
           values[mode.id] = .string(value)
           closeCard()
         }

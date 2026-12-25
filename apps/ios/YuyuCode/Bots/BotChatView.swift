@@ -1581,7 +1581,8 @@ struct BotChatView: View {
             } else {
               header.onOpenProjects()
             }
-          }
+          },
+          close: closeFirstCard
         ) { value in
           setFirstModelOption(mode.id, value: .string(value), for: bot)
           closeFirstCard()

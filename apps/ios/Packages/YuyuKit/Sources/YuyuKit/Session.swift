@@ -834,6 +834,36 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     return pending.value == picked
   }
 
+  /// What tapping a permission mode choice in the mode menu should do.
+  public enum ModePickAction: Hashable, Sendable {
+    /// Re-tapping the currently active mode: pass through to `pick` without biometric confirmation
+    /// (cancels a pending switch away from it, or closes the menu).
+    case pickSelected
+    /// Tapping the choice already queued as `pending`: only close the menu; send nothing and skip biometrics.
+    case dismissPending
+    /// Tapping an unselected Full access choice: confirm via App Lock before calling `pick`.
+    case confirmFullAccess
+    /// Tapping any other unselected choice: call `pick` directly.
+    case pick
+  }
+
+  /// Resolves what tapping `choiceValue` in the permission mode menu should do.
+  public func modePickAction(for choiceValue: String, isFullAccess: Bool) -> ModePickAction {
+    if matchesPending(.string(choiceValue)) { return .dismissPending }
+    if stringValue == choiceValue { return .pickSelected }
+    return isFullAccess ? .confirmFullAccess : .pick
+  }
+
+  /// Returns a copy with an optimistic local pick applied: keeps host state when `pick` already
+  /// matches `pending`, and clears stale `pending` when `pick` overrides `value` to another choice.
+  public func applyingOptimisticPick(_ pick: ConfigValue) -> ConfigOption {
+    if matchesPending(pick) { return self }
+    var copy = self
+    copy.value = pick
+    copy.pending = nil
+    return copy
+  }
+
   /// The value to send when cancelling a pending switch (re-sending the current active value),
   /// or nil when no pending switch exists or the host is already restarting into the new value.
   public var cancelPendingValue: ConfigValue? {
@@ -917,13 +947,13 @@ extension [ConfigOption] {
         if hidesLevel { return nil }
         if let activeModel, let level = levels[activeModel] { option = level }
       }
-      if let pick = picks[option.id], option.takes(pick) { option.value = pick }
+      if let pick = picks[option.id], option.takes(pick) { option = option.applyingOptimisticPick(pick) }
       return option
     }
 
     if var extra = addedLevel {
       // 默认模型无思考等级但切换到的目标模型已知支持时，补回对应思考等级选项。
-      if let pick = picks[extra.id], extra.takes(pick) { extra.value = pick }
+      if let pick = picks[extra.id], extra.takes(pick) { extra = extra.applyingOptimisticPick(pick) }
       let insertAt = (resolved.firstIndex { $0.category == .model }).map { $0 + 1 } ?? resolved.endIndex
       resolved.insert(extra, at: insertAt)
     }

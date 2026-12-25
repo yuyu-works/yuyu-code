@@ -1037,7 +1037,8 @@ struct NewSessionView: View {
       ModeMenu(
         option: mode,
         maxHeight: 420,
-        footerNote: beforeFullAccess ? AppLock.fullAccessChoosingNote : nil
+        footerNote: beforeFullAccess ? AppLock.fullAccessChoosingNote : nil,
+        close: { choosingModePopover = false }
       ) { value in
         pick(mode.id, .string(value))
         choosingModePopover = false
@@ -1320,7 +1321,8 @@ struct NewSessionView: View {
         ModeMenu(
           option: mode,
           maxHeight: controlRoom,
-          footerNote: beforeFullAccess ? AppLock.fullAccessChoosingNote : nil
+          footerNote: beforeFullAccess ? AppLock.fullAccessChoosingNote : nil,
+          close: closeCard
         ) { value in
           pick(mode.id, .string(value))
           closeCard()

@@ -107,6 +107,8 @@ struct ModeMenu: View {
   var footerActionTitle: String? = nil
   /// 点击底部护栏链接的回调。
   var onFooterAction: (() -> Void)? = nil
+  /// 收起权限模式菜单（用于点选正在等待中的选项时直接关闭，不触发 pick 或验证）。
+  let close: () -> Void
   let pick: (String) -> Void
   /// 防止面容 ID 验证过程中连续点击重复拉起系统认证弹窗。
   @State private var confirmingFullAccess = false
@@ -120,6 +122,7 @@ struct ModeMenu: View {
     footerNote: String? = nil,
     footerActionTitle: String? = nil,
     onFooterAction: (() -> Void)? = nil,
+    close: @escaping () -> Void,
     pick: @escaping (String) -> Void
   ) {
     self.option = option
@@ -129,6 +132,7 @@ struct ModeMenu: View {
     self.footerNote = footerNote
     self.footerActionTitle = footerActionTitle
     self.onFooterAction = onFooterAction
+    self.close = close
     self.pick = pick
   }
 
@@ -233,16 +237,18 @@ struct ModeMenu: View {
     let tint = full ? Palette.dangerStrong : Palette.ink
     return Button {
       guard !locked else { return }
-      guard !selected, !isPending else { return pick(choice.value) }
-      if full {
+      switch option.modePickAction(for: choice.value, isFullAccess: full) {
+      case .dismissPending:
+        close()
+      case .pickSelected, .pick:
+        pick(choice.value)
+      case .confirmFullAccess:
         guard !confirmingFullAccess else { return }
         confirmingFullAccess = true
         Task {
           defer { confirmingFullAccess = false }
           if await AppLock.mayChooseFullAccess() { pick(choice.value) }
         }
-      } else {
-        pick(choice.value)
       }
     } label: {
       HStack(alignment: .firstTextBaseline, spacing: 11) {

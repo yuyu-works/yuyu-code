@@ -133,10 +133,12 @@ struct ComposerArea: View {
   /// Host-reported pending permission mode switch on the active session.
   private var pendingModeSwitch: (option: ConfigOption, pending: ConfigOption.Pending)? {
     guard model.handover == nil, !switchingOtherAgent,
-      let mode = session.config.first(where: { $0.category == .mode && !$0.isBoolean }),
-      let pending = mode.pending
+      let shown = model.config.first(where: { $0.category == .mode && !$0.isBoolean }),
+      let pending = shown.pending,
+      let live = session.config.first(where: { $0.id == shown.id }),
+      live.pending != nil
     else { return nil }
-    return (mode, pending)
+    return (live, pending)
   }
 
   /// The permission request a typed reply answers: it is denied with the words as what to do instead.
@@ -398,6 +400,7 @@ struct ComposerArea: View {
           ModeSwitchTab(
             option: pendingSwitch.option,
             pending: pendingSwitch.pending,
+            online: connected,
             onCancel: pendingSwitch.option.cancelPendingValue.map { cancelValue in
               { setOption(pendingSwitch.option.id, cancelValue) }
             }
@@ -1254,7 +1257,8 @@ struct ComposerArea: View {
                 ctx.onOpenProjects()
               }
             }
-          }
+          },
+          close: closeCard
         ) { value in
           setOption(mode.id, .string(value))
           closeCard()
@@ -1534,6 +1538,7 @@ private struct ComposerModelMenu: View, Equatable {
 private struct ModeSwitchTab: View {
   let option: ConfigOption
   let pending: ConfigOption.Pending
+  let online: Bool
   let onCancel: (() -> Void)?
 
   var body: some View {
@@ -1561,6 +1566,7 @@ private struct ModeSwitchTab: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .offline(!online)
         .layoutPriority(1)
       }
     }
