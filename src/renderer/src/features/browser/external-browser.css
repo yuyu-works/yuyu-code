@@ -603,15 +603,26 @@
 
 .k-ext-row-title {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: calc(2px * var(--spacing-scale)) var(--space-2);
   min-width: 0;
 }
 
 .k-ext-inline-meta {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: calc(6px * var(--spacing-scale));
+  max-width: 100%;
+  min-width: 0;
+}
+
+.k-ext-inline-meta > .k-ext-dot {
+  margin-top: calc(4.5px * var(--ui-scale));
+}
+
+.k-ext-inline-meta > :not(.k-ext-dot) {
+  min-width: 0;
 }
 
 .ui-buttonc.k-ext-test-btn {
