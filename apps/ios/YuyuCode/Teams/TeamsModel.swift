@@ -118,7 +118,7 @@ final class TeamsModel {
       return app.useServer(server.id)
     }
     app.selection = nil
-    app.section = .sessions
+    app.section = .home
     app.popToRoot()
     choose(team)
     restart()
@@ -127,7 +127,7 @@ final class TeamsModel {
   /// Shows the computers again, where there are any.
   func close() {
     guard let app, chosen != nil, !app.showsCompanyHome else { return }
-    app.paths[.sessions]?.removeAll { if case .team = $0 { true } else { false } }
+    app.paths[.home]?.removeAll { if case .team = $0 { true } else { false } }
     choose(nil)
   }
 

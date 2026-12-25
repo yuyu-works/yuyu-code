@@ -242,10 +242,4 @@ extension RoutineFormat {
     dayDelta(at, now: now) == 0
       ? String(localized: "Today · \(clock(at))") : String(localized: "\(day(at)) · \(clock(at))")
   }
-
-  /// Which run a session is: "Run of 02:00", or Run now's "Run now · 9:12".
-  static func runOf(_ run: RoutineRun, now: Date = .now) -> Text {
-    guard let at = run.time else { return Text("Run now") }
-    return run.trigger == .manual ? Text("Run now · \(short(at, now: now))") : Text("Run of \(short(at, now: now))")
-  }
 }

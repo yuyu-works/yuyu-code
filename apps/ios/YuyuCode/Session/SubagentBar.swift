@@ -44,7 +44,8 @@ struct SubagentBar: View {
         // Only run a periodic timeline while the sub-agent is actively running with a start time,
         // using a stable anchor date so schedule identity does not churn on every render pass.
         if session.status.isRunning, let startedAt = session.turnStartedAt {
-          TimelineView(.periodic(from: Date(timeIntervalSince1970: startedAt / 1000), by: 1)) { context in
+          let since = Date(timeIntervalSince1970: model.host.clock.local(startedAt) / 1000)
+          TimelineView(.periodic(from: since, by: 1)) { context in
             statusText(at: context.date)
           }
         } else {
@@ -77,7 +78,9 @@ struct SubagentBar: View {
     var parts: [String] = []
     if session.status.isRunning {
       parts.append(String(localized: "Running"))
-      if let start = session.turnStartedAt { parts.append(Elapsed.text(date.timeIntervalSince1970 - start / 1000)) }
+      if let start = session.turnStartedAt {
+        parts.append(Elapsed.text(date.timeIntervalSince1970 - model.host.clock.local(start) / 1000))
+      }
     } else {
       parts.append(session.status == .failed ? String(localized: "Failed") : String(localized: "Done"))
     }

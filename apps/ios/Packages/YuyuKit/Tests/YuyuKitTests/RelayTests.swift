@@ -1288,7 +1288,8 @@ private struct MoveSetup: Sendable {
     listening: Bool = true, standby: Bool = false, timing: RemoteChannel.Timing = fastTiming
   ) async throws -> MoveSetup {
     let setup = await RelaySetup(addresses: [loopback])
-    setup.relays.latency.withLock { $0 = .milliseconds(100) }
+    // Slow enough that the direct path still wins when the machine stalls for over 100 ms.
+    setup.relays.latency.withLock { $0 = .milliseconds(200) }
     await setup.base.host.useRelay(setup.hostRelay)
     await setup.base.host.listen(at: listening ? [loopback] : [])
     await setup.base.host.speak(3)
@@ -1308,7 +1309,10 @@ private struct MoveSetup: Sendable {
 
 @Suite struct DirectMoves {
   @Test func movesTheSessionToADirectConnectionAndBackToTheRelayWhenItDrops() async throws {
-    let t = try await MoveSetup.onTheRelay()
+    var timing = fastTiming
+    // However long the way back to the relay takes, the host does not count as offline meanwhile.
+    timing.reconnecting = patience
+    let t = try await MoveSetup.onTheRelay(timing: timing)
     // A request the host read and answered, its answer still on its way when the device moves.
     await t.host.mute(true)
     let pending = Task { try await t.channel.request("echo", "kept") }

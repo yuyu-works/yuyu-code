@@ -76,7 +76,7 @@ struct ArtifactMenuItems: View {
           }
         }
       }
-      exports
+      if !ArtifactThumbnails.shared.isUnknown(hostId: host.id, artifact) { exports }
     }
     Section {
       if let select {
@@ -227,7 +227,9 @@ struct ArtifactPDF: Transferable {
   /// The page in a locked-down web view inside the window, under the app's views, then printed.
   @MainActor private func render() async throws -> Data {
     let handler = ArtifactSchemeHandler(client: client, artifactId: id, sourceHostId: hostId, sessionId: sessionId)
-    guard let configuration = await ArtifactWeb.configuration(handler),
+    // One with no page to print would come out as an empty sheet.
+    guard try await !handler.content(version).isUnknown,
+      let configuration = await ArtifactWeb.configuration(handler),
       let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     else { throw ArtifactFiles.failure }
     let guardian = ArtifactWebGuard(origin: handler.origin)

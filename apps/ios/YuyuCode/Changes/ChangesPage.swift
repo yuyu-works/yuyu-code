@@ -66,9 +66,9 @@ struct ChangesPage: View {
       }
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
-    .sheet(item: $committing) { CommitSheet(model: model, andPush: $0.andPush) }
-    .sheet(isPresented: $creatingPullRequest) { CreatePullRequestSheet(model: model) }
-    .sheet(isPresented: $switchingBranch) {
+    .drawer(item: $committing) { CommitSheet(model: model, andPush: $0.andPush) }
+    .drawer(isPresented: $creatingPullRequest) { CreatePullRequestSheet(model: model) }
+    .drawer(isPresented: $switchingBranch) {
       BranchSheet(model: model, sessionBranch: host.summaries[session.id]?.worktree?.branch)
     }
     .panelPage(Text("Changes"), subtitle: host.projectName(model.projectPath))
@@ -86,7 +86,7 @@ struct ChangesPage: View {
         CommitDiffPage(host: host, projectPath: model.projectPath, commit: commit, path: path)
       }
     }
-    .sheet(item: $pullRequestSheet) { target in
+    .drawer(item: $pullRequestSheet) { target in
       PullRequestSheet(host: host, target: target, known: model.pullRequest)
     }
     .task { await model.load() }
@@ -341,6 +341,7 @@ private struct BranchCard: View {
   let readAt: Date?
   let switchBranch: () -> Void
   let fetch: () -> Void
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -369,10 +370,11 @@ private struct BranchCard: View {
             } else {
               Image(icon: .refresh).font(Typography.icon(15))
             }
-            Text("Fetch")
+            if !typeSize.isAccessibilitySize { Text("Fetch") }
           }
         }
         .buttonStyle(.secondary(.small))
+        .accessibilityLabel("Fetch")
         .disabled(fetching || status.remote == nil || offline)
       }
       ProgressLine(steps: status.journey(pullRequest: pullRequest, gh: gh))
@@ -409,11 +411,36 @@ private struct BranchCard: View {
   }
 }
 
-/// The five steps from changes to merge, each a dot on a line in the desktop's colors.
+/// The five steps from changes to merge, each a dot on a line in the desktop's colors, or one under
+/// the other when the text is too large for five across.
 private struct ProgressLine: View {
   let steps: [GitJourneyStep]
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
+    Group {
+      if typeSize.isAccessibilitySize { list } else { line }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(Text("Progress from changes to merge"))
+  }
+
+  private var list: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      ForEach(steps) { step in
+        HStack(spacing: 12) {
+          dot(step).frame(width: 32)
+          label(step)
+          Spacer(minLength: 8)
+          note(step)
+        }
+        .accessibilityElement(children: .combine)
+      }
+    }
+    .padding(.horizontal, 6)
+  }
+
+  private var line: some View {
     HStack(alignment: .top, spacing: 0) {
       ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
         VStack(spacing: 0) {
@@ -426,24 +453,28 @@ private struct ProgressLine: View {
             dot(step)
           }
           .frame(height: 24)
-          Text(verbatim: GitWords.label(step.label))
-            .font(Typography.scaled(12.5, step.tone == .todo ? .regular : .medium, relativeTo: .caption))
-            .foregroundStyle(step.tone == .todo ? Palette.ink3 : Palette.ink)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.top, 8)
-          Text(verbatim: GitWords.note(step.note))
-            .font(Typography.scaled(11.5, relativeTo: .caption2))
-            .foregroundStyle(step.tone == .fail ? Palette.danger : step.tone == .todo ? Palette.faint : Palette.ink3)
-            .lineLimit(1)
-            .padding(.top, 1)
+          label(step).padding(.top, 8)
+          note(step).padding(.top, 1)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
       }
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(Text("Progress from changes to merge"))
+  }
+
+  private func label(_ step: GitJourneyStep) -> some View {
+    Text(verbatim: GitWords.label(step.label))
+      .font(Typography.scaled(12.5, step.tone == .todo ? .regular : .medium, relativeTo: .caption))
+      .foregroundStyle(step.tone == .todo ? Palette.ink3 : Palette.ink)
+      .lineLimit(1)
+      .minimumScaleFactor(0.7)
+  }
+
+  private func note(_ step: GitJourneyStep) -> some View {
+    Text(verbatim: GitWords.note(step.note))
+      .font(Typography.scaled(11.5, relativeTo: .caption2))
+      .foregroundStyle(step.tone == .fail ? Palette.danger : step.tone == .todo ? Palette.faint : Palette.ink3)
+      .lineLimit(1)
   }
 
   private func rule(lit: Bool, shown: Bool) -> some View {

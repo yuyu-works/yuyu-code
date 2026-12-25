@@ -204,9 +204,12 @@ struct MarkdownHtmlCommentsTests {
     let alternating = { (count: Int) in String(repeating: "line\n<!-- x -->\n", count: count) }
     let badTicks = { (count: Int) in String(repeating: "` `` ``` ", count: count) + "<!-- hidden -->" }
 
-    #expect(MarkdownHtmlComments.strip(unclosedBlocks(2_000)) == unclosedBlocks(2_000))
-    #expect(!MarkdownHtmlComments.strip(alternating(2_000)).contains("<!--"))
-    #expect(!MarkdownHtmlComments.strip(badTicks(2_000)).contains("<!-- hidden -->"))
+    let ms = ScanTime.fastestMs {
+      #expect(MarkdownHtmlComments.strip(unclosedBlocks(2_000)) == unclosedBlocks(2_000))
+      #expect(!MarkdownHtmlComments.strip(alternating(2_000)).contains("<!--"))
+      #expect(!MarkdownHtmlComments.strip(badTicks(2_000)).contains("<!-- hidden -->"))
+    }
+    #expect(ms < ScanTime.limitMs)
 
     #expect(Self.growth(of: unclosedBlocks) < 3)
     #expect(Self.growth(of: alternating) < 3)

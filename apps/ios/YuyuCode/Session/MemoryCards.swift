@@ -165,7 +165,7 @@ struct MemoryStepLine: View {
   private var memoryScope: MemoryScope? {
     switch entry.layer {
     case .bot:
-      let botId = model.host.summary(model.id)?.bot?.botId ?? model.thread?.session.bot?.botId
+      let botId = model.host.summary(model.id)?.bot?.botId ?? model.session?.bot?.botId
       return botId.map { .bot($0) }
     case .project:
       return project.map { .project($0) }

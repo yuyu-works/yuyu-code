@@ -219,12 +219,11 @@ extension HostModel {
   /// with what hangs under it. Archived ones and what is under them are left out.
   var homeTree: [HomeNode] { cachedHomeTree }
 
-  /// Non-archived Bot work sessions (`origin == .botWork`) belonging to registered projects,
-  /// immediately visible while running and after completion unless the owning Bot opts out.
-  func projectBotWorkNodes(hiddenBotIds: Set<String> = []) -> [HomeNode] {
+  /// The Bot work sessions put in their projects here, running or done, but the archived ones.
+  func projectBotWorkNodes(shownBotIds: Set<String> = []) -> [HomeNode] {
     var nodes: [HomeNode] = []
     for summary in summaries.values
-    where summary.origin == .botWork && summary.isProjectListed(hiddenBotIds: hiddenBotIds)
+    where summary.origin == .botWork && summary.isProjectListed(shownBotIds: shownBotIds)
       && !isArchived(summary.id)
     {
       if let parent = summary.parentId, summaries[parent] != nil { continue }

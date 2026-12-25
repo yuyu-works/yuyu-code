@@ -1008,7 +1008,9 @@ extension [PlanLimit] {
   }
 
   private static func normalizeVersion(_ text: String) -> String {
-    text.replacing(#/(\d+)\.0(?=$|[^0-9])/#) { match in
+    // Most names have no such version, and the pattern costs far more than a look for one.
+    guard text.contains(".0") else { return text }
+    return text.replacing(#/(\d+)\.0(?=$|[^0-9])/#) { match in
       String(match.1)
     }
   }

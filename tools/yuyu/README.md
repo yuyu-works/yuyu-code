@@ -105,6 +105,7 @@ Only stable `vX.Y.Z` tags, optionally followed by a numeric `+build`, participat
 ```sh
 node tools/yuyu/sync-upstream.mjs status
 node tools/yuyu/sync-upstream.mjs merge
+node tools/yuyu/sync-upstream.mjs merge main relay
 ```
 
 - `status` compares releases to the file on `origin/main`. It exits 0 when current, 4 when an
@@ -114,6 +115,12 @@ node tools/yuyu/sync-upstream.mjs merge
   only the latest stable release if it is newer than the recorded base. Missing commits, no
   stable tags or a diverged release stop the sync. Check the tag source and fetch the complete
   public release history before retrying.
+- A recorded base is a release commit, or a commit of the source's `dev` that a later release was
+  squashed from. The script reads that `dev` commit from the release's subject and checks that its
+  files are the release's. It merges only releases.
+- `merge` followed by names from the first column, such as `merge ios` or `merge main relay`, visits
+  only those sources, still in table order. An unknown name is an error. Give the same names when
+  you repeat `merge` after a conflict.
 - For each update, `rename-upstream.mjs` maps both public commits with the same rules in
   [`rename/`](./rename/) and places each tree at its destination. A three-way merge then applies
   what changed between the two as one commit and stages the updated commit ID. The public commits

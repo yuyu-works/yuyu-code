@@ -814,25 +814,28 @@ extension [ConfigOption] {
     return first(where: \.isFast)?.activeSpeed
   }
 
-  /// The options with what was picked and the agent has not answered yet. While a model is picked,
-  /// the level is the one that model offered when last seen, since levels differ by model.
+  /// The options with what was picked and the agent has not answered yet. While another model is
+  /// picked, the level is the one that model offered when last seen, since levels differ by model;
+  /// for the model in use the options hold the agent's own answer, which what was last seen, and
+  /// may be long out of date, never replaces.
   public func showing(
     picks: [String: ConfigValue], levels: [String: ConfigOption], noLevels: [String] = []
   ) -> [ConfigOption] {
     let model = first { $0.category == .model && !$0.isBoolean }
     var picked: String?
-    if let model, case .string(let value)? = picks[model.id], model.takes(.string(value)) { picked = value }
-    let activeModel = picked ?? model?.stringValue
-    let hidesLevel = activeModel.map { noLevels.contains($0) } == true
+    if let model, case .string(let value)? = picks[model.id], value != model.stringValue, model.takes(.string(value)) {
+      picked = value
+    }
+    let hidesLevel = picked.map { noLevels.contains($0) } == true
     let hasLevel = contains { $0.category == .thoughtLevel }
-    let addedLevel = !hasLevel && !hidesLevel ? activeModel.flatMap { levels[$0] } : nil
+    let addedLevel = !hasLevel && !hidesLevel ? picked.flatMap { levels[$0] } : nil
 
     var resolved: [ConfigOption] = compactMap { option in
       var option = option
       if option.category == .thoughtLevel {
         // 目标模型已知不提供思考等级时隐藏该选项，避免回退显示默认模型的思考等级。
         if hidesLevel { return nil }
-        if let activeModel, let level = levels[activeModel] { option = level }
+        if let picked, let level = levels[picked] { option = level }
       }
       if let pick = picks[option.id], option.takes(pick) { option.value = pick }
       return option

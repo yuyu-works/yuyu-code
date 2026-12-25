@@ -212,7 +212,7 @@ struct SurfacesPage: View {
         ToolbarItem(placement: .topBarTrailing) { deviceMenu(device) }
       }
     }
-    .sheet(isPresented: $keysOpen) {
+    .drawer(isPresented: $keysOpen) {
       if let device = streaming {
         DeviceKeysPanel(device: device) { devices.stream?.send(.button($0)) }
       }
@@ -233,6 +233,11 @@ struct SurfacesPage: View {
         _ = lock.arrive(phase: scenePhase, appLocked: appLocked)
         await lock.unlock(automatic: true)
       }
+    }
+    .onChange(of: terminals?.turnTo[sessionId], initial: true) { _, id in
+      guard let id else { return }
+      choose(.terminal(id))
+      terminals?.turned(of: sessionId)
     }
     .onChange(of: shown, initial: true) { _, surface in
       if let surface { lastShown[sessionId] = surface }
@@ -819,20 +824,6 @@ struct SurfacesPage: View {
     }
   }
 
-  private func switchButton<L: View>(
-    kind: YuyuButtonStyle.Kind, @ViewBuilder label: () -> L, action: @escaping () -> Void
-  ) -> some View {
-    Button(action: action) {
-      if switching {
-        ProgressView().controlSize(.mini)
-      } else {
-        label()
-      }
-    }
-    .buttonStyle(YuyuButtonStyle(kind: kind, size: .regular, pill: true))
-    .disabled(switching || !canType)
-  }
-
   private func control(_ model: TerminalsModel, _ info: TerminalInfo, take: Bool) {
     switching = true
     Task {
@@ -992,75 +983,54 @@ struct SurfacesPage: View {
   /// Screenshot and Record, which save to Photos, typing, the hardware keys, the appearance and
   /// disconnecting.
   private func deviceMenu(_ device: MobileDevice) -> some View {
-    Menu {
-      if let device = streaming {
-        Section {
-          Button {
-            takeScreenshot(device)
-          } label: {
-            Label("Screenshot", image: .screenshot)
-          }
-          if let since = recordingSince {
-            Button {
-              stopRecording()
-            } label: {
-              Label("Stop recording", image: .stopCircle)
-              Text(Duration.seconds(max(0, Date.now.timeIntervalSince(since))).formatted(.time(pattern: .minuteSecond)))
-            }
-          } else {
-            Button {
-              startRecording()
-            } label: {
-              Label("Record", image: .record)
-            }
-          }
-          if device.input {
-            Button {
-              keyboard.toggle()
-            } label: {
-              Label {
-                keyboard ? Text("Hide the keyboard") : Text("Type on the device")
-              } icon: {
-                Image(icon: .keyboard)
-              }
-            }
-          }
-          Button {
-            keysOpen = true
-          } label: {
-            Label("Hardware keys", image: .keyboard)
-          }
-        }
-        if let appearance {
-          Section("Appearance") {
-            Button {
-              setAppearance(device, dark: false)
-            } label: {
-              Label("Light", image: appearance == "light" ? .check : .sun)
-            }
-            Button {
-              setAppearance(device, dark: true)
-            } label: {
-              Label("Dark", image: appearance == "dark" ? .check : .moon)
-            }
-          }
-        }
-      }
-      Section {
-        disconnect(device)
-        if device.isVirtual && device.state != .shutdown {
-          Button(role: .destructive) {
-            Task { await devices.close(device, in: sessionId, shutdown: true) }
-          } label: {
-            Label("Shut down", image: .power)
-          }
-          .destructiveMenuIcon()
-        }
-      }
-    } label: {
-      Label("More", image: .more)
+    PopButton(items: { deviceItems(device) }) {
+      Image(icon: .more)
     }
-    .menuOrder(.fixed)
+    .accessibilityLabel("More")
+  }
+
+  private func deviceItems(_ device: MobileDevice) -> [PopItem] {
+    var items: [PopItem] = []
+    if let device = streaming {
+      items.append(.row(String(localized: "Screenshot"), icon: .screenshot) { takeScreenshot(device) })
+      if let since = recordingSince {
+        let length = Duration.seconds(max(0, Date.now.timeIntervalSince(since)))
+        items.append(
+          .row(
+            String(localized: "Stop recording"), icon: .stopCircle,
+            value: length.formatted(.time(pattern: .minuteSecond))
+          ) { stopRecording() })
+      } else {
+        items.append(.row(String(localized: "Record"), icon: .record) { startRecording() })
+      }
+      if device.input {
+        items.append(
+          .row(
+            keyboard ? String(localized: "Hide the keyboard") : String(localized: "Type on the device"), icon: .keyboard
+          ) { keyboard.toggle() })
+      }
+      items.append(.row(String(localized: "Hardware keys"), icon: .phone) { keysOpen = true })
+      if let appearance {
+        items.append(.head(String(localized: "Appearance")))
+        items.append(
+          .row(String(localized: "Light"), icon: .sun, on: appearance == "light") { setAppearance(device, dark: false) }
+        )
+        items.append(
+          .row(String(localized: "Dark"), icon: .moon, on: appearance == "dark") { setAppearance(device, dark: true) })
+      }
+      items.append(.line)
+    }
+    items.append(
+      .row(String(localized: "Disconnect"), icon: .unlink) {
+        Task { await devices.close(device, in: sessionId, shutdown: false) }
+      })
+    if device.isVirtual && device.state != .shutdown {
+      items.append(
+        .row(String(localized: "Shut down"), icon: .power, danger: true) {
+          Task { await devices.close(device, in: sessionId, shutdown: true) }
+        })
+    }
+    return items
   }
 
   /// Takes the screen as the host captures it and adds it to Photos.
