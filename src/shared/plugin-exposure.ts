@@ -582,6 +582,7 @@ export const HOST_METHODS_CLOSED = {
     'projects.followMoves',
     'sessions.prepare',
     'sessions.discard',
+    'sessions.preparedCommands',
     'sessions.registerImportConfigDir',
     'sessions.importLocal',
     'sessions.open',
