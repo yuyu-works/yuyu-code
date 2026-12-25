@@ -2414,6 +2414,46 @@ describe('BotManager & BotTools', () => {
     expect(finalCard?.dispatches?.[0]?.status).toBe('delivered')
   })
 
+  it.each(['outside', undefined] as const)(
+    'hands back a summary written in a turn of %s no more trusted than that turn',
+    async (left) => {
+      const origins = new Map<string, TurnOrigin | undefined>()
+      sessions.bridge.workOrigin = (id) => origins.get(id)
+      const bot = await manager.create({ name: 'Sum Bot', handle: 'sum', agentId: 'claude-code' })
+      const { botSessionId, entryId } = await manager.handoff({
+        byUser: true,
+        botId: bot.id,
+        sessionId: 'user-sess-sum',
+        text: 'Fix flaky auth tests in app',
+      })
+      const ends = (sessionId: string, reply: string) => {
+        sessions.repliesBySession.set(sessionId, reply)
+        return manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+      }
+      origins.set(botSessionId, 'owner')
+      const work = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Fix flaky auth tests',
+        prompt: 'Investigate and fix flaky auth tests',
+        turnOrigin: manager.originOf(botSessionId),
+        source: { kind: 'main', sessionId: botSessionId, hostId: null },
+      })
+      await ends(botSessionId, 'Dispatched a work session.')
+      const sentBefore = sessions.sent.length
+      await ends(work.sessionId!, 'Fixed.')
+      await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBefore))
+      // Something else joins the turn that writes the summary.
+      origins.set(botSessionId, left)
+      await ends(botSessionId, 'All of it is done.')
+      expect(sessions.handoffs.find((h) => h.entryId === entryId)?.status).toBe('completed')
+      const back = sessions.reports.find((report) => report.sessionId === 'user-sess-sum')
+      expect(back?.from.handoff?.result).toBe('All of it is done.')
+      expect(back?.from.turnOrigin).toBe(left)
+    },
+  )
+
   it('waits for all dispatched requests in a multi-dispatch handoff before settling (#3214)', async () => {
     const bot = await manager.create({
       name: 'Release Bot',

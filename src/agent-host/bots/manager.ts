@@ -1153,6 +1153,8 @@ export interface BotSessionBridge {
   botWorktreeOf?(botId: string, sessionId: string): { path: string; dir: string } | null
   /** The origin that work a session sends out now gets; undefined when unknown. */
   workOrigin?(sessionId: string): TurnOrigin | undefined
+  /** The same by its last turn alone, whatever else reached it before. */
+  turnWorkOrigin?(sessionId: string): TurnOrigin | undefined
   /** What a Bot's work session has received so far; undefined when unknown. */
   workReceived?(sessionId: string): TurnOrigin | undefined
   /** Who set off a session's turn; undefined for a session not known here. */
@@ -4528,7 +4530,16 @@ export class BotManager {
   ): boolean {
     const request = this.findLatestRequestForSession(targetHostId, sessionId)
     if (!request) return false
-    if (request.archivedAt !== null || request.parentRequestId) return false
+    if (request.archivedAt !== null) return false
+    if (request.parentRequestId) {
+      // `reportToFolderWork` tells the work that sent it out, as long as that goes on.
+      const parent = this.requests.get(request.parentRequestId)
+      return (
+        parent?.targetHostId === null &&
+        parent.sessionId === callerSessionId &&
+        !BOT_TERMINAL_STATUSES.has(parent.status)
+      )
+    }
     if (request.source.kind === 'handoff') return false
     if (targetHostId === null && this.deps.sessions.botRefOf) {
       const ref = this.deps.sessions.botRefOf(sessionId)
@@ -4872,13 +4883,15 @@ export class BotManager {
   }
 
   /**
-   * The worktrees of the Bot's own work here that `sessionId` may read: in projects granted Full
-   * access, any work and turn where Full access holds; below Full access, only the user's own work
-   * while the session's turn is the user's own or Kettu's report of such work.
+   * The worktrees of the Bot's own work here that `sessionId` may read: those of the user's own
+   * work while the session's turn is the user's own too or Kettu's report of such work set it off,
+   * and in projects granted Full access those of all work it holds for, in any turn it holds for.
    */
   private workWorktrees(bot: Bot, sessionId: string): string[] {
-    const sessionOrigin = this.originOf(sessionId)
-    if (!fullAccessHolds(sessionOrigin)) return []
+    const holds = fullAccessHolds(this.originOf(sessionId))
+    const turn = this.deps.sessions.turnWorkOrigin?.(sessionId)
+    const own = this.loaded && mayReadOwnWork(leastTrusted(turn, this.originOfSession(sessionId)))
+    if (!holds && !own) return []
     const temporary = this.getTemporaryGrants(bot.id, sessionId)
     const dirs = new Set<string>()
     for (const request of this.requests.values()) {
@@ -4896,11 +4909,9 @@ export class BotManager {
         this.deps.platform,
       )
       if (granted === null) continue
-      const requestOrigin = this.originOfRequest(request)
+      const origin = this.originOfRequest(request)
       const allowed =
-        granted === 'full'
-          ? fullAccessHolds(requestOrigin)
-          : mayReadOwnWork(sessionOrigin) && isOwnOrigin(requestOrigin)
+        (own && isOwnOrigin(origin)) || (granted === 'full' && holds && fullAccessHolds(origin))
       if (allowed && staysInWorktree(worktree)) dirs.add(worktree.dir)
     }
     return [...dirs]
@@ -21524,6 +21535,8 @@ export class BotManager {
           (update.status === 'ready' && (turnFailed || update.workPending !== true))
         const wasArmed = turnEnded && this.mainTurnArmed.has(mainBotId)
         const endedTurn = wasArmed ? this.shiftMainTurn(mainBotId) : null
+        // Read at once: the chat may be in its next turn by the time this one is told of.
+        const writtenBy = { origin: this.originOf(update.sessionId) }
         if (turnEnded) {
           this.siblingOpeningTurns.delete(update.sessionId)
           if ((this.mainTurnQueues.get(mainBotId)?.length ?? 0) > 0) {
@@ -21564,6 +21577,7 @@ export class BotManager {
               turnFailed ? 'failed' : 'ready',
               reply,
               turnFailure ?? update.error ?? null,
+              writtenBy,
             )
           }
         }
@@ -26911,6 +26925,7 @@ export class BotManager {
     summary: string | null,
     persist = true,
     report = true,
+    writtenBy?: { origin: TurnOrigin | undefined },
   ): Promise<void> {
     if (!this.handoffs.has(handoff.id)) return
     this.settlingHandoffs.set(handoff.id, handoff)
@@ -26958,7 +26973,7 @@ export class BotManager {
         ...(handoff.reassignedTo ? { reassignedTo: handoff.reassignedTo } : {}),
       })
       if (report) {
-        await this.reportHandoff(handoff, status, summary, endedAt, handoffFiles)
+        await this.reportHandoff(handoff, status, summary, endedAt, handoffFiles, writtenBy)
       } else {
         this.settlingHandoffs.delete(handoff.id)
         await this.reconcileParentAfterChildHandoff(handoff, { delivered: false, report: false })
@@ -27292,6 +27307,7 @@ export class BotManager {
     summary: string | null,
     endedAt = this.now(),
     preloadedFiles?: readonly { name: string; path: string; bytes: number; absolute: string }[],
+    writtenBy?: { origin: TurnOrigin | undefined },
   ): Promise<void> {
     const deliver = this.deps.sessions.deliverReport
     const parentRequest = this.parentWorkRequestOfHandoff(handoff)
@@ -27343,6 +27359,13 @@ export class BotManager {
       summary && status === 'completed' && this.isPersonalBot(handoff.fromBotId)
         ? splitHandoffReply(summary)
         : null
+    const mark = this.outcomeOutsideMark(...this.worksOfHandoff(handoff))
+    if (writtenBy) {
+      // The turn that wrote the summary may have gone by more than what these works said.
+      const turnOrigin = leastTrusted(mark.turnOrigin, writtenBy.origin)
+      if (turnOrigin) mark.turnOrigin = turnOrigin
+      else delete mark.turnOrigin
+    }
     const from: FromSession = {
       sessionId: bot?.mainSessionId ?? handoff.botId,
       title: name,
@@ -27372,7 +27395,7 @@ export class BotManager {
           : {}),
         ...(deliverables.length > 0 ? { deliverables } : {}),
       },
-      ...this.outcomeOutsideMark(...this.worksOfHandoff(handoff)),
+      ...mark,
     }
 
     const sourceMainBotId = this.botIdOfMainSession(handoff.sourceSessionId)
@@ -27492,11 +27515,17 @@ export class BotManager {
 
   private async settleHandoffFromRequests(
     handoff: BotHandoffRecord,
-    options?: { preferredReply?: string | null; persist?: boolean },
+    options?: {
+      preferredReply?: string | null
+      /** The turn that wrote the reply. */
+      writtenBy?: { origin: TurnOrigin | undefined }
+      persist?: boolean
+    },
   ): Promise<void> {
     const outcome = this.synthesizeHandoffOutcome(handoff)
     const summary = cleanText(options?.preferredReply) ?? outcome.summary
-    await this.settleHandoff(handoff, outcome.status, summary, options?.persist ?? true)
+    const { persist = true, writtenBy } = options ?? {}
+    await this.settleHandoff(handoff, outcome.status, summary, persist, true, writtenBy)
   }
 
   private async handleMainTurnEndedForHandoff(
@@ -27505,6 +27534,7 @@ export class BotManager {
     turnStatus: 'ready' | 'failed',
     reply: string | null,
     error: string | null,
+    writtenBy: { origin: TurnOrigin | undefined },
   ): Promise<void> {
     const handoff = this.handoffs.get(slot.handoffId)
     if (!handoff) return
@@ -27557,6 +27587,7 @@ export class BotManager {
 
     await this.settleHandoffFromRequests(handoff, {
       preferredReply: turnStatus === 'failed' ? null : reply,
+      writtenBy,
     })
   }
 

@@ -168,28 +168,27 @@ export function joinedOrigin(running: TurnOrigin, added: TurnOrigin): TurnOrigin
 /**
  * Whose a prompt of each source is: `turn` for the turn it starts or joins, whose origin the work
  * sent out from it gets, and `work` for a Bot's work that receives it. `kept` is what that turn or
- * work was before, `after` continues the previous turn (no more trusted than `continued`), `from`
- * continues the sending turn in `from.turnOrigin` (unknown when omitted), and `sender` is that
- * turn's origin directly.
+ * work was before, `sender` the turn that wrote the message, and `from` what goes on with that turn:
+ * no more trusted than `continued`, and unknown when the message does not say.
  *
  * Only two are the user's own: what they wrote in the app, and a Routine's run as it starts.
  */
 export const SOURCE_ORIGINS: Record<
   TurnSource,
   {
-    turn: TurnOrigin | 'kept' | 'after' | 'from'
+    turn: TurnOrigin | 'kept' | 'from'
     work: TurnOrigin | 'kept' | 'sender' | 'from'
   }
 > = {
   user: { turn: 'owner', work: 'owner' },
   routine: { turn: 'routine', work: 'routine' },
   resume: { turn: 'kept', work: 'kept' },
-  late_resume: { turn: 'after', work: 'kept' },
-  // Continues the previous turn as `continued` unless it was less trusted or unknown.
-  agent: { turn: 'after', work: 'kept' },
-  // The words are the agent's, so it continues the previous turn; to work that asked it brings
-  // nothing new.
-  answer: { turn: 'after', work: 'kept' },
+  late_resume: { turn: 'unattended', work: 'kept' },
+  // What woke it may be left from any turn before, also from one that was not the user's.
+  agent: { turn: 'unattended', work: 'kept' },
+  // The words are the agent's, maybe of an earlier turn that was not the user's. The user picked
+  // among them, so to the work that asked they bring nothing new.
+  answer: { turn: 'unattended', work: 'kept' },
   own_report: { turn: 'report', work: 'report' },
   report: { turn: 'from', work: 'from' },
   session: { turn: 'from', work: 'sender' },
@@ -216,11 +215,9 @@ export function workOriginOfPrompt(
   const resolved =
     own === 'kept'
       ? kept
-      : own === 'after'
-        ? leastTrusted('continued', kept)
-        : own === 'from'
-          ? leastTrusted('continued', prompt.from?.turnOrigin)
-          : own
+      : own === 'from'
+        ? leastTrusted('continued', prompt.from?.turnOrigin)
+        : own
   const sent = prompt.from?.turnOrigin === 'outside' ? 'outside' : notOwnersText(turnOrigin)
   return leastTrusted(resolved, sent)
 }
@@ -246,6 +243,18 @@ export function receivedWithPrompt(
   return leastTrusted(received, added, notOwnersText(turnOrigin))
 }
 
+/**
+ * The origin of work that the session sends out now: a report or another session's message goes on
+ * with the user's own work only while nothing else reached the session since they last wrote there.
+ */
+export function sentWorkOrigin({
+  workOrigin,
+  stillOwn,
+}: Pick<SessionRecord, 'workOrigin' | 'stillOwn'>): TurnOrigin | undefined {
+  const goesOn = workOrigin === 'report' || workOrigin === 'continued'
+  return goesOn && !stillOwn ? 'unattended' : workOrigin
+}
+
 /** A prompt's own origin, as far as it tells that others or a chat channel had a part in it. */
 function notOwnersText(turnOrigin: TurnOrigin): TurnOrigin {
   return turnOrigin === 'outside' || turnOrigin === 'owner_channel' ? turnOrigin : 'owner'
@@ -264,17 +273,9 @@ export function leastTrusted(...origins: (TurnOrigin | undefined)[]): TurnOrigin
   return LEAST_TRUSTED_FIRST.find((origin) => origins.includes(origin))
 }
 
-/**
- * The source a prompt has once it waits behind others in the session's queue. A `resume` queued
- * when the session's turn still had to ask drops its source (becoming `unattended`) so an owner
- * turn ahead of it cannot turn it into `continued`.
- */
-export function queuedSource(
-  source: TurnSource | undefined,
-  workOrigin?: TurnOrigin,
-): TurnSource | undefined {
-  if (source !== 'resume') return source
-  return fullAccessHolds(workOrigin) ? 'late_resume' : undefined
+/** The source a prompt has once it waits behind others in the session's queue. */
+export function queuedSource(source: TurnSource | undefined): TurnSource | undefined {
+  return source === 'resume' ? 'late_resume' : source
 }
 
 /**
@@ -291,9 +292,7 @@ export function isOwnOrigin(origin: TurnOrigin | undefined): boolean {
  * origins still ask.
  */
 export function fullAccessHolds(origin: TurnOrigin | undefined): boolean {
-  return (
-    origin === 'owner' || origin === 'routine' || origin === 'report' || origin === 'continued'
-  )
+  return origin === 'owner' || origin === 'routine' || origin === 'report' || origin === 'continued'
 }
 
 /**

@@ -8,10 +8,10 @@
  * - `owner`: the user's own message in this session, from this computer or a paired device.
  * - `routine`: a Routine's run as it starts, said only by the code that starts it.
  * - `report`: Kettu's report of a Bot's work, all of which is known to be the user's own.
- * - `continued`: a Bot or session carrying on the user's own work (as from a report, background
- *   command, card answer, resume, or peer message) with nothing outside, from a chat channel,
- *   unattended, or unknown in between.
- * - `unattended`: anything else, such as a Bot's work or another session's message.
+ * - `continued`: a Bot or session carrying on work of the ones above, as after a report or a message
+ *   of another session, with nothing less trusted in between.
+ * - `unattended`: nobody the app can name, as with a plugin, a workflow or a turn that the agent
+ *   began by itself.
  * - `owner_channel`: the user's own message from their paired private chat.
  * - `outside`: someone else's text, from a group chat, a comment or a webhook, or work that a turn
  *   of that kind handed on.

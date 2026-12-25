@@ -856,6 +856,7 @@ import {
   bringsOutsideText,
   ceilingOfPrompts,
   fullAccessHolds,
+  isOwnOrigin,
   joinedOrigin,
   leastTrusted,
   originBrought,
@@ -864,6 +865,7 @@ import {
   promptHasBotFullAccess,
   queuedSource,
   receivedWithPrompt,
+  sentWorkOrigin,
   turnOriginOf,
   workOriginOfPrompt,
   type TurnOrigin,
@@ -2438,12 +2440,10 @@ interface Live {
   channelTurn: boolean
   /** Set while an origin that got less trusted is being written; no prompt goes out before. */
   originSaved: Promise<void> | null
-  /** Whether this session had a turn before the current one (true for reopened sessions). */
-  hadTurn: boolean
-  /** The origin of work sent out from the turn before the last one; null when no turn came before. */
-  workOriginBefore: { origin: TurnOrigin | undefined } | null
+  /** The origin of work sent out from the turn before the last one. */
+  workOriginBefore: TurnOrigin | undefined
   /** That of the running turn without what its agent went on with by itself; null before that. */
-  workOriginAsked: { origin: TurnOrigin | undefined } | null
+  workOriginAsked: { origin: TurnOrigin | undefined; stillOwn: boolean } | null
   /**
    * The origin of the last turn's own prompts, whatever else ran beside it; undefined when unknown
    * or before the first turn since the session was loaded.
@@ -11561,6 +11561,7 @@ export class SessionManager {
       lastViewedAt: now,
       parentId: null,
       origin: 'bot_main',
+      stillOwn: true,
       ...(plan.initialNativeMode ? { botModeChosen: true as const } : {}),
       bot: {
         botId: params.bot.id,
@@ -11733,6 +11734,7 @@ export class SessionManager {
       lastViewedAt: now,
       parentId: null,
       origin: 'bot_work',
+      stillOwn: true,
       bot: params.bot,
       received: 'owner',
       botWorkPermission: {
@@ -13535,6 +13537,7 @@ export class SessionManager {
       'turnCeiling',
       'turnOrigin',
       'workOrigin',
+      'stillOwn',
       'received',
       'botFullAccessTurn',
       'queue',
@@ -13664,6 +13667,7 @@ export class SessionManager {
       'turnCeiling',
       'turnOrigin',
       'workOrigin',
+      'stillOwn',
       'received',
       'botFullAccessTurn',
       'queue',
@@ -13907,6 +13911,7 @@ export class SessionManager {
     delete record.bot
     delete record.botDelivery
     delete record.botResumedAt
+    delete record.stillOwn
     delete record.received
     delete record.botFullAccessTurn
     delete record.startedBy
@@ -13921,6 +13926,7 @@ export class SessionManager {
         delete live.record.bot
         delete live.record.botDelivery
         delete live.record.botResumedAt
+        delete live.record.stillOwn
         delete live.record.received
         delete live.record.botFullAccessTurn
         delete live.record.startedBy
@@ -14248,14 +14254,21 @@ export class SessionManager {
     )
     // What an earlier turn left running may send out work in the middle of this one.
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
-    if (!joins) {
-      live.workOriginBefore = live.hadTurn ? { origin: kept } : null
-      live.hadTurn = true
-    }
+    if (!joins) live.workOriginBefore = kept
+    const holds = fullAccessHolds(added)
+    const stillOwn = holds && (record.stillOwn === true || (!joins && isOwnOrigin(added)))
     const root = this.live.get(record.id) ?? live
     const asked = root === live && !options?.joins ? null : root.workOriginAsked
-    root.workOriginAsked = asked && { origin: leastTrusted(asked.origin, added) }
+    root.workOriginAsked = asked && {
+      origin: leastTrusted(asked.origin, added),
+      stillOwn: asked.stillOwn && holds,
+    }
     let lowered = setOrigin(record, 'workOrigin', joins ? leastTrusted(kept, added) : added)
+    if (stillOwn) record.stillOwn = true
+    else if (record.stillOwn) {
+      delete record.stillOwn
+      lowered = true
+    }
     let told: Promise<void> | undefined
     if (record.bot?.role === 'work') {
       const received = leastTrusted(
@@ -14302,6 +14315,7 @@ export class SessionManager {
     // What the agent did by itself is over, unless it had something else call tools meanwhile.
     if (!live.workOriginAsked || this.otherCallersRun(live)) return
     setOrigin(live.record, 'workOrigin', live.workOriginAsked.origin)
+    if (live.workOriginAsked.stillOwn) live.record.stillOwn = true
   }
 
   /**
@@ -14312,7 +14326,10 @@ export class SessionManager {
     if (!live.turn) return
     const record = this.rootRecordOf(live.record)
     const root = this.live.get(record.id) ?? live
-    const asked = root.workOriginAsked ?? { origin: record.workOrigin }
+    const asked = root.workOriginAsked ?? {
+      origin: record.workOrigin,
+      stillOwn: record.stillOwn === true,
+    }
     this.noteWorkOrigin(live, [BY_AGENT], { joins: true })
     // What it goes on with may be left from the turn before, as by one that was stopped.
     this.joinTurnBefore(live)
@@ -14411,6 +14428,12 @@ export class SessionManager {
    * its session's.
    */
   workOrigin(sessionId: string): TurnOrigin | undefined {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record && sentWorkOrigin(this.rootRecordOf(record))
+  }
+
+  /** The same by the session's last turn alone, whatever else reached it before. */
+  turnWorkOrigin(sessionId: string): TurnOrigin | undefined {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     return record && this.rootRecordOf(record).workOrigin
   }
@@ -17819,8 +17842,7 @@ export class SessionManager {
       userTurn: false,
       channelTurn: false,
       originSaved: null,
-      hadTurn: saved,
-      workOriginBefore: saved ? { origin: undefined } : null,
+      workOriginBefore: undefined,
       workOriginAsked: null,
       askedBy: undefined,
       titlePrompt: null,
@@ -22353,6 +22375,7 @@ export class SessionManager {
       lastViewedAt: now,
       ...placedUnder(params.parentId, params.topLevel),
       origin: params.bot ? 'bot_work' : 'user',
+      stillOwn: true,
       ...(params.bot ? { bot: params.bot, received: 'owner' as const } : {}),
       ...(params.bot && botLevel !== undefined
         ? {
@@ -22980,7 +23003,7 @@ export class SessionManager {
       ...(options?.onDropped ? { onDropped: options.onDropped } : {}),
     }
     if (Object.keys(meta).length > 0) live.kettuQueued.set(id, meta)
-    const source = queuedSource(options?.source, this.workOrigin(live.id))
+    const source = queuedSource(options?.source)
     this.update(live, {
       queue: [
         ...queue,
@@ -23453,6 +23476,7 @@ export class SessionManager {
       lastViewedAt: now,
       parentId: null,
       origin: 'bot_main',
+      stillOwn: true,
       ...(plan.initialNativeMode ? { botModeChosen: true as const } : {}),
       bot: {
         botId: params.bot.id,
@@ -35567,7 +35591,6 @@ export class SessionManager {
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
       if (!isAutoReport) this.refuseAboveTurn(live.record, live.thread.session.config, from)
-      const queued = queuedSource(source, this.workOrigin(sessionId))
       const item: QueuedPrompt = {
         id: randomUUID(),
         content,
@@ -35578,7 +35601,7 @@ export class SessionManager {
         ...(kettu ? { kettu } : {}),
         ...(channel ? { channel } : {}),
         ...(isAutoReport ? { interSessionKind: 'notification' as const } : {}),
-        ...(queued ? { source: queued } : {}),
+        ...(source ? { source: queuedSource(source) } : {}),
       }
       if (
         canSend(status) &&
@@ -36923,9 +36946,8 @@ export class SessionManager {
 
   /** The running turn goes on with the one before it too, and counts as no more trusted. */
   private joinTurnBefore(live: Live): void {
-    if (!live.workOriginBefore) return
     const { record } = live
-    const joined = leastTrusted(record.workOrigin, live.workOriginBefore.origin)
+    const joined = leastTrusted(record.workOrigin, live.workOriginBefore)
     if (setOrigin(record, 'workOrigin', joined)) this.saveOrigin(live, record, true, undefined)
   }
 
@@ -36935,8 +36957,6 @@ export class SessionManager {
    */
   private followAgentTurn(live: Live): void {
     if (!live.agentTurn || live.turn || live.closing) return
-    // What woke it may be left from the turn before the last one.
-    this.joinTurnBefore(live)
     this.openTurn(live, [BY_AGENT], this.now(), [], null, null, true)
   }
 
@@ -38016,6 +38036,7 @@ export class SessionManager {
         delete record.turnCeiling
         delete record.turnOrigin
         delete record.workOrigin
+        delete record.stillOwn
         delete record.received
         delete record.botFullAccessTurn
         delete record.queue
@@ -38179,6 +38200,7 @@ export class SessionManager {
     delete forkRecord.turnCeiling
     delete forkRecord.turnOrigin
     delete forkRecord.workOrigin
+    delete forkRecord.stillOwn
     delete forkRecord.received
     delete forkRecord.botFullAccessTurn
     delete forkRecord.routine
@@ -38346,6 +38368,7 @@ export class SessionManager {
       'turnCeiling',
       'turnOrigin',
       'workOrigin',
+      'stillOwn',
       'received',
       'botFullAccessTurn',
       'queue',
@@ -38486,6 +38509,7 @@ export class SessionManager {
         'turnCeiling',
         'turnOrigin',
         'workOrigin',
+        'stillOwn',
         'received',
         'botFullAccessTurn',
         'queue',

@@ -829,6 +829,45 @@ describe('worktree fork and copyBotWorkSession cwd and context (#7593)', () => {
   })
 })
 
+it.each([
+  ['a fork', 'user', true],
+  ["a copy of a Bot's work", 'bot_work', true],
+  ["a copy of a Bot's work that takes only its transcript along", 'bot_work', false],
+] as const)('does not know in %s whose word it goes by', async (_name, origin, forkSupported) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-fork-origin-'))
+  tempDirs.push(dir)
+  const seed: SessionRecord = {
+    id: 'src',
+    agentId: 'claude-code',
+    acpSessionId: 'acp-src',
+    projectPath: dir,
+    title: 'Source',
+    createdAt: 1,
+    updatedAt: 100,
+    lastViewedAt: 100,
+    parentId: null,
+    origin,
+    ...(origin === 'bot_work'
+      ? { bot: { botId: 'bot-1', role: 'work', sourceKind: 'main' }, received: 'owner' }
+      : {}),
+    workOrigin: 'report',
+    stillOwn: true,
+    description: null,
+    branch: null,
+  }
+  const h = await createForkWorktreeHarness({ dir, forkSupported, seedRecords: [seed] })
+  expect(h.sessions.workOrigin('src')).toBe('report')
+  const { id } =
+    origin === 'user'
+      ? await h.sessions.fork('src', undefined, 'same')
+      : await h.sessions.copyBotWorkSession('src')
+  await h.sessions.flush()
+  const { sessions } = await sessionsFile(dir, () => {}).load()
+  const copy = sessions.find((item) => item.id === id)
+  expect(copy).toMatchObject({ origin: 'user' })
+  for (const key of ['workOrigin', 'stillOwn', 'received']) expect(copy).not.toHaveProperty(key)
+})
+
 describe('pre-takeover reply fork worktree handling (#7214)', () => {
   async function createMultiAgentWorktreeHarness(options?: {
     createWorktree?: (

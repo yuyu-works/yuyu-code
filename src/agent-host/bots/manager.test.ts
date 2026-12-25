@@ -4366,6 +4366,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
           return found?.botId === botId ? { path: found.path, dir: found.path } : null
         },
         workOrigin: () => turn,
+        turnWorkOrigin: () => turn,
       },
     })
     const mainId = await manager.ensureMainSession(bot.id)
@@ -4812,23 +4813,26 @@ describe('What a Bot may do with the work it sent out itself', () => {
       expect([options!.from!.outside, options!.from!.turnOrigin]).toEqual(marks)
     })
 
-    it('tells the main chat the ledger origin when work asks a question before ending', async () => {
-      const question = { header: 'Q', question: 'Which?', options: [], multiSelect: false }
-      for (const [turnOrigin, outside] of [
-        ['outside', true],
-        ['owner', undefined],
-        ['continued', undefined],
-      ] as const) {
-        h.workReports.length = 0
+    it.each([
+      ['outside', true],
+      ['owner', undefined],
+      ['continued', undefined],
+    ] as const)(
+      'tells the main chat that work of the origin %s asks a question',
+      async (turnOrigin, outside) => {
+        const question = { header: 'Q', question: 'Which?', options: [], multiSelect: false }
         const far = farComputer({ permission: { questions: [question] } })
         const { manager, work } = await setUp(far.deps)
         await work({ targetHostId: 'far', projectPath: FAR, turnOrigin })
         await far.asks(manager)
-        expect(
-          h.workReports.map(({ from, source }) => [from.outside, from.turnOrigin, source]),
-        ).toEqual([[outside, turnOrigin, 'notice']])
-      }
-    })
+        const told = h.workReports.map(({ from, source }) => [
+          from.outside,
+          from.turnOrigin,
+          source,
+        ])
+        expect(told).toEqual([[outside, turnOrigin, 'notice']])
+      },
+    )
 
     it.each([
       ['owner', 'own_report', undefined],
@@ -4870,6 +4874,69 @@ describe('What a Bot may do with the work it sent out itself', () => {
       ])
     })
 
+    it.each(
+      (['several at once', 'folder work', 'a job handed over'] as const).flatMap((kind) => [
+        [kind, 'told', 'owner'] as const,
+        [kind, 'did not tell', undefined] as const,
+      ]),
+    )(
+      'reports %s when the other computer %s what its part received, as %s',
+      async (kind, told, turnOrigin) => {
+        const far = farComputer()
+        const { remote } = far.deps
+        const { manager, bot, other, work } = await setUp({
+          ...far.deps,
+          reportDebounceMs: 100,
+          remote: async (call) =>
+            told === 'did not tell' && call.kind === 'session_state'
+              ? { ok: false, code: 'timeout', message: 'No answer' }
+              : remote(call),
+        })
+        const mainId = await manager.ensureMainSession(bot.id)
+        const source = { kind: 'main' as const, sessionId: mainId }
+        const there = { targetHostId: 'far', projectPath: FAR, prompt: 'Next' }
+        const endThere = () =>
+          manager.onRemoteEvent({
+            kind: 'session_update',
+            hostId: 'far',
+            sessionId: 'far-work',
+            status: 'ready',
+            permissionCount: 0,
+            lastTurnEndedAt: Date.now(),
+            lastTurnReason: 'end_turn',
+            received: 'owner',
+          })
+        let reportedTo = mainId
+        if (kind === 'several at once') {
+          const own = await work({ source })
+          await work({ source, ...there })
+          await Promise.all([end(manager, own), endThere()])
+        } else if (kind === 'folder work') {
+          reportedTo = (await work({ workspace: true, projectPath: '' })).sessionId!
+          await work({ ...there, parentSessionId: reportedTo })
+          await endThere()
+        } else {
+          const { requestId } = await manager.handoff({
+            botId: other.id,
+            sessionId: mainId,
+            text: 'Look into it',
+            turnOrigin: 'owner',
+          })
+          const job = ledger(manager).get(requestId!)!
+          await work({ ...there, botId: other.id, parentSessionId: job.sessionId! })
+          await endThere()
+          await vi.waitFor(() => expect(h.workReports).toHaveLength(1))
+          await end(manager, job)
+        }
+        const origins = () => [
+          ...h.sentMessages.map(({ sessionId, options }) => [sessionId, options?.from?.turnOrigin]),
+          ...h.workReports.map(({ sessionId, from }) => [sessionId, from.turnOrigin]),
+        ]
+        await vi.waitFor(() => expect(origins().map(([id]) => id)).toContain(reportedTo))
+        expect(origins().filter(([id]) => id === reportedTo)).toEqual([[reportedTo, turnOrigin]])
+      },
+    )
+
     it('speaks for a job it handed over only while the ledger holds all its work', async () => {
       const { manager, bot, other } = await setUp()
       const sessionId = await manager.ensureMainSession(bot.id)
@@ -4887,7 +4954,10 @@ describe('What a Bot may do with the work it sent out itself', () => {
         await end(manager, request)
       }
       await vi.waitFor(() => expect(h.workReports).toHaveLength(2))
-      expect(h.workReports.map(({ from }) => from.ceiling)).toEqual([null, undefined])
+      expect(h.workReports.map(({ from }) => [from.ceiling, from.turnOrigin])).toEqual([
+        [null, 'owner'],
+        [undefined, undefined],
+      ])
     })
 
     it("leaves the worktrees of work that is not the user's own to it alone (#1098)", async () => {
@@ -4897,6 +4967,7 @@ describe('What a Bot may do with the work it sent out itself', () => {
       await mkdir(theirs)
       const trees = new Map<string, string>()
       let turn: TurnOrigin = 'owner'
+      let sent: TurnOrigin | undefined
       const { manager, bot, work } = await setUp({
         sessions: {
           ...h.bridge,
@@ -4904,7 +4975,8 @@ describe('What a Bot may do with the work it sent out itself', () => {
             const dir = trees.get(sessionId)
             return dir ? { path: dir, dir } : null
           },
-          workOrigin: () => turn,
+          workOrigin: () => sent ?? turn,
+          turnWorkOrigin: () => turn,
         },
       })
       const own = await work()
@@ -4928,6 +5000,20 @@ describe('What a Bot may do with the work it sent out itself', () => {
         ledger(manager).get(outside.id)!.turnOrigin = origin
         expect(readable(mainId).sort()).toEqual([mine, theirs])
       }
+      // Once something else reached the session, a report still opens what the user's own work left.
+      sent = 'unattended'
+      for (const [set, own] of [
+        ['report', true],
+        ['continued', false],
+        ['unattended', false],
+      ] as const) {
+        turn = set
+        for (const origin of ['report', 'continued'] as const) {
+          ledger(manager).get(outside.id)!.turnOrigin = origin
+          expect(readable(mainId)).toEqual(own ? [mine] : [])
+        }
+      }
+      sent = undefined
       // Below Full access, only the user's own worktrees are readable, and not in continued or unattended turns.
       await manager.update(bot.id, { grants: grantsAt('commands') })
       turn = 'owner'
