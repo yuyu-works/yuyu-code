@@ -13,7 +13,12 @@ import {
 } from '@shared/config-sync-bridge'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import { settingTravels } from '@shared/plugin-settings'
-import { checkSetting, type InstalledYuyuPlugin, type PluginSource } from '@shared/plugins'
+import {
+  checkSetting,
+  type InstalledYuyuPlugin,
+  type PluginContents,
+  type PluginSource,
+} from '@shared/plugins'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { computePackageAccessDigests, isNativeBinaryPackagePath } from './access'
@@ -56,8 +61,13 @@ export interface PluginSyncResult {
   byHand?: true
 }
 
+interface FetchedPlugin {
+  pkg: PluginPackage
+  revision: string | null
+}
+
 /** What this needs of the service; each change runs inside the service's queue. */
-export interface PluginSyncHost<Fetched extends { pkg: PluginPackage }> {
+export interface PluginSyncHost<Fetched extends FetchedPlugin> {
   load(): Promise<PluginsFile>
   installed(record: PluginRecord): InstalledYuyuPlugin
   packageDir(record: PluginRecord): string
@@ -66,6 +76,8 @@ export interface PluginSyncHost<Fetched extends { pkg: PluginPackage }> {
   idOf(source: PluginSource): string
   fetch(source: PluginSource): Promise<Fetched>
   verifySync?(source: PluginSource, fetched: Fetched, item: HostSyncPluginItem): void
+  /** Whether an update from one to the other waits for the user, whatever it changes. */
+  reviews(source: PluginSource, before: PluginContents, after: PluginContents): boolean
   put(id: string, source: PluginSource, fetched: Fetched): Promise<PluginRecord>
   setEnabled(record: PluginRecord, enabled: boolean): Promise<boolean>
   uninstall(id: string): Promise<void>
@@ -73,7 +85,7 @@ export interface PluginSyncHost<Fetched extends { pkg: PluginPackage }> {
   changed(record: PluginRecord, settings: readonly string[]): Promise<void>
 }
 
-export class PluginSync<Fetched extends { pkg: PluginPackage }> {
+export class PluginSync<Fetched extends FetchedPlugin> {
   constructor(
     private readonly deps: Pick<PluginsDeps, 'log' | 'count' | 'file'>,
     private readonly host: PluginSyncHost<Fetched>,
@@ -188,6 +200,14 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
       this.deps.log('warn', `Left the synced plugin ${item.id} for the user to install`)
       const warning = t('plugins.syncAllowsMore', { name: fetched.pkg.contents.title })
       return { status: 'skipped', warning, byHand: true }
+    }
+    // Where every update waits for the user, so does a version other than the one agreed to.
+    const { contents } = fetched.pkg
+    const before = { ...contents, permissions: item.permissions }
+    if (fetched.revision !== item.revision && this.host.reviews(source, before, contents)) {
+      const message = `Left the synced plugin ${item.id} for the user to install: another version`
+      this.deps.log('warn', message)
+      return { status: 'skipped', warning: message, byHand: true }
     }
 
     try {

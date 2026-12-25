@@ -1066,6 +1066,16 @@ describe('updating a plugin', () => {
     expect((await h.plugins.list())[0]).toMatchObject({ revision: '1.0.0' })
   })
 
+  it.each([
+    ['installs', [], { status: 'installed' }],
+    ['leaves to the user', ['files.read'], { status: 'skipped', byHand: true }],
+  ])('%s a later version with the permissions %j', async (_, permissions, result) => {
+    const h = await host()
+    next(h, '1.1.0', packageFiles(main, { ...script, permissions }))
+    const item = { ...syncItem, hasScript: true, permissions }
+    expect(await h.plugins.syncUpsert(item)).toMatchObject(result)
+  })
+
   it('only accepts API 1 compatibility candidates before key rollout', async () => {
     const h = await host(undefined, { withoutKey: true, published: { '1.0.0': packageFiles() } })
     h.market.attack = 'unsigned'

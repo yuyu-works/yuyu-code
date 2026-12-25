@@ -575,6 +575,7 @@ export class PluginsService {
           throw refusal('Marketplace sync source or revision changed')
         }
       },
+      reviews: reviewPackageChange,
       put: (id, source, fetched) => this.put(id, source, fetched, undefined, false),
       setEnabled: (record, enabled) => this.setEnabledLocked(record, enabled),
       uninstall: (id) => this.uninstallLocked(id),

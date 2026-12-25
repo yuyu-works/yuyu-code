@@ -99,6 +99,13 @@ describe('what a synced plugin lets agents do', () => {
     expect(await second.list()).toEqual([])
   })
 
+  it('leaves another version of one from GitHub to the user, as an update of it waits', async () => {
+    const { item, second } = await between({})
+    const other = { ...item, revision: 'f'.repeat(40) }
+    expect(await second.syncUpsert(other)).toMatchObject({ status: 'skipped', byHand: true })
+    expect(await second.list()).toEqual([])
+  })
+
   it('takes an item of an earlier version for one that agreed to nothing', async () => {
     const plain = await between({})
     expect(plain.item).not.toHaveProperty('agreedAccess')
