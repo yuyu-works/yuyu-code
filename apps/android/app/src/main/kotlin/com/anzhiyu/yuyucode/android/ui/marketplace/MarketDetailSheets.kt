@@ -725,7 +725,7 @@ private fun CommunityWorkflowPreviewCard(
                                 ?: edge.end?.rawValue?.uppercase(Locale.ROOT)
                                 ?: "END"
                             Text(
-                                text = "${if (edge.back) "↩" else "→"} ${edge.outcome}: $dest",
+                                text = "${if (edge.back) "↩" else "→"} ${wf.outcomeName(edge.from, edge.outcome, locale)}: $dest",
                                 style = YuyuType.tag,
                                 color = colors.ink3,
                             )
