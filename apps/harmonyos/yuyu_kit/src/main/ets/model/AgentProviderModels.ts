@@ -790,3 +790,67 @@ export function formatProviderChoicesInText(
   }
   return out;
 }
+
+/**
+ * Builds selectable model choices for config pickers (Bot settings, New Bot, Routine form):
+ * bound Model API provider models (encoded with `kettu-provider:...`) followed by official
+ * models unless `officialDisabled` is set, plus a fallback entry for `currentModel` when its
+ * provider was deleted or unbound.
+ */
+export function selectableModelChoices(
+  agentId: string,
+  agentOptions: ModelChoiceOptionEntry[],
+  providers: HostModelProvider[],
+  config: AgentProvidersConfig | undefined,
+  currentModel?: string | null,
+): ConfigChoice[] {
+  const out: ConfigChoice[] = [];
+  const seen = new Set<string>();
+  const boundList = boundProvidersFor(agentId, config, providers);
+  for (let i = 0; i < boundList.length; i++) {
+    const bound = boundList[i];
+    const enabled: ProviderModel[] = [];
+    for (let j = 0; j < bound.provider.models.length; j++) {
+      if (bound.provider.models[j].enabled) enabled.push(bound.provider.models[j]);
+    }
+    const candidates: ProviderModel[] = enabled.length > 0 ? enabled : bound.provider.models.slice();
+    if (candidates.length === 0 && bound.mainModel.length > 0) {
+      candidates.push({ id: bound.mainModel, enabled: true });
+    }
+    const provName = bound.provider.name.trim();
+    for (let j = 0; j < candidates.length; j++) {
+      const entry = candidates[j];
+      const encoded = encodeProviderModelChoice(bound.provider.id, entry.id);
+      if (seen.has(encoded)) continue;
+      seen.add(encoded);
+      const entryName = entry.name !== undefined ? entry.name.trim() : '';
+      const display = entryName.length > 0 ? entryName : entry.id;
+      const label = provName.length > 0 ? `${provName} · ${display}` : display;
+      const choice: ConfigChoice = provName.length > 0
+        ? { value: encoded, name: label, description: provName }
+        : { value: encoded, name: label };
+      out.push(choice);
+    }
+  }
+  if (!isOfficialDisabledFor(agentId, config)) {
+    const optEntry = findOptionEntry(agentOptions, agentId);
+    if (optEntry !== undefined) {
+      for (let i = 0; i < optEntry.config.length; i++) {
+        const opt = optEntry.config[i];
+        if (opt.category !== 'model' || isBooleanOption(opt)) continue;
+        for (let j = 0; j < opt.choices.length; j++) {
+          if (seen.has(opt.choices[j].value)) continue;
+          seen.add(opt.choices[j].value);
+          out.push(opt.choices[j]);
+        }
+        break;
+      }
+    }
+  }
+  const trimmedCurrent = typeof currentModel === 'string' ? currentModel.trim() : '';
+  if (trimmedCurrent.length > 0 && !seen.has(trimmedCurrent)) {
+    const label = formatModelChoiceLabel(agentId, trimmedCurrent, agentOptions, providers) ?? trimmedCurrent;
+    out.unshift({ value: trimmedCurrent, name: label });
+  }
+  return out;
+}

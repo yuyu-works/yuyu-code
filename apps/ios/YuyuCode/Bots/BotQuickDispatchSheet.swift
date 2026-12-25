@@ -868,11 +868,12 @@ struct BotQuickDispatchSheet: View {
   }
 
   private func modelChoices(for agentId: String, on targetHost: HostModel?) -> [ConfigOption.Choice] {
-    guard let targetHost,
-      let options = targetHost.agentOptions.first(where: { $0.agentId == agentId }),
-      let modelOption = options.config.first(where: { $0.category == .model && !$0.isBoolean })
-    else { return [] }
-    return modelOption.choices ?? []
+    guard let targetHost else { return [] }
+    var currentModel: String? = nil
+    if case .custom(let customId, let customModel) = agentChoice, customId == agentId {
+      currentModel = customModel
+    }
+    return targetHost.modelPickerChoices(for: agentId, currentModel: currentModel)
   }
 
   private func resolvedModelName(agentId: String, model: String, on targetHost: HostModel?) -> String {

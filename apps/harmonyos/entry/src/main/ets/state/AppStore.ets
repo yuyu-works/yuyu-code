@@ -58,10 +58,12 @@ import {
   formatEffortChoiceLabel,
   formatModelChoiceLabel,
   formatProviderChoicesInText,
+  selectableModelChoices,
   HostModelProvider,
   isOfficialDisabledFor,
   offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
+  ConfigChoice,
   SessionProviderView,
   appendLiveLoad,
   BotAvatarCrop,
@@ -8023,6 +8025,20 @@ export class AppStore {
     includeProvider: boolean = true,
   ): string {
     return formatProviderChoicesInText(text, this.providersForHost(hostId), includeProvider);
+  }
+
+  selectableModelChoices(
+    hostId: string,
+    agentId: string,
+    currentModel?: string | null,
+  ): ConfigChoice[] {
+    return selectableModelChoices(
+      agentId,
+      this.agentOptionsByHost[hostId] ?? [],
+      this.providersForHost(hostId),
+      this.agentProviderConfig(hostId, agentId),
+      currentModel,
+    );
   }
 
   providerForHost(hostId: string, providerId: string): HostModelProvider | undefined {

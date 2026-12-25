@@ -166,10 +166,11 @@ export struct BotQuickDispatchSheet {
   }
 
   private modelChoices(agentId: string): ConfigChoice[] {
-    const options = (this.store.agentOptionsByHost[this.resolvedModelHostId()] ?? [])
-      .find((o: AgentStartOptions): boolean => o.agentId === agentId);
-    const modelOpt = options?.config.find((c): boolean => c.category === 'model');
-    return modelOpt?.choices ?? [];
+    return this.store.selectableModelChoices(
+      this.resolvedModelHostId(),
+      agentId,
+      agentId === this.customAgentId ? this.customModel : undefined,
+    );
   }
 
   private resolvedModelName(agentId: string, model: string, targetHostId?: string): string {

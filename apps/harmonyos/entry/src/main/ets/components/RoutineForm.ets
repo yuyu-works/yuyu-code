@@ -115,9 +115,19 @@ export struct RoutineWhereRows {
     return this.store.hostAgentsByHost[this.hostId] ?? [];
   }
 
+  private modelChoicesFor(cfg: SessionConfig): ConfigChoice[] {
+    return this.store.selectableModelChoices(
+      this.hostId,
+      this.agentId,
+      optionValue(this.options, cfg.id),
+    );
+  }
+
   private modelConfig(): SessionConfig | undefined {
     const list = resolveShownConfigs(this.store, this.hostId, this.agentId, this.options);
-    return list.find((cfg: SessionConfig): boolean => cfg.category === 'model' && cfg.choices.length > 0);
+    const cfg = list.find((c: SessionConfig): boolean => c.category === 'model');
+    if (cfg === undefined) return undefined;
+    return this.modelChoicesFor(cfg).length > 0 ? cfg : undefined;
   }
 
   private effortConfig(): SessionConfig | undefined {
@@ -440,7 +450,7 @@ export struct RoutineWhereRows {
       });
 
       ForEach(
-        cfg.choices,
+        cfg.category === 'model' ? this.modelChoicesFor(cfg) : cfg.choices,
         (ch: ConfigChoice) => {
           Row({ space: 10 }) {
             Text(ch.name)

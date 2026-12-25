@@ -7,6 +7,7 @@ import {
   formatModelAndEffortLabels,
   formatModelChoiceLabel,
   formatProviderChoicesInText,
+  selectableModelChoices,
 } from '../main/ets/index.ts';
 
 const deepSeekProvider = {
@@ -128,4 +129,54 @@ test('formatProviderChoicesInText replaces embedded kettu-provider: tokens while
       `(allowed: claude-code:DeepSeek · DeepSeek V3, opencode:qwen-max).`,
   );
   assert.equal(formatted.includes('kettu-provider:'), false);
+});
+
+test('selectableModelChoices lists bound provider models, skips disabled official, and keeps deleted current', () => {
+  const encodedActive = encodeProviderModelChoice('prov-deepseek', 'deepseek-chat');
+  const encodedDeleted = encodeProviderModelChoice('prov-removed', 'deepseek-reasoner');
+  const enabledCfg = {
+    bindings: [{ providerId: 'prov-deepseek', mainModel: 'deepseek-chat' }],
+    officialDisabled: false,
+  };
+  const disabledCfg = {
+    bindings: [{ providerId: 'prov-deepseek', mainModel: 'deepseek-chat' }],
+    officialDisabled: true,
+  };
+
+  // New Bot / blank routine still lists bound provider models ahead of official choices.
+  const fresh = selectableModelChoices('claude-code', claudeOptions, [deepSeekProvider], enabledCfg, null);
+  assert.deepEqual(
+    fresh.map((c) => [c.value, c.name]),
+    [
+      [encodedActive, 'DeepSeek · DeepSeek V3'],
+      ['claude-sonnet-4-6', 'Claude Sonnet 4.6'],
+      ['claude-opus-4-6', 'Claude Opus 4.6'],
+    ],
+  );
+
+  // Switching to an official model still leaves the bound provider model selectable to switch back.
+  const afterOfficial = selectableModelChoices(
+    'claude-code',
+    claudeOptions,
+    [deepSeekProvider],
+    enabledCfg,
+    'claude-sonnet-4-6',
+  );
+  assert.ok(afterOfficial.some((c) => c.value === encodedActive && c.name === 'DeepSeek · DeepSeek V3'));
+
+  // officialDisabled skips official choices and retains a deleted current provider model at the top.
+  const disabledWithDeleted = selectableModelChoices(
+    'claude-code',
+    claudeOptions,
+    [deepSeekProvider],
+    disabledCfg,
+    encodedDeleted,
+  );
+  assert.deepEqual(
+    disabledWithDeleted.map((c) => [c.value, c.name]),
+    [
+      [encodedDeleted, 'deepseek-reasoner'],
+      [encodedActive, 'DeepSeek · DeepSeek V3'],
+    ],
+  );
 });

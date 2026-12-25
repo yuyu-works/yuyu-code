@@ -549,8 +549,9 @@ data class HostUiState(
      * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API
      * models (encoded with `kettu-provider:...`) followed by official models unless `officialDisabled` is set.
      */
-    fun selectableModelChoices(agentId: String): List<ConfigOption.Choice> = buildList {
-        for (bound in boundProviders(agentId)) {
+    fun selectableModelChoices(agentId: String, currentModel: String? = null): List<ConfigOption.Choice> {
+        val list = buildList {
+            for (bound in boundProviders(agentId)) {
             val enabled = bound.provider.models.filter { it.enabled }
             val candidates = (if (enabled.isNotEmpty()) enabled else bound.provider.models).toMutableList()
             if (candidates.isEmpty() && bound.mainModel.isNotBlank()) {
@@ -583,6 +584,13 @@ data class HostUiState(
                 .orEmpty()
             addAll(official)
         }
+        }
+        val trimmedCurrent = currentModel?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedCurrent != null && list.none { it.value == trimmedCurrent }) {
+            val label = formatModelChoiceLabel(agentId, trimmedCurrent) ?: trimmedCurrent
+            return listOf(ConfigOption.Choice(value = trimmedCurrent, name = label)) + list
+        }
+        return list
     }
 
     /** Formats a stored model value (official id or `kettu-provider:...`) for display. */

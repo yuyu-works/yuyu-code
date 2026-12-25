@@ -399,8 +399,10 @@ struct BotEditorSheet: View {
         Spacer(minLength: 8)
         Menu {
           ForEach(availableAgents) { agent in
-            let options = targetHost.agentOptions.first { $0.agentId == agent.id }
-            let choices = options?.config.first { $0.category == .model }?.choices ?? []
+            let choices = targetHost.modelPickerChoices(
+              for: agent.id,
+              currentModel: agentId == agent.id ? model : nil
+            )
             if choices.isEmpty {
               Button {
                 agentId = agent.id

@@ -149,10 +149,11 @@ export struct BotEditorSheet {
   }
 
   private modelChoicesFor(agentId: string): ConfigChoice[] {
-    const options = (this.store.agentOptionsByHost[this.targetHostId()] ?? [])
-      .find((o: AgentStartOptions): boolean => o.agentId === agentId);
-    const modelOpt = options?.config.find((c): boolean => c.category === 'model');
-    return modelOpt?.choices ?? [];
+    return this.store.selectableModelChoices(
+      this.targetHostId(),
+      agentId,
+      agentId === this.agentId ? this.model : undefined,
+    );
   }
 
   private harnessModelLabel(): string {

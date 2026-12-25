@@ -502,7 +502,7 @@ export struct BotSettingsPage {
   }
 
   private modelChoices(bot: BotView): ConfigChoice[] {
-    return this.agentOptionsFor(bot.agentId)?.config.find((c): boolean => c.category === 'model')?.choices ?? [];
+    return this.store.selectableModelChoices(this.hostId, bot.agentId, bot.model);
   }
 
   private effortChoices(bot: BotView): ConfigChoice[] {

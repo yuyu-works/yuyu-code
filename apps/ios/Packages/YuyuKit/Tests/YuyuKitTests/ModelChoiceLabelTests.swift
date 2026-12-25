@@ -235,4 +235,51 @@ import Testing
     let cleared = AgentProviderRouting.nextPickedModelValue(current: persistedModel, pickedTag: "")
     #expect(cleared == .changed(nil))
   }
+
+  @Test func selectableModelChoicesListsBoundProvidersSkipsDisabledOfficialAndRetainsDeletedCurrent() {
+    let encodedActive = AgentProviderRouting.encodeProviderModelChoice(
+      providerId: "prov-deepseek", modelId: "deepseek-chat")
+    let encodedDeleted = AgentProviderRouting.encodeProviderModelChoice(
+      providerId: "prov-removed", modelId: "deepseek-reasoner")
+    let enabledConfig = AgentProvidersConfig(
+      bindings: [AgentProviderBinding(providerId: "prov-deepseek", mainModel: "deepseek-chat")],
+      officialDisabled: false
+    )
+    let disabledConfig = AgentProvidersConfig(
+      bindings: [AgentProviderBinding(providerId: "prov-deepseek", mainModel: "deepseek-chat")],
+      officialDisabled: true
+    )
+
+    // Blank New Bot lists bound provider models ahead of official models.
+    let fresh = AgentProviderRouting.selectableModelChoices(
+      agentId: "claude-code",
+      agentOptions: [claudeOptions],
+      providers: [deepSeekProvider],
+      config: enabledConfig,
+      currentValue: nil
+    )
+    #expect(fresh.map(\.value) == [encodedActive, "claude-sonnet-4-6", "claude-opus-4-6"])
+    #expect(fresh.first?.name == "DeepSeek · DeepSeek V3")
+
+    // After switching away to an official model, the bound provider model stays selectable to switch back.
+    let afterOfficial = AgentProviderRouting.selectableModelChoices(
+      agentId: "claude-code",
+      agentOptions: [claudeOptions],
+      providers: [deepSeekProvider],
+      config: enabledConfig,
+      currentValue: "claude-sonnet-4-6"
+    )
+    #expect(afterOfficial.contains(where: { $0.value == encodedActive && $0.name == "DeepSeek · DeepSeek V3" }))
+
+    // When official models are disabled, official choices are omitted while a deleted current model stays at the top.
+    let disabled = AgentProviderRouting.selectableModelChoices(
+      agentId: "claude-code",
+      agentOptions: [claudeOptions],
+      providers: [deepSeekProvider],
+      config: disabledConfig,
+      currentValue: encodedDeleted
+    )
+    #expect(disabled.map(\.value) == [encodedDeleted, encodedActive])
+    #expect(disabled.map(\.name) == ["deepseek-reasoner", "DeepSeek · DeepSeek V3"])
+  }
 }

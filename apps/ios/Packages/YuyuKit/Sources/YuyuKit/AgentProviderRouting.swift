@@ -574,6 +574,77 @@ public enum AgentProviderRouting {
     return result
   }
 
+  /// Resolves bound custom providers for an agent, preserving binding order and skipping unavailable routes.
+  public static func boundProviders(
+    for agentId: String,
+    config: AgentProvidersConfig,
+    providers: [HostModelProvider]
+  ) -> [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] {
+    guard supportsModelProviders(agentId) else { return [] }
+    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var out: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] = []
+    for binding in config.bindings {
+      guard let provider = byId[binding.providerId] else { continue }
+      let route = resolveRoute(agentId: agentId, provider: provider, binding: binding)
+      guard let proto = route.upstreamProtocol else { continue }
+      out.append((provider, proto, binding.mainModel))
+    }
+    return out
+  }
+
+  /// Builds selectable model choices for config pickers (Bot settings, New Bot, Routine form):
+  /// bound Model API provider models (encoded with `kettu-provider:...`) followed by official
+  /// models unless official models are disabled, plus a fallback entry for `currentValue` when
+  /// its provider was deleted or unbound.
+  public static func selectableModelChoices(
+    agentId: String,
+    agentOptions: [AgentOptions],
+    providers: [HostModelProvider],
+    config: AgentProvidersConfig,
+    currentValue: String? = nil
+  ) -> [ConfigOption.Choice] {
+    var out: [ConfigOption.Choice] = []
+    var seen: Set<String> = []
+    for bound in boundProviders(for: agentId, config: config, providers: providers) {
+      let enabled = bound.provider.models.filter(\.enabled)
+      var candidates = enabled.isEmpty ? bound.provider.models : enabled
+      if candidates.isEmpty, !bound.mainModel.isEmpty {
+        candidates = [ProviderModel(id: bound.mainModel, enabled: true)]
+      }
+      let provName = bound.provider.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      for entry in candidates {
+        let encoded = encodeProviderModelChoice(providerId: bound.provider.id, modelId: entry.id)
+        guard seen.insert(encoded).inserted else { continue }
+        let display = displayModelName(modelId: entry.id, modelName: entry.name)
+        let label = provName.isEmpty ? display : "\(provName) · \(display)"
+        out.append(
+          ConfigOption.Choice(
+            value: encoded,
+            name: label,
+            description: provName.isEmpty ? nil : provName
+          )
+        )
+      }
+    }
+    let officialDisabled = supportsModelProviders(agentId) && config.isOfficialDisabled
+    if !officialDisabled {
+      let official =
+        agentOptions.first(where: { $0.agentId == agentId })?
+        .config.first(where: { $0.category == .model && !$0.isBoolean })?
+        .choices ?? []
+      for choice in official where seen.insert(choice.value).inserted {
+        out.append(choice)
+      }
+    }
+    return modelPickerChoices(
+      listed: out,
+      currentValue: currentValue,
+      agentId: agentId,
+      agentOptions: agentOptions,
+      providers: providers
+    )
+  }
+
   /// Builds model picker choices that always include the currently stored model value when it is
   /// absent from the official choice list (for example an encoded `kettu-provider:...` choice),
   /// keeping the stored value byte-for-byte as the choice tag.

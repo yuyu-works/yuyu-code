@@ -4,9 +4,12 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
+import com.anzhiyu.yuyucode.kit.model.AgentProviderBinding
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
+import com.anzhiyu.yuyucode.kit.model.AgentProvidersConfig
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
@@ -132,5 +135,27 @@ class ModelChoiceLabelTest {
             formatted,
         )
         assertFalse(formatted.contains("kettu-provider:"))
+    }
+
+    @Test
+    fun `selectableModelChoices keeps bound provider models and retains deleted currentModel`() {
+        val active = AgentProviderRouting.encodeProviderModelChoice("prov-deepseek", "deepseek-chat")
+        val deleted = AgentProviderRouting.encodeProviderModelChoice("prov-removed", "deepseek-reasoner")
+        val state = hostState().copy(
+            agentProviders = mapOf(
+                "claude-code" to AgentProvidersConfig(
+                    bindings = listOf(AgentProviderBinding(providerId = "prov-deepseek", mainModel = "deepseek-chat")),
+                    officialDisabled = false,
+                ),
+            ),
+        )
+
+        val fresh = state.selectableModelChoices("claude-code")
+        assertEquals(listOf(active, "claude-sonnet-4-6", "claude-opus-4-6"), fresh.map { it.value })
+
+        val withDeleted = state.selectableModelChoices("claude-code", deleted)
+        assertEquals(deleted, withDeleted.first().value)
+        assertEquals("deepseek-reasoner", withDeleted.first().name)
+        assertTrue(withDeleted.any { it.value == active })
     }
 }

@@ -2445,18 +2445,15 @@ final class HostModel: Identifiable {
     )
   }
 
-  /// Builds model picker choices including the currently stored model when absent from official choices.
+  /// Builds selectable model choices including bound provider models, official models (when enabled),
+  /// and a fallback entry for the currently stored model when its provider was deleted or unbound.
   func modelPickerChoices(for agentId: String, currentModel: String?) -> [ConfigOption.Choice] {
-    let listed =
-      agentOptions.first(where: { $0.agentId == agentId })?
-      .config.first(where: { $0.category == .model && !$0.isBoolean })?
-      .choices ?? []
-    return AgentProviderRouting.modelPickerChoices(
-      listed: listed,
-      currentValue: currentModel,
+    AgentProviderRouting.selectableModelChoices(
       agentId: agentId,
       agentOptions: agentOptions,
-      providers: providers
+      providers: providers,
+      config: agentProviderConfig(for: agentId),
+      currentValue: currentModel
     )
   }
 
@@ -2493,16 +2490,11 @@ final class HostModel: Identifiable {
   func boundProviders(for agentId: String) -> [(
     provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String
   )] {
-    guard AgentProviderRouting.supportsModelProviders(agentId) else { return [] }
-    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    var out: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] = []
-    for binding in agentProviderConfig(for: agentId).bindings {
-      guard let provider = byId[binding.providerId] else { continue }
-      let route = AgentProviderRouting.resolveRoute(agentId: agentId, provider: provider, binding: binding)
-      guard let proto = route.upstreamProtocol else { continue }
-      out.append((provider, proto, binding.mainModel))
-    }
-    return out
+    AgentProviderRouting.boundProviders(
+      for: agentId,
+      config: agentProviderConfig(for: agentId),
+      providers: providers
+    )
   }
 
   /// Resolves the agent's default provider selection for new sessions, or nil when official is default.

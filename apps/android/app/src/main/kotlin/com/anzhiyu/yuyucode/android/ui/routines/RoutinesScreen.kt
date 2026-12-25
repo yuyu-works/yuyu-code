@@ -2201,7 +2201,8 @@ fun RoutineDetailScreen(
                                     (editOptions.firstOrNull { it.id == cfg.id }?.value as? ConfigValue.Text)?.value
                                         ?: (cfg.value as? ConfigValue.Text)?.value
                                 }
-                                if (agentConfig != null && !agentConfig.choices.isNullOrEmpty()) {
+                                val routineModelChoices = hState.selectableModelChoices(editAgentId, chosenModelVal)
+                                if (agentConfig != null && routineModelChoices.isNotEmpty()) {
                                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
@@ -2215,7 +2216,7 @@ fun RoutineDetailScreen(
                                                 .horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            agentConfig.choices.orEmpty().take(12).forEach { choice ->
+                                            routineModelChoices.forEach { choice ->
                                                 FilterChipPill(
                                                     label = choice.name,
                                                     selected = choice.value == chosenModelVal,
@@ -3008,7 +3009,8 @@ fun NewRoutineScreen(
                         (options.firstOrNull { it.id == opt.id }?.value as? ConfigValue.Text)?.value
                             ?: (opt.value as? ConfigValue.Text)?.value
                     }
-                    if (modelOpt != null && !modelOpt.choices.isNullOrEmpty()) {
+                    val newRoutineModelChoices = hState?.selectableModelChoices(agentId, pickedVal).orEmpty()
+                    if (modelOpt != null && newRoutineModelChoices.isNotEmpty()) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(text = tr(isZh, "Model", "模型"), style = YuyuType.facts, color = colors.ink3)
@@ -3018,7 +3020,7 @@ fun NewRoutineScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                modelOpt.choices.orEmpty().take(12).forEach { c ->
+                                newRoutineModelChoices.forEach { c ->
                                     FilterChipPill(
                                         label = c.name,
                                         selected = c.value == pickedVal,

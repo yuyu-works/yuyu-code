@@ -184,7 +184,7 @@ export struct NewBotPage {
   }
 
   private modelChoices(): ConfigChoice[] {
-    return this.agentOpt()?.config.find((c): boolean => c.category === 'model')?.choices ?? [];
+    return this.store.selectableModelChoices(this.hostId, this.agentId, this.model);
   }
 
   private effortChoices(): ConfigChoice[] {
