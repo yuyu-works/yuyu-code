@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PluginAllowance } from '@shared/plugin-allowances'
 import { READ_ONLY_BUILTIN_TOOLS, TOOL_GROUPS } from '../artifacts/tool-groups'
+import { agreedAccessOf } from './agreed-access'
 import { addedAllowances, allowancesIn } from './allowances'
 import { OWN_READ_TOOLS } from './own-read-tools'
 
@@ -102,6 +103,15 @@ describe('what a newer version adds', () => {
     expect(added('permissionMode: plan', 'license: MIT')).toEqual([])
     const long = 'x'.repeat(300)
     expect(added(`permissionMode: ${long}a`, `permissionMode: ${long}b`)).toHaveLength(1)
+  })
+
+  it('is nothing for the same thing shown in full and cut short', () => {
+    const [full] = skill('license: MIT', 'On !`git status`.')
+    const cut = { ...full!, what: 'git…' }
+    expect(addedAllowances([cut], [full!])).toEqual([])
+    const agreed = (allowance: PluginAllowance): string[] =>
+      agreedAccessOf({ allows: [allowance], servers: [] }, null)
+    expect(agreed(full!)).toEqual(agreed(cut))
   })
 
   it('is told for each skill and command apart', () => {
