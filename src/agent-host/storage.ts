@@ -1059,6 +1059,8 @@ export interface AgentsFile {
    * `apiKey`: Kettu handed the agent's harness an API key, which only it keeps. `signIn`: the
    * sign-in method the agent's last answer showed, for one that names it only that way.
    * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
+   * `usageRefusedAt`: when the harness's own usage command last refused the account for its
+   * region, which leaves `limits` to its sessions.
    */
   agents: Partial<
     Record<
@@ -1071,6 +1073,7 @@ export interface AgentsFile {
         apiKey?: true
         signIn?: string
         acceptedEmail?: string
+        usageRefusedAt?: number
       }
     >
   >
@@ -2667,6 +2670,9 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(apiKey ? { apiKey } : {}),
         ...(signIn ? { signIn } : {}),
         ...(acceptedEmail ? { acceptedEmail } : {}),
+        ...(limits.length > 0 && isTime(entry.usageRefusedAt)
+          ? { usageRefusedAt: entry.usageRefusedAt }
+          : {}),
       }
     }
   }
