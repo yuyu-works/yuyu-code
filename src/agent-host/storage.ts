@@ -800,7 +800,8 @@ export interface SessionRecord {
   /**
    * Set while Full access holds for all that reached the session since the user last started a turn
    * there, or since it began. Without it, no report or message of another session goes on with
-   * their work: what came before may have told the agent what to do then.
+   * their work: what came before may have told the agent what to do then. It is read back only with
+   * `workOrigin`: a first turn may have begun since a new session was saved.
    */
   stillOwn?: true
   /** A Bot's work: the least trusted of all it ever received, absent when unknown. */
@@ -2385,7 +2386,9 @@ export function parseSessionsFile(
         : {}),
       ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
       ...(isTurnOrigin(item.workOrigin) ? { workOrigin: item.workOrigin } : {}),
-      ...(item.stillOwn === true ? { stillOwn: true as const } : {}),
+      ...(item.stillOwn === true && isTurnOrigin(item.workOrigin)
+        ? { stillOwn: true as const }
+        : {}),
       ...(isTurnOrigin(item.received) ? { received: item.received } : {}),
       ...(item.botFullAccessTurn === true ? { botFullAccessTurn: true as const } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'

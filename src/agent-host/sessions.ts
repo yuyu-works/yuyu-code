@@ -14264,11 +14264,10 @@ export class SessionManager {
       stillOwn: asked.stillOwn && holds,
     }
     let lowered = setOrigin(record, 'workOrigin', joins ? leastTrusted(kept, added) : added)
+    // What clears it lowers the origin as well, so that both are written at once. Before the first
+    // turn there is no origin, and without one the flag in the file counts for nothing.
     if (stillOwn) record.stillOwn = true
-    else if (record.stillOwn) {
-      delete record.stillOwn
-      lowered = true
-    }
+    else delete record.stillOwn
     let told: Promise<void> | undefined
     if (record.bot?.role === 'work') {
       const received = leastTrusted(
@@ -43383,6 +43382,8 @@ export class SessionManager {
         ...(stowed ? { lastTurn: stowed } : {}),
       }
       delete live.record.lastTurn
+      // The turn that set it may be among those taken out.
+      delete live.record.stillOwn
       this.clearContinueTimer(live.id)
       this.continueRetries.delete(live.id)
       live.setAside = [...aside, ...(live.setAside ?? [])].sort((a, b) => a.pos - b.pos)
@@ -44086,6 +44087,8 @@ export class SessionManager {
       live.record.branchLeafId = branches.activeLeafId
       live.historyGeneration++
       delete live.record.lastTurn
+      // The other branch may end with a turn of someone else.
+      delete live.record.stillOwn
       delete live.record.memorySentTo
       delete live.record.memorySentAt
       live.lastCacheSample = null

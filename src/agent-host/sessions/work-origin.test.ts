@@ -62,7 +62,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-/** A session that nothing but the user's own work has reached yet, as each begins. */
+/** A session that nothing but the user's own work has reached, theirs last. */
 function record(id: string, over: Partial<SessionRecord> = {}): SessionRecord {
   return {
     id,
@@ -77,6 +77,7 @@ function record(id: string, over: Partial<SessionRecord> = {}): SessionRecord {
     origin: 'user',
     description: null,
     branch: null,
+    workOrigin: 'owner',
     stillOwn: true,
     ...over,
   }
@@ -162,10 +163,24 @@ async function setup(
     },
     cancel: async () => {},
     closeSession: async () => {},
+    rewindSession: async (acpId: string) => ({ sessionId: acpId }),
+    switchBranch: async (
+      _acpId: string,
+      _cwd: string,
+      activeLeafId: string,
+      _attach: unknown,
+      reset: () => void,
+    ) => {
+      reset()
+      const branches = { activeLeafId, branchCount: 2, hasBranches: true, nodes: [] }
+      return { setup: { config: [], commands: [] }, branches }
+    },
   }
   const capabilities = {
     loadSession: true,
     resumeSession: true,
+    rewind: true,
+    branches: true,
     steering: true,
     prompt: { image: false, audio: false, embeddedContext: false },
   }
@@ -317,9 +332,19 @@ describe('what a session sends out', () => {
     await again.turn('own', () => again.say('own', 'resume'))
     expect(again.sessions.workOrigin('own')).toBe('continued')
     // Before any turn, and in a session of an older version, nothing is known.
-    const fresh = await setup([record('fresh')])
+    const fresh = await setup([record('fresh', { workOrigin: undefined })])
     await fresh.turn('fresh', () => fresh.say('fresh', 'resume'))
     expect(fresh.sessions.workOrigin('fresh')).toBeUndefined()
+  })
+
+  it('goes by nothing in the file that was written before the first turn', async () => {
+    // Someone else's message may have started one since, just before the app crashed.
+    const h = await setup([record('own', { workOrigin: undefined })])
+    await h.turn('own', () => h.tell('own', from('owner')))
+    expect(h.sessions.workOrigin('own')).toBe('unattended')
+    await h.turn('own', () => h.say('own', 'user'))
+    await h.turn('own', () => h.tell('own', from('owner')))
+    expect(h.sessions.workOrigin('own')).toBe('continued')
   })
 
   it('asks once a resume had to wait for another turn', async () => {
@@ -871,6 +896,25 @@ describe('what a session sends out', () => {
       )
       await h.turn('own', () => h.say('own', 'user', 'Thanks'))
       runs(false)
+      expect(await goesOnAs(h)).toEqual(asks)
+      await h.turn('own', () => h.say('own', 'user'))
+      expect(await goesOnAs(h)).toEqual(held)
+    })
+
+    it.each<[string, (h: Harness) => Promise<unknown>]>([
+      [
+        'took back what they wrote last',
+        async ({ sessions }) => {
+          const { entries } = await sessions.snapshot('own')
+          await sessions.rewind('own', entries.findLast((item) => item.kind === 'user')!.id, [])
+        },
+      ],
+      ['went to another branch', (h) => h.sessions.switchBranch('own', 'other')],
+    ])('but asks once the user %s, until they write again', async (_what, leaves) => {
+      const h = await setup([record('own')])
+      await h.turn('own', () => h.tell('own', outside))
+      await h.turn('own', () => h.say('own', 'user', 'Thanks'))
+      await leaves(h)
       expect(await goesOnAs(h)).toEqual(asks)
       await h.turn('own', () => h.say('own', 'user'))
       expect(await goesOnAs(h)).toEqual(held)
