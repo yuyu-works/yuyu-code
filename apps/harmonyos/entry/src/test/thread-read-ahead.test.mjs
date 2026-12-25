@@ -1653,3 +1653,191 @@ test('HostDownloads clears raw response handlers on cancel, stream error, and cl
   assert.equal(downloads.hasRawResponse(4), false);
   assert.deepEqual(rawSeen, []);
 });
+
+// 24. Part 3: removed/rejected wipes host cache and stops read-ahead, while other_account/offline keep cache, and reconnect restarts read-ahead
+test('AppStore clears host cache on removed and rejected states, preserves it on other_account/offline, and restarts read-ahead on reconnect', async (t) => {
+  const folder = makeFolder(t);
+  const clock = new HandClock();
+  const summaries = [
+    { id: 's1', agentId: 'claude', projectPath: '/p', title: 'S1', status: 'ready', origin: 'user', createdAt: 1, updatedAt: 10 },
+  ];
+  let createdLink = null;
+  let appStore = null;
+  class StubLiveHost {
+    constructor(_opts, callbacks) {
+      this.callbacks = callbacks;
+      this.carriesBytes = true;
+      this.personalAgentSupported = false;
+      this.sessionListDeltaSupported = false;
+      this.connectionGeneration = 1;
+      createdLink = this;
+    }
+    cancelRequest() {}
+    disconnect() {}
+    retry() {}
+    setForeground() {}
+    networkChanged() {}
+    setDesktopLocked() {}
+    async connect(host) {
+      this.callbacks.onConnected(host, false, 'dev-1');
+    }
+    async send(raw) {
+      const req = JSON.parse(raw);
+      const client = appStore.clients.get('h1');
+      if (req.method === 'sessions.list') {
+        queueMicrotask(() => client.receive({ type: 'response', id: req.id, result: summaries }));
+        return;
+      }
+      if (req.method === 'sessions.snapshot') {
+        const sid = req.params.sessionId;
+        queueMicrotask(() => client.receive({
+          type: 'response',
+          id: req.id,
+          result: {
+            session: { id: sid, agentId: 'claude', projectPath: '/p', title: sid, status: 'ready', origin: 'user', updatedAt: 10 },
+            entries: [{ id: `e:${sid}`, kind: 'user', content: [{ type: 'text', text: 'cached-s1' }] }],
+            seq: 1,
+          },
+        }));
+        return;
+      }
+      queueMicrotask(() => client.receive({ type: 'response', id: req.id, result: [] }));
+    }
+    static async forgetHost() {}
+    static async loadScopeHosts() { return []; }
+    static async loadPairedHosts() { return { hosts: [], unreadable: [], removable: [] }; }
+  }
+
+  const app = openApp(undefined, {
+    APPEARANCE_KEY_STAR_RECORD: 'k_star',
+    isSessionPending,
+    getAppVersionName: () => '0.2.5',
+    deviceInfo: { marketName: 'Mate', productModel: 'Mate', osFullName: 'HarmonyOS' },
+    RELAY_URL: 'https://relay.example',
+    ownRelayEndpoint: () => null,
+    relayRegions: {
+      relayOn: false,
+      onStateChange: null,
+      officialPinOf: () => null,
+      networkChanged: () => {},
+      failed: () => {},
+      setHostRoutePreference: () => {},
+      registerOwnRelays: () => {},
+      resolveEndpoints: () => [],
+      signedList: () => null,
+      preferSponsorMessage: () => null,
+      preferredRegions: () => [],
+      hostRelayStatus: () => null,
+      sponsorNode: () => null,
+      preferring: () => ({ kind: 'auto' }),
+      mainCredential: async () => null,
+      token: async () => null,
+      resolveTargets: () => [],
+      dialed: () => {},
+      regionPenalty: () => 0,
+      isRelayBarred: () => false,
+      noteDrain: () => {},
+    },
+    refreshAccountComputers: async () => [],
+    refreshOwnRelayComputers: async () => [],
+    createEmptyAgentInboxState: () => ({ itemsByHost: {}, unreadCount: 0 }),
+    removeAgentInboxHost: (st) => st,
+    removeFromSequence: (item, seq) => seq.filter((x) => x !== item),
+    removePrefixFromSequence: (prefix, seq) => seq.filter((x) => !x.startsWith(prefix)),
+    homeHostFoldKey: (id) => `host:${id}`,
+    HOME_DISPLAY_STORAGE_KEYS: { hostOrder: 'k_ho', flatProjectOrder: 'k_fpo' },
+    LiveHost: StubLiveHost,
+    writeAppearancePref: () => {},
+    writeHomeFolds: () => {},
+    writeStoredStringListPref: () => {},
+  });
+  const { store } = app;
+  appStore = store;
+  store.readAheadClock = clock;
+  store.deviceCache = new DeviceCache(folder, diskFiles());
+  store.scheduleNotificationSync = () => {};
+  t.after(() => { store.closeConnections(); store.deviceCache?.close(); });
+
+  store.connections.clear();
+  store.clients.clear();
+  store.hosts = [{ id: 'h1', name: 'Mac', connection: 'direct', signal: 'connecting' }];
+  store.savedHosts.set('h1', { id: 'h1', name: 'Mac', route: 'direct', addresses: [] });
+
+  store.setForeground(true);
+  store.setNetworkCost('free');
+  await store.reconnect('h1');
+  assert.notEqual(createdLink, null);
+  await waitFor(() => store.sessions.length === 1);
+  await clock.pass(DEFAULT_READ_AHEAD_LIMITS.idleMs);
+  await waitFor(() => store.deviceCache.thread('h1', 's1') !== undefined);
+
+  // other_account and offline/unreachable stop reading without deleting cached threads.
+  createdLink.callbacks.onState('unreachable', 'other_account');
+  assert.notEqual(store.deviceCache.thread('h1', 's1'), undefined);
+  assert.equal(store.readAheads.get('h1')?.isReading, false);
+
+  createdLink.callbacks.onState('offline');
+  assert.notEqual(store.deviceCache.thread('h1', 's1'), undefined);
+
+  // removed wipes the host cache and permanently stops the old ThreadReadAhead.
+  createdLink.callbacks.onState('unreachable', 'removed');
+  assert.equal(store.readAheads.has('h1'), false, 'removed must stop and discard read-ahead');
+  assert.equal(store.deviceCache.thread('h1', 's1'), undefined, 'removed must delete host cached threads');
+  assert.equal((await store.deviceCache.notes('h1')).size, 0);
+
+  // Reconnecting creates a fresh ThreadReadAhead that caches s1 again.
+  createdLink.callbacks.onConnected(store.savedHosts.get('h1'), false, 'dev-1');
+  await waitFor(() => store.readAheads.has('h1'));
+  await clock.pass(DEFAULT_READ_AHEAD_LIMITS.idleMs);
+  await waitFor(() => store.deviceCache.thread('h1', 's1') !== undefined);
+
+  // rejected also wipes the host cache and stops read-ahead.
+  createdLink.callbacks.onState('unreachable', 'rejected');
+  assert.equal(store.readAheads.has('h1'), false, 'rejected must stop and discard read-ahead');
+  assert.equal(store.deviceCache.thread('h1', 's1'), undefined, 'rejected must delete host cached threads');
+  assert.equal((await store.deviceCache.notes('h1')).size, 0);
+});
+
+// 25. Part 3: sessions archived (including via parent) or removed mid-read never write to disk
+test('a session archived or removed mid-read is rejected before writing to disk', async (t) => {
+  // 25a. Parent archived mid-read -> bytesWritten stays 0 and restoring still reads it.
+  {
+    const folder = makeFolder(t);
+    const phone = new FakePhone([
+      listedSummary('child', { parentId: 'parent' }),
+      listedSummary('parent'),
+    ], folder);
+    t.after(() => phone.close());
+    phone.followed.add('parent');
+    phone.computer.arriving = () => {
+      phone.change('parent', (s) => { s.archivedAt = 5; });
+    };
+    phone.connect();
+    await phone.clock.pass(phone.limits.idleMs);
+    await phone.idle();
+    assert.deepEqual(phone.computer.asked, ['child']);
+    assert.equal(phone.cache.bytesWritten, 0, 'archived mid-read session must never be written to disk');
+    assert.deepEqual(phone.saved('child'), []);
+
+    // Restoring parent allows child to be read ahead.
+    phone.computer.arriving = null;
+    phone.change('parent', (s) => { s.archivedAt = undefined; });
+    await phone.idle();
+    assert.deepEqual(phone.saved('child'), ['child']);
+  }
+
+  // 25b. Session vanishes from summaries mid-read -> bytesWritten stays 0.
+  {
+    const folder = makeFolder(t);
+    const phone = new FakePhone([listedSummary('vanished')], folder);
+    t.after(() => phone.close());
+    phone.computer.arriving = () => {
+      phone.summaryMap.delete('vanished');
+    };
+    phone.connect();
+    await phone.idle();
+    assert.deepEqual(phone.computer.asked, ['vanished']);
+    assert.equal(phone.cache.bytesWritten, 0, 'removed mid-read session must never be written to disk');
+    assert.deepEqual(phone.saved('vanished'), []);
+  }
+});

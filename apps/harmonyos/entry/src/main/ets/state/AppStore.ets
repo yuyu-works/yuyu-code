@@ -11857,7 +11857,14 @@ export class AppStore implements BotGrantLabelStore {
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
         this.clients.get(id)?.setConnected(false);
-        this.readAheads.get(id)?.disconnected();
+        if (reason === 'removed' || reason === 'rejected') {
+          this.stopReadAhead(id);
+          this.hostSummariesByHost.delete(id);
+          this.deletedSessionsByHost.delete(id);
+          this.deviceCache?.remove(id);
+        } else {
+          this.readAheads.get(id)?.disconnected();
+        }
         this.hostConnectionGenByHost.delete(id);
         this.cancelSessionShow(id);
         this.botScreensByHost.get(id)?.disconnected();

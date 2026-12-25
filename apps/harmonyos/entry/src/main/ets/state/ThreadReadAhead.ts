@@ -462,10 +462,17 @@ export class ThreadReadAhead {
     const outcome = await this.readWithPatience(id, signal);
     if (outcome.kind === 'read') {
       if (this.stopped) return false;
+      const beforeSave = this.source.summaries();
+      if (!beforeSave.has(id) || isSessionArchived(id, beforeSave)) {
+        // Removed or archived while the snapshot was in flight; skip writing to disk.
+        this.cache.removeSessions(this.hostId, [id]);
+        return !signal.aborted;
+      }
       const isKept = await this.cache.saveReadAhead(this.hostId, id, outcome.payload, place, summary);
       if (this.stopped) return false;
-      if (isSessionArchived(id, this.source.summaries())) {
-        // Archived meanwhile, maybe only as it was being written. Not refused so restore reads again.
+      const afterSave = this.source.summaries();
+      if (!afterSave.has(id) || isSessionArchived(id, afterSave)) {
+        // Removed or archived meanwhile, maybe only as it was being written. Not refused so restore reads again.
         this.cache.removeSessions(this.hostId, [id]);
       } else if (isKept) {
         this.caughtUp.add(id);
