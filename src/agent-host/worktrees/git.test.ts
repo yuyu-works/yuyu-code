@@ -584,6 +584,33 @@ describe('createWorktreeGit', () => {
       expect(worktreeUnsettled(await trees.inspect(repo, record))).toBe('uncommitted')
     })
 
+    it('keeps submodule commits when removed without cleanup checks', async () => {
+      const library = path.join(dir, `local-${n}-unsettled-library`)
+      await mkdir(library)
+      git(library, 'init', '-q', '-b', 'main')
+      await commit(library, 'lib.txt', 'lib\n')
+      git(library, 'switch', '-q', '-c', 'topic')
+      await commit(library, 'only-here.txt', 'unpublished\n')
+      const submodule = (cwd: string, ...args: string[]) =>
+        git(cwd, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', ...args)
+      submodule(repo, 'add', library, 'vendor')
+      git(repo, 'commit', '-q', '-m', 'add vendor')
+      const record = await cut('submodule without cleanup checks')
+      submodule(record.path, 'update', '--init')
+      const submodulePath = path.join(record.path, 'vendor')
+      git(submodulePath, 'switch', '-q', 'topic')
+      const state = await trees.inspect(repo, record)
+
+      await expect(
+        trees.remove(repo, record, { branch: 'delete', expected: state }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(await readFile(path.join(submodulePath, 'only-here.txt'), 'utf8')).toBe(
+        'unpublished\n',
+      )
+      expect(await isThere(record.path)).toBe(true)
+      expect(branches()).toContain(record.branch)
+    })
+
     it('keeps a locked worktree', async () => {
       const record = await cut('locked one')
       git(repo, 'worktree', 'lock', record.path)
