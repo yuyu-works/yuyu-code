@@ -1,6 +1,6 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ALREADY_ANSWERED, type SessionSummary } from '@shared/agent-host'
 import { PortRequestError } from '@shared/port-rpc'
 import type {
@@ -30,7 +30,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
-import { mountGuard, seedStores, settle } from './fixtures'
+import { mountGuard, seedStores } from './fixtures'
 
 MotionGlobalConfig.skipAnimations = true
 
@@ -100,7 +100,7 @@ function makeSessionSummary(permissionCount = 1): SessionSummary {
   }
 }
 
-function makePermissionEntry(id = 'tool-1', requestId = 'req-1'): ToolEntry {
+function makePermissionEntry(id = 'tool-1', requestId = 'req-1', rawInput = 'ls -la'): ToolEntry {
   return {
     kind: 'tool',
     id,
@@ -109,7 +109,7 @@ function makePermissionEntry(id = 'tool-1', requestId = 'req-1'): ToolEntry {
     status: 'pending',
     locations: [],
     content: [],
-    rawInput: 'ls -la',
+    rawInput,
     permission: {
       requestId,
       risk: 'risky',
@@ -191,6 +191,109 @@ function makeSuggestion(id = 'wfs-1'): WorkflowSuggestion {
     answer: { kind: 'waiting' },
     createdAt: NOW - 2_000,
   }
+}
+
+function seedEntries(entries: readonly ThreadEntry[], askedAt: Record<string, number> = {}): void {
+  const summary = makeSessionSummary(entries.length)
+  useSessionsStore.getState().setAll([summary])
+  useSessionsStore.setState({ loaded: true, error: null })
+  const byId: Record<string, ThreadEntry> = {}
+  const resolvedAskedAt: Record<string, number> = {}
+  entries.forEach((entry, index) => {
+    byId[entry.id] = entry
+    resolvedAskedAt[entry.id] = askedAt[entry.id] ?? NOW - (index + 1) * 1_000
+  })
+  useThreadsStore.setState((s) => ({
+    replicas: {
+      ...s.replicas,
+      [SESSION_ID]: {
+        status: 'ready',
+        error: null,
+        state: {
+          order: entries.map((entry) => entry.id),
+          byId,
+          session: {
+            id: SESSION_ID,
+            agentId: AGENT_ID,
+            projectPath: PROJECT_PATH,
+            status: 'ready',
+            origin: 'user',
+            parentId: null,
+            title: summary.title,
+            commands: [],
+            config: [],
+            queue: [],
+          },
+        },
+      },
+    } as never,
+  }))
+  mockSessionRequests[SESSION_ID] = {
+    entries: [...entries],
+    suggestions: [],
+    askedAt: resolvedAskedAt,
+  }
+  useInboxRequestsStore.setState({
+    bySession: {
+      [SESSION_ID]: {
+        entries: [...entries],
+        suggestions: [],
+        askedAt: resolvedAskedAt,
+        loaded: true,
+        error: null,
+        signature: '',
+      },
+    },
+    versions: {},
+  })
+}
+
+function updateEntriesInStores(
+  settled: ThreadEntry,
+  remainingWaiting: readonly ThreadEntry[],
+  askedAt: Record<string, number> = {},
+): void {
+  const summary = makeSessionSummary(remainingWaiting.length)
+  useSessionsStore.setState((s) => ({
+    byId: { ...s.byId, [SESSION_ID]: summary },
+  }))
+  useThreadsStore.setState((s) => {
+    const replica = s.replicas[SESSION_ID]
+    if (!replica?.state) return s
+    return {
+      replicas: {
+        ...s.replicas,
+        [SESSION_ID]: {
+          ...replica,
+          state: {
+            ...replica.state,
+            byId: {
+              ...replica.state.byId,
+              [settled.id]: settled,
+            },
+          },
+        },
+      },
+    }
+  })
+  mockSessionRequests[SESSION_ID] = {
+    entries: [...remainingWaiting],
+    suggestions: [],
+    askedAt,
+  }
+  useInboxRequestsStore.setState({
+    bySession: {
+      [SESSION_ID]: {
+        entries: [...remainingWaiting],
+        suggestions: [],
+        askedAt,
+        loaded: true,
+        error: null,
+        signature: '',
+      },
+    },
+    versions: {},
+  })
 }
 
 function seedEntry(entry: ThreadEntry): void {
@@ -367,8 +470,19 @@ function hasUndoBanner(container: HTMLElement): boolean {
   return buttons.some((button) => button.textContent?.includes('Undo') ?? false)
 }
 
+async function flushRender(): Promise<void> {
+  for (let round = 0; round < 3; round += 1) {
+    await act(async () => {
+      await vi.dynamicImportSettled()
+      await Promise.resolve()
+    })
+  }
+}
+
 beforeEach(async () => {
   await applyLanguage('en')
+  vi.useFakeTimers()
+  vi.setSystemTime(NOW)
   pendingRpcs = []
   mockSessionRequests = {}
   const api = window.kettu as unknown as Record<string, unknown>
@@ -442,6 +556,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   guard.restore()
   const api = window.kettu as unknown as Record<string, unknown>
   api.agents = originalAgents
@@ -460,7 +575,7 @@ async function renderOverview() {
     </TooltipProvider>,
     guard.rootOptions,
   )
-  await settle()
+  await flushRender()
   guard.expectNoCrash('mount overview')
   return result
 }
@@ -495,11 +610,21 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
     expect(useOverviewUiStore.getState().recentDoneBlocking[0]?.declined).toBe(false)
+
+    // Hold banner stays visible until the fake 1.2s timer explicitly elapses.
+    act(() => {
+      vi.advanceTimersByTime(1_199)
+    })
+    expect(hasUndoBanner(container)).toBe(true)
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(hasUndoBanner(container)).toBe(false)
     guard.expectNoCrash('own permission answer with deviceName')
   })
 
@@ -534,7 +659,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(false)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(0)
@@ -564,7 +689,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     // Must wait for the RPC outcome instead of guessing early.
     expect(hasUndoBanner(container)).toBe(false)
@@ -574,7 +699,7 @@ describe('Overview own-answer detection (#1453)', () => {
       rpcsOf('permissions.respond')[0]?.resolve({})
       await Promise.resolve()
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -603,7 +728,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(false)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(0)
@@ -614,7 +739,7 @@ describe('Overview own-answer detection (#1453)', () => {
       )
       await Promise.resolve()
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(false)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(0)
@@ -635,7 +760,7 @@ describe('Overview own-answer detection (#1453)', () => {
       rpcsOf('permissions.respond')[0]?.reject(new Error('Network down'))
       await Promise.resolve()
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(false)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(0)
@@ -673,7 +798,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -704,7 +829,7 @@ describe('Overview own-answer detection (#1453)', () => {
         device: { id: 'remote-mac', name: 'Office Mac' },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -737,7 +862,7 @@ describe('Overview own-answer detection (#1453)', () => {
         answer: { kind: 'declined' },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(false)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(0)
@@ -774,7 +899,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -815,7 +940,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -850,7 +975,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -880,7 +1005,7 @@ describe('Overview own-answer detection (#1453)', () => {
     act(() => {
       settleSuggestionInStores(settled)
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -938,7 +1063,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -991,7 +1116,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -1048,7 +1173,7 @@ describe('Overview own-answer detection (#1453)', () => {
     act(() => {
       optionBtn.click()
     })
-    await settle()
+    await flushRender()
 
     const submitBtn = queryButtonIn(container, entry.id, 'button.ui-xcc__action')
     act(() => {
@@ -1081,7 +1206,7 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
@@ -1147,10 +1272,143 @@ describe('Overview own-answer detection (#1453)', () => {
         },
       })
     })
-    await settle()
+    await flushRender()
 
     expect(hasUndoBanner(container)).toBe(true)
     expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
     guard.expectNoCrash('elicitation form card own answer with deviceName')
+  })
+
+  it('records both items in Resolved when answering two back-to-back and the first RPC returns last', async () => {
+    const first = makePermissionEntry('tool-first', 'req-first', 'echo first')
+    const second = makePermissionEntry('tool-second', 'req-second', 'echo second')
+    seedEntries([first, second], {
+      [first.id]: NOW - 1_000,
+      [second.id]: NOW - 2_000,
+    })
+    const { container } = await renderOverview()
+
+    // Answer the first item; its list removal arrives before permissions.respond resolves.
+    const firstAllow = queryButtonIn(container, first.id, '[data-ov-primary]')
+    act(() => {
+      firstAllow.click()
+    })
+    expect(rpcsOf('permissions.respond')).toHaveLength(1)
+    expect(rpcsOf('permissions.respond')[0]?.params.requestId).toBe('req-first')
+
+    act(() => {
+      updateEntriesInStores(
+        {
+          ...first,
+          status: 'completed',
+          permission: null,
+          permissionResult: {
+            optionId: 'allow-once',
+            kind: 'allow_once',
+            device: { id: 'web-1', name: 'Safari on Mac' },
+          },
+        },
+        [second],
+        { [second.id]: NOW - 2_000 },
+      )
+    })
+    await flushRender()
+
+    // First item waits for its RPC while Overview advances to the second item.
+    expect(hasUndoBanner(container)).toBe(false)
+    expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(0)
+
+    const secondAllow = queryButtonIn(container, second.id, '[data-ov-primary]')
+    act(() => {
+      secondAllow.click()
+    })
+    expect(rpcsOf('permissions.respond')).toHaveLength(2)
+    expect(rpcsOf('permissions.respond')[1]?.params.requestId).toBe('req-second')
+
+    // Second RPC resolves and leaves the list first -> recorded and shown in the undo bar.
+    await act(async () => {
+      rpcsOf('permissions.respond')[1]?.resolve({})
+      await Promise.resolve()
+    })
+    act(() => {
+      updateEntriesInStores(
+        {
+          ...second,
+          status: 'completed',
+          permission: null,
+          permissionResult: {
+            optionId: 'allow-once',
+            kind: 'allow_once',
+            device: { id: 'web-1', name: 'Safari on Mac' },
+          },
+        },
+        [],
+      )
+    })
+    await flushRender()
+
+    expect(hasUndoBanner(container)).toBe(true)
+    expect(container.querySelector('.k-ov-detail-title')?.textContent).toBe('echo second')
+    expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(1)
+
+    // First RPC finally resolves later -> also recorded in Resolved without replacing the undo bar.
+    await act(async () => {
+      rpcsOf('permissions.respond')[0]?.resolve({})
+      await Promise.resolve()
+    })
+    await flushRender()
+
+    const doneTitles = useOverviewUiStore.getState().recentDoneBlocking.map((entry) => entry.title)
+    expect(doneTitles).toHaveLength(2)
+    expect(doneTitles).toEqual(expect.arrayContaining(['echo first', 'echo second']))
+    expect(hasUndoBanner(container)).toBe(true)
+    expect(container.querySelector('.k-ov-detail-title')?.textContent).toBe('echo second')
+
+    act(() => {
+      vi.advanceTimersByTime(1_200)
+    })
+    expect(hasUndoBanner(container)).toBe(false)
+    guard.expectNoCrash('two consecutive answers with late first RPC')
+  })
+
+  it('stays quiet when an item leaves the list and 8s pass without an RPC reply', async () => {
+    const entry = makePermissionEntry('tool-timeout', 'req-timeout', 'echo slow')
+    seedEntry(entry)
+    const { container } = await renderOverview()
+
+    const allowBtn = queryButtonIn(container, entry.id, '[data-ov-primary]')
+    act(() => {
+      allowBtn.click()
+    })
+    expect(rpcsOf('permissions.respond')).toHaveLength(1)
+
+    act(() => {
+      settleEntryInStores({
+        ...entry,
+        status: 'completed',
+        permission: null,
+        permissionResult: {
+          optionId: 'allow-once',
+          kind: 'allow_once',
+          device: { id: 'phone-1', name: 'iPhone' },
+        },
+      })
+    })
+    await flushRender()
+
+    act(() => {
+      vi.advanceTimersByTime(7_999)
+    })
+    expect(hasUndoBanner(container)).toBe(false)
+    expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(0)
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    await flushRender()
+
+    expect(hasUndoBanner(container)).toBe(false)
+    expect(useOverviewUiStore.getState().recentDoneBlocking).toHaveLength(0)
+    guard.expectNoCrash('list removal timed out without RPC reply')
   })
 })

@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { ALREADY_ANSWERED } from './agent-host'
 import {
   OVERVIEW_ACTION_WINDOW_MS,
+  beginTrackedOverviewAnswer,
   classifyOverviewAnswerError,
+  createOverviewAnswerTracker,
   reconcileOverviewAnswer,
+  reconcileTrackedOverviewAnswerTimeout,
+  reconcileTrackedOverviewAnswers,
   resolveOverviewAnswer,
   resolveOverviewSettledOutcome,
+  resolveTrackedOverviewAnswer,
   startOverviewAnswer,
 } from './overview-own-answer'
 import { PortRequestError } from './port-rpc'
@@ -180,7 +185,7 @@ describe('Overview own-answer reconciliation', () => {
     })
   })
 
-  it('falls back to settling once ACTION_WINDOW_MS elapses without an RPC result after list removal', () => {
+  it('discards as expired once ACTION_WINDOW_MS elapses without an RPC result after list removal', () => {
     const item: SampleItem = { key: 'sess-1:entry-timeout', hint: 'allowed' }
     const started = startOverviewAnswer({ key: item.key, attemptId: 1, item, now: 10_000 })
 
@@ -198,19 +203,18 @@ describe('Overview own-answer reconciliation', () => {
     if (beforeDeadline.action !== 'wait') throw new Error('expected wait')
     expect(beforeDeadline.timeoutMs).toBe(1)
 
-    // At the deadline with no RPC result, settle as an own answer (matching the no-deviceName path).
+    // At the deadline with no RPC result, never claim an unconfirmed answer as our own.
     const atDeadline = reconcileOverviewAnswer(beforeDeadline.next, {
       inList: false,
       now: 10_000 + OVERVIEW_ACTION_WINDOW_MS,
     })
     expect(atDeadline).toEqual({
-      action: 'settle',
-      item,
-      reason: 'timeout',
+      action: 'discard',
+      reason: 'expired',
       next: null,
     })
 
-    // A late RPC reply after the timeout already settled must not trigger a duplicate settlement.
+    // A late RPC reply after expiry must not trigger settlement.
     const lateReply = resolveOverviewAnswer(atDeadline.next, {
       attemptId: 1,
       resolution: 'succeeded',
@@ -278,5 +282,202 @@ describe('Overview own-answer reconciliation', () => {
     if (staleReply.action !== 'wait') throw new Error('expected wait')
     expect(staleReply.next.attemptId).toBe(2)
     expect(staleReply.timeoutMs).toBe(OVERVIEW_ACTION_WINDOW_MS - 200)
+  })
+})
+
+describe('Overview multi-key own-answer tracker', () => {
+  it('discards a tracked item when the list empties first and 8s pass without an RPC reply', () => {
+    const item: SampleItem = { key: 'sess-1:entry-expire', hint: 'allowed' }
+    let tracker = createOverviewAnswerTracker<SampleItem>()
+    const started = beginTrackedOverviewAnswer(tracker, { key: item.key, item, now: 50_000 })
+    tracker = started.state
+
+    const afterLeft = reconcileTrackedOverviewAnswers(tracker, {
+      liveKeys: new Set(),
+      now: 50_100,
+    })
+    tracker = afterLeft.state
+    expect(afterLeft.settled).toEqual([])
+    expect(afterLeft.discarded).toEqual([])
+    expect(afterLeft.timers).toEqual([
+      {
+        key: item.key,
+        attemptId: started.attemptId,
+        timeoutMs: OVERVIEW_ACTION_WINDOW_MS - 100,
+      },
+    ])
+
+    const afterTimeout = reconcileTrackedOverviewAnswerTimeout(tracker, {
+      key: item.key,
+      attemptId: started.attemptId,
+      inList: false,
+      now: 50_000 + OVERVIEW_ACTION_WINDOW_MS,
+    })
+    expect(afterTimeout.settled).toEqual([])
+    expect(afterTimeout.discarded).toEqual([
+      { key: item.key, attemptId: started.attemptId, item, reason: 'expired' },
+    ])
+    expect(afterTimeout.clearedKeys).toEqual([item.key])
+    expect(afterTimeout.state.pendingByKey).toEqual({})
+  })
+
+  it('settles both concurrent answers when the second replies first, offering undo only for the second', () => {
+    const first: SampleItem = { key: 'sess-1:entry-a', hint: 'allowed' }
+    const second: SampleItem = { key: 'sess-1:entry-b', hint: 'denied' }
+    let tracker = createOverviewAnswerTracker<SampleItem>()
+
+    const start1 = beginTrackedOverviewAnswer(tracker, { key: first.key, item: first, now: 60_000 })
+    tracker = start1.state
+    // First leaves the list while its RPC is still in flight; user proceeds to answer the second.
+    const left1 = reconcileTrackedOverviewAnswers(tracker, {
+      liveKeys: new Set([second.key]),
+      now: 60_050,
+    })
+    tracker = left1.state
+    expect(left1.settled).toEqual([])
+
+    const start2 = beginTrackedOverviewAnswer(tracker, {
+      key: second.key,
+      item: second,
+      now: 60_100,
+    })
+    tracker = start2.state
+    expect(start2.clearedKeys).toEqual([])
+
+    // Second replies and leaves the list first -> settled with undo.
+    const rpc2 = resolveTrackedOverviewAnswer(tracker, {
+      key: second.key,
+      attemptId: start2.attemptId,
+      resolution: 'succeeded',
+      now: 60_150,
+    })
+    tracker = rpc2.state
+    const left2 = reconcileTrackedOverviewAnswers(tracker, {
+      liveKeys: new Set(),
+      now: 60_180,
+    })
+    tracker = left2.state
+    expect(left2.settled).toEqual([
+      { key: second.key, attemptId: start2.attemptId, item: second, showUndo: true },
+    ])
+
+    // First replies later -> still settled for Resolved history, but does not hijack the undo bar.
+    const rpc1 = resolveTrackedOverviewAnswer(tracker, {
+      key: first.key,
+      attemptId: start1.attemptId,
+      resolution: 'succeeded',
+      now: 60_250,
+    })
+    expect(rpc1.settled).toEqual([
+      { key: first.key, attemptId: start1.attemptId, item: first, showUndo: false },
+    ])
+    expect(rpc1.clearedKeys).toEqual([first.key])
+    expect(rpc1.state.pendingByKey).toEqual({})
+  })
+
+  it('records the first concurrent answer without opening undo when it replies before the second', () => {
+    const first: SampleItem = { key: 'sess-1:entry-c', hint: 'allowed' }
+    const second: SampleItem = { key: 'sess-1:entry-d', hint: 'allowed' }
+    let tracker = createOverviewAnswerTracker<SampleItem>()
+
+    const start1 = beginTrackedOverviewAnswer(tracker, { key: first.key, item: first, now: 70_000 })
+    tracker = start1.state
+    const left1 = reconcileTrackedOverviewAnswers(tracker, {
+      liveKeys: new Set([second.key]),
+      now: 70_040,
+    })
+    tracker = left1.state
+
+    const start2 = beginTrackedOverviewAnswer(tracker, {
+      key: second.key,
+      item: second,
+      now: 70_080,
+    })
+    tracker = start2.state
+
+    // First replies first while second is the latest initiated attempt -> record done, no undo bar.
+    const rpc1 = resolveTrackedOverviewAnswer(tracker, {
+      key: first.key,
+      attemptId: start1.attemptId,
+      resolution: 'succeeded',
+      now: 70_120,
+    })
+    tracker = rpc1.state
+    expect(rpc1.settled).toEqual([
+      { key: first.key, attemptId: start1.attemptId, item: first, showUndo: false },
+    ])
+
+    // Second later succeeds and leaves list -> record done and open undo bar.
+    const left2 = reconcileTrackedOverviewAnswers(tracker, {
+      liveKeys: new Set(),
+      now: 70_160,
+    })
+    tracker = left2.state
+    const rpc2 = resolveTrackedOverviewAnswer(tracker, {
+      key: second.key,
+      attemptId: start2.attemptId,
+      resolution: 'succeeded',
+      now: 70_200,
+    })
+    expect(rpc2.settled).toEqual([
+      { key: second.key, attemptId: start2.attemptId, item: second, showUndo: true },
+    ])
+    expect(rpc2.state.pendingByKey).toEqual({})
+  })
+
+  it('replaces an older attempt for the same key and ignores stale replies or timers', () => {
+    const firstTry: SampleItem = { key: 'sess-1:entry-retry', hint: 'allowed' }
+    const secondTry: SampleItem = { key: 'sess-1:entry-retry', hint: 'denied' }
+    let tracker = createOverviewAnswerTracker<SampleItem>()
+
+    const start1 = beginTrackedOverviewAnswer(tracker, {
+      key: firstTry.key,
+      item: firstTry,
+      now: 80_000,
+    })
+    tracker = start1.state
+
+    const start2 = beginTrackedOverviewAnswer(tracker, {
+      key: secondTry.key,
+      item: secondTry,
+      now: 80_050,
+    })
+    tracker = start2.state
+    expect(start2.clearedKeys).toEqual([firstTry.key])
+
+    // Stale RPC reply and stale timer for attempt 1 are both ignored.
+    const staleRpc = resolveTrackedOverviewAnswer(tracker, {
+      key: firstTry.key,
+      attemptId: start1.attemptId,
+      resolution: 'succeeded',
+      now: 80_100,
+    })
+    expect(staleRpc.settled).toEqual([])
+    expect(staleRpc.state).toBe(tracker)
+
+    const staleTimer = reconcileTrackedOverviewAnswerTimeout(tracker, {
+      key: firstTry.key,
+      attemptId: start1.attemptId,
+      inList: false,
+      now: 80_000 + OVERVIEW_ACTION_WINDOW_MS,
+    })
+    expect(staleTimer.discarded).toEqual([])
+    expect(staleTimer.state).toBe(tracker)
+
+    // Attempt 2 settles cleanly with undo.
+    const left = reconcileTrackedOverviewAnswers(tracker, {
+      liveKeys: new Set(),
+      now: 80_120,
+    })
+    tracker = left.state
+    const rpc2 = resolveTrackedOverviewAnswer(tracker, {
+      key: secondTry.key,
+      attemptId: start2.attemptId,
+      resolution: 'succeeded',
+      now: 80_150,
+    })
+    expect(rpc2.settled).toEqual([
+      { key: secondTry.key, attemptId: start2.attemptId, item: secondTry, showUndo: true },
+    ])
   })
 })

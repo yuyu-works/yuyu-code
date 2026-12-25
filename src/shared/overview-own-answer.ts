@@ -39,7 +39,7 @@ export type OverviewAnswerStep<T = unknown> =
   | {
       readonly action: 'settle'
       readonly item: T
-      readonly reason: 'succeeded' | 'timeout'
+      readonly reason: 'succeeded'
       readonly next: null
     }
   | {
@@ -47,6 +47,41 @@ export type OverviewAnswerStep<T = unknown> =
       readonly reason: 'answered_elsewhere' | 'failed' | 'expired'
       readonly next: null
     }
+
+/** Multi-item tracker keyed by blocking request key so concurrent answers settle independently. */
+export interface OverviewAnswerTracker<T = unknown> {
+  readonly latestAttemptId: number
+  readonly pendingByKey: Readonly<Record<string, OverviewPendingAnswer<T>>>
+}
+
+export interface OverviewSettledAnswer<T = unknown> {
+  readonly key: string
+  readonly attemptId: number
+  readonly item: T
+  /** True only for the latest initiated attempt so late older settlements never steal the undo hold. */
+  readonly showUndo: boolean
+}
+
+export interface OverviewDiscardedAnswer<T = unknown> {
+  readonly key: string
+  readonly attemptId: number
+  readonly item: T
+  readonly reason: 'answered_elsewhere' | 'failed' | 'expired'
+}
+
+export interface OverviewWaitTimer {
+  readonly key: string
+  readonly attemptId: number
+  readonly timeoutMs: number
+}
+
+export interface OverviewAnswerTrackerUpdate<T = unknown> {
+  readonly state: OverviewAnswerTracker<T>
+  readonly settled: readonly OverviewSettledAnswer<T>[]
+  readonly discarded: readonly OverviewDiscardedAnswer<T>[]
+  readonly clearedKeys: readonly string[]
+  readonly timers: readonly OverviewWaitTimer[]
+}
 
 /**
  * Classifies a failed answer RPC error: `ALREADY_ANSWERED` (`not_found` + `data.reason`) means
@@ -79,9 +114,9 @@ export function startOverviewAnswer<T>(params: {
 /**
  * Advances a tracked Overview answer when the live blocking list changes or a wait timer fires.
  *
- * - Own success + left list -> `settle` (show undo hold and record done), regardless of `deviceName`.
+ * - Own success + left list -> `settle` (record done, plus undo hold when latest), regardless of `deviceName`.
  * - Answered elsewhere or failed -> `discard` (quiet, no undo hold or done record).
- * - Still pending + left list -> `wait` up to `windowMs`, then `settle` on timeout.
+ * - Still pending + left list -> `wait` up to `windowMs`, then `discard` as expired.
  * - Still in list -> `wait` until `windowMs` elapses, then `discard` as expired.
  */
 export function reconcileOverviewAnswer<T>(
@@ -104,7 +139,7 @@ export function reconcileOverviewAnswer<T>(
     }
     const elapsed = params.now - pending.startedAt
     if (elapsed >= windowMs) {
-      return { action: 'settle', item: pending.item, reason: 'timeout', next: null }
+      return { action: 'discard', reason: 'expired', next: null }
     }
     const next: OverviewPendingAnswer<T> = pending.leftList
       ? pending
@@ -156,6 +191,230 @@ export function resolveOverviewAnswer<T>(
     now: params.now,
     windowMs,
   })
+}
+
+/** Creates an empty multi-key Overview answer tracker. */
+export function createOverviewAnswerTracker<T = unknown>(): OverviewAnswerTracker<T> {
+  return { latestAttemptId: 0, pendingByKey: {} }
+}
+
+function emptyTrackerUpdate<T>(state: OverviewAnswerTracker<T>): OverviewAnswerTrackerUpdate<T> {
+  return {
+    state,
+    settled: [],
+    discarded: [],
+    clearedKeys: [],
+    timers: [],
+  }
+}
+
+function applySingleTrackedStep<T>(
+  tracker: OverviewAnswerTracker<T>,
+  current: OverviewPendingAnswer<T>,
+  step: OverviewAnswerStep<T>,
+): OverviewAnswerTrackerUpdate<T> {
+  if (step.action === 'none') return emptyTrackerUpdate(tracker)
+  if (step.action === 'settle') {
+    const nextPending = { ...tracker.pendingByKey }
+    delete nextPending[current.key]
+    return {
+      state: { latestAttemptId: tracker.latestAttemptId, pendingByKey: nextPending },
+      settled: [
+        {
+          key: current.key,
+          attemptId: current.attemptId,
+          item: step.item,
+          showUndo: current.attemptId === tracker.latestAttemptId,
+        },
+      ],
+      discarded: [],
+      clearedKeys: [current.key],
+      timers: [],
+    }
+  }
+  if (step.action === 'discard') {
+    const nextPending = { ...tracker.pendingByKey }
+    delete nextPending[current.key]
+    return {
+      state: { latestAttemptId: tracker.latestAttemptId, pendingByKey: nextPending },
+      settled: [],
+      discarded: [
+        {
+          key: current.key,
+          attemptId: current.attemptId,
+          item: current.item,
+          reason: step.reason,
+        },
+      ],
+      clearedKeys: [current.key],
+      timers: [],
+    }
+  }
+  const nextPending =
+    step.next === current
+      ? tracker.pendingByKey
+      : { ...tracker.pendingByKey, [current.key]: step.next }
+  const state =
+    nextPending === tracker.pendingByKey
+      ? tracker
+      : { latestAttemptId: tracker.latestAttemptId, pendingByKey: nextPending }
+  return {
+    state,
+    settled: [],
+    discarded: [],
+    clearedKeys: step.timeoutMs === null && current.leftList ? [current.key] : [],
+    timers:
+      step.timeoutMs !== null
+        ? [{ key: current.key, attemptId: step.next.attemptId, timeoutMs: step.timeoutMs }]
+        : [],
+  }
+}
+
+/**
+ * Records a new answer attempt under `key`, replacing any earlier attempt for that same key while
+ * leaving concurrent attempts for other keys intact.
+ */
+export function beginTrackedOverviewAnswer<T>(
+  tracker: OverviewAnswerTracker<T>,
+  params: { key: string; item: T; now: number },
+): {
+  readonly state: OverviewAnswerTracker<T>
+  readonly attemptId: number
+  readonly clearedKeys: readonly string[]
+} {
+  const attemptId = tracker.latestAttemptId + 1
+  const hadKey = Object.hasOwn(tracker.pendingByKey, params.key)
+  const entry = startOverviewAnswer({
+    key: params.key,
+    attemptId,
+    item: params.item,
+    now: params.now,
+  })
+  return {
+    state: {
+      latestAttemptId: attemptId,
+      pendingByKey: { ...tracker.pendingByKey, [params.key]: entry },
+    },
+    attemptId,
+    clearedKeys: hadKey ? [params.key] : [],
+  }
+}
+
+/** Records the RPC outcome for one tracked key; late replies for replaced attempts are ignored. */
+export function resolveTrackedOverviewAnswer<T>(
+  tracker: OverviewAnswerTracker<T>,
+  params: {
+    key: string
+    attemptId: number
+    resolution: Exclude<OverviewAnswerResolution, 'pending'>
+    now: number
+    windowMs?: number
+  },
+): OverviewAnswerTrackerUpdate<T> {
+  const current = tracker.pendingByKey[params.key]
+  if (!current || current.attemptId !== params.attemptId) {
+    return emptyTrackerUpdate(tracker)
+  }
+  const step = resolveOverviewAnswer(current, {
+    attemptId: params.attemptId,
+    resolution: params.resolution,
+    now: params.now,
+    windowMs: params.windowMs,
+  })
+  return applySingleTrackedStep(tracker, current, step)
+}
+
+/** Advances every tracked Overview answer against the current set of live blocking keys. */
+export function reconcileTrackedOverviewAnswers<T>(
+  tracker: OverviewAnswerTracker<T>,
+  params: { liveKeys: ReadonlySet<string>; now: number; windowMs?: number },
+): OverviewAnswerTrackerUpdate<T> {
+  const entries = Object.values(tracker.pendingByKey)
+  if (entries.length === 0) return emptyTrackerUpdate(tracker)
+  entries.sort((a, b) => a.attemptId - b.attemptId)
+
+  const nextPending: Record<string, OverviewPendingAnswer<T>> = {}
+  const settled: OverviewSettledAnswer<T>[] = []
+  const discarded: OverviewDiscardedAnswer<T>[] = []
+  const clearedKeys: string[] = []
+  const timers: OverviewWaitTimer[] = []
+  let changed = false
+
+  for (const current of entries) {
+    const step = reconcileOverviewAnswer(current, {
+      inList: params.liveKeys.has(current.key),
+      now: params.now,
+      windowMs: params.windowMs,
+    })
+    if (step.action === 'settle') {
+      changed = true
+      settled.push({
+        key: current.key,
+        attemptId: current.attemptId,
+        item: step.item,
+        showUndo: current.attemptId === tracker.latestAttemptId,
+      })
+      clearedKeys.push(current.key)
+      continue
+    }
+    if (step.action === 'discard') {
+      changed = true
+      discarded.push({
+        key: current.key,
+        attemptId: current.attemptId,
+        item: current.item,
+        reason: step.reason,
+      })
+      clearedKeys.push(current.key)
+      continue
+    }
+    if (step.action === 'wait') {
+      nextPending[current.key] = step.next
+      if (step.next !== current) changed = true
+      if (step.timeoutMs !== null) {
+        timers.push({
+          key: current.key,
+          attemptId: step.next.attemptId,
+          timeoutMs: step.timeoutMs,
+        })
+      } else if (current.leftList) {
+        clearedKeys.push(current.key)
+      }
+    }
+  }
+
+  return {
+    state: changed
+      ? { latestAttemptId: tracker.latestAttemptId, pendingByKey: nextPending }
+      : tracker,
+    settled,
+    discarded,
+    clearedKeys,
+    timers,
+  }
+}
+
+/** Handles one per-key wait timer expiring; stale timers for replaced attempts are ignored. */
+export function reconcileTrackedOverviewAnswerTimeout<T>(
+  tracker: OverviewAnswerTracker<T>,
+  params: {
+    key: string
+    attemptId: number
+    inList: boolean
+    now: number
+    windowMs?: number
+  },
+): OverviewAnswerTrackerUpdate<T> {
+  const current = tracker.pendingByKey[params.key]
+  if (!current || current.attemptId !== params.attemptId) {
+    return emptyTrackerUpdate(tracker)
+  }
+  const step = reconcileOverviewAnswer(current, {
+    inList: params.inList,
+    now: params.now,
+    windowMs: params.windowMs,
+  })
+  return applySingleTrackedStep(tracker, current, step)
 }
 
 /**
