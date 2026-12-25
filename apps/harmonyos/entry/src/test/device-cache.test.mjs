@@ -518,3 +518,150 @@ test('read-ahead disk I/O and JSON serialization stay off the foreground CacheFi
   assert.deepEqual(bgCalls, ['loadNotes', 'writeReadAhead', 'removeSessions']);
   cache.close();
 });
+
+/** Deterministic controllable background ops: pauses writeReadAhead until released, no timers. */
+function controllableBg(files) {
+  let releaseWrite = null;
+  let notifyStarted = null;
+  const startedPromise = new Promise((resolve) => { notifyStarted = resolve; });
+  const bg = {
+    async loadNotes(_hostFolder, threadsFolder, notesFile, hostId) {
+      const { loadNotesFromFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return loadNotesFromFiles(files, threadsFolder, notesFile, hostId);
+    },
+    async writeReadAhead(input) {
+      notifyStarted?.();
+      await new Promise((resolve) => { releaseWrite = resolve; });
+      const { writeReadAheadToFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return writeReadAheadToFiles(files, input);
+    },
+    async removeSessions(_hostFolder, threadsFolder, notesFile, hostId, keys, knownNotes) {
+      const { removeSessionsFromFiles } = await import('../main/ets/state/DeviceCache.ts');
+      return removeSessionsFromFiles(files, threadsFolder, notesFile, hostId, keys, knownNotes);
+    },
+  };
+  return {
+    bg,
+    started: () => startedPromise,
+    release: () => { releaseWrite?.(); },
+  };
+}
+
+// 15. Part 2: clearing storage and resaving while a background read-ahead write is in flight keeps the resaved data
+test('clearing cache and resaving while read-ahead writes in background preserves resaved lists and threads', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const ctrl = controllableBg(files);
+  const cache = new DeviceCache(folder, files, undefined, 2000, 10000, ctrl.bg);
+  t.after(() => cache.close());
+
+  const reading = cache.reading(HOST, 'ahead-old');
+  const bgWrite = cache.saveReadAhead(
+    HOST, 'ahead-old', makeThread('ahead-old', { updatedAt: 1, text: 'stale-ahead' }), reading, listedSummary('ahead-old', { updatedAt: 1 }),
+  );
+  await ctrl.started();
+
+  // Mirrors SettingsPage clearStoragePart('sessions'): removeAll -> resaveCache -> flush.
+  cache.removeAll();
+  cache.saveLists(HOST, () => ({ savedAt: 5000, sessions: [listedSummary('open-1', { updatedAt: 5 })] }));
+  cache.saveThread(HOST, 'open-1', () => ({ savedAt: 5000, thread: makeThread('open-1', { updatedAt: 5, text: 'open-live' }) }));
+  cache.flush();
+
+  // While queued behind the background write, pending lists and thread remain readable immediately.
+  assert.equal(cache.lists(HOST)?.sessions?.[0]?.id, 'open-1');
+  assert.equal(threadText(cache, HOST, 'open-1'), 'open-live');
+
+  ctrl.release();
+  assert.equal(await bgWrite, false);
+  // Queue barrier: drains deferred removeAll and queued writePending.
+  const notes = await cache.notes(HOST);
+  assert.equal(notes.has('ahead-old'), false);
+  assert.equal(notes.get('open-1')?.updatedAt, 5);
+
+  const reloaded = new DeviceCache(folder, files);
+  t.after(() => reloaded.close());
+  assert.equal(reloaded.lists(HOST)?.sessions?.[0]?.id, 'open-1');
+  assert.equal(threadText(reloaded, HOST, 'open-1'), 'open-live');
+  assert.equal(reloaded.thread(HOST, 'ahead-old'), undefined);
+});
+
+// 16. Part 2: opening and saving a thread while read-ahead writes it in background never lets the stale write win
+test('opening and saving a thread while read-ahead writes in background keeps the newer opened copy and notes', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const ctrl = controllableBg(files);
+  const cache = new DeviceCache(folder, files, undefined, 2000, 10000, ctrl.bg);
+  t.after(() => cache.close());
+
+  // Seed another session first so threads.json exists before the concurrent write.
+  cache.saveThread(HOST, 'seed', () => ({ savedAt: 1000, thread: makeThread('seed', { updatedAt: 1, text: 'seed' }) }));
+  cache.flush();
+  await cache.notes(HOST);
+
+  const reading = cache.reading(HOST, 's1');
+  const bgWrite = cache.saveReadAhead(
+    HOST, 's1', makeThread('s1', { updatedAt: 2, text: 'stale-read-ahead' }), reading, listedSummary('s1', { updatedAt: 2 }),
+  );
+  await ctrl.started();
+
+  // User opens s1 (newer content) and also saves s2 on the same host, then flushes while background write is running.
+  cache.saveThread(HOST, 's1', () => ({ savedAt: 9000, thread: makeThread('s1', { updatedAt: 9, text: 'fresh-opened' }) }));
+  cache.saveThread(HOST, 's2', () => ({ savedAt: 9500, thread: makeThread('s2', { updatedAt: 10, text: 'other-opened' }) }));
+  cache.flush();
+
+  // Pending saves stay readable while queued.
+  assert.equal(threadText(cache, HOST, 's1'), 'fresh-opened');
+  assert.equal(threadText(cache, HOST, 's2'), 'other-opened');
+
+  ctrl.release();
+  assert.equal(await bgWrite, false);
+  const notes = await cache.notes(HOST);
+  assert.equal(notes.get('s1')?.updatedAt, 9);
+  assert.equal(notes.get('s2')?.updatedAt, 10);
+
+  const reloaded = new DeviceCache(folder, files);
+  t.after(() => reloaded.close());
+  assert.equal(threadText(reloaded, HOST, 's1'), 'fresh-opened');
+  assert.equal(threadText(reloaded, HOST, 's2'), 'other-opened');
+  assert.equal((await reloaded.notes(HOST)).get('s1')?.updatedAt, 9);
+  assert.equal((await reloaded.notes(HOST)).get('s2')?.updatedAt, 10);
+  // Stale 0-<key>.json must not remain alongside the opened timestamped file.
+  const threadFiles = jsonFilesUnder(folder).filter((f) => f.includes('threads/'));
+  assert.equal(threadFiles.length, 3); // seed, s1, s2
+});
+
+// 17. Part 2: removing a host while read-ahead is in flight and reconnecting immediately keeps the new host data
+test('removing a host during a background write and reconnecting immediately keeps the new data without stale leftovers', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const ctrl = controllableBg(files);
+  const cache = new DeviceCache(folder, files, undefined, 2000, 10000, ctrl.bg);
+  t.after(() => cache.close());
+
+  const reading = cache.reading(HOST, 'old-s');
+  const bgWrite = cache.saveReadAhead(
+    HOST, 'old-s', makeThread('old-s', { updatedAt: 1, text: 'old-host-data' }), reading, listedSummary('old-s', { updatedAt: 1 }),
+  );
+  await ctrl.started();
+
+  // Remove the host, then immediately pair/reconnect the same hostId and save new lists + thread.
+  cache.remove(HOST);
+  cache.saveLists(HOST, () => ({ savedAt: 8000, sessions: [listedSummary('new-s', { updatedAt: 8 })] }));
+  cache.saveThread(HOST, 'new-s', () => ({ savedAt: 8000, thread: makeThread('new-s', { updatedAt: 8, text: 'reconnected-data' }) }));
+  cache.flush();
+
+  assert.equal(cache.lists(HOST)?.sessions?.[0]?.id, 'new-s');
+  assert.equal(threadText(cache, HOST, 'new-s'), 'reconnected-data');
+
+  ctrl.release();
+  assert.equal(await bgWrite, false);
+  const notes = await cache.notes(HOST);
+  assert.equal(notes.has('old-s'), false);
+  assert.equal(notes.get('new-s')?.updatedAt, 8);
+
+  const reloaded = new DeviceCache(folder, files);
+  t.after(() => reloaded.close());
+  assert.equal(reloaded.lists(HOST)?.sessions?.[0]?.id, 'new-s');
+  assert.equal(threadText(reloaded, HOST, 'new-s'), 'reconnected-data');
+  assert.equal(reloaded.thread(HOST, 'old-s'), undefined);
+});

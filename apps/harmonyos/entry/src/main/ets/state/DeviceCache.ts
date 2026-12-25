@@ -143,6 +143,7 @@ interface PendingSave {
   generation: number;
   cleared: number;
   change: number;
+  seq: number;
   queuedAt: number;
   kind: 'lists' | 'thread';
   // The thread file hashes this caller-given key, never thread.sessionId: threads in memory carry
@@ -623,7 +624,9 @@ export class DeviceCache {
   private expected: Map<string, Set<string>> = new Map();
   private bytesWrittenCount: number = 0;
   private queue: Promise<void> = Promise.resolve();
+  private queueDepth: number = 0;
   private inFlightBackground: number = 0;
+  private saveSeq: number = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private firstSaveAt: number = 0;
 
@@ -699,7 +702,14 @@ export class DeviceCache {
   }
 
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
-    const done = this.queue.then(work);
+    this.queueDepth++;
+    const done = this.queue.then(async (): Promise<T> => {
+      try {
+        return await work();
+      } finally {
+        this.queueDepth--;
+      }
+    });
     this.queue = done.then((): void => {}, (): void => {});
     return done;
   }
@@ -825,6 +835,7 @@ export class DeviceCache {
       generation: this.generation(hostId),
       cleared: this.cleared,
       change: 0,
+      seq: ++this.saveSeq,
       queuedAt: Date.now(),
       kind: 'lists',
       key: '',
@@ -840,6 +851,7 @@ export class DeviceCache {
       generation: this.generation(hostId),
       cleared: this.cleared,
       change,
+      seq: ++this.saveSeq,
       queuedAt: Date.now(),
       kind: 'thread',
       key: sessionId,
@@ -925,9 +937,19 @@ export class DeviceCache {
       this.bytesWrittenCount += result.bytesWritten;
       if (!this.isReadingCurrent(reading)) {
         // Host was removed, cache was cleared, or session was saved/deleted mid-write.
-        if (result.writtenPath !== undefined &&
-            (this.generation(hostId) !== reading.generation || this.cleared !== reading.cleared)) {
+        if (result.writtenPath !== undefined) {
           try { this.files.remove(result.writtenPath, false); } catch { /* Best-effort cleanup. */ }
+        }
+        if (this.generation(hostId) === reading.generation && this.cleared === reading.cleared) {
+          const cachedNotes = this.notesCache.get(hostId);
+          if (cachedNotes !== undefined) {
+            cachedNotes.delete(reading.key);
+            try {
+              this.files.write(this.notesFile(hostId), encodeNotesRecord(cachedNotes, Date.now()));
+            } catch { /* Notes can be rebuilt next time. */ }
+          } else {
+            try { this.files.remove(this.notesFile(hostId), false); } catch { /* Best-effort cleanup. */ }
+          }
         }
         return false;
       }
@@ -981,9 +1003,29 @@ export class DeviceCache {
       this.firstSaveAt = 0;
       return;
     }
-    const work = Array.from(this.pending.entries()).sort((a, b): number => a[1].queuedAt - b[1].queuedAt);
-    this.pending.clear();
-    this.firstSaveAt = 0;
+    if (this.inFlightBackground > 0 || this.queueDepth > 0) {
+      const upToSeq = this.saveSeq;
+      void this.enqueue(async (): Promise<void> => {
+        this.writePendingNow(upToSeq);
+      });
+      return;
+    }
+    this.writePendingNow(this.saveSeq);
+  }
+
+  private writePendingNow(upToSeq: number): void {
+    const work: Array<[string, PendingSave]> = [];
+    for (const [pendingKey, save] of this.pending.entries()) {
+      if (save.seq <= upToSeq) {
+        work.push([pendingKey, save]);
+        this.pending.delete(pendingKey);
+      }
+    }
+    if (this.pending.size === 0) {
+      this.firstSaveAt = 0;
+    }
+    if (work.length === 0) return;
+    work.sort((a, b): number => a[1].queuedAt - b[1].queuedAt || a[1].seq - b[1].seq);
     for (const [pendingKey, save] of work) {
       const threadKey = save.kind === 'thread' ? cacheFileKey(save.key) : '';
       if (save.generation !== this.generation(save.hostId) || save.cleared !== this.cleared) continue;
@@ -1118,13 +1160,13 @@ export class DeviceCache {
     this.expected.delete(hostId);
     void this.pictures?.of(hostId).clearAll();
     const target = this.hostFolder(hostId);
-    const hadInFlight = this.inFlightBackground > 0;
+    const hasQueued = this.inFlightBackground > 0 || this.queueDepth > 0;
     try {
       this.files.remove(target, true);
     } catch {
       // Already gone.
     }
-    if (hadInFlight) {
+    if (hasQueued) {
       const cleared = this.cleared;
       void this.enqueue(async (): Promise<void> => {
         if (this.generation(hostId) === nextGen && this.cleared === cleared) {
@@ -1143,13 +1185,13 @@ export class DeviceCache {
     this.notesCache.clear();
     this.expected.clear();
     this.firstSaveAt = 0;
-    const hadInFlight = this.inFlightBackground > 0;
+    const hasQueued = this.inFlightBackground > 0 || this.queueDepth > 0;
     try {
       this.files.remove(this.folder, true);
     } catch {
       // Already gone.
     }
-    if (hadInFlight) {
+    if (hasQueued) {
       void this.enqueue(async (): Promise<void> => {
         if (this.cleared === nextCleared) {
           this.notesCache.clear();
