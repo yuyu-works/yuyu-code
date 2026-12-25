@@ -1,7 +1,8 @@
 import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsScope,
   usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup } from '../state/UsageLimitsModel';
-import { usageLimitsBalanceTotals, usageLimitsClock, usageLimitsDuration, usageLimitsMoney, usageLimitsResetError,
+import { usageLimitsBalanceExpiry, usageLimitsBalanceSummary, usageLimitsBalanceTotals, usageLimitsClock,
+  usageLimitsDuration, usageLimitsHasBalanceExpiry, usageLimitsMoney, usageLimitsResetError,
   usageLimitsResetShort, usageLimitsShortName, usageLimitsText } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -275,10 +276,32 @@ struct UsageLimitsCardView {
         } else if (this.windows().length > 0) {
           this.WindowGroup('');
         } else if (usageLimitsBalanceOnly(this.card)) {
-          ForEach(usageLimitsBalanceTotals(this.card.balances), (balance: UsageLimitsBalance, index: number) => {
-            Text(usageLimitsMoney(balance, this.language)).fontSize(scaledFont(index === 0 ? 22 : 12, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
-          });
+          if (usageLimitsHasBalanceExpiry(this.card.balances)) {
+            ForEach(this.card.balances, (balance: UsageLimitsBalance, index: number) => {
+              Column({ space: 2 }) {
+                if (this.card.balances.length > 1 && balance.label.length > 0) {
+                  Text(balance.label)
+                    .fontSize(scaledFont(11.5, this.textSizeIndex))
+                    .fontColor(this.palette.ink3)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                }
+                Text(usageLimitsMoney(balance, this.language))
+                  .fontSize(scaledFont(index === 0 ? 20 : 14, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+                if (usageLimitsBalanceExpiry(balance, this.now, this.language) !== null) {
+                  Text(usageLimitsBalanceExpiry(balance, this.now, this.language) ?? '')
+                    .fontSize(scaledFont(11.5, this.textSizeIndex))
+                    .fontColor(this.palette.ink3)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                }
+              }.width('100%').alignItems(HorizontalAlign.Start);
+            }, (balance: UsageLimitsBalance, index: number): string => `${index}:${balance.label}:${balance.amount}:${balance.currency}:${balance.expiresAt ?? ''}:${this.language}`);
+          } else {
+            ForEach(usageLimitsBalanceTotals(this.card.balances), (balance: UsageLimitsBalance, index: number) => {
+              Text(usageLimitsMoney(balance, this.language)).fontSize(scaledFont(index === 0 ? 22 : 12, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+            });
+          }
         } else {
           Row({ space: 7 }) {
             if (this.card.state === 'reading') {
@@ -304,9 +327,14 @@ struct UsageLimitsCardView {
       if ((this.card.limits.length > 0 && this.card.balances.length > 0) || (this.card.resets?.count ?? 0) > 0) {
         Row({ space: 4 }) {
           if (this.card.limits.length > 0 && this.card.balances.length > 0) {
-            Text(usageLimitsBalanceTotals(this.card.balances).map((balance: UsageLimitsBalance) => usageLimitsMoney(balance, this.language)).join(' · '))
+            Text(usageLimitsHasBalanceExpiry(this.card.balances)
+              ? this.card.balances.map((balance: UsageLimitsBalance): string =>
+                (this.card.balances.length > 1 && balance.label.length > 0 ? `${balance.label} ` : '')
+                + usageLimitsBalanceSummary(balance, this.now, this.language)).join(' · ')
+              : usageLimitsBalanceTotals(this.card.balances).map((balance: UsageLimitsBalance) => usageLimitsMoney(balance, this.language)).join(' · '))
               .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink2)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+              .maxLines(usageLimitsHasBalanceExpiry(this.card.balances) ? 2 : 1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
           }
           if ((this.card.resets?.count ?? 0) > 0) {
             YuyuIcon({ icon: 'refresh', iconSize: 11, tint: this.palette.ink3 });

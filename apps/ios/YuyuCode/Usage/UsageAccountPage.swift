@@ -146,6 +146,9 @@ struct UsageAccountPage: View {
         .kitCard(padding: nil)
         .padding(.horizontal, 16)
       }
+      if !card.balances.isEmpty {
+        balancesSection(card, now: now)
+      }
       if let resets = card.resets {
         resetsSection(card, resets: resets, now: now)
       }
@@ -190,6 +193,39 @@ struct UsageAccountPage: View {
     }
     .padding(.horizontal, 20)
     .padding(.top, 10)
+  }
+
+  @ViewBuilder private func balancesSection(_ card: PlanCard, now: Double) -> some View {
+    SectionTitle("Balance", count: card.balances.count > 1 ? card.balances.count : nil)
+    VStack(spacing: 0) {
+      ForEach(Array(card.balances.enumerated()), id: \.offset) { index, balance in
+        HStack(alignment: .center, spacing: 10) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: balance.label)
+              .font(Typography.scaled(14.5, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
+            if let note = balance.expiryNote(now: now) {
+              Text(verbatim: note)
+                .font(Typography.scaled(12.5, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink3)
+            }
+          }
+          Spacer(minLength: 8)
+          Text(verbatim: UsageFormat.balance(balance.amount, balance.currency))
+            .font(Typography.scaled(15, .medium, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+            .monospacedDigit()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .overlay(alignment: .top) {
+          if index > 0 { Rectangle().fill(Palette.line).frame(height: 0.5) }
+        }
+        .accessibilityElement(children: .combine)
+      }
+    }
+    .kitCard(padding: nil)
+    .padding(.horizontal, 16)
   }
 
   @ViewBuilder private func resetsSection(_ card: PlanCard, resets: AccountResets, now: Double) -> some View {

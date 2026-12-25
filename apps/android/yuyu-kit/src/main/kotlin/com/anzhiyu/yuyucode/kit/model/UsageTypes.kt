@@ -27,6 +27,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.time.temporal.WeekFields
 import java.util.Locale
@@ -1126,6 +1128,27 @@ private fun familyPoolFamilies(branches: List<List<String>>): Set<PlanModelFamil
 
 private fun matchesScopeBranches(own: Set<String>, branches: List<List<String>>): Boolean =
     branches.any { branch -> branch.isNotEmpty() && branch.all { it in own } }
+
+/**
+ * Localized expiry note matching the desktop (`Expires <date>` / `Expired <date>`,
+ * `<date> 到期` / `已于 <date> 过期`), formatted in [locale] and [zoneId].
+ * Returns null when [ProviderBalance.expiresAt] is absent, non-finite, or not positive.
+ */
+fun ProviderBalance.expiryNote(
+    nowMs: Double,
+    locale: Locale = Locale.getDefault(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String? {
+    val expiry = expiresAt?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+    val localDate = Instant.ofEpochMilli(expiry.toLong()).atZone(zoneId).toLocalDate()
+    val dateText = localDate.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+    val isZh = locale.language.equals("zh", ignoreCase = true)
+    return if (expiry <= nowMs) {
+        if (isZh) "已于 $dateText 过期" else "Expired $dateText"
+    } else {
+        if (isZh) "$dateText 到期" else "Expires $dateText"
+    }
+}
 
 /** 供应商多钱包汇总（以首个钱包的币种汇总相同币种金额）。 */
 data class BalanceTotal(

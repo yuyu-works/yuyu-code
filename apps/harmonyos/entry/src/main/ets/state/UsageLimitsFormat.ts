@@ -178,6 +178,50 @@ export function usageLimitsBalanceTotals(balances: UsageLimitsBalance[]): UsageL
   return totals;
 }
 
+export function usageLimitsCalendarDate(at: number, language: string, timeZone?: string): string {
+  const locale = language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US';
+  const date = new Date(at);
+  if (timeZone !== undefined && timeZone.length > 0) {
+    return date.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric', timeZone });
+  }
+  return date.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+export function usageLimitsBalanceExpiry(
+  balance: UsageLimitsBalance,
+  now: number,
+  language: string,
+  timeZone?: string,
+): string | null {
+  if (balance.expiresAt == null || !Number.isFinite(balance.expiresAt) || balance.expiresAt <= 0) {
+    return null;
+  }
+  const date = usageLimitsCalendarDate(balance.expiresAt, language, timeZone);
+  if (balance.expiresAt <= now) {
+    return usageLimitsText(language, `Expired ${date}`, `已于 ${date} 过期`);
+  }
+  return usageLimitsText(language, `Expires ${date}`, `${date} 到期`);
+}
+
+export function usageLimitsBalanceSummary(
+  balance: UsageLimitsBalance,
+  now: number,
+  language: string,
+  timeZone?: string,
+): string {
+  const money = usageLimitsMoney(balance, language);
+  const expiry = usageLimitsBalanceExpiry(balance, now, language, timeZone);
+  return expiry !== null ? `${money} · ${expiry}` : money;
+}
+
+export function usageLimitsHasBalanceExpiry(balances: UsageLimitsBalance[]): boolean {
+  for (let i = 0; i < balances.length; i++) {
+    const expiry = balances[i].expiresAt;
+    if (expiry != null && Number.isFinite(expiry) && expiry > 0) return true;
+  }
+  return false;
+}
+
 export function usageLimitsResetError(code: string, language: string): string {
   if (code === 'sign-in-expired') return usageLimitsText(language,
     'The sign-in has expired. Run Codex once so it renews it.', '登录已过期。请在电脑上运行一次 Codex 以续期。');

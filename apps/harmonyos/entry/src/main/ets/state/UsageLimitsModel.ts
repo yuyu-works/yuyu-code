@@ -34,6 +34,7 @@ export interface UsageLimitsBalance {
   label: string;
   amount: number;
   currency: string;
+  expiresAt?: number | null;
 }
 
 export interface UsageLimitsCredit {

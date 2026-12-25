@@ -562,19 +562,45 @@ struct PlanCardView: View {
 
   /// The money alone: its wallets of one currency summed, the others under it.
   private func amount(_ total: BalanceTotal) -> some View {
+    let hasExpiry = total.wallets.contains { $0.expiryNote(now: now) != nil }
     let others = total.wallets.filter { $0.currency != total.currency }
-    return VStack(alignment: .leading, spacing: 2) {
-      Text(UsageFormat.balance(total.amount, total.currency))
-        .font(Typography.scaled(22, .semibold, relativeTo: .title2))
-        .foregroundStyle(Palette.ink)
-        .monospacedDigit()
-        .lineLimit(1)
-        .minimumScaleFactor(0.6)
-      ForEach(others, id: \.self) { wallet in
-        Text(UsageFormat.balance(wallet.amount, wallet.currency))
-          .font(Typography.scaled(12, relativeTo: .caption))
-          .foregroundStyle(Palette.ink3)
+    return VStack(alignment: .leading, spacing: hasExpiry ? 4 : 2) {
+      if hasExpiry {
+        ForEach(Array(total.wallets.enumerated()), id: \.offset) { index, wallet in
+          VStack(alignment: .leading, spacing: 1) {
+            if total.wallets.count > 1, !wallet.label.isEmpty {
+              Text(verbatim: wallet.label)
+                .font(Typography.scaled(11.5, relativeTo: .caption2))
+                .foregroundStyle(Palette.ink3)
+                .lineLimit(1)
+            }
+            Text(UsageFormat.balance(wallet.amount, wallet.currency))
+              .font(Typography.scaled(index == 0 ? 20 : 14, .semibold, relativeTo: index == 0 ? .title2 : .subheadline))
+              .foregroundStyle(Palette.ink)
+              .monospacedDigit()
+              .lineLimit(1)
+              .minimumScaleFactor(0.6)
+            if let note = wallet.expiryNote(now: now) {
+              Text(verbatim: note)
+                .font(Typography.scaled(12, relativeTo: .caption))
+                .foregroundStyle(Palette.ink3)
+                .lineLimit(1)
+            }
+          }
+        }
+      } else {
+        Text(UsageFormat.balance(total.amount, total.currency))
+          .font(Typography.scaled(22, .semibold, relativeTo: .title2))
+          .foregroundStyle(Palette.ink)
+          .monospacedDigit()
           .lineLimit(1)
+          .minimumScaleFactor(0.6)
+        ForEach(others, id: \.self) { wallet in
+          Text(UsageFormat.balance(wallet.amount, wallet.currency))
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+        }
       }
     }
   }
@@ -627,8 +653,10 @@ struct PlanCardView: View {
     HStack(spacing: 4) {
       if !balances.isEmpty {
         Image(icon: .wallet).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
-        ForEach(balances, id: \.self) { balance in
-          Text(UsageFormat.balance(balance.amount, balance.currency))
+        ForEach(Array(balances.enumerated()), id: \.offset) { _, balance in
+          let amount = UsageFormat.balance(balance.amount, balance.currency)
+          let text = words ? balance.expiryNote(now: now).map { "\(amount) · \($0)" } ?? amount : amount
+          Text(verbatim: text)
             .fixedSize(horizontal: true, vertical: false)
         }
       }

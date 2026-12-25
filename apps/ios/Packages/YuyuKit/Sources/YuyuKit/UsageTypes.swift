@@ -1159,6 +1159,31 @@ public struct BalanceTotal: Hashable, Sendable {
   public var wallets: [ProviderBalance]
 }
 
+extension ProviderBalance {
+  /// Localized calendar expiry note matching the desktop (`Expires <date>` / `Expired <date>`,
+  /// `<date> 到期` / `已于 <date> 过期`), using the app's language and the device's time zone.
+  public func expiryNote(
+    now: Double = Date.now.timeIntervalSince1970 * 1000,
+    locale: Locale = ShownLanguage.locale,
+    timeZone: TimeZone = .current
+  ) -> String? {
+    guard let expiresAt, expiresAt.isFinite, expiresAt > 0 else { return nil }
+    let formatter = DateFormatter()
+    formatter.locale = locale
+    formatter.timeZone = timeZone
+    formatter.dateStyle = .medium
+    formatter.timeStyle = .none
+    let dateText = formatter.string(from: Date(timeIntervalSince1970: expiresAt / 1000))
+    let chinese =
+      locale.language.languageCode?.identifier == "zh"
+      || locale.identifier.lowercased().hasPrefix("zh")
+    if expiresAt <= now {
+      return chinese ? "已于 \(dateText) 过期" : "Expired \(dateText)"
+    }
+    return chinese ? "\(dateText) 到期" : "Expires \(dateText)"
+  }
+}
+
 extension [ProviderBalance] {
   /// Nil without any wallet.
   public var total: BalanceTotal? {
