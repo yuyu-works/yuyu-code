@@ -136,7 +136,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var pingTask: Task<Void, Never>?
   @ObservationIgnored private let firstFrameWatchdog = RemoteDesktopFirstFrameWatchdog()
   @ObservationIgnored private lazy var reconnection = RemoteDesktopReconnect(
-    readiness: { [weak self] in await self?.host.remote?.readiness ?? .over },
+    readiness: { [weak self] in await self?.readiness() ?? .over },
     isAllowed: { [weak self] in self.map { $0.terms == $0.currentTerms } ?? false },
     open: { [weak self] in self?.openStream(bypassBackoff: true) },
     giveUp: { [weak self] in self?.giveUp() })
@@ -158,10 +158,12 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var ownViewerIds: Set<String> = []
   /// What the next picture asks for.
   @ObservationIgnored private var claim = RemoteDesktopControlClaim()
+  /// Whether the computer was told which viewer the one that is open takes the place of.
+  @ObservationIgnored private var isReplacing = false
   /// What was so when the user, or the computer coming online, had the picture opened.
   @ObservationIgnored private var terms = Terms()
   /// How the last try ended, for once no other follows.
-  @ObservationIgnored private var showEnding: @MainActor (RemoteDesktopStream) -> Void = showDisconnected
+  @ObservationIgnored private var showEnding: @MainActor (RemoteDesktopStream) -> Void = showEnded
   /// The notices told since then, and those of them the computer may tell again as the picture
   /// comes back.
   @ObservationIgnored private var toldNotices: Set<String> = []
@@ -320,6 +322,7 @@ final class RemoteDesktopStream {
     guard !started else { return }
     started = true
     isNodeDeclined = false
+    claim.openedByUser()
     #if DEBUG
       if RemoteDesktopGallery.isOn {
         startGallery()
@@ -403,8 +406,13 @@ final class RemoteDesktopStream {
       start()
       return
     }
+    teardownActiveSession(closeRemoteViewer: true)
+    claim.openedByUser()
     openStream(bypassBackoff: bypassBackoff)
   }
+
+  /// This iPhone is on another network, where a picture that is on its way back may come at once.
+  func networkChanged() { reconnection.networkChanged() }
 
   /// Lets go of what is held and drops what has not gone out, as when something covers the app.
   func releaseInput() {
@@ -455,7 +463,7 @@ final class RemoteDesktopStream {
       if !usingLegacyRpc {
         if hasRenderedFrame {
           phase = .reconnecting
-          showEnding = Self.showDisconnected
+          showEnding = Self.showEnded
           reconnection.resume()
         } else if connectionState.isConnected, !phase.isEnded {
           openStream(bypassBackoff: true)
@@ -1010,6 +1018,7 @@ final class RemoteDesktopStream {
       let params = RemoteDesktopBinaryOpenParams(
         mode: desiredMode,
         takeOver: false,
+        replaces: claim.replaces,
         quality: desiredQuality,
         codec: .h264,
         displayIndex: desiredDisplay,
@@ -1072,8 +1081,7 @@ final class RemoteDesktopStream {
         failStream(with: ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported))
         return
       }
-      binarySession?.close()
-      binarySession = nil
+      closeBinarySession()
       binaryTask?.cancel()
       binaryTask = nil
       openLegacyRpcStream(routeKind: route, generation: gen)
@@ -1085,8 +1093,8 @@ final class RemoteDesktopStream {
       failStream(with: error)
 
     case .closed(let reason, let transportDropped, let closedRoute):
-      let finalReason = reason ?? .hostDisconnected
-      end(.init(transportDropped: transportDropped, routeKind: closedRoute)) {
+      let finalReason = reason ?? .unknown
+      end(.init(reason: reason, transportDropped: transportDropped, routeKind: closedRoute)) {
         $0.phase = .closed(finalReason, finalReason.rawValue)
       }
     }
@@ -1120,8 +1128,11 @@ final class RemoteDesktopStream {
         pictureSize = CGSize(width: readyWidth, height: readyHeight)
       }
       ownViewerIds.formUnion(binarySession?.viewerIds ?? [readyViewerId])
+      isReplacing = binarySession?.isReplacing(readyViewerId) ?? false
       // Its last viewer had control, which this one goes on with.
-      if let readyMode, claim.granted(readyMode, controller: controller, own: ownViewerIds) {
+      if let readyMode,
+        claim.granted(readyMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
+      {
         binarySession?.send(.sessionTakeOver)
       }
       startPingLoop(generation: gen)
@@ -1148,7 +1159,7 @@ final class RemoteDesktopStream {
       }
       mode = nextMode
       activeController = controller
-      claim.granted(nextMode, controller: controller, own: ownViewerIds)
+      claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
       isTakingOver = false
       if nextMode == .control { touchLocked = false }
 
@@ -1163,7 +1174,7 @@ final class RemoteDesktopStream {
       hardwareEncoded = stats.hardware
 
     case .sessionClosed(_, let reason, let rawReason):
-      end(.over) { $0.phase = .closed(reason, rawReason) }
+      end(.init(reason)) { $0.phase = .closed(reason, rawReason) }
 
     case .sessionPong(let id, _, _):
       latency.answered(id, atMs: Self.monotonicMillis())
@@ -1202,29 +1213,29 @@ final class RemoteDesktopStream {
   /// Ends the stream. One whose connection went is opened again; `show` has the user see how it
   /// ended once nothing brings it back.
   private func end(
-    _ ending: RemoteDesktopReconnect.Ending, show: @escaping @MainActor (RemoteDesktopStream) -> Void
+    _ ending: RemoteDesktopReconnect.Ending, closeRemoteViewer: Bool = false,
+    show: @escaping @MainActor (RemoteDesktopStream) -> Void
   ) {
-    let hadPicture = gotPicture
     generation += 1
-    teardownActiveSession(closeRemoteViewer: false)
-    guard started, sceneActive, reconnection.ended(ending, hadPicture: hadPicture) else {
+    teardownActiveSession(closeRemoteViewer: closeRemoteViewer)
+    guard started, sceneActive, reconnection.ended(ending) else {
       if hasRenderedFrame || ending == .over { requiresManualRetry = true }
       show(self)
       return
     }
     showEnding = show
     phase = openingPhase
-    // What took the picture may have taken the session's connection too.
-    if let remote = host.remote { Task { await remote.checkConnection() } }
   }
+
+  private func readiness() async -> RemoteChannel.Readiness { await host.remote?.checkedReadiness() ?? .over }
 
   private func giveUp() {
     requiresManualRetry = true
     showEnding(self)
   }
 
-  private static func showDisconnected(_ stream: RemoteDesktopStream) {
-    stream.phase = .closed(.hostDisconnected, RemoteDesktopCloseReason.hostDisconnected.rawValue)
+  private static func showEnded(_ stream: RemoteDesktopStream) {
+    stream.phase = .closed(.unknown, RemoteDesktopCloseReason.unknown.rawValue)
   }
 
   /// Sends a heartbeat every two seconds, and looks once in between at those that are still out.
@@ -1264,6 +1275,7 @@ final class RemoteDesktopStream {
     let desiredMode = claim.mode
     let desiredQuality = quality
     let desiredDisplay: Int? = displays.isEmpty ? nil : activeDisplayIndex
+    let replaces = host.features.contains(desktopReplacesFeature) ? claim.replaces : nil
 
     openTask = Task { [weak self] in
       guard let self else { return }
@@ -1271,6 +1283,7 @@ final class RemoteDesktopStream {
         let result = try await self.client.open(
           mode: desiredMode,
           takeOver: false,
+          replaces: replaces,
           quality: desiredQuality,
           codec: .h264,
           displayIndex: desiredDisplay,
@@ -1292,7 +1305,9 @@ final class RemoteDesktopStream {
         self.hardwareEncoded = result.hardwareEncoder
         self.activeController = result.activeController
         self.countsClicks = result.capabilities.countsClicks
-        self.claim.granted(result.mode, controller: result.activeController, own: self.ownViewerIds)
+        self.isReplacing = replaces != nil
+        self.claim.granted(
+          result.mode, controller: result.activeController, own: self.ownViewerIds, isReplacing: self.isReplacing)
         if result.width > 0, result.height > 0 {
           self.pictureSize = CGSize(width: result.width, height: result.height)
         }
@@ -1410,7 +1425,7 @@ final class RemoteDesktopStream {
       }
       mode = nextMode
       activeController = controller
-      claim.granted(nextMode, controller: controller, own: ownViewerIds)
+      claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
       if nextMode == .control { touchLocked = false }
 
     case .notice(let eventViewerId, let code, let rawCode, let message):
@@ -1424,10 +1439,7 @@ final class RemoteDesktopStream {
 
     case .closed(let eventViewerId, let reason, let rawReason):
       guard eventViewerId == viewerId else { return }
-      reconnection.stop()
-      requiresManualRetry = true
-      teardownActiveSession(closeRemoteViewer: false)
-      phase = .closed(reason, rawReason)
+      end(.init(reason)) { $0.phase = .closed(reason, rawReason) }
 
     case .other:
       break
@@ -1555,7 +1567,7 @@ final class RemoteDesktopStream {
     hasRenderedFrame = true
     lastRoute = binarySession?.route
     firstFrameWatchdog.markFirstFrameReceived()
-    reconnection.stop()
+    reconnection.pictureCame()
   }
 
   private func sendBinaryDecodeFollowUp(seq: Int, decodeMs: Double) {
@@ -1654,17 +1666,17 @@ final class RemoteDesktopStream {
     )
   }
 
-  /// Ends a stream whose keyframe requests brought no picture, so the viewer offers a retry rather
-  /// than loading on. A retry stays the user's to start: the same host would likely send nothing again.
+  /// Ends a stream whose keyframe requests brought no picture. Unless one is on its way back, the
+  /// viewer offers a retry rather than loading on, which stays the user's to start: the same host
+  /// would likely send nothing again.
   private func endWithoutFirstFrame() {
-    reconnection.stop()
-    requiresManualRetry = true
-    generation += 1
-    teardownActiveSession(closeRemoteViewer: true)
-    phase = .failed(
-      String(
-        localized: "No new picture arrived. Try again.", table: "Yuyu",
-        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale))
+    end(.missed, closeRemoteViewer: true) {
+      $0.requiresManualRetry = true
+      $0.phase = .failed(
+        String(
+          localized: "No new picture arrived. Try again.", table: "Yuyu",
+          bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale))
+    }
   }
 
   private func teardownActiveSession(closeRemoteViewer: Bool) {
@@ -1691,10 +1703,9 @@ final class RemoteDesktopStream {
     gotPicture = false
     isAskingHost = false
 
-    if let session = binarySession {
-      binarySession = nil
-      session.close()
-    }
+    // The next picture takes the place of this one, until the user has it opened.
+    if binarySession != nil { closeBinarySession() } else { claim.left(viewerId) }
+    isReplacing = false
 
     openBuffer.clear()
     inputs.clear()
@@ -1721,7 +1732,17 @@ final class RemoteDesktopStream {
     }
   }
 
+  private func closeBinarySession() {
+    claim.left(binarySession?.viewerToReplace)
+    binarySession?.close()
+    binarySession = nil
+  }
+
   private func failStream(with error: any Error) {
+    if let error = error as? HostRequestError, error.isEndedByOwner {
+      let reason = RemoteDesktopCloseReason.hostDisconnected
+      return end(.over) { $0.phase = .closed(reason, reason.rawValue) }
+    }
     let stages = binarySession?.dialStages ?? []
     let isOnNode = routeKind == .rdRelay
     end((error as? HostRequestError).map { .init($0) } ?? .missed) {

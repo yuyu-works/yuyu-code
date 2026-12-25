@@ -75,6 +75,9 @@ struct RemoteDesktopView: View {
       if next == .inactive { stream.releaseInput() }
       stream.setSceneActive(next != .background)
     }
+    .onChange(of: host.app?.networkChanges) { _, _ in
+      stream.networkChanged()
+    }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.pendingNodeName != nil { disconnectAndClose() }
     }
@@ -606,7 +609,7 @@ struct RemoteDesktopView: View {
   private func closeReasonText(_ reason: RemoteDesktopCloseReason) -> String {
     switch reason {
     case .hostDisconnected:
-      String(localized: "Disconnected from \(host.displayName).")
+      HostMessage("rd_owner_disconnected").text ?? String(localized: "Disconnected from \(host.displayName).")
     case .kickedByOwner:
       String(localized: "Session was ended on \(host.displayName).")
     case .pluginStopped:

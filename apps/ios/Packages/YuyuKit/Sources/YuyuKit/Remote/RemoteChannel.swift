@@ -115,6 +115,7 @@ public actor RemoteChannel: HostChannel {
     let punchFailed: Bool
 
     public var supportsDataLane: Bool { hostFeatures.contains(dataLaneFeature) }
+    var readsReplaces: Bool { hostFeatures.contains(desktopReplacesFeature) }
     public var supportsP2p: Bool {
       hasLocalPeers && (hostFeatures.contains(P2PConstants.dataFeature) || hostFeatures.contains(P2PConstants.feature))
     }
@@ -4144,6 +4145,12 @@ public actor RemoteChannel: HostChannel {
   public var readiness: Readiness {
     if stopped || ended { return .over }
     return session != nil && !holdsRequests && !isPingPending ? .ready : .waiting
+  }
+
+  /// The same once the session's connection has answered.
+  public func checkedReadiness() async -> Readiness {
+    _ = await answers(on: connection)
+    return readiness
   }
 
   /// Has the session's connection answer within seconds, as once another one to the host went: what

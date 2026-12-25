@@ -724,6 +724,13 @@ public enum RemoteDesktopCloseReason: String, Codable, Hashable, Sendable {
   case pluginStopped = "plugin_stopped"
   case disabled
   case unknown
+
+  /// What a computer closed the streams of a picture for, or nil when it named nothing. Its goodbye
+  /// says the same, but on a line full of the picture that is lost with its stream.
+  init?(closing error: HostRequestError?) {
+    guard let word = error?.message.wholeMatch(of: /Closed: (\w+)/)?.1 else { return nil }
+    self = Self(rawValue: String(word)) ?? .unknown
+  }
 }
 
 /// Server-pushed `remoteDesktop.*` events on the host channel.

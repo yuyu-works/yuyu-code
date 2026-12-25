@@ -826,20 +826,30 @@ private final class Viewing: Sendable {
     all.compactMap {
       switch $0 {
       case .error(let error): .init(error)
-      case .closed(_, let dropped, let route): .init(transportDropped: dropped, routeKind: route)
-      case .control(.sessionClosed): .over
+      case .closed(let reason, let dropped, let route):
+        .init(reason: reason, transportDropped: dropped, routeKind: route)
+      case .control(.sessionClosed(_, let reason, _)): .init(reason)
       default: nil
       }
     }.first
   }
+  /// Whether the computer's owner ended it, as far as this side knows.
+  var isEndedByOwner: Bool {
+    switch all.last {
+    case .closed(let reason, _, _): reason == .hostDisconnected
+    case .control(.sessionClosed(_, let reason, _)): reason == .hostDisconnected
+    default: false
+    }
+  }
   /// Whether the picture has stopped while the computer has yet to say if it ended it.
   var isAsking: Bool { ending == nil && all.contains { if case .asking = $0 { true } else { false } } }
-  /// What the computer let it do, in order, and who was in control.
-  var modes: [(mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?)] {
+  /// What the computer let it do, in order, as it opened or after, and who was in control.
+  var modes: [(mode: RemoteDesktopMode, controller: RemoteDesktopControllerInfo?, viewerId: String, isFirst: Bool)] {
     all.compactMap {
       switch $0 {
-      case .control(.sessionReady(_, let mode?, _, _, _, _, _, _, let controller, _, _)): (mode, controller)
-      case .control(.modeChanged(_, let mode, let controller)): (mode, controller)
+      case .control(.sessionReady(let id, let mode?, _, _, _, _, _, _, let controller, _, _)):
+        (mode, controller, id, true)
+      case .control(.modeChanged(let id, let mode, let controller)): (mode, controller, id, false)
       default: nil
       }
     }
@@ -848,7 +858,8 @@ private final class Viewing: Sendable {
   @MainActor var comesBack: Bool {
     let rule = RemoteDesktopReconnect(readiness: { .over }, isAllowed: { true }, open: {}, giveUp: {})
     defer { rule.stop() }
-    return ending.map { rule.ended($0, hadPicture: pictures > 0) } ?? false
+    if pictures > 0 { rule.pictureCame() }
+    return ending.map(rule.ended) ?? false
   }
 }
 
@@ -907,8 +918,10 @@ private final class NodeBench: Sendable {
   let time = DesktopClock()
 
   /// Nothing answers at `addresses`. The node ends a viewer with `gone` once the computer's end went.
+  /// `readsReplaces` is for a computer that reads which viewer another takes the place of.
   init(
-    timing: RemoteChannel.Timing = fastTiming, p2p: P2P = .unknown, addresses: [DirectAddress] = [], gone: Int = 1000
+    timing: RemoteChannel.Timing = fastTiming, p2p: P2P = .unknown, addresses: [DirectAddress] = [], gone: Int = 1000,
+    readsReplaces: Bool = false
   ) async throws {
     var timing = timing
     timing.desktop = time.clock
@@ -920,9 +933,12 @@ private final class NodeBench: Sendable {
     await host.speak(3)
     await host.advertise(addresses)
     await host.advertiseDesktopNode(cloud.main)
-    await host.offer(features: [dataLaneFeature, rdRelayFeature] + (p2p == .unknown ? [] : [P2PConstants.dataFeature]))
+    await host.offer(
+      features: [dataLaneFeature, rdRelayFeature] + (p2p == .unknown ? [] : [P2PConstants.dataFeature])
+        + (readsReplaces ? [desktopReplacesFeature] : []))
     await host.setDesktopPrepareReason(nil)
     desktop = FakeDesktop(key: host.key)
+    if readsReplaces { desktop.readReplaces() }
     node = FakeNode(desktop, gone: gone)
     peers = FakePeers(desktop)
     if case .known(let fate) = p2p { peers.punches(fate) }
@@ -946,13 +962,13 @@ private final class NodeBench: Sendable {
 
   /// Opens a viewer.
   func watch(
-    after last: RemoteDesktopBinarySession.Route? = nil, mode: RemoteDesktopMode = .control,
+    after last: RemoteDesktopBinarySession.Route? = nil, claim: RemoteDesktopControlClaim = .init(),
     keepalive: ClientDataLane.Keepalive = .desktop
   ) -> Viewing {
     Viewing(
       RemoteDesktopBinarySession.open(
-        via: control, params: RemoteDesktopBinaryOpenParams(mode: mode), after: last, approvalTimeout: .seconds(10),
-        keepalive: keepalive, approveNode: { [phone] in await phone.ask(about: $0) },
+        via: control, params: RemoteDesktopBinaryOpenParams(mode: claim.mode, replaces: claim.replaces), after: last,
+        approvalTimeout: .seconds(10), keepalive: keepalive, approveNode: { [phone] in await phone.ask(about: $0) },
         isNodeApproved: { [phone] node in phone.agreed.withLock { $0 == node } }))
   }
 
@@ -1003,37 +1019,87 @@ private final class NodeBench: Sendable {
 /// The desktop as the app shows it: the rule opens it again by the way it came, at ten times the pace.
 @MainActor private final class Screen {
   private let bench: NodeBench
-  private let start = ContinuousClock.now
   private(set) var viewers: [Viewing] = []
   /// Whether it is left to the user.
   private(set) var isOver = false
   private var claim = RemoteDesktopControlClaim()
-  private lazy var rule = RemoteDesktopReconnect(
-    clock: RemoteDesktopWatchdogClock(
-      now: { [start] in (ContinuousClock.now - start) * 10 }, sleep: { try await Task.sleep(for: $0 / 10) }),
-    readiness: { [bench] in await bench.control.readiness }, isAllowed: { true },
-    open: { [weak self] in self?.open() }, giveUp: { [weak self] in self?.isOver = true })
+  /// The one that shows the desktop, or is to.
+  private var current: Viewing?
+  private var following: Task<Void, Never>?
+  private var rule: RemoteDesktopReconnect!
 
   init(_ bench: NodeBench) {
     self.bench = bench
+    let start = ContinuousClock.now
+    rule = RemoteDesktopReconnect(
+      clock: RemoteDesktopWatchdogClock(
+        now: { (ContinuousClock.now - start) * 10 }, sleep: { try await Task.sleep(for: $0 / 10) }),
+      readiness: { await bench.control.checkedReadiness() }, isAllowed: { true },
+      open: { [weak self] in self?.open() }, giveUp: { [weak self] in self?.isOver = true })
     open()
   }
 
   /// How many viewers had a picture.
   var pictures: Int { viewers.filter { $0.pictures > 0 }.count }
 
+  /// The user has it opened anew.
+  func reconnect() {
+    rule.stop()
+    letGo()
+    claim.openedByUser()
+    isOver = false
+    open()
+  }
+
+  /// The user wants the control.
+  func takeOver() {
+    claim.asked(for: .control)
+    current?.session.send(.sessionTakeOver)
+  }
+
+  /// The app goes to the background, or is back.
+  func setActive(_ active: Bool) {
+    guard !active else { return rule.resume() }
+    rule.stop()
+    letGo()
+  }
+
+  private func letGo() {
+    following?.cancel()
+    claim.left(current?.session.viewerToReplace)
+    current?.session.close()
+    current = nil
+  }
+
   private func open() {
-    let viewer = bench.watch(after: viewers.last { $0.pictures > 0 }?.session.route, mode: claim.mode)
+    letGo()
+    let viewer = bench.watch(after: viewers.last { $0.pictures > 0 }?.session.route, claim: claim)
+    current = viewer
     viewers.append(viewer)
-    Task {
-      while viewer.ending == nil {
-        if viewer.pictures > 0 { rule.stop() }
-        try? await Task.sleep(for: .milliseconds(5))
+    following = Task { await follow(viewer) }
+  }
+
+  private func follow(_ viewer: Viewing) async {
+    var (modes, hasPicture) = (0, false)
+    while !Task.isCancelled {
+      let ending = viewer.ending
+      for given in viewer.modes.dropFirst(modes) {
+        modes += 1
+        let goesOn = claim.granted(
+          given.mode, controller: given.controller, own: Set(viewers.flatMap(\.session.viewerIds)),
+          isReplacing: viewer.session.isReplacing(given.viewerId))
+        if goesOn, given.isFirst { viewer.session.send(.sessionTakeOver) }
       }
-      let own = Set(viewers.flatMap(\.session.viewerIds))
-      for given in viewer.modes { claim.granted(given.mode, controller: given.controller, own: own) }
-      isOver = !rule.ended(viewer.ending!, hadPicture: viewer.pictures > 0)
-      await bench.control.checkConnection()
+      if !hasPicture, viewer.pictures > 0 {
+        hasPicture = true
+        rule.pictureCame()
+      }
+      if let ending {
+        letGo()
+        isOver = !rule.ended(ending)
+        return
+      }
+      try? await Task.sleep(for: .milliseconds(5))
     }
   }
 }
@@ -1260,6 +1326,19 @@ extension RDRegionTests {
     await bench.control.stop()
   }
 
+  /// Nor need it be asked when that word stayed behind and its streams said why they closed.
+  @Test(arguments: [FakeDesktop.Word.streams, .oneStream])
+  func readsWhatItsStreamsClosedFor(_ word: FakeDesktop.Word) async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let viewer = try await bench.watched()
+    try await bench.loseSession()
+    try await bench.desktop.disconnect(telling: word)
+    try await waitFor { viewer.ending != nil }
+    #expect(viewer.ending == .over)
+    #expect(viewer.isEndedByOwner)
+    await bench.control.stop()
+  }
+
   /// Control that the computer's owner took does not come back with the picture.
   @Test(arguments: [false, true]) func bringsThePictureBackInControlUnlessItWasTaken(_ isTaken: Bool) async throws {
     let bench = try await NodeBench()
@@ -1424,6 +1503,168 @@ extension RDRegionTests {
     try await waitFor { bench.relays.opened.count >= dials + 2 }
     await bench.control.accountChanged()
     try await waitFor { viewer.ending != nil && !bench.desktop.isWatched }
+    await bench.control.stop()
+  }
+}
+
+/// A picture that comes back to a computer that reads whose place it takes, which decides by what its
+/// owner did to that one. Older ones are asked, and told nothing.
+extension RDRegionTests {
+  @Test(arguments: [true, false]) func tellsTheComputerWhosePlaceItTakes(readsReplaces: Bool) async throws {
+    let bench = try await NodeBench(readsReplaces: readsReplaces)
+    let screen = await Screen(bench)
+    try await waitFor { await screen.pictures == 1 }
+    for number in 2...3 {
+      bench.node.close(nil)
+      try await waitFor { await screen.pictures == number }
+    }
+    await screen.setActive(false)
+    try await waitFor { !bench.desktop.isWatched }
+    await screen.setActive(true)
+    try await waitFor { await screen.pictures == 4 }
+    // One that the user has opened takes nobody's place.
+    await screen.reconnect()
+    try await waitFor { await screen.pictures == 5 }
+
+    let openings = bench.desktop.openings
+    let ids = openings.map { $0["viewerId"] }
+    let replaced: [JSONValue?] = readsReplaces ? [nil, ids[0], ids[1], ids[2], nil] : [nil, nil, nil, nil, nil]
+    #expect(openings.map { $0["replaces"] } == replaced)
+    #expect(openings.allSatisfy { $0["takeOver"] == nil && $0["mode"] == "control" })
+    await bench.control.stop()
+  }
+
+  /// What the owner of the computer ended stays so, however little of that this phone hears. When it
+  /// hears nothing at all, the picture that would take its place is turned away.
+  @Test(arguments: FakeDesktop.Word.allCases, [false, true])
+  func leavesAPictureItsOwnerEndedToTheUser(telling word: FakeDesktop.Word, p2p: Bool) async throws {
+    let bench = try await NodeBench(p2p: p2p ? .open : .unknown, readsReplaces: true)
+    let screen = await Screen(bench)
+    try await waitFor { await screen.pictures == 1 }
+    try await bench.desktop.disconnect(telling: word)
+    try await waitFor { await screen.isOver }
+    #expect(await screen.viewers.last?.isEndedByOwner == true)
+    // Ten seconds for the rule, which would have opened it again by then.
+    try await Task.sleep(for: .seconds(1))
+    let openings = bench.desktop.openings
+    let replaced: [JSONValue?] = word == .none ? [nil, openings[0]["viewerId"]] : [nil]
+    #expect(openings.map { $0["replaces"] } == replaced)
+    #expect(await screen.pictures == 1)
+
+    await screen.reconnect()
+    try await waitFor { await screen.pictures == 2 }
+    #expect(bench.desktop.openings.last?["replaces"] == nil)
+    await bench.control.stop()
+  }
+
+  /// They may end it between two tries to bring it back, the first of which got as far as the
+  /// computer. The next one still names the picture that was there.
+  @Test func leavesAPictureEndedBetweenTwoTriesToTheUser() async throws {
+    let bench = try await NodeBench(readsReplaces: true)
+    let screen = await Screen(bench)
+    try await waitFor { await screen.pictures == 1 }
+    bench.desktop.endViewers(at: .controlled, justOne: true)
+    bench.node.close(nil)
+    try await waitFor { bench.desktop.openings.count == 2 && !bench.desktop.isWatched }
+    try await bench.desktop.disconnect(telling: .none)
+    try await bench.time.pass(RDViewerRace.nodeAgain)
+    try await waitFor { await screen.isOver }
+    #expect(await screen.viewers.last?.isEndedByOwner == true)
+    let openings = bench.desktop.openings
+    let first = openings[0]["viewerId"]
+    #expect(openings.map { $0["replaces"] } == [nil, first, first])
+    #expect(await screen.pictures == 1)
+    await bench.control.stop()
+  }
+
+  /// The same while the first picture opens, by one way after another.
+  @Test func leavesAFirstPictureEndedAsItOpensToTheUser() async throws {
+    let bench = try await NodeBench(p2p: .hanging, readsReplaces: true)
+    bench.phone.answer.withLock { $0 = nil }
+    bench.desktop.endViewers(at: .controlled, justOne: true)
+    let viewer = bench.watch()
+    try await waitFor { bench.peers.count == 1 }
+    viewer.session.send(.sessionSetMode(.view))
+    bench.peers.letThrough()
+    try await waitFor { bench.phone.asked.withLock { $0.count } == 1 }
+    try await bench.desktop.disconnect(telling: .none)
+    bench.phone.answer.withLock { $0 = true }
+    try await waitFor { viewer.ending != nil }
+    #expect(viewer.ending == .over)
+    #expect(viewer.isEndedByOwner)
+    #expect(viewer.pictures == 0)
+    let openings = bench.desktop.openings
+    #expect(openings.map { $0["replaces"] } == [nil, openings[0]["viewerId"]])
+    // What the user asked for by then goes with the opening, and not after it.
+    #expect(openings.map { $0["mode"] } == ["view", "view"])
+    #expect(bench.desktop.heard.isEmpty)
+    await bench.control.stop()
+  }
+
+  /// A computer whose own line to the node went is no longer taken for one that ended the picture,
+  /// and none that reads whose place the next one takes is asked.
+  @Test(arguments: FakeNode.goneCodes) func comesBackOnceTheComputersLineWent(_ code: Int) async throws {
+    let bench = try await NodeBench(gone: code, readsReplaces: true)
+    let screen = await Screen(bench)
+    try await waitFor { await screen.pictures == 1 }
+    bench.desktop.endAll()
+    try await waitFor { await screen.pictures == 2 }
+    bench.desktop.closeStreams()
+    try await waitFor { await screen.pictures == 3 }
+    #expect(await screen.viewers.count == 3)
+    await bench.control.stop()
+  }
+
+  /// One that its owner made read-only is only watched, though this phone did not hear of it: nothing
+  /// asks for the control they took until the user wants it back.
+  @Test func onlyWatchesWhatItsOwnerMadeReadOnly() async throws {
+    let bench = try await NodeBench(readsReplaces: true)
+    let screen = await Screen(bench)
+    try await waitFor { await screen.pictures == 1 }
+    #expect(bench.desktop.controller == bench.desktop.openings[0]["viewerId"]?.stringValue)
+    bench.desktop.makeReadOnly()
+    for number in 2...3 {
+      bench.node.close(nil)
+      try await waitFor { await screen.pictures == number }
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(bench.desktop.controller == nil)
+    }
+    #expect(bench.desktop.openings.map { $0["mode"] } == ["control", "control", "view"])
+    #expect(bench.desktop.heard.isEmpty)
+
+    await screen.takeOver()
+    try await waitFor { bench.desktop.controller != nil }
+    #expect(bench.desktop.heard.map { $0["type"] } == ["session.takeOver"])
+    await bench.control.stop()
+  }
+
+  /// The computer may still count the picture whose line went as the one in control. One that reads
+  /// whose place the new one takes hands it on; an older one is asked.
+  @Test(arguments: [true, false]) func goesOnWithTheControlOfTheLastPicture(readsReplaces: Bool) async throws {
+    let bench = try await NodeBench(readsReplaces: readsReplaces)
+    bench.desktop.countLost()
+    let screen = await Screen(bench)
+    try await waitFor { await screen.pictures == 1 }
+    bench.node.close(nil)
+    try await waitFor { await screen.pictures == 2 }
+    let last = try #require(bench.desktop.openings.last?["viewerId"]?.stringValue)
+    try await waitFor { bench.desktop.controller == last }
+    #expect(bench.desktop.heard.map { $0["type"] } == (readsReplaces ? [] : ["session.takeOver"]))
+    await bench.control.stop()
+  }
+
+  /// What the computer shows its desktop with starts again with the next picture. A reason this app
+  /// does not know leaves it to the user.
+  @Test func comesBackOnceWhatShowsTheDesktopStopped() async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let screen = await Screen(bench)
+    try await waitFor { await screen.pictures == 1 }
+    bench.desktop.closeStreams(for: "plugin_stopped")
+    try await waitFor { await screen.pictures == 2 }
+    bench.desktop.closeStreams(for: "something_new")
+    try await waitFor { await screen.isOver }
+    #expect(await screen.viewers.count == 2)
+    #expect(await screen.viewers.last?.isEndedByOwner == false)
     await bench.control.stop()
   }
 }

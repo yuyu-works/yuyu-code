@@ -404,7 +404,8 @@ final class RDNodeWay: Sendable {
     var timeout: Duration
   }
 
-  /// The computer ended the desktop before it was open.
+  /// The computer ended the desktop before it was open. One that reads which viewer the next takes
+  /// the place of is not asked: it turns that one away itself.
   struct EndedByHost: Error {}
 
   /// How long the computer has to answer there once the two have met.
@@ -455,7 +456,7 @@ final class RDNodeWay: Sendable {
           way: .node, viewerId: attempt.viewerId, lane: lane, node: node, problem: { ended.withLock { $0 } }))
     } catch let failure as RDViewerFailure {
       let isWorthAgain = await isWorthAgain(after: failure)
-      if failure.ending == .left, await remote.answers(on: context.controlConnection) {
+      if failure.ending == .left, !context.readsReplaces, await remote.answers(on: context.controlConnection) {
         return .refused(EndedByHost())
       }
       // The others did not do while the desktop came by it, and trying them only puts its answer off.

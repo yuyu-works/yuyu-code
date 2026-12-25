@@ -260,6 +260,8 @@ final class AppModel {
   @ObservationIgnored private let network = NWPathMonitor()
   /// The interfaces and gateways of the last network path, empty while there is none.
   @ObservationIgnored private var lastNetwork: [String]?
+  /// How often this iPhone went on to another network, or off the one it was on.
+  private(set) var networkChanges = 0
   /// 当前是否仅处于蜂窝移动网络（无 Wi-Fi/有线且无 VPN），用于跳过局域网私有直连地址。
   @ObservationIgnored private var cellularOnly = false
   /// What the network costs, by which the hosts read sessions ahead; nil until the system says.
@@ -774,6 +776,7 @@ final class AppModel {
       return
     }
     guard now != lastNetwork else { return }
+    networkChanges += 1
     if !nowOffline { Task { [account] in await account.wake() } }
     companyWatch.restart()
     teams.restart()

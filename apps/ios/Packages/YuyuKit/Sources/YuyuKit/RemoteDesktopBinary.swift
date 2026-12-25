@@ -650,6 +650,9 @@ public struct RemoteDesktopReceiveAckScheduler: Sendable {
 public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   public var mode: RemoteDesktopMode
   public var takeOver: Bool
+  /// The viewer whose place this one takes without the user asking (`RemoteDesktopControlClaim`).
+  /// Computers that do not read it are not told; one that does is not asked to `takeOver` as well.
+  public var replaces: String?
   public var quality: RemoteDesktopQuality?
   public var codec: RemoteDesktopCodec?
   public var displayIndex: Int?
@@ -662,6 +665,7 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   public init(
     mode: RemoteDesktopMode = .control,
     takeOver: Bool = false,
+    replaces: String? = nil,
     quality: RemoteDesktopQuality? = nil,
     codec: RemoteDesktopCodec? = nil,
     displayIndex: Int? = nil,
@@ -671,6 +675,7 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   ) {
     self.mode = mode
     self.takeOver = takeOver
+    self.replaces = replaces
     self.quality = quality
     self.codec = codec
     self.displayIndex = displayIndex
@@ -697,7 +702,9 @@ public enum RemoteDesktopBinaryInbound: Sendable {
   case asking
   case error(HostRequestError)
   /// `transportDropped` says that a connection went rather than that somebody ended the picture: its
-  /// own by `routeKind`, or without one the session's, before the picture had a way.
+  /// own by `routeKind`, or without one the session's, before the picture had a way. `reason` is the
+  /// computer's, which is `hostDisconnected` too when it turned the picture away because somebody
+  /// there had ended the one before.
   case closed(reason: RemoteDesktopCloseReason?, transportDropped: Bool, routeKind: RemoteDesktopRouteKind?)
 }
 
@@ -717,6 +724,8 @@ public final class RemoteDesktopBinarySession: Sendable {
   private struct Viewer {
     let path: RDViewerDial.Path
     let ownsLane: Bool
+    /// What it was opened for.
+    let mode: RemoteDesktopMode
     var control: MuxStream?
     var video: MuxStream?
     /// What goes to the computer, in order.
@@ -745,8 +754,8 @@ public final class RemoteDesktopBinarySession: Sendable {
   private enum Fate {
     /// Its line went.
     case lost
-    /// Somebody ended it, or this device may not have it any more.
-    case ended
+    /// The computer ended it, with its reason if it gave one, or this device may not have it any more.
+    case ended(RemoteDesktopCloseReason?)
     case refused(HostRequestError)
   }
 
@@ -756,14 +765,23 @@ public final class RemoteDesktopBinarySession: Sendable {
     /// Asks whether the computer still answers where the picture was opened, as one that ended the
     /// picture itself does.
     var hostAnswers: (@Sendable () async -> Bool)?
+    /// Whether the computer reads which viewer another takes the place of.
+    var readsReplaces = false
     var stages: ClientDataLane.Stages?
     var begun: Set<ClientDataLane.DialStage> = []
     var viewer: Viewer?
     var viewerIds: [String] = []
+    /// Those of them the computer was told such a viewer for.
+    var replacing: Set<String> = []
+    /// The viewer that one opened after this session takes the place of.
+    var toReplace: String?
     var route: Route?
     var routeKind: RemoteDesktopRouteKind?
     /// What was set before the desktop was open, which each viewer opened for it hears.
     var early: [RemoteDesktopViewerToHostControl] = []
+    /// The mode that was set by then, which the next viewer is opened for: asked for afterwards, it
+    /// would undo what the computer's owner did to the one before.
+    var mode: RemoteDesktopMode?
     var tasks: [Task<Void, Never>] = []
   }
 
@@ -780,6 +798,14 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   /// The viewers the computer had for this session, one after another as their lines broke.
   public var viewerIds: [String] { state.withLock { $0.viewerIds } }
+
+  /// The viewer that one opened in the place of this session's names (`RemoteDesktopControlClaim`):
+  /// the one that was open. As long as none is, it is the one before this session, or else the first
+  /// that the computer may have heard of.
+  public var viewerToReplace: String? { state.withLock { $0.toReplace } }
+
+  /// Whether the computer was told which viewer this one takes the place of.
+  public func isReplacing(_ viewerId: String) -> Bool { state.withLock { $0.replacing.contains(viewerId) } }
 
   /// The stages it came to, in the order of their ways, as several go on at once. Kept after close
   /// for hosts that reject a stream without returning a diagnosis.
@@ -868,7 +894,10 @@ public final class RemoteDesktopBinarySession: Sendable {
     state.withLock { state in
       guard !state.closed else { return }
       state.viewer?.outbound?.yield(message)
-      if state.viewer?.isLive != true, message.isSetting, state.early.count < Self.maxEarly {
+      guard state.viewer?.isLive != true else { return }
+      if case .sessionSetMode(let mode) = message {
+        state.mode = mode
+      } else if message.isSetting, state.early.count < Self.maxEarly {
         state.early.append(message)
       }
     }
@@ -921,6 +950,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
     state.withLock {
       $0.hostAnswers = { await remote.answers(on: ctx.controlConnection) }
+      $0.readsReplaces = ctx.readsReplaces
+      $0.toReplace = params.replaces
       $0.stages = stages
     }
     let node = consent.map { RDNodeWay(via: remote, context: ctx, consent: $0, last: last?.node, keepalive: keepalive) }
@@ -948,7 +979,7 @@ public final class RemoteDesktopBinarySession: Sendable {
         } catch let closing as Closing {
           switch await fate(of: path, after: closing) {
           case .lost: break
-          case .ended: return end(.closed(reason: nil, transportDropped: false, routeKind: nil))
+          case .ended(let reason): return end(.closed(reason: reason, transportDropped: false, routeKind: nil))
           case .refused(let error): return end(.error(error))
           }
         }
@@ -1001,12 +1032,20 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
 
     let viewerRoute = RemoteDesktopRouteKind(dataLaneRoute: lane.routeKind)
+    var params = params
     let isWanted = state.withLock { state -> Bool in
       guard !state.closed else { return false }
-      state.viewer = Viewer(path: path, ownsLane: ownsLane)
+      params.mode = state.mode ?? params.mode
+      params.replaces = state.readsReplaces ? state.toReplace : nil
+      if params.replaces != nil {
+        params.takeOver = false
+        state.replacing.insert(path.viewerId)
+      }
+      state.viewer = Viewer(path: path, ownsLane: ownsLane, mode: params.mode)
       state.viewerIds.append(path.viewerId)
       state.route = Route(way: path.way, node: path.node)
       state.routeKind = viewerRoute
+      state.toReplace = state.toReplace ?? path.viewerId
       return true
     }
     guard isWanted else {
@@ -1054,9 +1093,10 @@ public final class RemoteDesktopBinarySession: Sendable {
   ) throws {
     let isWanted = state.withLock { state -> Bool in
       guard !state.closed, state.viewer != nil else { return false }
+      if let mode = state.mode, mode != state.viewer?.mode { outbound.yield(.sessionSetMode(mode)) }
+      for message in state.early { outbound.yield(message) }
       state.viewer?.control = control
       state.viewer?.outbound = outbound
-      for message in state.early { outbound.yield(message) }
       return true
     }
     if !isWanted {
@@ -1071,6 +1111,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       if let closing = state.viewer?.closing { return closing }
       state.viewer?.video = video
       state.viewer?.isLive = true
+      state.toReplace = state.viewer?.path.viewerId
       state.early = []
       return nil
     }
@@ -1082,25 +1123,34 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   /// What becomes of the viewer on `path`, whose streams went with `closing`.
   private func fate(of path: RDViewerDial.Path, after closing: Closing, isLive: Bool = false) async -> Fate {
+    let (stages, hostAnswers, readsReplaces, video) = state.withLock {
+      ($0.stages, $0.hostAnswers, $0.readsReplaces, $0.viewer?.video)
+    }
+    // The computer closes both streams for the same reason, and the line may go in between.
+    if let reason = RemoteDesktopCloseReason(closing: closing.error)
+      ?? RemoteDesktopCloseReason(closing: video?.closeError)
+    {
+      return .ended(reason)
+    }
     let error = closing.error?.markingRemoteDesktopRelayRestrictedIfNeeded()
     if let error, error.isOfficialRelayRestricted { return .refused(error) }
     let problem = path.problem()
-    let (stages, hostAnswers) = state.withLock { ($0.stages, $0.hostAnswers) }
     if let problem, let stages, !problem.isBroken {
       // The node turned it away, which leaves one that is not open yet its other ways.
       guard isLive else { return .lost }
-      return problem.ending == .withdrawn ? .ended : .refused(stages.error(after: problem))
+      return problem.ending == .withdrawn ? .ended(nil) : .refused(stages.error(after: problem))
     }
     // The computer may say with its last word that it wants this device no more.
     if path.lane.closingReason.map({ $0 == .remoteOff || !$0.reconnects }) ?? (error?.code == "forbidden") {
-      return isLive ? .ended : .refused(error ?? HostRequestError(code: "forbidden", message: ""))
+      return isLive ? .ended(nil) : .refused(error ?? HostRequestError(code: "forbidden", message: ""))
     }
     if let error, !closing.wasOpen, closing.hasLine, error.code != "timeout" { return .refused(error) }
     // That word does not always get through. One that left the node, or closed the picture and not
-    // the connection, ended it if it still answers.
-    guard problem?.ending == .left || (closing.wasOpen && closing.hasLine) else { return .lost }
+    // the connection, ended it if it still answers. The next viewer finds out where the computer
+    // reads whose place that takes.
+    guard !readsReplaces, problem?.ending == .left || (closing.wasOpen && closing.hasLine) else { return .lost }
     if isLive { emit(.asking) }
-    return await hostAnswers?() ?? false ? .ended : .lost
+    return await hostAnswers?() ?? false ? .ended(nil) : .lost
   }
 
   private func readControlLoop(_ stream: MuxStream, of path: RDViewerDial.Path) async {
@@ -1143,7 +1193,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     let route = RemoteDesktopRouteKind(dataLaneRoute: path.lane.routeKind)
     switch await fate(of: path, after: closing, isLive: true) {
     case .lost: end(.closed(reason: nil, transportDropped: true, routeKind: route))
-    case .ended: end(.closed(reason: nil, transportDropped: false, routeKind: route))
+    case .ended(let reason): end(.closed(reason: reason, transportDropped: false, routeKind: route))
     case .refused(let error): end(.error(error))
     }
   }
@@ -1188,9 +1238,14 @@ public final class RemoteDesktopBinarySession: Sendable {
     eventContinuation.yield(event)
   }
 
-  /// Says how it ended, and closes.
+  /// Says how it ended, and closes. What the computer's owner ended before is told like a picture
+  /// they end now.
   private func end(_ event: RemoteDesktopBinaryInbound) {
-    emit(event)
+    if case .error(let error) = event, error.isEndedByOwner {
+      emit(.closed(reason: .hostDisconnected, transportDropped: false, routeKind: nil))
+    } else {
+      emit(event)
+    }
     close()
   }
 
@@ -1210,6 +1265,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       "mapPrimaryModifier": .bool(params.mapPrimaryModifier),
     ]
     if params.takeOver { meta["takeOver"] = .bool(true) }
+    if let replaces = params.replaces { meta["replaces"] = .string(replaces) }
     if let quality = params.quality { meta["quality"] = .string(quality.rawValue) }
     if let codec = params.codec { meta["codec"] = .string(codec.rawValue) }
     if let displayIndex = params.displayIndex { meta["displayIndex"] = .int(displayIndex) }
@@ -1225,6 +1281,12 @@ public final class RemoteDesktopBinarySession: Sendable {
     _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
     return "rd_" + bytes.map { String(format: "%02x", $0) }.joined()
   }
+}
+
+extension HostRequestError {
+  /// Whether the computer turned a desktop away as somebody there had ended the one it was to take
+  /// the place of.
+  public var isEndedByOwner: Bool { code == "forbidden" && reason == "rd_owner_disconnected" }
 }
 
 extension RemoteDesktopViewerToHostControl {

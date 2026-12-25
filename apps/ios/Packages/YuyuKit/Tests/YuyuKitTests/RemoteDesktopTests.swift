@@ -174,8 +174,10 @@ private final class RemoteDesktopStubChannel: HostChannel {
       ])
     #expect(channel.requests[1].params["quality"] == "auto")
     #expect(channel.requests[1].params["mapPrimaryModifier"] == false)
+    #expect(channel.requests[1].params["replaces"] == nil)
     let binary = RemoteDesktopBinarySession.buildControlMeta(viewerId: "v-1", params: RemoteDesktopBinaryOpenParams())
     #expect(binary["mapPrimaryModifier"] == false)
+    #expect(binary["replaces"] == nil)
     #expect(channel.requests[7].params == ["viewerId": "v-1", "seq": 42, "decodeMs": 3.5])
     #expect(channel.requests[8].params == ["viewerId": "v-1", "event": ["kind": "text", "text": "你好世界"]])
     #expect(channel.requests[9].params == ["viewerId": "v-1"])
@@ -587,6 +589,18 @@ private final class RemoteDesktopStubChannel: HostChannel {
     // Zoomed, it uses the whole screen again.
     viewport.zoom(to: 2, anchor: .init(x: 566, y: 342), videoSize: video, containerSize: tablet)
     #expect(viewport.videoRect(videoSize: video, containerSize: tablet).height > 744)
+  }
+
+  @Test func opensInThePlaceOfTheLastViewerAndKnowsWhenItsOwnerEndedThat() async throws {
+    let channel = RemoteDesktopStubChannel { _, _ in ["ok": true] }
+    _ = try? await RemoteDesktopClient(channel: channel).open(mode: .control, replaces: "v-1")
+    #expect(channel.requests.map { $0.params["replaces"] } == ["v-1"])
+
+    let ended = HostRequestError(code: "forbidden", message: "", reason: "rd_owner_disconnected")
+    #expect(ended.isEndedByOwner)
+    #expect(RemoteDesktopReconnect.Ending(ended) == .over)
+    #expect(!HostRequestError(code: "forbidden", message: "").isEndedByOwner)
+    #expect(!HostRequestError(code: "unavailable", message: "", reason: "rd_owner_disconnected").isEndedByOwner)
   }
 
   @Test func requestKeyframeSendsViewerIdAndOpenEventBufferReplaysMatchingPreOpenEvents() async throws {

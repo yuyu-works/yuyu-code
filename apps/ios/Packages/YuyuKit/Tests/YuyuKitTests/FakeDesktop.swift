@@ -9,12 +9,31 @@ final class FakeDesktop: Sendable {
   /// How far a viewer gets.
   enum Point: CaseIterable { case connected, controlled }
 
+  /// How a viewer hears that the computer's owner ended it: by the computer's last word, by what
+  /// both its streams or only the first of them close for, or not at all as its line went just then.
+  enum Word: CaseIterable { case goodbye, streams, oneStream, none }
+
+  private enum Decision { case disconnected, readOnly }
+
+  /// One it took, and which one that said it takes the place of.
+  private struct Viewer {
+    let id: String
+    let replaces: String?
+    let lane: MemoryTransport
+  }
+
   private struct State {
     var lanes: [MemoryTransport] = []
     var silent: Set<ObjectIdentifier> = []
     var openings: [JSONObject] = []
     var controls: [MuxStream] = []
     var pictures: [MuxStream] = []
+    var last: Viewer?
+    var controller: Viewer?
+    /// Whether it still counts viewers whose line went, as it does for a while.
+    var countsLost = false
+    /// What the owner did to a viewer, where it keeps that for the one that takes its place.
+    var decisions: [String: Decision]?
     var endsAt: Point?
     /// Whether that goes for the next viewer alone.
     var endsOne = false
@@ -56,12 +75,53 @@ final class FakeDesktop: Sendable {
     for lane in state.withLock({ $0.lanes }) { lane.close() }
   }
 
-  /// Closes every viewer's streams without a word and leaves their connections. A computer does as
-  /// it ends them over a full one, where its last word waits for room and the close does not.
-  func closeStreams() {
-    for stream in state.withLock({ $0.pictures + $0.controls }) {
-      stream.cancel(HostRequestError(code: "unavailable", message: "Closed: host_disconnected"))
+  /// Closes every viewer's streams and leaves their connections. A computer does as it ends them
+  /// over a full one, where its last word waits for room and the close does not. Only newer ones
+  /// say `why`.
+  func closeStreams(for why: String? = nil) {
+    for stream in state.withLock({ $0.pictures + $0.controls }) { stream.cancel(Self.closing(for: why)) }
+  }
+
+  /// Its owner ends the last viewer.
+  func disconnect(telling word: Word) async throws {
+    let viewer = decide(.disconnected)
+    let why = "host_disconnected"
+    switch word {
+    case .goodbye:
+      try await say(["type": "session.closed", "viewerId": .string(viewer?.id ?? ""), "reason": .string(why)])
+      closeStreams()
+    case .streams: closeStreams(for: why)
+    case .oneStream:
+      for stream in state.withLock({ $0.pictures }) { stream.cancel(Self.closing(for: why)) }
+      endAll()
+    case .none: endAll()
     }
+  }
+
+  /// Its owner has the last viewer watch only, which that does not hear.
+  func makeReadOnly() {
+    decide(.readOnly)
+    state.withLock { $0.controller = nil }
+  }
+
+  /// Keeps what the owner did to a viewer for the one that takes its place.
+  func readReplaces() { state.withLock { $0.decisions = [:] } }
+
+  /// Counts viewers whose line went for as long as there is no other.
+  func countLost() { state.withLock { $0.countsLost = true } }
+
+  /// The viewer in control.
+  var controller: String? { state.withLock { $0.controller?.id } }
+
+  @discardableResult private func decide(_ decision: Decision) -> Viewer? {
+    state.withLock { state in
+      for id in [state.last?.id, state.last?.replaces].compactMap(\.self) { state.decisions?[id] = decision }
+      return state.last
+    }
+  }
+
+  private static func closing(for why: String?) -> HostRequestError? {
+    why.map { HostRequestError(code: "unavailable", message: "Closed: \($0)") }
   }
 
   /// Says `message` on every viewer's `rd/control`.
@@ -110,7 +170,7 @@ final class FakeDesktop: Sendable {
       ]
       for frame in try channel.seal(.json(welcome)) { try transport.send(frame) }
       let out = NoiseStreamMuxTransport(transport: transport, channel: channel)
-      let mux = StreamMux(role: .responder, transport: out, onIncoming: { [self] in accept($0) })
+      let mux = StreamMux(role: .responder, transport: out, onIncoming: { [self] in accept($0, on: transport) })
       defer { mux.close(HostRequestError(code: "unavailable", message: "The viewer went.")) }
       while true {
         let frame = try await transport.receive()
@@ -128,26 +188,34 @@ final class FakeDesktop: Sendable {
     }
   }
 
-  private func accept(_ request: MuxIncomingRequest) {
+  private func accept(_ request: MuxIncomingRequest, on lane: MemoryTransport) {
     guard case .plugin(_, let name) = request.target, let viewer = request.meta?["viewerId"] else {
       return request.reject()
     }
     let isPicture = name == RemoteDesktopBinaryConstants.videoChannel
     if isPicture, ends(at: .controlled) { return endAll() }
+    if !isPicture { state.withLock { $0.openings.append(request.meta ?? [:]) } }
+    guard isPicture || take(request.meta ?? [:], on: lane) else {
+      return request.reject(
+        HostRequestError(
+          code: "forbidden", message: "The owner of this computer disconnected this Remote Desktop session",
+          reason: "rd_owner_disconnected"))
+    }
     let stream = request.accept()
     if isPicture {
       state.withLock { $0.pictures.append(stream) }
       Task { try await stream.write(RemoteDesktopBinaryCodec.encodeVideoPacket(Self.picture)) }
       return
     }
-    state.withLock {
-      $0.openings.append(request.meta ?? [:])
-      $0.controls.append(stream)
+    let (isInControl, controller) = state.withLock { state in
+      state.controls.append(stream)
+      return (state.controller?.id == viewer.stringValue, state.controller?.id)
     }
     Task {
       let ready: JSONValue = [
-        "type": "session.ready", "viewerId": viewer, "mode": request.meta?["mode"] ?? .null, "displays": [],
+        "type": "session.ready", "viewerId": viewer, "mode": isInControl ? "control" : "view", "displays": [],
         "activeDisplayIndex": 0, "codec": "h264", "hardware": true, "width": 1280, "height": 800,
+        "activeController": Self.controller(controller),
       ]
       try await stream.write(RemoteDesktopBinaryCodec.encodeControlMessage(ready))
       var decoder = RemoteDesktopControlDecoder()
@@ -156,8 +224,41 @@ final class FakeDesktop: Sendable {
         stream.consume(chunk.count)
         let messages = try decoder.push(chunk)
         state.withLock { $0.heard += messages.map { (viewer, $0) } }
+        for message in messages where message["type"] == "session.takeOver" {
+          state.withLock { $0.controller = $0.last }
+          try await say([
+            "type": "mode.changed", "viewerId": viewer, "mode": "control",
+            "activeController": Self.controller(viewer.stringValue),
+          ])
+        }
       }
     }
+  }
+
+  /// Whether it takes a viewer that opens with `meta`, and has it in control when that asks for it
+  /// and nobody else is, or when it takes the place of the one that is.
+  private func take(_ meta: JSONObject, on lane: MemoryTransport) -> Bool {
+    let viewer = Viewer(id: meta["viewerId"]?.stringValue ?? "", replaces: meta["replaces"]?.stringValue, lane: lane)
+    return state.withLock { state in
+      let decision = viewer.replaces.flatMap { state.decisions?[$0] }
+      if decision == .disconnected { return false }
+      state.last = viewer
+      if state.controller?.lane.isClosed == true, !state.countsLost { state.controller = nil }
+      let holder = state.controller
+      let isItsPlace =
+        state.decisions != nil && viewer.replaces != nil
+        && (holder?.id == viewer.replaces || holder?.replaces == viewer.replaces)
+      if meta["mode"] == "control", decision != .readOnly,
+        holder == nil || isItsPlace || meta["takeOver"] == true
+      {
+        state.controller = viewer
+      }
+      return true
+    }
+  }
+
+  private static func controller(_ id: String?) -> JSONValue {
+    id.map { ["viewerId": .string($0), "deviceId": "phone", "deviceName": "iPhone", "via": "direct"] } ?? .null
   }
 
   private static let picture = RemoteDesktopVideoPacket(
