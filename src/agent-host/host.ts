@@ -1781,6 +1781,8 @@ export class AgentHost {
       baseEnv: options.baseEnv,
       terminalShellPath: options.settings.terminalShellPath ?? null,
       onGitBashWarning: (warning) => log('warn', warning),
+      lastPathFile: path.join(options.userDataPath, 'state', 'login-path.json'), // yuyu: ours
+      log,
       // On a fresh Windows install, read registry PATH once so newly installed CLIs are visible.
       ...(!options.settings.initialSetupDone ? { readRegistryOnStart: true } : {}),
       ...(options.resolveEnv ? { resolve: options.resolveEnv } : {}),
@@ -11351,6 +11353,7 @@ export class AgentHost {
       ['writing updates', () => this.updates.flush()],
       ['writing the registry listing', () => this.registryListing.flush()],
       ['writing the harness manifest', () => this.harnessManifest.flush()],
+      ['writing the PATH of the login shell', () => this.env.flush()], // yuyu: ours
       ['writing the star record', () => this.star.flush()],
       ['writing the letter', () => this.letter.stop()], // yuyu: ours
       ['writing the process record', () => this.trees.flush()],

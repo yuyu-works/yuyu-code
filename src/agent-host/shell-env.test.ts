@@ -1,7 +1,8 @@
 // Unit tests for shell-env proxy resolution: global proxy, per-agent follow/direct/custom overrides,
 // case-insensitive stripping, Windows single-case writes, and loopback NO_PROXY guarantees (#3108).
 
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,6 +23,7 @@ import {
   mergeLoopbackNoProxy,
   probeNode,
   resolveShellEnvironment,
+  SHELL_ENV_TIMEOUT_MS,
   stripProxyEnv,
   type RegistryEnvironment,
   type RegistryValue,
@@ -590,6 +592,149 @@ wait
     expect(pid).toBeGreaterThan(1)
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/))
   }, 8_000)
+})
+
+// yuyu: What a login shell that is held up or gives nothing leaves the agents with.
+describe.skipIf(process.platform === 'win32')('a login shell that does not answer', () => {
+  let dir: string
+  const services: EnvironmentService[] = []
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'login-shell-'))
+  })
+  afterEach(async () => {
+    vi.useRealTimers()
+    await Promise.all(services.splice(0).map((one) => one.flush()))
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  /** A shell whose profile is `profile`; the probe's command is its fourth argument. */
+  async function shellWith(profile: string): Promise<string> {
+    const shell = path.join(dir, 'shell')
+    await writeFile(shell, `#!/bin/sh\n${profile}\nexec /bin/sh -c "$4"\n`, { mode: 0o755 })
+    return shell
+  }
+
+  function service(shell: string, baseEnv: Env = {}): EnvironmentService {
+    const one = new EnvironmentService({
+      platform: process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: { SHELL: shell, PATH: '/usr/bin:/bin', HOME: dir, ...baseEnv },
+      lastPathFile: path.join(dir, 'state', 'login-path.json'),
+      // Nothing of this computer's own joins the PATH.
+      posixToolchainFs: {
+        isDir: async () => false,
+        isExecutable: async () => false,
+        readDir: async () => [],
+        readFile: async () => null,
+      },
+      readNpmGlobalPrefix: null,
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    services.push(one)
+    return one
+  }
+
+  it('has pyenv pass over a lock that a killed shell left', async () => {
+    // pyenv tries for this many seconds, so at 0 it still waits.
+    const waits = '[ "${PYENV_REHASH_TIMEOUT:-60}" -lt 0 ] || exit 1'
+    const plain = service(await shellWith(waits))
+    await plain.ready()
+    expect(plain.info().source).toBe('login-shell')
+    expect(plain.agentEnv()).not.toHaveProperty('PYENV_REHASH_TIMEOUT')
+
+    const inherited = service(await shellWith(waits), { PYENV_REHASH_TIMEOUT: '30' })
+    await inherited.ready()
+    expect(inherited.agentEnv().PYENV_REHASH_TIMEOUT).toBe('30')
+
+    const own = service(await shellWith(`${waits}\nexport PYENV_REHASH_TIMEOUT=5`))
+    await own.ready()
+    expect(own.agentEnv().PYENV_REHASH_TIMEOUT).toBe('5')
+  })
+
+  it('leaves the next start the PATH it gave last, and no other variable', async () => {
+    const before = service(
+      await shellWith('export PATH="/opt/tools/bin:$PATH" API_KEY=synthetic-secret'),
+    )
+    await before.ready()
+    await before.flush()
+    const kept = await readFile(path.join(dir, 'state', 'login-path.json'), 'utf8')
+    expect(kept).toContain('/opt/tools/bin')
+    expect(kept).not.toContain('synthetic-secret')
+
+    const after = service(await shellWith('exit 1'), { PATH: '/usr/bin:/started/with' })
+    await after.ready()
+    expect(after.info().source).toBe('fallback')
+    expect(after.agentEnv().PATH).toBe('/opt/tools/bin:/usr/bin:/bin:/started/with')
+  })
+
+  it('keeps the whole environment it gave when a later read fails', async () => {
+    const env = service(await shellWith('export PATH="/opt/tools/bin:$PATH" API_KEY=kept'))
+    await env.ready()
+    await shellWith('exit 1')
+    await env.reload()
+    expect(env.info().source).toBe('fallback')
+    expect(env.agentEnv().API_KEY).toBe('kept')
+    expect(env.agentEnv().PATH).toBe('/opt/tools/bin:/usr/bin:/bin')
+  })
+
+  it('starts as before when the file of the PATH does not read', async () => {
+    await mkdir(path.join(dir, 'state'))
+    await writeFile(path.join(dir, 'state', 'login-path.json'), '{"path":')
+    const env = service(await shellWith('exit 1'))
+    await env.ready()
+    expect(env.info().source).toBe('fallback')
+    expect(env.agentEnv().PATH).toBe('/usr/bin:/bin')
+  })
+
+  /** Waits in real time, whoever holds the clock. */
+  const until = (holds: () => boolean): Promise<void> =>
+    new Promise((resolve) => {
+      const poll = setInterval(() => {
+        if (!holds()) return
+        clearInterval(poll)
+        resolve()
+      }, 10)
+    })
+
+  const runs = (pid: number): boolean => {
+    try {
+      return process.kill(pid, 0)
+    } catch {
+      return false
+    }
+  }
+
+  /** Lets the time of a read run out once `profile` has run in a shell that ends with its file. */
+  async function giveUpOn(profile: string): Promise<string> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const shell = await shellWith(
+      `${profile}\necho $$ > "$0.pid"\nmv "$0.pid" "$0.ready"\nwhile [ -e "$0" ]; do /bin/sleep 0.05; done`,
+    )
+    const read = resolveShellEnvironment({
+      platform: process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: { SHELL: shell, PATH: '/usr/bin:/bin', HOME: dir },
+      readNpmGlobalPrefix: null,
+    })
+    await until(() => existsSync(`${shell}.ready`))
+    vi.advanceTimersByTime(SHELL_ENV_TIMEOUT_MS)
+    expect((await read).source).toBe('fallback')
+    return shell
+  }
+
+  it('is hung up first, so that its tools release their locks', async () => {
+    const shell = await giveUpOn(`trap 'echo > "$0.released"; exit' HUP`)
+    await until(() => existsSync(`${shell}.released`))
+  })
+
+  it('is killed when it goes on after that', async () => {
+    const shell = await giveUpOn(`trap '' HUP`)
+    const pid = Number(await readFile(`${shell}.ready`, 'utf8'))
+    expect(pid).toBeGreaterThan(1)
+    expect(runs(pid)).toBe(true)
+    vi.advanceTimersByTime(1_000)
+    await until(() => !runs(pid))
+  })
 })
 
 describe('a node that cannot be started', () => {
