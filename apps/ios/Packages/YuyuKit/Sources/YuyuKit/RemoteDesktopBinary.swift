@@ -999,8 +999,9 @@ public final class RemoteDesktopBinarySession: Sendable {
     do {
       while let path = try await dial.next() {
         do {
-          try await open(on: path, params: params)
-          if dial.settle(on: path) { await stages.leftPunch() }
+          var isPunchLate = false
+          try await open(on: path, params: params) { isPunchLate = dial.settle(on: path) }
+          if isPunchLate { await stages.leftPunch() }
           return
         } catch let closing as Closing {
           switch await fate(of: path, after: closing) {
@@ -1046,9 +1047,11 @@ public final class RemoteDesktopBinarySession: Sendable {
     if stage == .punchingP2p { emit(.phase(.p2p, routeKind: nil)) }
   }
 
-  /// Opens a viewer on `path`, or throws the `Closing` that says why it did not come to one.
+  /// Opens a viewer on `path`, or throws the `Closing` that says why it did not come to one. `onLive`
+  /// runs before the picture is read, whose line in the log says what became of each way.
   private func open(
-    on path: RDViewerDial.Path, ownsLane: Bool = true, params: RemoteDesktopBinaryOpenParams
+    on path: RDViewerDial.Path, ownsLane: Bool = true, params: RemoteDesktopBinaryOpenParams,
+    onLive: () -> Void = {}
   ) async throws {
     let lane = path.lane
     // Defense-in-depth fail-closed check: never stream Remote Desktop over Community Pool or main relay.
@@ -1099,6 +1102,7 @@ public final class RemoteDesktopBinarySession: Sendable {
         initWindow: RemoteDesktopBinaryConstants.videoInitWindow,
         meta: ["viewerId": .string(path.viewerId)])
       try goLive(with: video)
+      onLive()
       emit(.phase(.live, routeKind: viewerRoute))
       registerTask(Task { [weak self] in await self?.readVideoLoop(video) })
     } catch let closing as Closing {

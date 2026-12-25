@@ -879,8 +879,15 @@ private final class NodeBench: Sendable {
     /// remembers.
     let asked = Mutex<[RDNode]>([])
     let agreed = Mutex<RDNode?>(nil)
+    /// How often it was looked up whether they had agreed to one, once that was known.
+    let lookups = Mutex(0)
     /// How often a question was taken back.
     let withdrawn = Mutex(0)
+
+    func hasAgreed(to node: RDNode) -> Bool {
+      lookups.withLock { $0 += 1 }
+      return agreed.withLock { $0 == node }
+    }
 
     func ask(about node: RDNode) async -> Bool {
       asked.withLock { $0.append(node) }
@@ -973,8 +980,17 @@ private final class NodeBench: Sendable {
         via: control, params: RemoteDesktopBinaryOpenParams(mode: claim.mode, replaces: claim.replaces), after: last,
         approvalTimeout: .seconds(10), keepalive: keepalive,
         approveNode: { [phone] in await phone.ask(about: $0) },
-        isNodeApproved: { [phone] node in phone.agreed.withLock { $0 == node } }, log: log)
+        isNodeApproved: { [phone] in phone.hasAgreed(to: $0) }, log: log)
     }
+  }
+
+  /// Opens a viewer and waits until it punches and has found the node: from then on it goes by the
+  /// time and by what a test has happen.
+  func punching() async throws -> Viewing {
+    let (punches, lookups) = (peers.count, phone.lookups.withLock { $0 })
+    let viewer = watch()
+    try await waitFor { peers.count == punches + 1 && phone.lookups.withLock { $0 } == lookups + 1 }
+    return viewer
   }
 
   /// Opens a viewer and waits for its picture.
@@ -1692,8 +1708,7 @@ extension RDRegionTests {
   @Test func leavesALineInTheLogForEachOpening() async throws {
     let bench = try await NodeBench(p2p: .hanging, readsReplaces: true)
     bench.phone.answer.withLock { $0 = nil }
-    let first = bench.watch()
-    try await waitFor { bench.peers.count == 1 }
+    let first = try await bench.punching()
     try await bench.time.pass(RDViewerRace.punchFirst)
     try await waitFor { bench.phone.asked.withLock { $0.count } == 1 }
     try await bench.time.pass(.milliseconds(800))
