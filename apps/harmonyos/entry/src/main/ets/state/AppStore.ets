@@ -696,7 +696,7 @@ import type { OptimisticReceipt } from './OptimisticSend';
 import { SessionSendCoordinator } from './SessionSendCoordinator';
 import type { RawSessionThreadState, SendRequestInput, SessionSendAdapter } from './SessionSendCoordinator';
 import { deliverOverviewDecisionNote } from './OverviewDecisionNote';
-import type { OverviewDecisionNoteResult } from './OverviewDecisionNote';
+import type { OverviewDecisionNoteResult, PermissionResolveResult } from './OverviewDecisionNote';
 import type { DeviceCache } from './DeviceCache';
 import {
   APPEARANCE_KEY_DEVICE_NAME, APPEARANCE_KEY_HOME_BOT_ORDER, APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT,
@@ -6771,7 +6771,7 @@ export class AppStore {
     sessionId: string,
     requestKind: OpenRequestKind,
     buildRequest: (wire: LiveSessions, rawSessionId: string) => LiveSessionRequest,
-  ): Promise<string | undefined> {
+  ): Promise<PermissionResolveResult> {
     const route = this.botWorkApprovalRouteFor(sessionId, requestKind);
     const primaryFullId = route !== undefined && route.kind === 'direct'
       ? `${route.targetHostId}/${route.targetSessionId}`
@@ -6780,16 +6780,16 @@ export class AppStore {
     const slash = primaryFullId.indexOf('/');
     const primaryHostId = slash > 0 ? primaryFullId.substring(0, slash) : '';
     if (primaryTarget === undefined || (primaryHostId.length > 0 && !this.hostOnline(primaryHostId))) {
-      return this.fallbackError('computer_offline');
+      return { status: 'failed', error: this.fallbackError('computer_offline') };
     }
     this.clearIssue(sessionId);
     try {
       await primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id));
       this.clearBotWorkDirectRestricted(sessionId);
-      return undefined;
+      return { status: 'answered' };
     } catch (error) {
       const code = (error as HostCallError)?.code;
-      if (code === 'not_found') return undefined;
+      if (code === 'not_found') return { status: 'already_answered' };
       if (shouldFallbackFromBotWorkDirectError(code)) {
         if (route !== undefined &&
           route.fallbackHostId !== undefined &&
@@ -6800,16 +6800,19 @@ export class AppStore {
           if (fallbackTarget !== undefined && this.hostOnline(route.fallbackHostId)) {
             try {
               await fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id));
-              return undefined;
+              return { status: 'answered' };
             } catch (fallbackErr) {
               const fbCode = (fallbackErr as HostCallError)?.code;
-              if (fbCode === 'not_found') return undefined;
+              if (fbCode === 'not_found') return { status: 'already_answered' };
               if (shouldFallbackFromBotWorkDirectError(fbCode)) {
                 this.markBotWorkDirectRestricted(sessionId);
               }
               this.issue(sessionId, 'action');
               const fbMsg = (fallbackErr as Error)?.message;
-              return fbMsg !== undefined && fbMsg.length > 0 ? fbMsg : this.fallbackError('request_failed');
+              return {
+                status: 'failed',
+                error: fbMsg !== undefined && fbMsg.length > 0 ? fbMsg : this.fallbackError('request_failed'),
+              };
             }
           }
         }
@@ -6817,34 +6820,37 @@ export class AppStore {
       }
       this.issue(sessionId, 'action');
       const msg = (error as Error)?.message;
-      return msg !== undefined && msg.length > 0 ? msg : this.fallbackError('request_failed');
+      return {
+        status: 'failed',
+        error: msg !== undefined && msg.length > 0 ? msg : this.fallbackError('request_failed'),
+      };
     }
   }
 
   async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string): Promise<void> {
-    const err = await this.callSessionApprovalWithBotWorkFallback(
+    const res = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'permission',
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respond(rawSid, requestId, optionId, note),
     );
-    if (err !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
-      throw new Error(err);
+    if (res.status === 'failed' && res.error !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
+      throw new Error(res.error);
     }
   }
 
-  /** Sends a permission response and returns the failure reason when the host rejects or is offline. */
-  async resolvePermissionWithReason(
+  /** Sends a permission response and distinguishes answered, already-answered elsewhere, and failure. */
+  async resolvePermissionOutcome(
     sessionId: string,
     requestId: string,
     optionId: string,
     note?: string,
-  ): Promise<string | undefined> {
-    const err = await this.callSessionApprovalWithBotWorkFallback(
+  ): Promise<PermissionResolveResult> {
+    const res = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'permission',
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respond(rawSid, requestId, optionId, note),
     );
-    if (err === undefined) {
+    if (res.status !== 'failed') {
       this.markRequestAnsweredOptimistically(sessionId);
       const slash = sessionId.indexOf('/');
       const hostId = slash > 0 ? sessionId.slice(0, slash) : '';
@@ -6861,7 +6867,18 @@ export class AppStore {
       this.refreshPendingAsks([sessionId]);
       this.swarmRevision++;
     }
-    return err;
+    return res;
+  }
+
+  /** Sends a permission response and returns the failure reason when the host rejects or is offline. */
+  async resolvePermissionWithReason(
+    sessionId: string,
+    requestId: string,
+    optionId: string,
+    note?: string,
+  ): Promise<string | undefined> {
+    const res = await this.resolvePermissionOutcome(sessionId, requestId, optionId, note);
+    return res.status === 'failed' ? res.error : undefined;
   }
 
   // MARK: - Swarm State, Approvals, Focus & Sidebar Helpers
@@ -7102,24 +7119,24 @@ export class AppStore {
   }
 
   async submitQuestion(sessionId: string, requestId: string, answers: QuestionAnswer[]): Promise<void> {
-    const err = await this.callSessionApprovalWithBotWorkFallback(
+    const res = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'questions',
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.answer(rawSid, requestId, answers),
     );
-    if (err !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
-      throw new Error(err);
+    if (res.status === 'failed' && res.error !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
+      throw new Error(res.error);
     }
   }
 
   async submitElicitationForm(sessionId: string, requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> {
-    const err = await this.callSessionApprovalWithBotWorkFallback(
+    const res = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'mcp_ask',
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respondWithValues(rawSid, requestId, values),
     );
-    if (err !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
-      throw new Error(err);
+    if (res.status === 'failed' && res.error !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
+      throw new Error(res.error);
     }
   }
 

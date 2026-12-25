@@ -51,6 +51,24 @@ private final class OverviewPermissionNoteChannel: HostChannel {
         pendingPermissionRequestId: nil, resolvedPermissionRequestId: "permission-2"))
   }
 
+  @Test func detailDismissesOnlyWhenQueueIsEmptyPendingNoteIsGoneAndNotEmbedded() {
+    #expect(
+      shouldDismissOverviewDetail(
+        hasRemainingItems: false, hasPendingPermissionNote: false, embedded: false))
+    #expect(
+      !shouldDismissOverviewDetail(
+        hasRemainingItems: false, hasPendingPermissionNote: true, embedded: false))
+    #expect(
+      !shouldDismissOverviewDetail(
+        hasRemainingItems: false, hasPendingPermissionNote: false, embedded: true))
+    #expect(
+      !shouldDismissOverviewDetail(
+        hasRemainingItems: true, hasPendingPermissionNote: false, embedded: false))
+    #expect(
+      !shouldDismissOverviewDetail(
+        hasRemainingItems: true, hasPendingPermissionNote: true, embedded: true))
+  }
+
   @Test func onlyOptionsThatTakeNotesIncludeThemInThePermissionAnswer() {
     let approvedPlan = OverviewPermissionAnswerPlan(
       option: PendingPermission.Option(id: "continue-plan", name: "Continue planning", kind: .allowOnce, note: true),

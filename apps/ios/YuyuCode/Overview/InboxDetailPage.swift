@@ -3,8 +3,10 @@ import YuyuKit
 
 private struct PendingOverviewPermissionNote {
   let permissionRequestId: String
+  let host: HostModel
   let client: HostClient
   let sender: OverviewPermissionNoteSender
+  var failureReason: String?
 }
 
 /// Pushed reading & answering detail page for any Inbox item (`g15-inbox-perm`, `m-pick`, `m-handoff`),
@@ -138,15 +140,34 @@ struct InboxDetailPage: View {
       await loadContext(for: current)
     }
     .overlay(alignment: .top) {
-      if pendingPermissionNote != nil {
+      if let pending = pendingPermissionNote {
         Banner(tone: .bad, icon: .alert) {
-          HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("The decision was saved, but the note wasn't sent.")
-              .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+          HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("The decision was saved, but the note wasn't sent.")
+                .fixedSize(horizontal: false, vertical: true)
+              if let reason = pending.failureReason, !reason.isEmpty {
+                Text(verbatim: reason)
+                  .font(Typography.facts)
+                  .foregroundStyle(Palette.ink2)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+            Spacer(minLength: 4)
             Button("Retry") { retryPendingPermissionNote() }
               .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
               .disabled(busy)
+            Button {
+              dismissPendingPermissionNote()
+            } label: {
+              Image(icon: .close)
+                .font(Typography.icon(14))
+                .foregroundStyle(Palette.ink3)
+                .padding(4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
           }
         }
         .padding(.horizontal, 16)
@@ -185,7 +206,13 @@ struct InboxDetailPage: View {
   private func advanceAfterAction(from routes: [InboxDetailRoute], index: Int?) {
     let remaining = routes.filter { $0 != current }
     guard !remaining.isEmpty else {
-      if pendingPermissionNote == nil, !embedded { dismiss() }
+      if shouldDismissOverviewDetail(
+        hasRemainingItems: false,
+        hasPendingPermissionNote: pendingPermissionNote != nil,
+        embedded: embedded
+      ) {
+        dismiss()
+      }
       return
     }
     let nextIdx = min(index ?? 0, remaining.count - 1)
@@ -931,8 +958,10 @@ struct InboxDetailPage: View {
           } catch {
             pendingPermissionNote = PendingOverviewPermissionNote(
               permissionRequestId: requestId,
+              host: item.host,
               client: item.host.client,
-              sender: sender
+              sender: sender,
+              failureReason: item.host.words(for: error)
             )
           }
         }
@@ -944,6 +973,17 @@ struct InboxDetailPage: View {
         asks.answerFailed(item.host, sessionId, entryId: entryId, message)
         inlineError = message
       }
+    }
+  }
+
+  private func dismissPendingPermissionNote() {
+    pendingPermissionNote = nil
+    if shouldDismissOverviewDetail(
+      hasRemainingItems: !sectionRoutes().routes.isEmpty,
+      hasPendingPermissionNote: false,
+      embedded: embedded
+    ) {
+      dismiss()
     }
   }
 
@@ -959,7 +999,12 @@ struct InboxDetailPage: View {
         }
         toast = MarketToast(text: String(localized: "The note was sent."), ok: true)
       } catch {
-        // The persistent banner remains available for another attempt.
+        if let message = pending.host.words(for: error), !message.isEmpty {
+          if pendingPermissionNote?.sender.requestId == pending.sender.requestId {
+            pendingPermissionNote?.failureReason = message
+          }
+          toast = MarketToast(text: message, ok: false)
+        }
       }
     }
   }

@@ -8,6 +8,15 @@ public func shouldClearPendingOverviewPermissionNote(
   pendingPermissionRequestId == resolvedPermissionRequestId
 }
 
+/// Whether the detail page should dismiss once a blocking action or pending-note dismissal finishes.
+public func shouldDismissOverviewDetail(
+  hasRemainingItems: Bool,
+  hasPendingPermissionNote: Bool,
+  embedded: Bool
+) -> Bool {
+  !hasRemainingItems && !hasPendingPermissionNote && !embedded
+}
+
 private actor OverviewPermissionNoteDeliveryState {
   private var itemId: String?
   private var delivered = false

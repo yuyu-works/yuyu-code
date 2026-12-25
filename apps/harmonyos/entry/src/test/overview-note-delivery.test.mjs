@@ -3,7 +3,22 @@ import assert from 'node:assert/strict';
 import {
   deliverOverviewDecisionNote,
   permissionAnswerNote,
+  shouldClearPendingOverviewNote,
+  shouldLeaveOverviewDetail,
 } from '../main/ets/state/OverviewDecisionNote.ts';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
+import { openApp } from './app-store.mjs';
+
+function openApprovalApp() {
+  return openApp(new Map(), {
+    isSessionPending,
+    pendingAskReadKey,
+    swarmFullSnapshotOf: () => undefined,
+    swarmBadgeSummaryOf: () => undefined,
+    swarmMemberInfoOf: () => undefined,
+  });
+}
 
 test('only note-capable allow, deny, always-allow, and plan options get inline notes', () => {
   const cases = [
@@ -135,4 +150,125 @@ test('a queue retry reuses its request id when the first receipt is lost', async
   const retry = await deliverOverviewDecisionNote(host, 's-1', 'note', true, first.pendingRequestId);
   assert.equal(retry.delivered, true);
   assert.deepEqual(calls.filter((entry) => entry[0] === 'queue').map((entry) => entry[3]), ['req-stable', 'req-stable']);
+});
+
+test('shouldLeaveOverviewDetail leaves only when empty, banner-free, and not embedded', () => {
+  assert.equal(shouldLeaveOverviewDetail(0, false, false), true);
+  assert.equal(shouldLeaveOverviewDetail(0, true, false), false);
+  assert.equal(shouldLeaveOverviewDetail(0, false, true), false);
+  assert.equal(shouldLeaveOverviewDetail(1, false, false), false);
+  assert.equal(shouldClearPendingOverviewNote('p-1', 'p-1'), true);
+  assert.equal(shouldClearPendingOverviewNote('p-1', 'p-2'), false);
+  assert.equal(shouldClearPendingOverviewNote(undefined, 'p-1'), false);
+});
+
+test('AppStore distinguishes not_found from answered on allow and deny while card helpers stay quiet', async () => {
+  for (const optionId of ['allow_once', 'reject_once']) {
+    const app = openApprovalApp();
+    app.store.clients.get('h1').call = async (req) => {
+      app.calls.push({ method: req.method, params: req.params });
+      throw new HostCallError('not_found', 'not_found');
+    };
+    const outcome = await app.store.resolvePermissionOutcome('h1/s-1', 'p-1', optionId);
+    assert.deepEqual(outcome, { status: 'already_answered' }, optionId);
+
+    // Existing card callers still settle quietly on not_found without throwing.
+    await app.store.resolvePermission('h1/s-1', 'p-1', optionId);
+    await app.store.submitQuestion('h1/s-1', 'q-1', []);
+    await app.store.submitElicitationForm('h1/s-1', 'e-1', {});
+  }
+
+  // Normal response reports answered.
+  const okApp = openApprovalApp();
+  const okOutcome = await okApp.store.resolvePermissionOutcome('h1/s-1', 'p-1', 'allow_once');
+  assert.deepEqual(okOutcome, { status: 'answered' });
+});
+
+test('AppStore distinguishes not_found on the bot_work fallback route', async () => {
+  const app = openApprovalApp();
+  const store = app.store;
+  const calls = [];
+  store.clients.get('h1').call = async (req) => {
+    calls.push({ method: req.method, params: req.params });
+    if (req.method === 'permissions.respond' && req.params.sessionId === 's-work') {
+      throw new HostCallError('restricted', 'restricted');
+    }
+    if (req.method === 'permissions.respond' && req.params.sessionId === 's-main') {
+      throw new HostCallError('not_found', 'not_found');
+    }
+    return {};
+  };
+  store.bots = [{
+    id: 'bot-dev',
+    hostId: 'h1',
+    name: 'Dev Bot',
+    mainSessionId: 's-main',
+    chats: [],
+  }];
+  store.botRequests = [{
+    id: 'req-1',
+    hostId: 'h1',
+    botId: 'bot-dev',
+    title: 'Fix CI',
+    prompt: '',
+    source: { kind: 'main', sessionId: 's-main' },
+    targetHostId: null,
+    targetHostName: 'Mac',
+    targetPlatform: 'darwin',
+    projectPath: '/repo',
+    projectName: 'repo',
+    agentId: 'claude-code',
+    scope: { level: 'commands', web: false },
+    worktree: false,
+    sessionId: 's-work',
+    status: 'waiting_user',
+    createdAt: 1,
+    updatedAt: 2,
+  }];
+  store.sessions = [{
+    id: 'h1/s-work',
+    hostId: 'h1',
+    agentId: 'claude-code',
+    agentName: 'Claude',
+    title: 'Fix CI',
+    projectPath: '/repo',
+    projectName: 'repo',
+    origin: 'bot_work',
+    bot: { botId: 'bot-dev', role: 'work', homeHostId: 'h1', requestId: 'req-1' },
+    phase: 'needs_you',
+    status: 'running',
+    updatedAt: 2,
+    unread: false,
+    pendingRequestCount: 1,
+  }];
+  store.threads['h1/s-work'] = {
+    sessionId: 's-work',
+    hostId: 'h1',
+    fullSessionId: 'h1/s-work',
+    seq: 1,
+    hasOlder: false,
+    entries: [{
+      id: 'perm-1',
+      kind: 'permission',
+      createdAt: 1,
+      permission: {
+        requestId: 'p-1',
+        sessionId: 's-work',
+        actionKind: 'execute',
+        title: 'Run tests',
+        summary: 'npm test',
+        options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once', tone: 'primary' }],
+      },
+    }],
+  };
+
+  const outcome = await store.resolvePermissionOutcome('h1/s-work', 'p-1', 'allow');
+  assert.deepEqual(outcome, { status: 'already_answered' });
+  assert.deepEqual(
+    calls.filter((c) => c.method === 'permissions.respond').map((c) => c.params.sessionId),
+    ['s-work', 's-main'],
+  );
+
+  // resolvePermission remains quiet on fallback not_found as well.
+  await store.resolvePermission('h1/s-work', 'p-1', 'allow');
 });
