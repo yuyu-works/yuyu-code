@@ -351,4 +351,39 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
       expect(own!.state).toMatchObject({ unpushed: 1, merged: false })
     })
   })
+
+  it('ignores child and sibling branches as merge targets and stops on missing or cyclic parents', async () => {
+    const main = worktree('task')
+    const outer = worktree('outer', 'task')
+    await commit(outer.path, 'outer.txt')
+    const outerOid = git(outer.path, 'rev-parse', 'HEAD')
+    const child = worktree('child', 'outer')
+    const sibling = worktree('sibling', 'outer')
+    const orphan = worktree('orphan', 'task')
+    await commit(orphan.path, 'orphan.txt')
+    const loopA = worktree('loop-a', 'task')
+    await commit(loopA.path, 'loop-a.txt')
+    const loopB = worktree('loop-b', 'task')
+    await commit(loopB.path, 'loop-b.txt')
+
+    const record = task(
+      lane('main', main, 'open'),
+      lane('outer', outer, 'abandoned'),
+      { ...lane('child', child, 'merged'), parent: 'outer' },
+      lane('sibling', sibling, 'abandoned'),
+      { ...lane('orphan', orphan, 'abandoned'), parent: 'missing' },
+      { ...lane('loop-a', loopA, 'abandoned'), parent: 'loop-b' },
+      { ...lane('loop-b', loopB, 'abandoned'), parent: 'loop-a' },
+    )
+
+    await branches.clean(record)
+
+    expect(await isThere(outer.path)).toBe(true)
+    expect(
+      git(repo, 'branch', '--format=%(refname:short)', '--contains', outerOid).split('\n'),
+    ).toContain('outer')
+    expect(keptWorktrees(record).map((entry) => entry.lane)).toEqual(
+      expect.arrayContaining(['outer', 'orphan', 'loop-a', 'loop-b']),
+    )
+  })
 })

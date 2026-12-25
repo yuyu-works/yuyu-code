@@ -200,10 +200,19 @@ export class BranchWorktrees {
   private target(task: TaskRecord, lane: LaneRecord, record: WorktreeRecord): BranchWorktree {
     // What only a parallel branch has is not safe there: that branch may go as well.
     if (lane.id === MAIN) return { projectPath: task.projectPath, record, into: [] }
-    const others = task.lanes.filter((other) => other !== lane)
+    const into: string[] = []
+    const main = task.lanes.find((other) => other.id === MAIN)
     // Usually the task's own branch has the work, so it is asked first.
-    others.sort((a, b) => Number(b.id === MAIN) - Number(a.id === MAIN))
-    const into = others.flatMap((other) => (other.worktree ? [other.worktree.branch] : []))
+    if (main?.worktree) into.push(main.worktree.branch)
+    const seen = new Set<string>([lane.id])
+    let parentId = lane.parent
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId)
+      const parent = task.lanes.find((other) => other.id === parentId)
+      if (!parent) break
+      if (parent.worktree) into.push(parent.worktree.branch)
+      parentId = parent.parent
+    }
     return { projectPath: task.projectPath, record, into: [...new Set(into)] }
   }
 

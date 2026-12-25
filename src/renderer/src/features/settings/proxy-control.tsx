@@ -88,6 +88,7 @@ export function Proxy({ label }: { label: ReactNode }) {
     request.current.pending = false
     setTest(result === 'cancelled' ? null : result)
   }
+  const urlErrorId = useId()
   const noteId = useId()
   const bypassNoteId = useId()
 
@@ -145,14 +146,13 @@ export function Proxy({ label }: { label: ReactNode }) {
     urlIssue ??
     (custom && checkCustomProxyUrl(url) === 'socks-credentials' ? 'socks-credentials' : null)
   const invalid = liveIssue !== null
-  const note =
+  const urlError =
     liveIssue === 'socks-credentials'
       ? 'advanced.proxy.socksCredentials'
       : liveIssue === 'invalid'
         ? 'advanced.proxy.invalid'
-        : inUse
-          ? null
-          : 'advanced.proxy.environmentNote'
+        : null
+  const note = inUse ? null : 'advanced.proxy.environmentNote'
   return (
     <>
       <BlockLine text={label}>
@@ -187,7 +187,7 @@ export function Proxy({ label }: { label: ReactNode }) {
                 placeholder="http://proxy.example.com:8080"
                 spellCheck={false}
                 aria-invalid={invalid || undefined}
-                aria-describedby={note ? noteId : undefined}
+                aria-describedby={urlError ? urlErrorId : note ? noteId : undefined}
                 onChange={(e) => {
                   const next = e.target.value
                   setTest(null)
@@ -212,6 +212,15 @@ export function Proxy({ label }: { label: ReactNode }) {
               )}
             </div>
           </div>
+          {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
+          <p
+            id={urlErrorId}
+            role="status"
+            className="k-subnote"
+            data-invalid={invalid || undefined}
+          >
+            {urlError && t(urlError)}
+          </p>
           {localDesktop && (
             <p
               role="status"
@@ -285,8 +294,7 @@ export function Proxy({ label }: { label: ReactNode }) {
               resetKey={`custom:${url.trim()}`}
             />
           )}
-          {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
-          <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
+          <p id={noteId} role="status" className="k-subnote">
             {note && t(note)}
           </p>
         </div>

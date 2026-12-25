@@ -112,6 +112,8 @@ export interface PortDevice {
   browser?: true
   /** The device reads stored images by their hash (`IMAGE_REFS_FEATURE`). */
   imageRefs?: true
+  /** The device reads prepared slash commands by their hash (`COMMAND_REFS_FEATURE`). */
+  commandRefs?: true
   /** The device's pages hold long tool outputs and inputs as digests (`TOOL_DIGESTS_FEATURE`). */
   toolDigests?: true
   /** 设备支持增量命令输出补丁（`TOOL_OUTPUT_APPEND_FEATURE`）。 */
@@ -180,6 +182,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     hostId,
     browser,
     imageRefs,
+    commandRefs,
     toolDigests,
     toolOutputAppend,
     structuredDiff,
@@ -197,6 +200,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(typeof livePortId === 'string' && /^[a-f0-9-]{36}$/.test(livePortId) ? { livePortId } : {}),
     ...(browser === true ? { browser } : {}),
     ...(imageRefs === true ? { imageRefs } : {}),
+    ...(commandRefs === true ? { commandRefs } : {}),
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(structuredDiff === true ? { structuredDiff } : {}),

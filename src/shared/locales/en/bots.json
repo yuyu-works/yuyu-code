@@ -1947,6 +1947,8 @@
     "clearedUndo_other": "Cleared {{count}} dismissible reminders · kept in Work record",
     "chatWaitingDesc_one": "Waiting for your answer in this chat",
     "chatWaitingDesc_other": "{{count}} items waiting for your answer in this chat",
+    "chatWaitingMore_one": "{{count}} more waiting in this chat",
+    "chatWaitingMore_other": "{{count}} more waiting in this chat",
     "kinds": {
       "waiting": "Needs approval",
       "interrupted": "Interrupted",

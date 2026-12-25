@@ -48,6 +48,7 @@ import {
 } from './paths'
 import { bytesOf, isBinary } from './places'
 import {
+  COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
   PLUGIN_AGENTS_FEATURE,
@@ -337,6 +338,7 @@ export function hello(
     // pages of plugins and takes the agents they add.
     features: [
       IMAGE_REFS_FEATURE,
+      COMMAND_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
       TOOL_OUTPUT_APPEND_FEATURE,
       STRUCTURED_DIFF_FEATURE,

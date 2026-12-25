@@ -3153,9 +3153,10 @@ describe('attachments', () => {
     )
   })
 
-  it('reads a sent blob only by its SHA-256', () => {
+  it('reads a sent blob by its SHA-256 and prepared commands by session id', () => {
     const hash = 'ab'.repeat(32)
     expect(posix['sessions.blob']({ sessionId: 's', hash })).toEqual({ sessionId: 's', hash })
+    expect(posix['sessions.preparedCommands']({ sessionId: 's' })).toEqual({ sessionId: 's' })
     rejects(() => posix['sessions.blob']({ sessionId: 's', hash: '../../etc/passwd' }))
     rejects(() => posix['sessions.blob']({ sessionId: 's', hash: hash.toUpperCase() }))
     rejects(() => posix['sessions.blob']({ hash }))

@@ -151,18 +151,15 @@ function ExtensionProfileRow({
         }
         name={
           <span className="k-ext-row-title">
-            <span className="truncate" title={label}>
-              {label}
-            </span>
+            <span title={label}>{label}</span>
             {inst.isDefault && (
               <span className="k-ext-pill-badge">{t('browser.engine.defaultExternalTarget')}</span>
             )}
           </span>
         }
       >
-        <ItemLine>
+        <ItemLine wrap>
           <span className="k-ext-inline-meta">
-            <span className="k-ext-dot" data-live="true" />
             <span>
               {inst.activeTabs > 0
                 ? t('browser.engine.extensionConnectedMeta', {
@@ -263,7 +260,7 @@ function ExtensionDownloadRow({
         }
         name={
           <span className="k-ext-row-title">
-            <span className="truncate">{t('browser.engine.extensionDownloadTitle')}</span>
+            <span>{t('browser.engine.extensionDownloadTitle')}</span>
             {hasUpdate && updateVersion ? (
               <span className="k-ext-pill-badge k-ext-pill-badge--mono">v{updateVersion}</span>
             ) : variant === 'connected' && upToDateVersion ? (
@@ -274,7 +271,7 @@ function ExtensionDownloadRow({
           </span>
         }
       >
-        <ItemLine>{hint}</ItemLine>
+        <ItemLine wrap>{hint}</ItemLine>
       </Thing>
       <div className="k-ext-step__acts">
         <LinkButton href={docsUrl} variant="ghost" icon={<Icon icon={BookOpen01Icon} size={14} />}>
@@ -490,7 +487,7 @@ export function BrowserExternalConnectionRow() {
                   : t('browser.engine.nativeHostMissing')
               }
             >
-              <ItemLine>{t('browser.engine.extensionNotConnected')}</ItemLine>
+              <ItemLine wrap>{t('browser.engine.extensionNotConnected')}</ItemLine>
             </Thing>
             <div className="k-ext-step__acts">
               {!status?.nativeHostRegistered ? (
@@ -607,9 +604,8 @@ export function BrowserExternalConnectionRow() {
               mark={<BrowserMark browser={toSignInBrowserId(browser.id)} size={20} />}
               name={browser.name}
             >
-              <ItemLine>
+              <ItemLine wrap>
                 <span className="k-ext-inline-meta">
-                  <span className="k-ext-dot" data-live={isLive || undefined} />
                   <span>{subText}</span>
                 </span>
               </ItemLine>
