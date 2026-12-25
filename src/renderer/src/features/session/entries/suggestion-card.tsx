@@ -142,6 +142,7 @@ import {
 } from '../new-session/worktree-repos'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { useSessionView } from '../use-thread'
+import { observeOverviewAnswer, useOverviewAnswerObserver } from './answer-observer'
 import { revealWaiting } from './helpers'
 import { canEditSuggestion, cardIdOf, suggestionFallbackName } from './workflow-tools'
 
@@ -455,6 +456,7 @@ function initialStepModelSelection(
 function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const { t, i18n } = useTranslation('session')
   const root = useRef<HTMLDivElement>(null)
+  const overviewAnswer = useOverviewAnswerObserver()
   const scope = useHostScope()
   const paneId = usePane()?.paneId ?? null
   const summary = useSessionsStore((s) => s.byId[card.sessionId])
@@ -645,18 +647,30 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
               : gitStatus
                 ? { base: currentBase(gitStatus) ?? 'HEAD' }
                 : {}
-      const view = await hostAt(scope.hostId, 'workflows.answerSuggestion', {
-        id: card.id,
-        answer: kind,
-        ...(stepModel?.mode === 'locked' ? { agentId: stepModel.pick.agentId } : {}),
-        ...(options ? { options } : {}),
-        ...(kind === 'start' ? { permissionMode } : {}),
-        ...(stepModel ? { stepModel } : {}),
-        ...(sendBreaker ? { maxRounds: breakerState.maxRounds } : {}),
-        ...(sendBreaker ? { maxDurationMinutes: breakerState.maxDurationMinutes } : {}),
-        ...(worktree !== undefined ? { worktree } : {}),
-        ...(language ? { language } : {}),
-      })
+      const sendSuggestionAnswer = () =>
+        hostAt(scope.hostId, 'workflows.answerSuggestion', {
+          id: card.id,
+          answer: kind,
+          ...(stepModel?.mode === 'locked' ? { agentId: stepModel.pick.agentId } : {}),
+          ...(options ? { options } : {}),
+          ...(kind === 'start' ? { permissionMode } : {}),
+          ...(stepModel ? { stepModel } : {}),
+          ...(sendBreaker ? { maxRounds: breakerState.maxRounds } : {}),
+          ...(sendBreaker ? { maxDurationMinutes: breakerState.maxDurationMinutes } : {}),
+          ...(worktree !== undefined ? { worktree } : {}),
+          ...(language ? { language } : {}),
+        })
+      const view =
+        kind === 'revoke'
+          ? await sendSuggestionAnswer()
+          : await observeOverviewAnswer(overviewAnswer, sendSuggestionAnswer, {
+              hint:
+                kind === 'decline' || kind === 'another' || kind === 'not_save'
+                  ? 'denied'
+                  : 'allowed',
+              isSuccess: (nextView) =>
+                nextView.answer.kind !== 'waiting' && nextView.answer.kind !== 'failed',
+            })
       useSuggestionsStore.getState().receive(view)
     } catch (caught) {
       setError(errorMessage(caught))

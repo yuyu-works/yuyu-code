@@ -23,6 +23,7 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { Markdown } from '../markdown'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { observeOverviewAnswer, useOverviewAnswerObserver } from './answer-observer'
 import { revealWaiting } from './helpers'
 import type { EntryProps } from './basic'
 
@@ -111,6 +112,7 @@ function ReplyCard({
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(entry.body)
   const [busy, setBusy] = useState<'send' | 'keep' | null>(null)
+  const overviewAnswer = useOverviewAnswerObserver()
 
   useEffect(() => {
     revealWaiting(card.current)
@@ -130,7 +132,11 @@ function ReplyCard({
     const focused = containsActiveElement(card.current)
     setBusy(action)
     try {
-      await answer(entry.botId, entry.replyId, action, editing ? draft : undefined)
+      await observeOverviewAnswer(
+        overviewAnswer,
+        () => answer(entry.botId, entry.replyId, action, editing ? draft : undefined),
+        { hint: action === 'keep' ? 'denied' : 'allowed' },
+      )
       if (focused) emitAppEvent({ kind: 'focus-composer' })
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
