@@ -243,4 +243,51 @@ struct NewBotFormPolicyTests {
     let cards = try read("YuyuCode/Bots/BotThreadCards.swift")
     #expect(cards.contains("sourceHostId: model.host.id"))
   }
+
+  @Test func fullGrantConfirmationAppliesOnlyWhenHomeComputerMatchesCapturedAlertHost() throws {
+    let localCommandsComputer = BotGrant.computer(hostId: nil, hostName: "Linux Box", level: .commands)
+    let pendingOnB = NewBotFormPolicy.PendingFullGrantConfirmation(
+      grant: localCommandsComputer,
+      hostId: "host-b"
+    )
+
+    // Home computer switched from B to A while alert was open or awaiting biometrics: MUST ignore.
+    let mismatched = NewBotFormPolicy.applyFullGrantConfirmation(
+      pending: pendingOnB,
+      currentHomeId: "host-a",
+      grants: [localCommandsComputer],
+      verifiedFullGrantIds: []
+    )
+    #expect(!mismatched.applied)
+    #expect(mismatched.grants == [localCommandsComputer])
+    #expect(mismatched.verifiedFullGrantIds.isEmpty)
+
+    // Empty captured hostId: MUST ignore.
+    let emptyHost = NewBotFormPolicy.applyFullGrantConfirmation(
+      pending: NewBotFormPolicy.PendingFullGrantConfirmation(grant: localCommandsComputer, hostId: ""),
+      currentHomeId: "",
+      grants: [localCommandsComputer],
+      verifiedFullGrantIds: []
+    )
+    #expect(!emptyHost.applied)
+    #expect(emptyHost.verifiedFullGrantIds.isEmpty)
+
+    // Matching host B: upgrades grant to .full and marks verified.
+    let matched = NewBotFormPolicy.applyFullGrantConfirmation(
+      pending: pendingOnB,
+      currentHomeId: "host-b",
+      grants: [localCommandsComputer],
+      verifiedFullGrantIds: []
+    )
+    #expect(matched.applied)
+    #expect(matched.grants.contains { $0.id == localCommandsComputer.id && $0.isFullAccess })
+    #expect(matched.verifiedFullGrantIds.contains(localCommandsComputer.id))
+
+    // NewBotPage must record hostId when opening the alert (not on button tap) and call applyFullGrantConfirmation.
+    let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
+    #expect(newBot.contains("PendingFullGrantConfirmation"))
+    #expect(newBot.contains("NewBotFormPolicy.applyFullGrantConfirmation("))
+    #expect(!newBot.contains("let expectedHome = home"))
+    #expect(newBot.contains("app.host(pending.hostId)"))
+  }
 }

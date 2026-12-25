@@ -266,18 +266,21 @@ class NewBotScreenRecompositionTest {
             var latestLookup: BotGrantLookup = BotGrantLookup.EMPTY
 
             setContent {
-                val access = rememberNewBotFullAccessState(
-                    prefillKey = null,
-                    initialGrants = listOf(localCommandsProject, remoteFullComputer),
-                    initialDefaultChatLevel = BotGrantLevel.COMMANDS,
-                )
+                val onSwitchedRef = androidx.compose.runtime.remember { arrayOf<(String) -> Unit>({}) }
                 val home = rememberNewBotHomeSelection(
                     initialHostId = "host-a",
                     hosts = hosts,
-                    onHomeComputerSwitched = { _, _, _, _ ->
-                        access.onHomeComputerSwitched()
+                    onHomeComputerSwitched = { _, toHostId, _, _ ->
+                        onSwitchedRef[0](toHostId)
                     },
                 )
+                val access = rememberNewBotFullAccessState(
+                    prefillKey = null,
+                    currentHostId = home.selectedHostId,
+                    initialGrants = listOf(localCommandsProject, remoteFullComputer),
+                    initialDefaultChatLevel = BotGrantLevel.COMMANDS,
+                )
+                onSwitchedRef[0] = { toHostId -> access.onHomeComputerSwitched(toHostId) }
                 val activeHostState = if (home.selectedHostId == "host-b") hostBState else hostAState
                 latestLookup = BotGrantLookup.from(activeHostState)
                 homeSel = home
@@ -288,11 +291,11 @@ class NewBotScreenRecompositionTest {
             accessSel!!.requestAddGrant(localFullComputer)
             recompose()
             assertEquals("整台电脑 · 办公室 Mac", formatBotGrantDialogTarget(accessSel!!.pendingFullGrant!!, latestLookup))
-            accessSel!!.confirmCurrentPendingGrant()
+            accessSel!!.confirmCurrentPendingGrant("host-a", localFullComputer.id)
             recompose()
             accessSel!!.confirmFullChatLevelPrompt()
             recompose()
-            accessSel!!.confirmFullChatLevelAccess()
+            accessSel!!.confirmFullChatLevelAccess("host-a")
             recompose()
             assertTrue(accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess })
             assertEquals(BotGrantLevel.FULL, accessSel!!.defaultChatLevel)
@@ -336,7 +339,7 @@ class NewBotScreenRecompositionTest {
             // Disconnecting B while still in hosts must keep B, keep grants untouched, and NOT re-prompt.
             accessSel!!.requestAddGrant(localFullComputer)
             recompose()
-            accessSel!!.confirmCurrentPendingGrant()
+            accessSel!!.confirmCurrentPendingGrant("host-b", localFullComputer.id)
             recompose()
             assertTrue(accessSel!!.grants.any { it.isLocalHostGrant() && it.isFullAccess })
 
@@ -416,5 +419,104 @@ class NewBotScreenRecompositionTest {
             val newBotSrc = java.io.File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/NewBotScreen.kt").readText()
             assertTrue("resolveBotChangeOriginAnswer(" in newBotSrc, "NewBotScreen must use resolveBotChangeOriginAnswer")
             assertFalse("h.client.answerBotChange(" in newBotSrc, "NewBotScreen must not send answerBotChange to newly selected h.client")
+        }
+
+    @Test
+    fun `stale full-access confirmation after switching home computer during biometric wait is ignored`() =
+        runCompositionTest { setContent, recompose ->
+            var hosts by mutableStateOf(
+                listOf(
+                    NewBotHostChoice("host-a", "办公室 Mac", online = true),
+                    NewBotHostChoice("host-b", "家里 Linux", online = true),
+                ),
+            )
+            val localFullComputer = BotGrant.Computer(hostId = null, hostName = "家里 Linux", level = BotGrantLevel.FULL)
+            var homeSel: NewBotHomeSelection? = null
+            var accessSel: NewBotFullAccessState? = null
+
+            setContent {
+                val onSwitchedRef = androidx.compose.runtime.remember { arrayOf<(String) -> Unit>({}) }
+                val home = rememberNewBotHomeSelection(
+                    initialHostId = "host-b",
+                    hosts = hosts,
+                    onHomeComputerSwitched = { _, toHostId, _, _ ->
+                        onSwitchedRef[0](toHostId)
+                    },
+                )
+                val access = rememberNewBotFullAccessState(
+                    prefillKey = null,
+                    currentHostId = home.selectedHostId,
+                    initialGrants = emptyList(),
+                    initialDefaultChatLevel = BotGrantLevel.COMMANDS,
+                )
+                onSwitchedRef[0] = { toHostId -> access.onHomeComputerSwitched(toHostId) }
+                homeSel = home
+                accessSel = access
+            }
+
+            assertEquals("host-b", homeSel!!.selectedHostId)
+
+            // 1. Open pending full grant confirmation on host-b and capture dialog target/host before biometric wait.
+            accessSel!!.requestAddGrant(localFullComputer)
+            recompose()
+            val prompt = accessSel!!.pendingFullGrantPrompt
+            assertNotNull(prompt)
+            assertEquals("host-b", prompt!!.hostId)
+            assertEquals(localFullComputer.id, prompt.grant.id)
+
+            // Before biometrics finishes, host-b disappears and home switches to host-a.
+            hosts = listOf(NewBotHostChoice("host-a", "办公室 Mac", online = true))
+            recompose()
+            assertEquals("host-a", homeSel!!.selectedHostId)
+
+            // Biometrics returns true for the stale host-b prompt -> MUST NOT grant Full access on host-a!
+            accessSel!!.confirmCurrentPendingGrant(expectedHostId = prompt.hostId, expectedGrantId = prompt.grant.id)
+            recompose()
+            assertFalse(
+                accessSel!!.grants.any { it.isFullAccess },
+                "stale grant confirmation for host-b must not apply after switching to host-a",
+            )
+
+            // Also test wrong grantId on matching host-a is ignored.
+            val promptOnA = accessSel!!.pendingFullGrantPrompt
+            assertNotNull(promptOnA)
+            assertEquals("host-a", promptOnA!!.hostId)
+            accessSel!!.confirmCurrentPendingGrant(expectedHostId = "host-a", expectedGrantId = "computer:other")
+            recompose()
+            assertFalse(accessSel!!.grants.any { it.isFullAccess }, "mismatched grantId must not apply")
+
+            // Matching host-a + grantId applies cleanly.
+            accessSel!!.confirmCurrentPendingGrant(expectedHostId = promptOnA.hostId, expectedGrantId = promptOnA.grant.id)
+            recompose()
+            assertTrue(accessSel!!.grants.any { it.id == localFullComputer.id && it.isFullAccess })
+
+            // 2. Open Full chat level prompt on host-a, then switch to host-c before biometric wait finishes.
+            hosts = listOf(
+                NewBotHostChoice("host-a", "办公室 Mac", online = true),
+                NewBotHostChoice("host-c", "机房 Mac mini", online = true),
+            )
+            recompose()
+            accessSel!!.confirmFullChatLevelPrompt()
+            recompose()
+            val chatPromptHostId = accessSel!!.confirmFullChatLevelHostId
+            assertEquals("host-a", chatPromptHostId)
+
+            homeSel!!.selectHost("host-c", "机房 Mac mini")
+            recompose()
+            assertEquals("host-c", homeSel!!.selectedHostId)
+
+            // Stale chat-level confirmation for host-a MUST be ignored on host-c.
+            accessSel!!.confirmFullChatLevelAccess(expectedHostId = chatPromptHostId)
+            recompose()
+            assertEquals(
+                BotGrantLevel.COMMANDS,
+                accessSel!!.defaultChatLevel,
+                "stale Full chat-level confirmation for host-a must not apply to host-c",
+            )
+
+            // Verify NewBotScreen passes captured prompt host/grant into both confirm calls.
+            val newBotSrc = java.io.File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/NewBotScreen.kt").readText()
+            assertTrue("confirmFullChatLevelAccess(expectedHostId)" in newBotSrc)
+            assertTrue("confirmCurrentPendingGrant(expectedHostId, expectedGrantId)" in newBotSrc)
         }
 }

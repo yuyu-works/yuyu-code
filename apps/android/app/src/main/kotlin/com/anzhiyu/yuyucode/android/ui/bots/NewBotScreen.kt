@@ -122,27 +122,32 @@ fun NewBotScreen(
     var handle by remember(prefill) { mutableStateOf(prefill?.handle.orEmpty()) }
     var description by remember(prefill) { mutableStateOf(prefill?.description.orEmpty()) }
     var roleMarkdown by remember(prefill) { mutableStateOf(prefill?.roleMarkdown.orEmpty()) }
-    val accessState = rememberNewBotFullAccessState(
-        prefillKey = prefill,
-        initialGrants = prefill?.grants.orEmpty(),
-        initialDefaultChatLevel = prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS,
-    )
-    val grants = accessState.grants
-    val defaultChatLevel = accessState.defaultChatLevel
     var limits by remember { mutableStateOf(BotLimits.STANDARD) }
     var model by remember(prefill) { mutableStateOf(prefill?.model.orEmpty()) }
     var effort by remember(prefill) { mutableStateOf(prefill?.effort.orEmpty()) }
+    var addResourceOpen by remember { mutableStateOf(false) }
+    val accessSwitchRef = remember { arrayOf<(String) -> Unit>({}) }
 
     val homeSelection = rememberNewBotHomeSelection(
         initialHostId = initialHostId,
         hosts = hostChoices,
-        onHomeComputerSwitched = { _, _, _, _ ->
+        onHomeComputerSwitched = { _, toHostId, _, _ ->
             model = ""
             effort = ""
-            accessState.onHomeComputerSwitched()
+            addResourceOpen = false
+            accessSwitchRef[0](toHostId)
         },
     )
     val selectedHostId = homeSelection.selectedHostId
+    val accessState = rememberNewBotFullAccessState(
+        prefillKey = prefill,
+        currentHostId = selectedHostId,
+        initialGrants = prefill?.grants.orEmpty(),
+        initialDefaultChatLevel = prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS,
+    )
+    accessSwitchRef[0] = { toHostId -> accessState.onHomeComputerSwitched(toHostId) }
+    val grants = accessState.grants
+    val defaultChatLevel = accessState.defaultChatLevel
     val host: HostModel? = remember(appState.hosts, selectedHostId) {
         selectedHostId?.let { app.hostById(it) }
     }
@@ -186,7 +191,6 @@ fun NewBotScreen(
     var modelMenuOpen by remember { mutableStateOf(false) }
     var levelMenuOpen by remember { mutableStateOf(false) }
     var avatarPickerOpen by remember { mutableStateOf(false) }
-    var addResourceOpen by remember { mutableStateOf(false) }
 
     var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -825,23 +829,24 @@ fun NewBotScreen(
     }
 
     if (addResourceOpen && host != null) {
+        val sheetHostId = host.id
         BotAddResourceSheet(
             host = host,
             existingGrants = grants,
             onAdd = { added ->
                 addResourceOpen = false
                 if (added.isFullAccess) {
-                    accessState.requestAddGrant(added)
+                    accessState.requestAddGrant(added, expectedHostId = sheetHostId)
                 } else if (added is BotGrant.Ssh &&
                     added.level == BotSshGrantLevel.EXEC &&
                     (grants.firstOrNull { it.id == added.id } as? BotGrant.Ssh)?.level != BotSshGrantLevel.EXEC
                 ) {
                     scope.launch {
                         if (!app.lock.mayChooseFullAccess()) return@launch
-                        accessState.requestAddGrant(added)
+                        accessState.requestAddGrant(added, expectedHostId = sheetHostId)
                     }
                 } else {
-                    accessState.requestAddGrant(added)
+                    accessState.requestAddGrant(added, expectedHostId = sheetHostId)
                 }
             },
             onDismiss = { addResourceOpen = false },
@@ -849,16 +854,17 @@ fun NewBotScreen(
     }
 
     if (accessState.confirmFullChatLevel) {
-        val currentHostName = hostState?.name?.takeIf { it.isNotBlank() }
-            ?: host?.knownHost?.name?.takeIf { it.isNotBlank() }
-            ?: host?.id.orEmpty()
+        val promptHostId = accessState.confirmFullChatLevelHostId
+        val promptHostName = allHostPairs.firstOrNull { it.first.id == promptHostId }?.let { (candidate, st) ->
+            st.name.takeIf { it.isNotBlank() } ?: candidate.knownHost.name.takeIf { it.isNotBlank() } ?: candidate.id
+        } ?: promptHostId.orEmpty()
         AlertDialog(
             onDismissRequest = { accessState.dismissFullChatLevel() },
             containerColor = colors.card,
             title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
             text = {
                 Text(
-                    text = YuyuNewBotText.fullChatLevelConfirmation(currentHostName),
+                    text = YuyuNewBotText.fullChatLevelConfirmation(promptHostName),
                     style = YuyuType.body,
                     color = colors.ink2,
                 )
@@ -871,9 +877,10 @@ fun NewBotScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val expectedHostId = promptHostId
                         scope.launch {
                             if (!app.lock.mayChooseFullAccess()) return@launch
-                            accessState.confirmFullChatLevelAccess()
+                            accessState.confirmFullChatLevelAccess(expectedHostId)
                         }
                     },
                 ) {
@@ -883,7 +890,12 @@ fun NewBotScreen(
         )
     }
 
-    accessState.pendingFullGrant?.let { target ->
+    accessState.pendingFullGrantPrompt?.let { pending ->
+        val target = pending.grant
+        val promptHostState = allHostPairs.firstOrNull { it.first.id == pending.hostId }?.second
+        val promptLookup = remember(promptHostState, appState.hosts) {
+            BotGrantLookup.from(promptHostState, appState.hosts)
+        }
         val botLabel = visibleRequestSingleLine(name.trim().ifBlank { YuyuStrings.t("Bot") })
         AlertDialog(
             onDismissRequest = { accessState.dismissCurrentPendingGrant() },
@@ -894,7 +906,7 @@ fun NewBotScreen(
                     text = YuyuStrings.tf(
                         "%@ will be able to edit files and run commands in “%@” without asking for confirmation each step.",
                         botLabel,
-                        formatBotGrantDialogTarget(target, grantLookup),
+                        formatBotGrantDialogTarget(target, promptLookup),
                     ),
                     style = YuyuType.body,
                     color = colors.ink2,
@@ -908,9 +920,11 @@ fun NewBotScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val expectedHostId = pending.hostId
+                        val expectedGrantId = pending.grant.id
                         scope.launch {
                             if (!app.lock.mayChooseFullAccess()) return@launch
-                            accessState.confirmCurrentPendingGrant()
+                            accessState.confirmCurrentPendingGrant(expectedHostId, expectedGrantId)
                         }
                     },
                 ) {

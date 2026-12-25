@@ -258,4 +258,56 @@ public enum NewBotFormPolicy {
       createdBotId: sameHost ? createdBotId : nil
     )
   }
+
+  /// Captures both the grant and the active home computer ID at the moment a full-access
+  /// confirmation alert opens, so the displayed target and the confirmed computer always match.
+  public struct PendingFullGrantConfirmation: Hashable, Sendable {
+    public var grant: BotGrant
+    public var hostId: String
+
+    public init(grant: BotGrant, hostId: String) {
+      self.grant = grant
+      self.hostId = hostId
+    }
+  }
+
+  public struct FullGrantConfirmationResult: Hashable, Sendable {
+    public var grants: [BotGrant]
+    public var verifiedFullGrantIds: Set<String>
+    public var applied: Bool
+
+    public init(
+      grants: [BotGrant],
+      verifiedFullGrantIds: Set<String>,
+      applied: Bool
+    ) {
+      self.grants = grants
+      self.verifiedFullGrantIds = verifiedFullGrantIds
+      self.applied = applied
+    }
+  }
+
+  /// Applies a full-access confirmation only when `currentHomeId` still matches `pending.hostId`.
+  public static func applyFullGrantConfirmation(
+    pending: PendingFullGrantConfirmation,
+    currentHomeId: String,
+    grants: [BotGrant],
+    verifiedFullGrantIds: Set<String>
+  ) -> FullGrantConfirmationResult {
+    guard !pending.hostId.isEmpty, pending.hostId == currentHomeId else {
+      return FullGrantConfirmationResult(
+        grants: grants,
+        verifiedFullGrantIds: verifiedFullGrantIds,
+        applied: false
+      )
+    }
+    let confirmed = pending.grant.withLevel(.full)
+    var nextVerified = verifiedFullGrantIds
+    nextVerified.insert(confirmed.id)
+    return FullGrantConfirmationResult(
+      grants: BotGrant.merging(grants, with: [confirmed]),
+      verifiedFullGrantIds: nextVerified,
+      applied: true
+    )
+  }
 }

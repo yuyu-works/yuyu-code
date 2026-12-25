@@ -24,8 +24,8 @@ struct NewBotPage: View {
   @State private var picking = false
   @State private var writing = false
   @State private var adding = false
-  @State private var full: BotGrant?
-  @State private var queuedFullGrants: [BotGrant] = []
+  @State private var full: NewBotFormPolicy.PendingFullGrantConfirmation?
+  @State private var queuedFullGrants: [NewBotFormPolicy.PendingFullGrantConfirmation] = []
   @State private var verifiedFullGrantIds: Set<String> = []
   @State private var creating = false
   @State private var failure: String?
@@ -166,7 +166,9 @@ struct NewBotPage: View {
     }
     .drawer(isPresented: $adding) {
       if let host {
+        let drawerHostId = host.id
         BotAddPlacesDrawer(host: host, name: trimmedName, existing: grants) { added in
+          guard home == drawerHostId else { return }
           verifiedFullGrantIds.formUnion(added.filter(\.isFullAccess).map(\.id))
           grants = BotGrant.merging(grants, with: added)
         }
@@ -202,22 +204,26 @@ struct NewBotPage: View {
         }
       ),
       presenting: full
-    ) { grant in
+    ) { pending in
       Button("Give full access", role: .destructive) {
-        let expectedHome = home
         Task {
           guard await AppLock.mayChooseFullAccess() else { return }
-          guard home == expectedHome else { return }
-          let confirmed = grant.withLevel(.full)
-          verifiedFullGrantIds.insert(confirmed.id)
-          grants = BotGrant.merging(grants, with: [confirmed])
+          let result = NewBotFormPolicy.applyFullGrantConfirmation(
+            pending: pending,
+            currentHomeId: home,
+            grants: grants,
+            verifiedFullGrantIds: verifiedFullGrantIds
+          )
+          grants = result.grants
+          verifiedFullGrantIds = result.verifiedFullGrantIds
         }
       }
       Button("Cancel", role: .cancel) {}
-    } message: { grant in
+    } message: { pending in
+      let targetHost = app.host(pending.hostId)
       let placeName =
-        host.map { BotPlaces.dialogTarget(grant, on: $0, app: app) }
-        ?? VisibleText.singleLine(grant.displayName)
+        targetHost.map { BotPlaces.dialogTarget(pending.grant, on: $0, app: app) }
+        ?? VisibleText.singleLine(pending.grant.displayName)
       Text(
         "\(trimmedName.isEmpty ? String(localized: "It") : trimmedName) then edits files and runs commands in \(placeName) without asking."
       )
@@ -343,9 +349,10 @@ struct NewBotPage: View {
     home = nextId
     lastHomeName = nextName
     homeSwitchedNotice = automatic ? notice : nil
+    adding = false
     model = nil
     effort = nil
-    let activePending = full.map { [$0] + queuedFullGrants } ?? queuedFullGrants
+    let activePending = full.map { [$0.grant] + queuedFullGrants.map(\.grant) } ?? queuedFullGrants.map(\.grant)
     let switched = NewBotFormPolicy.switchHomeGrants(
       grants: grants,
       pendingFullGrants: activePending,
@@ -354,7 +361,9 @@ struct NewBotPage: View {
     grants = switched.grants
     verifiedFullGrantIds = switched.verifiedFullGrantIds
     full = nil
-    queuedFullGrants = switched.pendingFullGrants
+    queuedFullGrants = switched.pendingFullGrants.map {
+      NewBotFormPolicy.PendingFullGrantConfirmation(grant: $0, hostId: nextId)
+    }
     advanceFullAlertQueue()
     reconcileAgent()
   }
@@ -362,7 +371,12 @@ struct NewBotPage: View {
   private func advanceFullAlertQueue() {
     guard full == nil, !queuedFullGrants.isEmpty else { return }
     let next = queuedFullGrants.removeFirst()
+    guard next.hostId == home else {
+      advanceFullAlertQueue()
+      return
+    }
     Task { @MainActor in
+      guard next.hostId == home else { return }
       if full == nil {
         full = next
       } else {
@@ -469,7 +483,9 @@ struct NewBotPage: View {
             BotGrantLevel.allCases.map { next in
               .row(BotV2Labels.grantLevelTitle(next), on: next == level) {
                 if next == .full {
-                  if level != .full { full = grant }
+                  if level != .full {
+                    full = NewBotFormPolicy.PendingFullGrantConfirmation(grant: grant, hostId: host.id)
+                  }
                 } else if let index = grants.firstIndex(where: { $0.id == grant.id }) {
                   verifiedFullGrantIds.remove(grant.id)
                   grants[index] = grant.withLevel(next)
