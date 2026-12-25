@@ -74,11 +74,12 @@ struct LargeFileDiffTests {
   }
 
   @Test func decodesAndResolvesTooLargeReasonsWithoutPatch() throws {
-    for (wire, expected): (String, FileDiffTooLargeReason) in [
+    let cases: [(String, FileDiffTooLargeReason)] = [
       ("diff-too-large", .diffTooLarge),
       ("long-lines", .longLines),
       ("file-too-large", .fileTooLarge),
-    ] {
+    ]
+    for (wire, expected) in cases {
       let json = try JSONSerialization.data(withJSONObject: [
         "path": "huge.json",
         "oldText": NSNull(),

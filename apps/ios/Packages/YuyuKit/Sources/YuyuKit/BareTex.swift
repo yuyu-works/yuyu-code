@@ -208,7 +208,7 @@ public enum BareTex {
     "ulcorner", "urcorner", "llcorner", "lrcorner", "arrowvert", "Arrowvert", "bracevert",
   ]
 
-  private enum HtmlBlockKind: Equatable, Sendable {
+  fileprivate enum HtmlBlockKind: Equatable, Sendable {
     case comment, pre, script, style
   }
 
@@ -816,7 +816,7 @@ public enum BareTex {
       view = view.dropLast()
       if view.last == "\r" { view = view.dropLast() }
     }
-    return String(Substring(view))
+    return String(view)
   }
 
   private static func wrapDisplayMath(_ paragraphText: String) -> String {
@@ -827,10 +827,10 @@ public enum BareTex {
       let beforeLF = scalars.dropLast()
       if beforeLF.last == "\r" {
         trailing = "\r\n"
-        body = String(Substring(beforeLF.dropLast()))
+        body = String(beforeLF.dropLast())
       } else {
         trailing = "\n"
-        body = String(Substring(beforeLF))
+        body = String(beforeLF)
       }
     } else {
       trailing = ""
