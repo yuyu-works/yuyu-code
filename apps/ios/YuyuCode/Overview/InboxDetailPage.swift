@@ -287,7 +287,9 @@ struct InboxDetailPage: View {
     let lastMsg = item.sessionId.flatMap {
       asks.lastAgentMessage(item.host, $0) ?? app.overview.reply(hostId: item.host.id, sessionId: $0)
     }
-    let prose = (lastMsg?.isEmpty == false ? lastMsg : nil) ?? tool.description
+    let lastMessage = lastMsg?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? lastMsg : nil
+    let reason = tool.permissionReason
+    let prose = lastMessage ?? reason
     let destructive = tool.effectivePermissionRisk == .destructive
     let words = Group {
       if let prose, !prose.isEmpty {
@@ -328,11 +330,14 @@ struct InboxDetailPage: View {
           .background(Palette.card)
           .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
           .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+        if lastMessage != nil, let reason {
+          RequestWhy(text: Text(verbatim: reason), lines: nil)
+        }
       }
       .padding(.horizontal, 16)
     } else {
       let rows = permissionFacts(
-        tool: tool, folder: item.folder, destructive: destructive, proseUsedDescription: lastMsg == nil)
+        tool: tool, folder: item.folder, destructive: destructive, proseUsedDescription: lastMessage == nil)
       InboxFactsCard(rows: rows)
         .padding(.horizontal, 16)
     }
@@ -391,7 +396,7 @@ struct InboxDetailPage: View {
       )
     }
     if destructive {
-      if !proseUsedDescription, let impact = tool.description, !impact.isEmpty {
+      if !proseUsedDescription, let impact = tool.permissionReason {
         rows.append(
           InboxFactRowData(
             id: "loses",
@@ -402,7 +407,7 @@ struct InboxDetailPage: View {
           )
         )
       }
-    } else if !proseUsedDescription, let desc = tool.description, !desc.isEmpty {
+    } else if !proseUsedDescription, let desc = tool.permissionReason {
       rows.append(
         InboxFactRowData(
           id: "why",
@@ -875,7 +880,7 @@ struct InboxDetailPage: View {
             taskTitle: item.name(in: app),
             projectName: projectName,
             branch: summary?.branch,
-            context: tool.description,
+            context: tool.permissionReason,
             tagLabel: tag.label,
             tagTone: tag.tone,
             outcomeLabel: outcomeLabel,
