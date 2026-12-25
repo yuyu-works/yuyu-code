@@ -363,7 +363,7 @@ export function HarnessListItem({ status }: { status: AgentStatus }) {
       }
       right={<HarnessState status={status} />}
     >
-      {summary && <ItemLine>{summary}</ItemLine>}
+      {summary && <ItemLine wrap>{summary}</ItemLine>}
     </ItemRow>
   )
 }

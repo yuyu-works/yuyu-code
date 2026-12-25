@@ -45,6 +45,7 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
   }
 
   const urlInput = useRef<HTMLInputElement>(null)
+  const urlErrorId = useId()
   const noteId = useId()
   const bypassNoteId = useId()
   const shownMode = displayedAgentProxyMode(agentProxy, draft)
@@ -74,14 +75,14 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
 
   const openGlobalProxy = () => openSettingsRow('advanced', null, 'proxy')
 
-  const customNoteKey =
+  const urlErrorKey =
     notice.kind === 'custom-socks-credentials'
       ? 'agents.proxy.socksCredentials'
       : notice.kind === 'custom-invalid'
         ? 'agents.proxy.invalid'
-        : notice.kind === 'custom-draft'
-          ? 'agents.proxy.draftNote'
-          : 'agents.proxy.customActiveNote'
+        : null
+  const customNoteKey =
+    agentProxy.mode !== 'custom' ? 'agents.proxy.draftNote' : 'agents.proxy.customActiveNote'
 
   return (
     <RowShell id="proxy">
@@ -141,7 +142,7 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                 placeholder="http://proxy.example.com:8080"
                 spellCheck={false}
                 aria-invalid={invalid || undefined}
-                aria-describedby={noteId}
+                aria-describedby={urlErrorKey ? urlErrorId : noteId}
                 onChange={(e) =>
                   setDraft((current) => updateAgentProxyUrl(current, e.target.value))
                 }
@@ -150,6 +151,15 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                 className="k-input--wide"
               />
             </label>
+            {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
+            <p
+              id={urlErrorId}
+              role="status"
+              className="k-subnote"
+              data-invalid={invalid || undefined}
+            >
+              {urlErrorKey && t(urlErrorKey)}
+            </p>
             <label className="k-subrow">
               <span className="ui-sg-label">
                 <b>{t('agents.proxy.noProxyFor')}</b>
@@ -175,7 +185,7 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
               disabled={!draft.url.trim() || invalid}
               resetKey={`agent:${status.id}:${draft.url.trim()}`}
             />
-            <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
+            <p id={noteId} role="status" className="k-subnote">
               {t(customNoteKey)}
             </p>
           </div>
