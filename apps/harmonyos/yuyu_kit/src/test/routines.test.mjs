@@ -422,6 +422,8 @@ test('RoutineChangeEntry decodes readRoots and hold.outside and gates folded pro
     textSizeIndex: 2,
     reduceMotion: false,
     agentDisplayName: (_h, a) => a,
+    formatModelChoiceLabel: (_h, a, model) => kit.formatModelChoiceLabel(a, model, [], []),
+    formatEffortChoiceLabel: (_h, a, model, effort) => kit.formatEffortChoiceLabel(a, model, effort, [], []),
     answerRoutineChange: async (sid, eid, decision) => {
       answers.push({ sid, eid, decision });
     },

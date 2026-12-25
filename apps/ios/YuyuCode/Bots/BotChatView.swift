@@ -1196,6 +1196,20 @@ struct BotChatView: View {
     let agentId = firstAgentId(for: bot)
     let options = firstOptions(for: bot)
     let modeOption = options.first { $0.category == .mode }
+    let activeModelValue = activeBotModel(for: bot).model
+    let decodedActiveModel = activeModelValue.flatMap {
+      AgentProviderRouting.decodeProviderModelChoice($0)
+    }
+    let activeProviderName = decodedActiveModel.flatMap {
+      host.provider(id: $0.providerId)?.name
+    }
+    let activeModelOverride = decodedActiveModel != nil
+      ? host.formatModelChoiceLabel(
+        agentId: agentId,
+        model: activeModelValue,
+        includeProvider: false
+      )
+      : nil
 
     // No row under the box: the header already says where the Bot is and what it does.
     return ComposerTray(dimmed: !connected, folded: true) {
@@ -1320,7 +1334,9 @@ struct BotChatView: View {
                 agentId: agentId,
                 options: options,
                 fallback: host.agentName(agentId),
-                online: connected
+                online: connected,
+                providerName: activeProviderName,
+                modelOverride: activeModelOverride
               )
             }
             .buttonStyle(ComposerChipStyle(open: choosingFirstModel, inset: 10))
@@ -1335,7 +1351,14 @@ struct BotChatView: View {
             }
             .disabled(!connected)
             .opacity(connected ? 1 : 0.38)
-            .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: host.agentName(agentId)))
+            .accessibilityLabel(
+              ComposerOptions.modelLabel(
+                options,
+                fallback: host.agentName(agentId),
+                providerName: activeProviderName,
+                modelOverride: activeModelOverride
+              )
+            )
 
             VoiceMicButton(enabled: connected && !sendingFirst, compactHitArea: true) {
               firstFocused = false
@@ -1414,7 +1437,7 @@ struct BotChatView: View {
     let selectedModel =
       active.model.flatMap { $0.isEmpty ? nil : $0 }
       ?? modelOption?.stringValue
-    let effortOption = entry.effortOption(for: selectedModel)
+    let effortOption = host.selectableEffortOption(agentId: active.agentId, model: selectedModel)
     if let effort = active.effort, !effort.isEmpty, let effortOption {
       picks[effortOption.id] = .string(effort)
       if let baseEffort = entry.config.first(where: { $0.category == .thoughtLevel && !$0.isBoolean }) {
@@ -1460,7 +1483,7 @@ struct BotChatView: View {
     case .model:
       guard active.model != stringValue else { return }
       let entry = host.agentOptions.first { $0.agentId == active.agentId }
-      let nextEffortOption = entry?.effortOption(for: stringValue)
+      let nextEffortOption = host.selectableEffortOption(agentId: active.agentId, model: stringValue)
       let keepEffort: Bool
       if entry?.hasNoLevels(for: stringValue) == true {
         // 目标模型已知不支持思考等级，切模型时同步清空原 effort 配置。

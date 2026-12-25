@@ -418,6 +418,7 @@ export interface SessionSummary {
   canRetryBotWorkWithAgent?: boolean;
   botWorkBackup?: BotWorkBackup;
   archivedAt?: number;
+  prepared?: boolean;
   mcpChanged?: string[];
   provider?: SessionProviderView | null;
   pendingProvider?: PendingSessionProvider | null;
@@ -431,6 +432,7 @@ export interface DiffLine {
   oldLine?: number;
   newLine?: number;
   text: string;
+  noNewline?: boolean;
 }
 
 export interface DiffFile {
@@ -1049,6 +1051,7 @@ export interface SessionThread {
   queuedMessages: QueuedMessage[];
   suggestion?: string;
   status?: SessionStatus;
+  updatedAt?: number;
   waitingBackground?: boolean;
   /** The turns that ended though the agent returned nothing. */
   emptyReplies?: EmptyReply[];

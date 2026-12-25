@@ -170,15 +170,24 @@ struct BotJobDrawer: View {
   }
 
   private func models(_ agentId: String, on target: BotHostTarget) -> [ConfigOption.Choice] {
-    known(target)?.agentOptions.first { $0.agentId == agentId }?.config
-      .first { $0.category == .model && !$0.isBoolean }?.choices ?? []
+    known(target)?.modelPickerChoices(
+      for: agentId,
+      currentModel: agent == agentId ? model : nil
+    ) ?? []
   }
 
   private func agentName(on target: BotHostTarget) -> String {
     guard let agent else { return BotDisplay.modelDisplayName(for: live, on: host) }
     let name = known(target)?.agentName(agent) ?? target.agents.first { $0.id == agent }?.name ?? agent
     guard let model else { return name }
-    return models(agent, on: target).first { $0.value == model }?.name ?? model
+    return known(target)?.formatModelChoiceLabel(agentId: agent, model: model)
+      ?? AgentProviderRouting.formatModelChoiceLabel(
+        agentId: agent,
+        rawValue: model,
+        agentOptions: [],
+        providers: host.providers
+      )
+      ?? model
   }
 
   private func agents(on target: BotHostTarget) -> [PopItem] {

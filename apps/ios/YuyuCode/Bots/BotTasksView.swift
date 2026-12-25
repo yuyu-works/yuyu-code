@@ -1184,7 +1184,9 @@ struct BotTaskDetailView: View {
   }
 
   private func whoDescription(_ req: BotRequest) -> String {
-    let agent = req.model ?? host.agentName(req.agentId)
+    let agent =
+      host.formatModelChoiceLabel(agentId: req.agentId, model: req.model)
+      ?? host.agentName(req.agentId)
     if let worked = req.workedMs, worked > 0 {
       return "\(agent) · \(BotV2Labels.durationText(worked))"
     }

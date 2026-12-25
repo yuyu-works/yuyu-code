@@ -208,7 +208,7 @@ struct AgentsPage: View {
     switch model {
     case .small: String(localized: "A small one")
     case .session: String(localized: "The session's")
-    case .pinned(let agentId, let model): models(agentId).first { $0.value == model }?.name ?? model
+    case .pinned(let agentId, let model): host.formatModelChoiceLabel(agentId: agentId, model: model) ?? model
     case .other(let mode): mode
     }
   }

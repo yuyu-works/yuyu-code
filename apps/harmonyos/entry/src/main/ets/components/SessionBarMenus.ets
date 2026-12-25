@@ -6,7 +6,9 @@
 
 import type {
   GitPanelStatus,
+  HostModelProvider,
   HostSummary,
+  ModelChoiceOptionEntry,
   SessionConfig,
   SessionPullRequest,
   SessionSummary,
@@ -16,6 +18,7 @@ import type {
 import {
   canRemoveWorktree,
   canRetrySession,
+  formatModelChoiceLabel,
   goneWorktreeHidesComposer,
   isBooleanOption,
   isSessionRunning,
@@ -145,6 +148,8 @@ export struct SessionBarMenuLayer {
   @Prop parentSession: SessionSummary | undefined = undefined;
   @Prop agentDisplayName: string = '';
   @Prop hostAgents: LiveAgent[] = [];
+  @Prop agentOptions: ModelChoiceOptionEntry[] = [];
+  @Prop providers: HostModelProvider[] = [];
   @Prop viewers: SessionViewer[] = [];
   @Prop gitStatus: GitPanelStatus | undefined = undefined;
   @Prop sessionArtifactsCount: number = 0;
@@ -250,12 +255,21 @@ export struct SessionBarMenuLayer {
   private headerModelName(): string {
     const config = this.thread?.config ?? [];
     const modelOpt = config.find((opt: SessionConfig): boolean => opt.category === 'model' && !isBooleanOption(opt));
+    let rawValue = '';
     if (modelOpt !== undefined) {
-      const value = typeof modelOpt.value === 'string' ? modelOpt.value : '';
-      const choice = modelOpt.choices.find((c): boolean => c.value === value);
-      return choice?.name || value;
+      rawValue = typeof modelOpt.value === 'string' ? modelOpt.value : '';
+      const choice = modelOpt.choices.find((c): boolean => c.value === rawValue);
+      if (choice !== undefined && choice.name.length > 0) return choice.name;
+    } else {
+      rawValue = this.summary?.model ?? '';
     }
-    return this.summary?.model ?? '';
+    if (rawValue.length === 0) return '';
+    return formatModelChoiceLabel(
+      this.headerAgentId(),
+      rawValue,
+      this.agentOptions,
+      this.providers,
+    ) ?? rawValue;
   }
 
   private headerSubtitle(): string {

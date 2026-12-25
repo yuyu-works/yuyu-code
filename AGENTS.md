@@ -39,6 +39,10 @@ Yuyu Code is only a GUI: it implements no agent. It drives Claude Code through t
 - Kettu is licensed under AGPL-3.0 with an additional permission for affectUI ([LICENSE-EXCEPTION](./LICENSE-EXCEPTION)). Others' GPL or AGPL code cannot be reused, since its authors never granted that permission. Ask the maintainer before reusing LGPL or MPL code, or code without a license.
 - When a maintained package already does the job, prefer depending on it over copying it, subject to the dependency rules below.
 
+### Relay node compatibility
+
+- Relay nodes run on operators' own machines and are not expected to upgrade, so existing app features must keep working through a 0.2.2 node. Any new relay capability must fall back cleanly on older nodes instead of requiring operators to update. The `Old relay node (0.2.2)` CI job (`old-node` in `.github/workflows/ci.yml`) guards this contract.
+
 ## Tech stack
 
 Electron 44, electron-vite 6 (Vite 8), React 19, TypeScript 6 in strict mode, Tailwind CSS v4, pnpm 10, electron-builder. TypeScript stays on 6.0 until typescript-eslint supports 7.

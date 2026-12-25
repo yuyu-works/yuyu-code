@@ -18,7 +18,12 @@ import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
 import type { ComputerFacts, OtherComputerItem } from '@shared/marketplace-computers'
 import { summarizeListDescription } from '@shared/marketplace-discover'
-import { partitionNeedsYou, type NeedsYouCandidate } from '@shared/marketplace-installed'
+import {
+  countInstalledTabs,
+  otherInstalledTabs,
+  partitionNeedsYou,
+  type NeedsYouCandidate,
+} from '@shared/marketplace-installed'
 import type { MarketServer } from '@shared/marketplace'
 import { changedCount } from '@shared/mcp-insight'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
@@ -362,7 +367,7 @@ function HostInstalledView({
   checkUpdatesDisabled = false,
   onCheckAllUpdates,
 }: InstalledViewProps) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t, i18n } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const { hasMultipleComputers } = useMarketplaceScopeInfo()
   const chosen = useChosenComputerFacts()
@@ -1037,20 +1042,22 @@ function HostInstalledView({
     [allWorkflows, attentionByKey],
   )
 
-  const hasBuiltInTheme = scope.hostId === null
-  const pluginsTabCount = (installedPlugins ?? []).length + allNativeInstalled.length
-  const mcpTabCount = allKeptServers.length
-  const skillsTabCount = keptSkills.length
-  const workflowsTabCount = allWorkflows.length
-  const themesTabCount = (hasBuiltInTheme ? 1 : 0) + installedThemes.length
-  const avatarsTabCount = installedAvatarPacks.length
-  const headerTotalCount =
-    pluginsTabCount +
-    mcpTabCount +
-    skillsTabCount +
-    workflowsTabCount +
-    themesTabCount +
-    avatarsTabCount
+  const installedCounts = countInstalledTabs({
+    plugins: (installedPlugins ?? []).length,
+    nativePlugins: allNativeInstalled.length,
+    mcp: allKeptServers.length,
+    skills: keptSkills.length,
+    workflows: allWorkflows.length,
+    userThemes: installedThemes.length,
+    avatarPacks: installedAvatarPacks.length,
+  })
+  const pluginsTabCount = installedCounts.plugins
+  const mcpTabCount = installedCounts.mcp
+  const skillsTabCount = installedCounts.skills
+  const workflowsTabCount = installedCounts.workflows
+  const themesTabCount = installedCounts.themes
+  const avatarsTabCount = installedCounts.avatars
+  const headerTotalCount = installedCounts.total
 
   const runBatchUpdates = async (items: readonly UpdateCandidate[], scopeKey: string) => {
     if (updatingScope !== null || items.length === 0) return
@@ -1193,6 +1200,31 @@ function HostInstalledView({
     onSubtabChange(next)
   }
 
+  const tabLabelById = new Map(tabs.map((tab) => [tab.id, tab.label]))
+  const elsewhereTabs = otherInstalledTabs(subtab, installedCounts)
+  const elsewhereSep = i18n.language.toLowerCase().startsWith('zh') ? '、' : ', '
+  const elsewhereNote =
+    elsewhereTabs.length > 0 ? (
+      <p className="mk5-elsewhere">
+        <span>{t('marketplace:v5.installed.elsewhereLead')}</span>{' '}
+        {elsewhereTabs.map((entry, idx) => (
+          <span key={entry.id}>
+            {idx > 0 && <span aria-hidden="true">{elsewhereSep}</span>}
+            <button
+              type="button"
+              className="mk5-elsewhere__link focus-ring"
+              onClick={() => selectTab(entry.id)}
+            >
+              {t('marketplace:v5.installed.elsewhereTab', {
+                label: tabLabelById.get(entry.id) ?? entry.id,
+                count: entry.count,
+              })}
+            </button>
+          </span>
+        ))}
+      </p>
+    ) : null
+
   return (
     <div className="mx-installed">
       <MarketPageHead
@@ -1228,13 +1260,16 @@ function HostInstalledView({
                   title={t('marketplace:installedView.pluginsTab.emptyTitle')}
                   text={t('marketplace:installedView.pluginsTab.emptyBody')}
                   action={
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => setMarketplaceTab('plugins')}
-                    >
-                      {t('marketplace:redesign.empty.browseDiscover')}
-                    </Button>
+                    <div className="mk5-empty-acts">
+                      {elsewhereNote}
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => setMarketplaceTab('plugins')}
+                      >
+                        {t('marketplace:redesign.empty.browseDiscover')}
+                      </Button>
+                    </div>
                   }
                 />
               </div>
@@ -1265,9 +1300,12 @@ function HostInstalledView({
                   title={t('marketplace:installedView.mcpTab.emptyTitle')}
                   text={t('marketplace:installedView.mcpTab.emptyBody')}
                   action={
-                    <Button size="sm" variant="primary" onClick={() => setMarketplaceTab('mcp')}>
-                      {t('marketplace:redesign.empty.browseDiscover')}
-                    </Button>
+                    <div className="mk5-empty-acts">
+                      {elsewhereNote}
+                      <Button size="sm" variant="primary" onClick={() => setMarketplaceTab('mcp')}>
+                        {t('marketplace:redesign.empty.browseDiscover')}
+                      </Button>
+                    </div>
                   }
                 />
               </div>
@@ -1304,6 +1342,7 @@ function HostInstalledView({
               now={skillsNow}
               onOpenDiscover={() => setMarketplaceTab('skills')}
               onOpenImport={() => onOpenImport(scope.hostId)}
+              elsewhereNote={elsewhereNote}
             />
           )}
 
@@ -1314,13 +1353,16 @@ function HostInstalledView({
                   title={t('marketplace:installedView.workflowsTab.emptyTitle')}
                   text={t('marketplace:installedView.workflowsTab.emptyBody')}
                   action={
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => setMarketplaceTab('workflow')}
-                    >
-                      {t('marketplace:redesign.empty.browseDiscover')}
-                    </Button>
+                    <div className="mk5-empty-acts">
+                      {elsewhereNote}
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => setMarketplaceTab('workflow')}
+                      >
+                        {t('marketplace:redesign.empty.browseDiscover')}
+                      </Button>
+                    </div>
                   }
                 />
               </div>
@@ -1339,12 +1381,21 @@ function HostInstalledView({
 
           {subtab === 'themes' &&
             (scope.hostId === null ? (
-              <InstalledThemesSection query={query} />
+              <>
+                {themesTabCount === 0 && elsewhereNote}
+                <InstalledThemesSection query={query} />
+              </>
             ) : (
-              <RemoteInstalledThemesSection themes={installedThemes} query={query} />
+              <RemoteInstalledThemesSection
+                themes={installedThemes}
+                query={query}
+                elsewhereNote={elsewhereNote}
+              />
             ))}
 
-          {subtab === 'avatars' && <InstalledAvatarPacksSection query={query} />}
+          {subtab === 'avatars' && (
+            <InstalledAvatarPacksSection query={query} elsewhereNote={elsewhereNote} />
+          )}
 
           {subtab === 'builtin' && <BuiltinToolsTab />}
         </div>

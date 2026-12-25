@@ -362,6 +362,7 @@ fun ProjectPageScreen(
     val defaultAgentBadge = remember(
         hostState.agents,
         hostState.agentOptions,
+        hostState.providers,
         hostState.defaultAgentId,
         hostState.disabledAgentIds,
     ) {
@@ -375,9 +376,7 @@ fun ProjectPageScreen(
         if (picked != null) {
             val opts = hostState.agentOptions.firstOrNull { it.agentId == picked.id }
             val modelOpt = opts?.config?.firstOrNull { it.category == com.anzhiyu.yuyucode.kit.model.ConfigOption.Category.MODEL }
-            val modelName = modelOpt?.choices
-                ?.firstOrNull { it.value == modelOpt.stringValue }
-                ?.name
+            val modelName = hostState.formatModelChoiceLabel(picked.id, modelOpt?.stringValue)
                 ?: picked.name
             picked.id to modelName
         } else null

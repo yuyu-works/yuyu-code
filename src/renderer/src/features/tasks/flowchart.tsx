@@ -59,6 +59,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useChartMorph, type ChartRect } from './chart-morph'
 import {
@@ -289,12 +290,14 @@ function Canvas({
     }),
     [view.workflow],
   )
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const who = useAgentOptionsStore(
     useShallow((s) =>
       view.workflow.steps.map((step) => {
         const facts = factsOf(view, step.id)
         const effectiveHost = facts.stepHostId ?? hostId
-        return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick), t)
+        const hostProviders = hostProviderStateOf(providersByHost, effectiveHost)?.providers ?? []
+        return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick, hostProviders), t)
       }),
     ),
   )

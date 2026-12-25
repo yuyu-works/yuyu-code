@@ -39,7 +39,8 @@ export function isBooleanOn(option: SessionConfig): boolean {
   return booleanConfigValue(option) === true;
 }
 
-function isDefaultChoice(choice: ConfigChoice): boolean {
+/** Whether the choice is the agent's own Default, which menus with a row for it leave out. */
+export function isDefaultChoice(choice: ConfigChoice): boolean {
   return choice.value.toLowerCase() === 'default' || /^default\b/i.test(choice.name);
 }
 

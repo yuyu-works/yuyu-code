@@ -22,6 +22,7 @@ import { collectAvatarRigAssets } from '@shared/avatar-rig'
 import type { BotAvatarPalette } from '@shared/bots'
 import { isOwnHandle } from '@shared/yuyu/brand'
 import { itemText, type CommunityItem } from '@shared/market-community'
+import { extractMarketErrorDetail, resolveCatalogViewState } from '@shared/marketplace-discover'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Button as UiButton } from '@renderer/components/ui/button'
@@ -34,6 +35,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { DialogNote } from '@renderer/components/ui/dialog-parts'
+import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Mark as BotFigureMark } from '@renderer/features/bots/yuyu/monster'
 import { BotRig } from '@renderer/features/bots/bot-rig'
@@ -46,6 +48,8 @@ import {
 } from '@renderer/stores/avatar-packs'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
+import type { CommunityPages } from '@renderer/stores/marketplace'
+import { CatalogFailedState } from './catalog-failure'
 import { LocalCatalogOffCard } from './catalog-off-card'
 import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
@@ -626,7 +630,13 @@ function AvatarPackDetailDialog({
   )
 }
 
-export function InstalledAvatarPacksSection({ query = '' }: { query?: string }) {
+export function InstalledAvatarPacksSection({
+  query = '',
+  elsewhereNote,
+}: {
+  query?: string
+  elsewhereNote?: ReactNode
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const hKey = avatarPackHostKey(scope.hostId)
@@ -670,10 +680,13 @@ export function InstalledAvatarPacksSection({ query = '' }: { query?: string }) 
   return (
     <section className="mx-igroup">
       {filtered.length === 0 ? (
-        <div className="mx-ap-note">
-          <Icon icon={InformationCircleIcon} size={14} />
-          <span>{t('appearance.emptyInstalled')}</span>
-        </div>
+        <>
+          <div className="mx-ap-note">
+            <Icon icon={InformationCircleIcon} size={14} />
+            <span>{t('appearance.emptyInstalled')}</span>
+          </div>
+          {elsewhereNote}
+        </>
       ) : (
         <div className="mx-ap-grid">
           {filtered.map((pack) => (
@@ -706,6 +719,8 @@ export type AppearanceFilter = 'all' | 'themes' | 'avatars'
 /** Discover › Appearance view with All / Themes / Bot avatars sub-filter bar. */
 export function AppearanceDiscoverView({
   communityAvatarPacks,
+  avatarPackPage,
+  onRetryAvatarPacks,
   themesCount,
   themesCountOpen = false,
   themesContent,
@@ -713,6 +728,8 @@ export function AppearanceDiscoverView({
   onFilterChange,
 }: {
   communityAvatarPacks: CommunityItem[]
+  avatarPackPage?: Pick<CommunityPages, 'items' | 'loading' | 'at' | 'error'> | null
+  onRetryAvatarPacks?: () => Promise<void>
   themesCount: number
   themesCountOpen?: boolean
   themesContent: ReactNode
@@ -748,7 +765,23 @@ export function AppearanceDiscoverView({
     return map
   }, [installedPacks])
 
-  const avatarCount = Math.max(communityAvatarPacks.length, installedPacks.length)
+  const avatarItems = avatarPackPage?.items ?? communityAvatarPacks
+  const avatarLoading =
+    !catalogOff &&
+    avatarPackPage !== undefined &&
+    (!avatarPackPage ||
+      avatarPackPage.loading ||
+      (avatarPackPage.at === 0 && !avatarPackPage.error && avatarItems.length === 0))
+  const avatarViewState = catalogOff
+    ? avatarItems.length > 0
+      ? 'ready'
+      : 'empty'
+    : resolveCatalogViewState({
+        pending: avatarLoading,
+        itemCount: avatarItems.length,
+        errors: [avatarPackPage?.error],
+      })
+  const avatarCount = Math.max(avatarItems.length, installedPacks.length)
   const showAvatars = sub === 'all' || sub === 'avatars'
   const showThemes = sub === 'all' || sub === 'themes'
 
@@ -815,12 +848,12 @@ export function AppearanceDiscoverView({
         <section className="mx-dsec">
           <div className="mx-sechead">
             <h2>{t('appearance.avatarPacksHeading')}</h2>
-            <span className="mx-sechead__n">{avatarCount}</span>
+            {avatarViewState !== 'loading' && <span className="mx-sechead__n">{avatarCount}</span>}
             <span className="mx-sechead__sub">{t('appearance.avatarPacksSub')}</span>
           </div>
-          {communityAvatarPacks.length > 0 ? (
+          {avatarViewState === 'ready' ? (
             <div className="mx-ap-grid">
-              {communityAvatarPacks.map((item) => {
+              {avatarItems.map((item) => {
                 const installed = installedByListing.get(item.id)
                 return (
                   <CommunityAvatarPackCard
@@ -837,6 +870,64 @@ export function AppearanceDiscoverView({
                 )
               })}
             </div>
+          ) : avatarViewState === 'loading' ? (
+            installedPacks.length > 0 ? (
+              <div className="mx-ap-grid">
+                {installedPacks.map((pack) => (
+                  <InstalledAvatarPackCard
+                    key={pack.id}
+                    pack={pack}
+                    usedCount={0}
+                    hostId={scope.hostId}
+                    onOpenDetail={() => setDetailPack(pack)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="mx-ap-grid" aria-busy="true">
+                {Array.from({ length: 2 }, (_, idx) => (
+                  <article key={`ap-skel-${idx}`} className="mx-ap-card" aria-hidden="true">
+                    <div className="mx-ap-card__stage">
+                      <Skeleton
+                        className="k-mkt-skeleton__line"
+                        style={{ width: '100%', height: 64 }}
+                      />
+                    </div>
+                    <div className="mx-ap-card__body">
+                      <Skeleton className="k-mkt-skeleton__name" />
+                      <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )
+          ) : avatarViewState === 'failed' ? (
+            installedPacks.length > 0 ? (
+              <div className="mx-ap-grid">
+                {installedPacks.map((pack) => (
+                  <InstalledAvatarPackCard
+                    key={pack.id}
+                    pack={pack}
+                    usedCount={0}
+                    hostId={scope.hostId}
+                    onOpenDetail={() => setDetailPack(pack)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <CatalogFailedState
+                title={t('appearance.failedTitle')}
+                text={t('catalog.failedText')}
+                detail={extractMarketErrorDetail(avatarPackPage?.error)}
+                onRetry={
+                  onRetryAvatarPacks ??
+                  (() =>
+                    scope.useMarketplaceStore
+                      .getState()
+                      .loadCommunity({ kind: 'avatar-pack' }, true))
+                }
+              />
+            )
           ) : (
             <>
               {catalogOff && <LocalCatalogOffCard />}

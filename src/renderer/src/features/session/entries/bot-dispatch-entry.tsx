@@ -63,7 +63,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   const workSessionId = entry?.sessionId ?? null
   const workHostId = entry ? (entry.targetHostId ?? botHome) : null
   const workSummary = useSessionsStore((s) => (workSessionId ? s.byId[workSessionId] : undefined))
-  const worker = useRequestWorker(entry ?? NO_WORK, entry?.targetHostId ?? null)
+  const worker = useRequestWorker(entry ?? NO_WORK, workHostId)
   const [busy, setBusy] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
 

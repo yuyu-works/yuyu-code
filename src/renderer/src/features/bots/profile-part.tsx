@@ -6,6 +6,8 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { known } from '@renderer/features/theme-components/data'
 import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { BotAvatar, type BotAvatarSize } from './bot-avatar'
 
@@ -46,6 +48,8 @@ export function ProfilePart({
   children: ReactNode
 }) {
   const { t } = useTranslation('bots')
+  const { providers } = useHostModelProviders(hostId)
+  const options = useAgentOptionsStore((s) => optionsOn(s, hostId)[bot.agentId])
   return (
     <ThemePart
       id="bots.profile"
@@ -54,7 +58,7 @@ export function ProfilePart({
           name: bot.name,
           state: state === 'working_on' ? 'working' : state,
           status: t(WORD[state], { count: working }),
-          ...known({ role, model: formatBotModelDisplay(bot.model, []) }),
+          ...known({ role, model: formatBotModelDisplay(bot.model, providers, options) }),
           agent: bot.agentId,
           agentName: agentName(bot.agentId, hostId),
           host: hostName,

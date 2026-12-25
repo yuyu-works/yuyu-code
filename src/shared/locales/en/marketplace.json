@@ -95,7 +95,9 @@
     "emptyTitle": "The catalog is empty",
     "emptyText": "The MCP Registry lists no servers your agents can run right now.",
     "stale": "The MCP Registry couldn’t be reached, so the catalog may be out of date.",
-    "staleSince": "The MCP Registry couldn’t be reached, so this is the catalog from {{ago}}."
+    "staleSince": "The MCP Registry couldn’t be reached, so this is the catalog from {{ago}}.",
+    "discoverFailedTitle": "Couldn’t reach the Marketplace",
+    "failedText": "Check your connection and try again."
   },
   "search": {
     "noneTitle": "Nothing found for “{{query}}”",
@@ -118,7 +120,8 @@
     "resultsSubtitle": "{{total}} across the Marketplace",
     "resultsSubtitleWithInstalled": "{{total}} across the Marketplace · {{installed}} already installed",
     "installedOnlySubtitle": "{{installed}} already installed",
-    "installedHeading": "Installed"
+    "installedHeading": "Installed",
+    "failedTextBrief": "There may still be matches for “{{query}}”. Check your connection and try again."
   },
   "install": {
     "title": "Install {{name}}",
@@ -469,7 +472,20 @@
     "skillRepositories_other": "Couldn’t read {{count}} skill repositories, so some skills may be missing or out of date: {{error}}",
     "harnessPlugins": "Claude Code and Codex plugins are now managed by Claude Code and Codex. The ones you installed keep working there. Kettu plugins work on every agent.",
     "harnessPluginsDismiss": "Got it",
-    "plugins": "Couldn’t read the plugins: {{error}}"
+    "plugins": "Couldn’t read the plugins: {{error}}",
+    "details": "Details",
+    "catalogBrief": "Couldn’t reach the MCP Registry.",
+    "communityBrief": "Couldn’t reach the Kettu Marketplace.",
+    "skillsBrief": "Couldn’t read the skills catalog, so it may be out of date.",
+    "skillsFailedTitle": "Couldn’t read the skills catalog",
+    "skillRepositoryBrief": "Couldn’t read {{repository}}.",
+    "skillRepositoryStaleBrief": "Couldn’t read {{repository}} again, so these may be out of date.",
+    "skillRepositoriesBrief_one": "Couldn’t read {{count}} skill repository, so some skills may be missing or out of date.",
+    "skillRepositoriesBrief_other": "Couldn’t read {{count}} skill repositories, so some skills may be missing or out of date.",
+    "searchBrief": "Couldn’t search the MCP Registry.",
+    "themesBrief": "Couldn’t load Marketplace themes.",
+    "avatarPacksBrief": "Couldn’t load Marketplace Bot avatar packs.",
+    "sourceMcpCatalog": "MCP catalog"
   },
   "empty": {
     "skillsTitle": "No skills to show",
@@ -2093,7 +2109,8 @@
     "signedOut": {
       "title": "Sign in to publish to Kettu Marketplace",
       "text": "Share your plugins, skills, MCP servers, and workflows with everyone or keep them private across your own computers."
-    }
+    },
+    "readFailedBrief": "Couldn’t read what you published."
   },
   "builtin": {
     "line": "Kettu’s own tools for your agents. Turn off whole groups or individual tools to save context, keeping built-in skills and prompts in sync.",
@@ -5068,7 +5085,8 @@
     "appliedToast": "Applied {{avatar}} to {{bot}}.",
     "installFailed": "Could not install avatar pack.",
     "emptyInstalled": "No Bot avatar packs installed yet. Browse Discover > Appearance, or use + to add one from a folder.",
-    "emptyDiscover": "No Marketplace Bot avatar packs published yet. You can still use + to add one from a folder."
+    "emptyDiscover": "No Marketplace Bot avatar packs published yet. You can still use + to add one from a folder.",
+    "failedTitle": "Couldn’t reach Bot avatar packs"
   },
   "rail": {
     "updates": "Updates",
@@ -5729,7 +5747,9 @@
         "unused": "{{avatars}} characters · no Bot uses it yet",
         "goToBot": "Change in Bot settings",
         "changeInBot": "A Bot's avatar is changed in its settings, from its avatar picker."
-      }
+      },
+      "elsewhereLead": "Installed in other tabs:",
+      "elsewhereTab": "{{label}} ({{count}})"
     }
   },
   "githubSource": {

@@ -11,6 +11,7 @@ import path from 'node:path'
 import type { Duplex } from 'node:stream'
 import tls from 'node:tls'
 import type { Platform } from '@shared/platform'
+import { redactCredentialsInText } from '@shared/proxy-text'
 import {
   addressGroups,
   bypassEntries,
@@ -93,10 +94,7 @@ export function redactProxyUrl(proxyUrl: string): string {
   return `${parsed.protocol}//${parsed.host}`
 }
 
-/** Removes any `user:pass@` credentials embedded in arbitrary network error text. */
-export function redactCredentialsInText(text: string): string {
-  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]+@/gi, '$1')
-}
+export { redactCredentialsInText }
 
 /** Whether a normalized proxy URL uses SOCKS5 rather than HTTP/HTTPS CONNECT. */
 export function isSocks5Proxy(proxyUrl: string): boolean {

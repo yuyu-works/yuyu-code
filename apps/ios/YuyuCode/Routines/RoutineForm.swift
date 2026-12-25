@@ -16,7 +16,7 @@ struct RoutineWhereRows: View {
   let options: [RoutineOption]
   let setProject: (String?) -> Void
   let setAgent: (String) -> Void
-  let setOption: (String, String) -> Void
+  let setOptions: ([RoutineOption]) -> Void
 
   var body: some View {
     hostRow
@@ -133,11 +133,42 @@ struct RoutineWhereRows: View {
     }
   }
 
-  /// 按当前选中的模型解析思考等级选项，已观测为无思考等级的模型不展示该菜单。
+  /// 按当前选中的模型解析思考等级选项，服务商模型按服务商元数据解析，无思考等级的模型不展示该菜单。
   private func effortOption(for model: ConfigOption) -> ConfigOption? {
     let selected = chosen(model)
-    return host?.agentOptions.first { $0.agentId == agentId }?.effortOption(
-      for: selected.isEmpty ? nil : selected)
+    return host?.selectableEffortOption(agentId: agentId, model: selected.isEmpty ? nil : selected)
+  }
+
+  private func updatedOptions(setting option: ConfigOption, to value: String) -> [RoutineOption] {
+    var thoughtIds = host?.agentOptions.first(where: { $0.agentId == agentId })?.thoughtLevelIds ?? []
+    if let providerEffId = AgentProviderRouting.effortOptionId(for: agentId) {
+      thoughtIds.insert(providerEffId)
+    }
+    if option.category == .model && !option.isBoolean {
+      let nextEffort = host?.selectableEffortOption(agentId: agentId, model: value.isEmpty ? nil : value)
+      if let nextEffort {
+        thoughtIds.insert(nextEffort.id)
+      }
+      var next = options.filter { existing in
+        if existing.id == option.id { return false }
+        if thoughtIds.contains(existing.id) {
+          guard let nextEffort else { return false }
+          return existing.id == nextEffort.id && nextEffort.takes(existing.value)
+        }
+        return true
+      }
+      next.append(RoutineOption(id: option.id, value: .string(value)))
+      return next
+    }
+    if option.category == .thoughtLevel && !option.isBoolean {
+      thoughtIds.insert(option.id)
+      var next = options.filter { !thoughtIds.contains($0.id) }
+      next.append(RoutineOption(id: option.id, value: .string(value)))
+      return next
+    }
+    var next = options.filter { $0.id != option.id }
+    next.append(RoutineOption(id: option.id, value: .string(value)))
+    return next
   }
 
   private func chosen(_ option: ConfigOption) -> String {
@@ -149,18 +180,52 @@ struct RoutineWhereRows: View {
   private func choiceName(_ option: ConfigOption) -> String {
     let selected = chosen(option)
     if option.category == .thoughtLevel && !option.isBoolean {
-      return option.effortDisplayName(for: selected)
+      let selectedModel = self.option(.model).map(chosen)
+      return host?.formatEffortChoiceLabel(
+        agentId: agentId,
+        model: selectedModel,
+        effort: selected
+      ) ?? option.effortDisplayName(for: selected)
+    }
+    if option.category == .model && !option.isBoolean {
+      return host?.formatModelChoiceLabel(agentId: agentId, model: selected)
+        ?? AgentProviderRouting.formatModelChoiceLabel(
+          agentId: agentId,
+          rawValue: selected,
+          agentOptions: [],
+          providers: []
+        )
+        ?? selected
     }
     return option.choices?.first { $0.value == selected }?.name ?? selected
   }
 
+  private func modelPickerChoices(for option: ConfigOption) -> [ConfigOption.Choice] {
+    host?.modelPickerChoices(for: agentId, currentModel: chosen(option))
+      ?? AgentProviderRouting.modelPickerChoices(
+        listed: option.choices ?? [],
+        currentValue: chosen(option),
+        agentId: agentId,
+        agentOptions: [],
+        providers: []
+      )
+  }
+
   private func choices(_ option: ConfigOption) -> [PopItem] {
     let values: [(name: String, value: String)] =
-      option.category == .thoughtLevel && !option.isBoolean
-      ? option.effortStops.map { ($0.name, $0.value) } : (option.choices ?? []).map { ($0.name, $0.value) }
+      if option.category == .thoughtLevel && !option.isBoolean {
+        option.effortStops.map { ($0.name, $0.value) }
+      } else if option.category == .model && !option.isBoolean {
+        modelPickerChoices(for: option).map { ($0.name, $0.value) }
+      } else {
+        (option.choices ?? []).map { ($0.name, $0.value) }
+      }
     let chosen = chosen(option)
     return values.map { choice in
-      .row(choice.name, on: choice.value == chosen) { setOption(option.id, choice.value) }
+      .row(choice.name, on: choice.value == chosen) {
+        guard choice.value != chosen else { return }
+        setOptions(updatedOptions(setting: option, to: choice.value))
+      }
     }
   }
 

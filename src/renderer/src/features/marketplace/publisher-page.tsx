@@ -20,6 +20,7 @@ import { CommunityDiscoverCard, MarketCardSkeleton } from './market-card'
 import { VerifiedBadge } from './verified-badge'
 import { ListingFrame } from './parts'
 import { usePublishedStore } from './published-hooks'
+import { extractMarketErrorDetail } from '@shared/marketplace-discover'
 import { QuietNote } from './rows'
 
 type PublisherKindFilter = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
@@ -154,6 +155,7 @@ export function PublisherPage({
       {page?.error && (
         <div className="mx-sec">
           <QuietNote
+            detail={extractMarketErrorDetail(page.error)}
             action={
               <Button
                 size="sm"
@@ -165,7 +167,7 @@ export function PublisherPage({
               </Button>
             }
           >
-            {page.error}
+            {t('notes.communityBrief')}
           </QuietNote>
         </div>
       )}

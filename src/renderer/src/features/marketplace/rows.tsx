@@ -21,6 +21,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { installServer } from './actions'
+import { ErrorDetailsDisclosure } from './catalog-failure'
 import { ConnectButton } from './connect'
 import { useConnectFlow, useInstalling, useMatchedServer } from './hooks'
 import { CatalogInstallConfirmation } from './install'
@@ -393,11 +394,22 @@ export function SkeletonSection({ rows, title }: { rows?: number; title?: string
 }
 
 /** A quiet note over the sections, such as an agent whose plugins could not be read. */
-export function QuietNote({ children, action }: { children: ReactNode; action?: ReactNode }) {
+export function QuietNote({
+  children,
+  detail,
+  action,
+}: {
+  children: ReactNode
+  detail?: string | null
+  action?: ReactNode
+}) {
   return (
-    <p className="k-mkt-stale" role="status">
-      <span>{children}</span>
+    <div className="k-mkt-stale" role="status">
+      <div className="k-mkt-stale__main">
+        <span>{children}</span>
+        <ErrorDetailsDisclosure detail={detail} />
+      </div>
       {action}
-    </p>
+    </div>
   )
 }

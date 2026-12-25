@@ -1370,7 +1370,7 @@ export struct SettingsPage {
   private async measureStorage(): Promise<void> {
     const pictures = await deviceCache()?.pictures?.size() ?? 0;
     // Debounced writes still waiting would land after the scan; flush first so sizes are current.
-    deviceCache()?.flush();
+    await deviceCache()?.flushAsync();
     this.storageSizes = {
       sessions: deviceCache()?.size() ?? 0,
       artifacts: folderSize(artifactCacheRoot()) + pictures,
@@ -1410,7 +1410,7 @@ export struct SettingsPage {
         deviceCache()?.removeAll();
         // The app saves again as it reads from the computers, as on iOS.
         this.store.resaveCache();
-        deviceCache()?.flush();
+        await deviceCache()?.flushAsync();
       } else if (part === 'artifacts') {
         removeFolder(artifactCacheRoot());
         await deviceCache()?.pictures?.clearAll();

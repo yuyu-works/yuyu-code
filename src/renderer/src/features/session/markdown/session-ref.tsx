@@ -40,6 +40,7 @@ import { basename } from '@renderer/lib/format'
 import { botHost, sessionHost } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { openBotTask } from '@renderer/stores/bot-panel'
@@ -295,8 +296,9 @@ function RefCard({
         : basename(hostPath(session!.projectPath)))
   const { providers } = useHostModelProviders(hostId)
   const sessionModel = useModelName(session)
-  const model = formatBotModelDisplay(sessionModel ?? request?.model, providers)
   const agentId = session?.agentId ?? request!.agentId
+  const options = useAgentOptionsStore((s) => optionsOn(s, hostId)[agentId])
+  const model = formatBotModelDisplay(sessionModel ?? request?.model, providers, options)
   return (
     <div className="grid gap-1.5">
       <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">

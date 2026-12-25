@@ -1562,6 +1562,7 @@ export interface HostModelProvider {
   keyHeld?: boolean;
   endpoints: ProviderEndpoints;
   models: ProviderModel[];
+  modelsPicked?: boolean;
   followPresetUpdates?: boolean;
   balance?: ProviderBalance;
   status?: ProviderStatusInfo;

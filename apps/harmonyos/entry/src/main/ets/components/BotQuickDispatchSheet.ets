@@ -166,15 +166,16 @@ export struct BotQuickDispatchSheet {
   }
 
   private modelChoices(agentId: string): ConfigChoice[] {
-    const options = (this.store.agentOptionsByHost[this.resolvedModelHostId()] ?? [])
-      .find((o: AgentStartOptions): boolean => o.agentId === agentId);
-    const modelOpt = options?.config.find((c): boolean => c.category === 'model');
-    return modelOpt?.choices ?? [];
+    return this.store.selectableModelChoices(
+      this.resolvedModelHostId(),
+      agentId,
+      agentId === this.customAgentId ? this.customModel : undefined,
+    );
   }
 
-  private resolvedModelName(agentId: string, model: string): string {
-    const found = this.modelChoices(agentId).find((c: ConfigChoice): boolean => c.value === model);
-    return found !== undefined ? found.name : model;
+  private resolvedModelName(agentId: string, model: string, targetHostId?: string): string {
+    const hostId = targetHostId ?? this.resolvedModelHostId();
+    return this.store.formatModelChoiceLabel(hostId, agentId, model) ?? model;
   }
 
   private agentSelectionLabel(): string {
@@ -183,7 +184,7 @@ export struct BotQuickDispatchSheet {
     if (this.customAgentId.length === 0) {
       const agentName = this.store.agentNameForHost(this.hostId, lb.agentId);
       if (lb.model !== undefined && lb.model.length > 0) {
-        const ml = this.resolvedModelName(lb.agentId, lb.model);
+        const ml = this.resolvedModelName(lb.agentId, lb.model, this.hostId);
         return this.lang === 'zh-CN' ? `Bot 默认 (${ml})` : `Bot default (${ml})`;
       }
       return this.lang === 'zh-CN' ? `Bot 默认 (${agentName})` : `Bot default (${agentName})`;

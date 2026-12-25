@@ -122,6 +122,58 @@ export function isSlowWatchedMethod(method: string): boolean {
   return SLOW_WATCHED_METHODS.has(method);
 }
 
+/**
+ * User-awaited reads and lightweight actions that make read-ahead yield without triggering
+ * slow-line detection. Excludes background or event-driven RPCs (tasks.sessions, artifacts.list,
+ * artifacts.comments, git.status, git.changes, sessions.list) so read-ahead is not starved.
+ */
+const READ_AHEAD_YIELD_METHODS: Set<string> = new Set<string>([
+  // Load older history & expand digested tool entry
+  'sessions.page',
+  'sessions.entry',
+  // View full-resolution image / media
+  'sessions.blob',
+  'media.read',
+  // Open and export artifacts / deliverables
+  'artifacts.read',
+  'artifacts.file',
+  'artifacts.versions',
+  'artifacts.openFrame',
+  'artifacts.export',
+  'artifacts.printPdf',
+  'file.read',
+  // View project files and diffs
+  'files.list',
+  'files.read',
+  'files.search',
+  'git.fileDiff',
+  'git.pullRequest',
+  'git.currentPullRequest',
+  // Prepare new session
+  'sessions.prepare',
+  // Retry empty reply
+  'sessions.retryEmpty',
+  // Search
+  'sessions.search',
+  'sessions.find',
+  // Pin & mark unread
+  'sessions.pin',
+  'projects.pin',
+  'tasks.pin',
+  'workflows.pin',
+  'sessions.markUnread',
+  // Task detail
+  'tasks.get',
+  // Run routine now
+  'routines.runNow',
+]);
+
+/** Returns true when an RPC method should make ThreadReadAhead yield without counting as slow-watched. */
+export function isReadAheadYieldMethod(method: string): boolean {
+  if (method === SLOW_PROBE_METHOD) return false;
+  return READ_AHEAD_YIELD_METHODS.has(method);
+}
+
 /** Error raised when a tracked button action exceeds its wait deadline. */
 export class PendingActionTimeoutError extends Error {
   readonly actionKey: string;
@@ -371,6 +423,7 @@ export class SlowLineMonitor {
   private disposed: boolean = false;
   private readonly probe: () => Promise<void>;
   private readonly onSlowChange: (slow: boolean) => void;
+  private readonly onWaitChange: (() => void) | undefined;
   private readonly lookMs: number;
   private readonly pingMs: number;
 
@@ -379,9 +432,11 @@ export class SlowLineMonitor {
     onSlowChange: (slow: boolean) => void,
     lookMs: number = SLOW_LOOK_MS,
     pingMs: number = SLOW_PING_MS,
+    onWaitChange?: () => void,
   ) {
     this.probe = probe;
     this.onSlowChange = onSlowChange;
+    this.onWaitChange = onWaitChange;
     this.lookMs = lookMs;
     this.pingMs = pingMs;
   }
@@ -400,18 +455,27 @@ export class SlowLineMonitor {
       return (): void => {};
     }
     this.waiting += 1;
-    if (this.connected && this.waiting === 1) {
-      this.scheduleLook(this.cycleGen);
+    if (this.waiting === 1) {
+      if (this.connected) {
+        this.scheduleLook(this.cycleGen);
+      }
+      if (!this.disposed && this.onWaitChange !== undefined) {
+        this.onWaitChange();
+      }
     }
     let ended = false;
     return (): void => {
       if (ended) return;
       ended = true;
-      if (this.waiting > 0) {
+      const had = this.waiting > 0;
+      if (had) {
         this.waiting -= 1;
       }
       if (this.waiting === 0) {
         this.stopWatch();
+        if (had && !this.disposed && this.onWaitChange !== undefined) {
+          this.onWaitChange();
+        }
       }
     };
   }
@@ -426,8 +490,12 @@ export class SlowLineMonitor {
 
   /** Resets all in-flight watches when the host client closes. */
   reset(): void {
+    const had = this.waiting > 0;
     this.waiting = 0;
     this.stopWatch();
+    if (had && !this.disposed && this.onWaitChange !== undefined) {
+      this.onWaitChange();
+    }
   }
 
   /** Disposes the monitor and clears all timers. */

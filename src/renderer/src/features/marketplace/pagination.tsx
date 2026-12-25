@@ -4,6 +4,8 @@ import { ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { extractMarketErrorDetail } from '@shared/marketplace-discover'
+import { ErrorDetailsDisclosure } from './catalog-failure'
 import { buildPaginationTokens } from './pagination-model'
 
 /** Standard Marketplace numbered pagination bar with total count and prev/next controls. */
@@ -56,7 +58,10 @@ export function MarketPagination({
     <div className="mx-pager-wrap">
       {error && (
         <div className="mx-pager-error" role="status">
-          <span>{t('pagination.loadError')}</span>
+          <div className="k-mkt-stale__main">
+            <span>{t('pagination.loadError')}</span>
+            <ErrorDetailsDisclosure detail={extractMarketErrorDetail(error)} />
+          </div>
           <Button size="sm" variant="secondary" onClick={onRetry}>
             {t('pagination.retry')}
           </Button>

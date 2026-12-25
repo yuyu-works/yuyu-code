@@ -471,7 +471,7 @@ export struct WorkLine {
       }
       ForEach(entry.tool?.diffs ?? (entry.tool?.diff !== undefined ? [entry.tool.diff] : []),
         (diff: DiffFile) => {
-          DiffBlock({ diff, palette: this.palette, textSizeIndex: this.textSizeIndex });
+          DiffBlock({ diff, palette: this.palette, textSizeIndex: this.textSizeIndex, language: this.language });
         }, (diff: DiffFile, idx: number): string => `${idx}:${diff.path}:${diff.added}:${diff.removed}`);
       if (entry.tool?.digested === true) {
         Row({ space: 8 }) {

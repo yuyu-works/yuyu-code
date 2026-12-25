@@ -13,6 +13,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { MineListing } from '@shared/market-publish'
+import { extractMarketErrorDetail } from '@shared/marketplace-discover'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -128,6 +129,7 @@ export function ReadFailed({
   return (
     <div className={quiet ? 'k-mkt-notes' : 'k-mkt-notes k-pub-failed'}>
       <QuietNote
+        detail={extractMarketErrorDetail(error)}
         action={
           <Button
             size="md"
@@ -146,7 +148,7 @@ export function ReadFailed({
           </Button>
         }
       >
-        {t('marketplace:published.readFailed', { error })}
+        {t('marketplace:published.readFailedBrief')}
       </QuietNote>
     </div>
   )

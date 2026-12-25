@@ -201,7 +201,7 @@ class AgentOfficialDisabledRoutingTest {
         assertTrue(choices.none { it.value == "claude-sonnet-4-6" || it.value == "claude-opus-4-6" })
         val encodedChat = AgentProviderRouting.encodeProviderModelChoice(deepSeek.id, "deepseek-chat")
         assertTrue(choices.any { it.value == encodedChat })
-        assertEquals("DeepSeek V3 · DeepSeek", state.formatModelChoiceLabel("claude-code", encodedChat))
+        assertEquals("DeepSeek · DeepSeek V3", state.formatModelChoiceLabel("claude-code", encodedChat))
     }
 
     @Test

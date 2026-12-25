@@ -80,7 +80,9 @@ import {
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { compareVersions } from '@shared/market-publish'
 import { settledVersion } from '@shared/marketplace-updates'
+import { extractMarketErrorDetail } from '@shared/marketplace-discover'
 import { cleanItemCopy } from '@shared/marketplace-item'
+import { CatalogFailedState } from './catalog-failure'
 import { ConfirmDialog } from './dialogs'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { useChoosableAgents } from './hooks'
@@ -150,7 +152,7 @@ export function WorkflowListing({
 }) {
   const { t, i18n } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
-  const { entries, loaded, error } = useWorkflows()
+  const { entries, loaded, loading, error } = useWorkflows()
   const entry = entries.find((e) => e.id === id) ?? null
   const texts = useInstalledText()
   const locale = i18n.language
@@ -162,19 +164,19 @@ export function WorkflowListing({
   if (!entry) {
     return (
       <ListingFrame back={back} label={backLabel}>
-        {!loaded ? (
+        {!loaded || Boolean(loading) ? (
           <ListingSkeleton />
+        ) : error ? (
+          <CatalogFailedState
+            title={t('workflow.readFailedTitle')}
+            text={t('catalog.failedText')}
+            detail={extractMarketErrorDetail(error)}
+            onRetry={() => retryWorkflows(scope)}
+          />
         ) : (
-          <EmptyNote
-            title={error ? t('workflow.readFailedTitle') : t('workflow.missingTitle')}
-            text={error ? t('workflow.readFailed', { error }) : t('workflow.missingText')}
-          >
-            <Button
-              size="md"
-              variant="secondary"
-              onClick={error ? () => void retryWorkflows(scope) : back}
-            >
-              {error ? t('common:actions.retry') : t('listing.backToDirectory')}
+          <EmptyNote title={t('workflow.missingTitle')} text={t('workflow.missingText')}>
+            <Button size="md" variant="secondary" onClick={back}>
+              {t('listing.backToDirectory')}
             </Button>
           </EmptyNote>
         )}

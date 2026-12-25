@@ -93,7 +93,9 @@
     "emptyTitle": "目录是空的",
     "emptyText": "MCP Registry 目前没有你的智能体能运行的服务器。",
     "stale": "无法连接 MCP Registry，目录可能不是最新的。",
-    "staleSince": "无法连接 MCP Registry，这是{{ago}}的目录。"
+    "staleSince": "无法连接 MCP Registry，这是{{ago}}的目录。",
+    "discoverFailedTitle": "无法连接市场",
+    "failedText": "请检查网络连接后重试。"
   },
   "search": {
     "noneTitle": "没有找到“{{query}}”",
@@ -116,7 +118,8 @@
     "resultsSubtitle": "市场中共 {{total}} 项",
     "resultsSubtitleWithInstalled": "市场中共 {{total}} 项 · 已安装 {{installed}} 项",
     "installedOnlySubtitle": "已安装 {{installed}} 项",
-    "installedHeading": "已安装"
+    "installedHeading": "已安装",
+    "failedTextBrief": "“{{query}}”可能还有匹配的结果。请检查网络连接后重试。"
   },
   "install": {
     "title": "安装 {{name}}",
@@ -462,7 +465,19 @@
     "skillRepositories_other": "有 {{count}} 个技能仓库没能读到，部分技能可能缺失或不是最新的：{{error}}",
     "harnessPlugins": "Claude Code 和 Codex 的插件现在由 Claude Code 和 Codex 自己管理，已安装的插件在那里照常可用。Kettu 插件在每个智能体上都能用。",
     "harnessPluginsDismiss": "知道了",
-    "plugins": "无法读取插件：{{error}}"
+    "plugins": "无法读取插件：{{error}}",
+    "details": "详情",
+    "catalogBrief": "无法连接 MCP Registry。",
+    "communityBrief": "无法连接 Kettu 市场。",
+    "skillsBrief": "无法读取技能目录，内容可能不是最新的。",
+    "skillsFailedTitle": "无法读取技能目录",
+    "skillRepositoryBrief": "无法读取 {{repository}}。",
+    "skillRepositoryStaleBrief": "无法重新读取 {{repository}}，下面的可能不是最新的。",
+    "skillRepositoriesBrief_other": "有 {{count}} 个技能仓库没能读到，部分技能可能缺失或不是最新的。",
+    "searchBrief": "无法搜索 MCP Registry。",
+    "themesBrief": "没能加载市场里的主题。",
+    "avatarPacksBrief": "没能加载市场里的 Bot 头像包。",
+    "sourceMcpCatalog": "MCP 目录"
   },
   "empty": {
     "skillsTitle": "没有可显示的技能",
@@ -2020,7 +2035,8 @@
     "signedOut": {
       "title": "登录以发布到 Kettu 市场",
       "text": "登录 Kettu 账号后，可将你的插件、技能、MCP 服务器与工作流公开发布，或仅在自己的多台电脑间私密同步。"
-    }
+    },
+    "readFailedBrief": "读不到你发布的内容。"
   },
   "builtin": {
     "line": "Kettu 给智能体的自带工具。可按能力组或单个工具精细关闭，同步裁剪内置技能与系统提示词以节约上下文。",
@@ -4890,7 +4906,8 @@
     "appliedToast": "已将「{{avatar}}」应用到 {{bot}}。",
     "installFailed": "安装头像包失败。",
     "emptyInstalled": "尚未安装 Bot 头像包。可前往「发现 › 外观」浏览，或点「+」从文件夹添加。",
-    "emptyDiscover": "市场暂未上架 Bot 头像包，可以点「+」从文件夹添加试用。"
+    "emptyDiscover": "市场暂未上架 Bot 头像包，可以点「+」从文件夹添加试用。",
+    "failedTitle": "连不上 Bot 头像包"
   },
   "rail": {
     "updates": "更新",
@@ -5527,7 +5544,9 @@
         "unused": "{{avatars}} 个角色 · 还没有 Bot 在用",
         "goToBot": "去 Bot 设置换上",
         "changeInBot": "给 Bot 换头像在 Bot 设置的头像选择里。"
-      }
+      },
+      "elsewhereLead": "其他已安装项在：",
+      "elsewhereTab": "{{label}}（{{count}}）"
     }
   },
   "githubSource": {

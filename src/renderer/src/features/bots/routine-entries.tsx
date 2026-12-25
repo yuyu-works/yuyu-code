@@ -18,6 +18,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { formatModelAndEffortLabels, formatModelChoiceLabel } from '@shared/model-choice-label'
 import {
   botRoutineRunSessionPath,
   botRoutineWorkspaceName,
@@ -111,6 +113,7 @@ import {
 import { errorMessage, routineHost } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useHostWelcomes } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -207,35 +210,43 @@ function isFollowingBotAgent(bot: BotView, routine: RoutineView): boolean {
 function useBotAgentSummary(bot: BotView, home: string | null): string {
   const levelName = useLevelName()
   const options = useAgentOptionsStore((s) => optionsOn(s, home)[bot.agentId])
-  const modelName = useMemo(() => {
-    if (!bot.model) return null
-    const modelOpt = options?.config.find((o) => o.category === 'model')
-    return modelOpt?.choices?.find((c) => c.value === bot.model)?.name ?? bot.model
-  }, [options, bot.model])
-  const effortName = useMemo(() => {
-    if (!bot.effort) return null
-    const levelOpt =
-      (bot.model ? options?.levels[bot.model] : undefined) ??
-      options?.config.find((o) => o.category === 'thought_level')
-    return levelName(bot.effort, levelOpt?.choices?.find((c) => c.value === bot.effort)?.name)
-  }, [options, bot.model, bot.effort, levelName])
-  return [agentName(bot.agentId, home), modelName, effortName].filter(Boolean).join(' · ')
+  const { providers } = useHostModelProviders(home)
+  const labels = useMemo(
+    () =>
+      formatModelAndEffortLabels({
+        agentId: bot.agentId,
+        model: bot.model,
+        effort: bot.effort,
+        options,
+        providers,
+      }),
+    [bot.agentId, bot.model, bot.effort, options, providers],
+  )
+  const effortName = bot.effort ? levelName(bot.effort, labels.effort) : null
+  return [agentName(bot.agentId, home), labels.model, effortName].filter(Boolean).join(' · ')
 }
 
 /** Human-readable routine override agent + model summary when a legacy routine overrides its Bot. */
 function useRoutineAgentSummary(routine: RoutineView, home: string | null): string {
   const options = useAgentOptionsStore((s) => optionsOn(s, home)[routine.agentId])
+  const { providers } = useHostModelProviders(home)
   const modelValue =
     routine.options.find((o) => o.id === 'model')?.value ??
     options?.config
       .filter((o) => o.category === 'model')
       .map((o) => routine.options.find((item) => item.id === o.id)?.value)
-      .find((v): v is string => typeof v === 'string')
+      .find((v): v is string => typeof v === 'string') ??
+    routine.options.find(
+      (o) => typeof o.value === 'string' && decodeProviderModelChoice(o.value) !== null,
+    )?.value
   const modelName =
     typeof modelValue === 'string'
-      ? (options?.config
-          .find((o) => o.category === 'model')
-          ?.choices?.find((c) => c.value === modelValue)?.name ?? modelValue)
+      ? formatModelChoiceLabel({
+          agentId: routine.agentId,
+          model: modelValue,
+          options,
+          providers,
+        })
       : null
   return [agentName(routine.agentId, home), modelName].filter(Boolean).join(' · ')
 }
