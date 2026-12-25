@@ -13,7 +13,7 @@ import {
 } from './keepalive'
 import { LOAD_BYTES } from './paths'
 import type { StandbyPromote } from './protocol'
-import { isPadded, tryPath, type Tried } from './trial'
+import { PaddedPings } from './trial'
 
 export interface AsideOptions {
   timings?: KeepaliveTimings
@@ -30,7 +30,8 @@ export class AsideConnection<V = unknown> {
   private done = false
   /** When each ping went that has no answer yet, and what the connection had brought by then. */
   private readonly pinged: { at: number; from: number }[] = []
-  private padded: (() => void) | null = null
+  /** The pings a trial of this path asks for its answers with. */
+  readonly pings: PaddedPings
   private readonly keepalive: Keepalive
 
   constructor(
@@ -39,6 +40,7 @@ export class AsideConnection<V = unknown> {
     readonly via: V,
     private readonly options: AsideOptions = {},
   ) {
+    this.pings = new PaddedPings(channel)
     this.keepalive = new Keepalive({
       ...(options.timings ?? DEVICE_KEEPALIVE),
       ping: () => {
@@ -77,16 +79,6 @@ export class AsideConnection<V = unknown> {
     return this.channel
   }
 
-  /** Has `listener` hear of each padded answer to come. */
-  readonly onPadded = (listener: () => void): void => {
-    this.padded = listener
-  }
-
-  /** How much this path carries, on which a small round trip takes `rttMs`; null once over. */
-  tryPath(rttMs: number): Promise<Tried | null> {
-    return tryPath(this.channel, rttMs, this.onPadded)
-  }
-
   close(): void {
     if (this.done) return
     this.stop()
@@ -99,7 +91,7 @@ export class AsideConnection<V = unknown> {
     const own = keepaliveMessage(value)
     if (own === 'ping') return this.send({ type: 'pong' } satisfies Pong)
     if (own === 'pong') {
-      if (isPadded(value)) return this.padded?.()
+      if (this.pings.receive(value)) return
       const ping = this.pinged.shift()
       // Behind a trial, or what the session a move took away had left on the way, it says nothing.
       if (ping && this.channel.received - ping.from < LOAD_BYTES) {

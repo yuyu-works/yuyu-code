@@ -57,16 +57,35 @@ export function isPadded(value: unknown): boolean {
   return typeof (value as { pad?: unknown } | null)?.pad === 'string'
 }
 
-/** Takes the listener for the padded answers that come on a connection. */
-type Padded = (listener: () => void) => void
+/**
+ * The pings for padded answers on a connection. Each answer is for the oldest that has none yet, so
+ * one that comes after its trial was given up is not taken for the next trial's.
+ */
+export class PaddedPings {
+  private readonly asked: (() => void)[] = []
 
-/** Those on a connection past its handshake that nothing else goes over yet. */
-const paddedOn =
-  (channel: DeviceChannel): Padded =>
-  (listener) =>
-    channel.onMessage((value) => {
-      if (isPadded(value)) listener()
-    })
+  constructor(private readonly channel: Pick<DeviceChannel, 'send'>) {}
+
+  /** Those on a connection past its handshake that nothing else goes over yet. */
+  static on(channel: DeviceChannel): PaddedPings {
+    const pings = new PaddedPings(channel)
+    channel.onMessage((value) => pings.receive(value))
+    return pings
+  }
+
+  /** Asks for an answer `pad` characters long, which `answered` hears of. */
+  ask(pad: number, answered: () => void = () => {}): Promise<void> {
+    this.asked.push(answered)
+    return this.channel.send({ type: 'ping', pad } satisfies Ping)
+  }
+
+  /** Whether `value` is one of the answers. */
+  receive(value: unknown): boolean {
+    if (!isPadded(value)) return false
+    this.asked.shift()?.()
+    return true
+  }
+}
 
 /** Bytes a second: how fast the answers came, and how much a path as fast as that may carry. */
 export interface Tried {
@@ -76,12 +95,13 @@ export interface Tried {
 
 /**
  * How much the path of `channel` carries, on which a small round trip has taken `rttMs`; null when
- * the connection ends first.
+ * the connection ends first, or the trial does with `cut`.
  */
 export function tryPath(
-  channel: Pick<DeviceChannel, 'send' | 'received' | 'closed'>,
+  channel: DeviceChannel,
   rttMs: number,
-  padded: Padded,
+  pings = PaddedPings.on(channel),
+  cut?: AbortSignal,
 ): Promise<Tried | null> {
   const before = channel.received
   const startedAt = Date.now()
@@ -101,55 +121,51 @@ export function tryPath(
       end({ seen: Math.min(likely, came / Math.max(1, tookMs - rtt)), likely })
     }
     const timer = setTimeout(measure, TRIAL_TIMEOUT_MS)
-    padded(() => {
+    const answered = (): void => {
       // The one known so far may have been held up by a packet that was lost.
       if (missing === TRIAL_PADS.length) rtt = Math.min(rtt, Date.now() - startedAt)
       if (--missing === 0) measure()
-    })
-    void channel.closed.then(() => end(null))
-    for (const pad of TRIAL_PADS) {
-      channel.send({ type: 'ping', pad } satisfies Ping).catch(() => end(null))
     }
+    void channel.closed.then(() => end(null))
+    cut?.addEventListener('abort', () => end(null), { once: true })
+    for (const pad of TRIAL_PADS) pings.ask(pad, answered).catch(() => end(null))
   })
 }
 
-/** `tryPath` on a connection past its handshake that nothing else goes over yet. */
-export function tryChannel(channel: DeviceChannel, rttMs: number): Promise<Tried | null> {
-  return tryPath(channel, rttMs, paddedOn(channel))
+/** A path to try, over a connection that nothing else goes over yet unless its `pings` are given. */
+export interface TriedPath extends PathRef {
+  channel: DeviceChannel
+  pings?: PaddedPings
 }
 
-/** Tries those of the paths that may be tried now, all at once. */
+/** Tries those of the paths that may be tried now, all at once, and learns nothing once `cut`. */
 export async function tryPaths(
   times: PathTimes,
-  paths: readonly { key: string; run(): Promise<Tried | null> }[],
+  paths: readonly TriedPath[],
+  cut?: AbortSignal,
 ): Promise<void> {
   await Promise.all(
     paths
       .filter(({ key }) => times.mayTry(key))
-      .map(async ({ key, run }) => {
-        const tried = await run()
+      .map(async ({ key, channel, pings }) => {
+        const tried = await tryPath(channel, times.least(key) ?? channel.handshakeMs, pings, cut)
         if (tried) times.carries(key, tried.likely, tried.seen)
       }),
   )
 }
 
-/** A path to time, over a connection that nothing else goes over yet unless `padded` is given. */
-export interface TimedPath extends PathRef {
-  channel: DeviceChannel
-  padded?: Padded
+/** A path to time. */
+export interface TimedPath extends TriedPath {
   /** What the session on the path, if one is, brings in meanwhile beyond what always comes. */
   burst?: () => number
 }
 
-const askShort = (channel: DeviceChannel): Promise<void> =>
-  channel.send({ type: 'ping', pad: 1 } satisfies Ping)
-
 /**
  * Times round trips over the path's connection until they tell what it holds up, the time is up or
- * the connection ends.
+ * the connection ends. Once `cut` it asks for no more and learns nothing.
  */
-function timePath(path: TimedPath, times: PathTimes): Promise<void> {
-  const { key, channel, padded, burst = () => 0 } = path
+function timePath(path: TimedPath, times: PathTimes, cut?: AbortSignal): Promise<void> {
+  const { key, channel, pings = PaddedPings.on(channel), burst = () => 0 } = path
   /** When each went whose answer is still to come. */
   const sent: number[] = []
   let left = TIMED_PINGS
@@ -162,28 +178,31 @@ function timePath(path: TimedPath, times: PathTimes): Promise<void> {
   const late = (): boolean => sent.length > 0 && heldUp(Date.now() - sent[0]!)
   return new Promise((resolve) => {
     let done = false
-    const end = (closed = false): void => {
-      if (done) return
+    const stop = (): void => {
       done = true
       clearInterval(asking)
       clearTimeout(timer)
+      resolve()
+    }
+    const end = (closed = false): void => {
+      if (done) return
+      stop()
       if (behind === 0 && late()) took.push(Date.now() - sent[0]!)
       if (burst() >= BURST_BYTES) times.disturbed(key)
       else if (!closed) times.answers(key, took)
-      resolve()
     }
     const ask = (): void => {
       // While one is held up, all that go wait for it.
       if (left === 0 || late()) return
       left--
       sent.push(Date.now())
-      askShort(channel).catch(() => end(true))
+      pings.ask(1, answered).catch(() => end(true))
     }
     const asking = setInterval(ask, TIMED_GAP_MS)
     const timer = setTimeout(end, TIMED_MS)
-    ;(padded ?? paddedOn(channel))(() => {
-      const sentAt = sent.shift()
-      if (sentAt === undefined || done) return
+    const answered = (): void => {
+      if (done) return
+      const sentAt = sent.shift()!
       if (behind > 0) behind--
       else {
         const ms = Date.now() - sentAt
@@ -193,8 +212,9 @@ function timePath(path: TimedPath, times: PathTimes): Promise<void> {
       const held = took.filter(heldUp).length
       const enough = took.length >= WAITS_LEAST && (held === 0 || held >= HELD_UP_SURE)
       if (enough || (left === 0 && sent.length === 0)) end()
-    })
+    }
     void channel.closed.then(() => end(true))
+    cut?.addEventListener('abort', stop, { once: true })
     ask()
   })
 }
@@ -211,34 +231,36 @@ export async function timePaths(
   current: PathRef,
   paths: readonly TimedPath[],
   beside: Pick<TimedPath, 'channel' | 'burst'> | null = null,
+  cut?: AbortSignal,
 ): Promise<void> {
   const timed = paths.filter(
     (path) => times.unsure(path.key) && (beside || times.beats(path, current, path)),
   )
   if (timed.length === 0 && !beside) return
   for (const path of paths) {
-    if (!timed.includes(path)) askShort(path.channel).catch(() => {})
+    const { channel, pings = new PaddedPings(channel) } = path
+    if (!timed.includes(path)) pings.ask(1).catch(() => {})
   }
-  const own = beside && timePath({ ...current, ...beside }, times)
-  await Promise.all(timed.map((path) => timePath(path, times)))
+  const own = beside && timePath({ ...current, ...beside }, times, cut)
+  await Promise.all(timed.map((path) => timePath(path, times, cut)))
   if (!paths.some((path) => times.beats(path, current, current))) await own
 }
 
 /** The trial a comparison waits for, unless something comes up that cannot wait as long. */
 export class PathTrial {
-  private cut: (() => void) | null = null
+  private cut: AbortController | null = null
 
-  /** Whether `trial` was left to finish. */
-  async run(trial: Promise<void>): Promise<boolean> {
-    const cut = new Promise<boolean>((resolve) => (this.cut = () => resolve(false)))
-    const finished = await Promise.race([trial.then(() => true), cut])
+  /** Whether `trial`, which ends with its signal, was left to finish. */
+  async run(trial: (cut: AbortSignal) => Promise<void>): Promise<boolean> {
+    const { signal } = (this.cut = new AbortController())
+    await trial(signal)
     this.cut = null
-    return finished
+    return !signal.aborted
   }
 
-  /** Has the trial under way waited for no longer: whether there is one. */
+  /** Ends the trial under way: whether there is one. */
   end(): boolean {
-    this.cut?.()
+    this.cut?.abort()
     return this.cut !== null
   }
 }

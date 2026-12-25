@@ -73,7 +73,7 @@ import {
 } from './protocol'
 import { AsideConnection } from './standby'
 import type { Transport } from './transport'
-import { PATH_TRIAL_FEATURE, PathTrial, timePaths, tryChannel, tryPaths } from './trial'
+import { PATH_TRIAL_FEATURE, PathTrial, timePaths, tryPaths } from './trial'
 import { webSocketTransport } from './websocket-transport'
 
 /** What a transport may hold before an upload waits for it to drain, as the host's downloads do. */
@@ -1178,21 +1178,16 @@ export class HostLink {
       relay: session.route.relay,
       ...(session.route.penaltyMs !== undefined ? { penaltyMs: session.route.penaltyMs } : {}),
     }
+    const paths = opened.map((path) => ({ ...path, channel: path.opened.channel }))
     let tried = true
     if (this.mayTry && backlogMs > 0) {
-      const untried = opened.filter(({ key }) => this.times.mayTry(key))
-      const paths = rankPaths(untried, this.times)
-        .slice(0, MAX_TRIALS)
-        .map(({ key, opened: { channel } }) => ({
-          key,
-          run: () => tryChannel(channel, this.times.least(key) ?? channel.handshakeMs),
-        }))
-      tried = await this.trial.run(tryPaths(this.times, paths))
+      const untried = paths.filter(({ key }) => this.times.mayTry(key))
+      const best = rankPaths(untried, this.times).slice(0, MAX_TRIALS)
+      tried = await this.trial.run((cut) => tryPaths(this.times, best, cut))
     } else if (times) {
-      const paths = opened.map((path) => ({ ...path, channel: path.opened.channel }))
       const channel = beside?.opened?.channel
       const own = channel ? { channel, burst: session.pings?.countMore() } : null
-      tried = await this.trial.run(timePaths(this.times, current, paths, own))
+      tried = await this.trial.run((cut) => timePaths(this.times, current, paths, own, cut))
     }
     beside?.opened?.channel.close()
     const effectiveFailing =

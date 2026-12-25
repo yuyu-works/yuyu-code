@@ -123,7 +123,6 @@ import {
   PATH_TRIAL_FEATURE,
   PathTrial,
   timePaths,
-  tryChannel,
   tryPaths,
   type TimedPath,
 } from '@shared/remote/trial'
@@ -1930,27 +1929,17 @@ class HostLink {
     const opened = probed.flatMap(({ via, channel }) =>
       via && channel ? [{ ...this.pathRefOf(via), via, channel }] : [],
     )
+    const others: TimedPath[] = [...opened]
+    if (standby) {
+      const { via, channel, pings } = standby
+      others.push({ ...this.pathRefOf(via), channel, pings })
+    }
+    const own = beside && { channel: beside, burst: session.countMore() }
     let tried = true
     if (this.mayTry && backlogMs > 0) {
-      const waiting = standby ? pathKey(standby.via) : ''
-      const others = [
-        ...opened.map(({ key, channel }) => ({
-          key,
-          run: () => tryChannel(channel, this.times.least(key) ?? channel.handshakeMs),
-        })),
-        ...(standby
-          ? [{ key: waiting, run: () => standby.tryPath(this.times.least(waiting) ?? 0) }]
-          : []),
-      ]
-      tried = await this.trial.run(tryPaths(this.times, others))
+      tried = await this.trial.run((cut) => tryPaths(this.times, others, cut))
     } else if (times) {
-      const others: TimedPath[] = [...opened]
-      if (standby) {
-        const { channel, onPadded: padded } = standby
-        others.push({ ...this.pathRefOf(standby.via), channel, padded })
-      }
-      const own = beside && { channel: beside, burst: session.countMore() }
-      tried = await this.trial.run(timePaths(this.times, on, others, own))
+      tried = await this.trial.run((cut) => timePaths(this.times, on, others, own, cut))
     }
     beside?.close()
     if (!tried || this.session !== session || !session.open || this.taking) {

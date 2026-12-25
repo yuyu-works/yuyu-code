@@ -10,7 +10,7 @@ import {
   timePaths,
   TRIAL_PADS,
   TRIAL_TIMEOUT_MS,
-  tryChannel,
+  tryPath,
   tryPaths,
 } from './trial'
 
@@ -83,7 +83,7 @@ describe('trying how much a path carries', () => {
     [600, 100],
   ])('finds it by a few long answers, the host %i ms away', async (ms, carries) => {
     const { channel, asked } = path(ms, carries * KB)
-    const trial = tryChannel(channel, ms)
+    const trial = tryPath(channel, ms)
     await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
     const { seen, likely } = (await trial)!
     expect(likely / KB).toBeGreaterThan(carries * 0.9)
@@ -93,19 +93,19 @@ describe('trying how much a path carries', () => {
   })
 
   it('has one far away that loses nothing carry as much as came each round trip', async () => {
-    const trial = tryChannel(path(600, 10_000 * KB).channel, 600)
+    const trial = tryPath(path(600, 10_000 * KB).channel, 600)
     await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
     expect((await trial)!.likely).toBeGreaterThan((4 * MAX_PAD) / 0.6)
   })
 
   it('goes by the short answer when the handshake was held up', async () => {
-    const trial = tryChannel(path(250, 20 * KB).channel, 700)
+    const trial = tryPath(path(250, 20 * KB).channel, 700)
     await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
     expect((await trial)!.likely / KB).toBeLessThan(25)
   })
 
   it('goes by what came until then on a path that takes too long', async () => {
-    const trial = tryChannel(path(200, 8 * KB).channel, 200)
+    const trial = tryPath(path(200, 8 * KB).channel, 200)
     await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
     const { seen, likely } = (await trial)!
     expect(seen).toBeGreaterThan(5 * KB)
@@ -118,8 +118,8 @@ describe('trying how much a path carries', () => {
     const known = path(200, 8 * KB)
     times.carries('known', 1)
     const trials = tryPaths(times, [
-      { key: 'ending', run: () => tryChannel(ending.channel, 200) },
-      { key: 'known', run: () => tryChannel(known.channel, 200) },
+      { key: 'ending', relay: true, channel: ending.channel },
+      { key: 'known', relay: true, channel: known.channel },
     ])
     ending.end()
     await vi.advanceTimersByTimeAsync(0)
@@ -127,6 +127,18 @@ describe('trying how much a path carries', () => {
     expect(times.pace('ending')).toBeNull()
     expect(times.pace('known')).toBe(1)
     expect(known.asked).toEqual([])
+  })
+
+  it('learns nothing once it is given up', async () => {
+    const times = new PathTimes()
+    const cut = new AbortController()
+    const { channel } = path(200, 20 * KB)
+    const trials = tryPaths(times, [{ key: 'path', relay: true, channel }], cut.signal)
+    await vi.advanceTimersByTimeAsync(1_000)
+    cut.abort()
+    await trials
+    await vi.advanceTimersByTimeAsync(TRIAL_TIMEOUT_MS)
+    expect(times.pace('path')).toBeNull()
   })
 })
 
@@ -284,11 +296,35 @@ describe('a standby', () => {
     await vi.advanceTimersByTimeAsync(2_000)
     clearInterval(saying)
     expect(asked.length).toBeGreaterThan(rtts.length + 1)
-    const trial = standby.tryPath(450)
+    const trial = tryPath(channel, 450, standby.pings)
     await vi.advanceTimersByTimeAsync(3_000)
     expect((await trial)!.likely / KB).toBeGreaterThan(100)
     expect(rtts.length).toBeGreaterThan(5)
     for (const ms of rtts) expect(ms).toBeCloseTo(450, -1)
+    standby.close()
+  })
+
+  it('takes what a trial given up still gets for no answer of the next', async () => {
+    const times = new PathTimes()
+    const { channel, asked } = path(450, 400 * KB)
+    const standby = new AsideConnection(channel, null)
+    const time = (cut?: AbortSignal): Promise<void> => {
+      const paths = [{ key: 'standby', relay: true, channel, pings: standby.pings }]
+      return timePaths(times, { key: 'current', relay: true }, paths, null, cut)
+    }
+    times.sample('current', 900)
+    times.sample('standby', 450)
+    const cut = new AbortController()
+    const given = time(cut.signal)
+    await vi.advanceTimersByTimeAsync(300)
+    cut.abort()
+    await given
+    const { length } = asked
+    await vi.advanceTimersByTimeAsync(100)
+    expect(asked).toHaveLength(length)
+    void time()
+    await vi.advanceTimersByTimeAsync(TIMED_MS)
+    expect(times.least('standby')).toBeCloseTo(450, -1)
     standby.close()
   })
 })
