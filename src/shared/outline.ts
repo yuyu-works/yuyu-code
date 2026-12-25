@@ -36,7 +36,10 @@ export function firstLine(text: string): string {
 }
 
 /** The first host-authored Bot prompt has its own title, even when its sender is another chat. */
-export function outlineMessage(entry: ThreadEntry, opening?: Pick<SessionView, 'bot' | 'origin'>) {
+export function outlineMessage(
+  entry: ThreadEntry,
+  opening?: Pick<SessionView, 'bot' | 'origin'> & Partial<Pick<SessionView, 'title'>>,
+) {
   if (entry.kind !== 'user' || entry.approval || entry.kettu) return null
   const prompt = opening && botOpeningPrompt(entry, opening)
   if (prompt) {

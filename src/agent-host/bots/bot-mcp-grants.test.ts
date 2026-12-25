@@ -738,8 +738,11 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       path: newRepoDir,
       reason: 'Check SessionManager enforcement',
     })
-    expect(cardCheck.kind).toBe('ask')
+    expect(cardCheck).toMatchObject({ kind: 'ask', grants: false })
     if (cardCheck.kind !== 'ask') throw new Error('expected ask')
+    // The Bot that may not use the whole computer gets access to it that way.
+    const limited = { botId: limitedBot.id, path: newRepoDir, reason: 'Fix it' }
+    expect(await manager.inspectRegisterProject(limited)).toMatchObject({ grants: true })
     const askedOnSession = sessions.botTargetAccessAsked(regSessionId, cardCheck.card, 60_000)
     expect(askedOnSession).not.toBeNull()
     expect(sessions.pendingBotTargetAsks(fullBot.id)).toEqual([

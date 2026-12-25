@@ -600,3 +600,68 @@ describe('messages that reach a running Claude Code turn', () => {
     claude.say('Thanks')
   })
 })
+
+describe('whose the parts of a Claude Code turn are', () => {
+  const theirs = ['owner', true]
+  const itsOwn = ['unattended', false]
+
+  /** A session of the user's, whose agent left a command running and got their next message. */
+  async function answering() {
+    const { claude, sessions, id, status } = await setup()
+    const write = async (text: string): Promise<void> => {
+      const by = { source: 'user' } as const
+      await sessions.queue(id, [{ type: 'text', text }], undefined, undefined, undefined, by)
+      await vi.waitFor(() => expect(claude.read.at(-1)).toBe(text))
+    }
+    const ready = () => vi.waitFor(async () => expect(await status()).toBe('ready'))
+    await write('Hello')
+    claude.say('Hello')
+    await ready()
+    await write('Watch the build')
+    claude.runOn('build')
+    claude.say('Watching')
+    await ready()
+    await write('Thanks')
+    /** Whose a call is that the model makes now. */
+    const whose = async (call: string) => {
+      claude.call(call)
+      const calls = async () =>
+        (await sessions.open(id)).entries.filter((entry) => entry.kind === 'tool')
+      await vi.waitFor(async () => expect((await calls()).at(-1)?.status).toBe('pending'))
+      return [sessions.workOrigin(id), sessions.actsForUser(id)]
+    }
+    return { claude, status, write, ready, whose }
+  }
+
+  it("keeps the turn the user's as long as their command ends before the answer does", async () => {
+    const { claude, whose, ready } = await answering()
+    expect(await whose('look')).toEqual(theirs)
+    claude.commandEnds('build', 'It failed')
+    claude.finish('look', 'ok')
+    expect(claude.read.at(-1)).toContain('It failed')
+    expect(await whose('dispatch')).toEqual(theirs)
+    claude.finish('dispatch', 'ok')
+    claude.say('Handed over')
+    await ready()
+  })
+
+  it('takes what follows the answer for its own, until the user writes the next message', async () => {
+    const { claude, whose, write, ready, status } = await answering()
+    expect(await whose('look')).toEqual(theirs)
+    claude.finish('look', 'ok')
+    // The command ends while it writes the answer, and the output waits for that.
+    claude.commandEnds('build', 'It failed')
+    claude.say('You are welcome')
+    await vi.waitFor(() => expect(claude.read.at(-1)).toContain('It failed'))
+    expect(await status()).toBe('running')
+    expect(await whose('dispatch')).toEqual(itsOwn)
+    claude.finish('dispatch', 'ok')
+    claude.say('Handed over')
+    await ready()
+    await write('Now this')
+    expect(await whose('dispatch again')).toEqual(theirs)
+    claude.finish('dispatch again', 'ok')
+    claude.say('Done')
+    await ready()
+  })
+})

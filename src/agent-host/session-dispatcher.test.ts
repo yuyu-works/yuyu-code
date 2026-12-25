@@ -1884,6 +1884,7 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
       targetSessionId: 'child',
       text: 'Go on',
       report: false,
+      turnOrigin: 'report' as const,
     }
     const sent = async (mark?: Pick<FromSession, 'ceiling' | 'outside'>) => {
       calls.length = 0
@@ -1896,6 +1897,7 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
       })
       return calls.map((call) => {
         const { from } = call as { from?: FromSession }
+        expect(from?.turnOrigin).toBe('report')
         return { outside: from?.outside, ceiling: from?.ceiling }
       })
     }

@@ -17,6 +17,7 @@ import {
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_SCOPE_FEATURE,
 } from '@shared/remote/protocol'
+import { TURN_ORIGINS } from '@shared/turn-origin'
 import {
   archiveRemoteBotSession,
   botRemoteErrorAnswer,
@@ -1538,6 +1539,58 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       callHost: async () => ({}),
     })
     expect(result).toMatchObject({ ok: false, code: 'failed' })
+  })
+
+  it('passes on what a work session has received, and nothing it does not know (#1087)', async () => {
+    const entries = [{ kind: 'tool', id: 'entry-1', permission: { requestId: 'perm-1' } }]
+    const told = async (received: unknown, fullAccess?: unknown) => {
+      const summary = {
+        id: 'work-1',
+        status: 'awaiting_permission',
+        permissionCount: 1,
+        title: 'Fix',
+        branch: null,
+        archivedAt: null,
+        ...(received !== undefined ? { botReceived: received } : {}),
+      } as unknown as SessionSummary
+      const read = async (kind: 'session_state' | 'read_work_requests') => {
+        const answer = await handleBotRemoteCall({
+          call: { kind, hostId: HOST_ID, sessionId: 'work-1' },
+          hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+          openHostIds: new Set([HOST_ID]),
+          getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+          callHost: async (_id, method) =>
+            method === 'sessions.requests' ? { entries, received, fullAccess } : [summary],
+        })
+        if (!answer.ok) throw new Error(answer.message)
+        return answer.data
+      }
+      return {
+        event: botRemoteSessionUpdateEvent(HOST_ID, summary),
+        state: await read('session_state'),
+        requests: await read('read_work_requests'),
+      }
+    }
+
+    for (const received of TURN_ORIGINS) {
+      expect(await told(received, ['perm-1'])).toMatchObject({
+        event: { received },
+        state: { received },
+        requests: { entries, received, fullAccess: ['perm-1'] },
+      })
+      expect((await told(received)).requests).toEqual({ entries, received })
+    }
+    // An older computer says nothing about it, and a newer one may say what is not known here.
+    for (const received of [undefined, 'someone', true, null]) {
+      const { event, state, requests } = await told(received)
+      expect(event).not.toHaveProperty('received')
+      expect(state).not.toHaveProperty('received')
+      expect(requests).toEqual(entries)
+      expect((await told(received, ['perm-1'])).requests).toEqual({
+        entries,
+        fullAccess: ['perm-1'],
+      })
+    }
   })
 
   it('在旧版远端主机缺失新 RPC 时，send_session / archive_session / respond_permission 自动回退兼容方法', async () => {

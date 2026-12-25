@@ -46,6 +46,7 @@ import type {
   SessionInterrupted,
   StopReason,
 } from './thread'
+import type { TurnOrigin } from './turn-origin'
 import { HOME_FOLDER } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
@@ -2689,6 +2690,13 @@ export interface BotRequest extends ErrorTemplate {
   workspace?: true
   /** The work in the Bot's own folder that started this work; its outcome goes back there. */
   parentRequestId?: string
+  /**
+   * The least trusted of the turn that sent this work and of all it received since, such as a
+   * message, an answer or a report. It is kept from the moment the work is sent, since the chat may
+   * be in another turn, or gone, by the time it starts, and only ever gets less trusted. Absent when
+   * unknown, which counts as not the user's own; only the host uses it.
+   */
+  turnOrigin?: TurnOrigin
   /** True when this work was dispatched to fulfill a handoff. */
   handedOff?: true
   /** The hand-off's chain when this work serves one: Bots already on it cannot be handed it. */
@@ -3571,6 +3579,8 @@ export type BotRemoteEvent =
       deliveryAt?: number | null
       /** When the user last sent the work session on, by the remote host's clock. */
       resumedAt?: number
+      /** The least trusted of all the work session ever received; absent when unknown. */
+      received?: TurnOrigin
       /** Owning Bot id when this summary belongs to a Bot work session. */
       botId?: string
       /** Owning Bot request id when this summary belongs to a Bot work session. */
@@ -3597,6 +3607,8 @@ export interface BotWorkSessionState {
   /** When it last came back from the archive; only its own computer tells. */
   restoredAt?: number | null
   interrupted?: SessionInterrupted | null
+  /** The least trusted of all it ever received; absent when unknown, as on an older computer. */
+  received?: TurnOrigin
 }
 
 /** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */

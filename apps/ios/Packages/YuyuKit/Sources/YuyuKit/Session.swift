@@ -1035,8 +1035,12 @@ extension UserEntry {
       guard let title = group(rule.titleGroup) else { return nil }
       let parsed = group(rule.botGroup) ?? group(rule.handleGroup).map { "@\($0)" }
       let name = clean(bot.botName) ?? parsed ?? clean(from?.bot?.name ?? bot.botHandle ?? bot.botId)
+      // A run's header has the id of its Routine, whose name is the session's title.
+      let isId =
+        origin == .routine && title.range(of: "^r-[0-9a-f]{12}$", options: .regularExpression) != nil
       return BotOpeningPrompt(
-        title: name.map { "\($0) · \(title)" } ?? title, text: (text as NSString).substring(with: match.body))
+        title: name.map { isId ? $0 : "\($0) · \(title)" } ?? title,
+        text: (text as NSString).substring(with: match.body))
     }
     return nil
   }

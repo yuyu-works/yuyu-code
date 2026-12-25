@@ -1002,6 +1002,53 @@ describe('ACP v2 connection end-to-end', () => {
     conn.close()
   })
 
+  it('takes a subagent to run on untold only until its agent lists the background work', async () => {
+    let background: unknown[] | undefined
+    const app = v2Agent({ name: 'v2-lists' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'lists', version: '1.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's1' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        const ended = { state: 'idle', stopReason: 'end_turn', ...(background && { background }) }
+        for (const state of [{ state: 'running' }, ended]) {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: 's1',
+            update: { sessionUpdate: 'state_update', ...state } as never,
+          })
+        }
+        return { messageId: 'm1' }
+      })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), makeHooks().hooks)
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    const { effects, target } = makeTarget()
+    conn.register(sessionId, target)
+    const seen = [conn.mayRunUntoldSubagents(sessionId)]
+    const prompted = async (list?: unknown[]) => {
+      background = list
+      await conn.prompt(sessionId, [{ type: 'text', text: 'Go on' }])
+      return conn.mayRunUntoldSubagents(sessionId)
+    }
+    for (const list of [undefined, [], undefined]) seen.push(await prompted(list))
+    expect(seen).toEqual([false, true, false, false])
+
+    // Of that work, the host takes the commands and tools by name alone.
+    const command = { type: 'terminal', terminalId: 't1' }
+    for (const list of [[command], [command, { type: 'session', sessionId: 'child' }]]) {
+      await prompted(list)
+    }
+    const running = effects.filter((effect) => effect.kind === 'backgroundRunning')
+    expect(running.map(({ running, unnamed }) => [running, unnamed ?? false])).toEqual([
+      [false, false],
+      [true, false],
+      [true, true],
+    ])
+    conn.close()
+  })
+
   it('支持 Antigravity ACP v2 主会话原生分叉、多账号识别、全访问降级、app-data-dir 透传与 -32601 提示 (#4296)', async () => {
     const forkCalls: Record<string, unknown>[] = []
     let failFullAccessOnce = true

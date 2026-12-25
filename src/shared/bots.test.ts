@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from './agents'
+import { botOpeningPrompt } from './bot-prompts'
 import {
   BOT_AVATAR_OUTFITS,
   BOT_AVATAR_SETS,
@@ -40,6 +41,7 @@ import {
   type BotView,
 } from './bots'
 import { sortBotsByPriority, sortedBotsForHost, visibleBotsForHost } from './bot-sidebar-dedupe'
+import { outlineMessage } from './outline'
 
 const CLAUDE_CHOICES = [
   { value: 'default' },
@@ -688,6 +690,20 @@ describe('splitBotRoutinePrompt', () => {
       routine: 'Check "prod"> staging',
       prompt: 'Go.',
     })
+  })
+
+  it("shows the session's title where the header has only the Routine's id", () => {
+    const text = run('Be brief.', 'Go.', header.replace('Daily triage', 'r-0123456789ab'))
+    const entry = { kind: 'user' as const, id: 'first', content: [{ type: 'text' as const, text }] }
+    const bot = { botId: 'issues', botName: 'Issues', role: 'work' as const }
+    const session = { origin: 'routine' as const, bot }
+    expect(botOpeningPrompt(entry, { ...session, title: 'Daily triage' })).toMatchObject({
+      name: 'Issues',
+      title: 'Daily triage',
+      prompt: 'Go.',
+    })
+    expect(outlineMessage(entry, { ...session, title: null })?.title).toBe('Issues')
+    expect(botRoutineTitle(text)).toBe('Issues')
   })
 
   it('cleans both names in a Bot routine title even without the rest of the prompt', () => {

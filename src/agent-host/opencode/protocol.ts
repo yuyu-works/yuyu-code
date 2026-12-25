@@ -135,6 +135,8 @@ export interface ToolPart {
   type: 'tool'
   id: string
   name: string
+  /** The model's provider ran it, not OpenCode. */
+  executed?: boolean
   state:
     | { status: 'streaming'; input: string }
     | { status: 'running'; input: Record<string, unknown>; metadata?: Record<string, unknown> }
@@ -250,13 +252,14 @@ export interface EventData {
   'session.tool.input.started': OfTool & { name: string }
   'session.tool.input.delta': OfTool
   'session.tool.input.ended': OfTool & { text?: string }
-  'session.tool.called': OfTool & { input?: Record<string, unknown> }
+  'session.tool.called': OfTool & { input?: Record<string, unknown>; executed?: boolean }
   'session.tool.progress': OfTool & { metadata?: Record<string, unknown> }
   'session.tool.success': OfTool & {
     content?: ToolResultContent[]
     metadata?: Record<string, unknown>
   }
   'session.tool.failed': OfTool & {
+    executed?: boolean
     error?: StructuredError
     content?: ToolResultContent[]
     metadata?: Record<string, unknown>
