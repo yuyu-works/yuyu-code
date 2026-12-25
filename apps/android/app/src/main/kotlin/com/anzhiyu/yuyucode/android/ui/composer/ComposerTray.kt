@@ -203,7 +203,6 @@ import com.anzhiyu.yuyucode.kit.model.SessionUsage
 import com.anzhiyu.yuyucode.kit.model.QueuePresentationState
 import com.anzhiyu.yuyucode.kit.model.ReplyAnnotation
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
-import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.activeSpeed
@@ -212,7 +211,6 @@ import com.anzhiyu.yuyucode.kit.model.lengthMs
 import com.anzhiyu.yuyucode.kit.model.matchLeadingBotHandoff
 import com.anzhiyu.yuyucode.kit.model.mergedWithFileCommands
 import com.anzhiyu.yuyucode.kit.model.model
-import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
 import com.anzhiyu.yuyucode.kit.model.scope
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
@@ -747,11 +745,7 @@ fun ComposerTray(
 
     // 合并历史发送记录（本机历史 + 会话已有用户消息）
     val combinedHistory = remember(sessionState.sentHistory, sessionState.entries) {
-        val fromThread = sessionState.entries.asReversed()
-            .filterIsInstance<ThreadEntry.User>()
-            .map { it.entry.content.plainText().trim() }
-            .filter { it.isNotEmpty() }
-        (sessionState.sentHistory + fromThread).distinct().take(40)
+        combineComposerHistory(sessionState.sentHistory, sessionState.entries)
     }
 
     // 当前会话原智能体（上下文、流式插话与 Prompt 缓存归属始终保持原智能体）
