@@ -207,4 +207,55 @@ public enum NewBotFormPolicy {
     if let initialHostId, !initialHostId.isEmpty { return initialHostId }
     return nil
   }
+
+  public struct OriginCardAnswer: Hashable, Sendable {
+    public var hostId: String
+    public var sessionId: String
+    public var entryId: String
+    public var decision: BotChangeEntry.Decision
+    public var createdBotId: String?
+
+    public init(
+      hostId: String,
+      sessionId: String,
+      entryId: String,
+      decision: BotChangeEntry.Decision,
+      createdBotId: String?
+    ) {
+      self.hostId = hostId
+      self.sessionId = sessionId
+      self.entryId = entryId
+      self.decision = decision
+      self.createdBotId = createdBotId
+    }
+  }
+
+  /// Computes how to answer the originating `bot_change` card after Bot creation succeeds:
+  /// confirms with `createdBotId` when created on the same computer, or declines without a bot ID
+  /// when created on another computer so the origin host does not fail looking up an unknown ID.
+  public static func originCardAnswer(
+    sourceHostId: String?,
+    initialHostId: String?,
+    sourceSessionId: String?,
+    sourceEntryId: String?,
+    createdOnHostId: String,
+    createdBotId: String
+  ) -> OriginCardAnswer? {
+    guard
+      let originHostId = originAnswerHostId(
+        sourceHostId: sourceHostId,
+        initialHostId: initialHostId,
+        sourceSessionId: sourceSessionId,
+        sourceEntryId: sourceEntryId
+      ), let sessionId = sourceSessionId, let entryId = sourceEntryId
+    else { return nil }
+    let sameHost = originHostId == createdOnHostId
+    return OriginCardAnswer(
+      hostId: originHostId,
+      sessionId: sessionId,
+      entryId: entryId,
+      decision: sameHost ? .confirm : .decline,
+      createdBotId: sameHost ? createdBotId : nil
+    )
+  }
 }

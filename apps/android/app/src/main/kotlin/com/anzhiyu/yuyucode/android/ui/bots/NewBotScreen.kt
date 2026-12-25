@@ -782,16 +782,23 @@ fun NewBotScreen(
                             )
                             h.createBot(draft)
                                 .onSuccess { created ->
-                                    val originHostId = resolveBotChangeAnswerHostId(prefill, initialHostId)
-                                    val originHost = originHostId?.let { app.hostById(it) }
-                                    if (originHost != null && !prefill?.changeSessionId.isNullOrBlank() && !prefill?.changeRequestId.isNullOrBlank()) {
-                                        runCatching {
-                                            originHost.client.answerBotChange(
-                                                sessionId = prefill.changeSessionId!!,
-                                                entryId = prefill.changeRequestId!!,
-                                                decision = BotChangeEntry.Decision.CONFIRM,
-                                                createdBotId = created.id,
-                                            )
+                                    val originAnswer = resolveBotChangeOriginAnswer(
+                                        prefill = prefill,
+                                        initialHostId = initialHostId,
+                                        createdOnHostId = h.id,
+                                        createdBotId = created.id,
+                                    )
+                                    if (originAnswer != null) {
+                                        val originHost = app.hostById(originAnswer.hostId)
+                                        if (originHost != null) {
+                                            runCatching {
+                                                originHost.client.answerBotChange(
+                                                    sessionId = originAnswer.sessionId,
+                                                    entryId = originAnswer.entryId,
+                                                    decision = originAnswer.decision,
+                                                    createdBotId = originAnswer.createdBotId,
+                                                )
+                                            }
                                         }
                                     }
                                     creating = false

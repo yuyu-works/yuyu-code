@@ -1,4 +1,5 @@
 import { botGrantId, botGrantIsFullAccess } from './BotModelsV2';
+import type { BotChangeDecision } from './BotModels';
 import type { BotGrant } from './BotModelsV2';
 
 // Pure state helpers for NewBotPage: stable home-computer and agent selection,
@@ -201,4 +202,44 @@ export function resolveBotChangeAnswerSessionId(
   const cleanHost = originHostId.trim();
   if (cleanHost.length === 0) return null;
   return `${cleanHost}/${trimmed}`;
+}
+
+export interface BotChangeOriginAnswer {
+  sessionId: string;
+  entryId: string;
+  decision: BotChangeDecision;
+  createdBotId?: string;
+}
+
+/**
+ * Computes how to answer the originating `bot_change` card after Bot creation succeeds:
+ * confirms with `createdBotId` when created on the same computer, or declines without `createdBotId`
+ * when created on another computer so the origin host does not fail looking up an unknown ID.
+ */
+export function resolveBotChangeOriginAnswer(
+  sourceSessionId: string | undefined,
+  sourceEntryId: string | undefined,
+  originHostId: string,
+  createdOnHostId: string,
+  createdBotId: string,
+): BotChangeOriginAnswer | null {
+  if (sourceEntryId === undefined || sourceEntryId.trim().length === 0) return null;
+  const sessionId = resolveBotChangeAnswerSessionId(sourceSessionId, originHostId);
+  if (sessionId === null) return null;
+  const slash = sessionId.indexOf('/');
+  const cardHostId = slash > 0 ? sessionId.substring(0, slash) : originHostId.trim();
+  const sameHost = cardHostId.length > 0 && cardHostId === createdOnHostId;
+  if (sameHost) {
+    return {
+      sessionId,
+      entryId: sourceEntryId,
+      decision: 'confirm',
+      createdBotId,
+    };
+  }
+  return {
+    sessionId,
+    entryId: sourceEntryId,
+    decision: 'decline',
+  };
 }

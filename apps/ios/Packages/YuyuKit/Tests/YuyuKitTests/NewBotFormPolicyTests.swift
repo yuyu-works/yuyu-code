@@ -205,8 +205,38 @@ struct NewBotFormPolicyTests {
       ) == nil
     )
 
+    // Same host -> confirm with createdBotId.
+    let sameHost = NewBotFormPolicy.originCardAnswer(
+      sourceHostId: "host-a",
+      initialHostId: "host-a",
+      sourceSessionId: "sess-1",
+      sourceEntryId: "entry-1",
+      createdOnHostId: "host-a",
+      createdBotId: "bot-a"
+    )
+    #expect(
+      sameHost
+        == NewBotFormPolicy.OriginCardAnswer(
+          hostId: "host-a", sessionId: "sess-1", entryId: "entry-1", decision: .confirm, createdBotId: "bot-a"
+        ))
+
+    // Different host -> decline without createdBotId so origin computer doesn't fail looking up another host's Bot.
+    let crossHost = NewBotFormPolicy.originCardAnswer(
+      sourceHostId: "host-a",
+      initialHostId: "host-a",
+      sourceSessionId: "sess-1",
+      sourceEntryId: "entry-1",
+      createdOnHostId: "host-b",
+      createdBotId: "bot-b"
+    )
+    #expect(
+      crossHost
+        == NewBotFormPolicy.OriginCardAnswer(
+          hostId: "host-a", sessionId: "sess-1", entryId: "entry-1", decision: .decline, createdBotId: nil
+        ))
+
     let newBot = try read("YuyuCode/Bots/NewBotPage.swift")
-    #expect(newBot.contains("NewBotFormPolicy.originAnswerHostId("))
+    #expect(newBot.contains("NewBotFormPolicy.originCardAnswer("))
     #expect(!newBot.contains("host.client.answerBotChange("))
     #expect(!newBot.contains("host.loadedThread(session)"))
 

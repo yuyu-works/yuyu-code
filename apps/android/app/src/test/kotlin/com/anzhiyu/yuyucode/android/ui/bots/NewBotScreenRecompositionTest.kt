@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup
 import com.anzhiyu.yuyucode.android.ui.requests.formatBotGrantDialogTarget
 import com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay
+import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -385,21 +386,35 @@ class NewBotScreenRecompositionTest {
             recompose()
             assertEquals("host-b", homeSel!!.selectedHostId)
 
-            val answerHostId = resolveBotChangeAnswerHostId(
+            // Created on a different computer (B) -> origin card on A gets DECLINE with no createdBotId.
+            val crossHostAnswer = resolveBotChangeOriginAnswer(
                 prefill = prefill,
                 initialHostId = "host-a",
+                createdOnHostId = homeSel!!.selectedHostId!!,
+                createdBotId = "bot-on-b",
             )
-            assertEquals("host-a", answerHostId, "bot_change confirmation must go back to origin host A, not new host B")
+            assertNotNull(crossHostAnswer)
+            assertEquals("host-a", crossHostAnswer!!.hostId)
+            assertEquals(BotChangeEntry.Decision.DECLINE, crossHostAnswer.decision, "cross-host creation must decline origin card")
+            assertNull(crossHostAnswer.createdBotId, "cross-host decline must not pass another computer's bot id")
 
-            // Explicit changeHostId wins even if initialHostId differed or fell back.
-            val explicitPrefill = prefill.copy(changeHostId = "host-origin")
-            assertEquals("host-origin", resolveBotChangeAnswerHostId(explicitPrefill, initialHostId = "host-b"))
+            // Created on the same origin computer (A) -> origin card on A gets CONFIRM with createdBotId.
+            val sameHostAnswer = resolveBotChangeOriginAnswer(
+                prefill = prefill.copy(changeHostId = "host-a"),
+                initialHostId = "host-a",
+                createdOnHostId = "host-a",
+                createdBotId = "bot-on-a",
+            )
+            assertNotNull(sameHostAnswer)
+            assertEquals("host-a", sameHostAnswer!!.hostId)
+            assertEquals(BotChangeEntry.Decision.CONFIRM, sameHostAnswer.decision)
+            assertEquals("bot-on-a", sameHostAnswer.createdBotId)
+
             // Non-card NewBot prefill returns null.
-            assertNull(resolveBotChangeAnswerHostId(NewBotPrefill(name = "Blank"), initialHostId = "host-a"))
+            assertNull(resolveBotChangeOriginAnswer(NewBotPrefill(name = "Blank"), initialHostId = "host-a", createdOnHostId = "host-a", createdBotId = "bot-1"))
 
-            // Also verify NewBotScreen wires answerBotChange through origin host resolution, not h.client directly.
             val newBotSrc = java.io.File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/NewBotScreen.kt").readText()
-            assertTrue("resolveBotChangeAnswerHostId(" in newBotSrc, "NewBotScreen must resolve origin host for answerBotChange")
+            assertTrue("resolveBotChangeOriginAnswer(" in newBotSrc, "NewBotScreen must use resolveBotChangeOriginAnswer")
             assertFalse("h.client.answerBotChange(" in newBotSrc, "NewBotScreen must not send answerBotChange to newly selected h.client")
         }
 }

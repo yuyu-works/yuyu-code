@@ -317,3 +317,38 @@ internal fun resolveBotChangeAnswerHostId(
     return prefill.changeHostId?.takeIf { it.isNotBlank() }
         ?: initialHostId?.takeIf { it.isNotBlank() }
 }
+
+internal data class BotChangeOriginAnswer(
+    val hostId: String,
+    val sessionId: String,
+    val entryId: String,
+    val decision: com.anzhiyu.yuyucode.kit.model.BotChangeEntry.Decision,
+    val createdBotId: String?,
+)
+
+/**
+ * Computes how to answer the originating `bot_change` card after Bot creation succeeds:
+ * - Same computer (`originHostId == createdOnHostId`): CONFIRM with `createdBotId`.
+ * - Different computer: DECLINE without `createdBotId`, because the origin computer only looks up
+ *   `createdBotId` in its own store and would mark the card failed ("Bot not found").
+ */
+internal fun resolveBotChangeOriginAnswer(
+    prefill: NewBotPrefill?,
+    initialHostId: String?,
+    createdOnHostId: String,
+    createdBotId: String,
+): BotChangeOriginAnswer? {
+    val originHostId = resolveBotChangeAnswerHostId(prefill, initialHostId) ?: return null
+    val sameHost = originHostId == createdOnHostId
+    return BotChangeOriginAnswer(
+        hostId = originHostId,
+        sessionId = prefill!!.changeSessionId!!,
+        entryId = prefill.changeRequestId!!,
+        decision = if (sameHost) {
+            com.anzhiyu.yuyucode.kit.model.BotChangeEntry.Decision.CONFIRM
+        } else {
+            com.anzhiyu.yuyucode.kit.model.BotChangeEntry.Decision.DECLINE
+        },
+        createdBotId = if (sameHost) createdBotId else null,
+    )
+}

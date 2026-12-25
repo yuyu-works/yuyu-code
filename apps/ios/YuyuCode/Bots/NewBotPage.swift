@@ -556,11 +556,21 @@ struct NewBotPage: View {
       }
       do {
         let created = try await host.createBot(draft)
-        if let session = prefill?.sourceSessionId, let entry = prefill?.sourceEntryId,
-          let originHost
-        {
-          try? await originHost.client.answerBotChange(
-            session, entryId: entry, decision: .confirm, createdBotId: created.id, shown: [])
+        if let originAnswer = NewBotFormPolicy.originCardAnswer(
+          sourceHostId: prefill?.sourceHostId,
+          initialHostId: self.hostId,
+          sourceSessionId: prefill?.sourceSessionId,
+          sourceEntryId: prefill?.sourceEntryId,
+          createdOnHostId: host.id,
+          createdBotId: created.id
+        ), let answerHost = app.host(originAnswer.hostId) {
+          try? await answerHost.client.answerBotChange(
+            originAnswer.sessionId,
+            entryId: originAnswer.entryId,
+            decision: originAnswer.decision,
+            createdBotId: originAnswer.createdBotId,
+            shown: []
+          )
         }
         app.goBack()
         app.open(BotRef(hostId: host.id, botId: created.id))

@@ -407,6 +407,43 @@ test('HarmonyOS NewBotPage sends bot_change confirmation back to origin computer
     'bot_change confirmation must route back to origin computer A, never B',
   );
   assert.equal(answeredCalls[0].entryId, 'entry-card-a');
+  assert.equal(answeredCalls[0].decision, 'decline', 'cross-host creation must decline the origin card');
+  assert.equal(answeredCalls[0].createdBotId, undefined, 'cross-host decline must not pass another host bot id');
+
+  // Case B: staying on origin computer A confirms the card with the created bot id.
+  createdCalls.length = 0;
+  answeredCalls.length = 0;
+  const sameHostPage = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: {
+      name: 'Local Helper',
+      handle: 'local-helper',
+      description: '',
+      avatar: kit.defaultBotAvatar(),
+      agentId: 'claude-code',
+      grants: [],
+      roleMarkdown: '',
+      limits: kit.standardBotLimits(),
+      sourceSessionId: 'host-a/sess-card-a2',
+      sourceEntryId: 'entry-card-a2',
+    },
+    setAsPersonal: false,
+    palette,
+    strings: { language: 'zh-CN' },
+    isDark: false,
+    topInset: 0,
+    bottomInset: 0,
+    onBack: () => {},
+    onCreated: () => {},
+    getUIContext: () => ({ showAlertDialog() {} }),
+  });
+  await sameHostPage.submitCreate();
+  assert.equal(createdCalls.length, 1);
+  assert.equal(createdCalls[0].hostId, 'host-a');
+  assert.equal(answeredCalls.length, 1);
+  assert.equal(answeredCalls[0].fullSessionId, 'host-a/sess-card-a2');
+  assert.equal(answeredCalls[0].entryId, 'entry-card-a2');
   assert.equal(answeredCalls[0].decision, 'confirm');
   assert.equal(answeredCalls[0].createdBotId, 'bot-created-on-b');
 });

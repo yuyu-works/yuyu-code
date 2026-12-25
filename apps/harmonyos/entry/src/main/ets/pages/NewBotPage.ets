@@ -17,7 +17,7 @@ import {
   partitionGrantsForHomeSwitch,
   reconcileNewBotAgent,
   reconcileNewBotHome,
-  resolveBotChangeAnswerSessionId,
+  resolveBotChangeOriginAnswer,
   sanitizeBotHandleInput,
   shouldSetCreatedBotAsPersonal,
   standardBotLimits,
@@ -419,19 +419,22 @@ export struct NewBotPage {
           this.store.showToast(personalAgentCopy(this.lang()).personalSetupSetPersonalFailed, '', undefined, 'alert');
         }
       }
-      if (this.prefill !== null && this.prefill.sourceSessionId !== undefined && this.prefill.sourceEntryId !== undefined) {
-        const answerSessionId = resolveBotChangeAnswerSessionId(
+      if (this.prefill !== null) {
+        const originAnswer = resolveBotChangeOriginAnswer(
           this.prefill.sourceSessionId,
+          this.prefill.sourceEntryId,
           this.originHostId,
+          this.hostId,
+          created.id,
         );
-        if (answerSessionId !== null) {
+        if (originAnswer !== null) {
           try {
             await this.store.answerBotChange(
-              answerSessionId,
-              this.prefill.sourceEntryId,
-              'confirm',
+              originAnswer.sessionId,
+              originAnswer.entryId,
+              originAnswer.decision,
               undefined,
-              created.id,
+              originAnswer.createdBotId,
             );
           } catch { /* host may have already settled */ }
         }
