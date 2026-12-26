@@ -52,7 +52,7 @@ function surfaces(options = {}) {
       listed.push(protocol.buildTerminalsListParams(project));
       return options.list?.() ?? [];
     },
-    terminalCreate: async (...args) => { created.push(args); return info('new', args[1]); },
+    terminalCreate: async (...args) => { created.push(args); return options.create?.() ?? info('new', args[1]); },
   };
   const page = open(SurfacesPage, {
     store, hostId: 'h', projectPath: options.project ?? '', language: 'en', palette: {},
@@ -76,6 +76,24 @@ test('computer terminals skip devices, omit projectPath and create once despite 
   assert.equal(view.page.selectedId, 'new');
   view.page.aboutToDisappear();
   assert.equal(view.closed(), 0);
+});
+
+test('returning from the project while the first terminal is starting waits for that shell', async () => {
+  const pending = Promise.withResolvers();
+  const running = [];
+  const view = surfaces({ project: '/p', list: () => running.slice(), create: () => pending.promise });
+  await tick();
+  assert.equal(view.created.length, 1);
+  view.page.aboutToDisappear();
+  const next = open({ struct: view.page.constructor }, {
+    store: view.page.store, hostId: 'h', terminalOnly: true, language: 'en', palette: {},
+  });
+  await tick();
+  running.push(info('started'));
+  pending.resolve(running[0]);
+  await tick();
+  assert.equal(view.created.length, 1, 'going back and reopening must not create another shell');
+  assert.equal(next.selectedId, 'started');
 });
 
 test('project starts after reconnect without a session, respects live events and revocation', async () => {

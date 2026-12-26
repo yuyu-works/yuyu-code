@@ -56,6 +56,8 @@ type SelectedSurfaceKind = 'none' | 'terminal' | 'device' | 'picker';
 let surfacesDeviceWatchSeq: number = 0;
 // Keep the departure across pages even if the synchronous preferences write failed.
 let terminalLeftAt: number = 0;
+// A new route may list the same computer before the previous route's create has reached it.
+const openingTerminals: Map<string, Promise<void>> = new Map();
 
 function rawIdFromFullSession(fullSessionId: string): string {
   const idx = fullSessionId.indexOf('/');
@@ -400,7 +402,14 @@ export struct SurfacesPage {
       return;
     }
     if (!this.startFolder()) return;
-    void this.createNewTerminal();
+    const host = this.hostId;
+    if (openingTerminals.has(host)) {
+      void this.reloadTerminals();
+      return;
+    }
+    const opening = this.createNewTerminal();
+    openingTerminals.set(host, opening);
+    void opening.finally((): void => { openingTerminals.delete(host); });
   }
 
   private async reloadTerminals(): Promise<void> {
@@ -417,6 +426,11 @@ export struct SurfacesPage {
     this.loading = this.terminals.length === 0;
     this.pendingChanges.clear();
     try {
+      const opening = openingTerminals.get(host);
+      if (opening !== undefined) {
+        await opening;
+        if (version !== this.reloadVersion || !this.isOnScreen || !this.store.hostOnline(host) || !this.terminalAllowed()) return;
+      }
       const results = await Promise.all([
         this.store.listTerminalsFull(host, project || undefined),
         project ? Promise.resolve(undefined) : this.store.terminalHomeFolder(host),
