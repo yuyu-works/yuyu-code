@@ -33,6 +33,86 @@ function composer(drafts) {
 const page = { kind: 'page', id: 'tab-1', name: 'Docs', token: '@page:Docs' };
 const file = { id: 'att-1', name: 'a.png', type: 'image' };
 
+test('unread draft: choosing options alone leaves the saved text untouched', () => {
+  const phone = device();
+  const saved = JSON.stringify({ text: 'yesterday', held: [] });
+  phone.saved.set('new', saved);
+  let reads = 0;
+  phone.storage.read = () => {
+    if (++reads === 1) throw new Error('unavailable');
+    return saved;
+  };
+  const drafts = phone.start();
+  drafts.open('new');
+  drafts.change('new', { options: { hostId: 'h' } });
+  drafts.close();
+  assert.equal(phone.saved.get('new'), saved);
+  assert.equal(reads, 1);
+});
+
+test('unread draft: a retry joins typed and saved text once and keeps both sets of files and refs', async () => {
+  const phone = device();
+  const original = { text: 'yesterday', held: [], attachments: [file], attachmentHost: 'h', refs: [page] };
+  phone.saved.set('new', JSON.stringify(original));
+  const drafts = phone.start();
+  const read = phone.storage.read;
+  phone.storage.read = () => { throw new Error('unavailable'); };
+  drafts.open('new');
+  const added = { ...file, id: 'new-file' };
+  const link = { ...page, id: 'new-page' };
+  drafts.type('new', 'today');
+  drafts.change('new', { attachments: [added], attachmentHost: 'h', refs: [link] });
+  assert.equal(await drafts.save('new'), false);
+  assert.equal(drafts.load('new').text, 'today');
+  assert.deepEqual(JSON.parse(phone.saved.get('new')), original);
+  phone.storage.read = read;
+  assert.equal(await drafts.save('new'), true);
+  assert.equal(await drafts.save('new'), true);
+  const recovered = phone.start().load('new');
+  assert.equal(recovered.text, 'today\n\nyesterday');
+  assert.deepEqual(recovered.refs, [link, page]);
+  assert.deepEqual(recovered.attachments, [added, file]);
+});
+
+test('unread draft: a replacement and an empty save leave an unavailable record intact', async () => {
+  const phone = device();
+  const saved = JSON.stringify({ text: 'yesterday', held: [] });
+  phone.saved.set('h/a', saved);
+  phone.storage.read = () => { throw new Error('unavailable'); };
+  const drafts = phone.start();
+  drafts.replace('h/a', { text: '', held: [] });
+  assert.equal(await drafts.save('h/a'), false);
+  assert.equal(phone.saved.get('h/a'), saved);
+  assert.deepEqual(phone.problems.at(-1), ['h/a', 'draft']);
+});
+
+test('unread draft: invalid data is moved verbatim once and the composer can save again', async () => {
+  const phone = device();
+  const id = 'new';
+  const backup = id + '.unreadable';
+  const original = '  { "text": "yesterday", "held": [], "attachments": [{ "id": "incomplete" }] }\n';
+  phone.saved.set(id, original);
+  const drafts = phone.start();
+  assert.equal(drafts.open(id).text, '');
+  await settle();
+  assert.equal(phone.saved.get(backup), original);
+  assert.equal(phone.saved.has(id), false);
+  assert.equal(drafts.isUnread(id), false);
+  drafts.type(id, 'today');
+  assert.equal(await drafts.save(id), true);
+  drafts.type(id, 'today!');
+  assert.equal(await drafts.save(id), true);
+  assert.equal(phone.start().load(id).text, 'today!');
+  assert.equal(phone.problems.length, 1);
+  phone.saved.set(id, '{');
+  const next = phone.start();
+  next.change(id, { held: [{ id: 'queued', text: 'offline' }] });
+  assert.equal(await next.save(id), true);
+  assert.equal(phone.saved.get(backup), original);
+  assert.equal(phone.start().load(id).held[0].text, 'offline');
+  assert.equal(phone.problems.length, 2);
+});
+
 test('a closing page that reports its emptied text area does not erase the draft', async () => {
   const phone = device();
   const drafts = phone.start();
@@ -159,4 +239,59 @@ test('a draft that cannot be saved is reported and stays in memory', async () =>
   assert.equal(await drafts.save('h/a'), false);
   assert.deepEqual(phone.problems, [['h/a', 'draft']]);
   assert.equal(drafts.load('h/a').text, 'still here');
+});
+
+test('draft recovery: closing and backgrounding retry the merged version after a failed write', async () => {
+  for (const retry of ['close', 'background', 'edit']) {
+    const { saved, storage, start } = device();
+    saved.set('id', JSON.stringify({ text: 'yesterday', held: [] }));
+    const drafts = start();
+    const read = storage.read;
+    storage.read = () => { throw new Error('unavailable'); };
+    drafts.open('id');
+    drafts.type('id', 'today');
+    storage.read = read;
+    storage.failing = true;
+    assert.equal(await drafts.save('id'), false);
+    assert.equal(drafts.load('id').text, 'today\n\nyesterday');
+    storage.failing = false;
+    if (retry === 'close') drafts.close();
+    if (retry === 'background') drafts.flushAll();
+    if (retry === 'edit') drafts.type('id', 'edited');
+    await settle();
+    assert.equal(start().load('id').text, retry === 'edit' ? 'edited' : 'today\n\nyesterday', retry);
+  }
+});
+
+test('draft recovery: failed deletion retries both records without saving an old edit', async () => {
+  const { saved, storage, start } = device();
+  const draft = start();
+  for (const id of ['h1/s1', 'h1/s10']) {
+    saved.set(id, JSON.stringify({ text: id, held: [] }));
+    saved.set(id + '.unreadable', 'backup');
+  }
+  draft.open('h1/s1');
+  draft.type('h1/s1', 'pending');
+  storage.failing = true;
+  await draft.discard('h1/s1');
+  storage.failing = false;
+  draft.flushAll();
+  await settle();
+  assert.deepEqual([...saved.keys()], ['h1/s10', 'h1/s10.unreadable']);
+});
+
+test('draft recovery: an explicit reread after a failed autosave still leaves the edit to flush', async () => {
+  const { saved, storage, start } = device();
+  saved.set('id', JSON.stringify({ text: 'yesterday', held: [] }));
+  const drafts = start();
+  const read = storage.read;
+  storage.read = () => { throw new Error('unavailable'); };
+  drafts.open('id');
+  drafts.type('id', 'today');
+  assert.equal(await drafts.save('id'), false);
+  storage.read = read;
+  assert.equal(drafts.retryRead('id'), true);
+  drafts.close();
+  await settle();
+  assert.equal(start().load('id').text, 'today\n\nyesterday');
 });

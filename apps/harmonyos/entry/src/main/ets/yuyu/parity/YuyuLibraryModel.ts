@@ -26,7 +26,6 @@ export interface LibraryRead {
   revision?: number;
   artifacts?: LibraryLoad;
   tasks?: LibraryLoad;
-  taskRows?: TaskSummary[];
   market?: LibraryLoad;
   installed?: MarketplaceInstalledSummary;
   skills?: Record<string, ParsedSkillUpdateInfo>;

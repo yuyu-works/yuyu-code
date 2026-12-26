@@ -757,6 +757,7 @@ export struct ArtifactsTabView {
           this.Tools();
 
           TextInput({ text: this.titleQuery, placeholder: this.copy().searchByTitle })
+            .placeholderColor(this.palette.faint)
             .fontSize(13.5).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
             .borderRadius(12).padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .margin({ bottom: 12 })

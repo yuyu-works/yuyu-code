@@ -238,6 +238,7 @@ export struct McpImportSheet {
 
               if (this.draftAt(idx)?.selected === true) {
                 TextInput({ text: this.draftAt(idx)?.name ?? row.name, placeholder: 'server-name' })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontFamily(MONO_FONT_FAMILY)
                   .fontColor(this.palette.ink)
@@ -473,6 +474,7 @@ export struct McpAddSheet {
           ForEach(this.previewRows, (row: McpDiscoveryRowFull, idx: number) => {
             Column({ space: 6 }) {
               TextInput({ text: this.customNames[idx] ?? row.name, placeholder: 'server-name' })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -707,6 +709,7 @@ export struct McpKeysSheet {
                 text: field.value,
                 placeholder: field.isSet ? '••••••••••••' : 'Paste secret value',
               })
+                .placeholderColor(this.palette.faint)
                 .type(InputType.Password)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)

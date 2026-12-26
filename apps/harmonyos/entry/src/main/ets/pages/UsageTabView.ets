@@ -10,6 +10,8 @@ import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest } from '
 import { refreshUsageLimits, usageLimitsFullest, usageLimitsLength, usageLimitsTitle } from '../state/UsageLimitsModel';
 import { usageLimitsFullestLine, usageLimitsFullestShare } from '../state/UsageLimitsFormat';
 import { formatBytes } from '../state/DeviceCache';
+import type { UsageCacheHost } from '../state/UsageFeed';
+import { usageFilterStrings } from '../theme/UsageFilterStrings';
 import { effectiveUsageRange, showUsageReading, usageLogMarks, usageLogStart, usageNeverCounted } from '../state/UsageFeed';
 import { DARK_PALETTE } from '../theme/Palette';
 import type { UsageLogStatus } from '../state/UsageTypes';
@@ -239,11 +241,18 @@ export struct UsageTabView {
     return date.toDateString() === new Date().toDateString() ? clock : UsageFormat.day(at, this.strings.language) + ' ' + clock;
   }
 
-  private hostNotice(host: UsageHostState): string {
+  private hostNotice(host: UsageCacheHost): string {
     if (host.online && host.error) return host.name + (host.readAt === null ?
       this.t(' · usage unavailable', ' · 暂时无法读取用量') :
       this.t(' · showing usage read ', ' · 显示上次读取的数据 ') + this.readTime(host.readAt));
     if (host.online) return host.name + this.t(' has not answered yet', ' 尚未回应');
+    if (host.cacheMiss) {
+      const words = usageFilterStrings(this.strings.language);
+      const label = typeof host.cacheMiss === 'string' ?
+        (host.cacheMiss === 'kettu' ? words.onlyKettu : words.thisComputer) :
+        UsageFormat.range(host.cacheMiss, this.strings.language);
+      return host.name + ' · ' + words.offline + ' · ' + label + ' · ' + this.t('Not read yet', '尚未读取');
+    }
     if (host.readAt === null) return host.name + this.t(' is offline · its usage shows once it is back', ' 已离线，重新连接后可查看用量');
     return host.name + this.t(' is offline · as read ', ' 已离线 · 读取于 ') + this.readTime(host.readAt);
   }
@@ -316,7 +325,9 @@ export struct UsageTabView {
       metric: this.selection.metric, agentId: this.selection.agentId, hostId: this.store.selectedHostId ?? '',
       hosts: this.hostOptions(this.store.usage!), agents: this.agentOptions(this.store.usage!.page),
       allHostsValue: this.allHostsValue(this.store.usage!), allAgentsValue: this.allAgentsValue(this.store.usage!.page),
-      fromComputer: this.store.usage!.status?.fromComputer === true, firstUsage: this.store.usage!.page?.summary.first ?? null,
+      fromComputer: this.store.usage!.status?.fromComputer === true ||
+        this.store.usage!.hosts.some((host: UsageCacheHost): boolean => typeof host.cacheMiss === 'string'),
+      firstUsage: this.store.usage!.page?.summary.first ?? null,
       usedDays: this.usedDays(this.store.usage!.page), firstWeekday: this.store.usage!.page?.calendar.firstWeekday ?? 0,
       syncLabel: this.syncLabel(this.store.usage!), syncFailed: !!this.store.usage!.syncError,
       onRangeChange: (range: UsageRange) => this.change(range, this.selection.scope, this.selection.metric, this.selection.agentId),
@@ -331,7 +342,7 @@ export struct UsageTabView {
 
   private async exportUsage(format: UsageFileFormat): Promise<void> {
     const page = this.store.usage?.page;
-    if (!page || this.exporting) return;
+    if (!page || page.scope !== this.selection.scope || this.exporting) return;
     this.exporting = true;
     try {
       const names = new Map<string, string>();
@@ -664,7 +675,7 @@ export struct UsageTabView {
         YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink3 });
         Text(this.hostNotice(host)).fontSize(this.font(13)).fontColor(this.palette.ink3);
       }.width('100%').padding({ left: 4, top: 8 })
-    }, (host: UsageHostState) => host.id + '/' + host.online + '/' + host.readAt + '/' + (host.error !== null))
+    }, (host: UsageHostState) => host.id + '/' + this.hostNotice(host))
     if (this.store.usage!.status?.unavailable || this.store.usage!.error !== null) {
       Row({ space: 8 }) {
         YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.dangerStrong });
@@ -732,7 +743,7 @@ export struct UsageTabView {
       }
       this.Notices();
       this.Limits();
-      if (this.store.usage!.page || this.store.usage!.hosts.some((host: UsageHostState) => host.online)) {
+      if (this.store.usage!.page || this.store.usage!.hosts.some((host: UsageCacheHost) => host.online || host.cacheMiss !== undefined)) {
         this.Filters();
         if (this.store.usage!.page) {
           if (usageNeverCounted(this.store.usage!.page, this.selection.agentId) &&
