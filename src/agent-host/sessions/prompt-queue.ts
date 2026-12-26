@@ -5,6 +5,10 @@ import { findSkillTokens, leadingCommands } from '@shared/slash'
 import {
   isSkillCommand,
   isStackableCommand,
+  sessionReportFrom,
+  type ThreadState,
+  type ThreadEntry,
+  type InterSessionKind,
   type SlashCommand,
   type QueuedPrompt,
   type UserContent,
@@ -12,7 +16,9 @@ import {
 import type { PromptBlock } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { combineReportTexts } from '../session-tools/reports'
 import type { SessionRecord } from '../storage'
+import { mayShareTurn } from './outside-turns'
 
 /** The error for a queued message that was sent or taken out already. */
 export function notQueued(): HostError {
@@ -189,4 +195,78 @@ export function opensWithCommand(
   }
   const hasBody = restText.length > 0 || hasTrailingContent
   return !hasBody
+}
+
+/**
+ * Classifies a stored user entry for retry replay:
+ * - `'notification'` for passive completion reports, handoff reports, and session-attributed events
+ * - `'directive'` for inter-session follow-up instructions (e.g. `send_message`) after round 1
+ * - `false` for human prompts, Kettu event markers without a sender session, and a child's initial prompt
+ */
+export function interSessionKindOfEntry(
+  thread: ThreadState,
+  entry: ThreadEntry,
+): false | InterSessionKind {
+  if (entry.kind !== 'user' || !entry.from) return false
+  if (entry.from.ended !== undefined || entry.from.handoff !== undefined) return 'notification'
+  if (entry.from.event !== undefined) {
+    // Kettu-authored event markers (resumes, retries, decisions) carry no sender session.
+    return entry.from.sessionId === '' ? false : 'notification'
+  }
+  if (sessionReportFrom(entry) !== null) return 'notification'
+  const firstUserId = thread.order.find((id) => thread.byId[id]?.kind === 'user')
+  return entry.id === firstUserId ? false : 'directive'
+}
+
+/** Resolves explicit or inferred inter-session delivery semantics for a queued item. */
+export function interSessionKindOfItem(item: QueuedPrompt): InterSessionKind {
+  if (item.interSessionKind) return item.interSessionKind
+  if (
+    item.from?.ended !== undefined ||
+    item.from?.handoff !== undefined ||
+    item.from?.event !== undefined ||
+    sessionReportFrom(item) !== null
+  ) {
+    return 'notification'
+  }
+  return 'directive'
+}
+
+/** Resolves inter-session delivery semantics for a coalesced batch. */
+export function interSessionKindOfBatch(batch: readonly QueuedPrompt[]): InterSessionKind {
+  return batch.some((item) => interSessionKindOfItem(item) === 'notification')
+    ? 'notification'
+    : 'directive'
+}
+
+/**
+ * Takes the next batch from `pendingInterSession`: consecutive child-session completion reports
+ * (`from.ended`) are coalesced into one batch so N parallel children wake the caller in a single
+ * model turn/steer, while explicit `send_message` prompts are delivered individually in FIFO order.
+ */
+export function interSessionBatch(
+  record: SessionRecord,
+  pending: readonly QueuedPrompt[],
+): QueuedPrompt[] {
+  if (pending.length === 0) return []
+  const first = pending[0]!
+  if (!first.from?.ended) return [first]
+  const batch: QueuedPrompt[] = []
+  for (const item of pending) {
+    if (!item.from?.ended || !mayShareTurn(record, first, item)) break
+    batch.push(item)
+  }
+  return batch
+}
+
+/** Builds the wire prompt sent to the agent for an inter-session batch. */
+export function interSessionWireContent(batch: readonly QueuedPrompt[]): UserContent[] {
+  if (batch.length === 1) return batch[0]!.content
+  const texts = batch.map((item) =>
+    item.content
+      .map((part) => (part.type === 'text' ? part.text : ''))
+      .join('\n')
+      .trim(),
+  )
+  return [{ type: 'text', text: combineReportTexts(texts) }]
 }

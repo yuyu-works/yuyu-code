@@ -313,7 +313,6 @@ import {
   lastVisibleEntry,
   retryableTurn,
   samePendingInterSessionTasks,
-  sessionReportFrom,
   toPendingInterSessionTasks,
   trailingRetryableNotice,
   trailingSameErrorNotice,
@@ -646,7 +645,7 @@ import {
   type SessionEndedFailure,
   type SessionFailureReason,
 } from '@shared/session-failure'
-import { combineReportTexts, crossHostReportText, reportText } from './session-tools/reports'
+import { crossHostReportText, reportText } from './session-tools/reports'
 import { toolAgentStatus } from './session-tools/status'
 import type {
   MessageMode,
@@ -1115,6 +1114,11 @@ import { PluginSteering } from './sessions/plugin-steering'
 import { FollowedBrowser } from './sessions/followed-browser'
 import type { StartFromToolParams } from './sessions/start-from-tool'
 import {
+  interSessionBatch,
+  interSessionKindOfEntry,
+  interSessionKindOfItem,
+  interSessionKindOfBatch,
+  interSessionWireContent,
   opensWithSlash,
   steerRequeueContent,
   notQueued,
@@ -1141,7 +1145,7 @@ import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
-import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
+import { levelLeft, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { Sends } from './sends'
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
@@ -2135,7 +2139,7 @@ export class SessionManager {
           fromBotLevel: true,
           beforePrompt: true,
         }),
-      restoreMode: (live) => this.restoreBotMode(live),
+      current: (live) => this.live.get(live.id) === live,
       hasBackgroundWork: (live) => this.hasRealBackgroundWork(live),
       hasHelpers: (live) => this.workingSubagents(live).length > 0,
       helpersOf: (live) => this.workingSubagents(live).map(({ child }) => child.id),
@@ -22922,7 +22926,7 @@ export class SessionManager {
         this.now(),
         failed.prompt.id,
         portId,
-        this.interSessionKindOfEntry(live.thread, failed.prompt),
+        interSessionKindOfEntry(live.thread, failed.prompt),
         options?.recoverGoneWorktree,
         failed.notice.cause === 'turn_failed' ? failed.notice.id : null,
       )
@@ -23126,7 +23130,7 @@ export class SessionManager {
         ? agentAddedNothing(live.thread, prevFailure.entryId)
         : false
     const isInterSession: false | InterSessionKind = failed
-      ? this.interSessionKindOfEntry(live.thread, failed.prompt)
+      ? interSessionKindOfEntry(live.thread, failed.prompt)
       : prevFailure?.action === 'prompt'
         ? (prevFailure.interSession ?? false)
         : false
@@ -30000,7 +30004,8 @@ export class SessionManager {
         heldLive.promptSubmitHolds += 1
       }
       if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
-      if (isOwnPrompt(options) && live.record.botTurnRestore) await this.restoreBotMode(live)
+      if (isOwnPrompt(options) && live.record.botTurnRestore)
+        await this.outsideTurns.restoreBotMode(live)
       if (live.applyingPendingSwitch) {
         await live.applyingPendingSwitch.catch(() => {})
       }
@@ -30262,7 +30267,7 @@ export class SessionManager {
       if (live.turn && !live.turn.ended) {
         this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
         live.turn.entryId = entry.id
-        live.turn.interSession = item.from ? this.interSessionKindOfItem(item) : false
+        live.turn.interSession = item.from ? interSessionKindOfItem(item) : false
         this.recordTurnReportEntry(live, live.turn, entry.id)
         live.turn.content = resolved.shown
         live.turn.written = resolved.written
@@ -30885,7 +30890,7 @@ export class SessionManager {
         if (fromWaiting && live.turn && !live.turn.ended) {
           this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
           live.turn.entryId = steered.id
-          live.turn.interSession = item.from ? this.interSessionKindOfItem(item) : false
+          live.turn.interSession = item.from ? interSessionKindOfItem(item) : false
           this.recordTurnReportEntry(live, live.turn, steered.id)
           live.turn.content = resolved.shown
           live.turn.written = offered?.rewritten
@@ -31083,7 +31088,7 @@ export class SessionManager {
     ) {
       return false
     }
-    if (live.record.botTurnRestore) await this.restoreBotMode(live)
+    if (live.record.botTurnRestore) await this.outsideTurns.restoreBotMode(live)
     const cancelling = live.turn?.cancelRequested ? live.turn : null
     const { queuePaused, queue } = live.thread.session
     if (!byUser && queue.length > 0 && queue.every((item) => this.waitsForUser(live, item))) {
@@ -35092,7 +35097,7 @@ export class SessionManager {
     this.clearPermissions(live, 'cancelled', true, endOfTurn(live, stopReason, this.stopped))
     if (first) {
       this.outsideTurns.ended(live, turn)
-      this.endBotTurn(live)
+      this.outsideTurns.endBotTurn(live)
     }
     this.deps.agents.sessionActivityChanged?.(live.record.agentId)
     const byAgent = live.archiveAfterTurn
@@ -45175,48 +45180,6 @@ export class SessionManager {
     this.update(live, { pendingInterSession: next })
   }
 
-  /**
-   * Classifies a stored user entry for retry replay:
-   * - `'notification'` for passive completion reports, handoff reports, and session-attributed events
-   * - `'directive'` for inter-session follow-up instructions (e.g. `send_message`) after round 1
-   * - `false` for human prompts, Kettu event markers without a sender session, and a child's initial prompt
-   */
-  private interSessionKindOfEntry(
-    thread: ThreadState,
-    entry: ThreadEntry,
-  ): false | InterSessionKind {
-    if (entry.kind !== 'user' || !entry.from) return false
-    if (entry.from.ended !== undefined || entry.from.handoff !== undefined) return 'notification'
-    if (entry.from.event !== undefined) {
-      // Kettu-authored event markers (resumes, retries, decisions) carry no sender session.
-      return entry.from.sessionId === '' ? false : 'notification'
-    }
-    if (sessionReportFrom(entry) !== null) return 'notification'
-    const firstUserId = thread.order.find((id) => thread.byId[id]?.kind === 'user')
-    return entry.id === firstUserId ? false : 'directive'
-  }
-
-  /** Resolves explicit or inferred inter-session delivery semantics for a queued item. */
-  private interSessionKindOfItem(item: QueuedPrompt): InterSessionKind {
-    if (item.interSessionKind) return item.interSessionKind
-    if (
-      item.from?.ended !== undefined ||
-      item.from?.handoff !== undefined ||
-      item.from?.event !== undefined ||
-      sessionReportFrom(item) !== null
-    ) {
-      return 'notification'
-    }
-    return 'directive'
-  }
-
-  /** Resolves inter-session delivery semantics for a coalesced batch. */
-  private interSessionKindOfBatch(batch: readonly QueuedPrompt[]): InterSessionKind {
-    return batch.some((item) => this.interSessionKindOfItem(item) === 'notification')
-      ? 'notification'
-      : 'directive'
-  }
-
   /** Whether the running turn currently has an active context compaction entry. */
   private hasActiveCompaction(live: Live): boolean {
     if (!live.turn || live.turn.ended) return false
@@ -45327,38 +45290,13 @@ export class SessionManager {
     return plan !== null && matchesBotMode(live, plan, this.changing(live) !== null)
   }
 
-  /**
-   * Takes the next batch from `pendingInterSession`: consecutive child-session completion reports
-   * (`from.ended`) are coalesced into one batch so N parallel children wake the caller in a single
-   * model turn/steer, while explicit `send_message` prompts are delivered individually in FIFO order.
-   */
   private takeInterSessionBatch(live: Live): QueuedPrompt[] {
     this.leaveToUser(live)
     const pending = this.unsentInterSession(live)
     if (waitingForBotMode(live)) {
       return batchDuringBotRetry(live, pending, (item) => this.needsNoModeChange(live, item))
     }
-    if (pending.length === 0) return []
-    const first = pending[0]!
-    if (!first.from?.ended) return [first]
-    const batch: QueuedPrompt[] = []
-    for (const item of pending) {
-      if (!item.from?.ended || !mayShareTurn(live.record, first, item)) break
-      batch.push(item)
-    }
-    return batch
-  }
-
-  /** Builds the wire prompt sent to the agent for an inter-session batch. */
-  private interSessionWireContent(batch: readonly QueuedPrompt[]): UserContent[] {
-    if (batch.length === 1) return batch[0]!.content
-    const texts = batch.map((item) =>
-      item.content
-        .map((part) => (part.type === 'text' ? part.text : ''))
-        .join('\n')
-        .trim(),
-    )
-    return [{ type: 'text', text: combineReportTexts(texts) }]
+    return interSessionBatch(live.record, pending)
   }
 
   /** Appends (or prepends) an item to the independent inter-session channel and persists it. */
@@ -45481,7 +45419,7 @@ export class SessionManager {
         current: () => !this.stopped && this.live.get(live.id) === live,
         changing: () => this.changing(live) !== null,
         busy: () => this.hasActiveTransition(live) || this.isTeardownPending(live.id),
-        restore: () => void this.restoreBotMode(live),
+        restore: () => void this.outsideTurns.restoreBotMode(live),
         retry: () => this.retryBotTurn(live, item),
         resume: () => this.maybeResumeInterSessionDelivery(live),
         start: () => this.startBotTurn(live, item),
@@ -45511,8 +45449,8 @@ export class SessionManager {
         { deferTouch: true },
       ),
     }))
-    const wireContent = this.interSessionWireContent(batch)
-    const interSessionKind = this.interSessionKindOfBatch(batch)
+    const wireContent = interSessionWireContent(batch)
+    const interSessionKind = interSessionKindOfBatch(batch)
     this.persist(live)
     this.startTurn(live, prompts, wireContent, now, sent.at(-1)!.entryId, null, interSessionKind)
     this.mayLeaveToUser(live, batch[0]!)
@@ -45575,8 +45513,8 @@ export class SessionManager {
   ): Promise<SteerOutcome> {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     const fromWaiting = live.thread.session.waitingBackground === true
-    const wireContent = this.interSessionWireContent(batch)
-    const interSessionKind = this.interSessionKindOfBatch(batch)
+    const wireContent = interSessionWireContent(batch)
+    const interSessionKind = interSessionKindOfBatch(batch)
     const resolved = await this.resolveAttachments(live, wireContent)
     const botContext =
       live.record.origin === 'bot_main' &&
@@ -45701,8 +45639,8 @@ export class SessionManager {
     this.noteWorkOrigin(live, prompts, { joins: true })
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = lastEntryId
-      live.turn.interSession = this.interSessionKindOfBatch(batch)
-      live.turn.content = this.interSessionWireContent(batch)
+      live.turn.interSession = interSessionKindOfBatch(batch)
+      live.turn.content = interSessionWireContent(batch)
       live.turn.written = resolved.written
       live.turn.segmentStartedAt = now
       live.turn.settledByWait = false
@@ -46220,7 +46158,7 @@ export class SessionManager {
   private retryBotTurn(live: Live, item: QueuedPrompt): void {
     if (this.stopped) return
     this.delayBotTurn(live, item)
-    void this.restoreBotMode(live)
+    void this.outsideTurns.restoreBotMode(live)
     // The user's own queue is not held up by a Bot's message that could not start.
     if (canSend(live.thread.session.status)) this.drainQueue(live)
     if (live.pendingInterSession.length > 1) this.maybeResumeInterSessionDelivery(live)
@@ -46245,33 +46183,10 @@ export class SessionManager {
       { deferTouch: true },
     )
     this.persist(live)
-    this.startTurn(
-      live,
-      [prompt],
-      item.content,
-      now,
-      entryId,
-      null,
-      this.interSessionKindOfItem(item),
-    )
+    this.startTurn(live, [prompt], item.content, now, entryId, null, interSessionKindOfItem(item))
     this.mayLeaveToUser(live, item)
     if (live.turn) live.turn.took = [item.id]
     this.syncRunningSnapshot()
-  }
-
-  /** Ends a Bot's turn: its scope goes at once, and the user's mode comes back. */
-  private endBotTurn(live: Live): void {
-    if (live.botTurn) {
-      live.botTurn = false
-      delete live.botTurnMode
-      live.routineScope = null
-    }
-    // After the caller marks the session idle; a closing session keeps it for its next turn's end.
-    if (live.record.botTurnRestore && !live.closing && !live.removing) {
-      queueMicrotask(() => {
-        if (this.live.get(live.id) === live && !live.closing) void this.restoreBotMode(live)
-      })
-    }
   }
 
   /** Shows which mode the session goes on in after its turn; null for none but the one it is in. */
@@ -46284,47 +46199,6 @@ export class SessionManager {
     if (mode !== null) next.pending = { value: mode, wait: 'turn' }
     this.update(live, { config: config.map((item) => (item === option ? next : item)) })
     this.touch(live.id)
-  }
-
-  /**
-   * Puts back the user's mode a Bot's turn lowered, unless the user changed it since: at that
-   * turn's end, or before the user's next prompt when a restart cut the turn off.
-   */
-  private async restoreBotMode(live: Live): Promise<void> {
-    const restore = live.record.botTurnRestore
-    // Another Bot turn is being set up or runs: its own end puts the mode back.
-    const due = () =>
-      live.record.botTurnRestore === restore &&
-      !live.botTurn &&
-      !live.outsideTurn &&
-      !live.deliveringInterSession
-    if (!restore) return
-    for (let next = this.changing(live); next && due(); next = this.changing(live)) await next
-    if (!due()) return
-    const option = live.thread.session.config.find(({ id }) => id === restore.optionId)
-    const forget = () => {
-      this.showNextMode(live, restore.optionId, null)
-      delete live.record.botTurnRestore
-      this.persist(live)
-    }
-    if (!this.outsideTurns.isReplaced(live, restore)) return forget()
-    if (option?.idleOnly && live.turn) return
-    // Kettu's own change: no choice of the owner's, and no answer to what waits for them.
-    await this.setConfigOptionInternal(live.id, restore.optionId, restore.value, {
-      remember: false,
-      fromBotLevel: true,
-      beforePrompt: true,
-    })
-      .then(() => {
-        if (due() && this.outsideTurns.isBack(live, restore)) forget()
-      })
-      .catch((error: unknown) => {
-        // Kept for the next turn, which does not run in a mode wider than the user's.
-        this.deps.diagnostics.log(
-          'warn',
-          `Could not put back session ${live.id}'s mode after a Bot's turn: ${(error as Error).message}`,
-        )
-      })
   }
 
   /** Tells the owner that a turn goes on in a wider mode than the level it is held to by now. */

@@ -126,8 +126,7 @@ export interface OutsideTurnsHost {
   changing(live: Live): Promise<unknown> | null
   /** Sets the mode of a session whose agent waits for its next prompt. */
   setMode(sessionId: string, optionId: string, mode: string): Promise<void>
-  /** Puts back the mode a turn replaced, unless the user changed it since. */
-  restoreMode(live: Live): void
+  current(live: Live): boolean
   hasBackgroundWork(live: Live): boolean
   /** Whether helpers its agent started still work, which take the session's mode as it changes. */
   hasHelpers(live: Live): boolean
@@ -671,7 +670,7 @@ export class OutsideTurns {
     if (goes) delete turn.held
     if (!this.host.hasBackgroundWork(live)) {
       this.release(live)
-      this.host.restoreMode(live)
+      void this.restoreBotMode(live)
     }
     if (goes) this.host.drain(live)
   }
@@ -954,6 +953,59 @@ export class OutsideTurns {
     const mode = live.thread.session.config.find(({ id }) => id === optionId)?.value
     const next = nextModeOf(live)
     return [...(mode === undefined ? [] : [mode]), ...(next === null ? [] : [next])]
+  }
+
+  /** Ends a Bot's turn: its scope goes at once, and the user's mode comes back. */
+  endBotTurn(live: Live): void {
+    if (live.botTurn) {
+      live.botTurn = false
+      delete live.botTurnMode
+      live.routineScope = null
+    }
+    // After the caller marks the session idle; a closing session keeps it for its next turn's end.
+    if (live.record.botTurnRestore && !live.closing && !live.removing) {
+      queueMicrotask(() => {
+        if (this.host.current(live) && !live.closing) void this.restoreBotMode(live)
+      })
+    }
+  }
+
+  /**
+   * Puts back the user's mode a Bot's turn lowered, unless the user changed it since: at that
+   * turn's end, or before the user's next prompt when a restart cut the turn off.
+   */
+  async restoreBotMode(live: Live): Promise<void> {
+    const restore = live.record.botTurnRestore
+    // Another Bot turn is being set up or runs: its own end puts the mode back.
+    const due = () =>
+      live.record.botTurnRestore === restore &&
+      !live.botTurn &&
+      !live.outsideTurn &&
+      !live.deliveringInterSession
+    if (!restore) return
+    for (let next = this.host.changing(live); next && due(); next = this.host.changing(live))
+      await next
+    if (!due()) return
+    const option = live.thread.session.config.find(({ id }) => id === restore.optionId)
+    const forget = () => {
+      this.host.showNextMode(live, restore.optionId, null)
+      delete live.record.botTurnRestore
+      this.host.persist(live)
+    }
+    if (!this.isReplaced(live, restore)) return forget()
+    if (option?.idleOnly && live.turn) return
+    // Kettu's own change: no choice of the owner's, and no answer to what waits for them.
+    await this.host
+      .setMode(live.id, restore.optionId, restore.value)
+      .then(() => {
+        if (due() && this.isBack(live, restore)) forget()
+      })
+      .catch((error: unknown) => {
+        // Kept for the next turn, which does not run in a mode wider than the user's.
+        this.host.log(
+          `Could not put back session ${live.id}'s mode after a Bot's turn: ${(error as Error).message}`,
+        )
+      })
   }
 
   /** Whether the mode `restore` tells of has to be put back: it was not changed since. */
