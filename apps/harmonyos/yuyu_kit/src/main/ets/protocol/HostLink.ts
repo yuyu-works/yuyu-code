@@ -593,7 +593,12 @@ export class HostLink {
   private checkDesktopRelay(): void {
     if (this.desktop?.route === 'p2p' && this.desktop.usedRelay &&
       this.options.isOfficialRelayAllowed?.() === false) this.retireDesktop();
-    if (this.desktop?.rd?.bindingActive && this.desktop.rd.check()) this.retireDesktop();
+    const rd = this.desktop?.rd;
+    const denied = rd?.bindingActive && rd.check();
+    if (rd && denied) {
+      if (this.desktop?.route === 'rdRelay') this.retireDesktop();
+      else rd.withdraw(denied);
+    }
     const owner = this.desktop?.owner;
     const host = this.host;
     if (owner) {

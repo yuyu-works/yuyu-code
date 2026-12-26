@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1456,5 +1457,87 @@ for (const change of ['background', 'network', 'drop']) {
     assert.equal(next.meta.takeOver, undefined);
     assert.equal(next.meta.replaces, undefined);
     assert.deepEqual(saved, [true, ''], 'remember the decision before the path ends');
+  });
+}
+
+for (const stage of ['preparing', 'waiting', 'opening', 'live']) {
+  test('an official-only relay update when the sponsored node is ' + stage, async t => {
+    const vectors = JSON.parse(readFileSync(
+      new URL('../../../../../src/shared/remote/rd-relay-vectors.json', import.meta.url), 'utf8'));
+    t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+    const entry = JSON.parse(Buffer.from(vectors.sponsors.payload, 'base64url')).regions[0];
+    const claims = JSON.parse(Buffer.from(vectors.token.split('.')[1], 'base64url'));
+    const grant = {
+      node: { id: entry.id, name: 'Node', names: {}, generation: entry.rd.generation, maxStreams: entry.rd.maxStreams,
+        ordinary: entry.url, pin: entry.pin, origin: entry.url.replace(/:\d+$/, ':' + entry.rd.port) },
+      token: vectors.token, expiresAtMs: claims.e, account: claims.a, family: claims.f, authorization: {},
+    };
+    const account = 'alice';
+    const relay = { id: 'a'.repeat(26), urls: ['https://relay.invalid'], groups: ['community'] };
+    const rdAccess = {
+      rdAccountCurrent: id => id === account, allowsRdRelay: () => true, isSponsorOrigin: () => false,
+      rdGrant: async () => grant, isRdGrantCurrent: () => true, onRdChange: () => () => {},
+      rdApproval: async () => ({ approved: () => true }),
+    };
+    const { link, host, rounds, dialer } = await fixture(t, () => ({
+      role: 'owner', features: ['data-lane', 'p2p-data', 'rd-relay-v1'], relay, account,
+    }), { account, rdAccess });
+    const control = rounds[0], ends = [];
+    const binding = link.desktopConnection(host.id, () => {}, why => ends.push(why));
+    const options = binding.options;
+    options.relayed = true;
+    const punch = Promise.withResolvers();
+    if (stage !== 'preparing') options.host.addresses = [];
+    if (stage === 'waiting' || stage === 'opening') options.openPeer = () => punch.promise;
+    options.punchFailed = stage === 'opening';
+    dialer.dialRdRelay = () => dialer.dialDirect();
+    let nodeReady = false;
+    options.onStage = route => { if (route === 'rdRelay') nodeReady = true; };
+    const result = new RemoteDesktopClient(binding.link).open(options, { mode: 'view' }, {
+      consent: assert.fail, onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+    });
+    void result.catch(() => {});
+    const open = (lane, name) => lane.messages.find(m => m.target?.channel === 'rd/' + name);
+    const ack = async (lane, name) => {
+      await until(() => open(lane, name));
+      await lane.send({ type: 'lane.ack', stream: open(lane, name).stream, ok: true, initWindow: 262144 });
+    };
+    const prepare = () => control.messages.find(m => m.type === 'rd.prepare');
+    await until(prepare);
+    if (stage !== 'preparing') {
+      await control.send({ ...prepare(), type: 'rd.prepared' });
+      await until(() => nodeReady);
+    }
+    if (stage === 'waiting') punch.resolve(await dialer.dialDirect());
+    const node = rounds.find(r => r.hello?.rd);
+    const lane = stage === 'opening' || stage === 'live' ? node : rounds.at(-1);
+    await ack(lane, 'control');
+    await until(() => open(lane, 'video'));
+    if (stage === 'live') {
+      await ack(lane, 'video');
+      await result;
+    }
+    await control.send({ type: 'relay', relay: { ...relay, groups: ['official'] } });
+    await until(() => control.messages.some(m => m.type === 'rd.cancel'));
+    assert.equal(options.rd.bindingActive, false);
+    if (node) assert.ok(node.closed, 'close even a waiting socket');
+    if (stage === 'live') {
+      assert.deepEqual(ends, ['over']);
+      assert.equal((await result).closed, true);
+    } else {
+      assert.deepEqual(ends, [], 'only a selected node can end the desktop');
+      assert.equal(options.signal.aborted, false);
+      if (stage === 'preparing') await control.send({ ...prepare(), type: 'rd.prepared' });
+      if (stage === 'opening') {
+        punch.resolve(await dialer.dialDirect());
+        await ack(rounds.at(-1), 'control');
+      }
+      await ack(rounds.at(-1), 'video');
+      const session = await result;
+      assert.equal(session.closed, false);
+      assert.equal(session.viewerId, open(rounds.at(-1), 'control').meta.viewerId);
+      session.close();
+    }
+    assert.deepEqual(control.messages.filter(m => m.type === 'rd.cancel'), [{ ...prepare(), type: 'rd.cancel' }]);
   });
 }

@@ -56,6 +56,7 @@ export class RdControl {
   private readonly send: (raw: string) => Promise<void>;
   private binding?: Binding;
   private reply?: (reason?: Reply) => void;
+  private onWithdraw?: (reason: RdFailure) => void;
 
   constructor(access: RdRelayAccess, account: string, check: () => RdFailure | undefined,
     send: (raw: string) => Promise<void>) {
@@ -67,13 +68,14 @@ export class RdControl {
 
   get bindingActive(): boolean { return this.binding !== undefined; }
 
-  prepare(info: Binding): Promise<Reply | undefined> {
+  prepare(info: Binding, onWithdraw?: (reason: RdFailure) => void): Promise<Reply | undefined> {
     if (this.binding || this.check()) return Promise.resolve('failed');
     const { regionId, generation, viewerId, purpose } = info;
     const binding: Binding = purpose !== undefined
       ? { regionId, generation, viewerId, purpose }
       : { regionId, generation, viewerId };
     this.binding = binding;
+    this.onWithdraw = onWithdraw;
     const wire: Record<string, unknown> = { type: 'rd.prepare', regionId, generation, viewerId };
     if (purpose !== undefined) wire.purpose = purpose;
     const raw = JSON.stringify(wire);
@@ -101,11 +103,18 @@ export class RdControl {
     }
   }
 
+  // The registration can already own a socket while another path is opening video.
+  withdraw(reason: RdFailure): void {
+    if (this.onWithdraw) this.onWithdraw(reason);
+    else this.cancel();
+  }
+
   cancel(info?: Binding): void {
     const b = this.binding;
     if (!b || (info && (b.regionId !== info.regionId || b.generation !== info.generation ||
       b.viewerId !== info.viewerId || b.purpose !== info.purpose))) return;
     this.binding = undefined;
+    this.onWithdraw = undefined;
     this.reply?.('failed');
     const wire: Record<string, unknown> = {
       type: 'rd.cancel', regionId: b.regionId, generation: b.generation, viewerId: b.viewerId,
@@ -229,7 +238,7 @@ export class RdSession {
       ? { regionId: node.id, generation: node.generation, viewerId: request.viewerId, purpose: request.purpose }
       : { regionId: node.id, generation: node.generation, viewerId: request.viewerId };
     path?.trace?.mark('prepare');
-    const answer = await this.bounded(this.control.prepare(this.active), 31000);
+    const answer = await this.bounded(this.control.prepare(this.active, reason => this.fail(reason)), 31000);
     if (answer) throw new RdDenied(prepared(answer));
     path?.trace?.mark('prepared');
     this.check();
