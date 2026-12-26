@@ -21,7 +21,9 @@ struct BotTasksView: View {
 
   /// The chats whose requests are answered here, read again when they change.
   private func sources(_ waiting: [BotRequest]) -> [AskSource] {
-    let chats = waiting.compactMap { BotWorkApprovalTarget.resolve(bot: bot, request: $0, bots: host.bots).chatSessionId }
+    let chats = waiting.compactMap {
+      BotWorkApprovalTarget.resolve(bot: bot, request: $0, bots: host.bots).chatSessionId
+    }
     return Set(chats + (bot.grantAsks ?? []).map(\.sessionId)).sorted().map {
       AskSource(host: host, sessionId: $0, changedAt: host.summary($0)?.updatedAt ?? 0)
     }
@@ -59,7 +61,8 @@ struct BotTasksView: View {
         ForEach(handed.queued) { handoffRow($0) }
       }
       if !current.waitingHost.isEmpty || !handed.waitingHost.isEmpty {
-        BotListHeader(title: Text("Waiting for a computer"), count: current.waitingHost.count + handed.waitingHost.count)
+        BotListHeader(
+          title: Text("Waiting for a computer"), count: current.waitingHost.count + handed.waitingHost.count)
         ForEach(current.waitingHost) { offlineRow($0) }
         ForEach(handed.waitingHost) { handoffRow($0) }
       }
@@ -307,7 +310,7 @@ struct BotTasksView: View {
           Text(verbatim: failure).foregroundStyle(Palette.danger)
         }
       } else if ask.unregisterProjectOnly {
-        waitTitle(BotTargetAccessCopy.removalTitle)
+        waitTitle(BotTargetAccessCopy.removalTitle(count: ask.unregisterProjectCount))
         Text(
           verbatim: [ask.hostName, ask.projectName].compactMap { $0 }.map { VisibleText.singleLine($0) }.joined(
             separator: " · "))
@@ -710,7 +713,8 @@ struct BotAnswerStyle: ButtonStyle {
       .font(
         Typography.scaled(
           large ? 16 : 14, large ? .semibold : .medium, relativeTo: large ? .callout : .footnote,
-          protected: protectedSurface))
+          protected: protectedSurface)
+      )
       .foregroundStyle(role == .main ? Palette.success : role == .decline ? Palette.danger : Palette.ink2)
       // The quiet ones have no ground, so their words start where the text above does.
       .padding(.horizontal, role == .main || role == .decline ? 12 : 4)
@@ -872,7 +876,8 @@ struct BotNotDoneListRow: View {
     let timeText = BotV2Labels.shortRowTime(request.releasedAt ?? request.endTimestampMs)
     HStack(alignment: .center, spacing: 10) {
       Button(action: onSelect) {
-        let effectiveStatus: BotRequestStatus = away && request.interruptedRoutineId == nil ? .cancelled : request.status
+        let effectiveStatus: BotRequestStatus =
+          away && request.interruptedRoutineId == nil ? .cancelled : request.status
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
             Text(verbatim: request.shownTitle)
