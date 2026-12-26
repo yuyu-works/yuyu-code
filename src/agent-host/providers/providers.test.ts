@@ -485,6 +485,47 @@ describe('provider test credentials', () => {
     return { library, providerId: id, requests, userDataPath }
   }
 
+  it('masks quota URL credentials in logs before a provider test', async () => {
+    const { library, providerId } = await setup()
+    const secret = 'unsaved-quota-credential'
+    await library.test({
+      providerId,
+      quotaSpec: { mode: 'kettu-v1', url: home + '/quotas?key=' + secret },
+    })
+    expect(redactLogText('Rejected ' + secret)).not.toContain(secret)
+  })
+
+  it('masks quota credentials and short private headers in cached errors', async () => {
+    const { userDataPath, providerId } = await setup()
+    const file = path.join(userDataPath, 'state', 'providers.json')
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    const provider = data.providers[0]
+    const secret = 'cached-quota-credential'
+    const error = 'Rejected ' + secret + ' q7z'
+    provider.headers = { 'X-Account': 'q7z' }
+    provider.quotaSpec = { mode: 'kettu-v1', url: home + '/quotas?key=' + secret }
+    provider.status = {
+      state: 'error',
+      error,
+      protocols: { chat: { status: 'error', error, url: home } },
+    }
+    provider.balance = { error }
+    await writeFile(file, JSON.stringify(data))
+    const reloaded = new ProviderLibrary({ userDataPath, saveSecretKey: async () => {} })
+    await reloaded.load()
+    const view = reloaded.get(providerId)!
+    for (const message of [
+      view.status.error,
+      view.status.protocols?.chat?.error,
+      view.balance?.error,
+    ]) {
+      expect(message).toContain('Rejected')
+      expect(message).not.toContain(secret)
+      expect(message).not.toContain('q7z')
+    }
+    expect(redactLogText('Rejected ' + secret)).not.toContain(secret)
+  })
+
   it('restores query credentials only on return to the same origin and protocol', async () => {
     const { library, providerId, requests, userDataPath } = await setup()
     const update = (chat: string) => library.update(providerId, { endpoints: { chat } })
