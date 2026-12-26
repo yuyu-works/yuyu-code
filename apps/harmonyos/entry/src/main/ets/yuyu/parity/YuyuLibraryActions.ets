@@ -24,8 +24,7 @@ export function libraryRetry(store: AppStore, read: LibraryRead | undefined, tas
   if (!read?.retryStep || read.tasks !== 'ready' || !store.hostOnline(read.hostId)) return undefined;
   const id = read.hostId;
   const host = store.hosts.find(h => h.id === id);
-  const rows = store.tasks.some(t => t.hostId === id) ? store.tasks : read.taskRows;
-  const task = rows?.find(t => t.hostId === id && t.id === taskId);
+  const task = store.tasks.find(t => t.hostId === id && t.id === taskId);
   const view = store.taskViewFor(id, taskId);
   if (!host || !task || task.archivedAt !== undefined || task.status !== 'running' ||
     view?.summary.updatedAt !== task.updatedAt) return undefined;
