@@ -1110,6 +1110,7 @@ export struct BotSettingsPage {
 
           Column({ space: 10 }) {
             TextInput({ text: this.nameDraft, placeholder: botStrings(this.lang()).namePlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
@@ -1121,6 +1122,7 @@ export struct BotSettingsPage {
             Row({ space: 4 }) {
               Text('@').fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3);
               TextInput({ text: this.handleDraft, placeholder: 'handle' })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -1136,6 +1138,7 @@ export struct BotSettingsPage {
             .borderRadius(11);
 
             TextInput({ text: this.descDraft, placeholder: botStrings(this.lang()).oneLineRolePlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -1265,6 +1268,7 @@ export struct BotSettingsPage {
               text: this.roleDraft,
               placeholder: botV2Strings(this.lang()).roleMarkdownPlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink)
@@ -1349,6 +1353,7 @@ export struct BotSettingsPage {
               text: this.memDraftTitle,
               placeholder: botV2Strings(this.lang()).memoryTitlePlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -1361,6 +1366,7 @@ export struct BotSettingsPage {
               text: this.memDraftDesc,
               placeholder: botV2Strings(this.lang()).memoryDescPlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -1373,6 +1379,7 @@ export struct BotSettingsPage {
               text: this.memDraftBody,
               placeholder: botV2Strings(this.lang()).memoryBodyPlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)

@@ -1005,6 +1005,7 @@ export struct DeviceViewerPage {
       if (this.keyboardOpen && this.canType()) {
         Row({ space: 8 }) {
           TextInput({ text: this.textDraft, placeholder: this.copy().sendTextPlaceholder })
+            .placeholderColor(this.palette.faint)
             .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.card)
             .borderRadius(10).padding(8).layoutWeight(1)
             .onChange((v: string): void => { this.textDraft = v; })

@@ -1943,6 +1943,7 @@ export struct RequestDock {
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
                   .fontColor(this.approvalPalette().ink3);
                 TextInput({ text: this.pubHandle, placeholder: 'handle' })
+                  .placeholderColor(this.approvalPalette().faint)
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
                   .fontColor(this.approvalPalette().ink)
                   .backgroundColor(Color.Transparent)
@@ -1964,6 +1965,7 @@ export struct RequestDock {
                 text: this.pubNotes,
                 placeholder: requestStrings(this.lang).releaseNotesPlaceholder,
               })
+                .placeholderColor(this.approvalPalette().faint)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontColor(this.approvalPalette().ink)
                 .backgroundColor(this.approvalPalette().card)
