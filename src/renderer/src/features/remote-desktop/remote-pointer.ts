@@ -1,4 +1,8 @@
-import { useEffect, useMemo, type MouseEvent, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, type MouseEvent, type PointerEvent, type RefObject } from 'react'
+import type { Platform } from '@shared/platform'
+import { platform } from '@renderer/lib/platform'
+import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
+import { useSettingsStore } from '@renderer/stores/settings-store'
 import {
   isRemoteDesktopSideButton,
   normalizeRemoteDesktopCoords,
@@ -6,6 +10,7 @@ import {
   type RemoteDesktopModifier,
 } from '@shared/remote-desktop'
 import {
+  attachRemoteDesktopWheel,
   reconcileRemoteDesktopModifiers,
   releaseRemoteDesktopInputs,
   remoteDesktopTakesClicks,
@@ -144,7 +149,21 @@ export function createRemotePointer(hostId: string | null) {
   }
 }
 
-export function useRemotePointer(hostId: string | null, active: boolean) {
+export function useRemotePointer(
+  hostId: string | null,
+  active: boolean,
+  canvas: RefObject<HTMLCanvasElement | null>,
+  hostPlatform?: Platform,
+) {
+  const remote = useHostPlatformsStore((s) => hostPlatform ?? hostPlatformById(s, hostId))
+  useLayoutEffect(() => {
+    if (!active || !canvas.current) return
+    return attachRemoteDesktopWheel(hostId, canvas.current, {
+      local: platform,
+      remote,
+      zoom: () => useSettingsStore.getState().settings.appearance.zoom,
+    })
+  }, [active, canvas, hostId, remote])
   const pointer = useMemo(() => createRemotePointer(hostId), [hostId])
   useEffect(() => {
     if (!active) return

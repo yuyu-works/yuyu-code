@@ -16,7 +16,6 @@ import {
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
-  type WheelEvent,
 } from 'react'
 import {
   Alert02Icon,
@@ -33,6 +32,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import type { Platform } from '@shared/platform'
 import {
   fitRemoteDesktopViewport,
   normalizeRemoteDesktopCoords,
@@ -97,6 +97,7 @@ import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {
   hostId: string | null
+  hostPlatform?: Platform
   /** The computer's name, in the bar and the messages. */
   name: string
   /** How the computer is reached, until the connection says. */
@@ -219,6 +220,7 @@ function RelayFailure({ error }: { error: RemoteDesktopViewerError }) {
  */
 export function RemoteDesktopViewer({
   hostId,
+  hostPlatform,
   name: displayName,
   routeKind: fallbackRouteKind,
   sessionRoute,
@@ -248,10 +250,6 @@ export function RemoteDesktopViewer({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
   const hudWrapRef = useRef<HTMLDivElement | null>(null)
-  const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
-    null,
-  )
-  const wheelRafRef = useRef<number | null>(null)
   const composingRef = useRef(false)
   const hasDrawnLiveFrameRef = useRef(false)
 
@@ -288,6 +286,8 @@ export function RemoteDesktopViewer({
   const { handlers, onPointerDown, blur } = useRemotePointer(
     hostId,
     phase === 'live' && mode === 'control',
+    canvasRef,
+    hostPlatform,
   )
   const modeRef = useRef(mode)
   useEffect(() => {
@@ -365,10 +365,6 @@ export function RemoteDesktopViewer({
     attachRemoteDesktopViewer(hostId, displayName, sink, attachRef.current)
 
     return () => {
-      if (wheelRafRef.current !== null) {
-        cancelAnimationFrame(wheelRafRef.current)
-        wheelRafRef.current = null
-      }
       const thumbnail = hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
@@ -459,46 +455,6 @@ export function RemoteDesktopViewer({
   useEffect(() => {
     if (wakesOnInput && document.activeElement === document.body) focusInputSink()
   }, [wakesOnInput, focusInputSink])
-
-  const handleWheel = useCallback(
-    (event: WheelEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (!canvas || modeRef.current !== 'control') return
-      event.preventDefault()
-      const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      const prev = pendingWheelRef.current
-      pendingWheelRef.current = prev
-        ? {
-            deltaX: prev.deltaX + event.deltaX,
-            deltaY: prev.deltaY + event.deltaY,
-            x: coords.x,
-            y: coords.y,
-          }
-        : {
-            deltaX: event.deltaX,
-            deltaY: event.deltaY,
-            x: coords.x,
-            y: coords.y,
-          }
-      if (wheelRafRef.current === null) {
-        wheelRafRef.current = requestAnimationFrame(() => {
-          wheelRafRef.current = null
-          const accumulated = pendingWheelRef.current
-          pendingWheelRef.current = null
-          if (accumulated && (accumulated.deltaX !== 0 || accumulated.deltaY !== 0)) {
-            sendRemoteDesktopInput(hostId, {
-              kind: 'wheel',
-              deltaX: accumulated.deltaX,
-              deltaY: accumulated.deltaY,
-              x: accumulated.x,
-              y: accumulated.y,
-            })
-          }
-        })
-      }
-    },
-    [hostId],
-  )
 
   // Full screen, there is nothing of this app's to use a shortcut on but the bar.
   const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
@@ -1099,7 +1055,6 @@ export function RemoteDesktopViewer({
               focusInputSink()
               onPointerDown?.(event)
             }}
-            onWheel={handleWheel}
             onContextMenu={(e) => e.preventDefault()}
           />
           <textarea
