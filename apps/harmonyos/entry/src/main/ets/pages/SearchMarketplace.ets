@@ -108,6 +108,7 @@ import {
 } from '../state/ThemeStore';
 import { formatThemeInstallError, parseHostThemes } from '../state/ThemesProtocol';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import {
   MarketplaceStrings,
@@ -1039,6 +1040,13 @@ export struct SearchMarketplace {
     return ms.installedActionFix;
   }
 
+  private updateOnComputer(item: MarketplaceInstalledItem): boolean {
+    if (item.kind !== 'plugin') return false;
+    const plugin = this.store.hostPlugins(this.effectiveHostId())
+      .find((p: InstalledYuyuPlugin): boolean => p.id === item.id);
+    return plugin !== undefined && pluginUpdateNeedsComputer(plugin);
+  }
+
   private updatableItems(): MarketplaceInstalledItem[] {
     const out: MarketplaceInstalledItem[] = [];
     const plugins = this.store.hostPlugins(this.effectiveHostId());
@@ -1258,7 +1266,9 @@ export struct SearchMarketplace {
     if (item.status === 'needs_setup') return ms.installedStatusNeedsSetup;
     if (item.status === 'needs_sign_in') return ms.installedStatusNeedsSignIn;
     if (item.status === 'needs_review') return ms.installedStatusNeedsReview;
-    if (item.status === 'update_available') return ms.installedStatusUpdateAvailable;
+    if (item.status === 'update_available') {
+      return this.updateOnComputer(item) ? yuyuPluginUpdateOnComputer(this.strings.language) : ms.installedStatusUpdateAvailable;
+    }
     if (item.status === 'error') return ms.installedStatusError;
     if (item.status === 'off') return ms.installedStatusOff;
     return ms.installedStatusExternal;
@@ -1971,7 +1981,8 @@ export struct SearchMarketplace {
       case 'script_disabled': return yc.attentionScriptDisabled;
       case 'needs_setup': return yc.attentionNeedsSetup;
       case 'keys_held': return yc.mcpKeysHeld;
-      case 'update_needs_approval': return yc.attentionUpdateNeedsApproval;
+      case 'update_needs_approval':
+        return this.updateOnComputer(item) ? yuyuPluginUpdateOnComputer(this.strings.language) : yc.attentionUpdateNeedsApproval;
       case 'needs_approval': return yc.attentionNeedsApproval;
       default: break;
     }
@@ -2211,7 +2222,7 @@ export struct SearchMarketplace {
                       }
                       this.NeedsAttentionRow(item);
                     },
-                    (item: MarketplaceInstalledItem): string => `prob-${item.kind}-${item.id}`,
+                    (item: MarketplaceInstalledItem): string => `prob-${item.kind}-${item.id}-${item.status}-${this.updateOnComputer(item)}`,
                   );
                 }
                 .width('100%')
@@ -2389,7 +2400,7 @@ export struct SearchMarketplace {
                           }
                           this.InstalledItemRow(item);
                         },
-                        (item: MarketplaceInstalledItem): string => `grp-${kind}-${item.id}`,
+                        (item: MarketplaceInstalledItem): string => `grp-${kind}-${item.id}-${item.status}-${this.updateOnComputer(item)}`,
                       );
                     }
                     .width('100%')

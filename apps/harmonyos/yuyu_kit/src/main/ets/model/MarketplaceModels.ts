@@ -1746,11 +1746,14 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
     const p = asRecord(rawPluginsList[i]);
     if (p === null) continue;
     const id = asTrimmedString(p['id']);
-    const name = asTrimmedString(p['title']) || asTrimmedString(p['name']);
+    const contents = asRecord(p['contents']);
+    const slug = asTrimmedString(p['name']) || asTrimmedString(contents?.['name']);
+    const name = asTrimmedString(p['title']) || asTrimmedString(p['name']) ||
+      asTrimmedString(contents?.['title']) || slug;
     if (id.length === 0 || name.length === 0) continue;
 
     const enabled = p['enabled'] !== false;
-    const version = asOptionalString(p['version']);
+    const version = asOptionalString(p['version']) ?? asOptionalString(contents?.['version']);
     const origin = asOptionalString(p['origin']);
     const scriptState = asTrimmedString(p['scriptState']);
     const held = asRecord(p['held']);
@@ -1829,8 +1832,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
 
     fingerprints.push(id);
     fingerprints.push(name);
-    const rawSlug = asTrimmedString(p['name']);
-    if (rawSlug.length > 0) fingerprints.push(rawSlug);
+    if (slug.length > 0) fingerprints.push(slug);
     if (listingId !== null) fingerprints.push(listingId);
   }
 
