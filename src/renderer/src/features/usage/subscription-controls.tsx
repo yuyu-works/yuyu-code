@@ -227,6 +227,7 @@ export function SubscriptionControls({
   onUsage,
   onSettings,
   action,
+  external,
 }: {
   plan?: AccountPlan
   name: string
@@ -235,6 +236,7 @@ export function SubscriptionControls({
   away: boolean
   onUsage?: () => void
   onSettings: () => void
+  external?: boolean
   action?: ReactNode
 }) {
   const { t } = useTranslation('usage')
@@ -376,7 +378,7 @@ export function SubscriptionControls({
                 onSettings()
               }}
             >
-              {t('subscription.settings')}
+              {t(external ? 'quota.external.manage' : 'subscription.settings')}
             </button>
           </GlideList>
         )}

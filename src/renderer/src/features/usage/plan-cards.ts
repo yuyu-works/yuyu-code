@@ -12,6 +12,8 @@ import {
   type PlanAccountKeys,
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
+import { accountPlan, showsSubscription, type AccountPlan } from '@shared/plan-subscriptions'
+import { localDay } from '@shared/remote/relay-report'
 import { windowParts } from '@shared/plan-limits'
 import {
   PLAN_CARD_DETAIL_WINDOW_LIMIT,
@@ -102,6 +104,7 @@ export type CardPlace = PlanAccountPlace
 /** One account's card on the Usage page, an OpenCode provider's included. */
 export interface UsageCard {
   key: string
+  accountPlan?: AccountPlan
   agentId: AgentId
   /** The harness this card belongs to. */
   harnessId: HarnessId
@@ -265,6 +268,7 @@ export function usageCards(
   reads: Readonly<Partial<Record<string, LimitRead>>>,
   now: number,
   readErrors: Readonly<Partial<Record<string, string>>> = {},
+  subscriptions = false,
 ): { cards: UsageCard[]; unreported: AgentStatus[]; limitsOff: AgentStatus[] } {
   const cards: UsageCard[] = []
   const unreportedCandidates: AgentStatus[] = []
@@ -346,7 +350,9 @@ export function usageCards(
       const balances = accountBalances(agent)
       const balanceRead = accountBalanceRead(agent)
       const balanceError = balanceRead?.error ?? null
+      const showAccount = showsSubscription(agent, subscriptions)
       const shown =
+        showAccount ||
         limits.length > 0 ||
         balances.length > 0 ||
         balanceError !== null ||
@@ -356,6 +362,7 @@ export function usageCards(
       // An API key or a gateway pays per request: with nothing read, it has no plan to wait for.
       const perRequest = paysPerRequest(agent)
       if (
+        !showAccount &&
         limits.length === 0 &&
         balances.length === 0 &&
         balanceError === null &&
@@ -403,8 +410,12 @@ export function usageCards(
           ? agent.limitsErrorAction
           : null
       const signedIn = agent.account?.kind === 'account' ? agent.account : null
+      const places = account === null ? undefined : agentsByAccount.get(account)
       const card: UsageCard = {
         key,
+        ...(subscriptions
+          ? { accountPlan: accountPlan(places ?? [{ hostId, agent }], localDay(now)) }
+          : {}),
         agentId: agent.id,
         harnessId: agent.harnessId,
         hostId,

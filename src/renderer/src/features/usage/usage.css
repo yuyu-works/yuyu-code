@@ -1,3 +1,5 @@
+@import './plan-rows.css';
+
 /* Usage page: single header, two summary tiles switching between usage statistics and plan quota,
    a sticky view-specific toolbar, and the active view below. */
 
