@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Subscription expiry": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅到期"
+          }
+        }
+      }
+    },
+    "A subscription needs your attention": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有个订阅要你处理"
+          }
+        }
+      }
+    },
     "Remove projects from the sidebar?": {
       "extractionState": "manual",
       "localizations": {
