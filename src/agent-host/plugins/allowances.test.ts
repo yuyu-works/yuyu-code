@@ -127,6 +127,25 @@ describe('what a newer version adds', () => {
     ])
   })
 
+  it.each([
+    'cd "${CLAUDE_SKILL_DIR}/scripts" && bash x.sh',
+    'bash "${CLAUDE_SKILL_DIR}/scripts"/x.sh',
+    'bash "$CLAUDE_SKILL_DIR/scripts/x.sh"',
+  ])('compares every matching script by its complete file name (%#)', (command) => {
+    const build = (first: string, second: string, other: string) =>
+      inFiles({
+        'skills/review/SKILL.md': 'Check !`' + command + '`.',
+        'skills/review/scripts/x.sh': first,
+        'other/x.sh': second,
+        'skills/review/scripts/ax.sh': other,
+        'x.sh.bak': other,
+      })
+    const before = build('one', 'one', 'one')
+    expect(addedAllowances(before, build('two', 'one', 'one'))).toHaveLength(1)
+    expect(addedAllowances(before, build('one', 'two', 'one'))).toHaveLength(1)
+    expect(addedAllowances(before, build('one', 'one', 'two'))).toEqual([])
+  })
+
   it('compares every indented line in a hook body', () => {
     const rule = (line: string) => skill('hooks:\n  Stop: |\n    echo start\n    # ' + line)
     expect(addedAllowances(rule('first'), rule('second'))).toMatchObject([

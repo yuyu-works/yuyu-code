@@ -64,25 +64,26 @@ function placeOf(
   return { item: 'skill', name: skill.name, at: `skills/${skill.name}/${inner}` }
 }
 
-/** Resolve literal package paths, without running the command or expanding user variables. */
+/** A shell can choose its own directory, so compare every file with the name it mentions. */
 function scriptDigests(files: readonly PackageFile[]) {
-  const byPath = new Map(files.map((file) => [foldName(file.path), file]))
+  const byName = new Map<string, PackageFile[]>()
+  for (const file of files) {
+    const name = foldName(path.posix.basename(file.path))
+    const list = byName.get(name)
+    if (list) list.push(file)
+    else byName.set(name, [file])
+  }
   const hashes = new Map<string, string>()
   return (from: string, grant: TextGrant, allowed: Allowed): Allowed => {
     if (grant.kind === 'unknown' || (allowed.kind === 'tool' && !allowed.high)) return allowed
     const source = allowed.kind === 'tool' ? allowed.what : String(grant.basis)
-    const dir = path.posix.dirname(from)
     const found = new Map<string, string>()
-    const words = new Set(source.match(/[^\s"'`;&|()<>=]+/g))
+    const words = new Set(source.match(/[^\s"'\x60;&|()<>=/\\:]+/g))
     for (const match of source.matchAll(/"([^"\n]+)"|'([^'\n]+)'/g))
-      words.add(match[1] ?? match[2]!)
-    for (const raw of words) {
-      const word = raw.replaceAll('\\', '/').replace(/:\*$/, '')
-      const at = word.replace(/^\$\{(?:CLAUDE_PLUGIN_ROOT|PLUGIN_ROOT)\}\//, '')
-      const local = at.replace(/^\$\{CLAUDE_SKILL_DIR\}\//, '')
-      for (const candidate of [path.posix.normalize(at), path.posix.join(dir, local)]) {
-        const file = byPath.get(foldName(candidate))
-        if (!file || file.path === from || found.has(file.path)) continue
+      words.add(path.posix.basename((match[1] ?? match[2]!).replaceAll('\\', '/')))
+    for (const word of words) {
+      for (const file of byName.get(foldName(word)) ?? []) {
+        if (file.path === from || found.has(file.path)) continue
         let digest = hashes.get(file.path)
         if (!digest) {
           digest = createHash('sha256').update(file.data).digest('hex')
