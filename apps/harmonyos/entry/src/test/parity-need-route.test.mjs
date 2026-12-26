@@ -701,6 +701,23 @@ for (const change of ['new version', 'loading']) {
   });
 }
 
+test('batch choices omit tools whose names are hidden behind the same long escaped prefix', () => {
+  const rows = ['terminal_run', 'terminal_stop'].map((tool, i) => {
+    const row = request('h1', 'safe', 'r' + (i + 2));
+    row.id = tool;
+    Object.assign(row.request.entry.permission, {
+      title: 'kettu:' + ' \u00a0'.repeat(46) + tool, toolKind: 'other', command: undefined, rawInput: '{}',
+    });
+    return row;
+  });
+  rows.push(request('h1', 'safe', 'short'));
+  const store = { globalNeedItems: () => rows, pendingAsksBySession: {}, overviewResolvedRecords: [] };
+  for (const language of ['en', 'zh-CN']) {
+    const choices = scope.choosePermissions(store, rows, true, language, () => () => true);
+    assert.deepEqual(choices.map(pick => pick.target.requestId), ['short']);
+  }
+});
+
 test('a batch keeps a completed answer and stops remaining decisions when confirmation expires', async t => {
   const gate = Promise.withResolvers();
   const { child, alerts, rows, records, sent, marked, notices } = approvals(t, () => gate.promise);

@@ -157,7 +157,9 @@ export interface SwarmPendingApproval {
   entryId: string;
   requestId: string | null;
   title: string;
+  /** Raw text binds the expanded state and decides whether the whole request fits. */
   ask?: string;
+  shownAsk?: string;
   requestedAt: number;
   approveOptionId?: string | null;
   rejectOptionId?: string | null;
