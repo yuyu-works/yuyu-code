@@ -1,6 +1,6 @@
 import { Accounting } from './accounting'
 import { encodeFeedback, MAX_REQUESTS, WHOLE, type Feedback } from './feedback'
-import { blockStart, decodeShard, layout, newer, PING } from './packet'
+import { blockStart, decodePing, decodeShard, layout, newer } from './packet'
 import { repair } from './parity'
 import { decodePicture } from './picture'
 import type { MediaIO } from './sender'
@@ -77,8 +77,10 @@ export class MediaReceiver {
 
   receive(packet: Uint8Array): void {
     const now = this.io.now()
-    if (packet.length === 1 && packet[0] === PING) {
+    const latest = decodePing(packet)
+    if (latest !== null) {
       this.heard = now
+      this.expect(latest, now)
       return
     }
     const s = decodeShard(packet)
@@ -164,6 +166,17 @@ export class MediaReceiver {
     this.flush()
   }
 
+  // Nothing follows the last picture to reveal that all of its packets were lost.
+  private expect(id: number, now: number): void {
+    if (this.needKey !== null || (id !== this.next && !newer(id, this.next))) return
+    this.waiting ??= now
+    if ((id - this.next) >>> 0 >= WINDOW) this.abandon(id)
+    else if (newer(id, this.highest)) {
+      this.highest = id
+      this.lastBlock = -1
+    }
+  }
+
   private remove(frame: Frame): void {
     this.frames.delete(frame.id)
     this.groups -= frame.groups.length
@@ -174,7 +187,7 @@ export class MediaReceiver {
     while (frame?.complete) {
       this.remove(frame)
       this.next = (this.next + 1) >>> 0
-      this.waiting = this.frames.size ? this.io.now() : null
+      this.waiting = this.frames.size || newer(this.highest, frame.id) ? this.io.now() : null
       this.io.show(frame.complete, frame.captured)
       frame = this.frames.get(this.next)
     }

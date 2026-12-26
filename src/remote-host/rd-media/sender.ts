@@ -1,13 +1,13 @@
 import { decodeFeedback, WHOLE, type Feedback } from './feedback'
 import {
   blockStart,
+  encodePing,
   encodeShard,
   HEADER,
   layout,
   MAX_FRAME,
   MTU,
   newer,
-  PING,
   validTime,
 } from './packet'
 import { parityShard } from './parity'
@@ -37,6 +37,7 @@ interface Pending {
   frame: Frame
   block: number
   index: number
+  repeat?: boolean
 }
 
 export interface MediaIO {
@@ -61,6 +62,7 @@ export class MediaSender {
   private heard: number
   private silent = false
   private lastSent: number
+  private announce = false
   private keySeq = 0
   private ticked: number
   private budget = 0
@@ -123,6 +125,7 @@ export class MediaSender {
       this.keySent = Infinity
     }
     this.frame = (this.frame + 1) >>> 0
+    this.announce = true
     const id = this.frame
     if (key) this.keyFrame = id
     const { count, size, blocks } = layout(bytes.length)
@@ -169,9 +172,17 @@ export class MediaSender {
       this.silent = true
       this.clear()
     }
-    if (now - this.lastSent >= 250 && !this.queue.length && !this.retries.length) {
+    const idle = !this.queue.length && !this.retries.length
+    if (idle && now - this.lastSent >= (this.announce ? 40 : 250)) {
       this.lastSent = now
-      this.io.send(Uint8Array.of(PING))
+      const last = this.announce ? this.history.get(this.frame) : undefined
+      this.announce = false
+      // Nothing follows the last picture to reveal its loss. Repeat a small one.
+      if (last && last.blocks.length === 1 && last.blocks[0].data.length <= 4)
+        last.blocks[0].data.forEach((_, index) =>
+          this.retries.push({ frame: last, block: 0, index, repeat: true }),
+        )
+      else this.io.send(encodePing(this.frame))
     }
     if (this.silent) return
     this.rate.tick(now)
@@ -189,7 +200,7 @@ export class MediaSender {
       const { frame, block, index } = next
       const group = frame.blocks[block]
       if (!retry) group.sent++
-      else group.requested.set(index, now)
+      else if (!retry.repeat) group.requested.set(index, now)
       const payload = group.data[index] ?? parityShard(group.data, index)
       this.sequence = (this.sequence + 1) >>> 0
       const packet = encodeShard({
@@ -217,7 +228,7 @@ export class MediaSender {
       )
         this.keySent = now
       this.budget -= packet.length
-      this.rate.sent(packet.length, !!retry)
+      this.rate.sent(packet.length, !!retry && !retry.repeat)
       this.lastSent = now
       this.io.send(packet)
     }
