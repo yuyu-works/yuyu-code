@@ -984,12 +984,14 @@ test('a lost punch cannot hide a later node approval timeout', async t => {
   assert.deepEqual(log, ['grant']);
 });
 
-async function openingNode(t) {
+async function openingNode(t, waiting = false) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
   const { options, rd, opened, log, state, socket, notify } = await nodeFixture(t);
   const punch = Promise.withResolvers(), picked = [];
   let canceled = false;
-  options.punchFailed = true;
+  options.punchFailed = !waiting;
+  let welcomed = false;
+  options.onStage = route => { if (route === 'rdRelay') welcomed = true; };
   options.controlFeatures = [...features, 'p2p-data'];
   options.openPeer = signal => {
     signal.onCancel(() => { canceled = true; });
@@ -1005,10 +1007,12 @@ async function openingNode(t) {
     consent: assert.fail, onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
   });
   void result.catch(() => {});
-  await until(() => opened.length > 0);
+  await until(() => welcomed);
   const node = opened[0];
-  await acceptStream(node, 'control');
-  await until(() => onChannel(node, 'video'));
+  if (!waiting) {
+    await acceptStream(node, 'control');
+    await until(() => onChannel(node, 'video'));
+  }
   return { node, log, picked, result, socket, punch, opened, canceled: () => canceled,
     revoke() { rd.access.isRdGrantCurrent = () => false; notify(); } };
 }
@@ -1096,4 +1100,53 @@ test('the computer can refuse a desktop before welcome even through a node', asy
   state.reply = { type: 'closing', reason: 'removed' };
   await assert.rejects(ClientDataLane.dial(options, rdRequest), DataLaneForbidden);
   assert.equal(opened[0].closed, true);
+});
+
+async function waitingNode(t) {
+  const f = await openingNode(t, true);
+  f.punch.resolve(await f.socket('peer'));
+  const peer = f.opened.at(-1);
+  await acceptStream(peer, 'control');
+  await until(() => onChannel(peer, 'video'));
+  assert.equal(onChannel(f.node, 'control'), undefined);
+  return { ...f, peer };
+}
+
+for (const [code, reason] of [[4430, 'busy'], [4403, 'forbidden'], [null, 'policy'], [4431, 'account-limit']]) {
+  test('a waiting node explains the last failure after ' + reason, async t => {
+    const f = await waitingNode(t);
+    if (code === null) f.revoke();
+    else f.node.disconnect(code);
+    assert.equal(f.peer.closed, false);
+    f.peer.disconnect(1006);
+    await assert.rejects(f.result, e => {
+      assert.ok(e instanceof DataLaneFailure, 'report the node refusal, not just the lost punch');
+      assert.equal(e.relay, reason);
+      assert.equal(e.nodeEnd, code === null ? undefined : 'refused');
+      assert.equal(e.nodeName, 'Test node');
+      assert.equal(e.maxStreams, rdEntry.rd.maxStreams);
+      assert.equal(e.peer.kind, 'handshake');
+      return true;
+    });
+    assert.deepEqual(f.picked, []);
+    assert.equal(f.log.filter(entry => entry[0] === 'cancel').length, 1);
+  });
+}
+
+test('a waiting node refusal does not interrupt the punch that opens both streams', async t => {
+  const f = await waitingNode(t);
+  f.node.disconnect(4430);
+  await acceptStream(f.peer, 'video');
+  const session = await f.result;
+  assert.deepEqual(f.picked, ['p2p']);
+  assert.equal(session.closed, false);
+  session.close();
+});
+
+test('a host refusal through a waiting node stops the punch', async t => {
+  const f = await waitingNode(t);
+  await f.node.send({ type: 'closing', reason: 'remote_off' });
+  await until(() => f.node.closed);
+  assert.equal(f.peer.closed, true);
+  await assert.rejects(f.result, DataLaneForbidden);
 });
