@@ -53,11 +53,17 @@ function modeOptionOf(live: Live): ConfigOption | undefined {
   )
 }
 
+/** The mode the agent goes to by itself once it can, such as after its turn; null for none. */
+export function nextModeOf(live: Live): string | null {
+  return live.connection?.nextModeOf?.(live.record.acpSessionId) ?? null
+}
+
 /** The session's own mode, also while a turn at a lower level has another one set. */
 export function ownModeOf(live: Live): string | null {
   const option = modeOptionOf(live)
   const restore = live.record.botTurnRestore
-  const mode = restore && restore.optionId === option?.id ? restore.value : option?.value
+  if (restore && restore.optionId === option?.id) return restore.value
+  const mode = nextModeOf(live) ?? option?.value
   return typeof mode === 'string' ? mode : null
 }
 
@@ -126,7 +132,7 @@ export class BotLevels {
     const option = modeOptionOf(live)
     if (wanted === null || typeof option?.value !== 'string') return
     const lent = record.botTurnRestore?.optionId === option.id
-    if (option.value !== wanted) {
+    if (option.value !== wanted || (nextModeOf(live) ?? wanted) !== wanted) {
       if (!option.choices?.some((choice) => choice.value === wanted)) return
       // Until the agent takes it, this is what comes back before a turn, not the mode from before.
       const next = { optionId: option.id, value: wanted, applied: option.value }
@@ -250,8 +256,9 @@ export class BotLevels {
     const option = modeOptionOf(live)
     const own = ownModeOf(live)
     if (typeof option?.value !== 'string' || own === null) return false
-    const within = botModeAllowedByCeiling(record.agentId, own, level)
-    if (!within && !botModeAllowedByCeiling(record.agentId, option.value, level)) {
+    const allows = (mode: string) => botModeAllowedByCeiling(record.agentId, mode, level)
+    const within = allows(own)
+    if (!within && ![option.value, nextModeOf(live) ?? option.value].every(allows)) {
       if (wanted === null || !option.choices?.some((choice) => choice.value === wanted)) {
         return false
       }

@@ -97,6 +97,9 @@ async function setup(
     starting: null as Promise<void> | null,
     /** What it waits for before it is in the next mode it is set to. */
     setting: null as Promise<void> | null,
+    /** The mode Antigravity restarts into once its turn is over, and that restart. */
+    next: null as string | null,
+    restarting: null as Promise<void> | null,
     prompts: [] as { text: string; mode: string }[],
     steered: [] as string[],
     /** What becomes of a message sent into its turn, when it does not just take it. */
@@ -118,9 +121,23 @@ async function setup(
       type: 'select',
       value: agent.mode,
       choices: modes.map((value) => ({ value, name: value })),
+      ...(agent.next && {
+        pending: { value: agent.next, wait: agent.restarting ? 'restarting' : 'turn' },
+      }),
     },
     ...agent.more,
   ]
+  const tell = () =>
+    agent.target!.apply({
+      patches: [{ op: 'session.update', changes: { config: configOf() } }],
+      effects: [],
+    })
+  const restart = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    agent.mode = agent.next!
+    agent.next = agent.restarting = null
+    tell()
+  }
   const textOf = (blocks: { text?: string }[]) => blocks.map((block) => block.text ?? '').join('')
   const reopened = async () => {
     await agent.starting
@@ -131,6 +148,7 @@ async function setup(
     closed: new Promise<void>(() => {}),
     register: (_id: string, target: never) => void (agent.target = target),
     unregister: () => {},
+    nextModeOf: () => agent.next,
     reopen: () => {},
     rootOf: (id: string) => id,
     newSession: async () => ({ sessionId: 'acp-next', ...(await reopened()) }),
@@ -141,18 +159,26 @@ async function setup(
       const isMode = option === 'mode'
       void (isMode ? agent.modes : agent.picked).push(value)
       await agent.setting
+      if (agent.restarting) await agent.restarting
+      if (isMode && over.agentId === 'antigravity') {
+        const restarts = (value === AGY_FULL) !== (agent.mode === AGY_FULL)
+        agent.next = restarts && agent.end ? value : null
+        if (agent.next) return configOf()
+      }
       if (isMode && !agent.ignores.includes(value)) agent.mode = value
       agent.more = agent.more.map((item) =>
         item.id === option ? ({ ...item, value } as ConfigOption) : item,
       )
       return configOf()
     },
-    prompt: (_id: string, blocks: { text?: string }[]) =>
-      new Promise((resolve, reject) => {
+    prompt: async (_id: string, blocks: { text?: string }[]) => {
+      if (agent.restarting) await agent.restarting
+      return new Promise((resolve, reject) => {
         agent.prompts.push({ text: textOf(blocks), mode: agent.mode })
         agent.end = () => resolve({ stopReason: 'end_turn' as const, tokens: null, models: [] })
         agent.busy = () => reject(new Error('Too many concurrent requests'))
-      }),
+      })
+    },
     steer: async (_id: string, blocks: { text?: string }[]) => {
       if (agent.steers) return agent.steers()
       agent.steered.push(textOf(blocks))
@@ -242,6 +268,10 @@ async function setup(
   const finish = () => {
     const { end } = agent
     agent.end = null
+    if (agent.next) {
+      agent.restarting = restart()
+      tell()
+    }
     end!()
   }
   const idle = () => vi.waitFor(() => expect(sessions.summary(CHAT).status).toBe('ready'))
@@ -1074,6 +1104,106 @@ describe('a stricter mode the agent stays out of', () => {
     await failed(h)
     await settled()
     expect(h.agent.prompts).toHaveLength(1)
+  })
+})
+
+describe('an agent that leaves full access only between its turns', () => {
+  /** Someone who may do everything runs in full access as the owner has them only ask. */
+  const lowered = async (own = AGY_FULL) => {
+    let member: BotGrantLevel = 'full'
+    const botModeChosen = own === AGY_FULL || undefined
+    const over = { agentId: 'antigravity', botModeChosen } as const
+    const h = await setup(own, over, AGY_MODES, () => member)
+    await h.type('Build it')
+    await runsIn(h, 'Build it', own)
+    await h.hear('Ship it', 'act')
+    await h.reached('Ship it')
+    member = 'read'
+    await h.sessions.capBotChat(CHAT)
+    expect([h.agent.mode, h.agent.next]).toEqual([AGY_FULL, ASK])
+    return h
+  }
+  const pick = (h: Host, mode: string) => h.sessions.setConfigOption(CHAT, 'mode', mode)
+  const runsIn = async (h: Host, text: string, mode: string) => {
+    await h.reached(text)
+    expect([text, h.modeFor(text)]).toEqual([text, mode])
+    h.finish()
+    await h.idle()
+  }
+
+  it.each([
+    ['nothing more is set', () => Promise.resolve()],
+    ['they pick it again', (h: Host) => pick(h, AGY_FULL)],
+    ['they pick it twice', (h: Host) => pick(h, AGY_FULL).then(() => pick(h, AGY_FULL))],
+  ])("is in the owner's own again after the turn where %s", async (_what, then) => {
+    const h = await lowered()
+    await then(h)
+    h.finish()
+    await h.idle()
+    await h.type('Mine now')
+    await runsIn(h, 'Mine now', AGY_FULL)
+    await h.hear('What is new?', 'act')
+    await runsIn(h, 'What is new?', ASK)
+    await vi.waitFor(() => expect(h.agent.mode).toBe(AGY_FULL))
+  })
+
+  it.each([AGY_FULL, 'auto', ASK])('goes on in %s where the owner picks that', async (mode) => {
+    const h = await lowered(ASK)
+    await pick(h, mode)
+    h.finish()
+    await h.idle()
+    await h.type('Mine now')
+    await runsIn(h, 'Mine now', mode)
+    await vi.waitFor(() => expect(h.agent.mode).toBe(mode))
+  })
+
+  /** The owner picks full access in a turn of theirs, which the agent takes after it. */
+  const picked = async (over: Partial<SessionRecord> = {}) => {
+    const h = await setup(ASK, { agentId: 'antigravity', ...over }, AGY_MODES)
+    await h.type('Build it')
+    await h.reached('Build it')
+    await pick(h, AGY_FULL)
+    expect([h.agent.mode, h.agent.next]).toEqual([ASK, AGY_FULL])
+    return h
+  }
+  const own = { origin: 'user', bot: undefined, botModeChosen: undefined } as const
+  const bot = { id: 'bot-1', name: 'Dev', level: 'read' } as const
+  const from = { sessionId: 'bot-main', title: 'Dev', report: false, bot } as const
+
+  it.each([
+    ['who only asks in a group', {}, (h: Host, text: string) => h.hear(text, 'ask')],
+    ['a Bot', own, (h: Host, text: string) => h.sessions.sendFromBot(CHAT, text, from)],
+    [
+      'who only asks in a session of theirs',
+      own,
+      (h: Host, text: string) => h.report(text, { outside: true, access: 'ask' }),
+    ],
+  ])('holds %s when the owner picked it in the turn before', async (_who, over, send) => {
+    const h = await picked(over)
+    await send(h, 'What is new?')
+    h.finish()
+    await runsIn(h, 'What is new?', ASK)
+    await h.type('Mine now')
+    await runsIn(h, 'Mine now', AGY_FULL)
+  })
+
+  const work = {
+    origin: 'bot_work',
+    bot: { botId: 'bot-1', role: 'work', sourceKind: 'main' },
+    botWorkPermission: { level: 'full' },
+  } as const
+  it.each([
+    ['a chat', {}, (h: Host) => h.sessions.setBotChatLevel(CHAT, 'read')],
+    ["a Bot's work", work, (h: Host) => h.sessions.lowerBotWork(CHAT, 'read')],
+  ])('keeps %s out of it that is lowered after the owner picked it', async (_what, over, lower) => {
+    const h = await picked(over)
+    await lower(h)
+    h.finish()
+    await h.idle()
+    await h.type('Mine now')
+    await runsIn(h, 'Mine now', ASK)
+    await settled()
+    expect(h.agent.mode).toBe(ASK)
   })
 })
 

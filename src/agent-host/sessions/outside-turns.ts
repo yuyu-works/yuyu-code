@@ -12,7 +12,7 @@ import type { AgentId, ConfigOption, FromSession, QueuedPrompt } from '@shared/t
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { BotTurnRestore, SessionRecord } from '../storage'
-import { ownModeOf, ownScopeOf } from './bot-levels'
+import { nextModeOf, ownModeOf, ownScopeOf } from './bot-levels'
 import type { Live, OutsideTurn, Turn } from './live'
 
 /** What tells a turn's level: a queued item and the thread's own message both have it. */
@@ -465,12 +465,13 @@ export class OutsideTurns {
     if (!option || plan.mode === null || typeof option.value !== 'string') return null
     const { value: before } = option
     const restore = record.botTurnRestore
-    if (before === plan.mode && (turn.set || !restore)) return null
-    const own = restore?.value ?? before
+    const next = nextModeOf(live)
+    if (before === plan.mode && next === null && (turn.set || !restore)) return null
+    const own = restore?.value ?? next ?? before
     // Kept before the agent takes it, as the turn may end meanwhile. Where it takes the owner's own,
     // what tells of that stays until it is there.
     let mark = restore
-    if (!mark || own !== plan.mode) {
+    if (own !== plan.mode) {
       mark = { optionId: option.id, value: own, applied: plan.mode }
       this.keep(live, mark)
     }
@@ -484,10 +485,13 @@ export class OutsideTurns {
       )
     }
     const mode = modeOptionOf(live)?.value
-    if (record.botTurnRestore === mark && typeof mode === 'string' && mark.applied !== mode) {
-      this.keep(live, mode === own ? null : { ...mark, applied: mode })
+    // Where it is, or goes by itself after its turn: the owner's own comes back only then.
+    const stays = nextModeOf(live) ?? mode
+    if (mark && record.botTurnRestore === mark && typeof stays === 'string') {
+      if (stays !== mark.applied)
+        this.keep(live, stays === own ? null : { ...mark, applied: stays })
     }
-    if (taken && mode === plan.mode) {
+    if (taken && mode === plan.mode && stays === mode) {
       turn.set = true
       return null
     }
@@ -535,9 +539,17 @@ export class OutsideTurns {
     const option = modeOptionOf(live)
     if (mode === null || !option || typeof option.value !== 'string') return true
     if (!option.choices?.some((choice) => choice.value === mode)) return true
-    const { id: optionId, value: applied } = option
+    const { id: optionId, value } = option
+    const next = nextModeOf(live)
+    const applied = next === null || next === mode ? value : next
     this.keep(live, applied === mode ? null : { optionId, value: mode, applied })
+    // One they picked before in the turn no longer follows it.
+    if (option.pending) this.showOwn(live, optionId)
     return true
+  }
+
+  private showOwn(live: Live, optionId: string): void {
+    this.host.showNextMode(live, optionId, live.record.botTurnRestore?.value ?? null)
   }
 
   /**
@@ -554,7 +566,7 @@ export class OutsideTurns {
       live.routineScope = null
       return false
     }
-    this.host.showNextMode(live, optionId, live.record.botTurnRestore?.value ?? null)
+    this.showOwn(live, optionId)
     return true
   }
 
@@ -731,9 +743,8 @@ export class OutsideTurns {
     if (level === 'read' && readHoldOf(agentId) === 'none') return null
     const plan = this.host.levelPlan(agentId, level)
     // A session of the owner's own that asks already keeps its mode, such as one that only plans.
-    if (level === 'read' && !live.record.bot && isHeldToRead(agentId, live.thread.session.config)) {
-      return { ...plan, mode: null }
-    }
+    const reads = nextModeOf(live) === null && isHeldToRead(agentId, live.thread.session.config)
+    if (level === 'read' && !live.record.bot && reads) return { ...plan, mode: null }
     const option = modeOptionOf(live)
     const mode = option?.choices?.some((choice) => choice.value === plan.mode) ? plan.mode : null
     if (level !== 'full' && mode === null && !this.asksFirst(live, level)) return null
@@ -751,14 +762,35 @@ export class OutsideTurns {
     return botModeAllowedByCeiling(agentId, mode, ceiling)
   }
 
+  /** The modes the agent is in and goes to by itself, for what a turn replaced the owner's with. */
+  private modesOver(live: Live, { optionId }: BotTurnRestore): ConfigOption['value'][] {
+    const mode = live.thread.session.config.find(({ id }) => id === optionId)?.value
+    const next = nextModeOf(live)
+    return [...(mode === undefined ? [] : [mode]), ...(next === null ? [] : [next])]
+  }
+
+  /** Whether the mode `restore` tells of has to be put back: it was not changed since. */
+  isReplaced(live: Live, restore: BotTurnRestore): boolean {
+    return this.modesOver(live, restore).includes(restore.applied) || this.goesWider(live, restore)
+  }
+
+  /** Whether the agent is in the owner's mode again, and stays in it. */
+  isBack(live: Live, restore: BotTurnRestore): boolean {
+    const modes = this.modesOver(live, restore)
+    return modes.length > 0 && modes.every((mode) => mode === restore.value)
+  }
+
+  private goesWider(live: Live, restore: BotTurnRestore): boolean {
+    const { agentId } = live.record
+    return this.modesOver(live, restore).some((mode) => isWiderMode(agentId, mode, restore.value))
+  }
+
   /** The owner's own message comes next: the mode an earlier turn replaced goes back first. */
   private async putBack(live: Live): Promise<HostError | null> {
     const { record } = live
     const restore = record.botTurnRestore
     if (!restore) return null
-    const mode = () => live.thread.session.config.find(({ id }) => id === restore.optionId)?.value
-    const wider = () => isWiderMode(record.agentId, mode(), restore.value)
-    const due = mode() === restore.applied || wider()
+    const due = this.isReplaced(live, restore)
     if (due) {
       try {
         await this.host.setMode(live.id, restore.optionId, restore.value)
@@ -769,11 +801,11 @@ export class OutsideTurns {
       }
     }
     // One the agent did not take is put back before the next turn.
-    if (record.botTurnRestore === restore && (!due || mode() === restore.value)) {
+    if (record.botTurnRestore === restore && (!due || this.isBack(live, restore))) {
       this.host.showNextMode(live, restore.optionId, null)
       this.keep(live, null)
     }
-    return wider() ? this.refusal() : null
+    return this.goesWider(live, restore) ? this.refusal() : null
   }
 
   /** The agent woke up by itself: its mode follows while it already runs. */

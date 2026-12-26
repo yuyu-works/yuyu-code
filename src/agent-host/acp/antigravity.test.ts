@@ -2426,9 +2426,11 @@ describe("agy's full access", () => {
       value: FULL,
       wait: 'turn',
     })
+    expect(connection.nextModeOf(sessionId)).toBe(FULL)
     expect(agy.methods()).toEqual(['prompt'])
     release()
     await turn
+    expect(connection.nextModeOf(sessionId)).toBe(FULL)
     // 挂起的完全访问切换在回合结束后异步重启完成，不阻塞 prompt() 返回。
     await vi.waitFor(() => {
       expect(agy.methods()).toEqual(['prompt', 'resume'])
@@ -2436,6 +2438,7 @@ describe("agy's full access", () => {
       expect(settled.value).toBe(FULL)
       expect(settled.pending).toBeUndefined()
     })
+    expect(connection.nextModeOf(sessionId)).toBeNull()
     sent.length = 0
 
     release = agy.hold()
@@ -2448,6 +2451,7 @@ describe("agy's full access", () => {
     })
     const cancelled = await connection.setConfigOption(sessionId, 'mode', FULL)
     expect(cancelled.find((option) => option.id === 'mode')?.pending).toBeUndefined()
+    expect(connection.nextModeOf(sessionId)).toBeNull()
     release()
     await turn
     // Back to where it was: nothing restarts.

@@ -1135,13 +1135,7 @@ import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
-import {
-  isWiderMode,
-  levelLeft,
-  mayShareTurn,
-  OutsideTurns,
-  type LevelPrompt,
-} from './sessions/outside-turns'
+import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { Sends } from './sends'
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
@@ -1151,7 +1145,7 @@ import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sess
 import { LibraryChanges } from './sessions/library-changes'
 import { botSessionAbove, missingToolsNote } from './sessions/session-tool-sets'
 import { SideQuestions } from './sessions/side-questions'
-import { BotLevels } from './sessions/bot-levels'
+import { BotLevels, nextModeOf, ownModeOf } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
 import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
@@ -45917,13 +45911,13 @@ export class SessionManager {
     plan: { optionId: string; mode: string; scope: PermissionScope | null },
   ): Promise<void> {
     const option = live.thread.session.config.find((candidate) => candidate.id === plan.optionId)
-    const userValue =
-      live.record.botTurnRestore?.value ?? (typeof option?.value === 'string' ? option.value : null)
+    const userValue = ownModeOf(live)
+    const lent = live.record.botTurnRestore !== undefined || nextModeOf(live) !== null
     live.deliveringInterSession = true
     let ok = userValue !== null
     try {
       // A put-back still on its way is serialized before this, so it is set again after it.
-      if (ok && (option?.value !== plan.mode || live.record.botTurnRestore)) {
+      if (ok && (option?.value !== plan.mode || lent)) {
         await this.setConfigOptionInternal(live.id, plan.optionId, plan.mode, { remember: false })
       }
     } catch (error) {
@@ -46031,16 +46025,13 @@ export class SessionManager {
     if (!restore) return
     for (let next = this.changing(live); next && due(); next = this.changing(live)) await next
     if (!due()) return
-    const optionNow = () =>
-      live.thread.session.config.find((candidate) => candidate.id === restore.optionId)
+    const option = live.thread.session.config.find(({ id }) => id === restore.optionId)
     const forget = () => {
       this.showNextMode(live, restore.optionId, null)
       delete live.record.botTurnRestore
       this.persist(live)
     }
-    const option = optionNow()
-    const wider = isWiderMode(live.record.agentId, option?.value, restore.value)
-    if (option?.value !== restore.applied && !wider) return forget()
+    if (!this.outsideTurns.isReplaced(live, restore)) return forget()
     if (option?.idleOnly && live.turn) return
     // Kettu's own change: no choice of the owner's, and no answer to what waits for them.
     await this.setConfigOptionInternal(live.id, restore.optionId, restore.value, {
@@ -46050,7 +46041,7 @@ export class SessionManager {
       due,
     })
       .then(() => {
-        if (due() && optionNow()?.value === restore.value) forget()
+        if (due() && this.outsideTurns.isBack(live, restore)) forget()
       })
       .catch((error: unknown) => {
         // Kept for the next turn, which does not run in a mode wider than the user's.
