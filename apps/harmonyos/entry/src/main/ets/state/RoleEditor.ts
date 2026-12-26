@@ -68,8 +68,13 @@ export class RoleEditor {
   async save(draft: RoleDraft, overwrite: boolean = false): Promise<EditableRole | null> {
     if (!draft.title.trim() || !draft.body.trim() || roleTooLarge(draft.body)) throw new Error('Invalid role');
     const next = roleDraft(draft);
-    next.title = next.title.trim();
-    next.description = next.description.trim();
+    // Match the host's saved form without changing the text still in the editor.
+    next.title = next.title.replace(/\s+/g, ' ').trim();
+    next.description = next.description.replace(/\s+/g, ' ').trim();
+    next.body = next.body.replace(/\r\n?/g, '\n').trim();
+    next.suggests.agent = next.suggests.agent?.replace(/\s+/g, ' ').trim();
+    next.suggests.model = next.suggests.model?.replace(/\s+/g, ' ').trim();
+    next.suggests.effort = next.suggests.effort?.replace(/\s+/g, ' ').trim();
     const list = await this.read();
     // A lost reply can hide a successful create or rename. Reconcile before generating another slug.
     if (this.attempted !== undefined) {

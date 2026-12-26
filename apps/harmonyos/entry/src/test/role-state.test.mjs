@@ -162,3 +162,24 @@ test('late role suggestions cannot replace a manual model or effort', () => {
   const explicit = new Map([['e', 'low']]);
   assert.equal(session.roleConfig(selected, explicit, options, true)[1].value, 'low');
 });
+
+test('role retries recognize the file after host whitespace normalization', async () => {
+  const host = computer();
+  const editor = new edit.RoleEditor(host);
+  const draft = edit.roleDraft(role);
+  draft.title = '  Code   reader ';
+  draft.body = 'One\r\nTwo\r\n';
+  draft.suggests.model = ' Large ';
+  host.save = async params => {
+    host.calls.push(params);
+    host.current.roles.push({
+      ...role, ...params, ref: params.slug, title: 'Code reader', body: 'One\nTwo',
+      suggests: { ...params.suggests, model: 'Large' },
+    });
+    throw new Error('offline');
+  };
+  await assert.rejects(editor.save(draft), /offline/);
+  assert.equal(draft.body, 'One\r\nTwo\r\n');
+  assert.equal((await editor.save(draft)).slug, 'code-reader');
+  assert.equal(host.calls.length, 1);
+});

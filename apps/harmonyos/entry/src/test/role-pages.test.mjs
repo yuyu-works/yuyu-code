@@ -208,3 +208,13 @@ test('role drafts edited during a save stay open, and Back must confirm before d
   press(page, 'Discard');
   assert.equal(page.editing, false);
 });
+
+test('changing computers clears the role before the next computer responds', async () => {
+  const page = newSession();
+  await page.loadRoles();
+  page.chooseRole(page.roles[0]);
+  assert.equal(page.selectedRole.role.ref, 'review');
+  await page.chooseHost('offline', true);
+  assert.equal(page.selectedRole, null);
+  assert.deepEqual(page.roles, []);
+});
