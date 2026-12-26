@@ -204,6 +204,26 @@ test('discard names the edited share and only removes the version the user confi
   }
 });
 
+test('share errors stay above the draft button and reserve room as the message grows', () => {
+  const { page } = sharing(paired(), shared([note, ...pdfs(20)]));
+  page.saved = () => page.payload;
+  page.outerHeight = 490;
+  const header = all(page, 'Column').find(c => c.onAreaChange);
+  header.onAreaChange[0]({}, { height: 80 });
+  const height = () => all(page, 'Scroll')[0].constraintSize[0].maxHeight;
+  const before = height();
+  page.submitError = copy.shareNotStored;
+  const words = textOn(page);
+  assert.ok(words.includes(copy.shareDiscard));
+  assert.ok(words.indexOf(copy.shareDiscard) < words.indexOf(page.submitError));
+  assert.ok(words.indexOf(page.submitError) < words.lastIndexOf(DRAFT));
+  const warning = all(page, 'Row').find(row => row.onAreaChange);
+  warning.onAreaChange[0]({}, { height: 180 });
+  assert.equal(height(), before - 180);
+  page.submitError = '';
+  assert.equal(height(), before);
+});
+
 test('a failed draft write keeps the share open and retries without repeating text or uploads', async () => {
   for (const bots of [[], [ASSISTANT], [WRITER]]) {
     const mac = paired({ bots, personal: bots[0]?.id ?? null });

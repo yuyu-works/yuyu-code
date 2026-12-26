@@ -767,7 +767,7 @@ export struct PairingSheet {
                 .fontSize(this.ts(12.5))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.primaryInk)
-                .backgroundColor(this.palette.primaryBg)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(8)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
