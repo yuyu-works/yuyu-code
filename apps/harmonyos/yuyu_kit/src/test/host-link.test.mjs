@@ -2598,3 +2598,88 @@ test('prefix cancellation removes waiting writes and leaves sent outcomes unconf
   assert.deepEqual(peer.requests.map(r => r.method), ['usage.clearRecord', 'attachments.add', 'sessions.list']);
   assert.deepEqual(await Promise.all([sent, waiting]), ['Request cancelled', 'offline']);
 });
+
+function shareUploadGate() {
+  const listeners = new Set();
+  return {
+    allowed: true, held: false,
+    current() { return this.allowed; },
+    paused() { return this.held; },
+    watch(wake) {
+      listeners.add(wake);
+      return () => listeners.delete(wake);
+    },
+    resume() {
+      this.held = false;
+      for (const wake of [...listeners]) wake();
+    },
+    get waiting() { return listeners.size; },
+  };
+}
+
+test('a shared upload waits at every boundary and continues the same stream', async t => {
+  const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
+  const peer = rounds[0];
+  const gate = shareUploadGate();
+  const client = new HostSessions('mac', 'Mac', (...args) => link.send(...args), () => {});
+  t.after(() => client.close());
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  const sent = [];
+  peer.onMessage = frame => {
+    const kind = frame.kind === 'bytes' ? 'bytes' : frame.value.type;
+    sent.push(kind);
+    if (kind === 'request') return peer.send({ type: 'response', id: frame.value.id,
+      result: { id: 'file', type: 'file', name: 'shared.txt' } });
+    gate.held = true;
+  };
+  const bytes = Uint8Array.from({ length: MAX_CHANNEL_BYTES + 7 }, (_, index) => index % 251);
+  const result = client.call(client.wire.addAttachment('shared.txt', 'text/plain', null), bytes,
+    () => gate.current(), 'noReplay', gate);
+  const expected = ['stream.open', 'bytes', 'bytes', 'stream.end', 'request'];
+  for (let count = 1; count < expected.length; count++) {
+    await until(() => gate.waiting || sent.length > count);
+    assert.deepEqual(sent, expected.slice(0, count));
+    assert.equal(gate.waiting, 1);
+    gate.resume();
+  }
+  await result;
+  assert.deepEqual(sent, expected);
+  const parts = peer.wireMessages.filter(m => m.kind === 'bytes');
+  assert.deepEqual(parts.map(m => m.stream), [1, 1]);
+  assert.deepEqual(Buffer.concat(parts.map(m => m.data)), Buffer.from(bytes));
+  assert.equal(peer.requests[0].params.source.bytes.$stream, 1);
+  assert.equal(gate.waiting, 0);
+});
+
+for (const stop of ['removed', 'disconnect', 'cancel', 'local cancel']) {
+  test('a paused shared upload releases its stream on ' + stop, async t => {
+    const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
+    const peer = rounds[0];
+    const gate = shareUploadGate();
+    peer.onMessage = frame => {
+      if (frame.kind === 'bytes') gate.held = true;
+      if (frame.value?.type === 'request') return peer.send({ type: 'response', id: frame.value.id, result: {} });
+    };
+    const result = link.send(attachment(51), new Uint8Array(MAX_CHANNEL_BYTES + 1), undefined, () => true,
+      'noReplay', gate).catch(error => error.message);
+    await until(() => gate.waiting || peer.requests.length);
+    assert.equal(gate.waiting, 1);
+    if (stop === 'removed') {
+      gate.allowed = false;
+      gate.resume();
+    } else if (stop === 'disconnect') peer.drop();
+    else if (stop === 'local cancel') link.cancelRequest(51);
+    else await peer.send({ type: 'stream.cancel', stream: 1 });
+    await result;
+    await until(() => gate.waiting === 0);
+    assert.equal(peer.wireMessages.filter(m => m.kind === 'bytes').length, 1);
+    assert.equal(peer.messages.some(m => m.type === 'stream.end'), false);
+    assert.equal(peer.requests.length, 0);
+    if (stop === 'removed' || stop === 'local cancel') {
+      await until(() => peer.messages.some(m => m.type === 'stream.cancel'));
+      assert.equal(peer.messages.filter(m => m.type === 'stream.cancel').length, 1);
+      await link.send(JSON.stringify({ type: 'request', id: 52, method: 'sessions.list' }));
+      assert.equal(peer.requests[0].method, 'sessions.list');
+    }
+  });
+}
