@@ -6,7 +6,9 @@ import { openApp } from '../../../entry/src/test/app-store.mjs';
 
 import { load, open, textOn, controls, all } from './ets-page.mjs';
 import * as ui from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
-import { GitHubReferences } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
+import * as referenceState from '../../../entry/src/main/ets/state/GitHubReferences.ts';
+
+const { GitHubReferences } = referenceState;
 
 const repo = { owner: 'Acme', repo: 'demo' };
 const base = 'https://github.com/Acme/demo';
@@ -76,12 +78,14 @@ test('twenty visible references share reads and one watch across rows and scroll
   assert.deepEqual(calls.at(-1), { method: 'git.watchReferences', urls: all.map(r => r.url) });
   refs.hide(ignore);
   refs.flush();
+  await drain();
   assert.deepEqual(calls.at(-1).urls, [issue(1), issue(2)]);
   refs.show(all, ignore);
   await drain();
   refs.flush();
   assert.equal(calls.filter(c => c.url).length, 20);
   refs.dispose();
+  await drain();
   assert.deepEqual(calls.at(-1), { method: 'git.watchReferences', urls: [] });
 });
 
@@ -99,6 +103,7 @@ test('an issue can resolve to a draft PR, update to merged and release its watch
   assert.equal(refs.lookup(ref)?.state, 'draft');
   refs.receive('h', event);
   refs.flush();
+  await drain();
   assert.equal(refs.lookup(ref)?.state, 'merged');
   assert.deepEqual(calls.at(-1).urls, []);
   refs.dispose();
@@ -114,6 +119,7 @@ test('a late answer cannot replace a newer event or reach the next session', asy
   first.refs.receive('h', { type: 'git.reference', url: issue(1), found: found(1, 'completed') });
   assert.equal(first.refs.lookup(ref)?.state, 'completed');
   first.refs.flush();
+  await drain();
   assert.deepEqual(first.calls.at(-1).urls, []);
   const next = await page(() => found(1));
   first.refs.dispose();
@@ -253,9 +259,11 @@ test('a new event wins against the original read on the same page, and backgroun
   refs.setActive(false);
   assert.deepEqual(calls.at(-1).urls, []);
   refs.setActive(true);
+  await drain();
   assert.deepEqual(calls.at(-1).urls, [issue(1)]);
   refs.hide(ignore);
   refs.flush();
+  await drain();
   assert.deepEqual(calls.at(-1).urls, []);
   refs.dispose();
 });
@@ -270,6 +278,7 @@ test('switching the composer and directory drops the previous repository, host l
   const listeners = new Set();
   const store = {
     hosts: [], activeSessionId: 'h/a', inForeground: true, isHostConnected: () => true,
+    gitHubReferenceWatch: () => new referenceState.GitHubReferenceWatch(store.requestHost),
     gitStatusFor: (host, path) => path === '/one' ? { github: repo } : {},
     onHostEvent: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     requestHost: (host, method) => method === 'git.issue' ? pending.promise : Promise.resolve(null),
@@ -299,7 +308,7 @@ test('switching the composer and directory drops the previous repository, host l
 });
 
 function referenceApp() {
-  const { store } = openApp();
+  const { store } = openApp(new Map(), referenceState);
   const host = { ...store.hosts[0], addresses: [], platform: 'darwin', route: 'direct' };
   const client = store.clients.get(host.id);
   store.savedHosts.set(host.id, host);
@@ -485,4 +494,90 @@ test('a message PR keeps external CI out of link confirmation', async (t) => {
   assert.deepEqual(external, []);
   controls(sheet).find(c => c.label === 'Open on GitHub').press();
   assert.deepEqual(external, [pull(4)]);
+});
+
+test('resuming the same port retries a failed empty watch even after page disposal', async () => {
+  const { store, directory, sync, reconnect } = referenceApp();
+  const attempts = [];
+  let offline = false;
+  store.requestHost = async (_, method, params) => {
+    if (method === 'git.watchReferences') {
+      attempts.push(params.urls);
+      if (offline) throw new Error('offline');
+    }
+    return found(2);
+  };
+  sync('/work');
+  const refs = directory.github;
+  refs.show(kit.extractComposerLinkChips(issue(2)), ignore);
+  await drain();
+  refs.flush();
+  await drain();
+  offline = true;
+  directory.dispose();
+  await drain();
+  assert.deepEqual(attempts, [[issue(2)], []]);
+  offline = false;
+  reconnect();
+  await drain();
+  reconnect();
+  await drain();
+  assert.deepEqual(attempts, [[issue(2)], [], []]);
+});
+
+test('a failed watch retries only the latest visible URLs on resume and on a fresh port', async (t) => {
+  const { store, directory, sync, reconnect } = referenceApp();
+  t.after(() => directory.dispose());
+  const attempts = [];
+  const pending = Promise.withResolvers();
+  store.requestHost = async (_, method, params) => {
+    if (method === 'git.watchReferences') {
+      attempts.push(params.urls);
+      if (attempts.length === 1) await pending.promise;
+      if (attempts.length === 2) throw new Error('connection lost');
+      return null;
+    }
+    return found(Number(params.url.split('/').pop()));
+  };
+  sync('/work');
+  for (const n of [1, 2, 3]) {
+    directory.github.show(kit.extractComposerLinkChips(issue(n)), ignore);
+    await drain();
+    directory.github.flush();
+  }
+  pending.resolve();
+  await drain();
+  reconnect();
+  await drain();
+  reconnect(false);
+  await drain();
+  assert.deepEqual(attempts, [[issue(1)], [issue(3)], [issue(3)], [issue(3)]]);
+});
+
+test('closing a page offline clears the resumed port and ignores a late acknowledgement', async () => {
+  const { store, client, directory, sync, reconnect } = referenceApp();
+  const attempts = [];
+  const first = Promise.withResolvers();
+  client.close = () => {};
+  store.requestHost = async (_, method, params) => {
+    if (method !== 'git.watchReferences') return found(2);
+    attempts.push(params.urls);
+    if (attempts.length === 1) await first.promise;
+    return null;
+  };
+  sync('/work');
+  directory.github.show(kit.extractComposerLinkChips(issue(2)), ignore);
+  await drain();
+  directory.github.flush();
+  store.closeClient('h1');
+  directory.dispose();
+  assert.deepEqual(attempts, [[issue(2)]]);
+  store.clients.set('h1', client);
+  reconnect();
+  await drain();
+  first.resolve();
+  await drain();
+  reconnect();
+  await drain();
+  assert.deepEqual(attempts, [[issue(2)], []]);
 });

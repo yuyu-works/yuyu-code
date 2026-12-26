@@ -587,6 +587,7 @@ import {
   parseGitRepoStatus,
   parseGitToolsInfo,
 } from './GitFilesProtocol';
+import { GitHubReferenceWatch } from './GitHubReferences';
 import {
   buildArtifactCloseFrameParams,
   buildArtifactCommentParams,
@@ -1160,6 +1161,7 @@ export class AppStore implements BotGrantLabelStore {
   private legacyBotAvatarHosts: Map<string, string> = new Map();
   private botScreensByHost: Map<string, BotScreens> = new Map();
   private deviceListWatchersByHost: Map<string, MobileDeviceListWatcher> = new Map();
+  private gitHubWatches: Map<string, GitHubReferenceWatch> = new Map();
   artifacts: ArtifactSummary[] = [];
   deletedArtifacts: ArtifactSummary[] = [];
   artifactLoading: string[] = [];
@@ -4798,6 +4800,16 @@ export class AppStore implements BotGrantLabelStore {
     if (screens !== undefined) {
       await screens.flush();
     }
+  }
+
+  gitHubReferenceWatch(hostId: string): GitHubReferenceWatch {
+    const existing = this.gitHubWatches.get(hostId);
+    if (existing) return existing;
+    const watch = new GitHubReferenceWatch((method: string, params: Object): Promise<Object | null> =>
+      this.requestHost(hostId, method, params));
+    if (!this.hostOnline(hostId)) watch.disconnected();
+    this.gitHubWatches.set(hostId, watch);
+    return watch;
   }
 
   private deviceListWatcherFor(hostId: string): MobileDeviceListWatcher {
@@ -9448,6 +9460,7 @@ export class AppStore implements BotGrantLabelStore {
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
     this.gitPanelWatches.clear();
+    this.gitHubWatches.clear();
     for (const link of this.connections.values()) { link.disconnect(); }
     this.connections.clear();
     this.deviceListWatchersByHost.forEach((watcher: MobileDeviceListWatcher): void => {
@@ -10318,6 +10331,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private closeClient(hostId: string): void {
+    this.gitHubWatches.get(hostId)?.disconnected();
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
     this.deletedSessionsByHost.delete(hostId);
@@ -12178,6 +12192,7 @@ export class AppStore implements BotGrantLabelStore {
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
         this.clients.get(id)?.setConnected(false);
+        this.gitHubWatches.get(id)?.disconnected();
         if (reason === 'removed' || reason === 'rejected') {
           this.stopReadAhead(id);
           this.hostSummariesByHost.delete(id);
@@ -12366,6 +12381,9 @@ export class AppStore implements BotGrantLabelStore {
       else botScreens.reconnected();
       this.clearUnreadForVisibleBots(host.id);
     }
+    const references = this.gitHubWatches.get(host.id);
+    if (resumed) references?.resumed();
+    else references?.reconnected();
     const deviceListWatcher = this.deviceListWatchersByHost.get(host.id);
     if (deviceListWatcher !== undefined) {
       if (resumed) deviceListWatcher.resumed();
@@ -12920,6 +12938,7 @@ export class AppStore implements BotGrantLabelStore {
     this.botMemoryProposalsByKey = recordDropPrefix(this.botMemoryProposalsByKey, hostId + '/');
     this.botScreensByHost.delete(hostId);
     this.deviceListWatchersByHost.delete(hostId);
+    this.gitHubWatches.delete(hostId);
     this.hostDetailsByHost = recordDropKey(this.hostDetailsByHost, hostId);
     this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, hostId);
     this.hostForwardsByHost = recordDropKey(this.hostForwardsByHost, hostId);
@@ -13101,6 +13120,7 @@ export class AppStore implements BotGrantLabelStore {
       this.savedHosts.delete(id);
       this.demoResponders.delete(id);
       this.deviceListWatchersByHost.delete(id);
+      this.gitHubWatches.delete(id);
     }
     this.demoHosts.clear();
     this.hosts = [];

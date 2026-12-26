@@ -4,6 +4,77 @@ import type { GitHubDetail, GitHubRequest } from './GitFilesProtocol';
 
 type Listener = () => void;
 
+/** The host replaces the whole list per port. Keep even a pending unsubscribe beyond page disposal. */
+export class GitHubReferenceWatch {
+  private request: GitHubRequest;
+  private pages = new Map<GitHubReferences, string[]>();
+  private online = true;
+  private desired: string[] = [];
+  private confirmed?: string[] = [];
+  private pending?: string[];
+
+  constructor(request: GitHubRequest) {
+    this.request = request;
+  }
+
+  update(page: GitHubReferences, urls: string[]): void {
+    if (urls.length === 0) this.pages.delete(page);
+    else this.pages.set(page, urls);
+    const next = new Set<string>();
+    this.pages.forEach(list => {
+      for (const url of list) {
+        if (next.size >= 60) break;
+        next.add(url);
+      }
+    });
+    this.desired = Array.from(next);
+    this.sync();
+  }
+
+  includes(url: string): boolean {
+    // A git.reference event may arrive before the corresponding acknowledgement.
+    return this.pending?.includes(url) === true || this.confirmed?.includes(url) === true;
+  }
+
+  disconnected(): void {
+    this.online = false;
+    if (this.pending) {
+      this.pending = undefined;
+      this.confirmed = undefined;
+    }
+  }
+
+  resumed(): void {
+    this.online = true;
+    this.sync();
+  }
+
+  reconnected(): void {
+    this.pending = undefined;
+    this.confirmed = [];
+    this.resumed();
+  }
+
+  private sync(): void {
+    if (!this.online || this.pending || this.confirmed?.join('\n') === this.desired.join('\n')) return;
+    const urls = this.desired.slice();
+    this.pending = urls;
+    void this.send(urls);
+  }
+
+  private async send(urls: string[]): Promise<void> {
+    let success = false;
+    try {
+      await watchGitHubReferences(this.request, urls);
+      success = true;
+    } catch { /* Retry on the next change or resume, including an empty list. */ }
+    if (this.pending !== urls) return;
+    this.pending = undefined;
+    this.confirmed = success ? urls : undefined;
+    if (this.desired.join('\n') !== urls.join('\n')) this.sync();
+  }
+}
+
 class ReferenceEntry {
   ref: GitHubReference;
   listeners: Set<Listener> = new Set();
@@ -31,11 +102,12 @@ export class GitHubReferences {
   private active = true;
   private disposed = false;
   private timer = -1;
-  private sent: string[] = [];
+  private watch: GitHubReferenceWatch;
 
-  constructor(hostId: string, request: GitHubRequest) {
+  constructor(hostId: string, request: GitHubRequest, watch?: GitHubReferenceWatch) {
     this.hostId = hostId;
     this.request = request;
+    this.watch = watch ?? new GitHubReferenceWatch(request);
   }
 
   setRepository(repo?: GitHubRepoSlug): void {
@@ -138,7 +210,7 @@ export class GitHubReferences {
   receive(hostId: string, raw: Object): void {
     if (hostId !== this.hostId || this.disposed || !this.active) return;
     const change = parseGitHubChange(raw);
-    if (!change || !this.sent.includes(change.url)) return;
+    if (!change || !this.watch.includes(change.url)) return;
     const entry = this.entries.get(change.detail.ref.key);
     if (!entry || entry.listeners.size === 0) return;
     entry.detail = change.detail;
@@ -150,7 +222,6 @@ export class GitHubReferences {
     if (this.timer === -1 && !this.disposed) this.timer = setTimeout(() => this.flush(), 300);
   }
 
-  /** The host replaces the connection's entire watch list on each request. */
   flush(): void {
     clearTimeout(this.timer);
     this.timer = -1;
@@ -164,10 +235,7 @@ export class GitHubReferences {
         }
       });
     }
-    const next = Array.from(urls);
-    if (next.join('\n') === this.sent.join('\n')) return;
-    this.sent = next;
-    void watchGitHubReferences(this.request, next).catch((): void => {});
+    this.watch.update(this, Array.from(urls));
   }
 
   dispose(): void {

@@ -55,7 +55,7 @@ export class ThreadRefDirectory implements ThreadRefLookup {
       this.stopEvents?.();
       this.sessionId = sessionId;
       const refs = new GitHubReferences(threadHostId, (method: string, params: Object): Promise<Object | null> =>
-        store.requestHost(threadHostId, method, params));
+        store.requestHost(threadHostId, method, params), store.gitHubReferenceWatch(threadHostId));
       refs.onOpen = this.onGitHub;
       this.github = refs;
       this.stopEvents = store.onHostEvent((id: string, event: HostWireEvent): void => {
