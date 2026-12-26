@@ -37,6 +37,7 @@ function picture(kind: RemoteDesktopVideoPacket['kind'], seq: number): RemoteDes
 
 function bridge(dedicated = false, peers: MediaConnection | null = connection) {
   const router = new DataLaneRouter()
+  const owner = new AbortController()
   const messages: unknown[] = []
   const opened: unknown[] = []
   const ports = new Map<string, { send(message: unknown): void; close(): void }>()
@@ -66,7 +67,8 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
       ? {
           viewerId,
           rdSessionId: 'session',
-          signal: new AbortController().signal,
+          media: peers?.register ? peers : undefined,
+          signal: owner.signal,
           active: () => {},
           leaving: () => {},
           release: () => {},
@@ -83,6 +85,7 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
     id = 'one',
     media = false,
     laneId?: symbol,
+    viewer = viewerId,
   ) {
     const stream = signals()
     Object.assign(stream.host, { end: async () => {} })
@@ -99,7 +102,7 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
       initWindow: 1024,
       device: { id, kind, name: 'Viewer' } as IncomingLaneRequest['device'],
       target: target(channel),
-      meta: { viewerId, ...(media ? { media: true } : {}) },
+      meta: { viewerId: viewer, ...(media ? { media: true } : {}) },
       via: route.endsWith('-relay') ? 'relay' : 'direct',
       acceptVia: route,
       bufferedBytes: () => buffered,
@@ -117,6 +120,7 @@ function bridge(dedicated = false, peers: MediaConnection | null = connection) {
   }
   return {
     router,
+    owner,
     off,
     open,
     messages,
@@ -241,6 +245,50 @@ describe('existing Remote Desktop traffic', () => {
 const limits = { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }
 
 describe('the signaling stream belongs to one live video stream', () => {
+  const relay = { ...connection, register: async () => null }
+
+  it('requires the dedicated viewer and its accepted video before allowing six attempts', async () => {
+    const b = bridge(true, relay)
+    const open = (channel: string, viewer = viewerId) =>
+      b.open(channel, 'rd-relay', 'desktop', 'one', true, undefined, viewer)
+    await open('rd/control')
+    expect((await open(MEDIA_CHANNEL)).accept).not.toHaveBeenCalled()
+    const video = await open('rd/video')
+    video.port.send(limits)
+    expect((await open(MEDIA_CHANNEL, 'stranger')).accept).not.toHaveBeenCalled()
+    for (let i = 0; i < 6; i++) {
+      const media = await open(MEDIA_CHANNEL)
+      expect(media.accept).toHaveBeenCalledOnce()
+      await media.stream.cancel()
+    }
+    expect((await open(MEDIA_CHANNEL)).reject).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'busy' }),
+    )
+    b.off()
+  })
+
+  it.each(['control', 'video', 'revoked'])(
+    'stops dedicated media immediately on %s close',
+    async (cause) => {
+      const b = bridge(true, relay)
+      const open = (channel: string) => b.open(channel, 'rd-relay', 'desktop', 'one', true)
+      const control = await open('rd/control')
+      const video = await open('rd/video')
+      video.port.send(limits)
+      const media = await open(MEDIA_CHANNEL)
+      expect(media.accept).toHaveBeenCalledOnce()
+      if (cause === 'revoked') b.owner.abort()
+      else (cause === 'control' ? control : video).port.send({ type: 'lane.close' })
+      expect(media.stream.closed).toBe(true)
+      video.port.send(limits)
+      video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(picture('key', 1)) })
+      expect(video.wrote).toEqual([])
+      expect((await open(MEDIA_CHANNEL)).accept).not.toHaveBeenCalled()
+      expect(control.stream.closed).toBe(false)
+      b.off()
+    },
+  )
+
   it('refuses strangers, routes without media and a seventh attempt', async () => {
     const b = bridge()
     const refused = async (

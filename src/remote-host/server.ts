@@ -142,6 +142,7 @@ import {
   type RdRelayBinding,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
+import type { MediaConnection } from './rd-media/line'
 import { mediaRoute } from './rd-media-route'
 import {
   REMOTE_DESKTOP_MEDIA_FEATURE,
@@ -527,11 +528,15 @@ export class RemoteServer {
   }
 
   /** Only the dedicated registration may supply this transport and its verified node. */
-  acceptRdRelay(transport: Transport, node: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
+  acceptRdRelay(
+    transport: Transport,
+    node: Pick<RdRelayBinding, 'regionId' | 'generation'>,
+    media?: MediaConnection,
+  ): void {
     const offers = this.rdRelay.candidates(node)
     if (this.stopped || !offers.length) return transport.close()
     this.connections.add(
-      new DeviceConnection(transport, this, 'rd-relay', {}, undefined, true, offers),
+      new DeviceConnection(transport, this, 'rd-relay', {}, undefined, true, offers, media),
     )
   }
 
@@ -1178,6 +1183,7 @@ class DeviceConnection {
     readonly bytes: ByteCounts = { in: 0, out: 0 },
     private readonly explicitOrigin = true,
     private readonly rdOffers?: RdOffer[],
+    private readonly rdMedia?: MediaConnection,
   ) {
     this.acceptVia = via
     this.relay = isViaRelay(via) && info.relay ? relayOrigin(info.relay) : null
@@ -1560,6 +1566,14 @@ class DeviceConnection {
       }
     }
     let router = this.server.dataLaneRouter
+    const canUseMedia =
+      this.server.options.openRemoteDesktopLanePort &&
+      this.server.options.remoteDesktopMedia &&
+      this.device.kind === 'desktop'
+    const relayMedia =
+      canUseMedia && this.rdMedia?.register && hello.rd?.purpose === undefined
+        ? this.rdMedia
+        : undefined
     if (this.rdOffers) {
       if (!hello.rd) return this.close('invalid')
       const claimed = this.server.rdRelay.claim(
@@ -1568,6 +1582,7 @@ class DeviceConnection {
         hello.rd,
         () => this.drop(),
         () => void this.close('unavailable'),
+        relayMedia,
       )
       if (!claimed) return this.close('invalid')
       // Do not retain other viewers' pending handshakes for the life of this stream.
@@ -1584,11 +1599,7 @@ class DeviceConnection {
         features: [
           DATA_LANE_FEATURE,
           ...(this.rdOffers ? [RD_RELAY_FEATURE] : []),
-          ...(this.server.options.openRemoteDesktopLanePort &&
-          this.server.options.remoteDesktopMedia &&
-          this.device.kind === 'desktop' &&
-          mediaRoute(this.acceptVia) &&
-          !this.rdOffers
+          ...(relayMedia || (canUseMedia && mediaRoute(this.acceptVia))
             ? [REMOTE_DESKTOP_MEDIA_FEATURE]
             : []),
           ...(this.supportsComputerLive &&

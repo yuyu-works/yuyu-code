@@ -289,6 +289,7 @@ export function bridgeRemoteDesktopDataLane(
   dedicated?: {
     viewerId: string
     rdSessionId: string
+    media?: MediaConnection
     signal: AbortSignal
     active(): void
     /** This computer began to end the viewer: `release` or `rejected` follows in FAREWELL_MS. */
@@ -302,15 +303,23 @@ export function bridgeRemoteDesktopDataLane(
 ): () => void {
   const videos = new Map<string, { lane?: symbol; host: MediaHost; started?: number }>()
   const attempts = new Map<string, number[]>()
+  const leaving = new AbortController()
+  const mediaConnection = dedicated
+    ? () => dedicated.media?.register && dedicated.media
+    : connection
   const keyOf = (request: IncomingLaneRequest): string | undefined => {
     const id = request.meta?.viewerId
-    if (
-      request.device.kind !== 'desktop' ||
-      !mediaRoute(request.acceptVia) ||
-      typeof id !== 'string' ||
-      !id
-    )
-      return
+    if (request.device.kind !== 'desktop' || typeof id !== 'string' || !id) return
+    if (dedicated) {
+      if (
+        request.acceptVia !== 'rd-relay' ||
+        request.via !== 'relay' ||
+        id !== dedicated.viewerId ||
+        dedicated.signal.aborted ||
+        leaving.signal.aborted
+      )
+        return
+    } else if (!mediaRoute(request.acceptVia)) return
     return JSON.stringify([request.device.id, id])
   }
   const acceptMedia = (request: IncomingLaneRequest): void => {
@@ -319,9 +328,9 @@ export function bridgeRemoteDesktopDataLane(
       log('info', `${stage} rejected (${error.code})`)
       request.reject(error)
     }
-    if (isBlockedRemoteDesktopLane(request)) return reject(officialRelayRestricted())
+    if (!dedicated && isBlockedRemoteDesktopLane(request)) return reject(officialRelayRestricted())
     const key = keyOf(request)
-    const options = connection?.()
+    const options = mediaConnection?.()
     if (!options) return reject({ code: 'unsupported', message: 'Media unavailable' })
     const video = key ? videos.get(key) : undefined
     if (!key || !video || video.lane !== request.laneId)
@@ -338,7 +347,7 @@ export function bridgeRemoteDesktopDataLane(
     video.host.connect(stream, options)
   }
   let expected: string | null = REMOTE_DESKTOP_CONTROL_CHANNEL
-  const leaving = new AbortController()
+  dedicated?.signal.addEventListener('abort', () => leaving.abort(), { once: true })
   // Main says goodbye on rd/control and closes both streams at once, on ports with no order between
   // them. The picture and input stop here at once, but the connection stays until the device, having
   // heard, closes it: releasing it drops what this computer has not encrypted yet and what the node
@@ -352,7 +361,8 @@ export function bridgeRemoteDesktopDataLane(
   }
   // A refusal needs the same time as a goodbye, or the device sees a lost line and tries again.
   const refused = (): void => {
-    if (!dedicated) return
+    if (!dedicated || leaving.signal.aborted) return
+    leaving.abort()
     dedicated.leaving()
     setTimeout(() => dedicated.rejected(), FAREWELL_MS).unref?.()
   }
@@ -362,6 +372,7 @@ export function bridgeRemoteDesktopDataLane(
       if (
         request.acceptVia !== 'rd-relay' ||
         dedicated.signal.aborted ||
+        leaving.signal.aborted ||
         request.target.kind !== 'plugin' ||
         request.target.pluginId !== REMOTE_DESKTOP_ID ||
         request.target.channel !== channel ||
@@ -379,9 +390,8 @@ export function bridgeRemoteDesktopDataLane(
       request.reject(officialRelayRestricted())
       return
     }
-    const key =
-      !dedicated && request.meta?.media === true && connection?.() ? keyOf(request) : undefined
-    // An untrusted client cannot opt a phone or a relay into the capture controls.
+    const key = request.meta?.media === true && mediaConnection?.() ? keyOf(request) : undefined
+    // An untrusted client cannot opt a phone or an ordinary relay into the capture controls.
     const meta =
       !key && request.meta?.media === true ? { ...request.meta, media: false } : request.meta
     log('info', `${stage} opening`)
@@ -393,7 +403,7 @@ export function bridgeRemoteDesktopDataLane(
       ...(meta !== undefined ? { meta } : {}),
     }).catch(() => null)
 
-    if (dedicated?.signal.aborted) {
+    if (dedicated?.signal.aborted || leaving.signal.aborted) {
       port?.close()
       return
     }
@@ -415,6 +425,8 @@ export function bridgeRemoteDesktopDataLane(
         media.close()
         if (key && videos.get(key)?.host === media) videos.delete(key)
       }
+      if (dedicated && key && channel === REMOTE_DESKTOP_VIDEO_CHANNEL)
+        leaving.signal.addEventListener('abort', closeMedia, { once: true })
       const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
         const picture = dedicated && channel === REMOTE_DESKTOP_VIDEO_CHANNEL
         void to
@@ -525,8 +537,8 @@ export function bridgeRemoteDesktopDataLane(
         if (msg.type === 'lane.limits') {
           limits(msg.bitrateBps, msg.fps)
         } else if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
+          if (ended || (channel === REMOTE_DESKTOP_VIDEO_CHANNEL && leaving.signal.aborted)) return
           if (media) {
-            if (ended) return
             const wasMedia = media.onMedia
             if (!media.video(msg.data)) {
               endHere({ code: 'invalid_params', message: 'Malformed video' })
@@ -581,9 +593,10 @@ export function bridgeRemoteDesktopDataLane(
     handle(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
   )
 
-  const offMedia = dedicated
-    ? undefined
-    : router.registerPlugin(REMOTE_DESKTOP_ID, MEDIA_CHANNEL, acceptMedia)
+  const offMedia =
+    dedicated && !dedicated.media?.register
+      ? undefined
+      : router.registerPlugin(REMOTE_DESKTOP_ID, MEDIA_CHANNEL, acceptMedia)
   return () => {
     offMedia?.()
     for (const { host } of videos.values()) host.close()

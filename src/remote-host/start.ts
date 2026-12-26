@@ -1228,8 +1228,14 @@ export function startRemoteHost(
           {
             id: relayId,
             key: relayKey,
-            accept: (transport, grant) =>
-              server.acceptRdRelay(transport, { regionId: grant.id, generation: grant.generation }),
+            accept: (transport, grant, register) => {
+              const media = register && mediaConnection()
+              server.acceptRdRelay(
+                transport,
+                { regionId: grant.id, generation: grant.generation },
+                media ? { ...media, register } : undefined,
+              )
+            },
             lost: (reason, code) => server.resetRdRelay(binding, registrationLost(reason, code)),
           },
           binding,
