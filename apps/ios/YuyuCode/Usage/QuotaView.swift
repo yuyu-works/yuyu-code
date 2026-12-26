@@ -28,7 +28,7 @@ struct QuotaView: View {
             .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
             .padding(.bottom, 4)
         } else {
-          accounts
+          if YuyuBrand.SUBSCRIPTION_DATES { accountList } else { accounts }
         }
         if !board.sources.isEmpty || !board.money.isEmpty { others }
         note
@@ -62,7 +62,7 @@ struct QuotaView: View {
 
   private var order: some View {
     PopButton {
-      QuotaSort.allCases.map { each in
+      QuotaSort.allCases.filter { YuyuBrand.SUBSCRIPTION_DATES || $0 != .expiry }.map { each in
         .row(Self.name(each), icon: Self.icon(each), on: each == sort) { sort = each }
       }
     } label: {
@@ -80,6 +80,7 @@ struct QuotaView: View {
     case .reset: String(localized: "Soonest reset")
     case .name: String(localized: "Account name")
     case .custom: String(localized: "Custom order")
+    case .expiry: String(localized: "Earliest expiry", table: "Yuyu")
     }
   }
 
@@ -89,10 +90,69 @@ struct QuotaView: View {
     case .reset: .clock
     case .name: .text
     case .custom: .drag
+    case .expiry: .calendar
     }
   }
 
   // MARK: Accounts
+
+  private var accountList: some View {
+    let attention = board.cards.filter { $0.risk != .other }
+    let detail = board.cards.first { $0.id == opened }
+    return VStack(alignment: .leading, spacing: 14) {
+      if sort == .risk, !attention.isEmpty {
+        rows(attention, heading: Text("Needs attention", tableName: "Yuyu"))
+        rows(board.cards.filter { $0.risk == .other }, heading: Text("Others", tableName: "Yuyu"))
+      } else {
+        rows(board.cards)
+      }
+    }
+    .coordinateSpace(.named(QuotaReorder.space))
+    .onChange(of: detail?.id) { previous, id in
+      if let previous, id == nil, opened == previous { opened = nil }
+    }
+    .drawer(isPresented: Binding(get: { detail != nil }, set: { if !$0 { opened = nil } })) {
+      if let detail {
+        QuotaAccountDrawer(
+          card: detail, now: board.now, displayMode: displayMode, retry: { retry(detail) },
+          statistics: {
+            opened = nil
+            open(detail)
+          },
+          settings: { host, agent in
+            opened = nil
+            app.open(.manage(host, .agent(agent)))
+          }
+        )
+        .id(detail.id)
+      }
+    }
+  }
+
+  @ViewBuilder private func rows(_ cards: [QuotaCard], heading: Text? = nil) -> some View {
+    if !cards.isEmpty {
+      VStack(alignment: .leading, spacing: 8) {
+        if let heading {
+          HStack {
+            heading
+            Text(verbatim: "\(cards.count)").monospacedDigit()
+          }
+          .font(.footnote.weight(.medium)).foregroundStyle(Palette.ink3)
+          .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        }
+        VStack(spacing: 0) {
+          ForEach(cards) { card in
+            if card.id != cards.first?.id { Divider() }
+            QuotaAccountRow(
+              card: card, now: board.now, displayMode: displayMode, custom: sort == .custom,
+              show: { opened = card.id }, retry: { retry(card) }
+            )
+            .modifier(QuotaReorder(id: card.id, ids: board.cards.map(\.id), on: sort == .custom, move: reorder))
+          }
+        }.modifier(QuotaGround())
+      }
+    }
+  }
 
   private var accounts: some View {
     QuotaColumns {
@@ -151,7 +211,13 @@ struct QuotaView: View {
           localized:
             "\(board.silent.formatted(.list(type: .and))) don’t report plan quota; API-key and custom-provider agents have no plan and show only under Usage statistics."
         )
-    return UsageEndNote(text: Text(verbatim: lead + rest))
+    let estimate =
+      YuyuBrand.SUBSCRIPTION_DATES
+      ? " "
+        + String(
+          localized: "A date with ~ is estimated from the start date. Tap an account to change it.", table: "Yuyu")
+      : ""
+    return UsageEndNote(text: Text(verbatim: lead + rest + estimate))
   }
 
   @ViewBuilder private var nothing: some View {
@@ -382,7 +448,7 @@ extension EnvironmentValues {
 // MARK: A card
 
 /// The ground of a card: the page's white with a hairline, a shade up in the dark.
-private struct QuotaGround: ViewModifier {
+struct QuotaGround: ViewModifier {
   @Environment(\.colorScheme) private var scheme
 
   func body(content: Content) -> some View {
@@ -444,7 +510,7 @@ private struct QuotaHead<Mark: View>: View {
   }
 }
 
-private struct QuotaCardView: View {
+struct QuotaCardView: View {
   @Environment(\.quotaCurrencySymbols) private var currencySymbols
   let card: QuotaCard
   let now: Double
@@ -455,33 +521,56 @@ private struct QuotaCardView: View {
   let open: () -> Void
   let retry: () -> Void
   let spend: () -> Void
-  @Environment(AppModel.self) private var app
+  var detailed = false
 
   private var failed: Bool { card.card.state == .failed }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Button(action: open) {
-        QuotaHead(name: card.name, tier: card.card.tier, trail: place, icon: custom ? .drag : .chevronRight) {
-          AgentMark(card.card.agentId, size: 22)
+      if !detailed {
+        Button(action: open) {
+          QuotaHead(name: card.name, tier: card.card.tier, trail: place, icon: custom ? .drag : .chevronRight) {
+            AgentMark(card.card.agentId, size: 22)
+          }
         }
+        .buttonStyle(.plain)
+        .accessibilityHint(Text("Shows this account’s statistics"))
       }
-      .buttonStyle(.plain)
-      .accessibilityHint(Text("Shows this account’s statistics"))
-      switch card.card.state {
-      case .reading where card.windows.isEmpty: QuotaPulses()
-      case .notYet:
-        Text("No plan usage reported yet. It will appear after this agent sends its next request.")
-          .font(Typography.scaled(14, relativeTo: .subheadline)).lineSpacing(3.3).foregroundStyle(Palette.ink3)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.bottom, 12)
-      default: windows
+      if detailed && card.blocked {
+        if let read = card.card.readAt {
+          Text("Last read \(UsageFormat.agoShort(read, now: UsageFormat.date(now)))")
+            .font(.footnote).foregroundStyle(Palette.ink3)
+          ForEach(Array(card.windows.enumerated()), id: \.offset) { _, window in
+            Text(
+              verbatim:
+                "\(QuotaWindowRow.name(window.limit)) · \(displayMode.spokenPercent(displayMode.shownPercent(usedPercent: window.percent)))"
+            )
+            .font(.footnote).foregroundStyle(Palette.ink3)
+          }
+        }
+      } else {
+        readings
       }
-      if let failure = card.card.failure, failed { failureRow(failure) }
       if let resets = card.card.resets { resetsRow(resets) }
       ForEach(Array(card.shownBalances(now: now).enumerated()), id: \.offset) { _, credits in creditsRow(credits) }
     }
+    .padding(.top, detailed ? 14 : 0)
     .modifier(QuotaGround())
+  }
+
+  @ViewBuilder private var readings: some View {
+    switch card.card.state {
+    case .reading where card.windows.isEmpty: QuotaPulses()
+    case .notYet:
+      Text("No plan usage reported yet. It will appear after this agent sends its next request.")
+        .font(Typography.scaled(14, relativeTo: .subheadline)).lineSpacing(3.3).foregroundStyle(Palette.ink3)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.bottom, 12)
+    default: windows
+    }
+    if let failure = card.card.failure, failed {
+      QuotaFailureRow(failure: failure, card: card, now: now, retry: retry, inDrawer: detailed)
+    }
   }
 
   private var headed: Bool { card.groups.count > 1 || card.groups.first?.kind != .plan }
@@ -498,7 +587,7 @@ private struct QuotaCardView: View {
         ForEach(group.windows) { window in
           QuotaWindowRow(
             window: window, scope: headed ? Self.name(group.kind) : nil, now: now, displayMode: displayMode,
-            open: binding(window)
+            open: detailed ? .constant(true) : binding(window), detailed: detailed
           )
           .opacity(failed ? 0.42 : 1)
         }
@@ -522,21 +611,6 @@ private struct QuotaCardView: View {
 
   // MARK: Under the windows
 
-  private func failureRow(_ failure: PlanCard.Failure) -> some View {
-    QuotaLine(
-      title: Text(failure.text).foregroundStyle(Palette.usageBad),
-      note: card.card.readAt.map { Text("Last read \(UsageFormat.agoShort($0, now: UsageFormat.date(now)))") }
-    ) {
-      switch failure {
-      case .signIn(let hostId, let agentId):
-        QuotaButton("Sign in") { app.open(.manage(hostId, .agent(agentId))) }
-      case .verify:
-        QuotaButton("Open agent") { app.open(.manage(card.card.hostId, .agent(card.card.agentId))) }
-      case .network, .other: QuotaButton("Retry", action: retry)
-      }
-    }
-  }
-
   @ViewBuilder private func resetsRow(_ resets: AccountResets) -> some View {
     if resets.count > 0 {
       let until = resets.each?.compactMap(\.until).min()
@@ -554,7 +628,7 @@ private struct QuotaCardView: View {
     }
   }
 
-  private static func resetsError(_ code: String) -> String {
+  static func resetsError(_ code: String) -> String {
     switch code {
     case "sign-in-expired": String(localized: "Sign in again to read its resets")
     case "details": String(localized: "Couldn’t read when they expire")
@@ -572,6 +646,36 @@ private struct QuotaCardView: View {
         ? Text("Used-up windows draw from credits first")
         : Text(verbatim: noteParts.joined(separator: " · "))
     ) { EmptyView() }
+  }
+}
+
+struct QuotaFailureRow: View {
+  let failure: PlanCard.Failure
+  let card: QuotaCard
+  let now: Double
+  let retry: () -> Void
+  @Environment(AppModel.self) private var app
+  @Environment(\.putAway) private var putAway
+  var inDrawer = false
+
+  private func manage(_ host: String, _ agent: String) {
+    if inDrawer { putAway() }
+    app.open(.manage(host, .agent(agent)))
+  }
+
+  var body: some View {
+    QuotaLine(
+      title: Text(failure.text).foregroundStyle(Palette.usageBad),
+      note: card.card.readAt.map { Text("Last read \(UsageFormat.agoShort($0, now: UsageFormat.date(now)))") }
+    ) {
+      switch failure {
+      case .signIn(let hostId, let agentId):
+        QuotaButton("Sign in") { manage(hostId, agentId) }
+      case .verify:
+        QuotaButton("Open agent") { manage(card.card.hostId, card.card.agentId) }
+      case .network, .other: QuotaButton("Retry", action: retry)
+      }
+    }
   }
 }
 
@@ -632,6 +736,7 @@ struct QuotaWindowRow: View {
   let now: Double
   let displayMode: PlanLimitDisplayMode
   @Binding var open: Bool
+  var detailed = false
   @Environment(\.accessibilityReduceMotion) private var still
   @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -640,17 +745,34 @@ struct QuotaWindowRow: View {
   private var share: Int { displayMode.shownPercent(usedPercent: window.percent, reached: window.reached) }
 
   var body: some View {
+    if detailed {
+      line
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+          Text(verbatim: [scope, Self.name(window.limit)].compactMap(\.self).joined(separator: ", "))
+        )
+        .accessibilityValue(Text(verbatim: spoken))
+    } else {
+      interactive
+    }
+  }
+
+  private var line: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      head
+      QuotaBar(window: window, left: left)
+      if open, !idle { details.padding(.top, 6) }
+    }
+    .padding(.top, 7).padding(.bottom, 11)
+    .contentShape(Rectangle())
+  }
+
+  private var interactive: some View {
     Button {
       guard !idle else { return }
       withAnimation(still ? nil : .snappy(duration: 0.25)) { open.toggle() }
     } label: {
-      VStack(alignment: .leading, spacing: 6) {
-        head
-        QuotaBar(window: window, left: left)
-        if open, !idle { details.padding(.top, 6) }
-      }
-      .padding(.top, 7).padding(.bottom, 11)
-      .contentShape(Rectangle())
+      line
     }
     .buttonStyle(.plain)
     .sensoryFeedback(.selection, trigger: open)
@@ -825,7 +947,7 @@ struct QuotaWindowRow: View {
 
 /// The share used or left, over the part of the window's time that has passed, with a tick where
 /// it stands.
-private struct QuotaBar: View {
+struct QuotaBar: View {
   let window: QuotaWindow
   let left: Bool
   @Environment(\.colorScheme) private var scheme
@@ -861,7 +983,7 @@ private struct QuotaBar: View {
 }
 
 /// The rows of a card whose first reading is under way.
-private struct QuotaPulses: View {
+struct QuotaPulses: View {
   var body: some View {
     VStack(spacing: 0) {
       ForEach([90, 60], id: \.self) { width in

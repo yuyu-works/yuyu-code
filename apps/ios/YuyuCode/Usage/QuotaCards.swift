@@ -24,6 +24,8 @@ struct PlanCard: Identifiable {
     var hostName: String
     var agentId: String
     var agentName: String
+    var subscription: AgentStatus.Subscription?
+    var expired = false
   }
 
   /// `accountPrefix` and the account's key; for what is one computer's own, the agent's id with an
@@ -56,6 +58,12 @@ struct PlanCard: Identifiable {
   var provider = false
   var failure: Failure?
 
+  var subscription: AgentStatus.Subscription? {
+    AgentStatus.Subscription.acrossComputers(places.compactMap(\.subscription))
+  }
+
+  var expired: Place? { places.first(where: \.expired) }
+
   static let accountPrefix = "account:"
 
   /// The account's key when the card is an account's, which is one on every computer.
@@ -67,7 +75,9 @@ struct PlanCard: Identifiable {
   var key: String { accountKey == nil ? "\(hostId)/\(id)" : id }
 
   /// It reports money and no windows, so it shows the amount alone and opens no page.
-  var balanceOnly: Bool { limits.isEmpty && !balances.isEmpty && state != .failed }
+  var balanceOnly: Bool {
+    limits.isEmpty && !balances.isEmpty && state != .failed && subscription == nil && expired == nil
+  }
 
   /// How a read of an agent's limits on a host is keyed; an account's read goes by its card's id.
   static func readKey(_ hostId: String, _ agentId: String) -> String { "\(hostId)/\(agentId)" }
@@ -87,13 +97,18 @@ struct PlanCard: Identifiable {
     for host in hosts {
       let used = used[host.id] ?? []
       for agent in host.agents.listedAgents {
-        let place = Place(hostId: host.id, hostName: host.displayName, agentId: agent.id, agentName: agent.name)
+        var place = Place(hostId: host.id, hostName: host.displayName, agentId: agent.id, agentName: agent.name)
         if let providers = agent.providers, (agent.harnessId ?? AgentMark.harness(agent.id)) == "opencode" {
           let found = providerCards(agent, providers, place: place)
           cards += found
           if found.isEmpty, used.contains(agent.id) { unreported.append(agent) }
           continue
         }
+        if YuyuBrand.SUBSCRIPTION_DATES {
+          place.subscription = agent.subscription
+          place.expired = agent.subscriptionLoginExpired
+        }
+        let hasStatus = place.subscription != nil || place.expired
         let key = readings.accountKey(of: agent)
         let reading = key.flatMap(readings.reading)
         let limits = reading?.limits ?? agent.limits
@@ -101,8 +116,10 @@ struct PlanCard: Identifiable {
         let perRequest = agent.account?.kind == "api_key" || agent.account?.kind == "gateway"
         // A signed-in account that never reported shows too, so it is not taken for a missing one.
         let signedIn = key != nil && agent.capabilities?.reports == true
-        guard !limits.isEmpty || !balances.isEmpty || signedIn || used.contains(agent.id) else { continue }
-        if limits.isEmpty && balances.isEmpty && (perRequest || agent.capabilities?.reports != true) {
+        guard hasStatus || !limits.isEmpty || !balances.isEmpty || signedIn || used.contains(agent.id) else {
+          continue
+        }
+        if !hasStatus && limits.isEmpty && balances.isEmpty && (perRequest || agent.capabilities?.reports != true) {
           unreported.append(agent)
           continue
         }
@@ -309,6 +326,8 @@ struct QuotaCard: Identifiable {
   var name: String
   var groups: [QuotaGroup]
   var rings: [QuotaWindow]
+  var risk: SubscriptionRisk
+  var blocked: Bool { risk == .stopped || risk == .login }
 
   var id: String { card.key }
   var windows: [QuotaWindow] { groups.flatMap(\.windows) }
@@ -324,6 +343,11 @@ struct QuotaCard: Identifiable {
 
   init(_ card: PlanCard, among cards: [PlanCard], workspaces: [String: String], now: Double) {
     self.card = card
+    risk =
+      YuyuBrand.SUBSCRIPTION_DATES
+      ? SubscriptionRisk(
+        card.subscription, expired: card.expired != nil, today: SubscriptionDay.string(UsageFormat.date(now)))
+      : .other
     name = PlanCard.heading(card, among: cards)
     if let workspace = workspaces[card.key] {
       name += " · \(workspace)"
@@ -340,6 +364,7 @@ struct QuotaCard: Identifiable {
 struct QuotaBoard {
   /// What the tile says of every account.
   enum Summary: Hashable {
+    case attention(stopped: Int, login: Int, soon: Int)
     case none, reading
     /// The agents could not be read, so which accounts there are is not known.
     case unread
@@ -354,6 +379,7 @@ struct QuotaBoard {
     var name: String
     var rings: [QuotaWindow]
     var state: PlanCard.State
+    var risk: SubscriptionRisk = .other
   }
 
   var now: Double
@@ -396,7 +422,8 @@ struct QuotaBoard {
       plans.map { card in
         QuotaSort.Card(
           key: card.id, name: card.name, tier: card.card.tier ?? "", windows: card.windows,
-          emptyRank: card.card.state == .failed ? 0 : card.card.state == .notYet ? 1 : 2)
+          emptyRank: card.card.state == .failed ? 0 : card.card.state == .notYet ? 1 : 2,
+          risk: card.risk, day: card.card.subscription?.date?.day)
       }, saved: saved, now: now)
     let byKey = Dictionary(plans.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     let shared = QuotaSources.shared
@@ -411,7 +438,11 @@ struct QuotaBoard {
       !source.card.limits.isEmpty && shared.ring.contains(QuotaSources.key(source.hostId, source.card.sourceKey))
     }
     rings =
-      cards.map { Ring(id: $0.id, agentId: $0.card.agentId, name: $0.name, rings: $0.rings, state: $0.card.state) }
+      cards.map {
+        Ring(
+          id: $0.id, agentId: $0.card.agentId, name: $0.name, rings: $0.blocked ? [] : $0.rings,
+          state: $0.card.state, risk: $0.risk)
+      }
       + counted.map { source in
         let limits = source.card.limits
         let own = limits.quotaRings(now: now)
@@ -424,8 +455,13 @@ struct QuotaBoard {
     let out = windows.count { $0.reached }
     let early = windows.count { $0.runsOutAt != nil }
     let next = windows.compactMap(\.resetsAt).filter { $0 > now }.min()
+    let stopped = cards.count { $0.risk == .stopped }
+    let login = cards.count { $0.risk == .login }
+    let soon = cards.count { $0.risk == .soon }
     summary =
-      if cards.isEmpty && counted.isEmpty {
+      if stopped + login + soon > 0 {
+        .attention(stopped: stopped, login: login, soon: soon)
+      } else if cards.isEmpty && counted.isEmpty {
         if hosts.contains(where: { $0.mayAnswer && !$0.known.contains(.agents) && $0.gaps[.agents] == nil }) {
           .reading
         } else {
