@@ -1,10 +1,11 @@
 // What tasks left on this computer: the copies of the code that their runs worked in, and what
 // still runs. Asked for before a server or a team goes, and with it all that the app knows of them.
 
-import type { TeamTaskRun } from '@shared/teams'
+import type { MembershipScope, TeamTaskRun } from '@shared/teams'
 import { platform } from '@renderer/lib/platform'
-import { ask } from './client'
-import { lookInto, type Look } from './look'
+import { ask, taskClient } from './client'
+import { holdsWork, lookInto, type Look } from './look'
+import { mayGoOn } from './model'
 
 export interface Left {
   run: TeamTaskRun
@@ -13,8 +14,12 @@ export interface Left {
 }
 
 /** What these teams' tasks left here or still run here. Null when that could not be read. */
-export async function findLeft(teamIds: readonly string[]): Promise<Left[] | null> {
-  const runs = await ask((client) => client.runs())
+export async function findLeft(
+  teamIds: readonly string[],
+  scope?: MembershipScope,
+): Promise<Left[] | null> {
+  if (scope && !taskClient()) return []
+  const runs = await ask((client) => (scope ? client.runsForLeave(scope) : client.runs()))
   if (!runs.ok) return null
   const left = runs.data.map(async (run): Promise<Left[]> => {
     if (!teamIds.includes(run.teamId)) return []
@@ -51,11 +56,47 @@ export async function clearLeft(
   if (!deletes) return null
   // One that was still starting may have its copy by now.
   const now = await findLeft(teamIds)
-  if (!now) return 'notDeleted'
-  for (const { runId } of now.map(({ run }) => run)) {
+  return now ? deleteCopies(now) : 'notDeleted'
+}
+
+async function deleteCopies(
+  copies: readonly Left[],
+  checkAgain = false,
+): Promise<LeftFailure | null> {
+  for (const { run } of copies) {
+    const { runId } = run
     if (!runId) continue
+    if (checkAgain && holdsWork((await lookInto(runId)).found)) return 'notDeleted'
     const deleted = await ask((client) => client.removeWorktree({ runId }))
     if (!deleted.ok && deleted.code !== 'not_found') return 'notDeleted'
   }
   return null
+}
+
+/** A server may refuse the departure even after the preview. Stop first, but delete only
+ * after an acknowledgement, and only the attempts in the question the user answered. */
+export async function leaveWithCopies(
+  scope: MembershipScope,
+  shown: readonly Left[] | null,
+  deletes: boolean,
+  acceptsLoss: boolean,
+  leave: () => Promise<boolean>,
+): Promise<LeftFailure | 'changed' | null> {
+  const teams = [scope.teamId]
+  const stopped = await clearLeft(shown ?? [], teams, false)
+  if (stopped) return stopped
+  const now = await findLeft(teams, scope)
+  if (!now) {
+    if (shown || deletes) return 'changed'
+  } else {
+    for (const { run, look } of now) {
+      if (run.endedAt === null || !shown?.some((one) => one.run.attemptId === run.attemptId)) {
+        return 'changed'
+      }
+      if (mayGoOn(run)) return 'notStopped'
+      if (deletes && !acceptsLoss && (!look || holdsWork(look.found))) return 'changed'
+    }
+  }
+  if (!(await leave()) || !deletes || !now) return null
+  return deleteCopies(now, !acceptsLoss)
 }
