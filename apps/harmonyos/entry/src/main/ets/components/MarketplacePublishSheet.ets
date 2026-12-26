@@ -36,6 +36,8 @@ interface PublishedListingResponse {
 @Component
 export struct MarketplacePublishSheet {
   @ObjectLink store: AppStore;
+  revision: number = 0;
+  verifyPublisher: (revision: number) => Promise<boolean> = async () => false;
   @Prop hostId: string = '';
   @Prop hostName: string = '';
   @Prop windows: boolean = false;
@@ -104,6 +106,7 @@ export struct MarketplacePublishSheet {
     this.converting = true;
     this.errorText = '';
     try {
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.convertFolderToPlugin(this.hostId, this.folderPath.trim());
       this.store.showToast(this.ms().publishConvertDone);
       await this.runCheckFolder(this.folderPath.trim());
@@ -139,6 +142,7 @@ export struct MarketplacePublishSheet {
     this.publishing = true;
     this.errorText = '';
     try {
+      if (!await this.verifyPublisher(this.revision)) return;
       const targetPath = this.plan.folder.length > 0 ? this.plan.folder : this.folderPath.trim();
       const handleArg = this.existingHandle.trim().length === 0 ? this.handleDraft.trim() : undefined;
       const draftArg = this.initialDraftId.length > 0 ? this.initialDraftId : undefined;
@@ -156,6 +160,7 @@ export struct MarketplacePublishSheet {
       if (this.publishVisibility === 'unlisted') {
         const listingId = this.extractPublishedListingId(published) || (this.plan.listingId ?? '');
         if (listingId.length > 0) {
+          if (!await this.verifyPublisher(this.revision)) return;
           await this.store.updateMarketListing(this.hostId, listingId, { visibility: 'unlisted' });
         }
       }

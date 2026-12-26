@@ -263,7 +263,29 @@ export interface MarketplacePublishedItem {
   installable?: boolean;
 }
 
+export interface MarketplaceAccount {
+  name: string | null;
+  email: string;
+  publishing: boolean;
+}
+
+export function marketplaceAccount(raw: Object | null): MarketplaceAccount | null {
+  const rec = asRecord(asRecord(raw)?.['account']);
+  if (rec === null || typeof rec['email'] !== 'string') return null;
+  const name = asOptionalString(rec['name']);
+  const email = rec['email'].trim();
+  if (!name && !email) return null;
+  return { name, email, publishing: rec['publishing'] === true };
+}
+
+export function sameMarketplaceAccount(a: MarketplaceAccount | null, b: MarketplaceAccount | null): boolean {
+  if (a === null || b === null) return false;
+  if (!a.email || !b.email) return a.email === b.email && a.name === b.name;
+  return a.email.toLowerCase() === b.email.toLowerCase();
+}
+
 export interface MarketplacePublishedResult {
+  account: MarketplaceAccount | null;
   signedIn: boolean;
   accountName: string | null;
   accountEmail: string | null;
@@ -2435,6 +2457,7 @@ export function parseMarketplacePublished(raw: Object | null | undefined): Marke
 
   return {
     signedIn,
+    account: marketplaceAccount(raw),
     accountName: accountRec !== null ? asOptionalString(accountRec['name']) : null,
     accountEmail: accountRec !== null ? asOptionalString(accountRec['email']) : null,
     publisherHandle: publisherRec !== null ? asOptionalString(publisherRec['handle']) : null,

@@ -253,6 +253,8 @@ export interface MarketplaceStrings {
   youDiscardDraft: string;
   youSignInAction: string;
   youSignedOutTitle: string;
+  youCannotPublish: string;
+  youReadFailed: string;
   youSignedOutHostBody: string;
   youCheckSignInStatus: string;
   publishedSignInTitle: string;
@@ -720,6 +722,8 @@ const EN: MarketplaceStrings = {
   youDiscardDraft: 'Discard draft',
   youSignInAction: 'Sign in',
   youSignedOutTitle: 'Share what you make with Yuyu Code',
+  youCannotPublish: "You don’t have permission to publish on this computer.",
+  youReadFailed: "Couldn’t read publishing information. Check the connection or update the computer app.",
   youSignedOutHostBody: "You don't need an account to browse or install. Sign in to Yuyu Code on {host} to publish your own skills, plugins, MCP servers, or workflows.",
   youCheckSignInStatus: 'Check sign-in status',
   publishedSignInTitle: 'Publish to Yuyu Code Marketplace',
@@ -1183,6 +1187,8 @@ const ZH: MarketplaceStrings = {
   youDiscardDraft: '丢弃草稿',
   youSignInAction: '登录',
   youSignedOutTitle: '分享你在鱼鱼 Code 中打造的能力',
+  youCannotPublish: "你没有在这台电脑上发布的权限。",
+  youReadFailed: "无法读取发布信息。请检查连接或更新电脑端。",
   youSignedOutHostBody: '浏览和安装无需登录。在 {host} 上登录鱼鱼 Code 账号后，即可发布自己的 Skills、插件、MCP 服务器或工作流。',
   youCheckSignInStatus: '检查登录状态',
   publishedSignInTitle: '发布到鱼鱼 Code Marketplace',

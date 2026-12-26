@@ -47,6 +47,8 @@ function copyListingLink(text: string): void {
 export struct MarketplaceListingManagePage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
+  revision: number = 0;
+  verifyPublisher: (revision: number) => Promise<boolean> = async () => false;
   @Prop hostId: string = '';
   @Prop hostName: string = '';
   @Prop listing: MarketplacePublishedItem;
@@ -121,6 +123,7 @@ export struct MarketplaceListingManagePage {
     this.saving = true;
     try {
       const patch: ListingChangePayload = { visibility: nextVis };
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.updateMarketListing(this.hostId, this.listing.id, patch);
       this.listingVisibility = nextVis;
       this.onChanged();
@@ -141,6 +144,7 @@ export struct MarketplaceListingManagePage {
         description: this.editDesc.trim(),
         about: this.editAbout.trim(),
       };
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.updateMarketListing(this.hostId, this.listing.id, patch);
       this.editSheetOpen = false;
       this.onChanged();
@@ -170,6 +174,7 @@ export struct MarketplaceListingManagePage {
     if (this.saving) return;
     this.saving = true;
     try {
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.withdrawListingVersion(this.hostId, this.listing.id, ver);
       this.onChanged();
       this.store.showToast(this.ms().manageWithdrawnToast);
@@ -184,6 +189,7 @@ export struct MarketplaceListingManagePage {
     if (this.saving) return;
     this.saving = true;
     try {
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.deleteMarketListing(this.hostId, this.listing.id);
       this.deleteConfirmOpen = false;
       this.store.showToast(this.ms().manageDeletedToast);
