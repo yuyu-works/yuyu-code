@@ -218,6 +218,7 @@ import {
 import { parseScreenHandover, screenHostId } from '@shared/screen-window'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import type { ScreenWindows } from './remote-desktop/screen-windows'
+import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -252,7 +253,12 @@ import type { PluginProfiles } from './plugin-profiles'
 import { isUrlProxyRestricted } from './plugin-job-network'
 import { managedProxy, type PluginJobRunnerDeps } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
-import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
+import {
+  computerAppIcon,
+  computerUseStatus,
+  openAccessibilitySettings,
+  requestComputerPermission,
+} from './computer-use'
 import {
   fullDiskAccessStatus,
   openFullDiskAccessSettings,
@@ -492,6 +498,8 @@ const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:open-viewer',
   'remote-desktop:read-clipboard',
   'remote-desktop:write-clipboard',
+  'remote-desktop:system-keys',
+  'remote-desktop:open-accessibility',
   'screen-window:target',
   'screen-window:taken',
   'screen-window:give-back',
@@ -3218,6 +3226,16 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
+  const keys = new SystemKeyCapture(
+    process.platform,
+    () => launchSystemKeys(app),
+    (window, id, event) =>
+      sendEvent(window.webContents, 'remote-desktop:system-key', { id, event }),
+  )
+  handle('remote-desktop:system-keys', 2, ({ window }, id, enabled) =>
+    keys.update(window, id, enabled),
+  )
+  handle('remote-desktop:open-accessibility', 0, () => openAccessibilitySettings())
   handle('screen-windows:list', 0, () => screenWindows.list())
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
   on('screen-window:open', (_, value) => {
