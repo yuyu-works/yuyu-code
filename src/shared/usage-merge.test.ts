@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CurrencyParts, DayUsage, TokenParts, UsageSummary, UsageTotal } from './usage'
 import { currencyParts, partsTotal, sumCurrencyParts } from './usage'
-import { mergeSummaries } from './usage-merge'
+import { mergeSummaries, usageLogHarnesses } from './usage-merge'
 
 const part = (currency: string, input: number, cost: number | null): CurrencyParts => ({
   currency,
@@ -88,4 +88,11 @@ describe('usage merged from several computers', () => {
       ['CNY', 9, 25],
     ])
   })
+})
+
+it('groups usage logs by harness in first-seen order even without a default account', () => {
+  expect(usageLogHarnesses(['codex~work', 'claude-code', 'codex~home', 'claude-code~two'])).toEqual(
+    ['codex', 'claude-code'],
+  )
+  expect(usageLogHarnesses([])).toEqual([])
 })

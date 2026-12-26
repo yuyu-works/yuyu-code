@@ -27,7 +27,7 @@ function drawn(source, component, about) {
 
 /** What it draws, with the `!` of ArkTS left out, as they are when it runs. */
 const draw = (expression, page) =>
-  new Function(`return (${expression.replace(/([\w)])!(?=[.,)\s])/g, '$1')});`).call(page);
+  new Function('formatBytes', `return (${expression.replace(/([\w)])!(?=[.,)\s])/g, '$1')});`).call(page, (bytes) => `${bytes} B`);
 
 const usage = (over) => ({ store: { usage: { status: null, page: null, ...over } }, t: (en) => en });
 
@@ -40,10 +40,8 @@ const CASES = [
     { endedPullRequest: () => undefined }, { endedPullRequest: () => ({ number: 7 }) }, /#7/],
   ['the changed lines of a session', 'components/HomeTreeRows.ets', 'Text', '.diffStat', 2,
     { session: () => ({}) }, { session: () => ({ diffStat: { added: 3, removed: 3 } }) }, /[+-]3/],
-  ['the logs being read', 'pages/UsageTabView.ets', 'Text', '.scanning', 1,
-    usage({}), usage({ status: { scanning: { doneFiles: 2, files: 9 } } }), /2 \/ 9/],
-  ['how far the logs are read', 'pages/UsageTabView.ets', 'Progress', '.scanning', 1,
-    usage({}), usage({ status: { scanning: { doneBytes: 2, bytes: 9 } } }), /"value":2,"total":9/],
+  ['the bytes read and planned', 'pages/UsageTabView.ets', 'Text', '.scanning', 1,
+    usage({}), usage({ status: { scanning: { doneBytes: 2, bytes: 9 } } }), /2 B \/ 9 B/],
   ['the day of the prices', 'pages/UsageTabView.ets', 'Text', '.pricesAsOf', 1,
     usage({}), usage({ page: { summary: { pricesAsOf: '2026-12-01' } } }), /2026-12-01/],
 ];

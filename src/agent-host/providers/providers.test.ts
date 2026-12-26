@@ -3778,6 +3778,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(sub2Window?.currency).toBe('USD')
 
     // 3. New-API / One-API OpenAI billing pair (subscription hard_limit_usd - usage cents / 100).
+    const billingPaths: string[] = []
     const newApiBilling = await readProviderBalance(
       {
         isLocal: false,
@@ -3790,6 +3791,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       'sk-newapi-key',
       async (input) => {
         const url = String(input)
+        billingPaths.push(new URL(url).pathname)
         if (url === 'https://oneapi.example.com/v1/dashboard/billing/subscription') {
           return new Response(JSON.stringify({ hard_limit_usd: 50 }), { status: 200 })
         }
@@ -3800,6 +3802,10 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       },
       1002,
     )
+    expect(billingPaths).toEqual([
+      '/v1/dashboard/billing/subscription',
+      '/v1/dashboard/billing/usage',
+    ])
     expect(newApiBilling).toEqual({
       total: 37.66,
       limit: 50,
@@ -3830,7 +3836,12 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
           return new Response(
             JSON.stringify({
               code: true,
-              data: { total_granted: 5_000_000, total_used: 1_250_000, total_available: 3_750_000 },
+              data: {
+                total_granted: 5_000_000,
+                total_used: 1_250_000,
+                total_available: 3_750_000,
+                user_quota: { total_available: 500_000 },
+              },
             }),
             { status: 200 },
           )
@@ -4437,6 +4448,117 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(
       await detectProviderBalance(provider, 'sk-detect', serve({ '/api/usage/token': 200 }), 2303),
     ).toBeNull()
+  })
+
+  describe('an unlimited New-API key', () => {
+    const provider = {
+      isLocal: false,
+      endpoints: { chat: 'https://billing.example.com/v1' },
+      headers: {},
+      currency: null,
+      balanceSpec: { reader: 'new-api' as const },
+    }
+    const subscription = '/v1/dashboard/billing/subscription'
+    const token = '/api/usage/token'
+    const usage = (available: unknown) =>
+      Response.json({
+        code: true,
+        data: {
+          unlimited_quota: true,
+          total_available: 0,
+          user_quota: { total_available: available, total_used: 250_000 },
+        },
+      })
+
+    it('reads the account balance after the unlimited billing mark', async () => {
+      const balance = await readProviderBalance(
+        provider,
+        'sk-billing',
+        async (input) => {
+          const path = new URL(String(input)).pathname
+          if (path === subscription) return Response.json({ hard_limit_usd: 100_000_000 })
+          if (path === token) return usage(1_250_000)
+          return new Response(null, { status: 404 })
+        },
+        2300,
+      )
+      expect(balance).toEqual({
+        total: 2.5,
+        currency: 'USD',
+        scope: 'account',
+        fetchedAt: 2300,
+        error: null,
+      })
+    })
+
+    it('shares the detection deadline with the account lookup', async () => {
+      const signals: (AbortSignal | null | undefined)[] = []
+      const result = await detectProviderBalance(provider, 'sk-billing', async (input, init) => {
+        const path = new URL(String(input)).pathname
+        if (path !== subscription && path !== token) return new Response(null, { status: 404 })
+        signals.push(init?.signal)
+        return path === subscription ? Response.json({ hard_limit_usd: 100_000_000 }) : usage(0)
+      })
+      expect(result).toMatchObject({
+        spec: { reader: 'new-api' },
+        balance: { total: 0, scope: 'account', error: null },
+      })
+      expect(signals).toHaveLength(2)
+      expect(signals[0]).toBeInstanceOf(AbortSignal)
+      expect(signals[1]).toBe(signals[0])
+    })
+
+    it.each(['missing', 'empty', 'invalid', 'key only', 404, 500, 'timeout'])(
+      'keeps the unlimited billing result when account quota is unavailable (%s)',
+      async (failure) => {
+        const paths: string[] = []
+        const balance = await readProviderBalance(provider, 'sk-billing', async (input) => {
+          const path = new URL(String(input)).pathname
+          paths.push(path)
+          if (path === subscription) return Response.json({ hard_limit_usd: 100_000_000 })
+          if (failure === 'timeout') throw new DOMException('Timed out', 'TimeoutError')
+          if (typeof failure === 'number') return new Response(null, { status: failure })
+          if (failure === 'key only') return Response.json({ data: { total_available: 123 } })
+          if (failure === 'missing') return Response.json({ data: { unlimited_quota: true } })
+          return usage(failure === 'empty' ? '' : 'unknown')
+        })
+        expect(paths).toEqual([subscription, token])
+        expect(balance).toMatchObject({ total: null, unlimited: true, scope: 'key', error: null })
+      },
+    )
+
+    it.each([
+      { available: 1_250_000, scale: undefined, total: 2.5 },
+      { available: 1_250_000, scale: 100_000, total: 12.5 },
+      { available: -500_000, scale: undefined, total: 0 },
+    ])('reads $available at scale $scale from a token URL', async ({ available, scale, total }) => {
+      const url = `https://billing.example.com${token}`
+      const balanceSpec = { ...provider.balanceSpec, url, scale }
+      const balance = await readProviderBalance(
+        { ...provider, balanceSpec },
+        'sk-billing',
+        async () => usage(available),
+      )
+      expect(balance).toMatchObject({ total, scope: 'account', error: null })
+      expect(balance?.limit).toBeUndefined()
+      expect(balance?.unlimited).toBeUndefined()
+    })
+
+    it('leaves other configured URLs alone', async () => {
+      const url = 'https://billing.example.com/custom'
+      const balanceSpec = { ...provider.balanceSpec, url }
+      const paths: string[] = []
+      const balance = await readProviderBalance(
+        { ...provider, balanceSpec },
+        'sk-billing',
+        async (input) => {
+          paths.push(String(input))
+          return usage(1_250_000)
+        },
+      )
+      expect(paths).toEqual([url])
+      expect(balance).toMatchObject({ total: null, unlimited: true, scope: 'key', error: null })
+    })
   })
 
   it('takes only the unlimited mark of New-API billing as no limit', async () => {

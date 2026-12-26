@@ -40,6 +40,7 @@ import { PairingCodes } from './pairing'
 import { dial } from './dial'
 import { RemoteServer, type AcceptVia, type RemoteServerOptions } from './server'
 import type { Transport } from '@shared/remote/transport'
+import { TIMED_PINGS, TRIAL_PADS } from '@shared/remote/trial'
 import { connectDevice, type TestDevice, type TestDeviceOptions } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
 
@@ -89,6 +90,7 @@ async function setup(
     withDevices?: boolean
     /** Overrides the host's `PERSONAL_AGENT_V1` gate for both RemoteServer and AgentHost. */
     personalAgentV1?: boolean
+    regions?: RemoteServerOptions['regions']
   } = {},
 ) {
   const signedIn = { account: options.account ?? null, clientId: options.clientId ?? null }
@@ -110,11 +112,13 @@ async function setup(
   }
   if (options.withAgent) await ensureAgent()
   const logs: string[] = []
-  // How the devices' connections come and go, which is news but no problem.
+  // How the devices' connections come and go, which is news but no problem, and what goes along.
   const paths: string[] = []
-  const log = (level: string, message: string) => {
-    const path = /^Device \S+ (connected|moved|stayed|disconnected) /.test(message)
+  const pathData: unknown[] = []
+  const log = (level: string, message: string, data?: unknown) => {
+    const path = /^Device \S+ (connected|answered|moved|stayed|disconnected) /.test(message)
     ;(path ? paths : logs).push(`${level}: ${message}`)
+    if (path) pathData.push(data)
   }
   const devices = await DeviceStore.load(dir, log, options.now)
   const activity = await ActivityLog.load(dir, log, options.now)
@@ -280,6 +284,7 @@ async function setup(
       ? { disconnectHoldMs: options.disconnectHoldMs }
       : {}),
     ...(options.now ? { now: options.now } : {}),
+    ...(options.regions ? { regions: options.regions } : {}),
   })
   const connect = (
     key: KeyPair = phoneKey,
@@ -348,6 +353,7 @@ async function setup(
     phoneKey,
     logs,
     paths,
+    pathData,
     forwarded,
     agentPorts,
     devicePorts,
@@ -719,6 +725,7 @@ describe("a device's notifications", () => {
         'push',
         'web-push',
         'standby',
+        'path-trial',
       ],
     })
     const state = await ask(device, 'notifications.set', {
@@ -771,6 +778,7 @@ describe("a device's notifications", () => {
         'file-transfer',
         'host-fs',
         'standby',
+        'path-trial',
       ],
     })
     await expect(ask(older, 'notifications.get', undefined)).rejects.toMatchObject({
@@ -802,6 +810,7 @@ describe("a device's notifications", () => {
         'file-transfer',
         'host-fs',
         'standby',
+        'path-trial',
       ],
     })
     await expect(ask(device, 'notifications.set', { target })).rejects.toMatchObject({
@@ -1429,7 +1438,10 @@ describe('a device session moving to another path', () => {
       'connected over official-relay: new session',
       'moved from official-relay to direct: new connection, old one kept as standby',
       'disconnected from direct: closed without a close code',
+      // This one says nothing before; a device pings at once after its welcome.
+      'answered over official-relay',
       'connected over official-relay: standby took over',
+      'answered over official-relay',
       'stayed on official-relay: move given up',
       'disconnected from official-relay: closed without a close code',
       'connected over p2p: session resumed',
@@ -1440,6 +1452,57 @@ describe('a device session moving to another path', () => {
     ])
     const all = [...t.paths, ...t.logs].join('\n')
     for (const secret of secrets) expect(all).not.toContain(secret)
+  })
+
+  it('names the relay and how quick it was, for this computer alone', async () => {
+    let clock = Date.now()
+    const t = await setup({
+      now: () => clock,
+      regions: {
+        offered: () => false,
+        message: () => null,
+        preferred: () => {},
+        seen: () => {},
+        relayNode: (origin) => ({ name: origin.includes('one') ? 'Harbor' : 'Osaka', rtt: 41 }),
+      },
+    })
+    const over = async (relay: string, resume?: { token: string; received: number }) => {
+      const [deviceEnd, hostEnd] = memoryTransports()
+      t.server.accept(hostEnd, 'community-relay', { relay })
+      const device = await connectDevice({
+        transport: deviceEnd,
+        hostKey: t.hostKey.publicKey,
+        key: t.phoneKey,
+        hello: { protocol, ...(resume ? { resume } : {}) },
+      })
+      const { resume: token } = (await device.first) as { resume: string }
+      await device.send({ type: 'ping' })
+      return { device, token }
+    }
+    const { device, token } = await over('https://one.example.test')
+    // The third of these waits 7 s for the first two.
+    for (let n = 1; n <= 3; n++) {
+      const text = 'x'.repeat(50 * 1024)
+      t.server.adminEvent({ type: 'test', n, text } as unknown as HostAdminEvent, null)
+    }
+    await expect.poll(() => device.received()).toBe(2)
+    clock += 7_000
+    await device.ack()
+    await expect.poll(() => device.received()).toBe(3)
+    clock += 2_000
+    await over('https://two.example.test', { token, received: 3 })
+    await expect.poll(() => t.paths).toHaveLength(4)
+
+    const [harbor, osaka] = ['Harbor', 'Osaka'].map((node) => ({ node, hostMs: 41 }))
+    const backlog = { behindMs: 9_000, queuedBytes: expect.any(Number), bytesPerSec: 0 }
+    expect(t.pathData).toEqual([
+      { local: harbor },
+      { local: { ...harbor, ms: expect.any(Number) } },
+      { local: { ...osaka, from: { ...harbor, ...backlog } } },
+      { local: { ...osaka, ms: expect.any(Number) } },
+    ])
+    expect([...t.paths, ...t.logs].join()).not.toMatch(/Harbor|Osaka/)
+    expect(JSON.stringify([t.paths, t.pathData, t.logs])).not.toContain('example.test')
   })
 
   it('ends a joining connection whose session is gone', async () => {
@@ -1581,6 +1644,121 @@ describe('the handshake', () => {
     const device = await t.connect(undefined, null)
     expect(await device.closing).toBeNull()
     expect(t.agentPorts).toEqual([])
+  })
+})
+
+describe("a device's pings", () => {
+  const protocol = { min: 1, max: PROTOCOL_VERSION }
+
+  it('are answered as long as they ask, before the hello of a device it knows too', async () => {
+    const t = await setup()
+    const device = await t.connect(undefined, null)
+    await device.answered
+    await device.send({ type: 'ping', pad: 2_000 })
+    await expect.poll(() => device.answers).toHaveLength(1)
+    expect(device.answers[0]!.pad).toHaveLength(2_000)
+    expect(t.server.online()).toEqual([])
+    // The session may still come to the path that was tried.
+    const client = { kind: 'desktop', version: '1.0.0', platform: 'macos' }
+    await device.send({ type: 'hello', protocol, client })
+    expect(await device.first).toMatchObject({ type: 'welcome' })
+    await device.send({ type: 'ping', pad: 3_000 })
+    await expect.poll(() => device.answers).toHaveLength(2)
+    expect(device.answers[1]!.pad).toHaveLength(3_000)
+  })
+
+  it.each([
+    ['more often than the trials do', { type: 'ping', pad: 100 }, TRIAL_PADS.length + TIMED_PINGS],
+    ['for nothing', { type: 'ping' }, 0],
+    ['for more than a host gives', { type: 'ping', pad: 16 * 1024 + 1 }, 0],
+  ])('end the connection when they ask %s before the hello', async (_, ping, answered) => {
+    const t = await setup()
+    const device = await t.connect(undefined, null)
+    await device.answered
+    for (let i = 0; i <= answered; i++) await device.send(ping).catch(() => {})
+    expect(await device.closing).toEqual({ type: 'closing', reason: 'invalid' })
+    expect(device.answers).toHaveLength(answered)
+  })
+
+  it('get no answer from a host that removed the device, before the hello', async () => {
+    const t = await setup()
+    await t.server.removeDevice(t.phone.id)
+    const device = await t.connect(undefined, null)
+    await device.answered
+    await device.send({ type: 'ping', pad: 2_000 })
+    await device.closing
+    expect(device.answers).toEqual([])
+  })
+
+  describe('hear for how long more has waited than gets through', () => {
+    /** A device that got two long messages, while a third has waited for them for 7 s. */
+    async function behind() {
+      let clock = Date.now()
+      const t = await setup({ now: () => clock })
+      const say = (n: number): void => {
+        const text = 'x'.repeat(50 * 1024)
+        t.server.adminEvent({ type: 'test', n, text } as unknown as HostAdminEvent, null)
+      }
+      const pass = (ms: number): void => void (clock += ms)
+      const asking = (device: Awaited<ReturnType<typeof t.connect>>) => async () => {
+        const before = device.answers.length
+        await device.send({ type: 'ping' })
+        await expect.poll(() => device.answers.length).toBe(before + 1)
+        return device.answers.at(-1)!.behind
+      }
+      const device = await t.connect(undefined, { protocol })
+      const { resume: token } = (await device.first) as { resume: string }
+      const told = asking(device)
+      expect(await told()).toBe(0)
+      // Two of these fit on the way at first, and the third has to wait for them.
+      for (let n = 1; n <= 3; n++) say(n)
+      await expect.poll(() => device.received()).toBe(2)
+      pass(7_000)
+      expect(await told()).toBe(0)
+      await device.ack()
+      await expect.poll(() => device.received()).toBe(3)
+      expect(await told()).toBe(7_000)
+      return { t, device, token, told, asking, say, pass }
+    }
+
+    it('for some seconds after the last that waited long', async () => {
+      const { told, pass } = await behind()
+      pass(9_999)
+      expect(await told()).toBe(16_999)
+      pass(1)
+      expect(await told()).toBe(0)
+    })
+
+    it('until something finds nothing waiting and goes at once', async () => {
+      const { device, told, say, pass } = await behind()
+      say(4)
+      say(5)
+      pass(7_000)
+      await device.ack()
+      await expect.poll(() => device.received()).toBe(4)
+      expect(await told()).toBe(14_000)
+      // This one waits no longer than a packet that was lost may take.
+      pass(900)
+      await device.ack()
+      await expect.poll(() => device.received()).toBe(5)
+      expect(await told()).toBe(14_900)
+      await device.ack()
+      say(6)
+      await expect.poll(() => device.received()).toBe(6)
+      expect(await told()).toBe(0)
+    })
+
+    it('on the connection the session is on', async () => {
+      const { t, device, token, asking, say, pass } = await behind()
+      say(4)
+      pass(7_000)
+      const received = device.received()
+      const next = await t.connect(undefined, { protocol, resume: { token, received } })
+      await next.first
+      await expect.poll(() => next.received()).toBe(1)
+      pass(3_000)
+      expect(await asking(next)()).toBe(3_000)
+    })
   })
 })
 
