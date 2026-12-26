@@ -41,10 +41,16 @@ import { BackArrow } from '../components/BackStep';
 const CELL_W_VP: number = 7.4;
 const CELL_H_VP: number = 16.5;
 
+interface PausedTerminalDraft {
+  hostId: string;
+  terminalId: string;
+  text: string;
+}
+
 @Component
 export struct TerminalPage {
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('discardInput') hostId: string = '';
   @Prop @Watch('onTerminalChanged') terminalId: string = '';
   @Prop initialInfo: TerminalInfoFull | null = null;
   @Prop @Watch('onPaletteChanged') palette: ThemePalette;
@@ -75,6 +81,7 @@ export struct TerminalPage {
   @State private controlBusy: boolean = false;
   private emulator: Vt100Emulator = new Vt100Emulator(80, 24);
   private inputVersion: number = 0;
+  private pausedDraft?: PausedTerminalDraft;
   private attachVersion: number = 0;
   private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.canvasSettings, LengthMetricsUnit.PX);
@@ -104,11 +111,26 @@ export struct TerminalPage {
     void this.attachNow();
   }
 
+  discardInput(): void {
+    this.inputVersion++;
+    this.inputDraft = '';
+    this.pausedDraft = undefined;
+  }
+
   onLockChanged(): void {
     if (this.locked) {
       this.inputVersion++;
+      this.pausedDraft = this.inputDraft.length > 0 && this.info?.waiting !== 'password'
+        ? { hostId: this.hostId, terminalId: this.terminalId, text: this.inputDraft } : undefined;
       this.inputDraft = '';
       this.tapGuardOpen = false;
+      return;
+    }
+    const draft = this.pausedDraft;
+    this.pausedDraft = undefined;
+    if (draft !== undefined && draft.hostId === this.hostId && draft.terminalId === this.terminalId &&
+      this.info?.waiting !== 'password') {
+      this.inputDraft = draft.text;
     }
   }
 
@@ -117,8 +139,7 @@ export struct TerminalPage {
   }
 
   onTerminalChanged(): void {
-    this.inputVersion++;
-    this.inputDraft = '';
+    this.discardInput();
     clearTimeout(this.flushTimer);
     this.flushTimer = -1;
     this.pendingOutput = '';
@@ -174,7 +195,7 @@ export struct TerminalPage {
 
   aboutToDisappear(): void {
     this.attachVersion++;
-    this.inputVersion++;
+    this.discardInput();
     clearTimeout(this.flushTimer);
     clearTimeout(this.resizeTimer);
     if (this.unsub !== null) {
@@ -225,6 +246,10 @@ export struct TerminalPage {
     }
     if (parsed.id !== this.terminalId) return;
     if (parsed.kind === 'terminal.info' && parsed.info !== undefined) {
+      if ((this.info?.waiting === 'password') !== (parsed.info.waiting === 'password')) {
+        this.inputDraft = '';
+        this.pausedDraft = undefined;
+      }
       this.info = parsed.info;
       if (parsed.info.control?.kind !== 'agent') this.tapGuardOpen = false;
       this.onInfoChange?.(parsed.info);

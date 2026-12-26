@@ -589,3 +589,47 @@ test('a lost manual create reply leaves the returning page to decide after readi
   assert.match(view.toasts.join(' '), /could not confirm/i);
   assert.ok(textOn(next).includes('New terminal'));
 });
+
+test('returning to the same shell restores only the unsent ordinary draft, never sends it', async () => {
+  const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
+  const sent = [];
+  const page = Object.assign(new TerminalPage.struct(), {
+    hostId: 'h', terminalId: 't', locked: false, info: info('t'), inputDraft: 'unfinished ',
+    store: { terminalInput: async (...args) => sent.push(args) },
+  });
+  page.sendInput('already queued');
+  page.locked = true;
+  page.onLockChanged();
+  assert.equal(page.inputDraft, '');
+  page.submitDraft(true);
+  page.locked = false;
+  page.onLockChanged();
+  await page.inputChain;
+  assert.equal(page.inputDraft, 'unfinished ');
+  assert.deepEqual(sent, []);
+  page.submitDraft(true);
+  await page.inputChain;
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][2], 'unfinished \r');
+});
+
+test('password drafts and drafts from other terminals or computers are discarded', () => {
+  const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
+  for (const change of ['password', 'prompt-ended', 'password-on-return', 'host', 'terminal', 'closed']) {
+    const page = Object.assign(new TerminalPage.struct(), {
+      hostId: 'h', terminalId: 't', locked: false, info: info('t'), inputDraft: 'sample',
+    });
+    if (change === 'password' || change === 'prompt-ended') page.info.waiting = 'password';
+    if (change === 'prompt-ended') page.handleHostEvent({ type: 'terminal.info', raw: { info: info('t') } });
+    page.locked = true;
+    page.onLockChanged();
+    assert.equal(page.inputDraft, '');
+    page.info.waiting = change === 'password-on-return' ? 'password' : undefined;
+    if (change === 'host') page.hostId = 'other';
+    if (change === 'terminal') page.terminalId = 'other';
+    if (change === 'closed') page.aboutToDisappear();
+    page.locked = false;
+    page.onLockChanged();
+    assert.equal(page.inputDraft, '', change);
+  }
+});
