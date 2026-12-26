@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
+import { ANTIGRAVITY_FULL_ACCESS as AGY_FULL } from '@shared/agents'
 import type { BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotGrantLevel } from '@shared/bots'
 import type { CommandRun, ConfigOption, FromChannel, FromSession } from '@shared/thread'
@@ -14,6 +15,7 @@ import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
+import type { MapperOutput } from '../session-updates'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { SessionEvents } from './deps'
 import { levelOfPrompt, mayShareTurn, type LevelPrompt, type TurnSender } from './outside-turns'
@@ -26,6 +28,7 @@ const ACP = 'acp-group'
 const DEPLOY: CommandRun = { name: 'deploy', origin: { kind: 'user' }, sent: 'Expanded steps' }
 const EVERY_MODE = ['plan', ASK, 'acceptEdits', 'auto', FULL]
 const CODEX_MODES = ['read-only', 'workspace-write', 'agent', 'agent-full-access']
+const AGY_MODES = ['plan', ASK, 'accept-edits', 'auto', AGY_FULL]
 
 let dir: string
 let repo: string
@@ -103,6 +106,7 @@ async function setup(
     busy: null as (() => void) | null,
     target: null as {
       update: (update: SessionUpdate) => void
+      apply: (output: MapperOutput) => void
       requestPermission: (request: unknown, signal: AbortSignal) => Promise<unknown>
     } | null,
   }
@@ -653,6 +657,104 @@ describe('messages of different people', () => {
     await h.reached('Done for a maintainer')
     expect(h.modeFor('Done for a maintainer')).toBe(FULL)
     expect(h.sessions.turnRole(CHAT)).toBe('maintainer')
+  })
+})
+
+describe('a message that cannot be held to its level in a turn that waits for a command', () => {
+  /** The agent waits for a command of the open turn, or goes on once it is done. */
+  const waits = (h: Host, waiting: boolean) =>
+    h.agent.target!.apply({ patches: [], effects: [{ kind: 'waitingBackground', waiting }] })
+  /** What someone who may do everything asked for waits; the agent leaves full access only idle. */
+  const waiting = async () => {
+    const h = await setup(AGY_FULL, { agentId: 'antigravity' }, AGY_MODES)
+    await h.hear('Ship it', 'act', { role: 'maintainer' })
+    await h.reached('Ship it')
+    waits(h, true)
+    return h
+  }
+
+  it.each([
+    ['their next message', (h: Host) => h.hear('And now?', 'ask', { role: 'member' })],
+    ['a report for them', (h: Host) => h.report('It is done', { access: 'ask', role: 'member' })],
+  ])('stays out when the agent waits again, and so does %s', async (_what, send) => {
+    const h = await waiting()
+    await h.hear('What is new?', 'ask', { role: 'member' })
+    waits(h, false)
+    waits(h, true)
+    await settled()
+    expect(h.agent.steered).toEqual([])
+    await send(h)
+    await settled()
+    expect(h.agent.steered).toEqual([])
+    expect([h.sessions.turnLevel(CHAT), h.sessions.turnRole(CHAT)]).toEqual(['full', 'maintainer'])
+    h.finish()
+    await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+    expect(h.agent.prompts[1]!.mode).toBe(ASK)
+  })
+
+  it('leaves to the owner what the open turn asks', async () => {
+    const ceiling = (sender: TurnSender | null) =>
+      sender?.role === 'maintainer' ? 'commands' : 'read'
+    const over = { agentId: 'codex', botModeChosen: undefined } as const
+    const h = await setup('read-only', over, CODEX_MODES, ceiling)
+    await h.hear('What is new?', 'ask', { role: 'member' })
+    await h.reached('What is new?')
+    const live = h.inside.live.get(CHAT)!
+    const { outsideTurn, routineScope } = live
+    waits(h, true)
+    h.agent.refuses = CODEX_MODES.filter((mode) => mode !== 'read-only')
+    await h.hear('Ship it', 'act', { role: 'maintainer' })
+    expect(h.agent.steered).toEqual([])
+    waits(h, false)
+    const asked = command(h)
+    await settled()
+    expect(asked.told).toBeNull()
+    expect([live.outsideTurn, live.routineScope]).toEqual([outsideTurn, routineScope])
+    expect([h.sessions.turnLevel(CHAT), h.sessions.turnRole(CHAT)]).toEqual(['read', 'member'])
+  })
+
+  it.each([
+    ['act', FULL],
+    ['ask', ASK],
+  ] as const)('waits for its own when one who may %s sends as well', async (access, mode) => {
+    const h = await setup(FULL, {}, EVERY_MODE)
+    await h.hear('Ship it', 'act', { role: 'maintainer' })
+    await h.reached('Ship it')
+    const first = await h.hear('What is new?', 'ask', { role: 'member' })
+    const second = await h.hear('And now?', access, { role: 'member' })
+    h.inside.live.get(CHAT)!.thread.session.waitingBackground = true
+    const arrive = hold(h)
+    const sent = [first, second].map(({ itemId }) => h.sessions.steer(CHAT, itemId!))
+    await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK]))
+    await settled()
+    expect(h.agent.steered).toEqual([])
+    arrive()
+    await Promise.all(sent)
+    expect(h.agent.steered).toHaveLength(1)
+    expect(h.agent.steered[0]).toContain('And now?')
+    expect(h.agent.mode).toBe(mode)
+  })
+
+  it('leaves the turn no more than the owner lets its sender do by then', async () => {
+    let member: BotGrantLevel = 'commands'
+    const ceiling = () => member
+    const over = { agentId: 'codex', botModeChosen: undefined } as const
+    const h = await setup('read-only', over, CODEX_MODES, ceiling)
+    await h.hear('Build it', 'act', { role: 'member' })
+    await h.reached('Build it')
+    waits(h, true)
+    h.agent.ignores = ['read-only']
+    const arrive = hold(h)
+    const heard = h.hear('What is new?', 'ask', { role: 'guest' })
+    await vi.waitFor(() => expect(h.agent.modes.at(-1)).toBe('read-only'))
+    member = 'read'
+    const lowered = h.sessions.capBotChat(CHAT)
+    arrive()
+    await Promise.all([heard, lowered])
+    expect([h.sessions.turnLevel(CHAT), h.sessions.turnRole(CHAT)]).toEqual(['read', 'member'])
+    const asked = command(h)
+    await settled()
+    expect(asked.told).toBeNull()
   })
 })
 
