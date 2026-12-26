@@ -7,7 +7,8 @@ import { openApp } from './app-store.mjs';
 const session = (id, extra = {}) => ({ id, agentId: 'codex', origin: 'user', status: 'ready',
   projectPath: '/code', updatedAt: 1, ...extra });
 
-function removal() {
+function removal(holdRemoval = false) {
+  const queued = Promise.withResolvers();
   const { store } = openApp(new Map());
   const securityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
   const pending = new Map();
@@ -29,15 +30,17 @@ function removal() {
     store.projectsLoadedHosts[id] = true;
     const wire = new LiveSessions(id, 'Computer ' + id);
     store.clients.set(id, { wire, call: async (request, upload, current, mode) => {
+      if (request.method === 'updates.runningWork') return { workingSessionIds: [] };
       if (request.method === 'sessions.list') {
         reads.push(id);
         return wire.receive({ type: 'response', id: request.id, result: [session('old', { archivedAt: 4 })] });
       }
+      if (request.method === 'sessions.runningWork' && pending.has(id)) return { runningWork: [] };
       if (request.method === 'sessions.runningWork') return new Promise(resolve => {
         pending.set(id, () => resolve({ runningWork: [] }));
       });
       sent.push({ id, method: request.method, path: request.params.path, current, mode });
-      return {};
+      return holdRemoval ? queued.promise : {};
     } });
     list(id, [session('s')]);
     return { hostId: id, project, line: { kind: 'recent' }, nodes: [{ session: { id: id + '/s' } }] };
@@ -51,7 +54,7 @@ function removal() {
   });
   const tab = Object.assign(new HomeSessionsTab.struct(), { store, strings: { language: 'en' }, palette: {} });
   const remove = () => controls(tab).find(c => c.label === 'Remove').press();
-  return { tab, store, rows, pending, sent, remove, securityLock, list, notices, reads };
+  return { tab, store, rows, pending, sent, remove, securityLock, list, notices, reads, queued };
 }
 
 test('the removal button acts on the project named by the visible confirmation', async () => {
@@ -65,6 +68,7 @@ test('the removal button acts on the project named by the visible confirmation',
   await first;
   assert.match(textOn(tab), /Beta.*Computer b/);
   remove();
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(sent.map(s => [s.id, s.method, s.path]), [['b', 'projects.remove', '/code']]);
 });
 
@@ -91,7 +95,7 @@ test('a previous removal cannot return after cancellation or a change of connect
 
 test('removal uses the same connection through confirmation and queueing', async () => {
   for (const stage of ['before', 'queued']) {
-    const { tab, store, rows, pending, sent } = removal();
+    const { tab, store, rows, pending, sent, queued } = removal(true);
     const reading = tab.beginRemoveProject(rows[0]);
     pending.get('a')();
     await reading;
@@ -104,11 +108,13 @@ test('removal uses the same connection through confirmation and queueing', async
       continue;
     }
     button.press();
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(sent.length, 1);
     assert.equal(sent[0].mode, 'noReplay');
     assert.equal(sent[0].current(), true);
     store.hostConnectionGeneration = () => 2;
     assert.equal(sent[0].current(), false);
+    queued.resolve({});
   }
 });
 
@@ -176,6 +182,7 @@ test('a change during the running check or confirmation refreshes the question, 
   assert.deepEqual(sent, []);
   assert.match(textOn(tab), /1 session.*1 archived/);
   remove();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(sent.length, 1);
   list('a', []);
   assert.equal(sent[0].current(), false);
@@ -186,11 +193,13 @@ test('a failed read cannot confirm an empty project and a complete empty list ca
   rows[0].nodes = [];
   const client = store.clients.get('a');
   store.failedListHosts = ['a'];
+  const call = client.call;
   client.call = async () => { throw new Error('offline'); };
   await tab.beginRemoveProject(rows[0]);
   assert.equal(tab.removeTarget, null);
   assert.deepEqual(sent, []);
   list('a', []);
+  client.call = call;
   store.failedListHosts = [];
   await tab.beginRemoveProject(rows[0]);
   assert.match(textOn(tab), /0 sessions.*0 archived/);
@@ -212,4 +221,213 @@ test('a project folder added while the dialog is open must be confirmed again', 
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(sent, []);
   assert.match(textOn(tab), /2 sessions.*2 archived/);
+});
+
+test('removing a project stops its running workflow step without removing its history', async () => {
+  const { tab, rows, list, store } = removal();
+  list('a', []);
+  const wire = store.clients.get('a').wire;
+  wire.receive({ type: 'session.summary', summary: session('go', { origin: 'task', status: 'running' }) });
+  store.fetchRunningWork = async () => [];
+  await tab.beginRemoveProject(rows[0]);
+  assert.match(textOn(tab), /0 sessions.*1 running/i);
+  const impact = store.projectRemovalImpact('a', '/code');
+  assert.deepEqual(impact.removedIds, []);
+  assert.deepEqual(impact.runningIds, ['a/go']);
+});
+
+test('the same running step, routine and Bot count once each, on their own computer and in their own folder', async () => {
+  const { tab, rows, list, store } = removal();
+  rows[0].project.folders = ['/extra'];
+  list('a', [session('bot', { origin: 'bot_work', status: 'running' }), session('ordinary'),
+    session('elsewhere', { projectPath: '/other', status: 'running' })]);
+  const task = { hostId: 'a', projectPath: '/extra', status: 'running', running: true,
+    steps: [{ sessionId: 'step', state: 'running' }, { sessionId: 'done', state: 'done' }] };
+  store.tasks = [task, { ...task, hostId: 'b', steps: [{ sessionId: 'foreign', state: 'running' }] }];
+  store.routines = [{ hostId: 'a', projectPath: '/code', activeRun: { sessionId: 'tick' } }];
+  store.fetchRunningWork = async () => ['bot', 'ordinary', 'ordinary', 'elsewhere']
+    .map(sessionId => ({ sessionId, turn: true }));
+  await tab.beginRemoveProject(rows[0]);
+  assert.equal(tab.removeTarget.sessionCount, 2);
+  assert.equal(tab.removeTarget.runningCount, 4);
+  const impact = store.projectRemovalImpact('a', '/code');
+  assert.deepEqual(impact.runningIds.slice().sort(), ['a/bot', 'a/step', 'a/tick']);
+});
+
+for (const stage of ['confirmation', 'queue']) {
+  test('a session starting during ' + stage + ' invalidates the old project removal', async () => {
+    const { tab, rows, list, store, sent, queued } = removal(stage === 'queue');
+    store.fetchRunningWork = async () => [];
+    await tab.beginRemoveProject(rows[0]);
+    const target = tab.removeTarget;
+    const sending = stage === 'queue' ? tab.confirmRemoveProject(target) : undefined;
+    if (sending) {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(sent[0].current(), true);
+    }
+    list('a', [session('s', { status: 'running' })]);
+    if (stage === 'queue') {
+      assert.equal(sent.length, 1);
+      const allowed = sent[0].current();
+      queued.resolve({});
+      await sending;
+      assert.equal(allowed, false);
+    } else {
+      await tab.confirmRemoveProject(target);
+      assert.deepEqual(sent, []);
+      assert.match(textOn(tab), /1 running/);
+    }
+  });
+}
+
+test('substituting another running session invalidates confirmation even at equal counts', async () => {
+  const { tab, rows, list, store, sent } = removal();
+  store.fetchRunningWork = async () => [];
+  list('a', [session('one', { status: 'running' }), session('two')]);
+  await tab.beginRemoveProject(rows[0]);
+  const target = tab.removeTarget;
+  list('a', [session('one'), session('two', { status: 'running' })]);
+  await tab.confirmRemoveProject(target);
+  assert.deepEqual(sent, []);
+  assert.notEqual(tab.removeTarget.request, target.request);
+  assert.equal(tab.removeTarget.runningCount, 1);
+});
+
+for (const origin of ['task', 'routine']) {
+  test('cold removal resolves the hidden ' + origin + ' parent before counting its children', async () => {
+    const { tab, rows, store, list, sent } = removal();
+    list('a', [session('old', { archivedAt: 2 }),
+      session('sub', { origin: 'subagent', parentId: 'hidden' }),
+      session('second', { origin: 'subagent', parentId: 'hidden' })]);
+    const client = store.clients.get('a');
+    const call = client.call;
+    const requested = [];
+    client.call = async request => {
+      if (request.method !== 'sessions.summary') return call(request);
+      requested.push(request.params.sessionId);
+      const summary = session('hidden', { origin, status: 'running' });
+      return client.wire.receive({ type: 'response', id: request.id, result: { summary } });
+    };
+    store.fetchRunningWork = async () => [];
+    const read = tab.beginRemoveProject(rows[0]);
+    assert.equal(tab.removeTarget, null);
+    await read;
+    assert.deepEqual(requested, ['hidden']);
+    assert.deepEqual(sent, []);
+    assert.match(textOn(tab), /1 session.*1 archived.*1 running/i);
+    assert.deepEqual(store.projectRemovalImpact('a', '/code').removedIds, ['a/old']);
+    assert.equal(client.wire.allSummaries().has('hidden'), false);
+  });
+}
+
+test('an unresolved parent cannot turn a subagent into a removable session', async () => {
+  const { tab, rows, store, list, notices } = removal();
+  list('a', [session('sub', { origin: 'subagent', parentId: 'missing' })]);
+  store.clients.get('a').call = async () => { throw new Error('unavailable'); };
+  await tab.beginRemoveProject(rows[0]);
+  assert.equal(tab.removeTarget, null);
+  assert.match(notices.join(' '), /incomplete/);
+});
+
+test('running work is read again when an equally sized set changes while confirming', async () => {
+  const { tab, rows, store, list, sent } = removal();
+  list('a', [session('one'), session('two')]);
+  let busy = 'one';
+  store.fetchRunningWork = async () => [{ sessionId: busy, turn: true }];
+  await tab.beginRemoveProject(rows[0]);
+  const first = tab.removeTarget;
+  assert.equal(first.runningCount, 1);
+  busy = 'two';
+  await tab.confirmRemoveProject(first);
+  assert.deepEqual(sent, []);
+  assert.notEqual(tab.removeTarget.request, first.request);
+  assert.equal(tab.removeTarget.runningCount, 1);
+  await tab.confirmRemoveProject(tab.removeTarget);
+  assert.equal(sent.length, 1);
+});
+
+test('a late reply cannot count both the previous turn and the one that replaced it', async () => {
+  const { tab, rows, store, list } = removal();
+  list('a', [session('one', { status: 'running' }), session('two')]);
+  const first = Promise.withResolvers();
+  let checks = 0;
+  store.fetchRunningWork = async () => ++checks === 1 ? first.promise : [];
+  const showing = tab.beginRemoveProject(rows[0]);
+  list('a', [session('one'), session('two', { status: 'running' })]);
+  first.resolve([{ sessionId: 'one', turn: true }]);
+  await showing;
+  assert.equal(tab.removeTarget.runningCount, 1);
+  assert.equal(checks, 2);
+});
+
+test('a lookup for a previous connection cannot resolve the next connection’s parent', async () => {
+  const { tab, store, list, rows } = removal();
+  const client = store.clients.get('a');
+  const reply = Promise.withResolvers();
+  let started = false;
+  list('a', [session('sub', { origin: 'subagent', parentId: 'parent' })]);
+  client.call = async request => {
+    started = true;
+    await reply.promise;
+    return client.wire.receive({ type: 'response', id: request.id,
+      result: { summary: session('parent', { origin: 'task' }) } });
+  };
+  const reading = tab.beginRemoveProject(rows[0]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(started);
+  store.hostConnectionGeneration = () => 2;
+  reply.resolve();
+  await reading;
+  assert.equal(tab.removeTarget, null);
+  assert.equal(store.projectRemovalImpact('a', '/code'), undefined);
+});
+
+test('cold removal also finds a running step before either the task list or its session arrives', async () => {
+  const { tab, rows, store, list, sent } = removal();
+  list('a', [session('old', { archivedAt: 1 })]);
+  const client = store.clients.get('a');
+  const call = client.call;
+  let busy = ['go', 'elsewhere'];
+  client.call = async (request, ...args) => {
+    if (request.method === 'updates.runningWork') {
+      return client.wire.receive({ type: 'response', id: request.id,
+        result: { sessions: busy.map(sessionId => ({ sessionId })) } });
+    }
+    if (request.method === 'sessions.summary') {
+      const id = request.params.sessionId;
+      const summary = session(id, { projectPath: id === 'go' ? '/code' : '/other', origin: 'task', status: 'running' });
+      return client.wire.receive({ type: 'response', id: request.id, result: { summary } });
+    }
+    return call(request, ...args);
+  };
+  await tab.beginRemoveProject(rows[0]);
+  assert.match(textOn(tab), /1 session.*1 archived.*1 running/i);
+  busy = ['elsewhere'];
+  await tab.confirmRemoveProject(tab.removeTarget);
+  assert.equal(sent.length, 0);
+  assert.equal(tab.removeTarget.runningCount, 0);
+});
+
+test('an unreadable running session cannot leave the confirmation busy or authorize removal', async () => {
+  const { store, tab, rows, sent, list } = removal();
+  list('a', []);
+  await tab.beginRemoveProject(rows[0]);
+  const client = store.clients.get('a');
+  client.call = async request => request.method === 'updates.runningWork' ?
+    { workingSessionIds: ['unreadable'] } : { result: {} };
+  await tab.confirmRemoveProject(tab.removeTarget);
+  assert.equal(tab.removingProject, false);
+  assert.equal(tab.removeTarget, null);
+  assert.deepEqual(sent, []);
+});
+
+test('a parent lookup no longer contributes after the only referring child leaves the list', async () => {
+  const { store, list } = removal();
+  list('a', [session('child', { origin: 'subagent', parentId: 'hidden' })]);
+  const client = store.clients.get('a');
+  client.call = async () => ({ result: { summary: session('hidden', { origin: 'routine', status: 'running' }) } });
+  await store.readProjectRemovalLists('a');
+  assert.deepEqual(store.projectRemovalImpact('a', '/code').runningIds, ['a/hidden']);
+  client.wire.receive({ type: 'session.removed', sessionId: 'child' });
+  assert.deepEqual(store.projectRemovalImpact('a', '/code').runningIds, []);
 });

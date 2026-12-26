@@ -46,7 +46,6 @@ import type {
   NoProject,
   Project,
   QueuedBotShare,
-  RunningWork,
   SessionSort,
   SessionSummary,
   TaskSummary,
@@ -159,6 +158,7 @@ interface RemoveProjectTarget {
   projectPath: string;
   projectName: string;
   signature: string;
+  runningIds: string[];
   sessionCount: number;
   archivedCount: number;
   runningCount: number;
@@ -771,45 +771,43 @@ export struct HomeSessionsTab {
     const target: RemoveProjectTarget = {
       request: ++this.removalRequest, scope: this.removalScope(hostId, project),
       hostId, projectPath: project.path, projectName: project.name,
-      signature: '', sessionCount: 0, archivedCount: 0, runningCount: 0,
+      signature: '', runningIds: [], sessionCount: 0, archivedCount: 0, runningCount: 0,
     };
     if (!this.currentRemoval(target)) return;
-    let impact = this.store.projectRemovalImpact(hostId, project.path);
-    if (!impact) {
+    if (!this.store.projectRemovalImpact(hostId, project.path)) {
       this.store.showToast(this.lang() === 'zh-CN' ? '项目和会话还没读全，正在重新读取。' :
         'The project and session lists are incomplete. Reading them again.');
-      await this.store.readProjectRemovalLists(hostId);
-      if (!this.currentRemoval(target)) return;
-      impact = this.store.projectRemovalImpact(hostId, project.path);
-      if (!impact) return;
     }
-    if (impact.activeIds.length > 0) {
-      const work: RunningWork[] = await this.store.fetchRunningWork(hostId, impact.activeIds);
-      if (!this.currentRemoval(target)) return;
-      const latest = this.store.projectRemovalImpact(hostId, project.path);
-      if (!latest) {
-        this.store.showToast(this.lang() === 'zh-CN' ? '会话还没读全，请稍后重试。' :
-          'The session list is incomplete. Try again shortly.');
-        await this.store.readProjectRemovalLists(hostId);
-        return;
-      }
-      const active = work.filter(w => w.turn || w.waiting > 0 || w.commands.length > 0 ||
-        w.tasks.length > 0 || w.subagents.length > 0);
-      if (latest.signature === impact.signature) target.runningCount = active.length;
-      impact = latest;
+    const impact = await this.store.readProjectRemovalImpact(hostId, project.path,
+      (): boolean => this.currentRemoval(target));
+    if (!this.currentRemoval(target)) return;
+    if (!impact) {
+      this.store.showToast(this.lang() === 'zh-CN' ? '会话还没读全，请稍后重试。' :
+        'The session list is incomplete. Try again shortly.');
+      return;
     }
     target.signature = impact.signature;
+    target.runningIds = impact.runningIds;
     target.sessionCount = impact.sessionCount;
     target.archivedCount = impact.archivedCount;
-    target.runningCount = Math.max(target.runningCount, impact.runningCount);
+    target.runningCount = impact.runningCount;
     this.removeTarget = target;
   }
 
   private async confirmRemoveProject(target: RemoveProjectTarget): Promise<void> {
     if (this.removeTarget?.request !== target.request || this.removingProject) return;
-    const current = (): boolean => this.removeTarget?.request === target.request && this.currentRemoval(target) &&
+    const selected = (): boolean => this.removeTarget?.request === target.request && this.currentRemoval(target);
+    const current = (): boolean => selected() &&
       this.store.projectRemovalImpact(target.hostId, target.projectPath)?.signature === target.signature;
-    if (!current()) {
+    // Background work can change without a new session summary.
+    this.removingProject = true;
+    const latest = current() ?
+      await this.store.readProjectRemovalImpact(target.hostId, target.projectPath, selected) : undefined;
+    this.removingProject = false;
+    if (this.removeTarget?.request !== target.request) return;
+    const changed = !current() || !latest || latest.signature !== target.signature ||
+      JSON.stringify(latest.runningIds) !== JSON.stringify(target.runningIds);
+    if (changed) {
       this.removeTarget = null;
       if (this.currentRemoval(target)) {
         const project = this.store.hostProjectsByHost[target.hostId]?.find(p => p.path === target.projectPath);
