@@ -80,6 +80,7 @@ import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExampleSpec
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -942,7 +943,13 @@ fun NewBotScreen(
             existingGrants = grants,
             onAdd = { added ->
                 addResourceOpen = false
-                accessState.requestAddGrant(added, expectedHostId = sheetHostId)
+                if (added is BotGrant.Ssh && added.level == BotSshGrantLevel.EXEC) {
+                    scope.launch {
+                        accessState.requestSshExecution(added, sheetHostId) { app.lock.mayChooseFullAccess() }
+                    }
+                } else {
+                    accessState.requestAddGrant(added, expectedHostId = sheetHostId)
+                }
             },
             onDismiss = { addResourceOpen = false },
         )

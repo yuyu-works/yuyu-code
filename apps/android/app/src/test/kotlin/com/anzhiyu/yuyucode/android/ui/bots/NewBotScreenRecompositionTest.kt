@@ -317,6 +317,10 @@ class NewBotScreenRecompositionTest {
             assertEquals(listOf(read, remote), access.grants)
             confirm(true)
             assertEquals(if (verify) 3 else 0, checks)
+            access.requestSshExecution(second, "b") { false }
+            access.requestSshExecution(second, "a") { true }
+            recompose()
+            assertFalse(second in access.grants)
             assertFalse(access.hasUnverifiedFullAccess)
             assertTrue(first in access.grants)
             restore()

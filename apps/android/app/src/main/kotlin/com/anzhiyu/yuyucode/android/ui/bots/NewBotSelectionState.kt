@@ -100,7 +100,7 @@ internal class NewBotFullAccessState(
     val hasUnverifiedFullAccess: Boolean,
     private val creating: () -> Boolean,
     private val onHomeSwitched: (String?) -> Unit,
-    private val onAddGrant: (BotGrant, String?) -> Unit,
+    private val onAddGrant: (BotGrant, String?, Boolean) -> Unit,
     private val onRemoveGrant: (String) -> Unit,
     private val onConfirmPendingGrant: (String?, String) -> Unit,
     private val onDismissPendingGrant: () -> Unit,
@@ -118,7 +118,16 @@ internal class NewBotFullAccessState(
         if (!creating()) change()
     }
 
-    fun requestAddGrant(grant: BotGrant, expectedHostId: String? = null) = edit { onAddGrant(grant, expectedHostId) }
+    fun requestAddGrant(grant: BotGrant, expectedHostId: String? = null) = edit {
+        onAddGrant(grant, expectedHostId, false)
+    }
+
+    suspend fun requestSshExecution(grant: BotGrant.Ssh, expectedHostId: String, verify: suspend () -> Boolean) {
+        if (!creating() && grant.level == BotSshGrantLevel.EXEC && verify()) {
+            edit { onAddGrant(grant, expectedHostId, true) }
+        }
+    }
+
     fun removeGrant(grantId: String) = edit { onRemoveGrant(grantId) }
     fun confirmCurrentPendingGrant(expectedHostId: String?, expectedGrantId: String) =
         edit { onConfirmPendingGrant(expectedHostId, expectedGrantId) }
@@ -357,16 +366,16 @@ internal fun rememberNewBotFullAccessState(
                 confirmFullChatLevelHostId = null
             }
         },
-        onAddGrant = { added, expectedHostId ->
+        onAddGrant = { added, expectedHostId, verifiedSsh ->
             if (expectedHostId != null && latestHostId != expectedHostId) {
                 return@NewBotFullAccessState
             }
-            if (added.needsAccessConfirmation) {
+            if (added.needsAccessConfirmation && !verifiedSsh) {
                 pendingFullGrants = pendingFullGrants.filterNot { it.grant.id == added.id } +
                     PendingFullGrant(added, latestHostId)
             } else {
                 grants = BotGrant.merging(grants, listOf(added))
-                verifiedFullGrantIds = verifiedFullGrantIds - added.id
+                verifiedFullGrantIds = if (verifiedSsh) verifiedFullGrantIds + added.id else verifiedFullGrantIds - added.id
             }
         },
         onRemoveGrant = { grantId ->
