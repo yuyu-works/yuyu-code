@@ -407,6 +407,15 @@ export struct SurfacesPage {
     void this.reloadAll(false);
   }
 
+  private terminalListReady(): void {
+    if (unconfirmedCreates.delete(this.hostId)) {
+      this.firstHandled = true;
+      if (!this.checkingWrite) this.store.showToast(terminalPageText(this.language).unconfirmed);
+    }
+    this.checkingWrite = false;
+    this.listReady = true;
+  }
+
   private openFirst(): void {
     if (!this.terminalOnly || this.firstHandled || !this.listReady || this.busy || this.locked ||
       !this.terminalPresent || this.appLocked() || !this.terminalAllowed() || !this.store.hostOnline(this.hostId)) return;
@@ -451,12 +460,7 @@ export struct SurfacesPage {
       this.keptFolder = this.startFolder();
       if (this.selectedTerminal() === null) this.pickDefaultSelection();
       if (this.terminals.length > 0) this.firstHandled = true;
-      if (unconfirmedCreates.delete(host)) {
-        this.firstHandled = true;
-        this.store.showToast(terminalPageText(this.language).unconfirmed);
-      }
-      this.checkingWrite = false;
-      this.listReady = true;
+      this.terminalListReady();
       this.openFirst();
     } catch (err) {
       if (version === this.reloadVersion) {
@@ -495,13 +499,12 @@ export struct SurfacesPage {
           .catch((): MobileDeviceEnvironment | null => null),
       ]);
       if (version !== this.reloadVersion) return;
-      if (results[0] === null && this.checkingWrite) {
+      if (results[0] === null && (this.checkingWrite || unconfirmedCreates.has(this.hostId))) {
         this.loadError = terminalPageText(this.language).unconfirmed;
         return;
       }
       this.terminals = results[0] ?? [];
-      this.checkingWrite = false;
-      this.listReady = true;
+      this.terminalListReady();
       this.devices = results[1];
       this.environment = results[2];
       if (applyInitialFocus || this.selectedKind === 'none') {
@@ -607,8 +610,9 @@ export struct SurfacesPage {
       }
     } catch (err) {
       if (terminalWriteUnconfirmed(err)) {
+        // The page can disappear while its follow-up read is still pending.
+        unconfirmedCreates.add(host);
         if (current()) this.writeUnconfirmed();
-        else unconfirmedCreates.add(host);
       } else if (current()) {
         this.store.showToast(err instanceof Error ? err.message : String(err));
       }

@@ -633,3 +633,24 @@ test('password drafts and drafts from other terminals or computers are discarded
     assert.equal(page.inputDraft, '', change);
   }
 });
+
+test('leaving while the unconfirmed create is being checked cannot start another shell on return', async () => {
+  const reading = Promise.withResolvers();
+  let reads = 0;
+  const first = surfaces({
+    list: () => ++reads === 2 ? reading.promise : [],
+    create: async () => { throw new Error('host_restarted'); },
+  });
+  await tick();
+  assert.equal(reads, 2);
+  first.page.aboutToDisappear();
+  const next = open({ struct: first.page.constructor }, {
+    store: first.page.store, hostId: 'h', terminalOnly: true, language: 'en', palette: {},
+  });
+  await tick();
+  reading.resolve([]);
+  await tick();
+  assert.equal(first.created.length, 1, 'a lost reply still needs a decision after changing pages');
+  assert.equal(next.listReady, true);
+  assert.ok(textOn(next).includes('New terminal'));
+});

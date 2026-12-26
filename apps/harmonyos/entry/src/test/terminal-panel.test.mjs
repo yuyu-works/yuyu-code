@@ -48,7 +48,8 @@ async function openSurfaces(terminals) {
       killTerminal: 'Close terminal',
     }),
     formatLiveCopy: (t, k, v) => t.replace(`{${k}}`, v),
-    surfacesDeviceWatchSeq: 0, terminalLeftAt: 0, openingTerminals: new Map(), rawIdFromFullSession: (id) => id.slice(id.indexOf('/') + 1),
+    surfacesDeviceWatchSeq: 0, terminalLeftAt: 0, openingTerminals: new Map(),
+    unconfirmedCreates: new Set(), rawIdFromFullSession: (id) => id.slice(id.indexOf('/') + 1),
   });
   const page = Object.assign(new Page(), {
     store, hostId: 'mac', sessionId: 'mac/s1', projectPath: FOLDER, initialFocus: 'terminal', language: 'en',
