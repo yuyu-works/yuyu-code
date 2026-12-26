@@ -1475,7 +1475,10 @@ struct BotWorkReadOnlyBar: View {
 
         if let homeHost, let botId = botRef?.botId {
           Button {
-            let quote = "Regarding \"\(session.title ?? model.id)\": "
+            let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let quote = title.isEmpty
+              ? String(localized: "About this session: ", table: "Yuyu")
+              : String(localized: "About “\(title)”: ", table: "Yuyu")
             let chatId = resolveSourceChatId(botId: botId, on: homeHost)
             app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: chatId, draftQuote: quote)))
           } label: {
