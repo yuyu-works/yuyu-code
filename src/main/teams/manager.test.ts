@@ -4716,6 +4716,52 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(requestsTo('/security-alarms')).toEqual([])
   })
 
+  it('recognizes an approved request when the reply was lost', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    drop = { path: /\/approve$/, how: 'lost' }
+    expect(await readCode(owner, teamId, second)).toMatchObject({ ok: false, code: 'network' })
+    drop = null
+    expect(await readCode(owner, teamId, second)).toEqual({ ok: false, code: 'already_approved' })
+    expect(requestsTo('/approve')).toHaveLength(1)
+  })
+
+  it('recognizes approval by another computer during the same check', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const other = await askingComputer(teamId, memberDir)
+    expect((await readCode(owner, teamId, other)).ok).toBe(true)
+    await other.syncTeam(server.instanceId, teamId)
+    const second = await askingComputer(teamId)
+    between = async (path, forward) => {
+      if (path.endsWith('/approve')) {
+        between = null
+        expect((await readCode(other, teamId, second)).ok).toBe(true)
+      }
+      return forward()
+    }
+    expect(await readCode(owner, teamId, second)).toEqual({ ok: false, code: 'already_approved' })
+    await second.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(second, teamId)?.myDeviceStatus).toBe('approved')
+  })
+
+  it('asks for the same approval code once its answer was sent', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    const { requestId } = pendingOf(second, teamId)!
+    drop = { path: /\/sas$/, how: 'lost' }
+    expect(await readCode(owner, teamId, second)).toMatchObject({ ok: false, code: 'network' })
+    drop = null
+    expect(await owner.startSasChallenge(teamId, requestId)).toEqual({
+      ok: false,
+      code: 'scan_answered',
+    })
+    expect(requestsTo('/sas')).toHaveLength(1)
+    expect((await readCode(owner, teamId, second)).ok).toBe(true)
+  })
+
   it('goes on with an approval by code that was cut off', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)

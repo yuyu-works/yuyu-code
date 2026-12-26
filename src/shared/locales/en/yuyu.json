@@ -1533,6 +1533,8 @@
       "sas_mismatch": "The numbers don’t match, so nothing was approved. Ask them to read the groups again, in case you misheard.",
       "sas_expired": "This check timed out. It wasn’t finished within 10 minutes, so it no longer counts. Ask them to request again, and start once you’re on the call.",
       "check_started": "This request is already being checked with a security code, so the approval code no longer works. Finish that check, or request again on the new device.",
+      "already_approved": "Already approved. Check the other computer.",
+      "scan_answered": "Paste the same approval code again, or request approval again on the new device.",
       "request_expired": "This request expired or was withdrawn. Request again on the new device.",
       "anchor_mismatch": "This invite doesn’t match the team on the server, so we stopped. Don’t use it again. Tell whoever invited you and your company’s IT.",
       "preview_mismatch": "Team details changed since you joined. We stopped and cleared this computer’s team keys. Tell whoever invited you and your company’s IT.",

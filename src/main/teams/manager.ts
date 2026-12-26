@@ -4946,6 +4946,9 @@ export class TeamManager {
     if (!res.ok) {
       return isServerRefusal(res) ? { ok: false, code: 'request_expired' } : mapHttpError(res)
     }
+    if (res.data.status === 'approved' && res.data.requestId === requestId) {
+      return { ok: false, code: 'already_approved' }
+    }
     if (res.data.status !== 'pending') return { ok: false, code: 'request_expired' }
     try {
       return { ok: true, wire: res.data, request: readEnrollment(ctx, teamId, res.data) }
@@ -4973,6 +4976,9 @@ export class TeamManager {
     const { deviceId } = secrets.device
     const mine = read.wire.challenges.find((c) => c.approverDeviceId === deviceId)
     let check = secrets.approverChallenges[requestId]
+    if (mine && !check && read.wire.accountId === ctx.accountId && !read.wire.revealedNonce) {
+      return { ok: false, code: 'scan_answered' }
+    }
     // A device checks a request once. When that has run out, or its nonce is lost, or the new
     // device already compares with someone else, only a new request can be checked.
     const over = mine ? !check || !this.isLive(mine) : Boolean(read.wire.revealedNonce)
@@ -5352,7 +5358,13 @@ export class TeamManager {
           teamCommit: encodeEnvelopeJson(built),
           backfillEnvelopes: teamBackfill.slice(0, BACKFILL_BATCH_MAX),
         })
-        if (!res.ok) return mapDeviceError(res)
+        if (!res.ok) {
+          if (res.fromServer && res.status === 409 && res.errorCode === 'team_conflict') {
+            const current = await this.readRequest(ctx, http, params.teamId, params.requestId)
+            if (!current.ok && current.code === 'already_approved') return current
+          }
+          return mapDeviceError(res)
+        }
 
         // Upload any remaining team backfill batches (> 500 epochs) via POST T/envelopes.
         for (let i = BACKFILL_BATCH_MAX; i < teamBackfill.length; i += BACKFILL_BATCH_MAX) {

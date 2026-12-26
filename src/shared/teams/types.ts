@@ -50,6 +50,8 @@ export type TeamErrorCode =
   | 'sas_mismatch'
   | 'sas_expired'
   | 'check_started'
+  | 'already_approved'
+  | 'scan_answered'
   | 'request_expired'
   | 'anchor_mismatch'
   | 'preview_mismatch'
