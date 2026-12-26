@@ -1056,6 +1056,44 @@ private final class RelaySetup: Sendable {
     await ownChannel.stop()
   }
 
+  @Test func redialsAnOfficialRelayWhenTheAccountChangesDuringTheHandshake() async throws {
+    let setup = await RelaySetup()
+    let account = Mutex<String?>("account-a")
+    let reply = Latch()
+    reply.shut()
+    defer { reply.open() }
+    setup.relays.set(.held(reply), for: mainRelay)
+    let channel = setup.channel(account: { account.withLock { $0 } })
+    let recorder = Recorder(channel.messages())
+    try await waitFor { reply.held == 1 }
+    let first = try #require(setup.relays.sockets.first)
+    setup.relays.online(setup.hostRelay.id, account: "account-b", host: setup.base.host)
+    setup.tokens.withLock { $0 = ["token-b"] }
+    account.withLock { $0 = "account-b" }
+    await channel.accountChanged()
+    reply.open()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(first.isClosed)
+    #expect(await setup.base.host.hellos.last?["account"] == "account-b")
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
+  @Test func recordsTheRefusedAccountOfTheSessionEvenAfterAnotherHello() async throws {
+    let setup = await RelaySetup()
+    await setup.base.host.useRelay(setup.hostRelay)
+    let account = Mutex<String?>("account-a")
+    let channel = setup.channel(account: { account.withLock { $0 } })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    account.withLock { $0 = "account-b" }
+    #expect(await channel.dataLaneContext().client.account == "account-b")
+    try await setup.base.host.close(.otherAccount)
+    try await recorder.until { $0.closings == [.otherAccount] }
+    #expect(recorder.hosts.compactMap(\.refusedAccount) == ["account-a"])
+    await channel.stop()
+  }
+
   @Test func hostRelayRespectsKnownOfficialOriginsForBareIPNodes() {
     let bareIP = "https://203.0.113.7:7443"
     let bareHost = HostRelay(id: relayId, urls: [bareIP], pin: ownPin)
