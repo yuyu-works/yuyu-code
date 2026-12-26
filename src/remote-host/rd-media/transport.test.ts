@@ -1,0 +1,262 @@
+import { expect, it } from 'vitest'
+import { encodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
+import { decodeFeedback, encodeFeedback, type Feedback, WHOLE } from './feedback'
+import { decodeShard, encodeShard, MAX_FRAME, MTU, PING } from './packet'
+import { MediaReceiver } from './receiver'
+import { MediaSender } from './sender'
+
+function video(bytes: number, key = true) {
+  return encodeRemoteDesktopVideoFrame({
+    kind: key ? 'key' : 'delta',
+    displayIndex: 0,
+    cursorIncluded: false,
+    hardwareEncoded: true,
+    seq: 2,
+    timestampUs: 123,
+    width: 640,
+    height: 480,
+    payload: Uint8Array.from({ length: bytes - 24 }, (_, i) => (i * 9) ^ (i >>> 8)),
+  })
+}
+
+function pair() {
+  let time = 0
+  const now = () => time
+  const packets: Uint8Array[] = []
+  const reports: Feedback[] = []
+  const shown: Uint8Array[] = []
+  const sender = new MediaSender({
+    now,
+    random: () => 0xfffffffe / 2 ** 32,
+    send: (p) => packets.push(p),
+  })
+  const receiver = new MediaReceiver({
+    now,
+    send: (p) => reports.push(decodeFeedback(p)!),
+    show: (bytes) => shown.push(bytes),
+  })
+  function advance(ms: number) {
+    for (let i = 0; i < ms; i += 3) {
+      time += 3
+      sender.tick()
+    }
+    return packets.splice(0)
+  }
+  return { sender, receiver, shown, reports, now, advance }
+}
+
+it('paces a multi-block key frame, repairs actual bytes and ignores duplicates and reordered parity', () => {
+  const { sender, receiver, shown, reports, advance } = pair()
+  const original = video(111_111)
+  expect(sender.enqueue(original, 0)).toBe(true)
+  const first = advance(3)
+  expect(first.length).toBeLessThanOrEqual(3)
+  const packets = first.concat(advance(450))
+  expect(packets.every((p) => p.length <= MTU)).toBe(true)
+  expect(packets.slice(0, 2).map((p) => decodeShard(p)?.sequence)).toEqual([0xffffffff, 0])
+  for (const p of packets.reverse()) {
+    if (decodeShard(p)!.index === 2) continue
+    receiver.receive(p)
+    receiver.receive(p)
+  }
+  receiver.tick()
+  expect(reports[0].samples.reduce((n, s) => n + s.count, 0)).toBe(packets.length - 3)
+  expect(shown).toHaveLength(1)
+  expect(Buffer.compare(original, shown[0])).toBe(0)
+})
+
+it('holds subsequent deltas, requests a lost frame twice and sends each repair only once', () => {
+  const { sender, receiver, shown, reports, advance, now } = pair()
+  const frames = [video(3333), video(4444, false), video(5555, false)]
+  for (const [index, frame] of frames.entries()) {
+    expect(sender.enqueue(frame, now())).toBe(true)
+    const packets = advance(45)
+    if (index !== 1) packets.forEach((p) => receiver.receive(p))
+  }
+  receiver.tick()
+  advance(9)
+  receiver.tick()
+  expect(shown).toHaveLength(1)
+  expect(reports.map((f) => f.requests)).toEqual([[[2, WHOLE, 0]], [[2, WHOLE, 0]]])
+  for (const f of reports) sender.receive(encodeFeedback(f))
+  const resent = advance(60)
+  expect(resent).toHaveLength(5)
+  for (const p of resent) {
+    expect(decodeShard(p)?.resent).toBe(true)
+    receiver.receive(p)
+  }
+  expect(shown).toEqual(frames)
+})
+
+it('waits for a progressing key frame but gives up when only duplicates arrive', () => {
+  const { sender, receiver, shown, advance, reports } = pair()
+  sender.enqueue(video(3000), 0)
+  const [a, b, c] = advance(30)
+  receiver.receive(a)
+  advance(450)
+  receiver.receive(b)
+  receiver.tick()
+  advance(450)
+  receiver.receive(c)
+  receiver.tick()
+  expect(shown).toHaveLength(1)
+  expect(reports.every((r) => r.key === null)).toBe(true)
+  const next = (sequence: number) => encodeShard({ ...decodeShard(a)!, frame: 2, sequence })
+  receiver.receive(next(10))
+  advance(500)
+  receiver.receive(next(11))
+  receiver.tick()
+  advance(200)
+  receiver.tick()
+  expect(reports.at(-1)?.key).toBe(2)
+})
+
+it('bounds distant frame gaps and ignores bad feedback or conflicting frame metadata', () => {
+  const { sender, receiver, shown, advance, reports } = pair()
+  expect(sender.enqueue(new Uint8Array(MAX_FRAME + 1), 0)).toBe(false)
+  sender.enqueue(video(2000), 0)
+  const [a, b] = advance(60)
+  receiver.receive(a)
+  receiver.receive(encodeShard({ ...decodeShard(b)!, captured: 0.5 }))
+  expect(shown).toEqual([])
+  receiver.receive(encodeShard({ ...decodeShard(b)!, sequence: 21 }))
+  expect(shown).toHaveLength(1)
+  for (let i = 0; i < 1000; i++) {
+    receiver.receive(
+      encodeShard({ ...decodeShard(a)!, key: false, frame: 0x70000000 + i, sequence: 30 + i }),
+    )
+  }
+  receiver.tick()
+  expect(reports[0].key).toBe(0x70000000)
+  sender.receive(
+    encodeFeedback({
+      ...reports[0],
+      requests: [
+        [1, 1, 0],
+        [1, 0, 50],
+      ],
+    }),
+  )
+  expect(advance(60)).toEqual([])
+  const key = video(777)
+  sender.enqueue(key, 0)
+  for (const p of advance(60))
+    receiver.receive(encodeShard({ ...decodeShard(p)!, frame: 0x70001000, sequence: 2000 }))
+  expect(shown.at(-1)).toEqual(key)
+})
+
+it('stops even if no feedback ever arrived and resumes with a fresh key', () => {
+  const { sender, receiver, advance, reports } = pair()
+  sender.enqueue(video(60_000), 0)
+  advance(1100)
+  const probes = advance(5000)
+  expect(probes.length).toBeLessThanOrEqual(50)
+  expect(probes.every((p) => p.length === 1 && p[0] === PING)).toBe(true)
+  expect(sender.target.ready).toBe(false)
+  receiver.receive(probes[0])
+  receiver.tick()
+  sender.receive(encodeFeedback(reports[0]))
+  expect(sender.target).toMatchObject({ key: true, ready: true })
+  expect(sender.enqueue(video(500, false), 0)).toBe(false)
+})
+
+it('requests only the lost block, and skips old deltas when a newer key is complete', () => {
+  const { sender, receiver, advance, shown, reports, now } = pair()
+  sender.enqueue(video(103_000), 0)
+  const original = advance(400)
+  for (const p of original) if (decodeShard(p)!.block !== 1) receiver.receive(p)
+  receiver.tick()
+  expect(reports[0].requests).toEqual([[1, 1, WHOLE]])
+  sender.receive(encodeFeedback(reports[0]))
+  const repairs = advance(210)
+  expect(repairs.length).toBeGreaterThan(0)
+  expect(repairs.every((p) => decodeShard(p)?.block === 1)).toBe(true)
+  repairs.forEach((p) => receiver.receive(p))
+  expect(shown).toHaveLength(1)
+  sender.enqueue(video(1000, false), now())
+  const stale = advance(40)
+  sender.enqueue(video(1200, false), now())
+  advance(40).forEach((p) => receiver.receive(p))
+  const next = video(2900)
+  sender.enqueue(next, now())
+  advance(40).forEach((p) => receiver.receive(p))
+  stale.forEach((p) => receiver.receive(p))
+  expect(shown).toHaveLength(2)
+  expect(shown[1]).toEqual(next)
+})
+
+it('rejects corrupted inner headers and keeps in-flight key frames ahead of requests', () => {
+  const { sender, receiver, advance, shown, reports } = pair()
+  sender.enqueue(video(800_000), 0)
+  const first = decodeShard(advance(450)[0])!
+  const corrupt = video(800)
+  corrupt[0] = 255
+  receiver.receive(
+    encodeShard({ ...first, bytes: 800, blocks: 1, block: 0, data: 1, index: 0, payload: corrupt }),
+  )
+  receiver.tick()
+  expect(shown).toHaveLength(0)
+  expect(reports[0].key).toBe(1)
+  sender.receive(encodeFeedback(reports[0]))
+  expect(sender.target.key).toBe(false)
+  expect(sender.enqueue(video(4000), 0)).toBe(false)
+})
+
+it('compares frame and feedback serials across zero and rejects old reports', () => {
+  const { sender, receiver, advance, reports, shown } = pair()
+  sender.enqueue(video(500), 0)
+  const first = decodeShard(advance(50)[0])!
+  for (const [index, frame] of [
+    1, 0x70000000, 0xe0000000, 0xffffffff, 0, 1, 0xffffffff,
+  ].entries()) {
+    receiver.receive(
+      encodeShard({ ...first, frame, sequence: index, segment: (65533 + index) & 65535 }),
+    )
+  }
+  receiver.tick()
+  expect(shown.length).toBe(6)
+  expect(reports[0].samples.map((s) => s.segment)).toEqual([0, 1, 2, 3])
+  advance(400)
+  sender.receive(
+    encodeFeedback({ ...reports[0], echo: null, held: 0, sequence: 0xffffffff, key: null }),
+  )
+  sender.receive(encodeFeedback({ ...reports[0], echo: null, held: 0, sequence: 0, key: null }))
+  sender.receive(
+    encodeFeedback({ ...reports[0], echo: null, held: 0, sequence: 0xffffffff, key: 1 }),
+  )
+  expect(sender.target.key).toBe(false)
+  sender.receive(encodeFeedback({ ...reports[0], echo: null, held: 0, sequence: 1, key: 1 }))
+  expect(sender.target.key).toBe(true)
+})
+
+it('keeps the repair queue bounded when a peer repeats a whole-frame request', () => {
+  const { sender, receiver, advance, reports } = pair()
+  sender.enqueue(video(300_000), 0)
+  advance(970)
+  receiver.tick()
+  for (let i = 0; i < 20; i++) {
+    sender.receive(encodeFeedback({ ...reports[0], sequence: i, requests: [[1, WHOLE, 0]] }))
+  }
+  const resent = advance(990)
+  expect(resent).toHaveLength(256)
+  expect(resent.every((packet) => decodeShard(packet)?.resent)).toBe(true)
+})
+
+it('reports every 40 ms without requiring matching clock origins', () => {
+  const { sender, advance } = pair()
+  sender.enqueue(video(1000), 0)
+  const [a] = advance(30)
+  let time = 0
+  const reports: Feedback[] = []
+  const receiver = new MediaReceiver({
+    now: () => time,
+    send: (p) => reports.push(decodeFeedback(p)!),
+    show: () => {},
+  })
+  receiver.receive(a)
+  for (; time <= 80; time += 8) receiver.tick()
+  expect(reports).toHaveLength(3)
+  expect(reports[0].delay).toBeLessThan(0)
+  expect(reports[1].echo).toBeNull()
+  expect(reports[2].samples[0].count).toBe(1)
+})

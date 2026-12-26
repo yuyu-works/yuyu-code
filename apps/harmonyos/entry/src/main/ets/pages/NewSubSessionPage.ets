@@ -1,5 +1,7 @@
+import { securityLock } from '../state/SecurityLockStore';
+import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
-import { isBooleanOption, resolveSessionProviderModelLabel, startConfigOptions, startValues } from '@yuyu/kit';
+import { isBooleanOption, picksFullAccess, resolveSessionProviderModelLabel, startConfigOptions, startValues } from '@yuyu/kit';
 import type { BoundModelProvider, HostSummary, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
 import { AgentBubble } from '../components/AgentMark';
 import { formatClockTime } from '../components/HomeTreeRows';
@@ -122,6 +124,18 @@ export struct NewSubSessionPage {
     const prov = this.effectiveProvider();
     if (prov === null) return '';
     return resolveSessionProviderModelLabel(prov, this.store.providersForHost(this.hostId()));
+  }
+
+  private async pick(key: string, value: string | boolean): Promise<void> {
+    const option = this.config().find((item: SessionConfig): boolean => item.id === key);
+    if (picksFullAccess(option, value)) {
+      const parent = this.parentId;
+      const agent = this.agentId();
+      const picks = this.picks;
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.strings.language)) ||
+        !this.visible || this.starting || this.parentId !== parent || this.agentId() !== agent || this.picks !== picks) return;
+    }
+    this.picks = new Map(this.picks).set(key, value);
   }
 
   private handlePickProvider(provider: SessionProviderView | null, officialModelId?: string): void {
@@ -299,7 +313,7 @@ export struct NewSubSessionPage {
         canAttach: this.canAttach(),
         palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex, isDark: this.isDark,
         onPickAttachment: (source: AttachmentSource): void => { void this.pickFiles(source); },
-        onPick: (key: string, value: string | boolean): void => { this.picks = new Map(this.picks).set(key, value); },
+        onPick: (key: string, value: string | boolean): void => { void this.pick(key, value); },
         onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {
           this.handlePickProvider(provider, officialModelId);
         },

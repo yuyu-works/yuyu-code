@@ -16,6 +16,7 @@ import {
   routineChangeShowsPrompt,
   routineReadRootsEqual,
   schedulesEqual,
+  visibleInlineText,
   visibleText,
 } from '@yuyu/kit';
 import type {
@@ -260,7 +261,7 @@ export struct RoutineChangeLine {
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.threadText);
       if (this.entry.routine.name.length > 0) {
-        Text(`· ${visibleText(this.entry.routine.name)}`)
+        Text(`· ${visibleInlineText(this.entry.routine.name)}`)
           .fontSize(13)
           .fontColor(this.palette.threadMuted)
           .maxLines(1)

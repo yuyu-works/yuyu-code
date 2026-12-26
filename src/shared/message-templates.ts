@@ -59,6 +59,7 @@ export const templateRoots = {
     'session.projectArchived',
     'session.worktreeGone',
     'worktree.setupStopped',
+    'worktree.desktopReview',
   ],
   hosts: ['push'],
   yuyu: ['turnFailure', 'turnRetry', 'detect'],
