@@ -973,10 +973,12 @@ export class HostConnection {
           throw error;
         });
       }
-      // Upload bytes are staged. The final JSON request commits them on the computer.
+      // An ordinary draft is one transfer from stream.open on this channel. File and Bot
+      // workspace changes stay staged until their final JSON request. Shares use the gate above.
       if (canSend) {
+        const startsWrite = submit || value.method === 'attachments.add';
         return channel.send(part, { canSend: (writing: boolean): boolean => {
-          if (!canSend(writing && submit)) return false;
+          if (!canSend(writing && startsWrite)) return false;
           if (writing) pending.stage = submit ? 'submitted' : 'open';
           return true;
         } });

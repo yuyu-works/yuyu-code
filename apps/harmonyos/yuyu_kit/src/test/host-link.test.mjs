@@ -560,10 +560,10 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
   assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
 });
 
-async function linkedApp(t) {
+async function linkedApp(t, overrides = {}) {
   const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
   const securityLock = { isLocked: false, lockCount: 0 };
-  const { store } = openApp(new Map(), { securityLock });
+  const { store } = openApp(new Map(), { securityLock, ...overrides });
   const connection = {
     connectionGeneration: 1, connect: async () => {}, send: (...args) => link.send(...args),
     cancelRequest: id => link.cancelRequest(id),
@@ -3024,5 +3024,44 @@ for (const stop of ['removed', 'disconnect', 'cancel', 'local cancel']) {
       await link.send(JSON.stringify({ type: 'request', id: 52, method: 'sessions.list' }));
       assert.equal(peer.requests[0].method, 'sessions.list');
     }
+  });
+}
+
+async function cameraDraft(t) {
+  const released = [];
+  const uri = 'file:///camera/image.jpg';
+  const f = await linkedApp(t, {
+    pickAttachments: async () => [uri],
+    isImageAttachment: () => true,
+    prepareAttachment: async () => ({ mimeType: 'image/jpeg', bytes: new Uint8Array(MAX_CHANNEL_BYTES + 1) }),
+    releaseCameraCapture: async value => { released.push(value); },
+  });
+  f.connection.carriesBytes = true;
+  const draft = f.store.makeAttachmentDraft('h1', [], () => {});
+  const add = () => f.store.pickDraftFiles(draft, 'camera', {}, 'en', () => true);
+  const result = { id: 'taken', name: 'Image 1', type: 'image/jpeg' };
+  return { ...f, draft, add, released, result };
+}
+
+for (const change of ['lock', 'background']) {
+  test('an ordinary camera draft finishes its active upload on ' + change, async t => {
+    const { store, peer, draft, add, securityLock, released, result } = await cameraDraft(t);
+    const frames = [];
+    peer.onMessage = frame => {
+      const m = frame.value;
+      frames.push(m?.method ?? m?.type ?? frame.kind);
+      if (frame.kind === 'bytes' && !frames.slice(0, -1).includes('bytes')) {
+        if (change === 'lock') {
+          securityLock.isLocked = true;
+          securityLock.lockCount++;
+        } else store.foreground = false;
+      }
+      if (m?.method === 'attachments.add') return peer.send({ type: 'response', id: m.id, result });
+    };
+    await add();
+    assert.deepEqual(frames.filter(s => s !== 'ack'), ['stream.open', 'bytes', 'bytes', 'stream.end', 'attachments.add']);
+    assert.deepEqual(released, []);
+    assert.equal(draft.ready, true);
+    assert.equal(draft.records()[0].id, 'taken');
   });
 }
