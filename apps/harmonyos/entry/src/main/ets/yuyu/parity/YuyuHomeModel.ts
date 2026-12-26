@@ -246,3 +246,70 @@ export function homeView(input: HomeInput): HomeView {
   return { sections, failedPairing: !!input.hostsUnread, pair: !input.hostsUnread && !input.hosts.length,
     empty: !input.hostsUnread && input.hosts.length > 0 && sections.length === 0 };
 }
+
+export type HomeMode = 'closed' | 'short' | 'full';
+
+export interface HomeSelection {
+  mode: HomeMode;
+  visible: HomeLine[];
+  hidden: HomeLine[];
+  canShorten: boolean;
+  toggle: boolean;
+}
+
+export interface HomePlanItem {
+  id: string;
+  state: 'wait' | 'run' | 'new' | 'read';
+  running: number;
+}
+
+export interface HomePlanRequest {
+  kind: 'bot' | 'project';
+  max: number;
+  short: number;
+  items: HomePlanItem[];
+}
+
+export interface HomePlanResult {
+  opensByItself?: boolean;
+  full: string[];
+  short: string[] | null;
+  canShorten: boolean;
+}
+
+export type HomePlanner = (request: HomePlanRequest) => HomePlanResult;
+
+export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
+  max: number, short: number, plan: HomePlanner): HomeSelection {
+  if (block.kind === 'pinned' || block.drilldown) {
+    return { mode: block.drilldown ? 'closed' : 'full', visible: block.drilldown ? [] : block.lines,
+      hidden: [], canShorten: false, toggle: false };
+  }
+  const result = plan({ kind: block.kind, max, short, items: block.lines.map((line: HomeLine): HomePlanItem => {
+    return { id: line.key, running: line.running, state: line.waiting ? 'wait' : line.running ? 'run' :
+      line.fresh ? 'new' : 'read' };
+  }) });
+  const mode = saved ?? ((result.opensByItself ?? block.open) ? 'full' : 'closed');
+  if (mode === 'closed') return { mode, visible: [], hidden: [], canShorten: false, toggle: false };
+  const shortened = mode === 'short' && result.canShorten && result.short !== null;
+  const ids = shortened && result.short ? result.short : result.full;
+  const listed = new Set<string>(ids);
+  const visible = block.lines.filter((line: HomeLine): boolean => listed.has(line.key));
+  const hidden = block.lines.filter((line: HomeLine): boolean => !listed.has(line.key));
+  return { mode: shortened ? 'short' : 'full', visible, hidden,
+    canShorten: result.canShorten, toggle: result.canShorten && hidden.length > 0 };
+}
+
+// Preserve ties during live updates. The first pass still follows the project's configured order.
+export function retainHomeOrder(block: HomeBlock, previous: string[]): void {
+  if (block.kind === 'pinned' || !previous.length) return;
+  const rank = new Map<string, number>();
+  previous.forEach((id: string, index: number): void => { rank.set(id, index); });
+  const main = block.bot ? block.lines[0]?.key : undefined;
+  block.lines.sort((a: HomeLine, b: HomeLine): number => {
+    if (a.key === b.key) return 0;
+    if (a.key === main) return -1;
+    if (b.key === main) return 1;
+    return byActivity(a, b) || (rank.get(a.key) ?? previous.length) - (rank.get(b.key) ?? previous.length);
+  });
+}

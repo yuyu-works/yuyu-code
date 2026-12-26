@@ -4,10 +4,10 @@ import { relativeTimeText } from '../../theme/BotV2Strings';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
-import { YuyuHomeCard, YuyuHomeHeading } from './YuyuHomeCards';
+import { YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
-import { homeCan, homeOnline, homeView } from './YuyuHomeModel';
-import type { HomeBlock, HomeInput, HomeLine, HomeSection, HomeView } from './YuyuHomeModel';
+import { homeCan, homeOnline, homeSelection, homeView, retainHomeOrder } from './YuyuHomeModel';
+import type { HomeBlock, HomeInput, HomeLine, HomeMode, HomePlanner, HomePlanItem, HomePlanRequest, HomePlanResult, HomeSection, HomeView } from './YuyuHomeModel';
 import { homeRunning, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
 interface HomeRow {
@@ -16,6 +16,8 @@ interface HomeRow {
   heading?: HomeHeadingData;
   line?: HomeLine;
   card?: HomeCardData;
+  mode?: HomeMode;
+  shorten?: string;
 }
 
 interface HomeItemArg {
@@ -59,7 +61,15 @@ export struct YuyuHomePage {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop @Watch('update') nowMs: number = Date.now();
+  @Prop @Watch('update') maxCount: number = 5;
+  @Prop @Watch('update') shortCount: number = 1;
+  @Prop @Watch('resetModes') modesVersion: number = 0;
   @BuilderParam topBar?: () => void;
+  onReadMode: (key: string) => HomeMode | undefined = () => undefined;
+  onWriteMode: (key: string, mode: HomeMode) => void = () => {};
+  plan: HomePlanner = (request: HomePlanRequest): HomePlanResult => {
+    return { full: request.items.map((item: HomePlanItem): string => item.id), canShorten: false, short: null };
+  };
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
@@ -76,7 +86,23 @@ export struct YuyuHomePage {
   @State private view: HomeView = { sections: [], empty: false, pair: false, failedPairing: false };
   @State private lanes: HomeLane[] = [];
   private list: ListScroller = new ListScroller();
-  private folds: Map<string, boolean> = new Map();
+  private modes: Map<string, HomeMode> = new Map();
+  private lastOrder: Map<string, string[]> = new Map();
+
+  resetModes(): void {
+    this.modes.clear();
+    this.update();
+  }
+
+  private saved(key: string): HomeMode | undefined {
+    return this.modes.get(key) ?? this.onReadMode(key);
+  }
+
+  private setMode(key: string, mode: HomeMode): void {
+    this.modes.set(key, mode);
+    this.onWriteMode(key, mode);
+    this.update();
+  }
 
   aboutToAppear(): void {
     this.update();
@@ -104,7 +130,7 @@ export struct YuyuHomePage {
       kind: host ? 'host' : group.kind === 'pinned' ? 'pinned' : 'section',
       title: host?.name ?? (group.kind === 'pinned' ? w.pinned : group.kind === 'bots' ? 'Bots' : w.projects),
       detail: host ? this.connection(group, host) : '', offline: !!host && !homeOnline(host) && !reconnecting,
-      reconnecting, collapsed: this.folds.get(group.key) ?? false,
+      reconnecting, collapsed: this.saved(group.key) === 'closed',
       running: group.running, waiting: group.waiting,
       runningText: group.running ? homeRunning(group.running, this.language) : '',
       waitingText: group.waiting ? homeWaiting(group.waiting, this.language) : '',
@@ -158,9 +184,10 @@ export struct YuyuHomePage {
 
   private rows(section: HomeSection): HomeRow[] {
     const rows: HomeRow[] = [];
-    if (this.folds.get(section.key)) return rows;
+    if (this.saved(section.key) === 'closed') return rows;
     for (const block of section.blocks) {
-      const open = !block.drilldown && (this.folds.get(block.key) ?? block.open);
+      const choice = homeSelection(block, this.saved(block.key), this.maxCount, this.shortCount, this.plan);
+      const open = choice.mode !== 'closed';
       if (block.kind !== 'pinned') {
         const heading = this.blockTitle(block, open);
         const previous = rows[rows.length - 1]?.heading;
@@ -168,11 +195,16 @@ export struct YuyuHomePage {
           previous.joinBelow = true;
           heading.joinAbove = true;
         }
-        rows.push({ key: block.key, block, heading });
+        rows.push({ key: block.key, block, heading, mode: choice.mode });
       }
       if (open) {
-        for (const line of block.lines) {
+        for (const line of choice.visible) {
           rows.push({ key: JSON.stringify([block.key, line.key]), block, line, card: this.card(block, line) });
+        }
+        if (choice.canShorten) {
+          const w = homeWords(this.language);
+          rows.push({ key: 'size:' + block.key, block, mode: choice.mode,
+            shorten: choice.mode === 'short' ? w.more : w.less });
         }
       }
     }
@@ -180,14 +212,20 @@ export struct YuyuHomePage {
   }
 
   private rowKey(row: HomeRow): string {
-    return row.key + JSON.stringify([row.heading, row.card, row.block.reading, row.block.host.connection,
+    return row.key + JSON.stringify([row.heading, row.card, row.mode, row.shorten, row.block.reading, row.block.host.connection,
       row.line?.session?.id, row.line?.node?.task?.id]);
   }
 
   update(): void {
     this.view = homeView(this.input);
     const lanes: HomeLane[] = [];
+    const next = new Map<string, string[]>();
     for (const section of this.view.sections) {
+      for (const block of section.blocks) {
+        const orderKey = block.key + '/' + (block.project?.project?.sessionSort ?? 'activity');
+        retainHomeOrder(block, this.lastOrder.get(orderKey) ?? []);
+        next.set(orderKey, block.lines.map((line: HomeLine): string => line.key));
+      }
       const heading = this.sectionTitle(section);
       const key = JSON.stringify([section.key, heading, section.state, section.hidden, section.host?.signal,
         section.host?.connectionReason, section.reading, this.language]);
@@ -196,21 +234,24 @@ export struct YuyuHomePage {
       rows.replace(this.rows(section));
       lanes.push({ key, section, heading, rows });
     }
+    this.lastOrder = next;
     this.lanes = lanes;
   }
 
   private headerTap(section: HomeSection): void {
-    this.folds.set(section.key, !this.folds.get(section.key));
-    this.update();
+    this.setMode(section.key, this.saved(section.key) === 'closed' ? 'full' : 'closed');
   }
 
-  private headingTap(block: HomeBlock): void {
+  private headingTap(block: HomeBlock, mode: HomeMode): void {
     if (block.drilldown) {
       this.onOpenProjectList(block.host.id, block.project?.project?.path ?? null);
       return;
     }
-    this.folds.set(block.key, !(this.folds.get(block.key) ?? block.open));
-    this.update();
+    this.setMode(block.key, mode === 'closed' ? 'full' : 'closed');
+  }
+
+  private toggle(row: HomeRow): void {
+    this.setMode(row.block.key, row.mode === 'short' ? 'full' : 'short');
   }
 
   private add(block: HomeBlock): void {
@@ -238,8 +279,11 @@ export struct YuyuHomePage {
   private Item($$: HomeItemArg) {
     if ($$.row.heading) {
       YuyuHomeHeading({ data: $$.row.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        isDark: this.isDark, reduceMotion: this.reduceMotion, onTap: (): void => this.headingTap($$.row.block),
+        isDark: this.isDark, reduceMotion: this.reduceMotion, onTap: (): void => this.headingTap($$.row.block, $$.row.mode ?? 'closed'),
         onAdd: (): void => this.add($$.row.block) });
+    } else if ($$.row.shorten) {
+      YuyuHomeShorten({ label: $$.row.shorten, shortened: $$.row.mode === 'short',
+        palette: this.palette, textSizeIndex: this.textSizeIndex, onTap: (): void => this.toggle($$.row) });
     } else if ($$.row.card && $$.row.line) {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
         language: this.language, isDark: this.isDark, reduceMotion: this.reduceMotion,

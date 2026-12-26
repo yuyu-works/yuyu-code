@@ -120,3 +120,34 @@ test('empty and populated Home in both languages and text extremes, on the same 
     }
   }
 });
+
+test('short, closed and full are independent for identical paths on different computers', () => {
+  const modes = new Map([['project:a//code', 'short'], ['project:b//code', 'closed']]);
+  const saved = [];
+  const page = makePage({
+    input: input({ hosts: [host('a'), host('b')], readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })),
+      projectsByHost: { a: [project], b: [project] },
+      sessions: ['a', 'b'].flatMap(id => [1, 2, 3].map(n => session(id, id + n))) }),
+    onReadMode: key => modes.get(key), onWriteMode: (key, mode) => { saved.push([key, mode]); modes.set(key, mode); },
+    plan: ({ items }) => ({ full: items.map(i => i.id), short: [items[0].id], canShorten: true }),
+  });
+  assert.match(textOn(page), /a1/);
+  assert.doesNotMatch(textOn(page), /a2|b1/);
+  controls(page).find(c => c.label.includes('chevron-down') && !c.label.includes('Computer') &&
+    !c.label.includes('Code')).press();
+  assert.match(textOn(page), /a2/);
+  controls(page).find(c => c.label.includes('Code')).press();
+  assert.doesNotMatch(textOn(page), /a1/);
+  controls(page).filter(c => c.label.includes('Code')).at(-1).press();
+  assert.match(textOn(page), /b2/);
+  assert.deepEqual(saved, [['project:a//code', 'full'], ['project:a//code', 'closed'], ['project:b//code', 'full']]);
+});
+
+test('live messages keep ties still, including the default chat, but attention rises', () => {
+  const current = model.homeView(input({ sessions: [
+    session('a', 'first'), session('a', 'last', { updatedAt: now + 1 }),
+    session('a', 'wait', { phase: 'needs_you' }),
+  ] })).sections[0].blocks[0];
+  model.retainHomeOrder(current, ['a/first', 'a/wait', 'a/last']);
+  assert.deepEqual(current.lines.map(l => l.title), ['wait', 'first', 'last']);
+});
