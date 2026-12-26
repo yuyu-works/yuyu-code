@@ -5,12 +5,12 @@ import test from 'node:test';
 import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hasNoDeviceAuth } from '../main/ets/state/SecurityLockModel.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as protocol from '../main/ets/state/TerminalProtocol.ts';
 import { parseMobileDeviceWireEvent } from '../main/ets/state/MobileDeviceProtocol.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets', kit);
+const { deviceDisconnectLabel, SurfaceTabPill } = load('components/LiveSurfaceParts.ets', kit);
 const info = (id, projectPath = '/p') => protocol.parseTerminalInfoFull({ id, projectPath, title: id });
 
 function surfaces(options = {}) {
@@ -34,6 +34,7 @@ function surfaces(options = {}) {
   const { SurfacesPage } = load('pages/SurfacesPage.ets', {
     ...kit, ...protocol, ...prefs, hasNoDeviceAuth, terminalPageText, ...load('theme/TerminalDevicesStrings.ets'),
     securityLock, emptySecuritySnapshot: () => security, parseMobileDeviceWireEvent, deviceDisconnectLabel,
+    SurfaceTabPill, ListScroller: class { scrollToIndex(index) { options.scrolled?.push(index); } },
     formatLiveCopy: (t, k, v) => t.replace('{' + k + '}', v),
   });
   const store = {
@@ -67,6 +68,117 @@ function surfaces(options = {}) {
   return { page, kept, created, guards, listed, deviceCalls, toasts, prompts, security, closed: () => closed,
     reconnect: () => connection('h'), event: (type, data) => tell('h', { type, raw: { type, ...data } }) };
 }
+
+test('only new background output marks a terminal, once, until selected or removed', async t => {
+  const view = surfaces({ list: () => [info('first'), info('second')] });
+  const { page, event } = view;
+  t.after(() => page.aboutToDisappear());
+  await tick();
+  event('terminal.data', { id: 'first', data: 'shown' });
+  event('terminal.replay', { id: 'second', replay: 'history' });
+  event('terminal.data', { id: 'second', data: '' });
+  assert.doesNotMatch(textOn(page), /new output/i);
+  event('terminal.data', { id: 'second', data: 'activity' });
+  event('terminal.data', { id: 'second', data: 'more' });
+  assert.match(textOn(page), /second New output/);
+  page.language = 'zh-CN';
+  const tab = controls(page).find(c => c.label.includes('second 有新输出'));
+  tab.press();
+  assert.equal(page.selectedId, 'second');
+  assert.doesNotMatch(textOn(page), /有新输出/);
+  event('terminal.data', { id: 'first', data: 'again' });
+  assert.match(textOn(page), /first 有新输出/);
+  event('terminal.removed', { id: 'first' });
+  event('terminal.info', { info: info('first') });
+  assert.doesNotMatch(textOn(page), /有新输出/);
+  event('terminal.data', { id: 'first', data: 'again' });
+  event('terminal', { allowed: false });
+  await page.reloadAll(false);
+  assert.doesNotMatch(textOn(page), /有新输出/);
+});
+
+test('the tab strip follows the selected terminal, a device and a newly created terminal', async t => {
+  const scrolled = [];
+  const view = surfaces({ session: 'h/s', project: '/p', scrolled,
+    list: () => Array.from({ length: 12 }, (_, i) => info('tab' + i)) });
+  const { page } = view;
+  t.after(() => page.aboutToDisappear());
+  await tick();
+  const follow = async index => {
+    textOn(page);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(scrolled.at(-1), index);
+  };
+  controls(page).find(c => c.label.endsWith('tab11')).press();
+  await follow(11);
+  page.devices = [{ sessionId: 's', id: 'tab11', name: 'Phone', state: 'online' }];
+  page.store.listMobileDevicesFull = async () => page.devices;
+  controls(page).find(c => c.label.endsWith('Phone')).press();
+  await follow(12);
+  view.event('terminal.data', { id: 'tab11', data: 'unseen' });
+  assert.match(textOn(page), /tab11 New output/);
+  controls(page).find(c => c.label.endsWith('tab0')).press();
+  await follow(0);
+  await page.createNewTerminal();
+  assert.equal(page.selectedId, 'new');
+  await follow(12);
+});
+
+test('canvas taps ask for the exact printed link before opening it, even in a session sheet', () => {
+  const alerts = [], opened = [], toasts = [];
+  const context = { showAlertDialog: options => alerts.push(options), getHostContext: () => ({}) };
+  const { TerminalPage } = load('pages/TerminalPage.ets', {
+    ...kit, ...protocol, ...load('theme/TerminalDevicesStrings.ets'), terminalPageText,
+    formatLiveCopy: (t, k, v) => t.replace('{' + k + '}', v),
+    openGuardedExternalLink: (_ctx, url, language, options) => opened.push({ url, language, options }),
+  });
+  const page = Object.assign(new TerminalPage.struct(), {
+    hostId: 'host', terminalId: 'term', palette: {}, embedded: true, language: 'zh-CN',
+    store: { showToast: msg => toasts.push(msg) }, getUIContext: () => context,
+    locked: false, loading: false, canvasReady: true, replayed: true, fontSize: 18,
+    info: { ...info('term'), control: { kind: 'agent' } },
+  });
+  const url = 'https://example.org/app?a=1&b=2';
+  page.emulator.resize(20, 8);
+  page.emulator.feed(' '.repeat(13) + url + '\r\n' + 'line\r\n'.repeat(6));
+  page.scrollOffset = 2;
+  const click = all(page, 'Canvas')[0].onClick[0];
+  const point = { x: 8 + 3.5 * page.cellWidth(), y: 6 + 2.5 * page.cellHeight() };
+  click(point);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].title, '打开这个链接？');
+  assert.equal(alerts[0].message, url);
+  assert.equal(page.tapGuardOpen, false);
+  alerts[0].primaryButton.action();
+  alerts[0].secondaryButton.action();
+  assert.equal(opened.length, 0);
+  click(point);
+  page.emulator.reset();
+  page.emulator.feed('https://different.example/');
+  alerts[1].secondaryButton.action();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].url, url);
+  assert.equal(opened[0].language, 'zh-CN');
+  opened[0].options.onOpenFailed();
+  assert.deepEqual(toasts, [terminalPageText('zh-CN').linkOpenFailed]);
+  click({ x: 7, y: 7 });
+  assert.equal(page.tapGuardOpen, true, 'a non-link tap still offers take over');
+  page.tapGuardOpen = false;
+  page.language = 'en';
+  click({ x: 9, y: 7 });
+  assert.equal(alerts[2].title, 'Open this link?');
+  page.locked = true;
+  page.onLockChanged();
+  click({ x: 9, y: 7 });
+  assert.equal(alerts.length, 3);
+  alerts[2].secondaryButton.action();
+  assert.equal(opened.length, 1);
+  page.locked = false;
+  click({ x: 9, y: 7 });
+  page.aboutToDisappear();
+  alerts[3].secondaryButton.action();
+  assert.equal(opened.length, 1);
+});
 
 test('computer terminals skip devices, omit projectPath and create once despite a stale empty list', async () => {
   const late = Promise.withResolvers();

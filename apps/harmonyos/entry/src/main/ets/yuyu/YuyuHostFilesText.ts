@@ -1,5 +1,18 @@
 export interface HostFilesCopy {
   hostManageFiles: string;
+  hostDownloading: string;
+  hostMissing: string;
+  hostFileChanged: string;
+  hostReadBusy: string;
+  hostReadTimeout: string;
+  hostReadOffline: string;
+  hostReadUnsupported: string;
+  hostLocalWrite: string;
+  hostShareFailed: string;
+  hostSaveFailed: string;
+  hostNewSession: string;
+  hostChanged: string;
+  hostProjectFailed: string;
   hostIncomplete: string;
   hostUnconfirmed: string;
   hostSaveUnconfirmed: string;
@@ -39,6 +52,19 @@ export interface HostFilesCopy {
 
 const EN: HostFilesCopy = {
   hostManageFiles: 'Files',
+  hostDownloading: 'Downloading',
+  hostMissing: 'The file no longer exists. Refresh the folder.',
+  hostFileChanged: 'The file changed during download. Refresh and try again.',
+  hostReadBusy: 'The computer is busy transferring files. Try again later.',
+  hostReadTimeout: 'The download timed out. Check the connection and try again.',
+  hostReadOffline: 'The computer is offline. Reconnect and try again.',
+  hostReadUnsupported: 'Update the computer app to download this file.',
+  hostLocalWrite: 'Couldn’t create a temporary copy. Check available storage.',
+  hostShareFailed: 'Couldn’t open the share sheet. Try saving the file instead.',
+  hostSaveFailed: 'Couldn’t save the file. Check the destination and available storage.',
+  hostNewSession: 'New session here',
+  hostChanged: 'Check the current account and computer, then try again.',
+  hostProjectFailed: 'Couldn’t open this folder as a project.',
   hostIncomplete: 'Download incomplete. The partial file was discarded.',
   hostUnconfirmed: 'It’s unclear whether the computer finished. Check the folder after reconnecting before trying again.',
   hostLocalDraft: 'Local draft (read only)',
@@ -78,6 +104,19 @@ const EN: HostFilesCopy = {
 
 const ZH: HostFilesCopy = {
   hostManageFiles: '文件',
+  hostDownloading: '正在下载',
+  hostMissing: '文件已不存在，请刷新文件夹。',
+  hostFileChanged: '下载期间文件有变动，请刷新后重试。',
+  hostReadBusy: '电脑正在传输其他文件，请稍后重试。',
+  hostReadTimeout: '下载超时，请检查连接后重试。',
+  hostReadOffline: '电脑已离线，请重新连接后再试。',
+  hostReadUnsupported: '请更新电脑端后再下载这个文件。',
+  hostLocalWrite: '无法写入临时文件，请检查本机剩余空间。',
+  hostShareFailed: '无法打开分享面板，可尝试保存到本机。',
+  hostSaveFailed: '文件保存失败，请检查保存位置和剩余空间。',
+  hostNewSession: '在这台电脑上新建会话',
+  hostChanged: '请确认当前账号和电脑后再试。',
+  hostProjectFailed: '无法将这个文件夹作为项目打开。',
   hostIncomplete: '文件没下完，已丢弃不完整的文件。',
   hostUnconfirmed: '不知道电脑做没做完。重新连上后，请先检查这个文件夹，再决定是否重试。',
   hostLocalDraft: '本地草稿（只读）',
@@ -117,4 +156,24 @@ const ZH: HostFilesCopy = {
 
 export function hostFilesCopy(language: string): HostFilesCopy {
   return language.toLowerCase().startsWith('zh') ? ZH : EN;
+}
+
+export function fileExportError(language: string, error: string): string {
+  const words = hostFilesCopy(language);
+  switch (error) {
+    case 'hostChanged': return words.hostChanged;
+    case 'forbidden': return words.hostForbidden;
+    case 'offline': return words.hostReadOffline;
+    case 'not_found': return words.hostMissing;
+    case 'busy': return words.hostReadBusy;
+    case 'timeout': return words.hostReadTimeout;
+    case 'unknown_method':
+    case 'method_not_found': return words.hostReadUnsupported;
+    case 'fileChanged': return words.hostFileChanged;
+    case 'localWrite': return words.hostLocalWrite;
+    case 'shareFailed': return words.hostShareFailed;
+    case 'saveFailed': return words.hostSaveFailed;
+    case 'incomplete': return words.hostIncomplete;
+    default: return words.hostFailed;
+  }
 }

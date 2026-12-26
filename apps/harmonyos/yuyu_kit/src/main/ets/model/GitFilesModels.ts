@@ -1,5 +1,7 @@
 // 1:1 port of Kettu for iOS GitTypes.swift + GitSteps.swift + FileTypes.swift / desktop files tree helpers.
 
+import type { HighlightSpan } from './ArchivedSessionsModel';
+
 export interface GitHubRepoSlug {
   owner: string;
   repo: string;
@@ -558,6 +560,7 @@ export function isLazyIgnoredFolder(
 
 export interface FileTreeRow {
   ignored?: boolean;
+  matchRanges?: EditorFindMatch[];
   path: string;
   name: string;
   folder: boolean;
@@ -629,6 +632,75 @@ function isHiddenPath(relPath: string): boolean {
   return false;
 }
 
+interface RankedPath {
+  path: string;
+  score: number;
+  positions: number[];
+}
+
+// U+0130 lowercases to two code units. Keep offsets in the original UTF-16 text.
+function foldPath(text: string): string {
+  return text.replace(/İ/g, 'I').toLowerCase().replace(/ς/g, 'σ');
+}
+
+// Like the iPhone path filter, scan forward to the first complete match and
+// backward to tighten it. Keep only the best rows while scanning large trees.
+function rankFilePaths(paths: string[], query: string, limit: number): RankedPath[] {
+  const letters = Array.from(foldPath(query.replace(/\s+/g, '')));
+  const positions = new Array<number>(letters.length);
+  const best: RankedPath[] = [];
+  for (const path of paths) {
+    const lower = foldPath(path);
+    let at = 0;
+    for (const letter of letters) {
+      at = lower.indexOf(letter, at);
+      if (at < 0) break;
+      at += letter.length;
+    }
+    if (at < 0) continue;
+    const nameStart = path.lastIndexOf('/') + 1;
+    let score = -path.length / 1000;
+    for (let i = letters.length - 1; i >= 0; i--) {
+      const end = at;
+      at = lower.lastIndexOf(letters[i], at - letters[i].length);
+      positions[i] = at;
+      score += 1;
+      if (i + 1 < letters.length && at + letters[i].length === end) score += 5;
+      if (at === 0 || '/-_. '.includes(path[at - 1])) score += 4;
+      if (at >= nameStart) score += 2;
+    }
+    let low = 0;
+    let high = best.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const other = best[mid];
+      if (score > other.score || (score === other.score && path < other.path)) high = mid;
+      else low = mid + 1;
+    }
+    if (low >= limit) continue;
+    best.splice(low, 0, { path, score, positions: positions.slice() });
+    if (best.length > limit) best.pop();
+  }
+  return best;
+}
+
+/** Split a whole search line or a displayed part of a path at its match boundaries. */
+export function fileMatchSpans(text: string, matches: EditorFindMatch[], offset: number = 0): HighlightSpan[] {
+  const spans: HighlightSpan[] = [];
+  let cursor = 0;
+  for (const range of matches) {
+    const start = range.start - offset;
+    if (start < 0 || start >= text.length) continue;
+    if (start > cursor) spans.push({ text: text.slice(cursor, start), matched: false });
+    cursor = start + range.length;
+    const last = spans[spans.length - 1];
+    if (last?.matched) last.text += text.slice(start, cursor);
+    else spans.push({ text: text.slice(start, cursor), matched: true });
+  }
+  if (cursor < text.length) spans.push({ text: text.slice(cursor), matched: false });
+  return spans;
+}
+
 /**
  * Builds a flat visible folder-first tree of project files respecting expanded folders,
  * hidden-file filter, changes-only filter, and optional fuzzy name query.
@@ -668,21 +740,23 @@ export function buildFileTreeRows(
     for (const row of rows) row.ignored = !normal.has(row.path);
     return rows;
   }
-  const q = filterQuery.trim().toLowerCase();
+  const q = filterQuery.trim();
   const filtered: string[] = [];
   for (let i = 0; i < paths.length; i++) {
     const p = paths[i].replace(/\\/g, '/');
     if (!showHidden && isHiddenPath(p)) continue;
     if (changesOnly && !changesByPath.has(p)) continue;
-    if (q.length > 0 && !p.toLowerCase().includes(q)) continue;
     filtered.push(p);
   }
   if (q.length > 0) {
     // Flat match list when searching
-    return filtered.slice(0, 250).map((p: string): FileTreeRow => {
+    return rankFilePaths(filtered, q, 250).map((match: RankedPath): FileTreeRow => {
+      const p = match.path;
       const slash = p.lastIndexOf('/');
       return {
         path: p,
+        matchRanges: match.positions.map((start: number): EditorFindMatch =>
+          ({ start, length: (p.codePointAt(start) ?? 0) > 0xffff ? 2 : 1 })),
         name: slash >= 0 ? p.slice(slash + 1) : p,
         folder: false,
         depth: 0,

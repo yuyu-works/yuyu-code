@@ -37,6 +37,11 @@ export interface VoiceText {
   finishing: string;
   cancel: string;
   finish: string;
+  finishAndSend: string;
+  useSystemOnce: string;
+  settings: string;
+  dismiss: string;
+  systemFailed: string;
   denied: string;
   failed: string;
   network: string;
@@ -86,6 +91,11 @@ const zh: VoiceText = {
   finishing: '正在识别…',
   cancel: '取消',
   finish: '完成',
+  finishAndSend: '结束并发送',
+  useSystemOnce: '本次改用系统识别',
+  settings: '语音设置',
+  dismiss: '关闭',
+  systemFailed: '系统识别暂时不可用。可以在语音设置里配置火山引擎，或用键盘输入。',
   denied: '仍可打字。要使用语音输入，请在系统设置的「隐私与安全 → 权限管理 → 麦克风」中允许鱼鱼 Code 使用麦克风。',
   failed: '无法使用语音输入，请稍后再试或打字输入。',
   network: '无法连接火山引擎，请检查网络后重试。',
@@ -135,6 +145,11 @@ const en: VoiceText = {
   finishing: 'Transcribing…',
   cancel: 'Cancel',
   finish: 'Done',
+  finishAndSend: 'Finish and send',
+  useSystemOnce: 'Use system recognition',
+  settings: 'Voice settings',
+  dismiss: 'Dismiss',
+  systemFailed: 'System speech recognition is unavailable right now. Set up Volcengine in Voice settings or type instead.',
   denied: 'You can still type. To dictate, allow Yuyu Code in Settings → Privacy & security → Permission manager → Microphone.',
   failed: 'Voice input is unavailable. Try again later or type instead.',
   network: 'Couldn’t reach Volcengine. Check your network connection and try again.',

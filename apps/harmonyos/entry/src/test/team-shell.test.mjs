@@ -489,3 +489,35 @@ test('The lock screen covers every page (28)', async () => {
   press(page, '查看邀请');
   assert.deepEqual(pressed, [['preview-input', text]]);
 });
+
+test('phone and tablet workbenches open this session’s plugin settings and plugin shelf', async () => {
+  for (const screen of [PHONE, TABLET]) {
+    let panel, settings, market;
+    const { page, store, pick, says, count } = await mainPage({
+      screen, before: ({ pages }) => {
+        pages.parts.SessionWorkbenchSheet = pages.parts.SessionWorkbenchPane = props => { panel = props; };
+        pages.parts.HostPluginsSettingsPage = props => { settings = props; };
+        pages.parts.SearchMarketplace = props => { market = props; };
+      },
+    });
+    await pick('Mac mini');
+    store.activeSummary = { hostId: 'macbook', projectPath: '/project' };
+    page.openSessionInStack(SESSION);
+    assert.equal(count('SessionDetailPage'), 1);
+    page.openSessionWorkbench();
+    says();
+    assert.equal(panel.hostId, 'macbook');
+    panel.onOpenPluginSettings('board');
+    says();
+    assert.equal(page.phoneWorkbenchOpen, false);
+    assert.equal(settings.hostId, 'macbook');
+    assert.equal(settings.pluginId, 'board');
+    settings.onBack();
+    if (screen === PHONE) page.openSessionWorkbench();
+    says();
+    panel.onOpenMarketplace();
+    says();
+    assert.equal(page.phoneWorkbenchOpen, false);
+    assert.deepEqual([market.hostId, market.initialSpace, market.initialCategory], ['macbook', 'discover', 'plugin']);
+  }
+});
