@@ -6,7 +6,11 @@
 // - Git worktree directory
 // - Usage alerts, Cloud features, Workflows toggles
 
-import type { HostSettings, HostSettingsPatch, IdleReleaseState, LightAgentChoice, RichAgentStatus } from '@yuyu/kit';
+import type {
+  ConfigChoice, HostLightModelConfig, HostSettings, HostSettingsPatch, IdleReleaseState, LightAgentChoice,
+  RichAgentStatus, SessionConfig,
+} from '@yuyu/kit';
+import type { AgentStartOptions } from '../state/BotProtocol';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -40,6 +44,10 @@ export struct HostGeneralSettingsPage {
   @State worktreeEdited: boolean = false;
   @State idleState: IdleReleaseState | null = null;
   @State lightAgents: LightAgentChoice[] = [];
+  @State lightRead: 'loading' | 'ready' | 'failed' = 'loading';
+  @State pinning: boolean = false;
+  @State lightAgentId: string = '';
+  @State savingLight: boolean = false;
   @State saving: boolean = false;
 
   @State changing: boolean = false;
@@ -65,6 +73,9 @@ export struct HostGeneralSettingsPage {
     this.worktreeDirDraft = '';
     this.shellEdited = false;
     this.worktreeEdited = false;
+    this.lightAgents = [];
+    this.pinning = false;
+    this.lightAgentId = '';
     void this.load(true);
   }
 
@@ -80,13 +91,62 @@ export struct HostGeneralSettingsPage {
     const st = this.settings();
     this.fresh = st !== undefined && st !== before;
     if (st !== undefined) this.syncPaths(st);
+    if (this.fresh) void this.loadLightChoices();
     if (!initial) return;
     void this.store.fetchIdleRelease(this.hostId).then((idle?: IdleReleaseState): void => {
       if (idle !== undefined) this.idleState = idle;
     }).catch((): void => {});
-    void this.store.fetchHostLightAgents(this.hostId).then((list: LightAgentChoice[]): void => {
+  }
+
+  private async loadLightChoices(): Promise<void> {
+    const visit = this.visit;
+    const id = this.hostId;
+    this.lightRead = 'loading';
+    try {
+      const list = await this.store.fetchHostLightAgents(id);
+      if (visit !== this.visit || id !== this.hostId) return;
+      const ready = list.length === 0 || await this.store.refreshAgentOptions(id);
+      if (visit !== this.visit || id !== this.hostId) return;
       this.lightAgents = list;
-    }).catch((): void => {});
+      this.lightRead = ready ? 'ready' : 'failed';
+    } catch {
+      if (visit === this.visit && id === this.hostId) this.lightRead = 'failed';
+    }
+  }
+
+  private lightMode(): string {
+    return this.pinning ? 'pinned' : this.settings()?.general.lightModel?.mode ?? 'small';
+  }
+
+  private selectedLightAgent(): string {
+    return this.lightAgentId || this.settings()?.general.lightModel?.agentId || '';
+  }
+
+  private lightModels(): ConfigChoice[] {
+    const id = this.selectedLightAgent();
+    if (!this.lightAgents.some((agent: LightAgentChoice): boolean => agent.agentId === id)) return [];
+    const agent = (this.store.agentOptionsByHost[this.hostId] ?? [])
+      .find((row: AgentStartOptions): boolean => row.agentId === id);
+    const option = agent?.config.find((row: SessionConfig): boolean => row.category === 'model');
+    return option?.choices.filter((item: ConfigChoice): boolean => item.value.trim().length > 0) ?? [];
+  }
+
+  private async saveLight(value: HostLightModelConfig): Promise<void> {
+    if (!this.canChange() || this.savingLight) return;
+    const visit = this.visit;
+    this.savingLight = true;
+    try {
+      await this.store.updateHostSettingsPatch(this.hostId, { general: { lightModel: value } });
+      if (visit !== this.visit) return;
+      this.pinning = false;
+      this.lightAgentId = '';
+    } catch (err) {
+      if (visit === this.visit) {
+        showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
+      }
+    } finally {
+      this.savingLight = false;
+    }
   }
 
   private settings(): HostSettings | undefined {
@@ -272,6 +332,75 @@ export struct HostGeneralSettingsPage {
     return zh ? '定期从远程仓库获取更新。' : 'Check remote repositories periodically for changes.';
   }
 
+  @Builder
+  private LightButton(label: string, selected: () => boolean, choose: () => void) {
+    Button(label)
+      .height(32).padding({ left: 12, right: 12 }).borderRadius(16)
+      .fontSize(scaledFont(13, this.store.textSizeIndex))
+      .fontColor(selected() ? '#FFFFFF' : this.palette.ink2)
+      .backgroundColor(selected() ? this.palette.control : this.palette.card)
+      .enabled(this.canChange() && !this.savingLight).onClick(choose);
+  }
+
+  @Builder
+  private LightPicker() {
+    Column({ space: 8 }) {
+      Text(hostAdminStrings(this.strings.language).generalLightModel)
+        .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+        .fontColor(this.palette.ink3).padding({ left: 4 });
+      Scroll() {
+        Row({ space: 8 }) {
+          this.LightButton(this.strings.language === 'zh-CN' ? '小模型' : 'Small model',
+            (): boolean => this.lightMode() === 'small', (): void => { void this.saveLight({ mode: 'small' }); });
+          this.LightButton(this.strings.language === 'zh-CN' ? '跟会话一样' : 'Same as session',
+            (): boolean => this.lightMode() === 'session', (): void => { void this.saveLight({ mode: 'session' }); });
+          this.LightButton(this.strings.language === 'zh-CN' ? '固定模型' : 'Pinned model',
+            (): boolean => this.lightMode() === 'pinned', (): void => { this.pinning = true; });
+        }
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+      if (this.lightMode() === 'pinned' && this.fresh) {
+        if (this.lightRead === 'loading') {
+          Text(hostAdminStrings(this.strings.language).loading).fontColor(this.palette.ink3);
+        } else if (this.lightRead === 'failed') {
+          Row({ space: 8 }) {
+            Text(this.strings.language === 'zh-CN' ? '未能读取模型' : 'Could not load models')
+              .fontColor(this.palette.ink2);
+            Button(hostAdminStrings(this.strings.language).retry)
+              .onClick((): void => { if (this.lightRead === 'failed') void this.loadLightChoices(); });
+          }
+        } else if (this.lightAgents.length === 0) {
+          Text(this.strings.language === 'zh-CN' ? '没有可用的智能体' : 'No agents available')
+            .fontColor(this.palette.ink3);
+        } else {
+          Scroll() {
+            Row({ space: 8 }) {
+              ForEach(this.lightAgents, (agent: LightAgentChoice) => {
+                this.LightButton(agent.name, (): boolean => agent.agentId === this.selectedLightAgent(),
+                  (): void => { this.lightAgentId = agent.agentId; });
+              }, (agent: LightAgentChoice): string => agent.agentId + ':' + agent.name);
+            }
+          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+          if (this.selectedLightAgent() && this.lightModels().length === 0) {
+            Text(this.strings.language === 'zh-CN' ? '没有可用的模型' : 'No models available')
+              .fontColor(this.palette.ink3);
+          } else {
+            Scroll() {
+              Row({ space: 8 }) {
+                ForEach(this.lightModels(), (model: ConfigChoice) => {
+                  this.LightButton(model.name || model.value, (): boolean =>
+                    this.settings()?.general.lightModel?.agentId === this.selectedLightAgent() &&
+                    this.settings()?.general.lightModel?.model === model.value, (): void => {
+                      void this.saveLight({ mode: 'pinned', agentId: this.selectedLightAgent(), model: model.value });
+                    });
+                }, (model: ConfigChoice): string => this.selectedLightAgent() + ':' + model.value + ':' + model.name);
+              }
+            }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+          }
+        }
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%');
+  }
+
   build() {
     Column() {
       PageTitleBar({
@@ -424,30 +553,8 @@ export struct HostGeneralSettingsPage {
                 .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4 });
             }.alignItems(HorizontalAlign.Start).width('100%');
 
-            // Light model picker if offered
-            if (this.lightAgents.length > 0) {
-              Column({ space: 8 }) {
-                Text(hostAdminStrings(this.strings.language).generalLightModel)
-                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                  .fontColor(this.palette.ink3).padding({ left: 4 });
-                Scroll() {
-                  Row({ space: 8 }) {
-                    ForEach(this.lightAgents, (choice: LightAgentChoice) => {
-                      Button(choice.name)
-                        .height(30).padding({ left: 12, right: 12 }).borderRadius(15)
-                        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                        .fontColor(this.settings()?.general.lightModel?.agent === choice.id ? '#FFFFFF' : this.palette.ink2)
-                        .backgroundColor(this.settings()?.general.lightModel?.agent === choice.id ? this.palette.control : this.palette.card)
-                        .onClick((): void => {
-                          this.save(this.store.updateHostSettingsPatch(this.hostId, {
-                            general: { lightModel: { agent: choice.id, model: choice.models[0] } },
-                          }));
-                        });
-                    }, (choice: LightAgentChoice): string => choice.id);
-                  }
-                }
-                .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
-              }.alignItems(HorizontalAlign.Start).width('100%');
+            if (this.settings()?.general.lightModel !== undefined || this.lightAgents.length > 0) {
+              this.LightPicker();
             }
 
             // Idle session release

@@ -320,7 +320,7 @@ test('a computer that drops the connection to restart as asked did not refuse', 
 Object.assign(parts, load('theme/ProvidersThemesStrings.ets', parts), await import('../main/ets/yuyu/YuyuRoutineText.ts'));
 const { HostGeneralSettingsPage } = load('pages/HostGeneralSettingsPage.ets', parts);
 
-async function computerSettings() {
+async function computerSettings(light) {
   const auth = Promise.withResolvers();
   const lock = { isLocked: false, lockCount: 0, attempts: 0, verifySensitiveAction() {
     this.attempts++;
@@ -333,8 +333,15 @@ async function computerSettings() {
     git: { worktreeRoot: '/trees', backgroundFetch: false, autoFixMaxFailures: 4 } };
   const sent = [];
   const mac = { store, lock, auth, account, settings, sent };
+  if (light) settings.general.lightModel = light.saved;
   const client = new HostSessions('h1', 'Mac', async (raw, _bytes, _receive, canSend) => {
     const { id, method, params } = JSON.parse(raw);
+    if (method === 'agents.lightAgents' || method === 'agents.options') {
+      if (light.fail === method) throw new Error('Timed out');
+      const result = method === 'agents.lightAgents' ? { agents: light.agents } : light.options;
+      client.receive({ type: 'response', id, result });
+      return;
+    }
     if (method === 'settings.setShellPath') {
       sent.push(params);
       if (mac.failShell) throw new Error('Invalid shell');
@@ -374,10 +381,57 @@ async function computerSettings() {
   store.clients.set('h1', client);
   store.loadHostAdminCore = id => store.refreshHostSettings(id);
   store.fetchIdleRelease = async () => undefined;
-  store.fetchHostLightAgents = async () => [];
+  if (!light) store.fetchHostLightAgents = async () => [];
   mac.page = await show(HostGeneralSettingsPage, mac);
   return mac;
 }
+
+function lightChoices() {
+  return {
+    saved: { mode: 'small' },
+    agents: [{ agentId: 'codex', name: 'Codex' }, { agentId: 'claude-code', name: 'Claude' }],
+    options: [
+      { agentId: 'claude-code', config: [{ id: 'model', category: 'model', choices: [{ value: 'a', name: 'A' }] }] },
+      { agentId: 'codex', config: [{ id: 'speed', category: 'other', choices: [{ value: 'bad', name: 'Wrong' }] },
+        { id: 'model', category: 'model', choices: [{ value: 'b', name: 'B' }, { value: 'c', name: 'C' }] }] },
+    ],
+  };
+}
+
+test('lightweight models save all three modes and only pin the chosen agent and model', async () => {
+  const { page, sent } = await computerSettings(lightChoices());
+  assert.deepEqual(page.settings().general.lightModel, { mode: 'small' });
+  await press(page, 'Pinned model');
+  await press(page, 'Claude');
+  assert.ok(controls(page).some(c => c.label === 'A'));
+  await press(page, 'Codex');
+  assert.ok(!controls(page).some(c => ['A', 'Wrong'].includes(c.label)));
+  assert.deepEqual(sent, []);
+  await press(page, 'C');
+  const pinned = { mode: 'pinned', agentId: 'codex', model: 'c' };
+  assert.deepEqual(page.settings().general.lightModel, pinned);
+  await press(page, 'Same as session');
+  assert.deepEqual(page.settings().general.lightModel, { mode: 'session' });
+  await press(page, 'Small model');
+  assert.deepEqual(sent, [pinned, { mode: 'session' }, { mode: 'small' }]
+    .map(lightModel => ({ patch: { general: { lightModel } } })));
+});
+
+test('lightweight models restore the pinned agent and distinguish a failed read from no models', async () => {
+  for (const fail of ['agents.lightAgents', 'agents.options']) {
+    const light = { ...lightChoices(), saved: { mode: 'pinned', agentId: 'codex', model: 'c' }, fail };
+    const { page, sent } = await computerSettings(light);
+    assert.match(textOn(page), /Could not load/);
+    light.fail = undefined;
+    await press(page, copy.retry);
+    assert.ok(controls(page).some(c => c.label === 'C'));
+    assert.deepEqual(sent, []);
+  }
+  const { page } = await computerSettings({ ...lightChoices(), options: [] });
+  await press(page, 'Pinned model');
+  await press(page, 'Codex');
+  assert.match(textOn(page), /No models/);
+});
 
 test('asking each time clears the default agent explicitly and other changes omit it', async () => {
   const { page, settings, sent, store } = await computerSettings();

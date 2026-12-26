@@ -166,7 +166,8 @@ export interface ReportDraft {
 // ---------------------------------------------------------------------------
 
 export interface HostLightModelConfig {
-  agent?: string;
+  mode: 'small' | 'session' | 'pinned';
+  agentId?: string;
   model?: string;
 }
 
@@ -391,7 +392,7 @@ export interface HostSettingsGeneralPatch {
   defaultAgent?: string | null;
   sessionSort?: string;
   showAgentInList?: boolean;
-  lightModel?: HostLightModelConfig | null;
+  lightModel?: HostLightModelConfig;
   promptSuggestions?: boolean;
   sessionTitles?: boolean;
 }
@@ -957,10 +958,8 @@ export interface HarnessUninstallPlan {
 }
 
 export interface LightAgentChoice {
-  id: string;
+  agentId: string;
   name: string;
-  available: boolean;
-  models: string[];
 }
 
 /** Claude Code's own settings that its agent page changes; auto-compact has its own request. */

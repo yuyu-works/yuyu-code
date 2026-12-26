@@ -28,6 +28,7 @@ import type {
   HostNotificationChoices,
   HostNotificationsPatch,
   HostNotificationsState,
+  HostLightModelConfig,
   HostSettings,
   HostSettingsPatch,
   HostUpdateStateKind,
@@ -185,11 +186,20 @@ export function parseHostDetails(raw: unknown): HostDetails | undefined {
 // settings.get / settings.update / settings.changed
 // ---------------------------------------------------------------------------
 
+function lightModel(raw: unknown): HostLightModelConfig | undefined {
+  const value = obj(raw);
+  if (value?.mode === 'small' || value?.mode === 'session') return { mode: value.mode };
+  if (value?.mode !== 'pinned') return undefined;
+  const agentId = str(value.agentId);
+  const model = str(value.model);
+  if (!agentId || !model.trim()) return undefined;
+  return { mode: 'pinned', agentId, model };
+}
+
 export function parseHostSettings(raw: unknown): HostSettings | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
   const gen = obj(o.general) ?? {};
-  const lightObj = obj(gen.lightModel);
   const har = obj(o.harness) ?? {};
   const proxy = obj(o.proxy) ?? {};
   const term = obj(o.terminal) ?? {};
@@ -232,9 +242,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       defaultAgent: str(gen.defaultAgent),
       sessionSort: str(gen.sessionSort),
       showAgentInList: bool(gen.showAgentInList, true),
-      lightModel: lightObj !== undefined
-        ? { agent: optStr(lightObj.agent), model: optStr(lightObj.model) }
-        : undefined,
+      lightModel: lightModel(gen.lightModel),
       strictPermissions: optBool(gen.strictPermissions),
       agentPasswords: optBool(gen.agentPasswords),
       promptSuggestions: optBool(gen.promptSuggestions),

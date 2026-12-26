@@ -6060,23 +6060,24 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
-  async refreshAgentOptions(hostId: string): Promise<void> {
+  async refreshAgentOptions(hostId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) return;
+    if (!client || !this.hostOnline(hostId)) return false;
     const generation = this.hostConnectionGeneration(hostId);
     const changes = new Map<string, AgentStartOptions>();
     this.optionUpdates.set(hostId, changes);
     try {
       const res = await client.call(client.wire.listAgentOptions());
       if (this.clients.get(hostId) !== client || generation !== this.hostConnectionGeneration(hostId) ||
-        this.optionUpdates.get(hostId) !== changes || res.agentStartOptions === undefined) return;
+        this.optionUpdates.get(hostId) !== changes || res.agentStartOptions === undefined) return false;
       const rows = res.agentStartOptions.map((option: AgentStartOptions): AgentStartOptions =>
         changes.get(option.agentId) ?? option);
       changes.forEach((option: AgentStartOptions): void => {
         if (!rows.some((row: AgentStartOptions): boolean => row.agentId === option.agentId)) rows.push(option);
       });
       this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);
-    } catch { /* Older hosts omit agents.options */ }
+      return true;
+    } catch { return false; }
     finally {
       if (this.optionUpdates.get(hostId) === changes) this.optionUpdates.delete(hostId);
     }
