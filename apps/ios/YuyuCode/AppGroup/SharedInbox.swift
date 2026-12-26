@@ -25,16 +25,12 @@ struct SharedNewSession: Identifiable {
   let files: [SharedFile]
 }
 
-/// A share routed to a Bot (including the Personal Agent), either placed in its draft or sent now.
+/// Navigation only. A Bot draft stays with its destination until its composer takes it.
 struct SharedBotShare: Identifiable {
   let id: UUID
   let hostId: String
   let botId: String
-  let botName: String?
   let chatId: String
-  let draft: String
-  let files: [SharedFile]
-  let action: PendingShare.Action
 }
 
 /// A shared picture or file, moved into the app's temporary folder.
@@ -143,40 +139,17 @@ extension AppModel {
           }
           continue
         }
-        // Draft action for a Bot: take immediately and open the Bot's default chat with draft + files.
-        let files: [SharedFile]
-        do {
-          files = zip(try store.take(share, into: folder), share.files).map { SharedFile(url: $0, kind: $1.kind) }
-        } catch {
-          Logger.appGroup.error("Could not take a Bot share: \(error.localizedDescription)")
-          continue
-        }
-        let defaultChat = host.bot(botId)?.defaultChat
-        let chatId = defaultChat?.id ?? "main"
-        if let sessionId = defaultChat?.sessionId, !sessionId.isEmpty {
+        let chat = host.bot(botId)?.defaultChat
+        if let sessionId = chat?.sessionId, !sessionId.isEmpty {
+          guard let files = takeDraftFiles(share, from: store) else { continue }
+          pendingBotDrafts.removeAll { $0.id == share.id }
           host.session(sessionId).addShared(share.text, files: files)
-          if !isOpeningNewSession {
-            shared = .bot(
-              SharedBotShare(
-                id: share.id, hostId: hostId, botId: botId, botName: botName, chatId: chatId,
-                draft: "", files: [], action: .draft))
-          }
         } else {
-          if !files.isEmpty {
-            pendingSharedBotFiles["\(hostId)/\(botId)", default: []].append(contentsOf: files)
-          }
-          if !isOpeningNewSession {
-            let existingDraft: String
-            if case .bot(let prev) = shared, prev.hostId == hostId, prev.botId == botId, !prev.draft.isEmpty {
-              existingDraft = share.text.isEmpty ? prev.draft : "\(prev.draft)\n\n\(share.text)"
-            } else {
-              existingDraft = share.text
-            }
-            shared = .bot(
-              SharedBotShare(
-                id: share.id, hostId: hostId, botId: botId, botName: botName, chatId: chatId,
-                draft: existingDraft, files: pendingSharedBotFiles["\(hostId)/\(botId)"] ?? files, action: .draft))
-          }
+          guard !pendingBotDrafts.contains(where: { $0.id == share.id }) else { continue }
+          pendingBotDrafts.append(share)
+        }
+        if !isOpeningNewSession {
+          shared = .bot(SharedBotShare(id: share.id, hostId: hostId, botId: botId, chatId: chat?.id ?? "main"))
         }
         continue
       }
@@ -290,12 +263,24 @@ extension AppModel {
     return true
   }
 
-  /// Takes any pending shared files waiting for an empty Bot chat composer.
-  func takePendingSharedBotFiles(hostId: String, botId: String) -> [SharedFile] {
-    pendingSharedBotFiles.removeValue(forKey: "\(hostId)/\(botId)") ?? []
+  private func takeDraftFiles(_ share: PendingShare, from store: PendingShareStore) -> [SharedFile]? {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "Shared")
+    guard let urls = try? store.take(share, into: folder) else { return nil }
+    return zip(urls, share.files).map { SharedFile(url: $0, kind: $1.kind) }
   }
 
-  /// Prunes pending shares and staged Bot draft files on sign-out or account switch.
+  func takeBotDrafts(hostId: String, botId: String) -> [(String, [SharedFile])] {
+    guard lock.canProcessShares, let store = PendingShareStore.appGroup else { return [] }
+    var drafts: [(String, [SharedFile])] = []
+    for share in pendingBotDrafts where share.isDraft(forHost: hostId, botId: botId) {
+      guard let files = takeDraftFiles(share, from: store) else { continue }
+      drafts.append((share.text, files))
+      pendingBotDrafts.removeAll { $0.id == share.id }
+    }
+    return drafts
+  }
+
+  /// Prunes pending shares and staged Bot drafts on sign-out or account switch.
   func prunePendingSharesForAccountChange(activeAccountId: String?) {
     if let store = PendingShareStore.appGroup {
       let removed = store.pruneForAccountChange(activeAccountId: activeAccountId)
@@ -305,10 +290,10 @@ extension AppModel {
       guard let activeAccountId, !activeAccountId.isEmpty else { return true }
       return share.accountId != activeAccountId
     }
-    discardPendingSharedBotFiles { _ in true }
+    discardPendingBotDrafts { _ in true }
   }
 
-  /// Prunes pending shares and staged Bot draft files for a removed or forgotten host.
+  /// Prunes pending shares and staged Bot drafts for a removed or forgotten host.
   func prunePendingShares(forHost hostId: String) {
     if let store = PendingShareStore.appGroup {
       let removed = store.pruneForHost(hostId)
@@ -316,10 +301,10 @@ extension AppModel {
     }
     pendingOfflineBotShares.removeAll { $0.destination.hostId == hostId }
     let prefix = "\(hostId)/"
-    discardPendingSharedBotFiles { $0.hasPrefix(prefix) }
+    discardPendingBotDrafts { $0.hasPrefix(prefix) }
   }
 
-  /// Prunes pending shares and staged Bot draft files for a deleted Bot.
+  /// Prunes pending shares and staged Bot drafts for a deleted Bot.
   func prunePendingShares(forHost hostId: String, botId: String) {
     if let store = PendingShareStore.appGroup {
       let removed = store.pruneForBot(hostId: hostId, botId: botId)
@@ -330,7 +315,7 @@ extension AppModel {
       return destHostId == hostId && destBotId == botId
     }
     let key = "\(hostId)/\(botId)"
-    discardPendingSharedBotFiles { $0 == key }
+    discardPendingBotDrafts { $0 == key }
   }
 
   /// Prunes pending Bot shares on `hostId` whose Bot no longer exists after a live Bot list sync.
@@ -344,20 +329,17 @@ extension AppModel {
       return destHostId == hostId && !validBotIds.contains(destBotId)
     }
     let prefix = "\(hostId)/"
-    discardPendingSharedBotFiles { key in
+    discardPendingBotDrafts { key in
       guard key.hasPrefix(prefix) else { return false }
       let botId = String(key.dropFirst(prefix.count))
       return !validBotIds.contains(botId)
     }
   }
 
-  private func discardPendingSharedBotFiles(matching shouldRemove: (String) -> Bool) {
-    let keys = pendingSharedBotFiles.keys.filter(shouldRemove)
-    for key in keys {
-      guard let files = pendingSharedBotFiles.removeValue(forKey: key) else { continue }
-      for file in files {
-        try? FileManager.default.removeItem(at: file.url)
-      }
+  private func discardPendingBotDrafts(matching shouldRemove: (String) -> Bool) {
+    pendingBotDrafts.removeAll { share in
+      guard case .bot(let hostId, let botId, _) = share.destination else { return false }
+      return shouldRemove("\(hostId)/\(botId)")
     }
     if case .bot(let staged) = shared, shouldRemove("\(staged.hostId)/\(staged.botId)") {
       shared = nil

@@ -373,14 +373,7 @@ struct BotChatView: View {
     }
     .onAppear {
       if firstDraftTarget == nil { restoreFirstDraft(for: currentFirstMessageTarget) }
-      let sharedFiles = app.takePendingSharedBotFiles(hostId: host.id, botId: botId)
-      if !sharedFiles.isEmpty {
-        if let sid = resolvedSessionId {
-          host.session(sid).attachments.addShared(sharedFiles)
-        } else {
-          activeFirstAttachments?.addShared(sharedFiles)
-        }
-      }
+      takeSharedDrafts()
       if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
         firstDraft = firstDraft.isEmpty ? draftQuote : "\(draftQuote)\n\n\(firstDraft)"
         let endOffset = (draftQuote as NSString).length
@@ -390,6 +383,8 @@ struct BotChatView: View {
         firstFocused = true
       }
     }
+    .onChange(of: app.pendingBotDrafts) { takeSharedDrafts() }
+    .onChange(of: app.lock.canProcessShares) { takeSharedDrafts() }
     .onChange(of: host.id, initial: true) { oldId, newId in
       if oldId != newId {
         switchToChat(chatId)
@@ -427,6 +422,7 @@ struct BotChatView: View {
     .onChange(of: currentFirstMessageTarget) { _, next in
       firstSendState.syncTarget(to: next)
       moveFirstDraft(to: next)
+      takeSharedDrafts()
     }
     .modifier(FirstDraftKeeper(text: firstDraft, attachments: activeFirstAttachments, keep: keepFirstDraft))
     .task(id: FirstSendCheck(pending: firstPending, connected: host.state.isConnected)) {
@@ -449,6 +445,26 @@ struct BotChatView: View {
     }
     .onChange(of: firstChoosingFiles) { wasOpen, open in
       if wasOpen && !open { firstKeyboard.scheduleReconcileAfterModalDismiss() }
+    }
+  }
+
+  private func takeSharedDrafts() {
+    guard currentFirstMessageTarget.chatId == (bot?.defaultChat?.id ?? "main"),
+      firstDraftTarget == currentFirstMessageTarget, let attachments = activeFirstAttachments
+    else { return }
+    for (text, files) in app.takeBotDrafts(hostId: host.id, botId: botId) {
+      if let sid = resolvedSessionId {
+        host.session(sid).addShared(text, files: files)
+      } else {
+        if !text.isEmpty {
+          firstDraft = firstDraft.isEmpty ? text : "\(firstDraft)\n\n\(text)"
+          firstCaret = (firstDraft as NSString).length
+          firstMoveCaret = firstCaret
+          firstFocused = true
+        }
+        attachments.addShared(files)
+        keepFirstDraft()
+      }
     }
   }
 

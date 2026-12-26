@@ -5,6 +5,23 @@ import Testing
 
 @Suite("App Lock covers sharing")
 struct ShareLockTests {
+  @Test func botDraftsWaitForTheirOwnComposer() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = PendingShareStore(folder: folder)
+    let first = PendingShare(destination: .bot(hostId: "desk", botId: "a"), text: "one", files: [])
+    let second = PendingShare(destination: .bot(hostId: "desk", botId: "b"), text: "two", files: [], action: .draft)
+    try store.add(first, copying: [])
+    try store.add(second, copying: [])
+    let drafts = store.pending()
+    #expect(drafts.filter { $0.isDraft(forHost: "other", botId: "b") }.isEmpty)
+    for share in drafts where share.isDraft(forHost: "desk", botId: "b") {
+      store.remove(share)
+    }
+    #expect(PendingShareStore(folder: folder).pending() == [first])
+    #expect(first.isDraft(forHost: "desk", botId: "a"))
+  }
+
   @Test func retriesOnlyTheReviewedShare() {
     let selected = PendingShare(
       destination: .bot(hostId: "desk", botId: "a"), text: "first", files: [], action: .sendNow,

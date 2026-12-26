@@ -214,8 +214,8 @@ final class AppModel {
   var shared: SharedDestination?
   /// Bot shares queued locally while their destination computer was offline.
   var pendingOfflineBotShares: [PendingShare] = []
-  /// Shared files staged for an empty Bot chat composer until `BotChatView` takes ownership.
-  @ObservationIgnored var pendingSharedBotFiles: [String: [SharedFile]] = [:]
+  /// Still in the inbox until the corresponding Bot composer opens.
+  var pendingBotDrafts: [PendingShare] = []
   /// Bot shares actively reading attachments or calling `bots.sendMain`/`bots.sendChat`.
   @ObservationIgnored var inFlightBotShareIds: Set<UUID> = []
   /// Bot shares currently queued in the per-host serial sender (waiting or in-flight).

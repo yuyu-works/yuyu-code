@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The four tabs, on iPhone and at the foot of the list on iPad: Home, Library, Routines and
 /// Computers. You is pushed from the account's picture and Usage from the ring on Home's bar.
@@ -297,8 +297,7 @@ extension MainView {
           BotChatRoute(
             hostId: share.hostId,
             botId: share.botId,
-            chatId: share.chatId,
-            draftQuote: share.draft.isEmpty ? nil : share.draft
+            chatId: share.chatId
           )
         )
       )

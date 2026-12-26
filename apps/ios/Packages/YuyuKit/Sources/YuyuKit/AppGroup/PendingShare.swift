@@ -96,6 +96,11 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   /// True only when this share is safe to send automatically on reconnect or foreground return.
   public var isAutoRetryable: Bool { effectiveDeliveryStatus == .queued }
 
+  public func isDraft(forHost hostId: String, botId: String) -> Bool {
+    guard case .bot(let host, let bot, _) = destination else { return false }
+    return effectiveAction == .draft && host == hostId && bot == botId
+  }
+
   /// A manual retry applies only to the item and delivery state the person saw.
   public func shouldSend(retrying selected: PendingShare?) -> Bool {
     guard effectiveAction == .sendNow, !isSending else { return false }
