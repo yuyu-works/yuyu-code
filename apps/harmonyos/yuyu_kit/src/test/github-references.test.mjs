@@ -458,3 +458,31 @@ for (const [url, suffix] of [[pull(1), '/files'], [issue(1), '#issuecomment-1'],
     assert.equal(view.activePrUrl, url + '?view=first');
   });
 }
+
+test('Changes asks for confirmation on a GitLab merge request and its external CI run', () => {
+  const external = [];
+  const { FullPullRequestSheet } = surfaces(external);
+  const url = 'https://gitlab.com/a/b/-/merge_requests/3';
+  const check = 'https://ci.example.org/build/42';
+  const pr = { ...found(3).issue, url, head: 'topic', base: 'dev',
+    checks: { state: 'pending', runs: [{ name: 'build', url: check, outcome: 'pending' }] } };
+  const sheet = open(FullPullRequestSheet, { pr, palette: {}, language: 'en' });
+  controls(sheet).find(c => c.label === 'Open on GitHub')?.press();
+  controls(sheet).find(c => c.label.includes('build')).press();
+  assert.deepEqual(external, [url, check]);
+});
+
+test('a message PR keeps external CI out of link confirmation', async (t) => {
+  const external = [];
+  const { GitHubReferenceSheet } = surfaces(external);
+  const { refs } = await page(() => ({ ...found(4).issue, url: pull(4), head: 'topic', base: 'dev',
+    checks: { state: 'pending', runs: [{ name: 'build', url: 'https://ci.example.org/build/42', outcome: 'pending' }] } }));
+  t.after(() => refs.dispose());
+  const sheet = open(GitHubReferenceSheet, { references: refs, url: pull(4), palette: {}, language: 'en' });
+  t.after(() => sheet.aboutToDisappear());
+  await drain();
+  controls(sheet).find(c => c.label.includes('build')).press();
+  assert.deepEqual(external, []);
+  controls(sheet).find(c => c.label === 'Open on GitHub').press();
+  assert.deepEqual(external, [pull(4)]);
+});

@@ -806,7 +806,9 @@ export struct FullPullRequestSheet {
   }
 
   private openUrl(): string {
-    const ref = parseGitHubReference(this.referenceUrl ?? this.pr.url);
+    // Only message references are GitHub-specific. Changes also shows GitLab merge requests.
+    if (this.referenceUrl === null) return this.pr.url;
+    const ref = parseGitHubReference(this.referenceUrl);
     return ref && ref.key === parseGitHubReference(this.pr.url)?.key ? ref.href : '';
   }
 
@@ -886,7 +888,9 @@ export struct FullPullRequestSheet {
                 }
                 .width('100%').padding(10).borderRadius(10).backgroundColor(this.palette.subtle)
                 .onClick((): void => {
-                  if (run.url && /^https:\/\/(?:www\.)?github\.com\//.test(run.url)) askLinkConfirmation(run.url);
+                  if (run.url && (this.referenceUrl === null || /^https:\/\/(?:www\.)?github\.com\//.test(run.url))) {
+                    askLinkConfirmation(run.url);
+                  }
                 });
               }, (run: GitCheckRun, idx: number): string =>
                 JSON.stringify([String(idx), run.name, run.outcome, run.url ?? '']));
