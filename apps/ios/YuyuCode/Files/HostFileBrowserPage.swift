@@ -129,6 +129,7 @@ struct HostFileBrowserPage: View {
           Task { await reload() }
         }
       }
+      .progressViewStyle(.dots)
     }
     .alert("New folder", isPresented: $newFolderPrompt) {
       TextField("Folder name", text: $newFolderName)

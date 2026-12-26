@@ -171,6 +171,8 @@ private struct PopHost: ViewModifier {
           .ignoresSafeArea()
       }
     }
+    // Drawers and sheets presented by the window do not inherit its progress style.
+    .progressViewStyle(.dots)
   }
 
   private func card(in window: CGRect) -> some View {
