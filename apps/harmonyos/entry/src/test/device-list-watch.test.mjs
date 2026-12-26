@@ -229,6 +229,7 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
   const { deviceDisconnectLabel, formatLiveCopy } = load('components/LiveSurfaceParts.ets', kit);
   const parts = {
     deviceDisconnectLabel, formatLiveCopy,
+    ListScroller: class { scrollToIndex() {} },
     ...kit, ...load('theme/TerminalDevicesStrings.ets'), deviceOpenMatches, parseMobileDeviceWireEvent, parseTerminalWireEvent: () => null,
     ...await import('../main/ets/yuyu/YuyuDeviceText.ts'),
     ...await import('../main/ets/yuyu/YuyuProjectToolsText.ts'),

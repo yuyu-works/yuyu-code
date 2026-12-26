@@ -5,12 +5,12 @@ import test from 'node:test';
 import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hasNoDeviceAuth } from '../main/ets/state/SecurityLockModel.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as protocol from '../main/ets/state/TerminalProtocol.ts';
 import { parseMobileDeviceWireEvent } from '../main/ets/state/MobileDeviceProtocol.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets', kit);
+const { deviceDisconnectLabel, SurfaceTabPill } = load('components/LiveSurfaceParts.ets', kit);
 const info = (id, projectPath = '/p') => protocol.parseTerminalInfoFull({ id, projectPath, title: id });
 
 function surfaces(options = {}) {
@@ -34,6 +34,7 @@ function surfaces(options = {}) {
   const { SurfacesPage } = load('pages/SurfacesPage.ets', {
     ...kit, ...protocol, ...prefs, hasNoDeviceAuth, terminalPageText, ...load('theme/TerminalDevicesStrings.ets'),
     securityLock, emptySecuritySnapshot: () => security, parseMobileDeviceWireEvent, deviceDisconnectLabel,
+    SurfaceTabPill, ListScroller: class { scrollToIndex(index) { options.scrolled?.push(index); } },
     formatLiveCopy: (t, k, v) => t.replace('{' + k + '}', v),
   });
   const store = {
@@ -67,6 +68,61 @@ function surfaces(options = {}) {
   return { page, kept, created, guards, listed, deviceCalls, toasts, prompts, security, closed: () => closed,
     reconnect: () => connection('h'), event: (type, data) => tell('h', { type, raw: { type, ...data } }) };
 }
+
+test('only new background output marks a terminal, once, until selected or removed', async t => {
+  const view = surfaces({ list: () => [info('first'), info('second')] });
+  const { page, event } = view;
+  t.after(() => page.aboutToDisappear());
+  await tick();
+  event('terminal.data', { id: 'first', data: 'shown' });
+  event('terminal.replay', { id: 'second', replay: 'history' });
+  event('terminal.data', { id: 'second', data: '' });
+  assert.doesNotMatch(textOn(page), /new output/i);
+  event('terminal.data', { id: 'second', data: 'activity' });
+  event('terminal.data', { id: 'second', data: 'more' });
+  assert.match(textOn(page), /second New output/);
+  page.language = 'zh-CN';
+  const tab = controls(page).find(c => c.label.includes('second 有新输出'));
+  tab.press();
+  assert.equal(page.selectedId, 'second');
+  assert.doesNotMatch(textOn(page), /有新输出/);
+  event('terminal.data', { id: 'first', data: 'again' });
+  assert.match(textOn(page), /first 有新输出/);
+  event('terminal.removed', { id: 'first' });
+  event('terminal.info', { info: info('first') });
+  assert.doesNotMatch(textOn(page), /有新输出/);
+  event('terminal.data', { id: 'first', data: 'again' });
+  event('terminal', { allowed: false });
+  await page.reloadAll(false);
+  assert.doesNotMatch(textOn(page), /有新输出/);
+});
+
+test('the tab strip follows the selected terminal, a device and a newly created terminal', async t => {
+  const scrolled = [];
+  const view = surfaces({ session: 'h/s', project: '/p', scrolled,
+    list: () => Array.from({ length: 12 }, (_, i) => info('tab' + i)) });
+  const { page } = view;
+  t.after(() => page.aboutToDisappear());
+  await tick();
+  const follow = async index => {
+    textOn(page);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(scrolled.at(-1), index);
+  };
+  controls(page).find(c => c.label.endsWith('tab11')).press();
+  await follow(11);
+  page.devices = [{ sessionId: 's', id: 'tab11', name: 'Phone', state: 'online' }];
+  page.store.listMobileDevicesFull = async () => page.devices;
+  controls(page).find(c => c.label.endsWith('Phone')).press();
+  await follow(12);
+  view.event('terminal.data', { id: 'tab11', data: 'unseen' });
+  assert.match(textOn(page), /tab11 New output/);
+  controls(page).find(c => c.label.endsWith('tab0')).press();
+  await follow(0);
+  await page.createNewTerminal();
+  assert.equal(page.selectedId, 'new');
+  await follow(12);
+});
 
 test('computer terminals skip devices, omit projectPath and create once despite a stale empty list', async () => {
   const late = Promise.withResolvers();
