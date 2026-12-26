@@ -38,6 +38,7 @@ import {
 import { TurnDots } from '../components/TurnDots';
 import { DeviceViewerPage } from './DeviceViewerPage';
 import { TerminalPage } from './TerminalPage';
+import { backSteps } from '../state/BackSteps';
 import { BackArrow } from '../components/BackStep';
 
 export type SurfacesFocusHint = 'auto' | 'terminal' | 'device';
@@ -857,9 +858,18 @@ export struct SurfacesPage {
         .width('100%')
         .backgroundColor(this.palette.desk);
       }
-      Column().width(0).height(0).bindSheet($$this.addSheetOpen, this.AddSurfaceSheet, { height: SheetSize.MEDIUM, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.renameSheetOpen, this.RenameSheet, { height: SheetSize.FIT_CONTENT, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.killConfirmOpen, this.KillConfirmSheet, { height: SheetSize.FIT_CONTENT, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.addSheetOpen, this.AddSurfaceSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.MEDIUM, showClose: false,
+      });
+      Column().width(0).height(0).bindSheet($$this.renameSheetOpen, this.RenameSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.FIT_CONTENT, showClose: false,
+      });
+      Column().width(0).height(0).bindSheet($$this.killConfirmOpen, this.KillConfirmSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.FIT_CONTENT, showClose: false,
+      });
     }
     .width('100%')
     .height('100%')
