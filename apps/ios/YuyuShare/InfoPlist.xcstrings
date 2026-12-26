@@ -18,6 +18,23 @@
           }
         }
       }
+    },
+    "NSFaceIDUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yuyu Code uses Face ID to confirm your identity before sharing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享前，鱼鱼 Code 会用 Face ID 确认是你本人。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
