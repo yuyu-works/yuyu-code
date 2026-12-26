@@ -1046,10 +1046,9 @@ describe('a message the agent does not take into a turn that waits for a command
   /** Has the next message wait in the queue until it is sent into the turn by itself. */
   const queued = async (h: Host, send: () => Promise<{ itemId: string | null }>) => {
     const live = h.inside.live.get(CHAT)!
-    const waiting = live.thread.session.waitingBackground
     live.thread.session.waitingBackground = false
     const { itemId } = await send()
-    live.thread.session.waitingBackground = waiting
+    live.thread.session.waitingBackground = true
     return () => h.sessions.steer(CHAT, itemId!)
   }
   /** Has what is sent into the turn answered only as these are called, in turn. */
@@ -1079,8 +1078,11 @@ describe('a message the agent does not take into a turn that waits for a command
       told[0]!('promptRequired')
       await sent
       h.agent.steers = null
-      if (how === 'from the queue') await (await queued(h, () => h.type('Ship it')))()
-      else await h.type('Ship it')
+      const { itemId } = await h.type('Ship it')
+      if (how === 'from the queue') {
+        expect(itemId).toBeTruthy()
+        await h.sessions.steer(CHAT, itemId!)
+      }
       await settled()
       expect(whose(h)).toEqual(theirs)
       expect(h.inside.live.get(CHAT)!.thread.session.waitingBackground).toBe(false)
