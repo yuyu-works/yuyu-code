@@ -12,9 +12,8 @@ import {
   SHIP_KIT,
 } from '../../agent-host/plugins/sync-fixture'
 import { encodeSyncItemId } from '@shared/config-sync'
-import { decryptSyncJson, encryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
-import { gatewayBackend, removeDevices } from './test-devices'
+import { removeDevices } from './test-devices'
 import { pluginComputer } from './test-plugins'
 
 afterEach(removeDevices)
@@ -196,6 +195,28 @@ describe('a computer whose list lacks a plugin', () => {
     expect(b.removed).toEqual([id])
   })
 
+  it('removes a mixed-case GitHub plugin on both computers without a conflict', async () => {
+    const url = 'https://github.com/Example/Review-Kit'
+    const gateway = new FakeSyncGateway()
+    const repos = pluginRepos()
+    const a = await pluginComputer(gateway, repos, 'dev-a')
+    const b = await pluginComputer(gateway, repos, 'dev-b', a)
+    const { id } = await a.host().install(url)
+    const settle = async () => {
+      for (const { sync } of [a, b, a, b]) {
+        expect(await sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+      }
+    }
+    await settle()
+    expect(await b.names()).toEqual(['review-kit'])
+    expect(gateway.live('acc', 'plugins')).toEqual([encodeSyncItemId(`github:${url}`)])
+    await a.host().plugins.uninstall(id)
+    await settle()
+    for (const each of [a, b]) expect(await each.names()).toEqual([])
+    expect(b.removed).toEqual([id])
+    expect(gateway.live('acc', 'plugins')).toEqual([])
+  })
+
   it('takes away only the one its user uninstalled', async () => {
     const { a, b, id, settle } = await pair()
     await a.host().install(SHIP_KIT)
@@ -229,84 +250,6 @@ describe('a computer whose list lacks a plugin', () => {
     await settle()
     expect(await b.names()).toEqual([])
   })
-})
-
-const ALIAS = 'https://github.com/Example/Review-Kit.git/'
-
-it('syncs settings and removal under one id across GitHub spellings', async () => {
-  const gateway = new FakeSyncGateway()
-  const repos = pluginRepos()
-  const a = await pluginComputer(gateway, repos, 'dev-a')
-  const b = await pluginComputer(gateway, repos, 'dev-b', a)
-  const { id } = await a.host().install(ALIAS)
-  expect((await b.host().install(REVIEW_KIT)).id).toBe(id)
-  const settle = async () => {
-    for (const each of [a, b, a, b]) {
-      expect(await each.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
-    }
-  }
-  await settle()
-  expect(gateway.live('acc', 'plugins')).toEqual([encodeSyncItemId(`github:${REVIEW_KIT}`)])
-  await b.host().plugins.setSetting(id, 'team', 'blue')
-  await settle()
-  expect((await a.host().plugins.list())[0]?.values).toEqual({ team: 'blue' })
-  await a.host().plugins.uninstall(id)
-  await settle()
-  expect(await b.names()).toEqual([])
-  expect(gateway.live('acc', 'plugins')).toEqual([])
-})
-
-it.each([true, false])('recognizes an older spelling with a second entry: %s', async (both) => {
-  const gateway = new FakeSyncGateway()
-  const repos = pluginRepos()
-  const a = await pluginComputer(gateway, repos, 'dev-a')
-  const b = await pluginComputer(gateway, repos, 'dev-b', a)
-  const { id } = await a.host().install(REVIEW_KIT)
-  await a.sync.sync()
-  const { masterKey } = (await a.keys.loadKey('acc'))!
-  const { generation: vaultGeneration, keyId } = gateway.vault('acc')
-  const { schemaVersion, itemId, blob } = gateway.item(
-    'acc',
-    encodeSyncItemId(`github:${REVIEW_KIT}`),
-  )
-  const at = { masterKey, accountId: 'acc', domain: 'plugins', schemaVersion, itemId } as const
-  const sent = decryptSyncJson<{ value: object }>({ ...at, ciphertext: blob })
-  const legacy = `github:${ALIAS}`
-  const params = {
-    domain: 'plugins' as const,
-    itemId: encodeSyncItemId(legacy),
-    schemaVersion,
-    vaultGeneration,
-  }
-  const { ciphertext } = encryptSyncJson({
-    ...at,
-    ...params,
-    payload: {
-      ...sent,
-      itemId: legacy,
-      value: { ...sent.value, id: legacy, source: { kind: 'github', url: ALIAS } },
-    },
-  })
-  const old = gatewayBackend(gateway, 'acc', 'dev-old')
-  const added = await old.put({ ...params, ciphertext, ifNoneMatch: '*', keyId: keyId! })
-  if (!added.ok) throw new Error('Could not store the old entry')
-  if (!both) {
-    const original = gateway.item('acc', itemId)
-    expect(
-      (await old.delete({ ...params, itemId, ifMatch: original.etag, keyId: keyId! })).ok,
-    ).toBe(true)
-  }
-  await b.sync.sync()
-  expect(await b.names()).toEqual(['review-kit'])
-  if (both)
-    expect((await old.delete({ ...params, ifMatch: added.etag, keyId: keyId! })).ok).toBe(true)
-  await b.sync.sync()
-  expect(b.removed).toEqual([])
-  expect(await b.names()).toEqual(['review-kit'])
-  expect(gateway.live('acc', 'plugins')).toHaveLength(1)
-  await b.host().plugins.uninstall(id)
-  await b.sync.sync()
-  expect(gateway.live('acc', 'plugins')).toEqual([])
 })
 
 it('remembers an unsynced uninstall when the rest of the list is lost', async () => {

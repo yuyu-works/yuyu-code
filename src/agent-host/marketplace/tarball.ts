@@ -4,7 +4,6 @@
 
 import { promisify } from 'node:util'
 import { gunzip as gunzipCallback } from 'node:zlib'
-import { DEFAULT_GITHUB_REF, type GithubSource } from '@shared/github-source'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { hostFetch } from '../network'
 import type { HostMessage } from '../i18n'
@@ -14,16 +13,56 @@ import { LocalizedError } from '../localized-error'
 const gunzip = promisify(gunzipCallback)
 
 /** A repository, or one folder in it at a ref, on github.com. */
-export {
-  DEFAULT_GITHUB_REF,
-  githubOriginUrl,
-  githubSource,
-  type GithubSource,
-} from '@shared/github-source'
+export interface GithubSource {
+  owner: string
+  repo: string
+  ref: string | null // null for the default branch
+  path: string // '' for the whole repository
+}
+
+const NAME = /^[A-Za-z0-9_.-]+$/
+
+/**
+ * `https://github.com/<owner>/<repo>`, optionally `/tree/<ref>/<path>`, as a source; null for
+ * anything else. A ref with a slash in it cannot be told from the path, so the first part is the ref.
+ */
+export function githubSource(text: string): GithubSource | null {
+  const url = URL.parse(text.trim())
+  if (!url || url.protocol !== 'https:' || url.hostname !== 'github.com') return null
+  if (url.username || url.password || url.port) return null
+  const parts = url.pathname.split('/').filter((part) => part !== '')
+  const [owner, rawRepo, kind, ref, ...rest] = parts.map((part) => decodeURIComponent(part))
+  const repo = rawRepo?.replace(/\.git$/, '')
+  if (!owner || !repo || !NAME.test(owner) || !NAME.test(repo) || repo === '.' || repo === '..') {
+    return null
+  }
+  if (kind === undefined) return { owner, repo, ref: null, path: '' }
+  if ((kind !== 'tree' && kind !== 'blob') || !ref || !/^[A-Za-z0-9_.\-/]+$/.test(ref)) return null
+  const path = rest.join('/')
+  if (rest.some((part) => part === '..' || part === '.' || part.includes('\\'))) return null
+  // A link to the SKILL.md itself names its folder.
+  return { owner, repo, ref, path: kind === 'blob' ? rest.slice(0, -1).join('/') : path }
+}
+
+/** Ref queried when a GitHub URL does not name a branch, tag or commit. */
+export const DEFAULT_GITHUB_REF = 'HEAD'
 
 export function tarballUrl(source: GithubSource): string {
   const ref = source.ref ?? DEFAULT_GITHUB_REF
   return `https://codeload.github.com/${source.owner}/${source.repo}/tar.gz/${ref.split('/').map(encodeURIComponent).join('/')}`
+}
+
+/** Canonical GitHub URL preserving any explicit ref and resolved subfolder for future updates. */
+export function githubOriginUrl(source: GithubSource, folder: string = source.path): string {
+  const base = `https://github.com/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}`
+  const cleanFolder = folder
+    .split('/')
+    .filter((part) => part !== '')
+    .map(encodeURIComponent)
+    .join('/')
+  if (!source.ref && !cleanFolder) return base
+  const ref = encodeURIComponent(source.ref ?? DEFAULT_GITHUB_REF)
+  return cleanFolder ? `${base}/tree/${ref}/${cleanFolder}` : `${base}/tree/${ref}`
 }
 
 /** What GitHub says of a branch's commit: the one it is at, or nothing. */

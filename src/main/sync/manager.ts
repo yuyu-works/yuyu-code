@@ -89,7 +89,7 @@ import {
   syncKeyId,
   type SyncKeyStore,
 } from './crypto'
-import { isSameRevision, lostPlugins, mayStillExist, wasUninstalled } from './deletions'
+import { lostPlugins, mayStillExist, wasUninstalled } from './deletions'
 import {
   clearPendingApply,
   notePendingApply,
@@ -97,7 +97,6 @@ import {
   waitingForDownload,
   type PendingApply,
 } from './pending-apply'
-import { matchPluginIds, otherPluginEntry, pluginAt } from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -982,7 +981,6 @@ function exportedItem(
   domain: CollectionDomain,
   itemId: string,
 ): unknown {
-  if (domain === 'plugins') return pluginAt(exported.plugins, itemId)
   const items = exported[domain] as Record<string, unknown>
   return Object.hasOwn(items, itemId) ? items[itemId] : undefined
 }
@@ -1047,6 +1045,19 @@ function valueHere({ exported }: LocalRead, name: string): unknown {
 
 function checksumOf(value: unknown): string | null {
   return value === undefined ? null : computeSyncChecksum(value)
+}
+
+function bareEtag(etag: string | null): string | null {
+  return etag === null ? null : etag.replace(/^W\//, '').replace(/^"|"$/g, '')
+}
+
+/** Whether `known` already stands for what the cloud lists. */
+function isSameRevision(
+  known: { etag: string | null; revision: number },
+  meta: SyncRemoteItemMeta,
+): boolean {
+  if (known.revision !== meta.revision) return false
+  return meta.deleted === true || bareEtag(known.etag) === bareEtag(meta.etag)
 }
 
 /** Whether this computer has seen later revisions than the vault now has: it lost some. */
@@ -3262,7 +3273,6 @@ export class ConfigSyncManager {
     this.checkLive()
     if (raw.optional?.botOwner?.hostId) this.localHostId = raw.optional.botOwner.hostId
     const exported = exportPortableWorkspace(raw, this.providerOptions)
-    matchPluginIds(exported, state.items)
     const settings = (raw.settings ?? {}) as Record<string, unknown>
     const unset = new Set([...(raw.unsetSettings ?? []), ...(state.retaken ?? [])])
     // An account of this computer alone is chosen for these, which says nothing about the others.
@@ -4158,10 +4168,6 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const existing = state.items[key]
     const localValue = exportedItem(local.exported, domain, itemId)
-    if (domain === 'plugins' && otherPluginEntry(itemId, state.items)) {
-      delete state.items[key]
-      return 'merged'
-    }
     if (domain === 'secrets') delete state.localProviderKeys?.[itemId]
     if (domain === 'optional') delete state.legacyProviderHeaders?.[itemId]
     if (SINGLETON_ITEM_IDS.has(itemId)) {

@@ -12,7 +12,6 @@ import {
   type HostSyncPluginItem,
 } from '@shared/config-sync-bridge'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
-import { canonicalPluginId, stablePluginSyncId } from '@shared/plugin-sync-id'
 import { settingTravels } from '@shared/plugin-settings'
 import {
   checkSetting,
@@ -29,6 +28,7 @@ import { ProgramNeeded } from './program-shelf'
 import type { PluginsDeps } from './service'
 import { keepValue } from './setting-targets'
 import type { PluginAccessDigests, PluginRecord, PluginsFile } from './store'
+import { stablePluginSyncId } from './uninstalled'
 
 /** 递归检测插件解包目录是否包含原生二进制文件（跳过符号链接）。 */
 async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolean> {
@@ -151,7 +151,7 @@ export class PluginSync<Fetched extends FetchedPlugin> {
         (candidate) =>
           !candidate.development &&
           candidate.source.kind !== 'local' &&
-          stablePluginSyncId(candidate.source) === canonicalPluginId(item.id),
+          stablePluginSyncId(candidate.source) === item.id,
       )
 
     if (record) {
@@ -241,7 +241,7 @@ export class PluginSync<Fetched extends FetchedPlugin> {
       (candidate) =>
         !candidate.development &&
         candidate.source.kind !== 'local' &&
-        stablePluginSyncId(candidate.source) === canonicalPluginId(stableId),
+        stablePluginSyncId(candidate.source) === stableId,
     )
     if (!target) return { removed: false }
     try {
