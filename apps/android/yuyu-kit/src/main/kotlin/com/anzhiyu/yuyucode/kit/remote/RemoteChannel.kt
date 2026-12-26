@@ -280,6 +280,8 @@ class RemoteChannel private constructor(
         val handshakeMs: Long? = null,
         val sentAccount: String? = null,
     ) {
+        var intentionalClose = false
+        var relaySinceMs: Long? = null
         val rdSession = Any()
         val preparations = mutableMapOf<String, RdPreparation>()
         /** The desktops whose node somebody is being asked about, which the host has not heard of yet. */
@@ -1330,6 +1332,7 @@ class RemoteChannel private constructor(
                 standby = null
             }
             if (onKettuRelay(session?.reach)) {
+                session?.intentionalClose = true
                 closeSessionTransport = session?.transport
             } else if (standby == null && session?.reach?.isRelay == false) {
                 rejoinStandby = true
@@ -1380,6 +1383,7 @@ class RemoteChannel private constructor(
             val currentSession = session
             if (currentSession != null) {
                 if (hostBelongsElsewhere || (mustDropOfficial && onKettuRelay(currentSession.reach))) {
+                    currentSession.intentionalClose = true
                     closeSessionTransport = currentSession.transport
                 } else if (closedOfficialStandby && standby == null && !currentSession.reach.isRelay) {
                     rejoinStandby = true
@@ -1715,6 +1719,7 @@ class RemoteChannel private constructor(
                         if (active.handshakeMs != null) {
                             times.sample(active.reach.pathKey, active.handshakeMs.toDouble())
                         }
+                        if (onKettuRelay(active.reach)) active.relaySinceMs = nowMonotonicMs()
                         session = active
                         sentAccount = active.sentAccount
                         connectionId += 1
@@ -1781,6 +1786,8 @@ class RemoteChannel private constructor(
 
                     val ending = serveLoop()
                     synchronized(lock) { cancelComparisonLocked() }
+                    // The ten-minute mark can fall between the last pong and this end.
+                    confirmRelayStability()
                     // Before commit, a lost connection ends this attempt. Replaying an
                     // attach or rollback on a new session could affect another approval.
                     synchronized(lock) {
@@ -1824,8 +1831,11 @@ class RemoteChannel private constructor(
                     // Record unexpected drops immediately (including on RelayRegionService) so
                     // reconnects and standby fallbacks skip the just-dropped node.
                     if (ending is Ending.Dropped) {
-                        val (dropped, heardMs) = synchronized(lock) { session.takeIf { !stopped } to heardAtMs }
-                        if (dropped != null) failed(dropped.reach, dropped.dialedAtMs, heardMs)
+                        val (dropped, heardMs, unexpected) = synchronized(lock) {
+                            val current = session.takeUnless { stopped }
+                            Triple(current, heardAtMs, current?.intentionalClose == false)
+                        }
+                        if (dropped != null) failed(dropped.reach, dropped.dialedAtMs, heardMs, unexpectedDrop = unexpected)
                     }
 
                     // If a standby connection is ready and the session can resume, promote it immediately.
@@ -2040,14 +2050,19 @@ class RemoteChannel private constructor(
      * Counts a failure of a path, which is then tried after the others for a while, unless this
      * device left its connection. A dial that failed was never heard on.
      */
-    private suspend fun failed(reach: HostReach, dialedMs: Long, heardMs: Long = dialedMs) {
+    private suspend fun failed(
+        reach: HostReach,
+        dialedMs: Long,
+        heardMs: Long = dialedMs,
+        unexpectedDrop: Boolean = false,
+    ) {
         synchronized(lock) {
             if (hasLeftLocked(dialedMs, heardMs)) return
             times.failed(reach.pathKey)
         }
         if (reach is HostReach.Relay) {
             clearRegionCooldownsIfAsked()
-            relay?.regions?.failed(reach.origin)
+            relay?.regions?.failed(reach.origin, unexpected = unexpectedDrop && reach.own != true)
         }
     }
 
@@ -2056,19 +2071,19 @@ class RemoteChannel private constructor(
      * device left meanwhile. The region service counts an official relay's dials for the day, and
      * its failures with them.
      */
-    private fun relayDialed(origin: String, attempt: RelayAttempt, isOfficial: Boolean, dialedMs: Long) {
+    private fun relayDialed(origin: String, attempt: RelayAttempt, isOfficial: Boolean, dialedMs: Long): Job? {
         val unreachable = attempt == RelayAttempt.UNREACHABLE
         if (unreachable) {
             synchronized(lock) {
-                if (hasLeftLocked(dialedMs)) return
+                if (hasLeftLocked(dialedMs)) return null
                 times.failed("relay $origin")
             }
         }
-        val regions = relay?.regions ?: return
-        if (!isOfficial && !unreachable) return
-        scope.launch {
+        val regions = relay?.regions ?: return null
+        if (!isOfficial && !unreachable) return null
+        return scope.launch {
             if (unreachable) clearRegionCooldownsIfAsked()
-            if (isOfficial) regions.dialed(origin, attempt, official = true) else regions.failed(origin)
+            if (isOfficial) regions.dialed(origin, attempt, official = true) else regions.failed(origin, unexpected = false)
         }
     }
 
@@ -2748,7 +2763,7 @@ class RemoteChannel private constructor(
                             }
                         }
                     }
-                    resolved = sortFallback(regions?.authorized(fallback) ?: fallback)
+                    resolved = sortFallback(regions?.authorized(fallback, comparing = excluding) ?: fallback)
                 }
                 var filtered = if (onlyPicked != null) {
                     resolved.filter { it.origin == onlyPicked && it.isPicked && !it.coolingDown }
@@ -2783,6 +2798,7 @@ class RemoteChannel private constructor(
                 return filtered
             }
 
+            val joinReports = mutableMapOf<String, Job>()
             var dialedMs = nowMonotonicMs()
             val outcome = access.dial(
                 id = hostRelay.id,
@@ -2804,6 +2820,7 @@ class RemoteChannel private constructor(
                 autoStaggerMs = if (isPairing) 0L else access.staggerMs,
                 tierStaggerMs = timing.priorityTierStaggerMs,
                 isCoolingDown = { origin -> synchronized(lock) { times.isCoolingDown("relay $origin") } },
+                comparing = excluding,
                 allowAfterToken = { endpoint ->
                     // A comparison can start with expired grants. Only a live pick can
                     // exclude its peers, after the dial's shared lookup or renewal.
@@ -2818,7 +2835,12 @@ class RemoteChannel private constructor(
                         endpoint.origin == pick
                     }
                 },
-                attempted = { origin, attempt, official -> relayDialed(origin, attempt, official, dialedMs) },
+                attempted = { origin, attempt, official ->
+                    val report = relayDialed(origin, attempt, official, dialedMs)
+                    if (attempt == RelayAttempt.JOINED && report != null) {
+                        synchronized(lock) { joinReports[origin] = report }
+                    }
+                },
             )
             val endpoints = outcome.endpoints
             val result = outcome.result
@@ -2842,6 +2864,9 @@ class RemoteChannel private constructor(
                         )
                     } else {
                         try {
+                            // A drop can follow the welcome immediately. Finish this socket's join
+                            // before handing it off, without waiting for any other dial's reports.
+                            synchronized(lock) { joinReports[result.relay] }?.join()
                             resolveOfficialRelayReach(
                                 origin = result.relay,
                                 main = access.main,
@@ -2856,7 +2881,10 @@ class RemoteChannel private constructor(
                     lateinit var handoff: HandoffTransport
                     handoff = HandoffTransport(
                         RelayTransport(result.socket) {
-                            val dropped = synchronized(lock) { comparison?.discard(handoff) == true }
+                            val dropped = synchronized(lock) {
+                                session?.takeIf { it.transport === handoff }?.intentionalClose = true
+                                comparison?.discard(handoff) == true
+                            }
                             if (dropped) handoff.close()
                             scope.launch { onRegionDrained(result.relay, isOwnJoined, dropped) }
                         },
@@ -4333,6 +4361,20 @@ class RemoteChannel private constructor(
 
     // ==================== 在线消息接收循环 ====================
 
+    /** Only time on the same live session counts, never a comparison or standby dial. */
+    private suspend fun confirmRelayStability() {
+        val (origin, elapsed) = synchronized(lock) {
+            val active = session ?: return
+            val since = active.relaySinceMs ?: return
+            val reach = active.reach as? HostReach.Relay ?: return
+            val duration = nowMonotonicMs() - since
+            if (duration < RelayHistory.STABLE_MS || hasLeftLocked(active.dialedAtMs, heardAtMs)) return
+            active.relaySinceMs = null
+            reach.origin to duration
+        }
+        relay?.regions?.stable(origin, elapsed)
+    }
+
     private suspend fun serveLoop(): Ending {
         while (true) {
             val transport = synchronized(lock) { session?.transport } ?: return Ending.Dropped
@@ -4354,6 +4396,7 @@ class RemoteChannel private constructor(
             var asidesToCloseOnRelayMove: List<AsideConnection> = emptyList()
             var rejoinStandbyOnRelayMove = false
             var pendingStreamDecode: PendingStreamDecode? = null
+            var relayPong = false
             val outcome: Ending? = synchronized(lock) {
                 if (movedTarget != null) return@synchronized Ending.Moved(frame)
                 val active = session
@@ -4564,7 +4607,10 @@ class RemoteChannel private constructor(
                                 pings?.hold()
                                 if (active.version >= KEEPALIVE_VERSION) sendJsonLocked(pongMessage())
                             }
-                            "pong" -> if (!isPadded(value)) pings?.pong(behindOf(value))
+                            "pong" -> if (!isPadded(value)) {
+                                pings?.pong(behindOf(value))
+                                relayPong = active.relaySinceMs != null
+                            }
                             "closing" -> {
                                 val reason = ClosingReason.fromRawValue(value.str("reason"))
                                 val rollback = pairingRollback
@@ -4587,6 +4633,7 @@ class RemoteChannel private constructor(
                     }
                 }
             }
+            if (relayPong) confirmRelayStability()
             if (pendingStreamDecode != null) {
                 val decode = pendingStreamDecode!!
                 val parsed = runCatching {
@@ -4767,7 +4814,7 @@ class RemoteChannel private constructor(
                 giveUpComparisonLocked(barred = true)
                 compareSoonLocked(0L)
             }
-            session?.takeIf { regions.bars(it.reach) }?.transport
+            session?.takeIf { regions.bars(it.reach) }?.also { it.intentionalClose = true }?.transport
         }
         for (probe in probes) probe.close()
         for (kept in toClose) kept.close()
@@ -4782,7 +4829,7 @@ class RemoteChannel private constructor(
             } else null
         }
         if (isOwn) {
-            relay?.regions?.failed(origin)
+            relay?.regions?.failed(origin, unexpected = false)
         } else {
             relay?.regions?.drained(origin)
         }
