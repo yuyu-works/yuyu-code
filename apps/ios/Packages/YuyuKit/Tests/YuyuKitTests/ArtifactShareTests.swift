@@ -50,6 +50,30 @@ import UniformTypeIdentifiers
     }
   }
 
+  @Test func exportsOnlyTheLoadedHTMLFileOfThisOriginAndVersion() async throws {
+    let files = ["index.html", "detail.html", "child.html", "folder/detail page.htm", "image.svg"]
+    let content = canvas(files)
+    func path(_ address: String) -> String? {
+      guard let url = URL(string: address) else { return nil }
+      return ArtifactPrintPlan.webPath(
+        url, scheme: "kettu-artifact", origin: "qa", version: content.version, files: Set(files))
+    }
+    let root = "kettu-artifact://qa/_kettu/v/7/"
+    #expect(path(root) == "index.html")
+    let loaded = try #require(path(root + "detail.html?private=qa#section"))
+    let plan = try await ArtifactPrintPlan.resolve(content, version: 7, manifest: nil, path: loaded)
+    #expect(plan == .web("detail.html"))
+    #expect(path(root + "folder/detail%20page.htm") == "folder/detail page.htm")
+    for invalid in [
+      "https://qa/_kettu/v/7/detail.html", "kettu-artifact://other/_kettu/v/7/detail.html",
+      "kettu-artifact://qa:8080/_kettu/v/7/detail.html", "kettu-artifact://user@qa/_kettu/v/7/detail.html",
+      "kettu-artifact://qa/_kettu/v/6/detail.html", root + "missing.html", root + "image.svg",
+      root + "%2E%2E/detail.html", root + "index.html?page=0.2",
+    ] {
+      #expect(path(invalid) == nil)
+    }
+  }
+
   @Test func preservesLegacyGroupsAndLongPageTail() async throws {
     let html = """
       <body><div data-page="A" data-page-size="360x750"></div>

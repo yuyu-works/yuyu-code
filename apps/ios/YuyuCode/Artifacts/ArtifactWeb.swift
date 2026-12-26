@@ -643,6 +643,10 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
   var printing = false
   var onBlocked: ((URL) -> Void)?
   var onLoaded: (() -> Void)?
+  /// Only the interactive viewer tracks completed top-level HTML navigations for export.
+  var onMainPage: ((URL?) -> Void)?
+  private var pendingPage: WKNavigation?
+  private var receivedHTML = false
   var onStopped: (() -> Void)?
   /// The page itself could not be loaded: its file did not come, or the load was cut off.
   var onFailed: (() -> Void)?
@@ -682,11 +686,11 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
     decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
   ) {
-    if printing, response.isForMainFrame {
+    if response.isForMainFrame {
       // A custom scheme may reach the delegate as a plain URLResponse. Missing files are text/plain.
       let status = (response.response as? HTTPURLResponse)?.statusCode
-      guard response.response.url == home, response.response.mimeType == "text/html", status == nil || status == 200
-      else {
+      receivedHTML = response.response.mimeType == "text/html" && (status == nil || status == 200)
+      if printing && (!receivedHTML || response.response.url != home) {
         onFailed?()
         return decisionHandler(.cancel)
       }
@@ -695,7 +699,20 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     decisionHandler(response.canShowMIMEType ? .allow : .cancel)
   }
 
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onLoaded?() }
+  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    guard let onMainPage else { return }
+    pendingPage = navigation
+    receivedHTML = false
+    onMainPage(nil)
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    if let pendingPage, pendingPage === navigation {
+      self.pendingPage = nil
+      onMainPage?(receivedHTML ? webView.url : nil)
+    }
+    onLoaded?()
+  }
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onStopped?() }
 
   /// Draws `pins` on the page, in the pins script's own world.

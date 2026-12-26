@@ -5,6 +5,21 @@ public enum ArtifactPrintPlan: Sendable, Equatable {
   case web(String)
   case canvas([CanvasPage])
 
+  /// Retain only a version-relative HTML filename. The private origin, query and fragment
+  /// must never become part of the activity item or the path sent to the host.
+  public static func webPath(
+    _ url: URL, scheme: String, origin: String, version: Int, files: Set<String>
+  ) -> String? {
+    guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+      parts.scheme == scheme, parts.percentEncodedHost == origin,
+      parts.user == nil, parts.password == nil, parts.port == nil,
+      let served = ArtifactPaths.served(percentEncodedPath: parts.percentEncodedPath, query: parts.queryItems ?? []),
+      served.version == version, served.page == nil, ArtifactPaths.isHTML(served.path),
+      files.isEmpty ? served.path == ArtifactPaths.entry : files.contains(served.path)
+    else { return nil }
+    return served.path
+  }
+
   @concurrent public static func resolve(
     _ content: ArtifactContent, version: Int, manifest: Data?, path: String = ArtifactPaths.entry,
     only: CanvasPage? = nil

@@ -39,7 +39,11 @@ final class ArtifactViewerModel {
   let handler: ArtifactSchemeHandler
   let initialPlace: ArtifactLink.Place?
   let deliverable: DeliverableArtifactContext?
+  // Keep the requested URL stable across in-page links. Only the finished page can be printed.
   private(set) var pagePath = ArtifactPaths.entry
+  private(set) var exportPath: String?
+  private var webFiles: Set<String> = []
+  @ObservationIgnored private var readID = UUID()
   private(set) var configuration: WKWebViewConfiguration?
   private(set) var summary: ArtifactSummary?
   private(set) var listsRead = false
@@ -70,7 +74,9 @@ final class ArtifactViewerModel {
   var blocked: URL?
   var actionError: String?
   /// Counts reloads, for the web views to load their page again.
-  private(set) var reloads = 0
+  private(set) var reloads = 0 {
+    didSet { exportPath = nil }
+  }
   /// Whether a page is laid out at a desktop's width, as last chosen for it on this device.
   var desktopView: Bool {
     didSet {
@@ -313,29 +319,49 @@ final class ArtifactViewerModel {
     }
   }
 
+  func mainPage(_ url: URL?, version: Int, reload: Int) {
+    guard shown?.kind == .page, shown?.version == version, reloads == reload else { return }
+    exportPath = url.flatMap {
+      ArtifactPrintPlan.webPath(
+        $0, scheme: ArtifactWeb.scheme, origin: handler.origin, version: version, files: webFiles)
+    }
+  }
+
   func read() async {
+    let request = UUID()
+    readID = request
+    let requestedVersion = picked ?? deliverable?.version ?? head
     let scope = deliverableScope
     do {
       let content = try await host.client.readArtifact(
         id,
-        version: picked ?? deliverable?.version ?? head,
+        version: requestedVersion,
         hostId: scope.hostId,
         sessionId: scope.sessionId
       )
+      guard readID == request else { return }
+      guard requestedVersion == nil || content.version == requestedVersion else { throw ArtifactFiles.failure }
       handler.remember(content)
+      let loadedKind = try await kind(of: content)
+      guard readID == request else { return }
+      if shown?.version != content.version || loadedKind != .page { exportPath = nil }
+      webFiles = loadedKind == .page ? Set(content.files.map(\.path)) : []
       if case .file(let path) = initialPlace {
         pagePath = content.has(path) ? path : ArtifactPaths.entry
       }
-      shown = Shown(version: content.version, title: content.title, kind: try await kind(of: content))
+      shown = Shown(version: content.version, title: content.title, kind: loadedKind)
       applyDesktopView()
       announced = max(announced, picked == nil ? content.version : 0)
       layOut()
       failure = nil
     } catch let error as HostRequestError where error.code == "host_offline" {
+      guard readID == request else { return }
       failure = .sourceOffline(error.message.isEmpty ? nil : error.message)
     } catch let error as HostRequestError where error.code == "not_found" {
+      guard readID == request else { return }
       failure = .notFound
     } catch {
+      guard readID == request else { return }
       if let words = host.words(for: error) { failure = .failed(words) }
     }
   }
@@ -931,11 +957,14 @@ struct ArtifactViewer: View {
         ArtifactPage(
           configuration: configuration, origin: model.handler.origin,
           url: model.handler.url(version: shown.version, path: model.pagePath),
-          onBlocked: { model.blocked = $0 }, onStopped: { model.stopped = true }, onScroll: scrolled,
+          onBlocked: { model.blocked = $0 }, onStopped: { model.stopped = true },
+          onMainPage: { [reload = model.reloads] url in
+            model.mainPage(url, version: shown.version, reload: reload)
+          }, onScroll: scrolled,
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
           mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] }
         )
-        .id(model.reloads)
+        .id("\(shown.version)/\(model.reloads)")
         // The page scrolls under the glass bar; the web view keeps its top clear of it.
         .ignoresSafeArea()
       case .document(let markdown):
@@ -1148,14 +1177,14 @@ struct ArtifactViewer: View {
       case .web, .canvas:
         EmptyView()
       }
-      if let request = exportRequest, request.canPrint {
+      if exportRequest?.canPrint == true {
         Button {
-          sharing.export(request)
+          exportPDF()
         } label: {
           Label("Export as PDF…", image: .pdf)
         }
         Button {
-          sharing.export(request, preview: true)
+          exportPDF(preview: true)
         } label: {
           Label { Text("Share preview image", tableName: "Yuyu") } icon: { Image(icon: .image) }
         }
@@ -1191,10 +1220,23 @@ struct ArtifactViewer: View {
 
   private var exportRequest: ArtifactExportRequest? {
     guard let shown = model.shown, shown.kind != .unknownType, shown.kind != .unreadable else { return nil }
+    let path: String
+    if shown.kind == .page {
+      guard let loaded = model.exportPath, !model.stopped, model.failure == nil else { return nil }
+      path = loaded
+    } else {
+      path = model.pagePath
+    }
     let title = model.earlier != nil || model.title.isEmpty ? shown.title : model.title
     return ArtifactExportRequest(
       host: host, id: model.id, version: shown.version, title: title, kind: model.effectiveKind,
-      sourceHostId: model.deliverable?.sourceHostId, sessionId: model.deliverable?.sessionId, path: model.pagePath)
+      sourceHostId: model.deliverable?.sourceHostId, sessionId: model.deliverable?.sessionId, path: path)
+  }
+
+  private func exportPDF(only: CanvasPage? = nil, preview: Bool = false) {
+    guard var request = exportRequest, request.canPrint else { return }
+    request.only = only
+    sharing.export(request, preview: preview)
   }
 
   private func forwardArtifact(format: ArtifactExportFormat) {
@@ -1362,23 +1404,21 @@ struct ArtifactViewer: View {
     {
       MenuButton(title: Text("Export as PDF…")) {
         menuOpen = false
-        sharing.export(request)
+        exportPDF()
       } lead: {
         MenuIcon(.pdf)
       }
       if let page = selectedPNG(summary)?.page {
         MenuButton(title: Text("Export selected frame as PDF…", tableName: "Yuyu")) {
           menuOpen = false
-          var selected = request
-          selected.only = page
-          sharing.export(selected)
+          exportPDF(only: page)
         } lead: {
           MenuIcon(.pdf)
         }
       }
       MenuButton(title: Text("Share preview image", tableName: "Yuyu")) {
         menuOpen = false
-        sharing.export(request, preview: true)
+        exportPDF(preview: true)
       } lead: {
         MenuIcon(.image)
       }
@@ -1886,6 +1926,7 @@ struct ArtifactPage: UIViewRepresentable {
   let url: URL
   let onBlocked: (URL) -> Void
   let onStopped: () -> Void
+  let onMainPage: (URL?) -> Void
   /// How far the page moved down since the last call; up is negative.
   var onScroll: ((CGFloat) -> Void)?
   /// The open comments' pins, while the comments show.
@@ -1930,6 +1971,7 @@ struct ArtifactPage: UIViewRepresentable {
 
   private func load(_ view: WKWebView, _ guardian: ArtifactWebGuard) {
     guardian.home = url
+    guardian.onMainPage = onMainPage
     guardian.onBlocked = onBlocked
     guardian.onStopped = onStopped
     // Once loaded, the page's own ground runs under the glass bar instead of white, and the pins
