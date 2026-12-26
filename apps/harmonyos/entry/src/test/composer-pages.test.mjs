@@ -7,6 +7,7 @@ import { load, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import * as input from '../main/ets/state/ComposerInput.ts';
 import { openApp } from './app-store.mjs';
+import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const strings = { language: 'en' };
@@ -408,4 +409,243 @@ test('legacy drafts use the restored account only when the saved owner matches',
     assert.equal(open(state).read(expected), '');
     assert.equal(open(state).read(second), 'new draft');
   }
+});
+
+// Keep the actual navigation entry across destruction and recreation of the ArkUI page.
+function newSessionRoute({ project, workflow, prompt } = {}) {
+  const disk = new Map();
+  const { store, calls, answers } = openApp(disk, {
+    loadStoredStringPref: (key, fallback) => disk.get(key) ?? fallback,
+    writeAppearancePref: (key, value) => disk.set(key, value),
+    pickAttachments: async () => ['file:///trial.txt'], isImageAttachment: () => false,
+    prepareAttachment: async () => ({ bytes: new Uint8Array(1), mimeType: 'text/plain', thumb: null }),
+  });
+  const projects = [{ path: '/a', name: 'A' }, { path: '/b', name: 'B' }];
+  Object.assign(store, {
+    workflowsLoadedByHost: { h1: true },
+    workflows: ['x', 'y'].map(id => ({ hostId: 'h1', id, approval: 'approved', workflow: {}, problems: [], pins: {} })),
+    availableAgents: async () => [{ id: 'pi' }], listProjects: async () => projects,
+    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+    upsertTask() {}, upsertTaskView() {},
+  });
+  answers['sessions.create'] = { summary: { id: 'new' } };
+  answers['tasks.start'] = { taskView: { summary: { id: 'task' } } };
+  const index = Object.assign(pageWithMethods('Index', ['openNewSession', 'pushRoute', 'newSessionRoutesChanged']), {
+    store, navStack: [], nextRouteId: () => 1, cancelWaitingCard() {}, trialRoutes: new Map(),
+  });
+  index.openNewSession('h1', project, workflow, prompt);
+  const route = index.navStack[0];
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+    ...parts, attachmentsReady, ...load('theme/HomeNewSessionStrings.ets'),
+  });
+  const leave = () => {
+    index.navStack = [];
+    index.newSessionRoutesChanged?.();
+  };
+  const show = async previous => {
+    previous?.aboutToDisappear();
+    const page = Object.assign(new NewSessionPage.struct(), {
+      store, hosts: store.hosts, strings, roleDraft: route.roleDraft,
+      initialHostId: route.hostId, initialProjectPath: route.projectPath ?? '', initialNoProject: !!route.noProject,
+      initialWorkflowId: route.workflowId ?? '', initialPrompt: route.initialPrompt ?? '',
+      getUIContext: () => ({ getHostContext: () => ({}) }),
+      loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {}, defaultAgentIdFor: () => 'pi',
+      effectiveConfig: () => [], hasNoModelSources: () => false, providerArgForStart: () => undefined,
+      onCreated: leave, onCreatedTask: leave, onBack: leave,
+    });
+    page.aboutToAppear();
+    await tick();
+    assert.equal(page.failed, false);
+    return page;
+  };
+  return { store, calls, disk, projects, show, route };
+}
+
+test('new session route sends to the chosen project after a pane rebuild', async () => {
+  const { show, calls } = newSessionRoute({ project: '/a' });
+  const page = await show();
+  assert.equal(page.project()?.path, '/a');
+  await page.chooseProject('/b');
+  const next = await show(page);
+  next.editPrompt('work on B');
+  await next.start();
+  assert.equal(calls.find(c => c.method === 'sessions.create')?.params.projectPath, '/b');
+});
+
+test('new session route remembers no project, a later computer and a project chosen after no project', async () => {
+  const { show, store } = newSessionRoute({ project: null });
+  const page = await show();
+  assert.equal(page.noProject, true);
+  await page.chooseProject('/b');
+  const next = await show(page);
+  assert.equal(next.project()?.path, '/b');
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+  await next.chooseHost('h2', true);
+  await next.chooseProject(null);
+  const last = await show(next);
+  assert.equal(last.hostId, 'h2');
+  assert.equal(last.noProject, true);
+});
+
+test('new session route keeps a replacement workflow and its step overrides without a text draft', async () => {
+  const { show, calls } = newSessionRoute({ workflow: 'x' });
+  const page = await show();
+  assert.equal(page.selectedWorkflow()?.id, 'x');
+  assert.equal(page.chooseWorkflow('y'), true);
+  page.taskPace = 'thorough';
+  page.setStepPin('build', { agentId: 'pi', model: 'large', effort: 'high' });
+  const next = await show(page);
+  assert.equal(next.selectedWorkflow()?.id, 'y');
+  assert.equal(next.taskPace, 'thorough');
+  assert.deepEqual(next.taskPins, { build: { agentId: 'pi', model: 'large', effort: 'high' } });
+  next.editPrompt('run Y');
+  await next.start();
+  const start = calls.find(c => c.method === 'tasks.start');
+  assert.equal(start?.params.workflowId, 'y');
+  assert.deepEqual(start.params.pins, next.taskPins);
+});
+
+test('new session route requires a new choice if the project or workflow has gone', async () => {
+  for (const missing of ['project', 'workflow']) {
+    const { show, store, calls, projects } = newSessionRoute({ project: '/a', workflow: missing === 'workflow' ? 'x' : '' });
+    const page = await show();
+    if (missing === 'project') {
+      await page.chooseProject('/b');
+      projects.pop();
+    } else {
+      page.chooseWorkflow('y');
+      store.workflows.pop();
+    }
+    page.editPrompt('do this');
+    let next = await show(page);
+    await next.start();
+    assert.equal(calls.length, 0, missing);
+    if (missing === 'project') projects.push({ path: '/b', name: 'B' });
+    next = await show(next);
+    await next.start();
+    assert.equal(calls.length, 0, missing);
+    if (missing === 'project') {
+      assert.equal(next.project(), undefined);
+      await next.chooseProject('/a');
+    } else {
+      assert.equal(next.modeTab, 'workflow');
+      assert.equal(next.selectedWorkflow(), undefined);
+      next.chooseWorkflow('x');
+    }
+    await next.start();
+    assert.equal(calls.length, 1, missing);
+  }
+});
+
+test('new session route keeps edits to a starter, including an explicit empty prompt', async () => {
+  const { show } = newSessionRoute({ prompt: 'Try' });
+  const page = await show();
+  assert.equal(page.prompt, 'Try');
+  page.editPrompt('Try the longer version');
+  const next = await show(page);
+  next.editPrompt(next.prompt + '!');
+  assert.equal(next.prompt, 'Try the longer version!');
+  next.editPrompt('');
+  assert.equal((await show(next)).prompt, '');
+});
+
+test('new session route never reads, writes or sends the ordinary draft from a trial', async () => {
+  const { store, disk, show, calls } = newSessionRoute({ prompt: 'Try' });
+  const ordinary = store.newSessionDraftId;
+  const original = { text: 'ordinary', held: [], attachmentHost: 'h1',
+    attachments: [{ id: 'private', type: 'image', name: 'private.png' }] };
+  disk.set(ordinary, structuredClone(original));
+  const access = [];
+  for (const method of ['read', 'write']) {
+    const previous = store.draftStorage[method].bind(store.draftStorage);
+    store.draftStorage[method] = (key, ...args) => {
+      if (key === ordinary) access.push(method);
+      return previous(key, ...args);
+    };
+  }
+  const page = await show();
+  assert.deepEqual(access, []);
+  assert.deepEqual(page.tiles(), []);
+  page.editPrompt('My trial');
+  await page.pickAttachment('files');
+  const next = await show(page);
+  assert.deepEqual(next.tiles().map(tile => tile.name), ['trial.txt']);
+  await next.start();
+  next.aboutToDisappear();
+  await tick();
+  const sent = calls.find(c => c.method === 'sessions.create');
+  assert.match(JSON.stringify(sent?.params.prompt), /My trial/);
+  assert.match(JSON.stringify(sent.params.prompt), /up-1/);
+  assert.deepEqual(access, []);
+  assert.deepEqual(disk.get(ordinary), original);
+  assert.equal([...disk.values()].some(v => v.text === 'My trial'), false);
+});
+
+test('new session route hides the starter and rejects edits on lock or an account switch', async () => {
+  for (const change of ['lock', 'account']) {
+    const { show, store, calls } = newSessionRoute({ prompt: 'Try' });
+    const page = await show();
+    page.editPrompt('private');
+    if (change === 'lock') store.desktopLocked = true;
+    else {
+      store.signedInAccount = 'another';
+      store.selectNewSessionDraft();
+    }
+    const next = await show(page);
+    assert.equal(next.prompt, '');
+    next.editPrompt('later');
+    await next.start();
+    assert.equal(calls.length, 0);
+    assert.equal(next.prompt, '');
+  }
+});
+
+test('new session route releases an unsent trial when going back, including after a failed send', async () => {
+  const { show, calls, store, route } = newSessionRoute({ prompt: 'Try' });
+  const page = await show();
+  await page.pickAttachment('files');
+  const client = store.clients.get('h1');
+  const call = client.call.bind(client);
+  client.call = async req => {
+    if (req.method === 'sessions.create') throw new Error('offline');
+    return call(req);
+  };
+  await page.start();
+  assert.equal(page.failed, true);
+  const next = await show(page);
+  assert.equal(next.prompt, 'Try');
+  assert.deepEqual(next.tiles().map(tile => tile.name), ['trial.txt']);
+  assert.equal(calls.some(c => c.method === 'attachments.remove'), false);
+  next.onBack();
+  next.aboutToDisappear();
+  assert.equal(calls.filter(c => c.method === 'attachments.remove').length, 1);
+  assert.equal(route.roleDraft.trial.text, '');
+  assert.equal(route.roleDraft.trial.box, undefined);
+});
+
+test('new session route starts a trial workflow without clearing matching ordinary text', async () => {
+  const { show, store, calls, disk } = newSessionRoute({ prompt: 'Try' });
+  const key = store.newSessionDraftId;
+  disk.set(key, { text: 'Try', held: [] });
+  const page = await show();
+  page.chooseWorkflow('y');
+  await page.start();
+  assert.equal(calls[0]?.method, 'tasks.start');
+  assert.equal(disk.get(key)?.text, 'Try');
+  assert.equal(store.newSessionText(), 'Try');
+});
+
+test('new session route retires the submitted starter even when a pane rebuilds during send', async () => {
+  const { show, store } = newSessionRoute({ prompt: 'Try' });
+  const reply = Promise.withResolvers();
+  store.clients.get('h1').call = () => reply.promise;
+  const page = await show();
+  const sending = page.start();
+  const rebuilt = await show(page);
+  assert.equal(rebuilt.starting, true);
+  reply.resolve({ summary: { id: 'new' } });
+  await sending;
+  assert.equal(rebuilt.starting, false);
+  assert.equal(rebuilt.prompt, '');
+  assert.equal((await show(rebuilt)).prompt, '');
 });
