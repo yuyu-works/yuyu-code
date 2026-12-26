@@ -45,6 +45,7 @@ import { TurnDots } from './TurnDots';
 @Component
 export struct CommitSheet {
   @ObjectLink store: AppStore;
+  current: () => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop status: GitRepoStatus;
@@ -107,24 +108,27 @@ export struct CommitSheet {
   }
 
   private async submit(andPush: boolean): Promise<void> {
+    if (!this.current()) return;
     const msg = formatCommitMessage(this.summary, this.description);
     if (msg.length === 0 || this.selectedPaths.length === 0 || this.submitting) return;
     this.submitting = true;
     this.errorText = '';
     try {
-      const committed = await this.store.gitCommitChanges(this.hostId, this.projectPath, msg, this.selectedPaths);
+      const committed = await this.store.gitCommitChanges(this.hostId, this.projectPath, msg, this.selectedPaths, this.current);
+      if (!this.current()) return;
       let finalStatus = committed.status;
       if (andPush && this.canPush() && this.status.push !== null) {
         const remote = this.status.push.remote ?? this.status.remote?.name ?? 'origin';
         const branch = this.status.push.branch ?? this.status.head.branch ?? '';
         if (this.status.push.setUpstream === true || this.status.upstream === null) {
-          const pub = await this.store.gitPublishBranch(this.hostId, this.projectPath, remote);
+          const pub = await this.store.gitPublishBranch(this.hostId, this.projectPath, remote, undefined, this.current);
           finalStatus = pub.status;
         } else if (branch.length > 0) {
-          const pushed = await this.store.gitPush(this.hostId, this.projectPath, remote, branch);
+          const pushed = await this.store.gitPush(this.hostId, this.projectPath, remote, branch, undefined, this.current);
           finalStatus = pushed.status;
         }
       }
+      if (!this.current()) return;
       this.store.showToast(this.language === 'zh-CN'
         ? (andPush ? '已提交并推送' : '已提交更改')
         : (andPush ? 'Committed and pushed' : 'Changes committed'));
@@ -315,6 +319,7 @@ export struct CommitSheet {
 @Component
 export struct CreatePullRequestSheet {
   @ObjectLink store: AppStore;
+  current: () => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop status: GitRepoStatus;
@@ -381,6 +386,7 @@ export struct CreatePullRequestSheet {
   }
 
   private async submit(): Promise<void> {
+    if (!this.current()) return;
     const cleanTitle = this.title.trim();
     if (cleanTitle.length === 0 || this.baseBranch.length === 0 || this.submitting) return;
     this.submitting = true;
@@ -391,11 +397,12 @@ export struct CreatePullRequestSheet {
         const remote = this.status.push.remote ?? this.status.remote?.name ?? 'origin';
         const branch = this.status.push.branch ?? this.status.head.branch ?? '';
         if (this.status.push.setUpstream === true || this.status.upstream === null) {
-          await this.store.gitPublishBranch(this.hostId, this.projectPath, remote);
+          await this.store.gitPublishBranch(this.hostId, this.projectPath, remote, undefined, this.current);
         } else if (branch.length > 0) {
-          await this.store.gitPush(this.hostId, this.projectPath, remote, branch);
+          await this.store.gitPush(this.hostId, this.projectPath, remote, branch, undefined, this.current);
         }
       }
+      if (!this.current()) return;
       const created = await this.store.gitCreatePullRequest(
         this.hostId,
         this.projectPath,
@@ -403,7 +410,9 @@ export struct CreatePullRequestSheet {
         this.body,
         this.baseBranch,
         this.draft,
+        this.current,
       );
+      if (!this.current()) return;
       this.store.showToast(this.language === 'zh-CN' ? `已创建 PR #${created.number}` : `Created PR #${created.number}`);
       this.onCreated(created);
     } catch (err) {
@@ -543,6 +552,7 @@ export struct CreatePullRequestSheet {
 @Component
 export struct BranchSheet {
   @ObjectLink store: AppStore;
+  current: () => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop currentBranch: string = '';
@@ -591,11 +601,13 @@ export struct BranchSheet {
   }
 
   private async pickBranch(name: string, create: boolean): Promise<void> {
+    if (!this.current()) return;
     if (this.switching) return;
     this.switching = true;
     this.errorText = '';
     try {
-      const res = await this.store.gitSwitchBranch(this.hostId, this.projectPath, name, create);
+      const res = await this.store.gitSwitchBranch(this.hostId, this.projectPath, name, create, this.current);
+      if (!this.current()) return;
       this.store.showToast(this.language === 'zh-CN' ? `已切换到 ${name}` : `Switched to ${name}`);
       this.onSwitched(res.status);
     } catch (err) {
@@ -713,6 +725,7 @@ export struct BranchSheet {
 @Component
 export struct PublishRepoSheet {
   @ObjectLink store: AppStore;
+  current: () => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop initialName: string = '';
@@ -733,11 +746,13 @@ export struct PublishRepoSheet {
   }
 
   private async publish(visibility: 'private' | 'public'): Promise<void> {
+    if (!this.current()) return;
     if (!isValidGitHubRepoName(this.repoName) || this.submitting) return;
     this.submitting = true;
     this.errorText = '';
     try {
-      const res = await this.store.gitPublishRepo(this.hostId, this.projectPath, this.repoName.trim(), visibility);
+      const res = await this.store.gitPublishRepo(this.hostId, this.projectPath, this.repoName.trim(), visibility, this.current);
+      if (!this.current()) return;
       this.store.showToast(this.language === 'zh-CN' ? '已发布到 GitHub' : 'Published to GitHub');
       this.onPublished(res.status);
     } catch (err) {

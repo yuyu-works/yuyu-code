@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { formatFileCount, yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+import { openApp } from './app-store.mjs';
+import * as protocol from '../main/ets/state/GitFilesProtocol.ts';
 
 const parts = {
+  formatFileCount,
   ...kit, ...load('theme/GitFilesStrings.ets'), scaledFont: size => size, MONO_FONT_FAMILY: 'mono', yuyuUiCopy,
 };
 const { ChangesPage } = load('components/ChangesPage.ets', parts);
@@ -35,6 +38,180 @@ function changes(Page = ChangesPage) {
   const page = open(Page, { hostId: 'mac', projectPath: '/p', store, palette: {}, language: 'en' });
   return { page, env };
 }
+
+function changingProject() {
+  const sheets = load('components/GitSheets.ets', parts);
+  const { ChangesPage: Page } = load('components/ChangesPage.ets', { ...parts, ...sheets });
+  const { page } = changes(Page);
+  const writes = [];
+  const reads = [];
+  Object.assign(page.store, {
+    gitFullStatus: async (host, path) => {
+      reads.push([host, path]);
+      return { ...repo, projectPath: path, changes: { ...repo.changes, unstaged: 2 },
+        remote: { name: 'origin' }, push: { kind: 'remote', remote: 'origin', branch: 'branch' } };
+    },
+    gitChangesDetailed: async (host, path) => [host + path, 'common.txt'].map(path =>
+      ({ path, status: 'modified', insertions: 1, deletions: 0 })),
+    gitDiscardChanges: async (...args) => { writes.push(args); return { status: page.status }; },
+    gitFetch: async (...args) => { writes.push(args); return { status: page.status }; },
+    gitDraftCommitMessage: async () => null,
+  });
+  return { page, reads, writes, sheets };
+}
+
+test('changing computer or project clears the changes and confirmation before reading the next list', async () => {
+  for (const [host, path] of [['other', '/p'], ['mac', '/b'], ['other', '/b']]) {
+    const { page, writes, reads } = changingProject();
+    await page.reloadAll();
+    assert.match(textOn(page), /mac\/p/);
+    const discard = controls(page).filter(c => c.label === 'trash').at(-1).press;
+    const fetch = controls(page).find(c => c.label === parts.gitFilesCopy('en').fetch).press;
+    discard();
+    const confirm = controls(page).find(c => c.label === parts.gitFilesCopy('en').discard).press;
+    page.unticked = ['common.txt'];
+    Object.assign(page, { hostId: host, projectPath: path });
+    assert.doesNotMatch(textOn(page), /mac\/p|common.txt/);
+    assert.deepEqual(page.files, []);
+    assert.equal(page.discardConfirmOpen, false);
+    assert.deepEqual(page.unticked, []);
+    confirm();
+    await tick();
+    assert.deepEqual(reads, [['mac', '/p'], [host, path]]);
+    assert.ok(textOn(page).includes(host + path));
+    discard();
+    fetch();
+    assert.equal(page.discardConfirmOpen, false);
+    assert.deepEqual(writes, []);
+    page.confirmDiscard(['common.txt']);
+    confirm();
+    assert.deepEqual(writes, []);
+    await page.executeDiscard();
+    assert.deepEqual(writes[0].slice(0, 3), [host, path, ['common.txt']]);
+  }
+});
+
+test('a previous visit cannot discard on return, including with an older status response', async () => {
+  const { page, writes } = changingProject();
+  page.store.gitFullStatus = async () => ({ ...repo, projectPath: '' });
+  await page.reloadAll();
+  const oldRow = controls(page).filter(c => c.label === 'trash').at(-1).press;
+  oldRow();
+  const confirm = controls(page).find(c => c.label === parts.gitFilesCopy('en').discard).press;
+  for (const hostId of ['other', 'mac']) {
+    page.hostId = hostId;
+    textOn(page);
+    await tick();
+  }
+  oldRow();
+  assert.equal(page.discardConfirmOpen, false);
+  page.confirmDiscard(['common.txt']);
+  confirm();
+  assert.equal(writes.length, 0);
+  await page.executeDiscard();
+  assert.deepEqual(writes[0].slice(0, 3), ['mac', '/p', ['common.txt']]);
+  page.store.gitFullStatus = async () => ({ ...repo, projectPath: '/elsewhere' });
+  await page.reloadAll();
+  assert.deepEqual(page.files, []);
+  assert.match(textOn(page), /Could not load changes/);
+});
+
+test('a changes read or diff returning after a switch cannot replace the new list', async () => {
+  const { page } = changingProject();
+  await page.reloadAll();
+  textOn(page);
+  const slow = Promise.withResolvers();
+  const read = page.store.gitChangesDetailed;
+  page.store.gitChangesDetailed = (host, path) => host === 'mac' ? slow.promise : read(host, path);
+  const previous = page.reloadAll();
+  await tick();
+  page.hostId = 'other';
+  textOn(page);
+  await tick();
+  slow.resolve([{ path: 'old.txt' }]);
+  await previous;
+  assert.deepEqual(page.files.map(f => f.path), ['other/p', 'common.txt']);
+  const diff = Promise.withResolvers();
+  page.store.gitFileDiff = () => diff.promise;
+  const pending = page.openDiffAt(0);
+  page.projectPath = '/new';
+  textOn(page);
+  await tick();
+  diff.reject(new Error('old diff'));
+  await pending;
+  assert.equal(page.errorText, '');
+  assert.equal(page.busy, false);
+  assert.equal(page.status.projectPath, '/new');
+});
+
+test('a confirmed discard stays with its displayed list through the send queue and receipt', async () => {
+  for (const at of ['confirm', 'queued', 'closed']) {
+    const { page } = changingProject();
+    await page.reloadAll();
+    textOn(page);
+    const wait = Promise.withResolvers();
+    const writes = [];
+    page.store.gitDiscardChanges = async (...args) => { writes.push(args); return wait.promise; };
+    page.confirmDiscard(['common.txt']);
+    if (at === 'confirm') page.projectPath = '/next';
+    const pending = page.executeDiscard();
+    if (at === 'closed') page.aboutToDisappear?.();
+    else { page.projectPath = '/next'; textOn(page); }
+    wait.resolve({ status: repo });
+    await pending;
+    await tick();
+    if (at === 'confirm') assert.equal(writes.length, 0);
+    else assert.equal(writes[0].at(-1)(), false);
+    if (at !== 'closed') assert.equal(page.status.projectPath, '/next');
+  }
+});
+
+test('switching while a commit is pending stops the follow-up push and late sheet result', async () => {
+  const { page, sheets, writes } = changingProject();
+  await page.reloadAll();
+  textOn(page);
+  page.commitSheetOpen = true;
+  const sheet = mountedComponent(page, sheets.CommitSheet);
+  const wait = Promise.withResolvers();
+  page.store.gitCommitChanges = (...args) => { writes.push(args); return wait.promise; };
+  page.store.gitPublishBranch = async (...args) => { writes.push(args); return { status: repo }; };
+  sheet.summary = 'Subject';
+  const pending = sheet.submit(true);
+  page.hostId = 'other';
+  textOn(page);
+  await tick();
+  wait.resolve({ status: repo });
+  await pending;
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].at(-1)(), false);
+  assert.equal(page.commitSheetOpen, false);
+  assert.match(textOn(page), /other\/p/);
+});
+
+test('Git writes carry the original list check to the connection', async () => {
+  const { store } = openApp(new Map(), { ...protocol, parseGitPullRequestFull: value => value });
+  const calls = [];
+  store.hostWriteGuard = () => () => true;
+  store.requestHost = async (...args) => { calls.push(args); return { status: repo }; };
+  let shown = true;
+  const current = () => shown;
+  await store.gitCommitChanges('h1', '/p', 'Message', ['a'], current);
+  await store.gitDiscardChanges('h1', '/p', ['a'], current);
+  await store.gitFetch('h1', '/p', current);
+  await store.gitPull('h1', '/p', current);
+  await store.gitSwitchBranch('h1', '/p', 'next', false, current);
+  await store.gitPush('h1', '/p', 'origin', 'main', undefined, current);
+  await store.gitPublishBranch('h1', '/p', 'origin', undefined, current);
+  await store.gitPublishRepo('h1', '/p', 'project', 'private', current);
+  await store.gitCreatePullRequest('h1', '/p', 'Title', 'Body', 'main', false, current);
+  assert.equal(calls.length, 9);
+  for (const call of calls) assert.equal(call[4](), true, call[1]);
+  shown = false;
+  for (const call of calls) {
+    assert.equal(call[4](), false, call[1]);
+    assert.equal(call[5], 'noReplay');
+  }
+});
 
 test('retry reads changes without fetching a remote, replaying a write or showing a failed read as clean', async () => {
   const { page, env } = changes();
