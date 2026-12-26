@@ -128,7 +128,6 @@ function createMemoryThreadStore() {
 
 interface FakeCodexHooks {
   getEntries: () => ThreadEntry[]
-  onRead?: (target: Pick<SessionTarget, 'apply' | 'context'>) => Promise<void>
   onLoad?: (sessionId: string) => Promise<void>
   onResume?: (sessionId: string) => Promise<void>
   onPrompt?: (sessionId: string, text: string, target: SessionTarget | undefined) => Promise<void>
@@ -178,16 +177,6 @@ function createFakeCodexConnection(hooks: FakeCodexHooks) {
         }
       }
       return { config: codexDefaults() }
-    },
-    async replayHistory(
-      _sessionId: string,
-      _cwd: string,
-      target: Pick<SessionTarget, 'apply' | 'context'>,
-    ) {
-      if (hooks.onRead) return hooks.onRead(target)
-      for (const entry of hooks.getEntries()) {
-        target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
-      }
     },
     async resumeSession(sessionId: string): Promise<SessionSetup> {
       resumeCalls.push(sessionId)
@@ -291,7 +280,6 @@ function makeTurnEntries(turn: number, userText: string, assistantText: string):
 }
 
 function buildManager(options: {
-  agentId?: AgentId
   connection: AgentConnection
   threads: ThreadStore
   outside?: OutsideReader
@@ -313,7 +301,7 @@ function buildManager(options: {
   } as unknown as ScratchFolders
 
   const runtime = {
-    agentId: options.agentId ?? 'codex',
+    agentId: 'codex' as AgentId,
     connection: options.connection,
     init: {
       capabilities: {
@@ -332,17 +320,17 @@ function buildManager(options: {
   }
 
   const agents = {
-    has: (agentId: AgentId) => agentId === runtime.agentId,
+    has: (agentId: AgentId) => agentId === 'codex',
     isDisabled: () => false,
     assertEnabled: () => {},
     name: () => 'Codex',
     status: () => ({
-      id: runtime.agentId,
+      id: 'codex',
       state: 'ready',
       capabilities: runtime.init.capabilities,
       limits: [],
     }),
-    runtime: (agentId: AgentId) => (agentId === runtime.agentId ? runtime : null),
+    runtime: (agentId: AgentId) => (agentId === 'codex' ? runtime : null),
     ensureReady: async () => runtime,
     runningConfig: () => ({ folder: codexHomeDir, chosen: null }),
     environmentConfig: () => codexHomeDir,
@@ -416,191 +404,6 @@ afterEach(async () => {
   for (const mgr of created) mgr.shutdown()
   await Promise.all(created.map((mgr) => mgr.flush()))
   await rm(dir, { recursive: true, force: true })
-})
-
-describe('manual history reload', () => {
-  async function cached(
-    agentId: AgentId,
-    entries: ThreadEntry[],
-    onRead: NonNullable<FakeCodexHooks['onRead']>,
-  ) {
-    const fake = createFakeCodexConnection({ getEntries: () => entries, onRead })
-    const threads = createMemoryThreadStore()
-    const outside: OutsideReader = {
-      lastRequest: async () => null,
-      holder: async () => null,
-      tail: async () => ({ outside: true, uuid: 'same-tail' }),
-    }
-    const options = { agentId, connection: fake.connection, threads: threads.store, outside }
-    const { sessions, file } = buildManager(options)
-    await sessions.load()
-    const { id } = await sessions.importSession({
-      agentId,
-      projectPath: repo,
-      acpSessionId: THREAD_ID,
-    })
-    await sessions.open(id)
-    await sessions.close(id)
-    await sessions.flush()
-    expect((await file.load())?.sessions[0]?.outsideTail).toBe('same-tail')
-    return { sessions, file, id, threads, fake, outside, options }
-  }
-
-  it.each(['codex', 'claude-code'] as const)(
-    'recovers missing %s turns even when the native tail matches',
-    async (agentId) => {
-      const first = makeTurnEntries(1, 'First', 'One')
-      const last = makeTurnEntries(4, 'Last', 'Four')
-      const native = [
-        ...first,
-        ...makeTurnEntries(2, 'Second', 'Two'),
-        ...makeTurnEntries(3, 'Third', 'Three'),
-        ...last,
-      ]
-      const { id, sessions, threads, fake } = await cached(
-        agentId,
-        [...first, ...last],
-        async (t) => {
-          for (const entry of native) {
-            t.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
-          }
-        },
-      )
-      expect((await sessions.open(id)).entries).toHaveLength(4)
-      await sessions.rereadHistory(id)
-      expect((await sessions.open(id)).entries).toEqual(native)
-      expect(threads.stored.get(id)?.entries.map(({ entry }) => entry)).toEqual(native)
-      expect(fake.loadCalls).toHaveLength(1)
-      expect(fake.resumeCalls).toHaveLength(0)
-    },
-  )
-
-  it.each(['empty', 'missing', 'partial'])('keeps the cache on %s history', async (failure) => {
-    const original = makeTurnEntries(1, 'User', 'Answer')
-    const { id, sessions, threads, outside, file } = await cached('codex', original, async (t) => {
-      if (failure === 'empty') return
-      if (failure === 'partial') {
-        const [entry] = makeTurnEntries(2, 'Incomplete', '')
-        t.apply({ patches: [{ op: 'entry.add', entry: entry! }], effects: [] })
-      }
-      throw new Error('History not available')
-    })
-    outside.tail = async () => ({ outside: true, uuid: 'changed' })
-    await expect(sessions.rereadHistory(id)).rejects.toMatchObject({ code: 'unavailable' })
-    await sessions.flush()
-    expect((await file.load())?.sessions[0]?.outsideTail).toBe('same-tail')
-    outside.tail = async () => ({ outside: true, uuid: 'same-tail' })
-    expect((await sessions.open(id)).entries).toEqual(original)
-    expect(threads.stored.get(id)?.entries.map(({ entry }) => entry)).toEqual(original)
-  })
-
-  it('keeps earlier agents, cards and attachments in place across a gap', async () => {
-    const prefix: ThreadEntry[] = [
-      ...makeTurnEntries(0, 'Before', 'Earlier agent'),
-      {
-        kind: 'takeover',
-        id: 'switch',
-        agentId: 'codex',
-        turns: 1,
-        omitted: 0,
-        carried: '',
-        after: 'a-0',
-      },
-    ]
-    const last = makeTurnEntries(2, 'Last', 'Two')
-    const saved: ThreadEntry[] = [
-      ...prefix,
-      {
-        kind: 'user',
-        id: 'local',
-        content: [
-          { type: 'text', text: 'Last' },
-          { type: 'ref', ref: { kind: 'link', name: 'notes', uri: 'file:///notes' } },
-        ],
-      },
-      { kind: 'session_started', id: 'card', sessionId: 'other', after: 'local' },
-      last[1]!,
-    ]
-    const first = makeTurnEntries(1, 'Missing', 'One')
-    const { id, sessions, outside, file } = await cached('codex', saved, async (t) => {
-      for (const entry of [...first, ...last]) {
-        t.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
-      }
-    })
-    outside.tail = async () => ({ outside: true, uuid: 'new-tail' })
-    await sessions.rereadHistory(id)
-    await sessions.flush()
-    expect((await file.load())?.sessions[0]?.outsideTail).toBe('new-tail')
-    expect((await sessions.open(id)).entries).toEqual([...prefix, ...first, ...saved.slice(3)])
-  })
-
-  it('keeps the prefix when Claude only returns messages after compaction', async () => {
-    const prefix = makeTurnEntries(1, 'Earlier', 'One')
-    const next: ThreadEntry = {
-      kind: 'user',
-      id: 'm:u2',
-      agentRef: 'u2',
-      content: [{ type: 'text', text: 'Continue' }],
-    }
-    const last = makeTurnEntries(2, 'Continue', 'Two')[1]!
-    const { id, sessions } = await cached('claude-code', [...prefix, next], async (target) => {
-      for (const entry of [next, last]) {
-        target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
-      }
-    })
-    await sessions.rereadHistory(id)
-    expect((await sessions.open(id)).entries).toEqual([...prefix, next, last])
-  })
-
-  it('rejects an outside writer and a paused queue before reading', async () => {
-    const read = vi.fn(async () => {})
-    const { id, sessions, outside, options } = await cached(
-      'codex',
-      makeTurnEntries(1, 'First', 'One'),
-      read,
-    )
-    outside.holder = async () => ({ pid: 42, entrypoint: 'cli', busy: true })
-    await expect(sessions.rereadHistory(id)).rejects.toMatchObject({ code: 'busy' })
-    outside.holder = async () => null
-    // Seed the next launch independently of the first manager's serialized record cache.
-    const file = sessionsFile(dir, () => {})
-    const index = (await file.load())!
-    index.sessions[0]!.queue = [{ id: 'q', at: 123, content: [{ type: 'text', text: 'Wait' }] }]
-    file.save(index)
-    await file.flush()
-    const restored = buildManager(options).sessions
-    await restored.load()
-    await expect(restored.rereadHistory(id)).rejects.toMatchObject({ code: 'busy' })
-    expect((await restored.open(id)).session).toMatchObject({
-      queuePaused: true,
-      queue: [{ id: 'q' }],
-    })
-    expect(read).not.toHaveBeenCalled()
-  })
-
-  it('discards a staged replay if the native writer advances during the read', async () => {
-    const saved = makeTurnEntries(1, 'First', 'One')
-    const gate = deferred<void>()
-    const reading = deferred<void>()
-    const { id, sessions, threads, outside } = await cached('codex', saved, async (target) => {
-      for (const entry of makeTurnEntries(2, 'Second', 'Two')) {
-        target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
-      }
-      reading.resolve()
-      await gate.promise
-    })
-    const reload = sessions.rereadHistory(id)
-    try {
-      await Promise.race([reading.promise, reload])
-      expect((await sessions.open(id)).entries).toEqual(saved)
-      await expect(sessions.rereadHistory(id)).rejects.toMatchObject({ code: 'busy' })
-      outside.tail = async () => ({ outside: true, uuid: 'advanced' })
-    } finally {
-      gate.resolve()
-    }
-    await expect(reload).rejects.toMatchObject({ code: 'busy' })
-    expect(threads.stored.get(id)?.entries.map(({ entry }) => entry)).toEqual(saved)
-  })
 })
 
 describe('Codex external-continuation rollout sync (#4011)', () => {
@@ -1071,7 +874,6 @@ describe('Codex external-continuation rollout sync (#4011)', () => {
 
     await sessions.prompt(imported.id, [{ type: 'text', text: 'Long running turn' }])
     await turnStarted.promise
-    await expect(sessions.rereadHistory(imported.id)).rejects.toMatchObject({ code: 'busy' })
 
     // Even if rollout bytes appear mid-turn (written by Codex itself), focus/open must NOT reload.
     await writeRolloutTurn(2, 'Mid-turn flush', 'Partial flush')

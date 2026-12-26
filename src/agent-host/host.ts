@@ -12769,10 +12769,6 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.fork(sessionId, entryId, worktree)
       },
-      'sessions.rereadHistory': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.rereadHistory(sessionId)
-      },
       'sessions.branches': ({ sessionId }) => sessions.branches(sessionId),
       'sessions.switchBranch': ({ sessionId, branchId }) => {
         sessions.assertUserWritable(sessionId)

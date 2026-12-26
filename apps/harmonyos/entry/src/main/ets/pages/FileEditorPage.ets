@@ -19,6 +19,7 @@ import {
 } from '@yuyu/kit';
 import type {
   DiffFile,
+  FileWritten,
   GitFileDiffView,
   EditorFindMatch,
   EditorFindOptions,
@@ -26,6 +27,8 @@ import type {
   MarkdownBlock,
   SyntaxToken,
 } from '@yuyu/kit';
+import type { FileEditorIO } from '../state/HostFilesState';
+import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
 import {
   buildFilesWriteParams,
@@ -43,7 +46,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-import { BackArrow } from '../components/BackStep';
+import { BackArrow, BackStep } from '../components/BackStep';
 
 const MAX_UNDO_STACK: number = 60;
 const EDITOR_LINE_HEIGHT: number = 20;
@@ -101,6 +104,7 @@ export struct FileEditorPage {
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop relativePath: string = '';
+  access?: FileEditorIO;
   @Prop initialText: string = '';
   @Prop initialVersion: string = '';
   @Prop baselineOldText: string = '';
@@ -114,6 +118,7 @@ export struct FileEditorPage {
   @State private text: string = '';
   @State private savedText: string = '';
   @State private currentVersion: string = '';
+  @State private saveUnconfirmed: boolean = false;
   @State private saving: boolean = false;
   @State private errorText: string = '';
   @State private selStart: number = 0;
@@ -134,7 +139,8 @@ export struct FileEditorPage {
   private suppressUndoPush: boolean = false;
 
   aboutToAppear(): void {
-    this.text = this.initialText;
+    this.text = this.access?.draftText ?? this.initialText;
+    this.saveUnconfirmed = this.access?.saveUnconfirmed ?? false;
     this.savedText = this.initialText;
     this.currentVersion = this.initialVersion;
   }
@@ -148,7 +154,13 @@ export struct FileEditorPage {
   }
 
   private isDirty(): boolean {
-    return this.text !== this.savedText;
+    return this.saveUnconfirmed || this.text !== this.savedText;
+  }
+
+  private rememberDraft(unconfirmed: boolean = this.saveUnconfirmed): void {
+    if (this.access === undefined) return;
+    this.saveUnconfirmed = unconfirmed;
+    this.access.remember?.(this.text, this.savedText, this.currentVersion, unconfirmed);
   }
 
   private lineChanges(): EditorLineChanges {
@@ -200,6 +212,7 @@ export struct FileEditorPage {
       this.redoStack = [];
     }
     this.text = next;
+    this.rememberDraft();
     this.errorText = '';
   }
 
@@ -210,6 +223,7 @@ export struct FileEditorPage {
     this.redoStack = this.redoStack.concat([this.text]);
     this.suppressUndoPush = true;
     this.text = prev;
+    this.rememberDraft();
     this.suppressUndoPush = false;
   }
 
@@ -220,6 +234,7 @@ export struct FileEditorPage {
     this.undoStack = this.undoStack.concat([this.text]);
     this.suppressUndoPush = true;
     this.text = next;
+    this.rememberDraft();
     this.suppressUndoPush = false;
   }
 
@@ -274,8 +289,37 @@ export struct FileEditorPage {
     }
   }
 
+  private fileAccess(): FileEditorIO {
+    if (this.access !== undefined) return this.access;
+    return {
+      read: (): Promise<HostFileContent> => this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath),
+      write: async (text: string, version: string | null): Promise<FileWritten> => {
+        const raw = await this.store.requestHost(this.hostId, 'files.write',
+          buildFilesWriteParams(this.projectPath, this.relativePath, text, version));
+        const written = parseFileWrittenResult(raw);
+        if (written === null) throw new Error('unconfirmed');
+        return written;
+      },
+    };
+  }
+
+  private fileError(err: Error): string {
+    if (this.access !== undefined && err.message === 'retrySave') return hostFilesCopy(this.language).hostRetrySave;
+    if (err.message === 'unconfirmed') return this.access === undefined ?
+      hostFilesCopy(this.language).hostUnconfirmed : hostFilesCopy(this.language).hostSaveUnconfirmed;
+    if (err.message === 'version') return hostFilesCopy(this.language).hostVersion;
+    if (err.message === 'readOnly') return hostFilesCopy(this.language).hostReadOnly;
+    if (err.message === 'offline') return this.access === undefined ?
+      hostFilesCopy(this.language).hostUnconfirmed : hostFilesCopy(this.language).hostNotSaved;
+    return err.message || hostFilesCopy(this.language).hostFailed;
+  }
+
   private async saveFile(forceOverwrite: boolean): Promise<void> {
-    if (this.saving) return;
+    if (this.saving || (forceOverwrite && !this.conflictConfirmOpen)) return;
+    if (!this.currentVersion) {
+      this.errorText = hostFilesCopy(this.language).hostVersion;
+      return;
+    }
     const submittedText = this.text;
     const limit = fileWriteLimitFor(this.relativePath);
     if (utf8ByteLength(submittedText) > limit) {
@@ -285,19 +329,13 @@ export struct FileEditorPage {
     this.saving = true;
     this.errorText = '';
     try {
-      const versionToSend: string | null = forceOverwrite
-        ? null
-        : (this.currentVersion.length > 0 ? this.currentVersion : null);
-      const raw = await this.store.requestHost(
-        this.hostId,
-        'files.write',
-        buildFilesWriteParams(this.projectPath, this.relativePath, submittedText, versionToSend),
-      );
-      const written = parseFileWrittenResult(raw);
-      const nextVersion = written !== null ? written.version : this.currentVersion;
-      const nextSize = written !== null ? written.size : utf8ByteLength(submittedText);
+      const written = await this.fileAccess().write(submittedText, forceOverwrite ? null : this.currentVersion,
+        (unconfirmed: boolean): void => this.rememberDraft(unconfirmed));
+      const nextVersion = written.version;
+      const nextSize = written.size;
       this.currentVersion = nextVersion;
       this.savedText = submittedText;
+      this.rememberDraft(false);
       this.conflictConfirmOpen = false;
       this.unsavedConfirmOpen = false;
       if (this.isDirty()) this.closeAfterSave = false;
@@ -311,7 +349,8 @@ export struct FileEditorPage {
       if (!forceOverwrite && isFileConflictError(err)) {
         this.conflictConfirmOpen = true;
       } else {
-        this.errorText = err instanceof Error ? err.message : String(err);
+        this.conflictConfirmOpen = false;
+        this.errorText = this.fileError(err as Error);
       }
     } finally {
       this.saving = false;
@@ -323,13 +362,17 @@ export struct FileEditorPage {
     this.saving = true;
     this.errorText = '';
     try {
-      const content = await this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath);
-      const nextText = content.text ?? '';
-      const nextVersion = content.version ?? '';
+      const content = await this.fileAccess().read();
+      if (content.kind !== 'text' || content.editable === false || content.text === undefined || !content.version) {
+        throw new Error('readOnly');
+      }
+      const nextText = content.text;
+      const nextVersion = content.version;
       this.suppressUndoPush = true;
       this.text = nextText;
       this.savedText = nextText;
       this.currentVersion = nextVersion;
+      this.rememberDraft(false);
       this.undoStack = [];
       this.redoStack = [];
       this.suppressUndoPush = false;
@@ -337,7 +380,8 @@ export struct FileEditorPage {
       this.store.showToast(this.copy().fileReloaded);
       this.onSaved(nextText, nextVersion, content.size ?? utf8ByteLength(nextText));
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.conflictConfirmOpen = false;
+      this.errorText = this.fileError(err as Error);
     } finally {
       this.saving = false;
     }
@@ -534,7 +578,8 @@ export struct FileEditorPage {
           .layoutWeight(1);
       }.width('100%').alignItems(VerticalAlign.Center);
 
-      Text(formatCopyTemplate(this.copy().conflictMessage, 'host', this.hostName()))
+      Text(formatCopyTemplate(this.access === undefined ? this.copy().conflictMessage :
+        hostFilesCopy(this.language).hostConflict, 'host', this.hostName()))
         .fontSize(13.5)
         .lineHeight(20)
         .fontColor(this.palette.ink2)
@@ -552,7 +597,7 @@ export struct FileEditorPage {
           .enabled(!this.saving)
           .onClick((): void => { void this.reloadLatestFromHost(); });
 
-        Button(this.copy().keepMine)
+        Button(this.access === undefined ? this.copy().keepMine : hostFilesCopy(this.language).hostReplace)
           .height(42)
           .width('100%')
           .fontSize(14.5)
@@ -604,6 +649,9 @@ export struct FileEditorPage {
 
   build() {
     Column({ space: 0 }) {
+      if (this.access !== undefined) {
+        BackStep({ over: false, onBack: (): void => this.handleCancelTap() });
+      }
       // Top navigation bar
       Row({ space: 10 }) {
         Text(this.copy().cancel)
