@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { HostStorageState } from '../main/ets/state/HostStorageState.ts';
+import { HostImportState } from '../main/ets/state/HostImportState.ts';
+
+const category = (id, bytes = 10, protectedData = false) => ({
+  id, bytes, fileCount: 1, protected: protectedData, cleanable: true, rebuilds: id === 'searchIndex',
+});
+const scan = (...categories) => ({ scannedAt: 15, totalBytes: 1000, cleanableBytes: 333, categories });
+const session = n => ({
+  dedupeKey: 'k' + n, harnessId: 'codex', acpSessionId: String(n), imported: false,
+  title: 'Session ' + n, cwd: '/work/' + n,
+});
+const sessions = count => Array.from({ length: count }, (_, i) => session(i));
+const ok = items => ({ results: items.map(({ clientKey }) => ({ clientKey, ok: true })) });
+const keys = items => items.map(item => item.clientKey);
+const silent = () => {};
+
+test('only confirmed, known, positive, unprotected categories from the latest scan are sent', async () => {
+  const initial = scan(category('threads'), category('caches'), category('rotatedLogs'), category('new'),
+    category('staleUpdates'), category('searchIndex'), { ...category('noFlag'), cleanable: false });
+  const latest = scan(category('threads'), category('caches', 0), category('rotatedLogs', 20, true),
+    category('new'), { ...category('staleUpdates'), cleanable: false }, category('searchIndex'));
+  const reads = [initial, latest];
+  const writes = [];
+  const state = new HostStorageState({ async requestHost(id, method, params) {
+    if (method === 'storage.scan') return reads.shift();
+    writes.push(params.categories);
+    return { freedBytes: 2, items: [{ id: 'searchIndex', ok: true }], scan: latest };
+  } }, silent);
+  await state.sync('a', true);
+  initial.categories.forEach(row => state.toggle(row.id));
+  await state.clean();
+  assert.equal(writes.length, 0, 'cleanup ran before confirmation');
+  state.prepare();
+  assert.deepEqual(state.confirmation.map(c => c.id), ['caches', 'rotatedLogs', 'staleUpdates', 'searchIndex'],
+    'unsafe categories in confirmation');
+  assert.equal(state.confirmation.at(-1).rebuilds, true);
+  await state.refresh();
+  await state.clean();
+  await state.clean();
+  assert.deepEqual(writes, [['searchIndex']], 'cleanup ignored latest scan or repeated confirmation');
+});
+
+test('partial cleanup keeps the reason, freed bytes and fresh scan from the host', async () => {
+  const result = { freedBytes: 4, items: [{ id: 'caches', ok: true }, { id: 'rotatedLogs', ok: false, error: 'locked' }],
+    scan: { ...scan(category('rotatedLogs', 18)), totalBytes: 902 } };
+  const state = new HostStorageState({ async requestHost(id, method) {
+    return method === 'storage.scan' ? scan(category('caches'), category('rotatedLogs')) : result;
+  } }, silent);
+  await state.sync('a', true);
+  state.toggle('caches');
+  state.toggle('rotatedLogs');
+  state.prepare();
+  await state.clean();
+  assert.equal(state.scan.totalBytes, 902, 'cleanup did not use returned scan');
+  assert.equal(state.result.freedBytes, 4);
+  assert.deepEqual(state.failures(), [{ id: 'rotatedLogs', ok: false, error: 'locked' }]);
+  assert.deepEqual([...state.selected], ['rotatedLogs']);
+});
+
+test('discovery follows cursors, searches paths, ignores duplicates and locks oversized rows', async () => {
+  const pages = [{ sessions: [session(0), { ...session(1), tooLarge: true }], nextCursor: 'more' },
+    { sessions: [session(0), session(2)], nextCursor: null }];
+  const calls = [];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    calls.push(JSON.parse(JSON.stringify(params)));
+    return pages.shift();
+  } }, silent);
+  await state.sync('a', true);
+  const first = { hideEmpty: true, hideImported: true, limit: 200 };
+  assert.deepEqual(calls, [first, { ...first, cursor: 'more' }], 'discovery stopped before the last page');
+  assert.equal(state.rows.length, 3);
+  state.toggle('k1');
+  state.selectAll('/WORK/2');
+  assert.deepEqual([...state.selected], ['k2'], 'oversized or unmatched row selected');
+  state.selectAll('');
+  assert.deepEqual([...state.selected].sort(), ['k0', 'k2'], 'oversized row selected');
+});
+
+test('45 sessions are sent sequentially in batches of 20, 20 and 5', async () => {
+  const calls = [];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return { sessions: sessions(45) };
+    calls.push([params.items.length, state.imported, state.total]);
+    return ok(params.items);
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  await state.run();
+  assert.deepEqual(calls, [[20, 0, 45], [20, 20, 45], [5, 40, 45]], 'wrong batch sizes or progress');
+  assert.equal(state.imported, 45);
+  assert.deepEqual(state.rows, []);
+});
+
+test('stop finishes the pending batch and keeps the rest selected', async () => {
+  const reply = Promise.withResolvers();
+  const sends = [];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return { sessions: sessions(45) };
+    sends.push(params.items);
+    if (sends.length === 1) await reply.promise;
+    return ok(params.items);
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  const pending = state.run();
+  state.stop();
+  await state.run();
+  reply.resolve();
+  await pending;
+  assert.equal(sends.length, 1, 'stop sent another batch');
+  assert.equal(state.imported, 20);
+  assert.equal(state.selected.size, 25);
+});
+
+test('a dropped second batch is reconciled before retry, including forks that are no longer held', async () => {
+  const all = sessions(45);
+  all[26].held = true;
+  const second = Promise.withResolvers();
+  const began = Promise.withResolvers();
+  const sends = [];
+  let reads = 0;
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) {
+      reads++;
+      return { sessions: reads === 1 ? all : sessions(45).slice(25) };
+    }
+    sends.push(params.items);
+    if (sends.length === 2) {
+      began.resolve();
+      await second.promise;
+    }
+    return ok(params.items);
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  const pending = state.run();
+  await began.promise;
+  assert.equal(sends[1][6].fork, true);
+  await state.sync('a', false);
+  await state.run();
+  await state.sync('a', true);
+  second.resolve();
+  await pending;
+  assert.equal(reads, 2, 'reconnect skipped discovery');
+  assert.equal(sends.length, 2, 'batch resent without a user action');
+  assert.equal(state.selected.has('k26'), false, 'uncertain fork was reselected');
+  assert.equal(state.uncertain.has('k26'), true);
+  state.selectAll('');
+  assert.equal(state.selected.has('k26'), false, 'select all included an uncertain fork');
+  state.selectAll('');
+  assert.equal(state.selected.has('k26'), false, 'select all included an uncertain fork');
+  await state.run();
+  assert.deepEqual(keys(sends[2]), all.slice(25).filter(r => r !== all[26]).map(r => r.dedupeKey),
+    'retry repeated an import or lost an unsent session');
+  state.toggle('k26');
+  assert.equal(state.selected.has('k26'), true);
+});
+
+test('lost reply blocks writes until all discovery pages are available again', async () => {
+  let reads = 0;
+  const sends = [];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (params.items) {
+      sends.push(keys(params.items));
+      if (sends.length === 1) throw new Error('timeout');
+      return ok(params.items);
+    }
+    reads++;
+    if (reads === 1) return { sessions: sessions(3) };
+    if (reads === 2) return { sessions: [session(1)], nextCursor: 'more' };
+    if (reads === 3) throw new Error('offline');
+    return { sessions: [session(2)] };
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  await state.run();
+  await state.run();
+  assert.equal(sends.length, 1, 'partial discovery allowed another write');
+  assert.equal(state.loadFailed, true);
+  await state.refresh();
+  await state.run();
+  assert.deepEqual(sends[1], ['k2']);
+});
+
+test('every failure retains its code by key and retry only sends failures', async () => {
+  const codes = ['cwd_missing', 'held_outside', 'unregistered_config_dir', 'not_found', 'busy',
+    'agent_unavailable', 'invalid_params', 'internal'];
+  const sends = [];
+  const state = new HostImportState({ async requestHost(id, method, params) {
+    if (!params.items) return { sessions: sessions(10) };
+    sends.push(keys(params.items));
+    if (sends.length > 1) return ok(params.items);
+    return { results: params.items.map(({ clientKey }, i) => i < codes.length
+      ? { clientKey, ok: false, error: { code: codes[i] } } : { clientKey, ok: true }).reverse() };
+  } }, silent);
+  await state.sync('a', true);
+  state.selectAll('');
+  state.toggle('k9');
+  await state.run();
+  state.toggle('k9');
+  assert.deepEqual(codes.map((_, i) => state.errors.get('k' + i)), codes, 'per-item reason lost');
+  await state.run(true);
+  assert.deepEqual(sends[1], codes.map((_, i) => 'k' + i), 'retry included non-failures');
+  assert.equal(state.errors.size, 0);
+  assert.deepEqual([...state.selected], ['k9']);
+});
+
+test('late cleanup and import replies cannot update another host', async () => {
+  const reply = Promise.withResolvers();
+  const host = { async requestHost(id, method, params) {
+    if (method === 'storage.scan') return scan(category('caches', id === 'a' ? 10 : 30));
+    if (method === 'sessions.discoverImportable') return { sessions: sessions(1) };
+    await reply.promise;
+    return params.items ? ok(params.items) : { scan: scan(), items: [{ id: 'caches', ok: true }], freedBytes: 2 };
+  } };
+  const storage = new HostStorageState(host, silent);
+  const imports = new HostImportState(host, silent);
+  await storage.sync('a', true);
+  await imports.sync('a', true);
+  storage.toggle('caches');
+  storage.prepare();
+  imports.selectAll('');
+  const pending = [storage.clean(), imports.run()];
+  await storage.sync('b', true);
+  await imports.sync('b', true);
+  reply.resolve();
+  await Promise.all(pending);
+  assert.equal(storage.scan.categories[0]?.bytes, 30, 'old cleanup replaced new host scan');
+  assert.equal(imports.imported, 0, 'old import counted on new host');
+  assert.equal(imports.rows.length, 1);
+  assert.equal(imports.selected.size, 0);
+});
+
+test('a cleanup with a missing receipt cannot be repeated from the old scan', async () => {
+  let writes = 0;
+  const state = new HostStorageState({ async requestHost(id, method) {
+    if (method === 'storage.scan') return scan(category('caches'));
+    writes++;
+    return { scan: scan(category('caches')), freedBytes: 0, items: [] };
+  } }, silent);
+  await state.sync('a', true);
+  state.toggle('caches');
+  state.prepare();
+  await state.clean();
+  state.prepare();
+  await state.clean();
+  assert.equal(writes, 1, 'missing cleanup receipt allowed a second write');
+  assert.equal(state.cleanFailed, true);
+});
+
+test('a stale read after returning to the same host cannot replace its fresh list', async () => {
+  const reply = Promise.withResolvers();
+  let reads = 0;
+  const state = new HostImportState({ async requestHost() {
+    if (++reads === 1) return reply.promise;
+    return { sessions: [session(reads)] };
+  } }, silent);
+  const pending = state.sync('a', true, 1);
+  await state.sync('b', true, 1);
+  await state.sync('a', true, 2);
+  reply.resolve({ sessions: [session(1)] });
+  await pending;
+  assert.equal(state.rows[0].dedupeKey, 'k3', 'late discovery replaced fresh list');
+});

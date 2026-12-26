@@ -145,6 +145,13 @@ export class HostStorageClient {
     if (!result || !validBytes(result.freedBytes) || !Array.isArray(result.items)) {
       throw new Error('Invalid cleanup result');
     }
+    const pending = new Set<string>(categories);
+    for (const item of result.items) {
+      if (!item || !pending.delete(item.id) || typeof item.ok !== 'boolean') {
+        throw new Error('Invalid cleanup receipt');
+      }
+    }
+    if (pending.size > 0) throw new Error('Invalid incomplete cleanup result');
     checkScan(result.scan);
     return result;
   }
