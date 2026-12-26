@@ -10,6 +10,45 @@ import { platform } from '@renderer/lib/platform'
 import type { TeamTranslate, TeamWorkspaceKey, TeamWorkspaceTranslate } from './team-i18n'
 import { teamSwitcherStatusKind } from './team-ui-model'
 
+/** The same warning appears on the page and when confirming a new request. */
+export function teamLockNotice(t: TeamWorkspaceTranslate, summary: TeamSummary, canRekey = false) {
+  const { reasonCode, level } = summary.lockState
+  const title = t('teamWorkspace.devices.lockedTitle')
+  switch (reasonCode) {
+    case 'code_mismatch':
+    case 'code_mismatch_approved':
+      return {
+        title: t('teamWorkspace.devices.otherCodeTitle'),
+        body:
+          reasonCode === 'code_mismatch_approved'
+            ? t('teamWorkspace.devices.listedBody')
+            : t('teamWorkspace.devices.otherCodeBody'),
+      }
+    case 'approver_mismatch':
+      return {
+        title: t('teamWorkspace.devices.unconfirmedTitle'),
+        body: t('teamWorkspace.devices.unconfirmedBody'),
+      }
+    case 'team_missing':
+      return { title, body: t('teamWorkspace.devices.lockedMissingBody') }
+    case 'invalid_envelope':
+      return {
+        title,
+        body: canRekey
+          ? t('teamWorkspace.devices.lockedKeyRenew')
+          : t('teamWorkspace.devices.lockedKeyBody'),
+      }
+    default:
+      return {
+        title,
+        body:
+          level === 'alarm'
+            ? t('teamWorkspace.devices.lockedAlarmBody')
+            : t('teamWorkspace.devices.lockedBody'),
+      }
+  }
+}
+
 /** The text for a list that is empty, which is only sure while the server answers. */
 export function emptyText(
   t: TeamWorkspaceTranslate,

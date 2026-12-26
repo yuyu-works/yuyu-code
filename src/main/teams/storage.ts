@@ -5,7 +5,7 @@
 // are strictly protected by the OS keyring via `IdentityCipher` (`desktopCipher`). When the
 // keyring is unavailable (including Linux `basic_text`), writes and reads fail closed.
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type {
@@ -460,8 +460,12 @@ export async function readTeamState(
     await clearTeamFiles(secretsPath(userDataPath, instanceStorageKey, accountId, teamId))
   }
   const damaged = state.lockState?.reasonCode === 'state_damaged'
-  if (unfinished || (damaged && state.safetyCodeOnly !== true)) {
-    state.safetyCodeOnly = true
+  const restrict = unfinished || (damaged && state.safetyCodeOnly !== true)
+  if (restrict) state.safetyCodeOnly = true
+  const lock = state.lockState
+  const legacyAlarm = lock?.level === 'alarm' && !lock.alarmId
+  if (legacyAlarm) lock.alarmId = randomUUID()
+  if (restrict || legacyAlarm) {
     await writeTeamState(userDataPath, instanceStorageKey, accountId, teamId, state)
   }
   return state

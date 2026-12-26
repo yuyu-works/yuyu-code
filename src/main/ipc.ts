@@ -129,6 +129,7 @@ import type { TeamManager } from './teams'
 import type { TeamTaskDesk } from './team-tasks'
 import { TEAM_TASK_INPUTS } from './team-tasks/ipc'
 import {
+  parseAcknowledgedAlarmId,
   parseActivateProjectResourcesInput,
   parseApproveDeviceInput,
   parseCreateInviteInput,
@@ -1988,15 +1989,19 @@ export function registerIpcHandlers({
       parseOptionalIdArg(explicitInstanceId, 'explicitInstanceId'),
     ),
   )
-  handle('teams:invite-join-enroll', 2, (_, rawInput, explicitInstanceId) =>
+  handle('teams:invite-join-enroll', 3, (_, rawInput, explicitInstanceId, alarmId) =>
     requireTeams().joinAndEnrollFromInvite(
       parseBoundedStringArg(rawInput, 'Invite input', 4096),
       parseOptionalIdArg(explicitInstanceId, 'explicitInstanceId'),
+      parseAcknowledgedAlarmId(alarmId),
     ),
   )
-  handle('teams:device-enroll-own', 2, (_, rawTeamId, rawInstanceId) => {
+  handle('teams:device-enroll-own', 3, (_, rawTeamId, rawInstanceId, rawAlarmId) => {
     const instanceId = parseOptionalIdArg(rawInstanceId, 'explicitInstanceId')
-    return onTeam(rawTeamId, (teams, teamId) => teams.startOwnDeviceEnrollment(teamId, instanceId))
+    const alarmId = parseAcknowledgedAlarmId(rawAlarmId)
+    return onTeam(rawTeamId, (teams, teamId) =>
+      teams.startOwnDeviceEnrollment(teamId, instanceId, alarmId),
+    )
   })
   handle('teams:device-sas-challenge', 2, (_, rawTeamId, rawRequestId) => {
     const requestId = parseUuidField(rawRequestId, 'requestId')

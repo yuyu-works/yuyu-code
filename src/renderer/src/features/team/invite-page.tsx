@@ -12,7 +12,8 @@ import {
   ownSignInProblem,
 } from './server-sign-in'
 import { openServer } from './team-landing'
-import { keyringHelpText } from './team-status-format'
+import { useConfirmDialog } from './confirm-dialog'
+import { keyringHelpText, teamLockNotice } from './team-status-format'
 import {
   OFFICIAL_INSTANCE_ID,
   parseNativeTeamInviteDeepLink,
@@ -22,7 +23,12 @@ import {
   type TeamInvitePreview,
 } from '@shared/instances'
 import type { TeamErrorCode } from '@shared/teams'
-import { selectActiveTeam, syncAllTeams } from '@renderer/stores/teams'
+import {
+  applyTeamsSnapshot,
+  selectActiveTeam,
+  syncAllTeams,
+  useTeamDetail,
+} from '@renderer/stores/teams'
 import {
   goBack,
   openNewSession,
@@ -195,6 +201,10 @@ function InviteFlow({ initialLink }: InvitePageProps) {
   const [link, setLink] = useState(initialLink ?? '')
   const [explicitServerId, setExplicitServerId] = useState<string>('')
   const [flow, setFlow] = useState<InviteFlowState>({ kind: 'empty' })
+  const { dialog, confirmEnrollment } = useConfirmDialog()
+  const preview = flow.kind === 'preview' ? flow.preview : null
+  const known = useTeamDetail(preview?.teamId)?.summary
+  const team = known && known.instanceId === preview?.instanceId ? known : undefined
   const [submitting, setSubmitting] = useState<'claim' | 'decline' | null>(null)
   const snapshot = useInstancesStore((s) => s.snapshot)
   const officialStatus = useAccountStore((s) => s.status)
@@ -395,7 +405,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
     }
   }
 
-  const handleClaim = async () => {
+  const handleClaim = async (alarmId?: string) => {
     if (flow.kind !== 'preview' || isWeb) return
     const teamsApi = window.kettu?.teams
     const instancesApi = window.kettu?.instances
@@ -403,11 +413,15 @@ function InviteFlow({ initialLink }: InvitePageProps) {
     try {
       if (teamsApi) {
         const chosenInstance = isBare4PartCode(link) ? codeServerId : undefined
-        const joined = await teamsApi.joinAndEnrollFromInvite(link.trim(), chosenInstance)
+        const joined = await teamsApi.joinAndEnrollFromInvite(link.trim(), chosenInstance, alarmId)
         if (joined.ok && joined.data) {
           await syncAllTeams()
           await selectActiveTeam(joined.data.teamId)
           openTeamDevices(joined.data.teamId)
+          return
+        }
+        if (!joined.ok && joined.code === 'scope_locked') {
+          applyTeamsSnapshot(await teamsApi.snapshot())
           return
         }
         // Never fall back to legacy claimInvite when chain verification or enrollment failed.
@@ -626,7 +640,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
             <Button
               size="md"
               disabled={isWeb || submitting !== null}
-              onClick={() => void handleClaim()}
+              onClick={() => confirmEnrollment(team, handleClaim)}
             >
               {submitting === 'claim' ? (
                 <Spinner className="size-3.5" />
@@ -893,6 +907,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
       tone={headerState.tone}
       dock={dock}
     >
+      {dialog}
       {flow.kind === 'empty' && (
         <TeamCard>
           <TeamLine
@@ -1072,6 +1087,9 @@ function InviteFlow({ initialLink }: InvitePageProps) {
             </h1>
             <p className="ui-as-page-sub k-page-sub">{t('teamInstances.invite.previewSub')}</p>
           </header>
+          {team?.lockState.level === 'alarm' && (
+            <StopCard tone="warn" {...teamLockNotice(tw, team)} />
+          )}
           <TeamCard>
             <TeamLine title={t('teamInstances.invite.serverLabel')}>
               <span className="yy-team-val">

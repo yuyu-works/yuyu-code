@@ -48,6 +48,7 @@ import {
   keyringHelpText,
   ownDeviceText,
   personName,
+  teamLockNotice,
 } from './team-status-format'
 import {
   buildConfirmedGroups,
@@ -126,7 +127,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const [restored, setRestored] = useState<TeamRestoreReport | null>(null)
   const [removing, setRemoving] = useState(false)
 
-  const { dialog, confirm } = useConfirmDialog()
+  const { dialog, confirm, confirmEnrollment } = useConfirmDialog()
 
   const asked = detail?.myPendingEnrollment
   const waits = Boolean(asked && !asked.expired && !asked.sasTimedOut)
@@ -240,7 +241,6 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isManager = isOwner || detail.summary.myRole === 'admin'
   const isApproved = detail.summary.myDeviceStatus === 'approved'
   const isLocked = detail.summary.lockState.level !== 'none'
-  const isAlarm = detail.summary.lockState.level === 'alarm'
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
   // Nothing of the team is left here to check again, and asking once more ends these pauses.
@@ -258,6 +258,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     team: detail.summary.name,
   })
   const canRekey = !isWebShrinkOnly && isApproved && isManager && (!isLocked || badKey)
+  const notice = teamLockNotice(t, detail.summary, canRekey)
   const blocked = busy !== null || isTeamAway(detail.summary)
   const isYcrsInput = isYcrsShareInput(recoverCode)
   const others = otherOwnDevices(detail)
@@ -293,14 +294,17 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       if (res && !res.ok) setError(formatResyncError(t, res.code))
     })
 
-  const requestApproval = () =>
+  const sendRequest = (alarmId?: string) =>
     void runAction('enroll-own', async () => {
       const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
         teamId,
         detail.summary.instanceId,
+        alarmId,
       )
       if (res && !res.ok) setError(formatTeamError(t, res.code))
     })
+
+  const requestApproval = () => confirmEnrollment(detail.summary, sendRequest)
 
   const revealCode = async (approverDeviceId: string): Promise<string | null> => {
     let code: string | null = null
@@ -520,30 +524,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
             <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
               <TeamIcon icon={Alert02Icon} size={16} />
               <div className="yy-team-banner__content">
-                <b>
-                  {isOtherCode
-                    ? t('teamWorkspace.devices.otherCodeTitle')
-                    : isUnconfirmed
-                      ? t('teamWorkspace.devices.unconfirmedTitle')
-                      : t('teamWorkspace.devices.lockedTitle')}
-                </b>
-                <span>
-                  {badKey
-                    ? canRekey
-                      ? t('teamWorkspace.devices.lockedKeyRenew')
-                      : t('teamWorkspace.devices.lockedKeyBody')
-                    : isMissing
-                      ? t('teamWorkspace.devices.lockedMissingBody')
-                      : isOtherCode
-                        ? listed
-                          ? t('teamWorkspace.devices.listedBody')
-                          : t('teamWorkspace.devices.otherCodeBody')
-                        : isUnconfirmed
-                          ? t('teamWorkspace.devices.unconfirmedBody')
-                          : isAlarm
-                            ? t('teamWorkspace.devices.lockedAlarmBody')
-                            : t('teamWorkspace.devices.lockedBody')}
-                </span>
+                <b>{notice.title}</b>
+                <span>{notice.body}</span>
               </div>
               <div className="yy-team-buttons">
                 {!isOtherCode && !isUnconfirmed && (

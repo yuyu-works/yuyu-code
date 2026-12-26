@@ -1845,6 +1845,12 @@ export class TeamManager {
     },
   ): Promise<RaisedAlarm | null> {
     const { projectId, head, rolledBack, stopping } = options
+    const standing = lockOf(localState, projectId)
+    const repeated =
+      !stopping &&
+      standing.level === 'alarm' &&
+      standing.reasonCode === reasonCode &&
+      standing.message === messageText
     const lock: TeamScopeLockState = {
       level: 'alarm',
       reasonCode,
@@ -1852,10 +1858,11 @@ export class TeamManager {
       detectedAt: this.now(),
       ...(rolledBack ? { rolledBack } : {}),
     }
-    const isNew = this.isNewAlarm(teamId, projectId, lockOf(localState, projectId), reasonCode)
+    const isNew = this.isNewAlarm(teamId, projectId, standing, reasonCode)
     if (projectId) {
       localState.projectLockStates[projectId] = lock
     } else {
+      lock.alarmId = repeated && standing.alarmId ? standing.alarmId : generateUuidV4()
       localState.lockState = lock
     }
     if (stopping) {
@@ -4704,6 +4711,7 @@ export class TeamManager {
   async joinAndEnrollFromInvite(
     rawInput: string,
     explicitInstanceId?: string,
+    acknowledgedAlarmId?: string,
   ): Promise<TeamActionResult<Joined>> {
     if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
     const preview = await this.previewInviteWithChain(rawInput, explicitInstanceId)
@@ -4715,7 +4723,7 @@ export class TeamManager {
       preview.data
 
     return this.act<Joined>(teamId, async () => {
-      const held = await this.takeStock(ctx, teamId)
+      const held = await this.takeStock(ctx, teamId, acknowledgedAlarmId)
       if (!held.ok) return held
       if (held.device) return { ok: true, data: { teamId, status: 'active', requestId: null } }
       if (held.waiting) {
@@ -4728,6 +4736,7 @@ export class TeamManager {
       if (claimRes.data.teamId !== teamId) return { ok: false, code: 'service' }
       this.teamInstances.set(teamId, ctx.instanceId)
       const enrolled = await this.createDeviceEnrollmentInternal({
+        acknowledgedAlarmId,
         ctx,
         http,
         teamId,
@@ -4752,12 +4761,13 @@ export class TeamManager {
   async startOwnDeviceEnrollment(
     teamId: string,
     explicitInstanceId?: string,
+    acknowledgedAlarmId?: string,
   ): Promise<TeamActionResult<{ requestId: string }>> {
     if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
     const resolved = await this.resolveTeamContext(teamId, explicitInstanceId)
     if (!resolved) return { ok: false, code: 'unauthorized' }
     const { ctx, http } = resolved
-    const held = await this.takeStock(ctx, teamId)
+    const held = await this.takeStock(ctx, teamId, acknowledgedAlarmId)
     if (!held.ok) return held
     const { asked, device, waiting } = held
     if (waiting) return { ok: true, data: { requestId: waiting.requestId } }
@@ -4767,6 +4777,7 @@ export class TeamManager {
         : { ok: false, code: 'validation' }
     }
     const res = await this.createDeviceEnrollmentInternal({
+      acknowledgedAlarmId,
       ctx,
       http,
       teamId,
@@ -4778,6 +4789,16 @@ export class TeamManager {
     return { ok: true, data: { requestId: res.data.requestId } }
   }
 
+  /** Check the alarm that was actually shown, including after a sync or invite claim. */
+  private async enrollmentState(ctx: TeamTransportContext, teamId: string, alarmId?: string) {
+    const local = await this.readLocal(ctx, teamId)
+    const lock = local.localState.lockState
+    if (lock.level !== 'alarm' || (alarmId && alarmId === lock.alarmId)) return local
+    const connection = this.details.get(teamId)?.summary.connection ?? 'offline'
+    this.show(this.savedDetail(ctx, teamId, local, connection))
+    return null
+  }
+
   /**
    * What this computer holds of a team before it asks for approval. The server is asked first: a
    * request about to be replaced may just have been approved, and its keys are only here; a device
@@ -4787,6 +4808,7 @@ export class TeamManager {
   private async takeStock(
     ctx: TeamTransportContext,
     teamId: string,
+    acknowledgedAlarmId?: string,
   ): Promise<
     | {
         ok: true
@@ -4796,24 +4818,24 @@ export class TeamManager {
       }
     | TeamFailure
   > {
-    const before = (await this.readLocal(ctx, teamId)).secrets
-    const asked = before?.pendingEnrollment ?? null
-    if (!asked && !before?.device) return { ok: true, device: null, asked, waiting: null }
+    const before = await this.enrollmentState(ctx, teamId, acknowledgedAlarmId)
+    if (!before) return { ok: false, code: 'scope_locked' }
+    const asked = before.secrets?.pendingEnrollment ?? null
+    if (!asked && !before.secrets?.device) return { ok: true, device: null, asked, waiting: null }
     const synced = await this.syncTeam(ctx.instanceId, teamId)
     if (!synced.ok) return synced
-    const { secrets, localState } = await this.readLocal(ctx, teamId)
+    const after = await this.enrollmentState(ctx, teamId, acknowledgedAlarmId)
+    if (!after) return { ok: false, code: 'scope_locked' }
+    const { secrets, localState } = after
     const pending = secrets?.pendingEnrollment
     const waiting = pending?.approvalWaits ? pending : null
-    // Give a refusal discovered by this sync a turn on screen before a new request clears it.
-    if (asked && !pending && localState.lockState.level === 'alarm') {
-      return { ok: false, code: 'scope_locked' }
-    }
     if (!secrets?.device) return { ok: true, device: null, asked, waiting }
     if (isLocked(localState)) return { ok: false, code: 'scope_locked' }
     return { ok: true, device: secrets.device, asked, waiting }
   }
 
   private async createDeviceEnrollmentInternal(params: {
+    acknowledgedAlarmId?: string
     ctx: TeamTransportContext
     http: TeamHttpClient
     teamId: string
@@ -4824,10 +4846,13 @@ export class TeamManager {
     inviteAnchor?: StoredPendingEnrollment['inviteAnchor']
   }): Promise<TeamActionResult<{ requestId: string; deviceId: string }>> {
     const { ctx, http, teamId, inviteId, secretV, method4Preview, inviteAnchor } = params
-    const { secrets, keysUnread, localState } = await this.readLocal(ctx, teamId)
+    const local = await this.enrollmentState(ctx, teamId, params.acknowledgedAlarmId)
+    if (!local) return { ok: false, code: 'scope_locked' }
+    const { secrets, keysUnread, localState } = local
     if (secrets?.device) return { ok: false, code: 'validation' }
     // Keys that were dropped or do not open leave nothing to go by, now or when asked again.
-    const safetyCodeOnly = localState.safetyCodeOnly || keysUnread
+    const safetyCodeOnly =
+      localState.safetyCodeOnly || keysUnread || localState.lockState.level === 'alarm'
     const dev = generateDevice()
     const deviceNonce = randomBytes(16)
     const scanSecret = randomBytes(16)

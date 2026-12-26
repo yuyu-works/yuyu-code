@@ -143,6 +143,7 @@ export function OwnDeviceCard({
   const code = request.safetyCode ?? (shown?.requestId === request.requestId ? shown.code : null)
 
   if (approver) {
+    if (summary.lockState.level === 'alarm') return askAgain
     if (summary.lockState.level !== 'none') return null
     const own = approver.approverAccountId === summary.myAccountId
     const name = nameOf(approver)

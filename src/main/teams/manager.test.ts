@@ -2736,6 +2736,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   const summaryOf = (manager: TeamManager, teamId: string) =>
     manager.snapshot().byTeamId[teamId]?.summary
 
+  const currentAlarm = (computer: TeamManager, teamId: string) =>
+    summaryOf(computer, teamId)!.lockState.alarmId
+
+  const askAgain = (computer: TeamManager, teamId: string) =>
+    computer.startOwnDeviceEnrollment(teamId, server.instanceId, currentAlarm(computer, teamId))
+
   /** Answers a chain as it is now, like a replica that does not catch up. */
   function outdated(chain: Pick<FakeTeam, 'commits'>, route: string): typeof between {
     const commits = [...chain.commits]
@@ -3748,7 +3754,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
 
       // Whoever got into the record with the first request says that they have scanned the second.
-      expect((await member.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+      expect((await askAgain(member, teamId)).ok).toBe(true)
       expect(member.snapshot().byTeamId[teamId]!.myPendingEnrollment?.qrPayload).toBeNull()
       const next = await askedBy()
       const scanned = buildTeamAddOwnDeviceCommit({
@@ -3773,7 +3779,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       Object.assign(team, before)
       await owner.syncTeam(server.instanceId, teamId)
       expect((await owner.revokeDevice(teamId, first.deviceId)).ok).toBe(true)
-      expect((await member.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+      expect((await askAgain(member, teamId)).ok).toBe(true)
       const last = await askedBy()
       expect((await owner.startSasChallenge(teamId, last.requestId)).ok).toBe(true)
       await check(last.requestId)
@@ -3861,7 +3867,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
     // No key is left to protect, so asking again starts from a clean record.
-    expect((await member.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+    expect((await askAgain(member, teamId)).ok).toBe(true)
     expect(summaryOf(member, teamId)).toMatchObject({
       myDeviceStatus: 'waiting-approval',
       lockState: { level: 'none' },
@@ -4103,7 +4109,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const alarm = { reasonCode: 'invalid_signature', seq, hash }
     await vi.waitFor(() => expect(server.alarms).toEqual([alarm]))
     // It shows no code any more, and the numbers let it in.
-    expect((await second.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+    expect((await askAgain(second, teamId)).ok).toBe(true)
     expect(codeOf(second, teamId)).toBeNull()
     await owner.syncTeam(server.instanceId, teamId)
     await letInByNumbers(owner, teamId, second)
@@ -4247,7 +4253,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       await restarted.syncAllTeams()
       expect(restarted.snapshot().byTeamId[teamId]).toMatchObject(ended)
       expect(keyFiles()).toEqual([])
-      expect((await restarted.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+      expect((await askAgain(restarted, teamId)).ok).toBe(true)
       expect(restarted.snapshot().byTeamId[teamId]).toMatchObject({
         summary: { myDeviceStatus: 'waiting-approval', lockState: { level: 'none' } },
         myPendingEnrollment: { qrPayload: null, safetyCode: null, codeConfirmed: false },
@@ -4312,7 +4318,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await computer.syncTeam(server.instanceId, teamId)
     expect((await computer.answerSafetyCode(teamId, requestId, false)).ok).toBe(true)
     expect.soft(summaryOf(computer, teamId)?.lockState.reasonCode).toBe('code_mismatch_approved')
-    const again = await computer.startOwnDeviceEnrollment(teamId, server.instanceId)
+    const again = await askAgain(computer, teamId)
     if (!again.ok) throw new Error(`request failed: ${again.code}`)
     await owner.syncTeam(server.instanceId, teamId)
     const blocked = { ok: false, code: 'member_has_device' }
@@ -4456,6 +4462,56 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
   })
 
+  it('requires the current alarm after a background refusal', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    const { requestId } = pendingOf(second, teamId)!
+    expect((await readCode(owner, teamId, second)).ok).toBe(true)
+    const { requests } = server.teams.get(teamId)!
+    requests.get(requestId)!.challenges = []
+    await second.syncTeam(server.instanceId, teamId)
+    expect(pendingOf(second, teamId)).toBeNull()
+    const ask = (id?: string) => second.startOwnDeviceEnrollment(teamId, server.instanceId, id)
+    const blocked = { ok: false, code: 'scope_locked' }
+    expect(await ask()).toEqual(blocked)
+    expect(await ask(generateUuidV4())).toEqual(blocked)
+    expect(requests.size).toBe(1)
+    const alarm = currentAlarm(second, teamId)
+    expect((await ask(alarm)).ok).toBe(true)
+    expect(codeOf(second, teamId)).toBeNull()
+    await owner.syncTeam(server.instanceId, teamId)
+    const next = await showCode(owner, teamId, second)
+    await second.answerSafetyCode(teamId, next.requestId, false)
+    expect(await ask(alarm)).toEqual(blocked)
+    expect(requests.size).toBe(2)
+  })
+
+  it('requires the current alarm when a retry finds a changed nonce', async () => {
+    const { computer, teamId, requestId } = await newComputer('my other one')
+    server.tamperSasChallengeNonce = toBase64(randomBytes(16))
+    const ask = (id?: string) => computer.startOwnDeviceEnrollment(teamId, server.instanceId, id)
+    expect(await ask()).toEqual({ ok: false, code: 'scope_locked' })
+    expect(pendingOf(computer, teamId)?.requestId).toBe(requestId)
+    expect(server.teams.get(teamId)!.requests.size).toBe(1)
+    expect((await ask(currentAlarm(computer, teamId))).ok).toBe(true)
+    expect(codeOf(computer, teamId)).toBeNull()
+  })
+
+  it('requires the current alarm before claiming another invite', async () => {
+    const { computer, owner, teamId, requestId } = await newComputer('from an open invite')
+    await computer.answerSafetyCode(teamId, requestId, false)
+    const invite = await owner.createInvite({ teamId })
+    if (!invite.ok) throw new Error('invite failed')
+    const ask = (id?: string) =>
+      computer.joinAndEnrollFromInvite(invite.data.webLink, server.instanceId, id)
+    const claims = requestsTo('/claim').length
+    expect(await ask()).toEqual({ ok: false, code: 'scope_locked' })
+    expect(await ask(generateUuidV4())).toEqual({ ok: false, code: 'scope_locked' })
+    expect(requestsTo('/claim')).toHaveLength(claims)
+    expect((await ask(currentAlarm(computer, teamId))).ok).toBe(true)
+  })
+
   it('shows a newly refused approval before asking again', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
@@ -4472,7 +4528,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       level: 'alarm',
       reasonCode: 'approver_mismatch',
     })
-    expect((await ask()).ok).toBe(true)
+    expect((await askAgain(second, teamId)).ok).toBe(true)
     expect(requests.size).toBe(2)
     expect(codeOf(second, teamId)).toBeNull()
   })
@@ -5011,7 +5067,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       })
 
       Object.assign(team, before)
-      expect((await second.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+      expect((await askAgain(second, teamId)).ok).toBe(true)
       expect(codeOf(second, teamId)).toBeNull()
       await letInByNumbers(owner, teamId, second)
       expect((await second.confirmMethod4Join(teamId, true)).ok).toBe(true)
