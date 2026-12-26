@@ -19,6 +19,8 @@ export interface SendRequestInput {
   explicitSwitch?: SessionSwitchPick;
   /** When true, reads and clears `draft.text` directly to prevent stale rapid double-taps. */
   fromDraft?: boolean;
+  /** Queue a standalone summary before sending this message. */
+  compactBeforeSend?: boolean;
   /** Whether to consume a staged `draft.switchTo` if `explicitSwitch` is omitted (defaults to `fromDraft === true`). */
   consumeStagedSwitch?: boolean;
   onTaken?: () => void;
@@ -204,6 +206,7 @@ export class SessionSendCoordinator {
     const refs = input.refs ?? [];
     const initialDraft = this.adapter.loadDraft(sessionId);
     const sourceText = input.fromDraft === true ? initialDraft.text : input.text;
+    if (input.compactBeforeSend && input.fromDraft && sourceText !== input.text) return false;
     const trimmed = sourceText.trim();
     if (trimmed.length === 0 && attachments.length === 0 && refs.length === 0) return false;
     if (input.explicitSwitch !== undefined && this.isSwitchTaken(sessionId)) return false;
@@ -287,7 +290,25 @@ export class SessionSendCoordinator {
     };
     if (nextSwitch !== undefined) clearedDraft.switchTo = nextSwitch;
     else delete clearedDraft.switchTo;
+    if (input.compactBeforeSend) {
+      // Keep the prompt with its own attachments and refs. Only delivery of the prompt gets
+      // a receipt and a sent mark, after the summary has finished.
+      const waiting: HeldMessage = { ...item, sending: true };
+      clearedDraft.held = clearedDraft.held.concat([waiting]);
+    }
     this.adapter.updateDraft(sessionId, clearedDraft);
+    if (input.compactBeforeSend) {
+      this.adapter.onStateChanged?.(sessionId);
+      void this.adapter.persistDraft(sessionId);
+      try {
+        await this.adapter.sendQueue(sessionId, '/compact', [], []);
+      } catch { /* A summary is optional. */ }
+      if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch ||
+          !this.adapter.loadDraft(sessionId).held.some((entry: HeldMessage): boolean => entry.id === item.id)) {
+        input.onReleaseAttachments?.();
+        return false;
+      }
+    }
     return this.deliverItem(
       sessionId,
       item,

@@ -116,7 +116,7 @@ import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
-import { isTurnOrigin, isTurnSource, type TurnOrigin } from './turn-origin'
+import { isTurnOrigin, isTurnSource, queuedSource, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
@@ -808,6 +808,13 @@ export interface SessionRecord {
    * turn left behind still runs.
    */
   workOrigin?: TurnOrigin
+  /**
+   * Set while Full access holds for all that reached the session since the user last started a turn
+   * there, or since it began. Without it, no report or message of another session goes on with
+   * their work: what came before may have told the agent what to do then. It is read back only with
+   * `workOrigin`: a first turn may have begun since a new session was saved.
+   */
+  stillOwn?: true
   /** A Bot's work: the least trusted of all it ever received, absent when unknown. */
   received?: TurnOrigin
   /** Set while all that a Bot work session's last turn was sent may run at the Bot's Full access. */
@@ -1666,7 +1673,8 @@ function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] 
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
       : withChannel
-  const rest: QueuedPrompt = isTurnSource(source) ? { ...withKind, source } : withKind
+  const queued = isTurnSource(source) ? queuedSource(source) : undefined
+  const rest: QueuedPrompt = queued ? { ...withKind, source: queued } : withKind
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
@@ -2497,6 +2505,9 @@ export function parseSessionsFile(
         : {}),
       ...(item.workOrigin !== undefined
         ? { workOrigin: isTurnOrigin(item.workOrigin) ? item.workOrigin : ('outside' as const) }
+        : {}),
+      ...(item.stillOwn === true && isTurnOrigin(item.workOrigin)
+        ? { stillOwn: true as const }
         : {}),
       ...(item.received !== undefined
         ? { received: isTurnOrigin(item.received) ? item.received : ('outside' as const) }

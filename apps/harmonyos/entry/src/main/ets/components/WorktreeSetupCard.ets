@@ -1,4 +1,5 @@
 import type { SessionWorktree } from '@yuyu/kit';
+import { showAppAlert } from '../state/AppAlert';
 import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
@@ -152,17 +153,20 @@ export struct WorktreeSetupCard {
     const dismiss = (): void => {
       if (generation === this.generation) this.asking = false;
     };
-    this.getUIContext().showAlertDialog({
+    showAppAlert(this.getUIContext(), {
       title: words.question, message: words.consequence, autoCancel: true, cancel: dismiss,
       primaryButton: { value: words.cancel, fontColor: this.palette.ink2, action: dismiss },
       secondaryButton: {
         value: words.confirm, fontColor: this.palette.dangerStrong,
         action: (): void => {
-          if (generation !== this.generation || !this.asking) return;
           dismiss();
           void this.run('skip');
         },
       },
+    }, (): boolean => generation === this.generation && this.asking, (): void => {
+      dismiss();
+      this.sync();
+      if (generation === this.generation) this.askSkip();
     });
   }
 
