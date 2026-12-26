@@ -2983,12 +2983,12 @@ function encodeTargets(targets: BotTargetRef[]): WireObj[] {
   });
 }
 
-function encodeBotLimits(limits: BotLimits): WireObj {
+function encodeBotLimits(limits: Partial<BotLimits>): WireObj {
   const out: WireObj = {};
-  out.maxConcurrent = limits.maxConcurrent;
-  out.maxDaily = limits.maxDaily;
-  out.timeLimitMinutes = limits.timeLimitMinutes;
-  out.maxUnattendedRounds = limits.maxUnattendedRounds;
+  if (limits.maxConcurrent !== undefined) out.maxConcurrent = limits.maxConcurrent;
+  if (limits.maxDaily !== undefined) out.maxDaily = limits.maxDaily;
+  if (limits.timeLimitMinutes !== undefined) out.timeLimitMinutes = limits.timeLimitMinutes;
+  if (limits.maxUnattendedRounds !== undefined) out.maxUnattendedRounds = limits.maxUnattendedRounds;
   if (limits.inactivityLimitMinutes !== undefined) {
     out.inactivityLimitMinutes = limits.inactivityLimitMinutes;
   }

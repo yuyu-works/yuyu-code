@@ -112,8 +112,8 @@ test('a bot limit menu reopens with current values and preserves other limits ch
   assert.ok(menu.some(item => item.label === '✓ 2 sessions'));
   bot = { ...bot, limits: { ...bot.limits, maxDaily: 7 } };
   menu.find(item => item.label === '3 sessions').press();
-  assert.equal(saved[0].limits.maxDaily, 7);
-  assert.equal(saved[0].limits.maxConcurrent, 3);
+  assert.deepEqual(saved[0].limits, { maxConcurrent: 3 });
+  assert.equal({ ...bot.limits, ...saved[0].limits }.maxDaily, 7);
   bot = { ...bot, id: 'b' };
   menu.find(item => item.label === '4 sessions').press();
   assert.equal(saved.length, 1);
@@ -134,4 +134,24 @@ test('an open resource menu cannot restore a grant removed on the computer', asy
   assert.deepEqual(saved, []);
   page.removeGrant(live, folder);
   assert.deepEqual(saved, [{ grants: [] }]);
+});
+
+test('successive Bot limit selections send only the chosen field, including unlimited', async () => {
+  const { encodeBotChanges } = await import('../main/ets/state/BotProtocol.ts');
+  const { BotSettingsPage } = load('pages/BotSettingsPage.ets');
+  const bot = { id: 'a', hostId: 'h', limits: {
+    maxConcurrent: 1, maxDaily: 12, timeLimitMinutes: 20, maxUnattendedRounds: 4,
+  } };
+  const writes = [];
+  const page = Object.assign(new BotSettingsPage.struct(), {
+    bot: () => bot, online: () => true,
+    patchBot: change => writes.push(encodeBotChanges(change).limits),
+  });
+  page.setLimit(bot, 'concurrent', 3);
+  page.setLimit(bot, 'daily', 5);
+  page.setLimit(bot, 'time', null);
+  page.setLimit(bot, 'rounds', 2);
+  assert.deepEqual(writes, [
+    { maxConcurrent: 3 }, { maxDaily: 5 }, { timeLimitMinutes: null }, { maxUnattendedRounds: 2 },
+  ]);
 });
