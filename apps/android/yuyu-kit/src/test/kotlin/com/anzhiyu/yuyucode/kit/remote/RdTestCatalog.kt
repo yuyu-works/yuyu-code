@@ -54,6 +54,7 @@ internal class RdTestCatalog(
     var nodeFamily = "b".repeat(32)
     var nodeToken = ""
     var mainToken = ""
+    var grantFirst = true
     var includeGrant = true
     var includeSponsors = true
     var wrongContext = false
@@ -127,7 +128,7 @@ internal class RdTestCatalog(
         val first = jsonObj("token" to if (swapped) secondToken else nodeToken, "expiresAt" to expiry)
         val body = jsonObj(
             "token" to mainToken, "expiresAt" to expiry,
-            "nodeTokens" to jsonObj(id to first, secondId to second),
+            "nodeTokens" to jsonObj(id to first.takeIf { grantFirst }, secondId to second),
         )
         AccountHttpResponse(200, body.toString().toByteArray())
     })

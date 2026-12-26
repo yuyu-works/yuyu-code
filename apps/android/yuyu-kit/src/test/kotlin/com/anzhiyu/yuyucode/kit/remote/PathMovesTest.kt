@@ -741,7 +741,12 @@ class PathMovesTest {
     }
 
     @Test
-    fun `priority checks the pick again when the comparison dial renews expired grants`() = onTestClock {
+    fun `priority checks the pick again when the comparison dial renews expired grants`() = compareAfterRenewal(true)
+
+    @Test
+    fun `a pending pick without a renewed grant cannot block its sibling`() = compareAfterRenewal(false)
+
+    private fun compareAfterRenewal(grantPick: Boolean) = onTestClock {
         var now = 1_797_500_100_000L
         val catalog = RdTestCatalog("reader", nowMs = { now }, dispatcher = StandardTestDispatcher(testScheduler)).apply {
             official = JsonArray(listOf(jsonObj("id" to "main", "name" to "Main", "url" to main, "state" to "active")))
@@ -779,6 +784,7 @@ class PathMovesTest {
             service.setForeground(false)
             val before = tokenCalls
             val exchanges = catalog.exchanges.get()
+            catalog.grantFirst = grantPick
             now += 3_600_001
             assertNull(service.preferredOrigin(hostId, relay, true, comparing = premium.name))
             // The channel returns before the catalog's foreground tick can renew the token.
@@ -786,6 +792,10 @@ class PathMovesTest {
             delay(1_000)
             assertEquals(before + 1, tokenCalls)
             assertEquals(exchanges + 1, catalog.exchanges.get())
+            if (!grantPick) {
+                assertTrue(ordinary.dials > 0)
+                return@onTestClock
+            }
             assertEquals(0, ordinary.dials)
             assertEquals(0, main.dials)
             assertEquals(premium.name, path())

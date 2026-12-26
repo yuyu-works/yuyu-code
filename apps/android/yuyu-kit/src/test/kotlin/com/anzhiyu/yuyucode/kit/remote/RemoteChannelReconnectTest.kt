@@ -1060,7 +1060,7 @@ class RemoteChannelReconnectTest {
             RelayDial.dial(
                 relays = listOf(RelayEndpoint(Relay.MAIN)),
                 id = Relay.hostId(ByteArray(32) { 7 }),
-                token = "tok",
+                token = { "tok" },
                 timeoutMs = 2_000L,
                 open = { _, _ -> relaySocket2 },
             )
@@ -1073,7 +1073,7 @@ class RemoteChannelReconnectTest {
         val pinMismatch = RelayDial.dial(
             relays = listOf(RelayEndpoint("https://relay.example.com", pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")),
             id = Relay.hostId(ByteArray(32) { 8 }),
-            token = null,
+            token = { "tok" },
             timeoutMs = 2_000L,
             open = { _, _ ->
                 MemoryRelaySocket(
