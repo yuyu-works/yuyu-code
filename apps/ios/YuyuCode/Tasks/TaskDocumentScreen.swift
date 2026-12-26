@@ -200,7 +200,9 @@ struct TaskDocumentScreen: View {
       }
     }
     .sheet(isPresented: $comparing) {
-      if let files = artifact?.handler { TaskDocumentCompare(files: files, document: document) }
+      if let files = artifact?.handler {
+        TaskDocumentCompare(files: files, document: document).progressViewStyle(.dots)
+      }
     }
   }
 }
