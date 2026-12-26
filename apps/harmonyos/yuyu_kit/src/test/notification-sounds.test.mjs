@@ -159,7 +159,7 @@ test('the settings page lists the sounds, plays a pick and shows it', () => {
     },
   });
   const page = open(NotificationSoundRows, { palette: {}, language: 'zh-CN' });
-  assert.match(String(textOn(page)), /套餐限额/);
+  assert.match(String(textOn(page)), /定时任务先停着或套餐额度用完/);
   assert.match(String(textOn(page)), /跟随主题/);
   const [first] = controls(page).filter(({ label }) => label === '低音');
   first.press();
