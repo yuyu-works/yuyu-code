@@ -505,3 +505,26 @@ test('a queued share holds its place across a background grace period', async ()
   await settleShares();
   assert.deepEqual(calls.map(c => c.method), ['bots.sendMain']);
 });
+
+for (const status of ['signedOut', 'loading', 'storage', 'signedIn']) {
+  test('a paired local share respects the phone account while ' + status, async () => {
+    const state = status === 'storage' ? { status: 'signedOut', error: 'storage' } :
+      status === 'signedIn' ? { status, reading: { account: { id: 'other' } } } : { status };
+    const accountSession = { state, sessionGeneration: 1 };
+    const securityLock = { isLocked: false, canProcessShares: true, snapshot: () => ({ enabled: false }) };
+    const { hand, store, calls } = sharingApp({ accountSession, securityLock });
+    store.savedHosts.set('h1', { id: 'h1', account: 'owner' });
+    store.signedInAccount = state.reading?.account.id;
+    await hand('local');
+    await settleShares();
+    await store.flushOfflineBotShares('h1');
+    assert.deepEqual(calls.map(call => call.method), status === 'signedOut' ? ['bots.sendMain'] : []);
+    if (status === 'loading' || status === 'storage') {
+      accountSession.state = { status: 'signedOut' };
+      store.accountChanged();
+      await settleShares();
+      assert.deepEqual(calls.map(call => call.method), ['bots.sendMain']);
+    }
+    if (status !== 'signedIn') assert.deepEqual(store.offlineBotShares, []);
+  });
+}

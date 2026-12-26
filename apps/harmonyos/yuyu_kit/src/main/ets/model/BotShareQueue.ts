@@ -231,9 +231,8 @@ export class BotShareQueue {
   }
 
   private ofThisAccount(item: QueuedBotShare): boolean {
-    if (item.accountId === undefined) return true;
     const account = this.io.account();
-    return account.known && item.accountId === account.id;
+    return account.known && (item.accountId === undefined || item.accountId === account.id);
   }
 
   /** True when the next share may follow, false when the computer is out of reach. */

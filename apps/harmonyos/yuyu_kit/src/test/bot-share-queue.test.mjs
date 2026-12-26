@@ -273,8 +273,8 @@ test('content of one account is never sent under another', async () => {
   // The account is still being read: hold what belongs to one, drop nothing.
   queue.accountChanged();
   await queue.flush('h1');
-  assert.deepEqual(p.sent, ['paired']);
-  assert.deepEqual(p.discarded, ['file://share/paired.png']);
+  assert.deepEqual(p.sent, []);
+  assert.deepEqual(p.discarded, []);
 
   p.account = { known: true, id: 'acc-2' };
   queue.accountChanged();

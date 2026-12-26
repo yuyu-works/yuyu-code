@@ -5797,6 +5797,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async flushOfflineBotShares(hostId: string): Promise<void> {
+    if (!this.offlineBotShares.some(item => item.hostId === hostId && item.status === 'waiting_host')) return;
+    if (!shareAccountOf(accountSession.state).known) {
+      this.sharesPaused = true;
+      return;
+    }
     if (this.canProcessShares()) await this.botShareQueue().flush(hostId);
   }
 
@@ -5814,7 +5819,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private shareUploadGate(hostId: string, present?: () => boolean): UploadGate {
-    const owner = this.hostWriteOwner(hostId);
+    const owner = this.hostWriteOwner(hostId, true);
     return {
       current: (): boolean => owner() && (!present || present()),
       paused: (): boolean => !this.canProcessShares(),
@@ -10584,7 +10589,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.selectNewSessionDraft();
     // A cold start signed out also needs to check who last used this cache.
     this.syncPictureOwner();
-    if (!changed) return;
+    if (!changed) {
+      this.resumeShares();
+      return;
+    }
     this.draftImageReads.clear();
     this.recentJoins.clear();
     this.publishDeviceJoins();
@@ -10597,6 +10605,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
     this.notifyHostConnectionChanged('');
+    this.resumeShares();
     void this.refreshDevices();
   }
 
@@ -15138,7 +15147,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return (): boolean => this.foreground && !this.isAppLocked() && securityLock.lockCount === locks && current();
   }
 
-  private hostWriteOwner(hostId: string): () => boolean {
+  private hostWriteOwner(hostId: string, sharing: boolean = false): () => boolean {
     const client = this.requireHostClient(hostId);
     const connection = this.hostConnectionGeneration(hostId);
     const scope = currentHostStorageScope();
@@ -15151,7 +15160,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       scope === currentHostStorageScope() && session === accountSession.sessionGeneration &&
       accountSession.state.status === status && accountSession.state.reading?.account.id === owner &&
       this.savedHosts.get(hostId)?.account === pairedOwner &&
-      (pairedOwner === undefined || (status === 'signedIn' && owner === pairedOwner));
+      (!sharing || shareAccountOf(accountSession.state).known) &&
+      (pairedOwner === undefined || (status === 'signedIn' && owner === pairedOwner) ||
+        (sharing && status === 'signedOut' && this.hosts.some(host => host.id === hostId && host.connection === 'direct')));
   }
 
   async updateHostSettingsPatch(
