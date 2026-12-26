@@ -2286,10 +2286,11 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
-  private func compareUnanswered(_ ping: ContinuousClock.Instant?, on connection: Int) async {
+  private func compareUnanswered(_ ping: ContinuousClock.Instant?, on connection: Int) {
     guard self.connection == connection, pingedAt == ping, isPingPending else { return }
     earlyCompareConnection = connection
-    await compareNow()
+    // Closing the desktop cancels putOffTimer even if the probe has already started.
+    compareSoon(.zero)
   }
 
   /// Something in use may have ended: a comparison put off begins, unless more is in use.
