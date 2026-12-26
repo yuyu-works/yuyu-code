@@ -155,7 +155,7 @@ internal fun CardSessionTree(
                     title = child(item), level = item.level,
                     onClick = sid?.takeIf { it.isNotBlank() }?.let { { onSession(it) } },
                     detail = if (step != null && step.rounds > 1) YuyuStrings.tf("Round %lld", step.rounds)
-                        else summary?.plan?.current?.text,
+                        else summary?.currentWorkText(),
                     status = status, unread = item.isUnread,
                     time = summary?.updatedAt?.let { formatShortAgo(it, nowMs) },
                 ) {
