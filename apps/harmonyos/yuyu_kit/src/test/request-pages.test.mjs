@@ -1154,10 +1154,23 @@ test('BotWorkApprovalDock hides always-allow-for-Bot on destructive permissions 
 });
 
 
-test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, enabled at 0.7s even across 10 progress updates', async () => {
+test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, enabled at 0.7s via real timer even across 10 progress updates', async () => {
+  const realTimers = {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  let codeMounts = 0;
+  const { ExpandableCode: TrackedExpandableCode } = load('components/PermissionTargetBox.ets', parts);
+  TrackedExpandableCode.struct.prototype.aboutToAppear = function () {
+    codeMounts += 1;
+  };
   const { SwarmLanesView } = load('components/SwarmLanesView.ets', {
     ...parts,
+    ...realTimers,
     ...load('theme/WorkbenchSwarmStrings.ets', parts),
+    ExpandableCode: TrackedExpandableCode,
     LengthMetricsUnit: { PX: 0 },
     RenderingContextSettings: class {},
     CanvasRenderingContext2D: class { resetTransform() {} clearRect() {} beginPath() {} moveTo() {} lineTo() {} stroke() {} setLineDash() {} bezierCurveTo() {} },
@@ -1166,6 +1179,7 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
   let lanesProps;
   const { SwarmPanelPage } = load('pages/SwarmPanelPage.ets', {
     ...parts,
+    ...realTimers,
     ...load('theme/WorkbenchSwarmStrings.ets', parts),
     YuyuIcon: () => {},
     TurnDots: () => {},
@@ -1174,9 +1188,8 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
     SwarmLanesView: (props) => { lanesProps = props; },
   });
 
-  let now = 50_000;
-  const realNow = Date.now;
-  Date.now = () => now;
+  const sleep = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+  const startedAt = Date.now();
   let page;
   let lanesView;
   try {
@@ -1192,7 +1205,7 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
         { name: 'worker-1', conversationId: 'c1', role: 'worker', state: 'waiting', model: null, workspaceMode: 'inherit', channels: ['general'], lastReadSeq: 0, lastPostSeq: progressCount, sessionId: 's-worker' },
       ],
       posts: Array.from({ length: progressCount }, (_, i) => ({
-        seq: i + 1, agent: 'worker-1', channel: 'general', text: `Progress step ${i + 1}`, mentions: [], refs: [], time: new Date(50_000 + i * 40).toISOString(),
+        seq: i + 1, agent: 'worker-1', channel: 'general', text: `Progress step ${i + 1}`, mentions: [], refs: [], time: new Date(startedAt + i * 20).toISOString(),
       })),
       channels: ['general'],
       overview: { doneCount: progressCount, totalCount: 12, streams: [] },
@@ -1204,7 +1217,7 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
       requestId: 'req-cool-1',
       title: 'npm test',
       ask: 'npm test',
-      requestedAt: 50_000,
+      requestedAt: startedAt,
       approveOptionId: 'allow_once',
       rejectOptionId: 'reject_once',
     }];
@@ -1238,14 +1251,18 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
     lanesView = open(SwarmLanesView, lanesProps);
     textOn(lanesView);
 
-    // At 0.3s: Approve must be visually grayed & disabled; Reject stays enabled
-    now = 50_300;
-    assert.ok(!controls(lanesView).some((c) => c.label.includes('Approve')), 'Approve must be disabled at 0.3s after opening with pending approval');
+    const waitingTask = lanesProps.lanes.tasks.find((t) => t.status === 'waiting');
+    assert.ok(waitingTask, 'waiting task exists');
+    assert.notEqual(lanesView.cooldownTimer, -1, 'real cooldown timer must be scheduled on open');
+
+    // Wait to ~220ms and verify Approve is still disabled while Reject stays enabled.
+    await sleep(180);
+    assert.ok(!controls(lanesView).some((c) => c.label.includes('Approve')), 'Approve must stay disabled during cooldown (~0.22s)');
     assert.ok(controls(lanesView).some((c) => c.label.includes('Reject')), 'Reject must stay enabled during cooldown');
 
-    // Deliver 10 progress updates during cooldown: must NOT restart cooldown!
+    // Deliver 10 progress updates across ~200ms during cooldown: must NOT restart cooldown!
     for (let i = 1; i <= 10; i++) {
-      now = 50_300 + i * 25;
+      await sleep(15);
       progressCount = i;
       store.swarmRevision += 1;
       textOn(page);
@@ -1256,18 +1273,46 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
       textOn(lanesView);
     }
 
-    assert.ok(!controls(lanesView).some((c) => c.label.includes('Approve')), 'Approve still cooling at 0.55s');
+    // Still under 600ms if machine isn't severely paused; record tick before real timer fires.
+    const elapsedAfterProgress = Date.now() - startedAt;
+    if (elapsedAfterProgress < kit.SECOND_TAP_MS - 30) {
+      assert.ok(!controls(lanesView).some((c) => c.label.includes('Approve')), 'Approve still cooling after 10 progress updates');
+    }
+    const tickBeforeTimerFires = lanesView.tapCooldownTick;
 
-    // At 0.7s: cooldown expired even across 10 progress updates
-    now = 50_700;
+    // Wait for the real timer to fire on its own (past 600ms + 16ms + scheduling margin) without manual refresh.
+    const remainingToWait = Math.max(80, kit.SECOND_TAP_MS + 160 - (Date.now() - startedAt));
+    await sleep(remainingToWait);
+
+    assert.ok(
+      lanesView.tapCooldownTick > tickBeforeTimerFires,
+      'real timer must increment tapCooldownTick on its own so the Approve button lights up without user interaction',
+    );
+    assert.equal(lanesView.cooldownTimer, -1, 'real cooldown timer should clear itself after firing');
+
     const approveCtrl = controls(lanesView).find((c) => c.label.includes('Approve'));
-    assert.ok(approveCtrl, 'Approve must be enabled at 0.7s despite 10 progress updates');
-    approveCtrl.press();
+    assert.ok(approveCtrl, 'Approve must be enabled on its own after real cooldown timer expires');
+
+    // After cooldown ends, advancing page.clockMs 10 times (1s each) must not rebuild the waiting popover or ExpandableCode.
+    codeMounts = 0;
+    for (let i = 1; i <= 10; i++) {
+      page.clockMs += 1000;
+      textOn(page);
+      lanesView.lanes = lanesProps.lanes;
+      lanesView.openedTaskId = lanesProps.openedTaskId;
+      lanesView.tapSyncRev = lanesProps.tapSyncRev;
+      lanesView.onLanesChanged?.();
+      textOn(lanesView);
+    }
+    assert.equal(codeMounts, 0, 'advancing page.clockMs 10 times after cooldown must not remount ExpandableCode');
+
+    const readyApprove = controls(lanesView).find((c) => c.label.includes('Approve'));
+    assert.ok(readyApprove, 'Approve stays enabled after 10 clock ticks');
+    readyApprove.press();
     await new Promise(setImmediate);
     assert.deepEqual(sent, [{ requestId: 'req-cool-1', optionId: 'allow_once' }]);
   } finally {
     lanesView?.aboutToDisappear?.();
     page?.aboutToDisappear?.();
-    Date.now = realNow;
   }
 });

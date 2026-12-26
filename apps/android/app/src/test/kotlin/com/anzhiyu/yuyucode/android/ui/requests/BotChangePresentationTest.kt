@@ -789,4 +789,45 @@ class BotChangePresentationTest {
         assertTrue("visibleRequestSingleLine(fields.name" in body)
         assertTrue("visibleRequestSingleLine(proposer)" in body)
     }
+
+    @Test
+    fun `duplicate SSH server aliases append username and address to distinguish servers`() {
+        YuyuStrings.currentLocale = "zh-CN"
+
+        val hostState = HostUiState(
+            id = "host-self",
+            name = "MacBook",
+            sshServers = listOf(
+                ManagedSshServer(id = "srv-prod-a", alias = "生产库", host = "10.0.1.10", port = 22, username = "ops"),
+                ManagedSshServer(id = "srv-prod-b", alias = "生产库", host = "10.0.2.20", port = 2222, username = "root"),
+                ManagedSshServer(id = "srv-unique", alias = "测试机", host = "10.0.3.30", port = 22, username = "dev"),
+                ManagedSshServer(id = "srv-same-1", alias = "跳板机", host = "10.0.9.1", port = 22, username = "jump"),
+                ManagedSshServer(id = "srv-same-2", alias = "跳板机", host = "10.0.9.1", port = 22, username = "jump"),
+                ManagedSshServer(id = "srv-nouser-1", alias = "网关", host = "gw1.internal", port = 22, username = ""),
+                ManagedSshServer(id = "srv-nouser-2", alias = "网关", host = "gw2.internal", port = 2200, username = ""),
+            ),
+        )
+        val lookup = BotGrantLookup.from(hostState)
+
+        // Two servers sharing alias "生产库" show user@host and user@host:port respectively.
+        val grantA = BotGrant.Ssh(serverId = "srv-prod-a", name = "假名字", level = BotSshGrantLevel.READ)
+        val grantB = BotGrant.Ssh(serverId = "srv-prod-b", name = "假名字", level = BotSshGrantLevel.EXEC)
+        assertEquals("生产库 (ops@10.0.1.10)", resolveBotGrantDisplay(grantA, lookup).title)
+        assertEquals("生产库 (root@10.0.2.20:2222)", resolveBotGrantDisplay(grantB, lookup).title)
+        assertEquals("生产库 (root@10.0.2.20:2222)", formatBotGrantDialogTarget(grantB, lookup))
+
+        // Unique alias stays clean without redundant address suffix.
+        val uniqueGrant = BotGrant.Ssh(serverId = "srv-unique", level = BotSshGrantLevel.READ)
+        assertEquals("测试机", resolveBotGrantDisplay(uniqueGrant, lookup).title)
+
+        // Two servers with identical alias AND identical user@host still disambiguate with ID.
+        val same1 = BotGrant.Ssh(serverId = "srv-same-1", level = BotSshGrantLevel.READ)
+        val same2 = BotGrant.Ssh(serverId = "srv-same-2", level = BotSshGrantLevel.EXEC)
+        assertEquals("跳板机 (jump@10.0.9.1, srv-same-1)", resolveBotGrantDisplay(same1, lookup).title)
+        assertEquals("跳板机 (jump@10.0.9.1, srv-same-2)", resolveBotGrantDisplay(same2, lookup).title)
+
+        // Missing username formats cleanly as host / host:port without a stray leading '@'.
+        assertEquals("网关 (gw1.internal)", resolveBotGrantDisplay(BotGrant.Ssh(serverId = "srv-nouser-1", level = BotSshGrantLevel.READ), lookup).title)
+        assertEquals("网关 (gw2.internal:2200)", resolveBotGrantDisplay(BotGrant.Ssh(serverId = "srv-nouser-2", level = BotSshGrantLevel.READ), lookup).title)
+    }
 }

@@ -636,11 +636,16 @@ export struct BotWorkbenchSheet {
                     .fontColor(this.palette.ink)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  Column()
-                    .width(6.5)
-                    .height(6.5)
-                    .borderRadius(3.5)
-                    .backgroundColor(comp.online ? this.palette.online : this.palette.disabled);
+                  Text(comp.online
+                    ? botStrings(this.strings.language).online
+                    : botStrings(this.strings.language).offline)
+                    .fontSize(scaledFont(11, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(comp.online ? this.palette.success : this.palette.ink3)
+                    .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                    .backgroundColor(comp.online ? this.palette.successTint : this.palette.subtle)
+                    .borderRadius(999)
+                    .maxLines(1);
                   if (comp.isHome) {
                     BotMiniTag({
                       text: botStrings(this.strings.language).homeBadge,

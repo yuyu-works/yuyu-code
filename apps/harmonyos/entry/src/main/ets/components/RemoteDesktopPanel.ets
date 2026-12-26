@@ -190,12 +190,16 @@ export struct RemoteDesktopPanel {
   @Builder
   private Status() {
     Row({ space: 10 }) {
-      Column().width(8).height(8).borderRadius(4)
-        .backgroundColor(this.live ? this.palette.online : this.palette.warning);
-      Column({ space: 2 }) {
+      Column({ space: 3 }) {
         Text(this.holder || this.computer).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
           .maxFontScale(1.3).maxLines(this.holder ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(this.connection).fontSize(12).fontColor(this.palette.ink2)
+        Text(this.connection)
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.live ? this.palette.success : this.palette.warning)
+          .padding({ left: 7, right: 7, top: 1.5, bottom: 1.5 })
+          .backgroundColor(this.live ? this.palette.successTint : this.palette.warningTint)
+          .borderRadius(999)
           .maxFontScale(1.3).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       }.alignItems(HorizontalAlign.Start).layoutWeight(1);
       if (this.facts.length > 0) {

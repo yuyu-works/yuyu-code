@@ -49,3 +49,38 @@ internal fun rememberBotChangeListExpanded(
     requestId: String,
     entry: BotChangeEntry,
 ): MutableState<Boolean> = remember(requestId, entry) { mutableStateOf(false) }
+/**
+ * Builds [BotChangeTimelineModel] and keeps its missing computer/SSH directory refreshes isolated
+ * so `BotChangeTimelineCard` shares the exact same refresh and recomposition guarantees as the
+ * bottom confirmation card.
+ */
+@Composable
+internal fun rememberBotChangeTimelineModel(
+    entry: BotChangeEntry,
+    grantLookup: BotGrantLookup,
+    hasEditHandler: Boolean,
+    sessionId: String?,
+    hostId: String?,
+    isOnline: Boolean,
+    onRefreshBotTargets: suspend () -> Result<*>,
+    onRefreshSshServers: suspend () -> Result<*>,
+): BotChangeTimelineModel {
+    val model = remember(entry, grantLookup, hasEditHandler, sessionId, hostId) {
+        buildBotChangeTimelineModel(
+            entry = entry,
+            grantLookup = grantLookup,
+            hasEditHandler = hasEditHandler,
+            sessionId = sessionId,
+            hostId = hostId,
+        )
+    }
+    BotGrantLookupRefresher(
+        cardKey = entry.id,
+        hostId = hostId,
+        isOnline = isOnline,
+        missingLookup = model.missingLookup,
+        onRefreshBotTargets = onRefreshBotTargets,
+        onRefreshSshServers = onRefreshSshServers,
+    )
+    return model
+}
