@@ -380,3 +380,24 @@ test('MCP checks compare prerelease numbers, names and release versions in both 
   assert.equal(kit.compareMarketplaceVersions('v1.0.0-rc.1+build.2', '1.0.0-rc.1+other'), 0);
   assert.equal(kit.compareMarketplaceVersions('1.0.0+build-1', '1.0.0'), 0);
 });
+
+test('editing a different field during Save still compares with the value the user saw', async () => {
+  const { page, store, server, writes } = detail();
+  const read = Promise.withResolvers();
+  library(store, () => read.promise);
+  page.editIdleMinutes = '25';
+  page.saveSettingsForm();
+  page.editCommand = 'typed-during-save';
+  const latest = { ...server.raw, spec: { type: 'stdio', command: 'new-on-computer' } };
+  read.resolve({ marketplace: { mcp: [latest] } });
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].spec.command, 'new-on-computer');
+  assert.equal(page.editCommand, 'typed-during-save');
+  latest.run = writes[0].run;
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.match(page.errorText, /changed/i);
+  assert.equal(page.editCommand, 'typed-during-save');
+});

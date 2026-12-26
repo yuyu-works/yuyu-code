@@ -305,17 +305,20 @@ export struct McpServerPage {
 
   private syncSettingsDraft(s: McpLibraryServer, submitted?: McpSettingsDraft): void {
     const next = settingsFields(s);
-    const base = submitted ?? this.draftBase;
+    // A field first touched while another was saving was never submitted.
+    // Keep comparing it with what was visible when the user started typing.
+    const seen = this.draftBase;
+    const base = submitted ?? seen;
     if (!base || this.editCommand === base.command) this.editCommand = next.command;
-    else if (!submitted) next.command = base.command;
+    else if (base.command === seen?.command) next.command = base.command;
     if (!base || this.editUrl === base.url) this.editUrl = next.url;
-    else if (!submitted) next.url = base.url;
+    else if (base.url === seen?.url) next.url = base.url;
     if (!base || this.editRunMode === base.mode) this.editRunMode = next.mode;
-    else if (!submitted) next.mode = base.mode;
+    else if (base.mode === seen?.mode) next.mode = base.mode;
     if (!base || this.editIdleMinutes === base.idle) this.editIdleMinutes = next.idle;
-    else if (!submitted) next.idle = base.idle;
+    else if (base.idle === seen?.idle) next.idle = base.idle;
     if (!base || this.editStartSeconds === base.start) this.editStartSeconds = next.start;
-    else if (!submitted) next.start = base.start;
+    else if (base.start === seen?.start) next.start = base.start;
     this.draftBase = next;
   }
 
