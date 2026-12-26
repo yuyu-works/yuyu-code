@@ -1,6 +1,39 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Start a new chat in %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 里新开对话"
+          }
+        }
+      }
+    },
+    "Start a new session in %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 里新开会话"
+          }
+        }
+      }
+    },
+    "Overview, %lld running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "总览，%lld 个在运行"
+          }
+        }
+      }
+    },
     "Update on your computer.": {
       "extractionState": "manual",
       "localizations": {

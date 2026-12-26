@@ -23,12 +23,12 @@ enum HomeOnly: Hashable, CaseIterable {
     }
   }
 
-  @MainActor func holds(_ item: HostBot) -> Bool {
+  @MainActor func holds(_ line: HomeBotLine) -> Bool {
     switch self {
     case .all: true
-    case .waiting: HomeBotLine(item).state == .waits
-    case .running: HomeBotLine(item).state == .runs
-    case .unread: item.bot.unread
+    case .waiting: line.state == .waits
+    case .running: line.running.total > 0
+    case .unread: line.item.bot.unread
     }
   }
 }
@@ -38,7 +38,7 @@ enum HomeOnly: Hashable, CaseIterable {
 struct HomeContent: Equatable {
   struct Group: Identifiable, Equatable {
     let host: HostModel
-    let bots: [HostBot]
+    let bots: [HomeBotLine]
     let projects: [HomeProject]
     let hiddenEmpty: Int
 
@@ -49,19 +49,20 @@ struct HomeContent: Equatable {
     }
 
     @MainActor var waiting: Int {
-      projects.reduce(0) { $0 + $1.treeWaitingCount } + bots.count { HomeBotLine($0).state == .waits }
+      projects.reduce(0) { $0 + $1.treeWaitingCount } + bots.count { $0.state == .waits }
     }
     @MainActor var running: Int {
-      projects.reduce(0) { $0 + $1.treeRunningCount } + bots.count { HomeBotLine($0).state == .runs }
+      projects.reduce(0) { $0 + $1.treeRunningCount } + bots.reduce(0) { $0 + $1.running.total }
     }
   }
 
+  var runningCount = 0
   var pinned: [HomeNode] = []
   var expandedChats: [String: BotChatList] = [:]
   var groups: [Group] = []
   /// Drawn as one list of Bots and one of projects: a single computer, or the flat list of all.
   var parts = true
-  var bots: [HostBot] { groups.flatMap(\.bots) }
+  var bots: [HomeBotLine] { groups.flatMap(\.bots) }
   /// The projects of a flat list, which keeps an order of its own across computers.
   var projects: [HomeProject] = []
 
@@ -75,16 +76,24 @@ struct HomeContent: Equatable {
       hosts: hosts, several: several, layout: app.homeProjectLayout, sort: app.homeProjectSort,
       showEmpty: app.homeShowEmptyProjects && app.homeOnly == .all, flatOrder: app.homeFlatProjectOrder,
       shownBotIds: app.shownProjectBotIds)
+    let running = HomeRunning.build(in: app, snapshot: snapshot, hosts: hosts)
     let only = app.homeOnly
     let bots = HomeBotOrder.ordered(
       hosts.flatMap { host in host.bots.map { HostBot(host: host, bot: $0) } }, saved: botOrder
     )
+    .map { HomeBotLine($0, running: running.bots[$0.id] ?? HomeRunning.Bot()) }
     .filter(only.holds)
+
+    func shownNode(_ node: HomeNode) -> HomeNode? {
+      var copy = node
+      copy.overviewRunning = running.nodes.contains(node.id)
+      return only.holds(copy) ? copy : nil
+    }
 
     /// The pinned sessions stand in a part of their own, and No project comes last.
     func rows(_ items: [HomeProject]) -> [HomeProject] {
       let shown = items.compactMap { item -> HomeProject? in
-        let nodes = item.nodes.filter { $0.pinnedAt == nil && only.holds($0) }
+        let nodes = item.nodes.compactMap { $0.pinnedAt == nil ? shownNode($0) : nil }
         if nodes.isEmpty && (item.project == nil || only != .all) { return nil }
         return HomeProject(host: item.host, project: item.project, nodes: nodes)
       }
@@ -92,25 +101,27 @@ struct HomeContent: Equatable {
     }
 
     var content = HomeContent()
+    content.runningCount = running.total
     content.pinned = snapshot.allFlatEditableItems.flatMap(\.nodes)
-      .filter { $0.pinnedAt != nil && only.holds($0) }
+      .compactMap { $0.pinnedAt != nil ? shownNode($0) : nil }
       .sorted { ($0.pinnedAt ?? 0, $0.id) < ($1.pinnedAt ?? 0, $1.id) }
     content.parts = !(several && app.homeProjectLayout == .computer)
     if content.parts {
       content.projects = rows(snapshot.flatItems)
       content.groups = hosts.map { host in
-        Group(host: host, bots: bots.filter { $0.host === host }, projects: [], hiddenEmpty: 0)
+        Group(host: host, bots: bots.filter { $0.item.host === host }, projects: [], hiddenEmpty: 0)
       }
     } else {
       content.groups = snapshot.groups.compactMap { group in
         let made = Group(
-          host: group.host, bots: bots.filter { $0.host === group.host }, projects: rows(group.items),
+          host: group.host, bots: bots.filter { $0.item.host === group.host }, projects: rows(group.items),
           hiddenEmpty: group.hiddenEmptyCount)
         return only != .all && made.bots.isEmpty && made.projects.isEmpty ? nil : made
       }
     }
     // Keep summary reads inside HomeBoard so scrolling and covering Home also defer chat moves.
-    for item in content.bots {
+    for line in content.bots {
+      let item = line.item
       guard content.parts || app.folds.isOpen(key: homeHostFoldKey(item.host.id), defaultOpen: true),
         app.folds.isOpen(key: item.bot.chatsFoldKey(on: item.host.id), defaultOpen: false)
       else { continue }
