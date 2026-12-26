@@ -466,3 +466,22 @@ test('what a team has open goes away with the lock and is back as soon as the ap
   lock(false);
   assert.equal(page.teamStep?.id, `device ${requestId}`);
 });
+
+test('The lock screen covers every page (28)', async () => {
+  const { page, app, pages, says } = await mainPage();
+  const text = `${pages.official.activeInstance.origin}/team/invite#${'A'.repeat(43)}`;
+  page.openTeamInvite(null);
+  has(says(), '粘贴团队邀请');
+  all(page, 'TextInput').at(-1).onChange[0](text);
+  page.security = { locked: true };
+  page.onSecurityChange();
+  assert.equal(page.teamStep, null);
+  says();
+  page.security = { locked: false };
+  page.onSecurityChange();
+  app.now += 600;
+  const pressed = [];
+  page.teamFlows.press = (...args) => pressed.push(args);
+  press(page, '查看邀请');
+  assert.deepEqual(pressed, [['preview-input', text]]);
+});

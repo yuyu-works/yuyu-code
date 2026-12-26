@@ -14,6 +14,7 @@ export class AppLockWindow {
   private retry: number = -1;
   private retryDelay: number = 250;
   private generation: number = 0;
+  private savedInput: boolean = false;
   private touchable: boolean = true;
   private focusable: boolean = true;
 
@@ -27,10 +28,12 @@ export class AppLockWindow {
     if (locked !== this.locked) {
       this.locked = locked;
       this.generation++;
-      this.setInput(locked);
+      if (locked) this.prepareMainWindow();
+      void this.setInput(true);
+      void this.setInput(false);
     }
     if (locked) {
-      this.open();
+      void this.open();
     } else {
       clearTimeout(this.retry);
       this.retry = -1;
@@ -61,18 +64,36 @@ export class AppLockWindow {
     }
   }
 
-  private setInput(block: boolean): void {
-    if (block) {
+  private prepareMainWindow(): void {
+    try {
+      this.main.getUIContext().getContextMenuController().close();
+    } catch {
+      // The UI context may still be loading.
+    }
+    if (this.savedInput) return;
+    this.savedInput = true;
+    try {
       const props = this.main.getWindowProperties();
       this.touchable = props.touchable;
       this.focusable = props.focusable;
+    } catch {
+      // A new main window accepts both by default.
     }
-    void this.main.setWindowTouchable(!block && this.touchable).catch((): void => {
-      hilog.warn(0, 'YuyuSecurity', 'Could not change main window touch input');
-    });
-    void this.main.setWindowFocusable(!block && this.focusable).catch((): void => {
-      hilog.warn(0, 'YuyuSecurity', 'Could not change main window focus');
-    });
+  }
+
+  private async setInput(touch: boolean): Promise<void> {
+    const generation = this.generation;
+    try {
+      if (touch) {
+        await this.main.setWindowTouchable(!this.locked && this.touchable);
+      } else {
+        await this.main.setWindowFocusable(!this.locked && this.focusable);
+      }
+    } catch {
+      hilog.warn(0, 'YuyuSecurity', 'Could not change main window input');
+    }
+    // The window service may finish a previous transition last.
+    if (generation !== this.generation) void this.setInput(touch);
   }
 
   private async open(): Promise<void> {
@@ -83,14 +104,24 @@ export class AppLockWindow {
     try {
       child = await this.stage.createSubWindowWithOptions('YuyuAppLock', {
         title: 'Yuyu Code', decorEnabled: false, isModal: true,
+        modalityType: window.ModalityType.APPLICATION_MODALITY,
       });
       if (generation !== this.generation) return;
       await child.setFollowParentWindowLayoutEnabled(true);
       await child.setWindowLayoutFullScreen(true);
       await child.setUIContent('pages/AppLock');
       if (generation !== this.generation) return;
+      const current = child;
+      let destroyed = false;
+      current.on('windowEvent', (event: window.WindowEventType): void => {
+        if (event !== window.WindowEventType.WINDOW_DESTROYED) return;
+        destroyed = true;
+        if (this.child !== current) return;
+        this.child = undefined;
+        if (this.locked) void this.open();
+      });
       await child.showWindow();
-      if (generation !== this.generation) return;
+      if (destroyed || generation !== this.generation) return;
       this.child = child;
       this.retryDelay = 250;
     } catch {

@@ -341,8 +341,8 @@ export default class EntryAbility extends UIAbility {
     });
 
     // Edge-to-edge layout: pages and chrome components apply single-source system bar insets.
-    windowStage.getMainWindow().then((win: window.Window) => {
-      if (this.stage !== windowStage) return;
+    const attach = (win: window.Window): void => {
+      if (this.stage !== windowStage || this.mainWindow === win) return;
       this.mainWindow = win;
       AppStorage.setOrCreate<window.Window>(MAIN_WINDOW_KEY, win);
       securityLock.attachWindow(win, new AppLockWindow(win, windowStage));
@@ -356,10 +356,23 @@ export default class EntryAbility extends UIAbility {
         this.publishWindowSizePx(win, size.width, size.height);
         this.syncInsets(win);
       });
-    }).catch(() => {});
+    };
+    const attachIfReady = (): void => {
+      if (this.mainWindow !== undefined || !securityLock.snapshot().enabled) return;
+      try {
+        attach(windowStage.getMainWindowSync());
+      } catch {
+        // Some stages only expose the main window once their content is loaded.
+      }
+    };
+    attachIfReady();
+    if (this.mainWindow === undefined) {
+      void windowStage.getMainWindow().then(attach).catch(() => {});
+    }
 
     windowStage.loadContent('pages/Index', (err) => {
       if (this.stage !== windowStage) return;
+      attachIfReady();
       securityLock.syncCover();
       if (err && err.code) {
         return;

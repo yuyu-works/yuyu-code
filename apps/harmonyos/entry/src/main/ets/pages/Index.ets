@@ -435,6 +435,7 @@ struct Index {
   @StorageLink(TEAM_INVITE_ARRIVAL_KEY) @Watch('consumeTeamInvite') teamInviteArrival: number = 0;
   @State teamStep: TeamStepView | null = null;
   private teamFlows: TeamFlows | null = null;
+  private teamInviteDraft: string = '';
   private teamFlowServerId: string = '';
   private teamFlowAccountId: string = '';
   private lastPairingRequest: PendingPairingCard | null = null;
@@ -1116,6 +1117,7 @@ struct Index {
         after: (delayMs: number, run: () => void): void => { setTimeout(run, delayMs); },
         show: (view: TeamStepView | null): void => {
           this.teamStep = view;
+          if (view === null ? !this.teamFlows?.isOpen : view.id !== 'invite-entry') this.teamInviteDraft = '';
           if (view === null && this.teamFlows?.isOpen === false) {
             this.teamFlowServerId = '';
             this.teamFlowAccountId = '';
@@ -3648,6 +3650,8 @@ struct Index {
           textSizeIndex: this.store.textSizeIndex,
           topInset: this.topInset,
           bottomInset: this.bottomInset,
+          inviteText: this.teamInviteDraft,
+          onInviteText: (text: string): void => { this.teamInviteDraft = text; },
           code: (): string => this.teamFlows?.code() ?? '',
           onPress: (act: string, id: string): void => { this.teamFlows?.press(act, id); },
           onType: (text: string): void => { this.teamFlows?.type(text); },

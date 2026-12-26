@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
+import { all, controls, load, offered, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { openTeam } from './team-pages.mjs';
 import * as model from '../main/ets/state/SecurityLockModel.ts';
 import * as answers from '../main/ets/state/NotificationAnswers.ts';
 
@@ -14,7 +16,7 @@ const run = (source, names, result) => {
   return new Function(...Object.keys(names), `${code}\nreturn ${result};`)(...Object.values(names));
 };
 
-async function application(enabled = true, waitForContent = async () => {}) {
+async function application(enabled = true, waitForContent = async () => {}, delayMain = false) {
   const data = new Map();
   const windows = [];
   const overlays = new Set();
@@ -23,19 +25,24 @@ async function application(enabled = true, waitForContent = async () => {}) {
     removeComponentContent(content) { overlays.delete(content); },
   };
   const main = {
-    touchable: true, focusable: true, pages: [],
-    on() {}, getUIContext: () => ({ getOverlayManager: () => manager }),
+    touchable: true, focusable: true, pages: [], menu: false,
+    on() {}, getUIContext: () => ({
+      getOverlayManager: () => manager,
+      getContextMenuController: () => ({ close() { main.menu = false; } }),
+    }),
     getWindowProperties: () => main,
     async setWindowLayoutFullScreen() {}, async setWindowPrivacyMode() {},
     async setWindowTouchable(on) { main.touchable = on; },
     async setWindowFocusable(on) { main.focusable = on; },
   };
   const stage = {
-    on() {}, getMainWindow: async () => main,
+    on() {}, getMainWindowSync: () => main,
+    getMainWindow: async () => delayMain ? new Promise(() => {}) : main,
     loadContent(page, done) { main.pages.push(page); done(); },
     async createSubWindowWithOptions(name, options) {
       const child = {
-        name, options, on() {},
+        name, options,
+        on(event, callback) { child[event] = callback; },
         async setFollowParentWindowLayoutEnabled(on) { child.follow = on; },
         async setWindowPrivacyMode() {}, async setWindowLayoutFullScreen() {},
         setWindowBackgroundColor() {},
@@ -48,6 +55,7 @@ async function application(enabled = true, waitForContent = async () => {}) {
     },
   };
   const parts = {
+    window: { WindowEventType: { WINDOW_DESTROYED: 7 }, ModalityType: { APPLICATION_MODALITY: 1 } },
     ...model, ...answers, MAIN_WINDOW_KEY: 'main', hilog: { info() {}, warn() {}, error() {} },
     AppStorage: { get: (key) => data.get(key), setOrCreate: (key, value) => data.set(key, value) },
     preferences: { getPreferencesSync: () => ({ getSync: (key, fallback) => key === 'lockEnabled' ? enabled : fallback }) },
@@ -82,23 +90,63 @@ async function application(enabled = true, waitForContent = async () => {}) {
   return { lock, main, windows, overlays, ability };
 }
 
-const layers = [
-  ['showAlertDialog', 'pages/RoutinePage'],
-  ['bindSheet', 'components/AttachmentTray'],
-  ['bindContentCover', 'components/AttachmentTray'],
-  ['bindPopup', 'components/PlanStrip'],
-  ['bindMenu', 'components/AttachmentTray'],
-  ['bindContextMenu', 'components/HomeBotsStrip'],
-];
+// Open the actual page bindings. Only the window manager and system services are simulated.
+async function openLayer(binding, lock, main) {
+  const props = { palette: {}, strings: { language: 'en' } };
+  const parts = { scaledFont: (n) => n, currentPlanStep: () => 0, isPreviewableDraftImage: () => false,
+    sessionStrings: () => ({ pastedLine: 'One', removeAttachment: 'Remove', previewAttachment: 'Preview' }) };
+  if (binding === 'showAlertDialog') {
+    let dialog;
+    const { confirmBotDiscard } = load('yuyu/YuyuBotDiscard.ets', {
+      securityLock: lock, botV2Strings: () => ({}), yuyuUiCopy: () => ({}),
+    });
+    confirmBotDiscard({ showAlertDialog(options) { dialog = options; } }, {}, 'en', () => {});
+    assert.equal(typeof dialog.secondaryButton.action, 'function');
+    return;
+  }
+  if (binding === 'bindContextMenu') {
+    const { pages } = await openTeam();
+    main.menu = offered(pages.open('ComputerScopeCapsule')).length > 0;
+    assert.equal(main.menu, true);
+    return;
+  }
+  if (binding === 'bindPopup') {
+    const { PlanStrip } = load('components/PlanStrip.ets', parts);
+    const page = open(PlanStrip, { ...props, steps: [{ title: 'One', status: 'in_progress' }], running: true });
+    const popup = () => all(page, 'Stack').find((node) => node.bindPopup);
+    popup().onClick[0]();
+    assert.equal(popup().bindPopup[0], true);
+    return;
+  }
+  const { AttachmentTray, AttachmentTile } = load('components/AttachmentTray.ets', parts);
+  if (binding === 'bindContentCover') {
+    const page = open(AttachmentTray, { ...props, viewerOpen: true });
+    assert.equal(all(page, 'Column')[0].bindContentCover[0], true);
+    return;
+  }
+  const item = { name: 'Note', pasted: 'Work in progress', record: {} };
+  const tile = open(AttachmentTile, { ...props, item });
+  const preview = controls(tile).find(({ label }) => label === 'Preview');
+  assert.ok(preview);
+  if (binding === 'bindSheet') {
+    preview.press();
+    assert.ok(textOn(tile).includes(item.pasted));
+  }
+  return () => {
+    if (!tile.previewing) preview.press();
+    assert.ok(textOn(tile).includes(item.pasted));
+  };
+}
 
-for (const [index, [binding, file]] of layers.entries()) {
+const layers = ['showAlertDialog', 'bindSheet', 'bindContentCover', 'bindPopup', 'bindMenu', 'bindContextMenu'];
+for (const [index, binding] of layers.entries()) {
   test(`The lock screen covers every page (${index + 1})`, async () => {
-    assert.ok(read(file).includes(`.${binding}(`));
     const { lock, main, windows, overlays } = await application();
     await lock.unlock('Unlock');
     await setImmediate();
     assert.ok(main.touchable && main.focusable);
     const before = windows.length;
+    const checkDraft = await openLayer(binding, lock, main);
     if (index % 2) {
       lock.onBackground();
       lock.onForeground();
@@ -106,6 +154,7 @@ for (const [index, [binding, file]] of layers.entries()) {
       lock.lockNow();
     }
     assert.equal(main.touchable, false);
+    assert.equal(main.menu, false);
     assert.equal(main.focusable, false);
     assert.equal(overlays.size, 1);
     await setImmediate();
@@ -121,6 +170,7 @@ for (const [index, [binding, file]] of layers.entries()) {
     assert.equal(child.visible, false);
     assert.equal(overlays.size, 0);
     assert.deepEqual(main.pages, ['pages/Index']);
+    checkDraft?.();
   });
 }
 
@@ -156,4 +206,57 @@ test('The lock screen covers every page (9)', async () => {
   await setImmediate();
   assert.ok(app.main.touchable && app.main.focusable);
   assert.equal(app.overlays.size, 0);
+});
+
+test('The lock screen covers every page (29)', async () => {
+  const app = await application();
+  await app.lock.unlock('Unlock');
+  await setImmediate();
+  app.main.getWindowProperties = () => { throw new Error('no properties'); };
+  app.lock.lockNow();
+  await setImmediate();
+  assert.equal(app.main.touchable, false);
+  assert.equal(app.windows.at(-1).visible, true);
+});
+
+test('The lock screen covers every page (30)', async () => {
+  const app = await application();
+  await app.lock.unlock('Unlock');
+  await setImmediate();
+  const pending = Promise.withResolvers();
+  app.main.setWindowTouchable = async (on) => {
+    if (!on) await pending.promise;
+    app.main.touchable = on;
+  };
+  app.lock.lockNow();
+  await app.lock.unlock('Unlock');
+  pending.resolve();
+  await setImmediate();
+  assert.equal(app.main.touchable, true);
+});
+
+test('The lock screen covers every page (31)', async () => {
+  const { windows, main } = await application(true, undefined, true);
+  assert.equal(main.touchable, false);
+  assert.equal(windows[0].visible, true);
+});
+
+test('The lock screen covers every page (32)', async () => {
+  const { lock, windows, main } = await application();
+  const first = windows[0];
+  assert.ok(first?.visible);
+  first.windowEvent?.(7);
+  await setImmediate();
+  assert.equal(windows.length, 2);
+  assert.equal(windows[1].visible, true);
+  assert.equal(main.touchable, false);
+  await lock.unlock('Unlock');
+  windows[1].windowEvent?.(7);
+  await setImmediate();
+  assert.equal(windows.length, 2);
+});
+
+test('The lock screen covers every page (33)', async () => {
+  const { windows } = await application();
+  assert.equal(windows[0]?.options.modalityType, 1);
 });
