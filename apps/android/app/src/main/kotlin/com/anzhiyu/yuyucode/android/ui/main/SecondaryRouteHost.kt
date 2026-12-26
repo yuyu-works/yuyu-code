@@ -537,7 +537,8 @@ fun SecondaryRouteHost(
         is AppRoute.AgentDetail -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                AgentDetailScreen(app = app, host = host, agentId = route.agentId, onBack = onBack)
+                AgentDetailScreen(app = app, host = host, agentId = route.agentId,
+                    onBack = onBack, onNavigate = onNavigate)
             } else {
                 HostMissingFallback(onBack = onBack)
             }
@@ -705,6 +706,8 @@ fun SecondaryRouteHost(
 
         is AppRoute.Usage -> UsageTabScreen(
             app = app,
+            accountAgentId = route.agentId,
+            accountPlanKey = route.planKey,
             hostIdFilter = route.hostId,
             onBack = onBack,
             onNavigate = onNavigate,

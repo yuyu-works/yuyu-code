@@ -11,7 +11,7 @@ enum class PlanAttention { STOPPED, LOGIN, SOON }
 enum class PlanReadError { TIMEOUT, OFFLINE, DENIED, OTHER }
 
 val AgentStatus.needsPlanLogin: Boolean
-    get() = credentialExpired == true ||
+    get() = credentialExpired == true || signIn == "expired" ||
         (signIn == "required" && (account?.kind == "account" || subscription != null))
 
 val AgentStatus.planUnavailable: Boolean
