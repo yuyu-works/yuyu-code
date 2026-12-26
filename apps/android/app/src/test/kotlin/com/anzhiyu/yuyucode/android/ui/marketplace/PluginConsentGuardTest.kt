@@ -37,7 +37,12 @@ class PluginConsentGuardTest {
             held = PluginHeldUpdate(revision = "next"),
         )
         assertFalse(ordinary.updateNeedsComputer())
-        assertTrue(ordinary.copy(held = held).updateNeedsComputer())
+        assertFalse(ordinary.copy(held = held).updateNeedsComputer())
+        val review = json.decodeFromString<PluginHeldUpdate>(
+            """{"revision":"next","contents":{"name":"Demo"},"updateToken":"review"}""",
+        )
+        assertTrue(ordinary.copy(held = review).updateNeedsComputer())
+        assertTrue(ordinary.copy(held = review.copy(updateToken = null)).updateNeedsComputer())
         assertTrue(ordinary.copy(source = PluginSource.GitHub("example")).updateNeedsComputer())
         val high = listOf("process.run")
         assertTrue(ordinary.copy(contents = ordinary.contents.copy(permissions = high)).updateNeedsComputer())

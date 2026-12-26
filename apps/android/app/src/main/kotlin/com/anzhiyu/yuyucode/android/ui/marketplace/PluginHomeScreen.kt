@@ -82,6 +82,7 @@ import com.anzhiyu.yuyucode.kit.client.setPluginSecret
 import com.anzhiyu.yuyucode.kit.client.setPluginSetting
 import com.anzhiyu.yuyucode.kit.client.setPluginToolAgents
 import com.anzhiyu.yuyucode.kit.client.uninstallPlugin
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.CommandsAndRolesResult
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
@@ -103,7 +104,7 @@ import com.anzhiyu.yuyucode.kit.model.PluginViewResult
 /** An update requiring the full desktop review cannot be applied by id alone. */
 internal fun InstalledYuyuPlugin.updateNeedsComputer(): Boolean {
     val update = held ?: return false
-    if (source is PluginSource.GitHub || update.updateToken != null ||
+    if (source is PluginSource.GitHub || update.contents != null ||
         update.native == true || update.servers.isNotEmpty() || update.allows.isNotEmpty()
     ) return true
     return (contents.permissions + update.permissions + update.declared.orEmpty()).any {
@@ -506,11 +507,19 @@ fun PluginHomeScreen(
                                                 busy = false
                                                 return@launch
                                             }
+                                            error = null
                                             runCatching {
-                                                plugin = host.client.applyPluginUpdate(current.id)
+                                                plugin = host.client.applyPluginUpdate(current.id, held.updateToken)
                                                 host.marketplaceState.markInstalledDirty()
                                                 app.showToast(YuyuStrings.t("Plugin updated"))
-                                            }.onFailure { error = it.message }
+                                            }.onFailure { failure ->
+                                                if (failure is HostRpcException && failure.code == "conflict") {
+                                                    plugin = null
+                                                    host.marketplaceState.markInstalledDirty()
+                                                    reload()
+                                                }
+                                                if (error == null) error = failure.message
+                                            }
                                             busy = false
                                         }
                                     },
