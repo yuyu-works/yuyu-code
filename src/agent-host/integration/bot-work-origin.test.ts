@@ -1542,6 +1542,95 @@ describe('the grant for app confirmations on another computer', () => {
     )
   })
 
+  function mockSurface(
+    h: Awaited<ReturnType<typeof remoteWork>>,
+    surface: 'phone' | 'app',
+    decision: 'session' | 'deny',
+  ) {
+    const acted = vi.fn()
+    const asked = vi.fn()
+    if (surface === 'phone') {
+      const phone = { id: 'phone', name: 'Phone', kind: 'physical' }
+      vi.spyOn(h.host, 'deviceCall').mockImplementation(async (call) => {
+        if (call.kind === 'open') acted()
+        return { result: { text: 'Ready', value: { devices: [phone] } } }
+      })
+      vi.spyOn(h.sessions, 'deviceAccessAsked').mockImplementation(async () => {
+        asked()
+        return decision
+      })
+      const use = () => callTool(h.far, h.id, 'device_open', { deviceId: phone.id })
+      return { use, acted, asked }
+    }
+    const { computer } = h.host as unknown as {
+      computer: { deps: ComputerUseDeps; answer(id: number, decision: 'session' | 'deny'): boolean }
+    }
+    const { deps } = computer
+    const app = { pid: 891234, name: 'Editor', bundle_id: 'example.editor' }
+    Object.assign(deps.settings(), { enabled: true, pauseOnUse: false, allowedApps: [] })
+    deps.permissions = async () => ({ accessibility: true, screenRecording: true })
+    deps.driver = {
+      call: async (tool) => {
+        if (tool === 'click') acted()
+        return { content: [], structuredContent: { apps: [app] } }
+      },
+      stop: async () => {},
+    }
+    deps.asked = (_sessionId, id) => {
+      asked()
+      computer.answer(id, decision)
+    }
+    deps.settled = () => {}
+    const args = { pid: app.pid, window_id: 1, x: 5, y: 5 }
+    const use = () => callTool(h.far, h.id, 'computer_click', args)
+    return { use, acted, asked }
+  }
+
+  for (const surface of ['phone', 'app'] as const) {
+    it.each(['expired', 'disconnected', 'revoked'] as const)(
+      `checks the same ${surface} again when remote access is %s`,
+      async (change) => {
+        const h = await remoteWork()
+        const decision = change === 'disconnected' ? 'session' : 'deny'
+        const { use, acted, asked } = mockSurface(h, surface, decision)
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+        try {
+          await use()
+          expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), true, HOME)
+          expect(acted).toHaveBeenCalledOnce()
+          expect(asked).not.toHaveBeenCalled()
+          if (change === 'disconnected') {
+            h.ports.far.disconnect()
+            await use()
+            expect(asked).toHaveBeenCalledOnce()
+            // Only the user's explicit session approval covers the next operation.
+            await use()
+            expect(asked).toHaveBeenCalledOnce()
+            expect(acted).toHaveBeenCalledTimes(3)
+            expect(h.answer).toHaveBeenCalledOnce()
+            return
+          }
+          if (change === 'revoked') {
+            await h.window.request('bots.update', { botId: h.botId, changes: { grants: [] } })
+          } else {
+            vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation(() => {})
+          }
+          clock.mockReturnValue(15_100)
+          await expect(use()).rejects.toThrow()
+          expect(asked).toHaveBeenCalledOnce()
+          expect(acted).toHaveBeenCalledOnce()
+          if (change === 'revoked') {
+            expect(h.answer).toHaveBeenLastCalledWith(h.id, expect.any(String), false, HOME)
+          } else {
+            expect(h.answer).toHaveBeenCalledOnce()
+          }
+        } finally {
+          clock.mockRestore()
+        }
+      },
+    )
+  }
+
   it.each(['lowered', 'revoked', 'paused'])(
     'asks when the grant is %s before the reply',
     async (change) => {
