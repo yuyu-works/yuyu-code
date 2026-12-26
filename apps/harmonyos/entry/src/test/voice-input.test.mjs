@@ -351,6 +351,36 @@ test('a failed screen subscription is removed without requesting the microphone'
   assert.deepEqual(calls, ['subscribe', 'unsubscribe']);
 });
 
+test('a command replacing recalled text survives dictation completing before redraw', async t => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets');
+  const { ComposerBar } = load('components/ComposerBar.ets');
+  const store = {
+    activeSessionId: 'mac/session', activeThread: { sessionId: 'mac/session' }, activeDraft: { text: 'original' },
+    setDraft(_id, text) { this.activeDraft = { text }; },
+    typeDraft(_id, text) { this.activeDraft = { text }; },
+  };
+  const page = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    store, sessionId: 'mac/session', recalledSession: 'mac/session', recalled: { id: 'm', text: '/re' },
+  });
+  const composer = Object.assign(Object.create(ComposerBar.struct.prototype), {
+    currentSession: () => store.activeSessionId, currentPrompt: () => page.composerText(),
+    recalledText: page.recalledText(), draft: store.activeDraft, caret: 3,
+    onDraft: text => page.editComposer(text, false),
+  });
+  const draft = () => composer.voiceDraft();
+  assert.equal(draft().text, '/re');
+  const { bar, calls, complete } = recordingBar(t, {
+    props: { original: draft(), draft, insert: text => page.editComposer(text, true) },
+  });
+  await settled();
+  bar.controller.finish();
+  composer.onDraft('/review ');
+  assert.equal(composer.recalledText, '/re');
+  complete();
+  assert.equal(store.activeDraft.text, '/review ');
+  assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+});
+
 test('a slash command selected before the composer redraws survives a late completion', async t => {
   let prompt = '/';
   const { NewSessionComposer } = load('components/NewSessionComposer.ets');
