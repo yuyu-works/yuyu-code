@@ -138,7 +138,7 @@ export class WorkLevels {
    * of or was handed on from: a webhook's, a channel's or a group chat's. Work from outside whose
    * entry is gone, or cannot be found, only reads. Null when it came in through none.
    */
-  private entryCeilingNow(request: BotRequest): BotGrantLevel | null {
+  entryCeilingNow(request: BotRequest): BotGrantLevel | null {
     let ceiling: BotGrantLevel | null = null
     // Whether work from outside was passed whose entry has not been found since.
     let sought = false
