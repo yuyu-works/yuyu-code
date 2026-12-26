@@ -115,6 +115,38 @@ async function press(page, label, at = 0) {
 }
 const ERROR = { code: 'internal', message: REASON };
 
+test('Library writes check the offer at send time and never replay unanswered calls', async () => {
+  const mac = await paired();
+  mac.plugin = { ...plugin, held: null, availableUpdate: { revision: 'r2', version: '2.0.0' } };
+  const [shown] = await mac.store.refreshHostPlugins('h1');
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  const writes = [];
+  let ready = true;
+  client.send = async (raw, upload, timeout, current, mode) => {
+    const { id, method } = JSON.parse(raw);
+    if (method === 'plugins.list') return send(raw, upload, timeout, current, mode);
+    writes.push([method, current(), mode]);
+    if (method === 'tasks.retry') {
+      client.receive({ type: 'response', id, result: { id: 't', status: 'running', updatedAt: 2, needs: [] } });
+      return;
+    }
+    throw new Error('No reply');
+  };
+  const valid = () => ready && !mac.store.tasks.length;
+  const view = await mac.store.retryTaskStep('h1', 't', 'step', 'note', valid);
+  assert.equal(view.summary.id, 't');
+  assert.equal(valid(), false);
+  await assert.rejects(mac.store.applyHostPluginUpdate('h1', shown, () => ready), /No reply/);
+  ready = false;
+  await assert.rejects(mac.store.applyHostPluginUpdate('h1', shown, () => ready), /No reply/);
+  await assert.rejects(mac.store.requestHost('h1', 'market.addSkill', {}, undefined, () => ready, 'noReplay'), /No reply/);
+  assert.deepEqual(writes, [
+    ['tasks.retry', true, 'noReplay'], ['plugins.applyUpdate', true, 'noReplay'],
+    ['plugins.applyUpdate', false, 'noReplay'], ['market.addSkill', false, 'noReplay'],
+  ]);
+});
+
 test('an available plugin update cannot leave the queue after it needs review', async () => {
   const mac = await paired();
   mac.plugin = { ...plugin, held: null, availableUpdate: { revision: 'r2', version: '2.0.0' } };

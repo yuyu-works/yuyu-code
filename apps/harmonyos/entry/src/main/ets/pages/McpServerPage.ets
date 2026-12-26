@@ -21,7 +21,6 @@ import {
 import type {
   CommunityListingDetail,
   MarketplaceDiscoverItem,
-  McpAgentCost,
   McpCallRecord,
   McpCheck,
   McpConfigSource,
@@ -64,6 +63,34 @@ type InspectorTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings';
 type ToolFilter = 'all' | 'on' | 'off' | 'held';
 type CallsRange = '1h' | '24h' | '7d';
 type RunMode = 'session' | 'folder' | 'all' | 'agent';
+
+interface McpSettingsDraft {
+  command: string;
+  url: string;
+  mode: RunMode;
+  idle: string;
+  start: string;
+}
+
+interface McpEditOptions {
+  submitted?: McpSettingsDraft;
+  verified?: McpLibraryServer;
+  terminal?: boolean;
+}
+
+function settingsFields(s: McpLibraryServer): McpSettingsDraft {
+  return {
+    command: s.spec.type === 'stdio' ? formatMcpCommandLine(s.spec.command ?? '', s.spec.args) : '',
+    url: s.spec.url ?? '',
+    mode: s.run.mode,
+    idle: String(s.run.idleMinutes),
+    start: String(s.run.startSeconds),
+  };
+}
+
+function conflicts(original: string, draft: string, latest: string): boolean {
+  return draft !== original && latest !== original && latest !== draft;
+}
 
 interface McpUpdateSource {
   listingId?: string;
@@ -185,7 +212,8 @@ export struct McpServerPage {
   @State private logs: McpServerLog[] = [];
   @State private selectedLogInstance: string = '';
 
-  // Settings tab edit state
+  // Each edited field keeps the value the user started from, even across a refresh.
+  private draftBase: McpSettingsDraft | null = null;
   @State private editUrl: string = '';
   @State private editCommand: string = '';
   @State private editRunMode: RunMode = 'session';
@@ -275,17 +303,38 @@ export struct McpServerPage {
     return this.palette.app === DARK_PALETTE.app;
   }
 
-  private syncSettingsDraft(s: McpLibraryServer): void {
-    this.editUrl = s.spec.url ?? '';
-    this.editCommand = s.spec.type === 'stdio'
-      ? formatMcpCommandLine(s.spec.command ?? '', s.spec.args)
-      : '';
-    this.editRunMode = s.run.mode;
-    this.editIdleMinutes = String(s.run.idleMinutes);
-    this.editStartSeconds = String(s.run.startSeconds);
+  private syncSettingsDraft(s: McpLibraryServer, submitted?: McpSettingsDraft): void {
+    const next = settingsFields(s);
+    // A field first touched while another was saving was never submitted.
+    // Keep comparing it with what was visible when the user started typing.
+    const seen = this.draftBase;
+    const base = submitted ?? seen;
+    if (!base || this.editCommand === base.command) this.editCommand = next.command;
+    else if (base.command === seen?.command) next.command = base.command;
+    if (!base || this.editUrl === base.url) this.editUrl = next.url;
+    else if (base.url === seen?.url) next.url = base.url;
+    if (!base || this.editRunMode === base.mode) this.editRunMode = next.mode;
+    else if (base.mode === seen?.mode) next.mode = base.mode;
+    if (!base || this.editIdleMinutes === base.idle) this.editIdleMinutes = next.idle;
+    else if (base.idle === seen?.idle) next.idle = base.idle;
+    if (!base || this.editStartSeconds === base.start) this.editStartSeconds = next.start;
+    else if (base.start === seen?.start) next.start = base.start;
+    this.draftBase = next;
+  }
+
+  private displayServer(server: McpLibraryServer | null, submitted?: McpSettingsDraft): void {
+    if (!server || server.spec.url !== this.server?.spec.url || server.spec.type !== this.server?.spec.type) {
+      this.resetSignIn();
+      this.saving = false;
+    }
+    this.server = server;
+    this.loadFailed = false;
+    if (server) this.syncSettingsDraft(server, submitted);
+    else this.draftBase = null;
   }
 
   private targetChanged(): void {
+    this.draftBase = null;
     this.callsGeneration++;
     this.calls = [];
     this.callsReadFailed = false;
@@ -345,15 +394,8 @@ export struct McpServerPage {
         return;
       }
       const found = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
-      if (found?.spec.url !== this.server?.spec.url || found?.spec.type !== this.server?.spec.type) {
-        this.resetSignIn();
-        this.saving = false;
-      }
-      this.server = found;
-      if (found !== null) {
-        this.syncSettingsDraft(found);
-        if (!previous && this.tab === 'calls') void this.loadCalls();
-      }
+      this.displayServer(found);
+      if (found && !previous && this.tab === 'calls') void this.loadCalls();
       this.check = results[1][this.serverId];
       this.connection = results[2][this.serverId];
       this.insight = results[3].find((i: McpServerInsight): boolean => i.serverId === this.serverId) ?? results[3][0] ?? null;
@@ -463,37 +505,73 @@ export struct McpServerPage {
     }
   }
 
-  private async saveServerMutation(updated: McpLibraryServer, toastMsg?: string): Promise<boolean> {
-    if (this.saving) return false;
+  private async saveServerMutation(
+    edit: (next: McpLibraryServer) => boolean,
+    options: McpEditOptions = {},
+  ): Promise<boolean> {
+    if (!this.server || this.saving) return false;
+    const host = this.hostId;
+    const id = this.serverId;
     const generation = this.targetGeneration;
+    const current = (): boolean => this.alive && generation === this.targetGeneration &&
+      host === this.hostId && id === this.serverId;
     this.saving = true;
     this.errorText = '';
     try {
-      await this.store.putMcpLibraryServers(this.hostId, [updated]);
-      if (!this.alive || generation !== this.targetGeneration) return false;
-      if (updated.spec.url !== this.server?.spec.url) {
-        this.resetSignIn();
-        this.saving = false;
+      // Sign-in already checked the endpoint and flow against a fresh settings read.
+      const submitted = options.submitted;
+      let latest = options.verified;
+      if (!latest) {
+        const servers = await this.readLibrary(host).catch((): McpLibraryServer[] | null => null);
+        if (!current()) return false;
+        if (!servers) {
+          this.errorText = yuyuUiCopy(this.strings.language).saveFailed + ' · ' + marketControls(this.strings.language).serverChanged;
+          this.toggleRevision++;
+          return false;
+        }
+        latest = servers.find((s: McpLibraryServer): boolean => s.id === id);
+        if (!latest) {
+          this.displayServer(null);
+          return false;
+        }
       }
-      this.server = updated;
-      if (toastMsg !== undefined && toastMsg.length > 0) this.store.showToast(toastMsg);
+      const next = cloneServer(latest);
+      if (!edit(next)) {
+        this.displayServer(latest);
+        // Keep the input. A second Save compares it with the version just acknowledged.
+        if (submitted) this.draftBase = settingsFields(latest);
+        this.errorText = marketControls(this.strings.language).restoreChanged;
+        this.toggleRevision++;
+        return false;
+      }
+      await this.store.putMcpLibraryServers(host, [next]);
+      if (!current()) return false;
+      this.displayServer(next, submitted);
+      if (submitted) this.store.showToast(this.ms().serverSaved);
       return true;
     } catch (err) {
-      if (this.alive && generation === this.targetGeneration) {
-        this.errorText = err instanceof Error ? err.message : String(err);
+      if (current()) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (options.terminal && isUnsupportedTerminalSettingError(msg)) {
+          this.errorText = this.mks().installedTerminalUnsupportedHost.replace('{host}', this.hostName());
+          this.store.showToast(this.errorText, '', undefined, 'alert');
+        } else {
+          this.errorText = msg;
+        }
         this.toggleRevision++;
       }
       return false;
     } finally {
-      if (this.alive && generation === this.targetGeneration) this.saving = false;
+      if (current()) this.saving = false;
     }
   }
 
   private toggleServerOn(isOn: boolean): void {
     if (!this.server || this.saving || this.server.on === isOn) return;
-    const next = cloneServer(this.server);
-    next.on = isOn;
-    void this.saveServerMutation(next);
+    void this.saveServerMutation((next: McpLibraryServer): boolean => {
+      next.on = isOn;
+      return true;
+    });
   }
 
   private activeTerminalNames(): string[] {
@@ -523,61 +601,24 @@ export struct McpServerPage {
   }
 
   private async toggleAlsoInTerminal(nextOn: boolean): Promise<void> {
+    if (!this.server || this.saving) {
+      this.terminalToggleRevision++;
+      return;
+    }
+    const manage = !this.hasTerminalTakeover();
+    if (manage && (!nextOn || this.server.terminal !== false)) {
+      if (nextOn) this.openTerminalManager();
+      this.terminalToggleRevision++;
+      return;
+    }
     const generation = this.targetGeneration;
-    if (this.server === null || this.saving) {
-      this.terminalToggleRevision++;
-      return;
-    }
-    if (!this.hasTerminalTakeover()) {
-      if (nextOn) {
-        if (this.server.terminal === false) {
-          const restored = cloneServer(this.server);
-          restored.terminal = true;
-          this.saving = true;
-          this.errorText = '';
-          try {
-            await this.store.putMcpLibraryServers(this.hostId, [restored]);
-            if (this.alive && generation === this.targetGeneration) this.server = restored;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (this.alive && generation === this.targetGeneration) {
-              this.errorText = isUnsupportedTerminalSettingError(msg)
-                ? this.mks().installedTerminalUnsupportedHost.replace('{host}', this.hostName())
-                : msg;
-            }
-          } finally {
-            if (this.alive && generation === this.targetGeneration) this.saving = false;
-          }
-        }
-        if (!this.alive || generation !== this.targetGeneration) return;
-        this.openTerminalManager();
-      }
-      this.terminalToggleRevision++;
-      return;
-    }
-
-    const updated = cloneServer(this.server);
-    updated.terminal = nextOn;
-    this.saving = true;
-    this.errorText = '';
-    try {
-      await this.store.putMcpLibraryServers(this.hostId, [updated]);
-      if (this.alive && generation === this.targetGeneration) this.server = updated;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (this.alive && generation === this.targetGeneration) {
-        if (isUnsupportedTerminalSettingError(msg)) {
-          const hint = this.mks().installedTerminalUnsupportedHost.replace('{host}', this.hostName());
-          this.errorText = hint;
-          this.store.showToast(hint, '', undefined, 'alert');
-        } else {
-          this.errorText = msg;
-        }
-        this.terminalToggleRevision++;
-      }
-    } finally {
-      if (this.alive && generation === this.targetGeneration) this.saving = false;
-    }
+    const saved = await this.saveServerMutation((next: McpLibraryServer): boolean => {
+      next.terminal = nextOn;
+      return true;
+    }, { terminal: true });
+    if (!this.alive || generation !== this.targetGeneration) return;
+    if (saved && manage) this.openTerminalManager();
+    if (!saved || manage) this.terminalToggleRevision++;
   }
 
   private toolEnabled(name: string): boolean {
@@ -590,11 +631,12 @@ export struct McpServerPage {
 
   private toggleTool(toolName: string, isOn: boolean): void {
     if (!this.server || this.saving || this.toolEnabled(toolName) === isOn) return;
-    const next = cloneServer(this.server);
-    const idx = next.toolsOff.indexOf(toolName);
-    if (idx >= 0) next.toolsOff.splice(idx, 1);
-    else next.toolsOff.push(toolName);
-    void this.saveServerMutation(next);
+    void this.saveServerMutation((next: McpLibraryServer): boolean => {
+      const idx = next.toolsOff.indexOf(toolName);
+      if (isOn && idx >= 0) next.toolsOff.splice(idx, 1);
+      if (!isOn && idx < 0) next.toolsOff.push(toolName);
+      return true;
+    });
   }
 
   private isAgentEnabled(agentId: string): boolean {
@@ -605,51 +647,67 @@ export struct McpServerPage {
 
   private setAgentsMode(all: boolean): void {
     if (!this.server || this.saving || (this.server.agents === 'all') === all) return;
-    const next = cloneServer(this.server);
-    if (all) {
-      next.agents = 'all';
-    } else {
-      const ids = this.hostAgentIds();
-      next.agents = ids.length > 0 ? ids : [];
-    }
-    void this.saveServerMutation(next);
+    const before = this.server.agents;
+    const ids = this.hostAgentIds();
+    void this.saveServerMutation((next: McpLibraryServer): boolean => {
+      if (JSON.stringify(before) !== JSON.stringify(next.agents)) return false;
+      next.agents = all ? 'all' : ids;
+      return true;
+    });
   }
 
   private toggleAgent(agentId: string): void {
-    if (this.server === null) return;
-    const next = cloneServer(this.server);
-    const knownAgents = this.hostAgentIds().length > 0
-      ? this.hostAgentIds()
-      : (this.insight?.agents ?? []).map((a: McpAgentCost): string => a.agentId);
-    let list: string[] = next.agents === 'all' ? knownAgents.slice() : next.agents.slice();
-    const idx = list.indexOf(agentId);
-    if (idx >= 0) list.splice(idx, 1);
-    else list.push(agentId);
-    if (list.length === 0) return;
-    next.agents = list;
-    void this.saveServerMutation(next);
+    if (!this.server || this.saving || this.server.agents === 'all') return;
+    const enable = !this.isAgentEnabled(agentId);
+    if (!enable && this.server.agents.length === 1) return;
+    void this.saveServerMutation((next: McpLibraryServer): boolean => {
+      if (next.agents === 'all') return false;
+      const index = next.agents.indexOf(agentId);
+      if (enable && index < 0) next.agents.push(agentId);
+      if (!enable && index >= 0) next.agents.splice(index, 1);
+      return next.agents.length > 0;
+    });
   }
 
   private saveSettingsForm(): void {
-    if (this.server === null) return;
-    const next = cloneServer(this.server);
-    if (next.spec.type === 'stdio') {
-      const split = splitMcpCommandLine(this.editCommand.trim());
-      if (split === null || split.length === 0) {
-        this.errorText = this.ms().invalidCommandLine;
-        return;
-      }
-      next.spec.command = split[0];
-      next.spec.args = split.slice(1);
-    } else {
-      next.spec.url = this.editUrl.trim();
+    if (!this.server || this.saving || !this.draftBase) return;
+    const base = this.draftBase;
+    const draft: McpSettingsDraft = {
+      command: this.editCommand, url: this.editUrl, mode: this.editRunMode,
+      idle: this.editIdleMinutes, start: this.editStartSeconds,
+    };
+    if (draft.command === base.command && draft.url === base.url && draft.mode === base.mode &&
+      draft.idle === base.idle && draft.start === base.start) return;
+    const command: string[] | null = draft.command !== base.command ? splitMcpCommandLine(draft.command.trim()) : [];
+    if (!command || (draft.command !== base.command && !command.length)) {
+      this.errorText = this.ms().invalidCommandLine;
+      return;
     }
-    const idle = parseInt(this.editIdleMinutes, 10);
-    const startSec = parseInt(this.editStartSeconds, 10);
-    next.run.mode = this.editRunMode;
-    next.run.idleMinutes = Number.isFinite(idle) && idle >= 1 ? idle : 10;
-    next.run.startSeconds = Number.isFinite(startSec) && startSec >= 5 ? startSec : 30;
-    void this.saveServerMutation(next, this.ms().serverSaved);
+    void this.saveServerMutation((next: McpLibraryServer): boolean => {
+      const latest = settingsFields(next);
+      if (conflicts(base.command, draft.command, latest.command) ||
+        conflicts(base.url, draft.url, latest.url) || conflicts(base.mode, draft.mode, latest.mode) ||
+        conflicts(base.idle, draft.idle, latest.idle) || conflicts(base.start, draft.start, latest.start)) return false;
+      if (command.length) {
+        if (next.spec.type !== 'stdio') return false;
+        next.spec.command = command[0];
+        next.spec.args = command.slice(1);
+      }
+      if (draft.url !== base.url) {
+        if (next.spec.type === 'stdio') return false;
+        next.spec.url = draft.url.trim();
+      }
+      if (draft.mode !== base.mode) next.run.mode = draft.mode;
+      if (draft.idle !== base.idle) {
+        const idle = parseInt(draft.idle, 10);
+        next.run.idleMinutes = Number.isFinite(idle) && idle >= 1 ? idle : 10;
+      }
+      if (draft.start !== base.start) {
+        const start = parseInt(draft.start, 10);
+        next.run.startSeconds = Number.isFinite(start) && start >= 5 ? start : 30;
+      }
+      return true;
+    }, { submitted: draft });
   }
 
   private async stopInstance(instanceId: string): Promise<void> {
@@ -730,9 +788,10 @@ export struct McpServerPage {
           void this.loadAll();
           return;
         }
-        const next = cloneServer(latest);
-        next.spec.oauthFlow = flow;
-        if (!await this.saveServerMutation(next)) return;
+        if (!await this.saveServerMutation((next: McpLibraryServer): boolean => {
+          next.spec.oauthFlow = flow;
+          return true;
+        }, { verified: latest })) return;
       } catch {
         if (current()) this.detection = 'failed';
         return;
@@ -970,17 +1029,22 @@ export struct McpServerPage {
     this.checkingUpdates = true;
     const host = this.hostId;
     const id = this.serverId;
-    const generation = this.targetGeneration;
+    const previous = this.server;
+    let generation = this.targetGeneration;
     const current = (): boolean => this.alive && generation === this.targetGeneration &&
       host === this.hostId && id === this.serverId;
     try {
       const servers = await this.readLibrary(host);
-      if (!current()) return;
-      const installed = servers?.find((s: McpLibraryServer): boolean => s.id === id);
-      if (!installed) {
-        this.store.showToast(servers ? this.ms().serverRemoved : this.mks().installedUpdateCheckFailedToast);
+      if (!current() || this.saving || previous !== this.server) return;
+      if (!servers) {
+        this.store.showToast(this.mks().installedUpdateCheckFailedToast);
         return;
       }
+      const installed = servers.find((s: McpLibraryServer): boolean => s.id === id);
+      this.displayServer(installed ?? null);
+      if (!installed) return;
+      generation = this.targetGeneration;
+      this.checkingUpdates = true;
       const result = await this.readUpdateVersion(host, installed);
       if (!current()) return;
       const latest = comparableVersion(result.version);

@@ -19,6 +19,8 @@ export interface PendingSend {
   unsure?: boolean;
   /** The computer started replying. Check the receipt, even if an earlier check came back empty. */
   replyStarted?: boolean;
+  /** The body is already queued. Only Send now can still be outstanding. */
+  queuedItemId?: string;
   /** An older computer could not confirm this send. Only the user can put it back in the composer. */
   needsReview?: boolean;
 }
@@ -85,6 +87,7 @@ export function savedSend(value: unknown): PendingSend | undefined {
     typeof send.message !== 'string' || typeof send.options !== 'string') return undefined;
   const saved: PendingSend = { requestId: send.requestId, scope: send.scope, message: send.message,
     options: send.options, unsure: send.unsure === true };
+  if (typeof send.queuedItemId === 'string' && send.queuedItemId.length > 0) saved.queuedItemId = send.queuedItemId;
   if (saved.unsure && send.replyStarted === true) saved.replyStarted = true;
   if (saved.unsure && send.needsReview === true) saved.needsReview = true;
   return saved;
