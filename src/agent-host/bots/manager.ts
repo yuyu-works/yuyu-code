@@ -200,7 +200,7 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
-import { botProposalBody } from '@shared/bot-memory-draft'
+import { BotMemoryProposals } from './memory-proposals'
 import { BotOwnTools } from './own-tools'
 import { parseRemoteRequestMatch } from './remote-request-match'
 import {
@@ -852,8 +852,10 @@ export class BotManager {
     { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice }
   >()
   /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
-  private readonly memoryProposals = new WatchedMap<string, BotMemoryProposal[]>(() =>
-    this.saveRuntimeSoon(),
+  private readonly memoryProposals = new BotMemoryProposals(
+    () => this.saveRuntimeSoon(),
+    (event) => this.deps.emit(event),
+    () => this.now(),
   )
   /** Working clocks of triggered work under a time limit, by request ID. */
   private readonly clocks = new Map<
@@ -4281,31 +4283,13 @@ export class BotManager {
     if (!this.loaded || this.disposed) return
     const botId = this.deps.sessions.botRefOf?.(sessionId)?.botId ?? this.botIdOfChat(sessionId)
     if (!botId || !this.bots.has(botId)) return
-    const list = this.memoryProposals.get(botId) ?? []
-    if (list.some((item) => item.sessionId === sessionId && item.entryId === entryId)) return
-    const { title, description, body } = proposal
-    this.memoryProposals.set(botId, [
-      ...list,
-      { sessionId, entryId, title, description, ...botProposalBody(body), createdAt: this.now() },
-    ])
-    this.emitMemoryProposals(botId)
+    this.memoryProposals.note(botId, sessionId, entryId, proposal)
   }
 
-  /** Forgets a proposal once it was answered, wherever that happened. */
   dropMemoryProposal(sessionId: string, entryId: string): void {
-    for (const [botId, list] of [...this.memoryProposals.entries()]) {
-      const kept = list.filter((item) => item.sessionId !== sessionId || item.entryId !== entryId)
-      if (kept.length === list.length) continue
-      if (kept.length > 0) this.memoryProposals.set(botId, kept)
-      else this.memoryProposals.delete(botId)
-      this.emitMemoryProposals(botId)
-    }
+    this.memoryProposals.drop(sessionId, entryId)
   }
 
-  /**
-   * Answers a proposal listed for `botId` with `answer`, which writes or declines it in its
-   * session, then forgets it; one its session no longer holds is forgotten too.
-   */
   async answerMemoryProposal(
     botId: string,
     sessionId: string,
@@ -4313,23 +4297,7 @@ export class BotManager {
     answer: () => Promise<void>,
   ): Promise<void> {
     await this.load()
-    const listed = this.memoryProposals.get(botId) ?? []
-    if (!listed.some((item) => item.sessionId === sessionId && item.entryId === entryId)) {
-      throw notFound(t('session.waiting.memoryProposal.gone'))
-    }
-    try {
-      await answer()
-    } catch (error) {
-      if (
-        error instanceof HostError &&
-        error.code === 'not_found' &&
-        !isRecordDamaged(error.data)
-      ) {
-        this.dropMemoryProposal(sessionId, entryId)
-      }
-      throw error
-    }
-    this.dropMemoryProposal(sessionId, entryId)
+    await this.memoryProposals.answer(botId, sessionId, entryId, answer)
   }
 
   /** The Bot memories waiting for the user's answer, oldest first. */
@@ -4337,14 +4305,6 @@ export class BotManager {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     return [...(this.memoryProposals.get(botId) ?? [])]
-  }
-
-  private emitMemoryProposals(botId: string): void {
-    this.deps.emit({
-      type: 'bot.memoryProposals',
-      botId,
-      proposals: [...(this.memoryProposals.get(botId) ?? [])],
-    })
   }
 
   /** Stamps when work started waiting on a card, and forgets it once it no longer waits. */
