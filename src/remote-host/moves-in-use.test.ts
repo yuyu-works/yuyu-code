@@ -324,6 +324,13 @@ async function setup(hkMs = 20) {
 
 type Setup = Awaited<ReturnType<typeof setup>>
 
+// Bound the start of the comparison in fake time. The Noise handshake and the relay's
+// twenty timing samples can finish on the usual clock budget.
+async function expectMove(t: Setup, within: number, previousTries = 0): Promise<void> {
+  await until(() => expect(t.tries()).toBeGreaterThan(previousTries), within)
+  await until(() => expect(t.connection()).toMatchObject({ relay: HK }))
+}
+
 const GET = 'GET /file HTTP/1.1\r\nHost: localhost\r\n\r\n'
 const FILE = 'HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n'
 
@@ -361,8 +368,7 @@ describe.each(USES)('a faster relay beside $what', ({ begin }) => {
     expect(t.connection()).toMatchObject({ relay: MAIN })
 
     use.close()
-    // The relay is asked twenty times first what it holds up.
-    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), 3_000)
+    await expectMove(t, 3_000, before)
     expect(t.tries()).toBe(before + 1)
     expect(t.states).toEqual(['online'])
   })
@@ -426,8 +432,9 @@ describe.each(USES)('a faster relay beside $what', ({ begin }) => {
     await use.live()
     expect(t.connection()).toMatchObject({ relay: MAIN })
 
+    const before = t.tries()
     await act(t)
-    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), within)
+    await expectMove(t, within, before)
   })
 })
 
@@ -447,7 +454,7 @@ describe('a faster relay beside a connection of a forward', () => {
     expect(t.tries()).toBe(0)
     expect(database.got.closed).toBe(false)
 
-    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), 5_000)
+    await expectMove(t, 5_000)
   })
 
   it('waits for a use that began while it was tried', { timeout: 60_000 }, async () => {
@@ -459,7 +466,7 @@ describe('a faster relay beside a connection of a forward', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(t.connection()).toMatchObject({ relay: MAIN })
     expect(database.got.closed).toBe(false)
-    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), FORWARD_USE_MS)
+    await expectMove(t, FORWARD_USE_MS, 1)
   })
 
   it.each([
@@ -476,7 +483,7 @@ describe('a faster relay beside a connection of a forward', () => {
     }
     expect(t.connection()).toMatchObject({ relay: MAIN })
     t.compare()
-    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), 2_000)
+    await expectMove(t, 2_000)
   })
 
   it('waits for a WebSocket that carries more than those', { timeout: 60_000 }, async () => {
