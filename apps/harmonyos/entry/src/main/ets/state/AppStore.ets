@@ -11991,12 +11991,13 @@ export class AppStore implements BotGrantLabelStore {
     worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, shareId: string = ''): Promise<string> {
     const key = this.newDraftKey(shareId);
     const share = shareId ? this.shareTarget(shareId, hostId, path ?? '') : undefined;
+    // ComposerDrafts replaces the object on every edit, even on a page reopened for the same share.
+    const sentDraft = share ? this.loadDraft(key) : undefined;
     const allowed = shareId ? this.hostWriteGuard(hostId) : undefined;
     const current = (): boolean => !allowed || (allowed() && share !== undefined &&
       this.shareTarget(shareId, hostId, path ?? '') === share);
-    if (shareId && (!current() || !this.hasSharedDraft(shareId) || this.loadDraft(key).attachmentHost !== hostId ||
-      this.loadDraft(key).text.trim() !== (promptText ?? '') ||
-      this.loadDraft(key).options?.projectPath !== path)) throw new Error('stale');
+    if (shareId && (!current() || sentDraft?.sharedFileIds === undefined || sentDraft.attachmentHost !== hostId ||
+      sentDraft.text.trim() !== (promptText ?? '') || sentDraft.options?.projectPath !== path)) throw new Error('stale');
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
     const box = this.attachmentBox(key, hostId);
@@ -12010,7 +12011,9 @@ export class AppStore implements BotGrantLabelStore {
       if (!response.summary) throw new Error('Missing session');
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
       if (share) {
-        if (current() && removePendingShare(shareId, true)) {
+        // A receipt still counts while locked. Only the original owner's sent version can be retired.
+        if (this.shareTarget(shareId, hostId, path ?? '') === share && this.loadDraft(key) === sentDraft &&
+          removePendingShare(shareId, true)) {
           box.releaseTiles(box.take());
           this.discardSharedDraft(shareId);
         }

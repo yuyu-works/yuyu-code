@@ -158,7 +158,7 @@ function computers(records = [photo], disk = new Map()) {
   const state = { record, owner: 'first', lock, routes: [], writes: [], projects: [{ name: 'Same', path: '/p' }] };
   const app = openApp(disk, {
     securityLock: lock, shareOwner: () => state.owner,
-    pendingShares: () => state.owner === record.owner ? [state.record] : [],
+    pendingShares: () => !state.removed && state.owner === record.owner ? [state.record] : [],
     removePendingShare: (id) => { state.removed = id; return true; },
   });
   const { store } = app;
@@ -173,7 +173,7 @@ function computers(records = [photo], disk = new Map()) {
         if (req.method === 'attachments.held') return { heldAttachments: req.params.ids };
         if (guard && !guard()) throw new Error('stale');
         state.writes.push([id, req.method, req.params]);
-        if (req.method === 'sessions.create') return { summary: { id: 'created' } };
+        if (req.method === 'sessions.create') return state.create ? state.create() : { summary: { id: 'created' } };
         if (req.method === 'attachments.add') await state.upload?.(guard);
         return first.call(req, bytes);
       },
@@ -260,6 +260,76 @@ test('a shared draft stays in session mode when a remembered workflow loads', as
   assert.equal(page.modeTab, 'session');
   await page.start();
   assert.deepEqual(app.writes.map(([, method]) => method), ['sessions.create']);
+});
+
+async function sendingShare() {
+  const app = computers([photo, { content: 'first' }]);
+  await choose(app);
+  const page = app.editor();
+  await tick();
+  const reply = Promise.withResolvers();
+  app.create = () => reply.promise;
+  const sent = page.start();
+  assert.equal(app.writes.at(-1)[1], 'sessions.create');
+  return { app, page, sent, reply };
+}
+
+test('a late share receipt preserves edits made after reopening the draft', async () => {
+  const { app, page, sent, reply } = await sendingShare();
+  page.aboutToDisappear();
+  const sheet = open(SystemShareSheet, {
+    store: app.store, palette: {}, lang: 'en', payload: app.record.payload,
+    saved: () => app.record, save: (next) => { app.record = next; return true; },
+    onNewSession: (...args) => app.routes.push(args),
+  });
+  await tick();
+  await sheet.submitSaveDraft();
+  assert.equal(app.routes.length, 2);
+  const reopened = app.editor();
+  await tick();
+  const key = reopened.draftId();
+  app.store.setDraft(key, 'edited after sending');
+  app.store.flushDraft(key);
+  await tick();
+  reply.resolve({ summary: { id: 'created' } });
+  await sent;
+  assert.equal(app.created, undefined);
+  assert.equal(app.removed, undefined);
+  assert.equal(app.disk.get(key).text, 'edited after sending');
+  assert.equal(app.disk.get(key).attachments.length, 1);
+  assert.ok(reopened.shareCurrent());
+});
+
+test('a locked share receipt clears the sent version and waits to navigate until unlock', async () => {
+  for (const leave of [false, true]) {
+    const { app, page, sent, reply } = await sendingShare();
+    const { Index } = load('pages/Index.ets', {
+      ...kit, securityLock: app.lock, shareOwner: () => app.owner,
+      pendingShares: () => app.removed ? [] : [app.record],
+      emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: true }),
+    });
+    const route = { kind: 'create', id: 1, shareId: page.shareId };
+    const opened = [];
+    const home = Object.assign(new Index.struct(), {
+      navStack: [route], inboxOwner: app.owner, isGated: () => false,
+      openSessionInStack: (id) => opened.push(id),
+    });
+    page.onCreated = (id) => home.sessionCreated(route, id);
+    app.lock.isLocked = true;
+    app.lock.lockCount++;
+    reply.resolve({ summary: { id: 'created' } });
+    await sent;
+    assert.equal(app.removed, page.shareId);
+    assert.equal(app.disk.has(page.draftId()), false);
+    assert.deepEqual(opened, []);
+    if (leave) home.navStack = [{ id: 2, kind: 'settings' }];
+    home.security.locked = app.lock.isLocked = false;
+    home.consumeSystemShare();
+    home.consumeSystemShare();
+    await page.start();
+    assert.deepEqual(opened, leave ? [] : ['h2/created']);
+    assert.equal(app.writes.filter(([, method]) => method === 'sessions.create').length, 1);
+  }
 });
 
 test('a lock, account change or disconnect during upload keeps the original and cannot open a draft', async () => {

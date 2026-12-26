@@ -327,6 +327,11 @@ type NavRouteKind =
   | 'market'
   | 'team_page';
 
+interface SharedSessionDestination {
+  routeId: number;
+  sessionId: string;
+}
+
 interface NavRoute {
   id: number;
   kind: NavRouteKind;
@@ -455,6 +460,7 @@ struct Index {
   private inboxOwner: string = '';
   private restoredInbox: boolean = false;
   private busyShareId: string = '';
+  private pendingShareSession?: SharedSessionDestination;
   private shareIntake: ShareIntake = new ShareIntake(
     (uris: string[]): void => cleanupStagedShareFiles(uris),
     (view: ShareSheetView): void => {
@@ -2254,12 +2260,26 @@ struct Index {
     }
   }
 
+  private sessionCreated(route: NavRoute, id: string): void {
+    if (route.shareId) {
+      if (this.topRoute()?.id !== route.id || this.isGated() || this.inboxOwner !== shareOwner()) return;
+      if (this.security.locked || securityLock.isLocked) {
+        this.pendingShareSession = { routeId: route.id, sessionId: id };
+        return;
+      }
+      this.shareInbox = pendingShares();
+    }
+    this.navStack = this.navStack.slice(0, -1);
+    this.openSessionInStack(id);
+  }
+
   consumeSystemShare(): void {
     const owner = shareOwner();
     if (this.inboxOwner !== owner) {
       this.inboxOwner = owner;
       this.restoredInbox = false;
       this.busyShareId = '';
+      this.pendingShareSession = undefined;
       this.shareIntake.reset();
       if (this.navStack.some((r: NavRoute): boolean => !!r.shareId)) {
         this.navStack = this.navStack.filter((r: NavRoute): boolean => !r.shareId);
@@ -2270,6 +2290,12 @@ struct Index {
       return;
     }
     this.shareInbox = pendingShares();
+    const destination = this.pendingShareSession;
+    if (destination) {
+      this.pendingShareSession = undefined;
+      const route = this.topRoute();
+      if (route?.shareId && route.id === destination.routeId) this.sessionCreated(route, destination.sessionId);
+    }
     const raw = this.pendingSystemShare;
     if (raw) {
       this.restoredInbox = true;
@@ -2807,16 +2833,7 @@ struct Index {
         inbox: this.shareInbox,
         onResumeShare: (id: string, hId?: string, path?: string): void => this.resumeShare(id, hId, path),
         onBack: (): void => { this.popRoute(); },
-        onCreated: (id: string): void => {
-          if (route.shareId) {
-            if (this.topRoute()?.id !== route.id || this.security.locked || securityLock.isLocked || this.isGated()) return;
-            this.shareInbox = pendingShares();
-          }
-          // Replace the create route with the newly created session on the stack.
-          const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
-          this.navStack = trimmed;
-          this.openSessionInStack(id);
-        },
+        onCreated: (id: string): void => this.sessionCreated(route, id),
         onCreatedTask: (hId: string, tId: string): void => {
           const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
           this.navStack = trimmed;
