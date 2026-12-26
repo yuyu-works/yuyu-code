@@ -741,6 +741,57 @@ for (const action of ['handed_over', 'drafted']) {
   });
 }
 
+for (const [bot, method] of [[ASSISTANT, 'bots.sendChat'], [WRITER, 'bots.sendMain']]) {
+  for (const fail of [false, true]) {
+    test('a rebuilt share sheet shares one ' + method + ' save' + (fail ? ' and can retry its failure' : ''), async () => {
+      const mac = paired({ personal: bot.id, bots: [bot] });
+      const payload = shared([note]);
+      const started = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      const writes = [];
+      mac.store.botShareQueue().io.save = async items => {
+        writes.push(structuredClone(items));
+        if (writes.length === 1) {
+          started.resolve();
+          await finish.promise;
+          if (fail) throw new Error('Disk full');
+        }
+      };
+      mac.store.connections.get('h1').setDesktopLocked = () => {};
+      const first = sharing(mac, payload);
+      const saving = first.page.submitHandToIt();
+      await started.promise;
+      mac.store.setDesktopLocked(true);
+      first.page.aboutToDisappear();
+      await mac.store.flushOfflineBotShares('h1');
+      mac.store.setDesktopLocked(false);
+      const second = sharing(mac, payload);
+      const repeated = second.page.submitHandToIt();
+      await settled();
+      const beforeSave = [writes.length, mac.asked.length, second.ends.length];
+      finish.resolve();
+      await Promise.all([saving, repeated]);
+      await settled();
+      assert.deepEqual(beforeSave, [1, 0, 0]);
+      if (fail) {
+        assert.equal(first.page.submitError, copy.shareNotStored);
+        assert.equal(second.page.submitError, copy.shareNotStored);
+        assert.deepEqual(mac.asked, []);
+        assert.deepEqual(mac.store.offlineBotShares, []);
+        await second.page.submitHandToIt();
+        await settled();
+      }
+      assert.deepEqual(second.ends, ['handed_over', 'h1/' + bot.id]);
+      await sharing(mac, payload).page.submitHandToIt();
+      await settled();
+      assert.deepEqual(mac.asked.map(([name]) => name), [method]);
+      await sharing(mac, shared([note], 'another')).page.submitHandToIt();
+      await settled();
+      assert.deepEqual(mac.asked.map(([name]) => name), [method, method]);
+    });
+  }
+}
+
 test('a covered share sheet leaves its original item available', async () => {
   const mac = paired();
   const { page, ends } = sharing(mac, shared([note]));

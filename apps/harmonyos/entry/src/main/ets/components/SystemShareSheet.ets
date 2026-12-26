@@ -435,6 +435,7 @@ export struct SystemShareSheet {
         this.fileUrisOf(p),
         this.fileNamesOf(p),
         this.fileKindsOf(p),
+        p.id,
       );
       if (!accepted) {
         this.submitError = c.shareQueueFull.replace('{n}', String(BOT_SHARE_QUEUE_MAX));

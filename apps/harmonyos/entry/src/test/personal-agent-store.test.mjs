@@ -269,6 +269,53 @@ function sharingApp(system = {}) {
   };
 }
 
+test('a restored share with a saved queue entry is accepted only once', async () => {
+  const first = sharingApp();
+  const send = store => store.handOverToBot(store.bots[0], 'Copy', 'Copy', [], [], [], 'restored');
+  first.store.hosts[0].signal = 'offline';
+  const pending = send(first.store);
+  assert.equal(send(first.store), pending);
+  await pending;
+  const next = sharingApp({ readOfflineShares: () => first.snapshots.at(-1) });
+  next.store.loadOfflineBotShares();
+  assert.equal(await send(next.store), true);
+  await next.store.flushOfflineBotShares('h1');
+  await settleShares();
+  assert.deepEqual(next.calls.map(call => call.method), ['bots.sendMain']);
+});
+
+test('a share released by a change of owner before saving can be submitted again', async () => {
+  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'one' } } }, sessionGeneration: 1 };
+  const { store, snapshots } = sharingApp({ accountSession });
+  const send = () => store.handOverToBot(store.bots[0], 'Copy', 'Copy', [], [], [], 'one');
+  const pending = send();
+  accountSession.sessionGeneration++;
+  accountSession.state.reading.account.id = 'two';
+  store.botShareQueue().accountChanged();
+  await assert.rejects(pending);
+  assert.deepEqual(snapshots, []);
+  accountSession.state.reading.account.id = 'one';
+  assert.ok(await send());
+  await settleShares();
+});
+
+test('the incoming share ID belongs to its original server and phone account', async () => {
+  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'one' } } } };
+  let scope = 'official';
+  const { store, calls } = sharingApp({ accountSession, currentHostStorageScope: () => scope });
+  const submit = () => store.handOverToBot(store.bots[0], 'Note', 'Note', [], [], [], 'one-share');
+  for (const [server, account] of [['official', 'one'], ['private', 'one'], ['private', 'two']]) {
+    scope = server;
+    accountSession.state.reading.account.id = account;
+    store.botShareQueue().accountChanged();
+    await submit();
+    await settleShares();
+    await submit();
+    await settleShares();
+  }
+  assert.deepEqual(calls.map(call => call.method), Array(3).fill('bots.sendMain'));
+});
+
 test('sharing keeps finished attachments across a pause and preserves order', async () => {
   const app = sharingApp();
   const { client, calls, store, lock, hand } = app;

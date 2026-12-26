@@ -1231,6 +1231,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   private queuedBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
+  private readonly botShareClaims: Map<string, Promise<boolean>> = new Map();
   private sharesPaused: boolean = false;
   private shareWaiters: Set<() => void> = new Set();
   private botChatsOrder: BotChatsOrder = new BotChatsOrder();
@@ -5749,16 +5750,27 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * Hands shared content to a Bot: false when too much waits already, rejects when it could not be
    * stored. From then on the queue owns the staged files, and sends once the computer is online.
    */
-  async handOverToBot(
+  handOverToBot(
     bot: BotView,
     promptText: string,
     previewTitle: string,
     fileUris: string[],
     fileNames: string[],
     fileKinds: SharedItemKind[],
+    shareId: string = '',
   ): Promise<boolean> {
+    const account = shareAccountOf(accountSession.state);
+    const id = shareId ? JSON.stringify([currentHostStorageScope(), account.id, shareId]) : util.generateRandomUUID();
+    const claimed = this.botShareClaims.get(id);
+    if (claimed) return claimed;
+    // A restart can leave both the incoming share and its saved queue entry.
+    if (this.queuedBotShares.some(item => item.id === id)) {
+      const saved = Promise.resolve(true);
+      this.botShareClaims.set(id, saved);
+      return saved;
+    }
     const item: QueuedBotShare = {
-      id: util.generateRandomUUID(),
+      id,
       hostId: bot.hostId,
       pairingKey: this.hostPairingKey(bot.hostId),
       hostAccountId: this.savedHosts.get(bot.hostId)?.account ?? '',
@@ -5772,11 +5784,31 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       createdAt: Date.now(),
       status: 'waiting_host',
     };
-    const account = shareAccountOf(accountSession.state);
     if (account.id.length > 0) item.accountId = account.id;
-    if (!(await this.botShareQueue().add(item))) return false;
-    void this.flushOfflineBotShares(bot.hostId);
-    return true;
+    if (!shareId) return this.enqueueBotShare(item);
+    // Claim before publishing or saving. A replacement sheet awaits the very same result.
+    const session = accountSession.sessionGeneration;
+    const result = Promise.resolve().then((): Promise<boolean> => {
+      if (session !== accountSession.sessionGeneration || account.id !== shareAccountOf(accountSession.state).id ||
+        !this.sameShareRecipient(item)) {
+        this.botShareClaims.delete(id);
+        throw new Error('Share owner changed.');
+      }
+      return this.enqueueBotShare(item);
+    });
+    this.botShareClaims.set(id, result);
+    return result;
+  }
+
+  private async enqueueBotShare(item: QueuedBotShare): Promise<boolean> {
+    let accepted = false;
+    try {
+      accepted = await this.botShareQueue().add(item);
+      if (accepted) void this.flushOfflineBotShares(item.hostId);
+      return accepted;
+    } finally {
+      if (!accepted) this.botShareClaims.delete(item.id);
+    }
   }
 
   cancelOfflineBotShare(shareId: string): boolean {

@@ -150,6 +150,7 @@ export class BotShareQueue {
   private items: QueuedBotShare[] = [];
   private readonly io: BotShareQueueIo;
   private readonly running: Set<string> = new Set();
+  private readonly adding: Set<string> = new Set();
   private readonly again: Set<string> = new Set();
   private lastAccount: string = '';
 
@@ -168,12 +169,15 @@ export class BotShareQueue {
   /** Stores a share for the next `flush`: false when the queue is full, rejects when not written. */
   async add(item: QueuedBotShare): Promise<boolean> {
     if (this.items.length >= BOT_SHARE_QUEUE_MAX) return false;
+    this.adding.add(item.id);
     this.set(this.items.concat([item]));
     try {
       await this.io.save(this.items);
     } catch (error) {
       this.remove([item]);
       throw error as Error;
+    } finally {
+      this.adding.delete(item.id);
     }
     return true;
   }
@@ -246,8 +250,9 @@ export class BotShareQueue {
   }
 
   private nextFor(hostId: string): QueuedBotShare | undefined {
-    return this.items.find((item: QueuedBotShare): boolean =>
+    const next = this.items.find((item: QueuedBotShare): boolean =>
       item.hostId === hostId && item.status === 'waiting_host' && this.ofThisAccount(item));
+    return next && !this.adding.has(next.id) ? next : undefined;
   }
 
   ofThisAccount(item: QueuedBotShare): boolean {
