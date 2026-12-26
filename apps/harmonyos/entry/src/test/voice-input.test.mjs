@@ -51,6 +51,32 @@ test('a final result edits once at the original caret and only after completion'
   assert.equal(controller.active, false);
 });
 
+test('dictation keeps every final clause in order until completion', async t => {
+  const { controller, engines, changes } = setup(t);
+  await controller.start();
+  engines[0].result(' 第一句。');
+  t.mock.timers.tick(3000);
+  engines[0].result('第二句。');
+  t.mock.timers.tick(30000);
+  assert.equal(controller.phase, 'recording');
+  assert.deepEqual(changes, []);
+  controller.finish();
+  engines[0].result('最后一句。 ');
+  engines[0].complete();
+  assert.deepEqual(changes, [['mac/session', 'a第一句。第二句。最后一句。b', 14]]);
+});
+
+test('dictation appends without a caret and respects an explicit first position', async t => {
+  const { controller, engines, changes, draft } = setup(t);
+  for (const caret of [-1, 0]) {
+    draft.caret = caret;
+    await controller.start();
+    engines.at(-1).result('字');
+    engines.at(-1).complete();
+  }
+  assert.deepEqual(changes, [['mac/session', 'ab字', 3], ['mac/session', '字ab', 1]]);
+});
+
 test('cancel stops the engine immediately and old callbacks cannot finish a new attempt', async t => {
   const { controller, calls, engines, changes } = setup(t);
   await controller.start();
@@ -199,6 +225,24 @@ test('automatic finish and recognition errors both release the engine', async t 
   assert.deepEqual(changes, []);
 });
 
+test('offline system capture allows long dictation beyond the 59-second timer', async () => {
+  let engineOptions;
+  let startOptions;
+  const system = load('state/SystemVoiceInput.ets', {
+    commonEventManager: { Support: {}, createSubscriberSync() {}, subscribe() {} },
+    speechRecognizer: {
+      createEngine: async options => {
+        engineOptions = options;
+        return { setListener() {}, startListening(params) { startOptions = params; } };
+      },
+    },
+  });
+  const engine = await system.createVoiceEngine();
+  engine.start({});
+  assert.deepEqual(engineOptions, { language: 'zh-CN', online: 1, extraParams: { recognizerMode: 'long' } });
+  assert.equal(startOptions.extraParams.maxAudioDuration, 60000);
+});
+
 test('system capture is offline and a screen lock releases it even before the window hides', async t => {
   let screenChanged;
   let events;
@@ -213,8 +257,7 @@ test('system capture is offline and a screen lock releases it even before the wi
       unsubscribe: observer => { stopped.push(observer); },
     },
     speechRecognizer: {
-      createEngine: async options => {
-        assert.deepEqual(options, { language: 'zh-CN', online: 1 });
+      createEngine: async () => {
         return {
           setListener: listener => { callbacks = listener; },
           startListening(params) {

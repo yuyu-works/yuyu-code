@@ -105,7 +105,8 @@ export class VoiceInputController {
           this.port.changed();
         },
         result: (text: string): void => {
-          if (id === this.generation) words = text.trim();
+          // Long recognition delivers a separate final result for each clause.
+          if (id === this.generation) words += text.trim();
         },
         complete: (): void => {
           if (!this.current(id, original)) return;

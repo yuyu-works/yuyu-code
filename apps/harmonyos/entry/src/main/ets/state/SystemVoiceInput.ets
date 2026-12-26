@@ -14,7 +14,9 @@ export async function requestMicrophone(context: common.Context): Promise<boolea
 }
 
 export async function createVoiceEngine(): Promise<VoiceEngine> {
-  const engine = await speechRecognizer.createEngine({ language: 'zh-CN', online: 1 });
+  const engine = await speechRecognizer.createEngine({
+    language: 'zh-CN', online: 1, extraParams: { 'recognizerMode': 'long' },
+  });
   return new SystemVoiceEngine(engine);
 }
 
@@ -53,7 +55,7 @@ class SystemVoiceEngine implements VoiceEngine {
     this.engine.startListening({
       sessionId: id,
       audioInfo: { audioType: 'pcm', sampleRate: 16000, soundChannel: 1, sampleBit: 16 },
-      extraParams: { 'recognitionMode': 0 },
+      extraParams: { 'recognitionMode': 0, 'maxAudioDuration': 60000 },
     });
   }
 
