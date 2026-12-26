@@ -1057,7 +1057,7 @@ class RemoteChannel private constructor(
             if (foreground == isForeground) return
             foreground = isForeground
             if (!isForeground) {
-                if (comparison?.skipped != true) cancelComparisonLocked()
+                giveUpComparisonLocked()
                 awaySinceMs = nowMonotonicMs()
                 releaseWindowsLocked()
                 p2pToClose = detachP2pConnectionsLocked()
@@ -1157,7 +1157,7 @@ class RemoteChannel private constructor(
                 relay?.regions?.cellularOnly = cellularOnly
             }
             if (stopped || ended) return
-            cancelComparisonLocked()
+            giveUpComparisonLocked()
             times.networkChanged()
             pings?.networkChanged()
             leftAtMs = nowMonotonicMs()
@@ -1200,7 +1200,7 @@ class RemoteChannel private constructor(
             if (_host.relayRoutePreference == preference) {
                 false
             } else {
-                cancelComparisonLocked()
+                giveUpComparisonLocked()
                 _host = _host.copy(relayRoutePreference = preference)
                 _hostState.value = _host
                 keepLocked()
@@ -3243,6 +3243,14 @@ class RemoteChannel private constructor(
 
     // ==================== 智能选路、换路与 Standby ====================
 
+    /** Keep a way off a failing path. A pick interrupted during its handshake still takes precedence. */
+    private fun giveUpComparisonLocked() {
+        val current = comparison
+        if (current?.skipped == true) return
+        if (current?.picked == true && !moving && movedTarget == null) asked = true
+        cancelComparisonLocked()
+    }
+
     private fun cancelComparisonLocked() {
         comparisonRevision++
         comparison?.cancel()
@@ -3397,7 +3405,6 @@ class RemoteChannel private constructor(
             // One off a failing path takes the best there is, whatever was picked.
             if (!failing && !earlyCompare) {
                 picked = asked
-                asked = false
                 if (!picked && isInUseLocked()) {
                     putOffCompareLocked()
                     return false
@@ -3446,9 +3453,9 @@ class RemoteChannel private constructor(
             if (stopped || ended || (!foreground && !suspect) || comparison != null || holdsRequestsLocked() || movedTarget != null ||
                 active == null || resumeToken == null || active.version < RESUME_VERSION
             ) {
-                if (picked) asked = true
                 return false
             }
+            if (picked) asked = false
             val fromConn = connectionId
             val currentReach = active.reach
             val effectivePolicy = resolveEffectivePolicyLocked(snap.hostRelay, snap.routePref, snap.main)
@@ -3544,7 +3551,7 @@ class RemoteChannel private constructor(
                     else -> null
                 }
             } else null
-            val trial = PathTrial(lock, times, nowMonotonicMs, suspect)
+            val trial = PathTrial(lock, times, nowMonotonicMs, suspect, picked)
             comparison = trial
             val dialedMs = nowMonotonicMs()
             for (reason in wanted) lastComparison[reason] = dialedMs
@@ -3756,7 +3763,7 @@ class RemoteChannel private constructor(
 
         val targetRoute = chosenOpened
         if (targetRoute != null) {
-            val moved = moveToRoute(targetRoute, prep.fromConn, prep.dialedMs)
+            val moved = moveToRoute(targetRoute, prep)
             if (moved && !failing && !trial.draining && effectiveFailing) {
                 failed(prep.currentReach, prep.current.dialedAtMs, prep.heardMs)
             }
@@ -3770,7 +3777,7 @@ class RemoteChannel private constructor(
         }
         val kept = promoteStandby
         if (kept != null) {
-            val took = takeOverStandby(kept, prep.fromConn)
+            val took = takeOverStandby(kept, prep)
             if (took && !failing && !trial.draining && effectiveFailing) {
                 failed(prep.currentReach, prep.current.dialedAtMs, prep.heardMs)
             }
@@ -3853,11 +3860,14 @@ class RemoteChannel private constructor(
         }
     }
 
-    private suspend fun moveToRoute(target: OpenedRoute, fromConn: Int, dialedMs: Long): Boolean {
+    private suspend fun moveToRoute(target: OpenedRoute, prep: ComparePrep): Boolean {
+        val fromConn = prep.fromConn
         val (resume, keep, standbys) = synchronized(lock) {
             val current = session
             val token = resumeToken
-            if (stopped || connectionId != fromConn || current == null || holdsRequestsLocked() || token == null) {
+            if (prep.trial.cancelled || stopped || connectionId != fromConn || current == null ||
+                holdsRequestsLocked() || token == null
+            ) {
                 target.transport.close()
                 return false
             }
@@ -3897,7 +3907,7 @@ class RemoteChannel private constructor(
                             transport = target.transport,
                             channel = newChannel,
                             reach = target.reach,
-                            dialedAtMs = dialedMs,
+                            dialedAtMs = prep.dialedMs,
                             sentAccount = greetedAccount,
                         ),
                         welcome = welcome,
@@ -3915,7 +3925,7 @@ class RemoteChannel private constructor(
                     true
                 }
             }
-            if (!movedOk) failed(target.reach, dialedMs)
+            if (!movedOk) failed(target.reach, prep.dialedMs)
             movedOk
         } finally {
             synchronized(lock) {
@@ -3929,9 +3939,12 @@ class RemoteChannel private constructor(
         }
     }
 
-    private suspend fun takeOverStandby(kept: AsideConnection, fromConn: Int): Boolean {
+    private suspend fun takeOverStandby(kept: AsideConnection, prep: ComparePrep): Boolean {
+        val fromConn = prep.fromConn
         synchronized(lock) {
-            if (stopped || connectionId != fromConn || session == null || holdsRequestsLocked() || kept !== standby) {
+            if (prep.trial.cancelled || stopped || connectionId != fromConn || session == null ||
+                holdsRequestsLocked() || kept !== standby
+            ) {
                 return false
             }
             standby = null
@@ -4575,7 +4588,7 @@ class RemoteChannel private constructor(
     private suspend fun onPreferenceChanged() {
         val snap = synchronized(lock) {
             if (stopped || ended) return
-            cancelComparisonLocked()
+            giveUpComparisonLocked()
             asked = true
             pings?.stopWaiting()
             val access = relay

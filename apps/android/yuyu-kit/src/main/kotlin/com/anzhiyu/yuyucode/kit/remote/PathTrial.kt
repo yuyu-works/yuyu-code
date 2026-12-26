@@ -117,6 +117,7 @@ internal class PathTrial(
     private val times: PathTimes,
     private val nowMs: () -> Long,
     urgent: Boolean,
+    val picked: Boolean,
 ) {
     var skipped = urgent
         private set
