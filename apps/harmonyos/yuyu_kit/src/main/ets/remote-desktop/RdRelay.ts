@@ -188,7 +188,7 @@ export class RdSession {
     if (!offered || !this.valid(offered)) throw new RdDenied('no-node');
     this.grant = offered;
     this.unwatch = access.onRdChange(() => {
-      if (this.grant && !this.valid(this.grant)) this.fail(this.control.check() ?? 'node-failed');
+      if (this.grant && !this.valid(this.grant)) this.fail(this.control.check() ?? 'policy');
     });
     this.check();
     const node = offered.node;

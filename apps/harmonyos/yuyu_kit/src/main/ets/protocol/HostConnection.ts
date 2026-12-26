@@ -482,6 +482,9 @@ export class HostConnection {
   private sessionListDeltaPermitted: boolean = false;
   private queueReorderPermitted: boolean = false;
   private hostFeatures: string[] = [];
+  // Saved relay addresses help redial, but cannot authorize a desktop on the new connection.
+  private offeredRelay = false;
+  get advertisesRelay(): boolean { return this.offeredRelay; }
   private nextStream: number = 1;
   private uploads: Map<number, HostUpload> = new Map();
   private uploading: number = 0;
@@ -1844,6 +1847,7 @@ export class HostConnection {
     if (this.welcome === null) {
       this.promoting = false;
       this.welcome = parseHostWelcome(value, endpoint);
+      this.offeredRelay = parseHostRelay(value.relay) !== null;
       this.protocol = value.protocol as number;
       const featureList: string[] = [];
       if (Array.isArray(value.features)) {

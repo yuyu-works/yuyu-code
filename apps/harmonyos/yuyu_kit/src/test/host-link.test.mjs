@@ -145,6 +145,8 @@ test('peer signaling stays on encrypted control, counts for resume and opens a s
   control.drop();
   await until(() => rounds[2]?.hello !== undefined);
   assert.equal(rounds[2].hello.resume.received, 4);
+  // This host replied with a new session. Only that welcome ends the independent lane.
+  await until(() => lane.closed);
   assert.ok(peer.isClosed && data.isClosed && lane.closed);
 });
 
@@ -1229,4 +1231,131 @@ test('resumed connection re-registers expectRawResponse and clears stale raw han
     assert.deepEqual(raw2, [JSON.stringify({ s: 2 })]);
     assert.deepEqual(received, []);
   }
+});
+
+async function resumableDesktop(t, change = '', route = 'rdRelay') {
+  const relay = { id: 'a'.repeat(26), urls: ['https://relay.invalid'], groups: ['community'] };
+  let allowed = true, account = 'alice';
+  const rdAccess = {
+    rdAccountCurrent: id => id === account, allowsRdRelay: () => allowed, isSponsorOrigin: () => false,
+  };
+  const gate = Promise.withResolvers();
+  t.after(gate.resolve);
+  const f = await fixture(t, async round => {
+    if (round > 1) await gate.promise;
+    return { role: 'owner', features: round > 1 && change === 'unsupported' ? ['data-lane'] :
+      ['data-lane', 'rd-relay-v1'], relay: round > 1 && change === 'no-relay' ? null :
+        round > 1 && change === 'no-nodes' ? { ...relay, groups: [] } : relay, account,
+      ...round > 1 && change !== 'forgotten' ? { resumed: { request: 0 } } : {} };
+  }, { rdAccess, getAccount: () => account, isOfficialRelayAllowed: () => allowed });
+  const ends = [];
+  const binding = f.link.desktopConnection(f.host.id, () => {}, why => ends.push(why));
+  const rd = binding.options.rd;
+  const info = { regionId: 's-test', generation: 7, viewerId: 'rd_one' };
+  if (route === 'rdRelay') {
+    const pending = rd.prepare(info);
+    await until(() => f.rounds[0].messages.some(m => m.type === 'rd.prepare'));
+    await f.rounds[0].send({ type: 'rd.prepared', ...info });
+    assert.equal(await pending, undefined);
+  }
+  binding.options.selected(route);
+  f.rounds[0].drop();
+  await until(() => f.rounds[1]?.hello);
+  assert.equal(binding.options.signal.aborted, false, 'an open data lane survives a dropped session path');
+  return { ...f, ends, binding, rd, info, resume: gate.resolve,
+    withdraw: action => {
+      if (action === 'relay-off') { allowed = false; f.link.relayChanged(); }
+      else if (action === 'locked') f.link.setDesktopLocked(true);
+      else if (action === 'removed') f.link.close();
+      else { account = action === 'sign-out' ? undefined : 'bob'; f.link.accountChanged(); }
+    } };
+}
+
+test('a viewer registration moves with a resumed session, including a cancel while offline', async t => {
+  for (const away of [true, false]) {
+    const f = await resumableDesktop(t);
+    assert.equal(f.rd.check(), undefined);
+    if (away) f.binding.dispose();
+    f.resume();
+    await until(() => f.connections.length === 2);
+    if (!away) {
+      assert.equal(f.rd.check(), undefined);
+      assert.ok(!f.binding.options.signal.aborted);
+      f.binding.dispose();
+    }
+    await until(() => f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
+    assert.deepEqual(f.rounds[1].messages.filter(m => m.type.startsWith('rd.')), [{ type: 'rd.cancel', ...f.info }]);
+    assert.deepEqual(f.ends, []);
+  }
+});
+
+test('a new session or a resumed computer that no longer permits a node ends its viewer', async t => {
+  for (const change of ['forgotten', 'no-relay', 'no-nodes', 'unsupported']) {
+    const f = await resumableDesktop(t, change);
+    f.resume();
+    await until(() => f.connections.length === 2);
+    assert.ok(f.binding.options.signal.aborted, change);
+    assert.equal(f.ends.length, 1);
+    if (change === 'forgotten') assert.ok(!f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
+    else await until(() => f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
+  }
+});
+
+test('account, policy, lock and unpairing end the picture even between session paths', async t => {
+  for (const action of ['sign-out', 'switch', 'relay-off', 'locked', 'removed']) {
+    const f = await resumableDesktop(t);
+    f.withdraw(action);
+    assert.ok(f.binding.options.signal.aborted, action);
+    assert.deepEqual(f.ends, ['over']);
+    f.resume();
+  }
+});
+
+test('resume expiry ends even a direct picture while a new welcome is outstanding', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const f = await resumableDesktop(t, '', 'direct');
+  t.mock.timers.tick(60000);
+  assert.ok(f.binding.options.signal.aborted);
+  assert.equal(f.ends.length, 1);
+  f.resume();
+});
+
+test('failed punches belong to one network and a late attempt cannot blame a new one', async t => {
+  const f = await fixture(t, peerWelcome);
+  const open = () => f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const first = open();
+  first.options.notePunch(false);
+  first.dispose();
+  const second = open();
+  assert.equal(second.options.punchFailed, true);
+  f.link.networkChanged(true);
+  second.options.notePunch(false);
+  const third = open();
+  assert.equal(third.options.punchFailed, false);
+  third.options.notePunch(false);
+  f.link.setForeground(false);
+  f.link.setForeground(true);
+  assert.equal(open().options.punchFailed, false);
+});
+
+test('a live data lane remains usable through a control reconnect, then ends on unpairing', async t => {
+  const resumed = Promise.withResolvers();
+  t.after(resumed.resolve);
+  const f = await fixture(t, async (round, hello) => {
+    if (hello.role !== 'data' && round > 1) await resumed.promise;
+    return { ...peerWelcome(), ...(round > 2 ? { resumed: { request: 0 } } : {}) };
+  });
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const lane = await ClientDataLane.dial(binding.options);
+  const [control, picture] = f.rounds;
+  control.drop();
+  await until(() => f.rounds[2]?.hello);
+  assert.equal(lane.closed, false, 'keep the independent picture');
+  await picture.send({ type: 'ping' });
+  await until(() => picture.messages.some(m => m.type === 'pong'));
+  resumed.resolve();
+  await until(() => f.connections.length === 2);
+  assert.equal(lane.closed, false);
+  f.link.close();
+  assert.ok(lane.closed && picture.closed);
 });
