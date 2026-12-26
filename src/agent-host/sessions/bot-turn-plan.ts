@@ -203,16 +203,15 @@ export async function prepareBotTurn(
   plan: Extract<BotTurnPlan, { mode: string }>,
   host: BotTurnHost,
 ): Promise<void> {
-  const option = live.thread.session.config.find((candidate) => candidate.id === plan.optionId)
   const userValue = ownModeOf(live)
-  const lent = live.record.botTurnRestore !== undefined || nextModeOf(live) !== null
   live.deliveringInterSession = true
   let ok = userValue !== null
   try {
-    // A put-back still on its way is serialized before this, so it is set again after it.
-    if (ok && (option?.value !== plan.mode || lent)) {
-      live.preparingBotMode = host.setMode(plan.optionId, plan.mode)
-      await live.preparingBotMode
+    // The queue already waited for any setting in flight. Reapplying the same mode would
+    // erase the owner's displayed choice when we replan after an overlapping setting.
+    if (ok && !matchesBotMode(live, plan, false)) {
+      live.preparingBotMode = { item, plan, ready: host.setMode(plan.optionId, plan.mode) }
+      await live.preparingBotMode.ready
     }
   } catch (error) {
     ok = false

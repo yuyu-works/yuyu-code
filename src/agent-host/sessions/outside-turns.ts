@@ -519,7 +519,7 @@ export class OutsideTurns {
   async apply(live: Live): Promise<HostError | null> {
     const restoring = this.onTheirWay.get(live)?.restoring
     const opening = live.turn
-    if (live.preparingBotMode) await live.preparingBotMode.catch(() => {})
+    if (live.preparingBotMode) await live.preparingBotMode.ready.catch(() => {})
     for (;;) {
       // What is on its way decides which mode the agent is in, and which one is the owner's.
       for (let next = this.host.changing(live); next; next = this.host.changing(live)) await next
@@ -719,8 +719,27 @@ export class OutsideTurns {
    * The owner picked `mode` while someone else's turn runs: it is for what they write themselves,
    * so neither the agent nor what that turn waits for hears of it before. True when it was kept.
    */
-  chooseOwn(live: Live, optionId: string, mode: string): boolean {
-    if (modeOptionOf(live)?.id !== optionId || !this.keepOwn(live, null, mode)) return false
+  chooseOwn(
+    live: Live,
+    optionId: string,
+    mode: string,
+    preparing?: Live['preparingBotMode'],
+  ): boolean {
+    const option = modeOptionOf(live)
+    if (option?.id !== optionId) return false
+    const plan = live.botTurn
+      ? live.botTurnMode
+      : preparing && live.pendingInterSession.includes(preparing.item)
+        ? preparing.plan
+        : null
+    if (plan?.optionId === optionId) {
+      if (!isWiderMode(live.record.agentId, mode, plan.mode)) return false
+      const applied = typeof option.value === 'string' ? option.value : plan.mode
+      this.keep(live, { optionId, value: mode, applied })
+      this.showOwn(live, optionId)
+      return true
+    }
+    if (!this.keepOwn(live, null, mode)) return false
     const turn = live.outsideTurn!
     if (grantLevelRank(levelOfMode(live.record.agentId, mode)) <= grantLevelRank(turn.level)) {
       // No wider than the turn may go, so the agent takes it at once, and asks as it does there.

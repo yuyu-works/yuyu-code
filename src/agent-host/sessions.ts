@@ -41382,6 +41382,8 @@ export class SessionManager {
         await current.applyingPendingSwitch.catch(() => {})
       }
     }
+    // The user's choice can wait behind the very mode change it must not undo.
+    const preparing = opts.byOwner ? this.live.get(sessionId)?.preparingBotMode : undefined
     return this.serializeConfig(sessionId, async () => {
       this.assertRegistered(sessionId)
       let live = await this.revive(sessionId)
@@ -41502,12 +41504,14 @@ export class SessionManager {
       if (
         opts.byOwner &&
         typeof value === 'string' &&
-        this.outsideTurns.chooseOwn(live, optionId, value)
+        this.outsideTurns.chooseOwn(live, optionId, value, preparing)
       ) {
-        live.routineMode = null
-        if (live.record.botWorkPermission) delete live.record.botWorkPermission
-        live.record.botModeChosen = true
-        if (live.saved) this.save(live)
+        if (live.outsideTurn) {
+          live.routineMode = null
+          if (live.record.botWorkPermission) delete live.record.botWorkPermission
+          live.record.botModeChosen = true
+          if (live.saved) this.save(live)
+        }
         this.touch(live.id)
         if (opts.remember) this.rememberOption(live, option, value, live.thread.session.config)
         return
