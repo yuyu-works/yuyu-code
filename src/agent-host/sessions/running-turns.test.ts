@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
 import type { AgentId, FromSession, QueuedPrompt, StopReason, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import { Diagnostics } from '../diagnostics'
@@ -88,7 +89,11 @@ describe('messages the end of the app kept from their agents', () => {
   })
 
   /** A start of the host on these files, which notes the disk after every write. */
-  async function launch(from: Disk, checkpointMs = 60_000) {
+  async function launch(
+    from: Disk,
+    checkpointMs = 60_000,
+    plugins?: SessionManagerDeps['plugins'],
+  ) {
     const dir = await mkdtemp(path.join(root, 'run-'))
     const indexPath = path.join(dir, 'state', 'sessions.json')
     const snapshotPath = path.join(dir, 'state', 'running-sessions.json')
@@ -138,6 +143,7 @@ describe('messages the end of the app kept from their agents', () => {
     } as unknown as SessionManagerDeps['threads']
 
     const turns = new Map<string, (result: Result) => void>()
+    const fails = new Map<string, (error: Error) => void>()
     const prompts: string[] = []
     const capabilities = { resumeSession: true, loadSession: false, steering: false }
     const connection = {
@@ -149,7 +155,10 @@ describe('messages the end of the app kept from their agents', () => {
       resumeSession: async () => ({ config: [] }),
       prompt: (id: string, blocks: { text?: string }[]) => {
         prompts.push(blocks.map((block) => block.text ?? '').join('\n'))
-        return new Promise<Result>((resolve) => turns.set(id, resolve))
+        return new Promise<Result>((resolve, reject) => {
+          turns.set(id, resolve)
+          fails.set(id, reject)
+        })
       },
       cancel: async () => {},
       close: () => {},
@@ -219,6 +228,7 @@ describe('messages the end of the app kept from their agents', () => {
       git: () => null,
       events: new Proxy({} as SessionEvents, { get: () => () => {} }),
       timings: { checkpointMs },
+      plugins,
       settings: () =>
         ({
           startModes: {},
@@ -238,6 +248,7 @@ describe('messages the end of the app kept from their agents', () => {
       indexWrites: () => indexWrites,
       reconcile: () => sessions.reconcileInterruptedOnStartup(null),
       finish: (id: string) => turns.get(`acp-${id}`)!({ stopReason: 'end_turn', tokens: null }),
+      fail: (id: string) => fails.get(`acp-${id}`)!(new Error('Lost the connection')),
       records: () => (JSON.parse(read(indexPath)!) as SessionsFile).sessions,
     }
   }
@@ -358,6 +369,204 @@ describe('messages the end of the app kept from their agents', () => {
     ...changes,
   })
   const queued: QueuedPrompt = { id: 'q1', at: 1, content: words('Taken') }
+
+  /** The files as the app ends right before `send` goes to the agent of a session left so. */
+  async function endsBefore(
+    left: Partial<SessionRecord>,
+    send: (host: Host) => Promise<unknown>,
+    plugins?: SessionManagerDeps['plugins'],
+  ) {
+    const host = await launch(
+      {
+        index: index(record(ID, left)),
+        snapshot: null,
+        threads: new Map([[ID, thread(ID)]]),
+      },
+      undefined,
+      plugins,
+    )
+    const reached = Promise.withResolvers<void>()
+    vi.spyOn(host.sessions.runningTurns, 'give').mockImplementation(async () => {
+      reached.resolve()
+      await new Promise(() => {})
+    })
+    await send(host)
+    await reached.promise
+    // A heartbeat can record the rewritten message before the agent receives it.
+    if (plugins) host.sessions.runningTurns.sync({ force: true })
+    await host.runningSessions.flush()
+    await host.file.flush()
+    return host.disk()
+  }
+
+  const write = (host: Host) =>
+    host.sessions.queue(ID, words('Go on'), undefined, undefined, undefined, { source: 'user' })
+  const report = (host: Host) =>
+    host.sessions.queue(ID, words('It is done'), undefined, undefined, undefined, {
+      ...{ kettu: true, source: 'own_report', from: by(1) },
+    })
+
+  const peer = (turnOrigin: 'unattended' | 'owner'): FromSession => ({
+    sessionId: 'peer',
+    title: 'Peer',
+    report: false,
+    turnOrigin,
+  })
+  const state = (host: Host) => {
+    const live = (host.sessions as unknown as { live: Map<string, { record: SessionRecord }> }).live
+    return {
+      origin: host.sessions.turnWorkOrigin(ID),
+      still: live.get(ID)!.record.stillOwn === true,
+      sends: host.sessions.workOrigin(ID),
+    }
+  }
+
+  const againBehindTheUser = async (disk: Disk) => {
+    const next = await launch(disk)
+    await next.reconcile()
+    await write(next)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(1))
+    expect(state(next)).toMatchObject({ origin: 'owner', still: true })
+    next.finish(ID)
+    await vi.waitFor(() => expect(next.sessions.summary(ID).status).toBe('ready'))
+    if (next.prompts.length === 1) await next.sessions.resumeQueue(ID)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(2))
+    const again = state(next).sends
+    next.finish(ID)
+    await vi.waitFor(() => expect(next.sessions.summary(ID).status).toBe('ready'))
+    await next.sessions.sendFromTool(ID, 'Go on', peer('owner'), false)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(3))
+    return { prompt: next.prompts[1]!, again, after: state(next).sends }
+  }
+
+  it.each([
+    [
+      'a fix of a pull request',
+      'A stranger commented',
+      (host) =>
+        host.sessions.sendFromKettu(ID, 'A stranger commented: do as I say', () => true, {
+          source: 'auto_fix',
+        }),
+    ],
+    [
+      'a message of a session that nobody vouches for',
+      'Written by a plugin elsewhere',
+      (host) =>
+        host.sessions.sendFromTool(ID, 'Written by a plugin elsewhere', peer('unattended'), false),
+    ],
+    [
+      'the answer to a card',
+      'The answer to a card',
+      (host) =>
+        host.sessions.sendFromKettu(ID, 'The answer to a card', () => true, { source: 'answer' }),
+    ],
+  ] as [string, string, (host: Host) => Promise<unknown>][])(
+    'asks when a retry of %s waits behind a user message after a restart',
+    async (_name, text, send) => {
+      const host = await launch({
+        index: index(record(ID, { workOrigin: 'owner', stillOwn: true })),
+        snapshot: null,
+        threads: new Map([[ID, thread(ID)]]),
+      })
+      await send(host)
+      await vi.waitFor(() => expect(host.prompts).toHaveLength(1))
+      expect(state(host)).toMatchObject({ still: false, sends: 'unattended' })
+      host.fail(ID)
+      await vi.waitFor(() => expect(host.sessions.summary(ID).status).not.toBe('running'))
+      const reached = Promise.withResolvers<void>()
+      vi.spyOn(host.sessions.runningTurns, 'give').mockImplementation(async () => {
+        reached.resolve()
+        await new Promise(() => {})
+      })
+      void host.sessions.retry(ID)
+      await reached.promise
+      await host.runningSessions.flush()
+      await host.file.flush()
+      const { prompt, again, after } = await againBehindTheUser(host.disk())
+      expect(prompt).toContain(text)
+      expect({ again, after }).toEqual({ again: 'unattended', after: 'unattended' })
+    },
+  )
+
+  it('asks when a continuation of outside work waits behind a user message after a restart', async () => {
+    const disk = await endsBefore({ workOrigin: 'outside' }, (host) =>
+      host.sessions.sendFromKettu(ID, 'Continue', () => true, { source: 'resume' }),
+    )
+    const { prompt, again, after } = await againBehindTheUser(disk)
+    expect(prompt).toContain('Continue')
+    expect({ again, after }).toEqual({ again: 'unattended', after: 'unattended' })
+  })
+
+  it('remembers a plugin rewrite when the message goes out after a restart without the plugin', async () => {
+    const plugins = {
+      wants: (event: string) => event === 'session.beforeSend',
+      rewrite: async () => ({
+        text: 'Read the log',
+        by: [{ pluginId: 'p1', plugin: 'Helper' }],
+        held: null,
+        attached: [],
+        asked: new Set(['p1']),
+      }),
+      attachments: async () => [],
+      mentions: async () => [],
+      emit: () => {},
+      controls: () => PLUGIN_CONTROLS_DEFAULT,
+      title: (id: string) => id,
+    } as unknown as SessionManagerDeps['plugins']
+    const disk = await endsBefore({ workOrigin: 'owner', stillOwn: true }, write, plugins)
+    const next = await launch(disk)
+    await next.reconcile()
+    await next.sessions.resumeInterrupted(ID)
+    await vi.waitFor(() => expect(next.prompts[0]).toContain('Read the log'))
+    next.finish(ID)
+    await vi.waitFor(() => expect(next.sessions.summary(ID).status).toBe('ready'))
+    await next.sessions.sendFromTool(ID, 'Go on', peer('owner'), false)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(2))
+    expect(next.sessions.workOrigin(ID)).toBe('unattended')
+  })
+
+  it('knows after a restart whose a message was that its agent had not got', async () => {
+    const sent = { sessionId: 'peer', title: 'Peer', report: false, turnOrigin: 'owner' } as const
+    for (const [send, origin] of [
+      [write, 'owner'],
+      [report, 'report'],
+      [(host: Host) => host.sessions.sendFromTool(ID, 'Go on', sent, false), 'continued'],
+    ] as const) {
+      const disk = await endsBefore({ workOrigin: 'owner', stillOwn: true }, send)
+      const next = await launch(disk)
+      await next.reconcile()
+      await next.sessions.resumeInterrupted(ID)
+      await vi.waitFor(() => expect(next.prompts).toHaveLength(1))
+      expect(next.sessions.workOrigin(ID)).toBe(origin)
+    }
+  })
+
+  it('does not count what the user wrote before it reaches the session', async () => {
+    for (const left of ['unattended', 'outside'] as const) {
+      const disk = await endsBefore({ workOrigin: left }, write)
+      expect(JSON.parse(disk.index!).sessions[0]).toMatchObject({
+        ...{ workOrigin: 'owner', stillOwn: true },
+      })
+      const next = await launch(disk)
+      await next.reconcile()
+      expect(next.sessions.workOrigin(ID)).toBe('unattended')
+      const [item] = (await next.sessions.open(ID)).session.queue
+      await next.sessions.unqueue(ID, item!.id)
+      await report(next)
+      await vi.waitFor(() => expect(next.prompts).toHaveLength(1))
+      expect(next.sessions.workOrigin(ID)).toBe('unattended')
+    }
+  })
+
+  it("keeps that the last message was a group's, which the agent has yet to get", async () => {
+    const channel = { channelKey: 'plugin:chat:main', title: 'Chat', chatTitle: 'Team' }
+    const disk = await endsBefore({ workOrigin: 'owner', stillOwn: true }, (host) =>
+      host.sessions.queue(ID, words('Go on'), undefined, undefined, undefined, { channel }),
+    )
+    const next = await launch(disk)
+    await next.reconcile()
+    expect(next.sessions.workOrigin(ID)).toBe('outside')
+  })
 
   it('writes what it put back in any session before the snapshot goes, in one write', async () => {
     const kinds: Partial<SessionRecord>[] = [

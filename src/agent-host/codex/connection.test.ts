@@ -1677,6 +1677,47 @@ describe('sessions', () => {
     expect(server.sent('thread/delete')).toEqual([{ threadId: 'thread-3' }])
   })
 
+  it('asks for the commands that outlived their turns', async () => {
+    const { server, connection } = await connect()
+    const asked = async (answer: unknown) => {
+      server.on('thread/backgroundTerminals/list', () => {
+        if (answer instanceof Error) throw answer
+        return { data: answer, nextCursor: null }
+      })
+      return connection.runsUntoldCommands('thread-3')
+    }
+    expect(await asked([])).toBe(false)
+    expect(server.sent('thread/backgroundTerminals/list')).toEqual([{ threadId: 'thread-3' }])
+    expect(await asked([{ processId: '7', command: 'pnpm dev' }])).toBe(true)
+    expect(await asked(new FakeRpcError(-32600, 'thread not found: thread-3'))).toBe(false)
+    expect(await asked(new FakeRpcError(-32601, 'method not found'))).toBe(false)
+    const failed = new FakeRpcError(-32603, 'internal error')
+    expect(await asked(failed)).toBe(false)
+  })
+
+  it('bounds a background command query to five seconds and stops it on cancellation', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/backgroundTerminals/list', () => new Promise(() => {}))
+    vi.useFakeTimers()
+    try {
+      const done = vi.fn()
+      const query = connection.runsUntoldCommands('thread-3').then(done)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(done).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(done).toHaveBeenCalledWith(false)
+      await query
+      const stop = new AbortController()
+      const cancelled = connection.runsUntoldCommands('thread-3', stop.signal).then(done)
+      stop.abort()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(done).toHaveBeenCalledTimes(2)
+      await cancelled
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('propagates thread/delete errors, retries closing threads, and treats missing rollouts as idempotent (#6240)', async () => {
     const { server, connection } = await connect()
 
