@@ -7,7 +7,7 @@ import { CANVAS_FILE } from '@shared/canvas-doc'
 import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { WORKING_RUNS } from '@shared/routines'
-import { REPOSITORY_URL, siteUrl } from '@shared/yuyu/brand'
+import { ACCOUNT_URL, REPOSITORY_URL, siteUrl } from '@shared/yuyu/brand'
 
 export const GUIDE_TOPICS = [
   'artifacts',
@@ -64,6 +64,8 @@ export interface GuideFlags {
   browserNavigateOff?: boolean
   /** `request_file_access` 工具在当前主机上是否可用；省略视为可用。 */
   fileAccess?: boolean
+  /** Whether `start_session` is exposed for delegating in this session; defaults to true unless disabled. */
+  canStartSession?: boolean
 }
 
 function groupOn(flags: GuideFlags, group: YuyuBuiltinGroup): boolean {
@@ -88,6 +90,11 @@ function groupOn(flags: GuideFlags, group: YuyuBuiltinGroup): boolean {
 
 function toolOn(flags: GuideFlags, group: YuyuBuiltinGroup, name: string): boolean {
   return groupOn(flags, group) && !flags.disabledTools?.includes(name)
+}
+
+/** Whether `start_session` is available to delegate work in this session. */
+export function hasStartSession(flags: GuideFlags): boolean {
+  return flags.canStartSession !== false && toolOn(flags, 'sessions', 'start_session')
 }
 
 function topicSkillOn(flags: GuideFlags, group: YuyuBuiltinGroup): boolean {
@@ -266,7 +273,11 @@ A Kettu session is a conversation the user sees in Kettu's sidebar and can open,
 
 ## When
 
-- Start one when the user asks for a review, a second opinion or work in parallel.
+- Start one when the user asks for a review, a second opinion or work in parallel.${
+    hasStartSession(flags)
+      ? '\n- When the user asks another agent (such as Codex, Claude Code, or Doubao) to do work, use `start_session` instead of running its CLI in shell: the user can watch and steer it, and its status and result come back automatically. Follow the user if they explicitly ask for the CLI or a project script already calls it; if the agent is missing or unavailable in `list_agents`, tell the user instead of quietly falling back to the CLI.'
+      : ''
+  }
 - After a substantial change, when another agent could review it, offer the review in your reply and start it only once the user agrees: a session spends the user's plan.
 - Do not start one for work you can finish yourself in this turn.
 
@@ -714,7 +725,9 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 
 ## What you cannot change
 
-Secrets (API keys, tokens, the Cloudflare token) read only as set or not set. Program paths and configuration folders are picked only in a system dialog. Actions are the user's: signing in or out, adding or removing an agent, installing or uninstalling a harness, deleting archived sessions, clearing browsing data, unpublishing, adding a host, pairing a device, restarting in debug mode. For those, open the row with open_settings and let the user do it. Lists give only their count; sessions, artifacts and memory have their own tools.`
+Secrets (API keys, tokens, the Cloudflare token) read only as set or not set. Program paths and configuration folders are picked only in a system dialog. Actions are the user's: signing in or out, adding or removing an agent, installing or uninstalling a harness, deleting archived sessions, clearing browsing data, unpublishing, adding a host, pairing a device, restarting in debug mode. For those, open the row with open_settings and let the user do it. Lists give only their count; sessions, artifacts and memory have their own tools.
+
+When the user asks how a Kettu feature works and the skills do not cover it, check the documentation index at ${DOCS_INDEX}; treat the tools actually available on this machine as authoritative.`
 
 const routines = (flags: GuideFlags) => `# Kettu's Routines
 
@@ -792,6 +805,9 @@ Full access applies both additions and switches directly only in the user’s ow
 
 They never remove a server, change its command or keys, sign in to it or touch an agent's own configuration files: the user does those on the server's page in the Marketplace. Kettu's own server, which these tools are on, is not in the library.`
 
+/** Where the product documentation index lives for agents to consult when skills do not cover a feature. */
+const DOCS_INDEX = `${ACCOUNT_URL}/llms.txt`
+
 /** Where the plugin developer guide is, for people and, as Markdown, for agents. */
 const PLUGIN_DOCS = siteUrl('/docs/plugins/')
 
@@ -838,7 +854,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
           : extras.length === 1
             ? `${lead}, or ${extras[0]}.`
             : `${lead}, ${extras.slice(0, -1).join(', ')}, or ${extras.at(-1)}.`
-      return `${body} Load after a substantial change too, to offer a review.`
+      const namedAgent = hasStartSession(flags)
+        ? ' Also use it when the user asks another agent (Codex, Claude Code, Doubao, etc.) to work—do not run its CLI in shell.'
+        : ''
+      return `${body}${namedAgent} Load after a substantial change too, to offer a review.`
     },
     body: sessions,
   },
