@@ -1849,6 +1849,7 @@ function openWebRemoteDesktopBinaryViewer(
         ? { mapPrimaryModifier: params.mapPrimaryModifier }
         : {}),
       ...(typeof params?.localCursor === 'boolean' ? { localCursor: params.localCursor } : {}),
+      ...(params?.cursorImages === true ? { cursorImages: true } : {}),
       ...(params?.clipboard === true ? { clipboard: true } : {}),
     }
 

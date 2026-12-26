@@ -380,10 +380,6 @@
   touch-action: none;
 }
 
-.k-rd-canvas[data-hide-cursor='true'] {
-  cursor: none;
-}
-
 .k-rd-canvas[data-readonly='true'] {
   cursor: default;
 }

@@ -325,14 +325,12 @@ export function RemoteDesktopViewer({
   const [hudOpen, setHudOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [switching, setSwitching] = useState(false)
-  const [localCursorVisible, setLocalCursorVisible] = useState(false)
   const pageRef = useRef<HTMLDivElement | null>(null)
   const fullscreen = useViewerFullscreen(pageRef)
   const attachRef = useRef(attach)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
-  const cursorElRef = useRef<HTMLSpanElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
   const hudWrapRef = useRef<HTMLDivElement | null>(null)
@@ -445,6 +443,7 @@ export function RemoteDesktopViewer({
     hasDrawnLiveFrameRef.current = false
     const canvas = canvasRef.current
     const sink = {
+      cursorStyle: canvas?.style,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
     }
@@ -569,14 +568,6 @@ export function RemoteDesktopViewer({
     if (wakesOnInput && document.activeElement === document.body) focusInputSink()
   }, [wakesOnInput, focusInputSink])
 
-  const updateLocalCursorPos = useCallback((x: number, y: number) => {
-    const el = cursorElRef.current
-    if (el) {
-      el.style.left = `${x * 100}%`
-      el.style.top = `${y * 100}%`
-    }
-  }, [])
-
   const handlePointerMove = useCallback(
     (event: PointerEvent<HTMLCanvasElement>) => {
       const canvas = canvasRef.current
@@ -588,10 +579,6 @@ export function RemoteDesktopViewer({
         typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : null
       const latest = coalesced && coalesced.length > 0 ? coalesced[coalesced.length - 1]! : event
       const coords = normalizedCoords(canvas, latest.clientX, latest.clientY)
-      if (!cursorIncluded) {
-        updateLocalCursorPos(coords.x, coords.y)
-        setLocalCursorVisible(true)
-      }
       pendingMoveRef.current = coords
       if (moveRafRef.current === null) {
         moveRafRef.current = requestAnimationFrame(() => {
@@ -602,7 +589,7 @@ export function RemoteDesktopViewer({
         })
       }
     },
-    [cursorIncluded, hostId, updateLocalCursorPos],
+    [hostId],
   )
 
   const sendPress = useCallback(
@@ -613,9 +600,6 @@ export function RemoteDesktopViewer({
       flushPendingPointerMove()
       reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      if (!cursorIncluded && press.action !== 'doubleClick') {
-        updateLocalCursorPos(coords.x, coords.y)
-      }
       sendRemoteDesktopInput(hostId, {
         kind: 'mouseButton',
         button: mouseButtonOf(event.button),
@@ -625,7 +609,7 @@ export function RemoteDesktopViewer({
         ...press,
       })
     },
-    [cursorIncluded, flushPendingPointerMove, hostId, updateLocalCursorPos],
+    [flushPendingPointerMove, hostId],
   )
 
   const handlePointerDown = useCallback(
@@ -947,7 +931,7 @@ export function RemoteDesktopViewer({
     focusInputSink()
   }
   const showLocalCursor =
-    phase === 'live' && hasFirstFrame && !cursorIncluded && (cursor.visible || localCursorVisible)
+    phase === 'live' && hasFirstFrame && !cursorIncluded && mode === 'view' && cursor.visible
   const isRestrictedError =
     phase === 'error' &&
     (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
@@ -1304,7 +1288,6 @@ export function RemoteDesktopViewer({
             className="k-rd-canvas"
             aria-label={t('viewer.canvasLabel', { host: displayName })}
             data-readonly={mode === 'view'}
-            data-hide-cursor={showLocalCursor && mode === 'control'}
             onPointerMove={handlePointerMove}
             onPointerDown={handlePointerDown}
             onMouseDown={handleMouseDown}
@@ -1331,7 +1314,6 @@ export function RemoteDesktopViewer({
           />
           {showLocalCursor && (
             <span
-              ref={cursorElRef}
               className="k-rd-cursor"
               style={{
                 left: `${cursor.x * 100}%`,

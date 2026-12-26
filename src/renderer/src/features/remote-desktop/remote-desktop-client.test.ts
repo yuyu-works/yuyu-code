@@ -1683,6 +1683,146 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     })
   })
 
+  const cursorImage = {
+    type: 'cursor.image' as const,
+    id: '1234567890abcdef',
+    width: 4,
+    height: 4,
+    hotX: 1,
+    hotY: 2,
+    png: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAADUlEQVR4nGNgGAUgAAABCAABgukLHQAAAABJRU5ErkJggg==',
+  }
+
+  function cursorSession(mode: 'control' | 'view' = 'control') {
+    const fake = createFakeBinaryHandle()
+    const style = { cursor: '' }
+    const open = vi.fn(() => fake.handle)
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: open,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => false,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 300_000,
+    })
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+    const sink = { ...noopCanvasSink, cursorStyle: style }
+    attachRemoteDesktopViewer('pointer', 'Mac', sink, { initialMode: mode })
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    const frame = (seq: number, cursorIncluded = false) =>
+      fake.emit({
+        type: 'video',
+        packet: {
+          kind: 'jpeg',
+          displayIndex: 0,
+          cursorIncluded,
+          hardwareEncoded: false,
+          seq,
+          timestampUs: seq * 8333,
+          width: 800,
+          height: 600,
+          payload: new Uint8Array([255, 216, 255, 217]),
+        },
+      })
+    const control = (
+      message: Extract<RemoteDesktopViewerInbound, { type: 'control' }>['message'],
+    ) => fake.emit({ type: 'control', message })
+    const ready = (capabilities: string[] = []) =>
+      control({
+        type: 'session.ready',
+        viewerId: 'v',
+        mode,
+        codec: 'jpeg',
+        hardware: false,
+        width: 800,
+        height: 600,
+        displays: [],
+        activeDisplayIndex: 0,
+        capabilities,
+      })
+    ready(['cursor.image'])
+    const state = {
+      type: 'cursor.state' as const,
+      x: 0.25,
+      y: 0.75,
+      visible: true,
+      shape: 'pointingHand' as const,
+    }
+    const snapshot = () =>
+      useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('pointer')]!
+    return { fake, control, ready, state, snapshot, open, style, frame }
+  }
+
+  it('sets the native cursor for all six shapes without showing a second pointer', async () => {
+    const t = cursorSession()
+    t.frame(1)
+    await Promise.resolve()
+    const before = t.snapshot()
+    for (const [shape, css] of [
+      ['pointingHand', 'pointer'],
+      ['ibeam', 'text'],
+      ['crosshair', 'crosshair'],
+      ['resizeHorizontal', 'ew-resize'],
+      ['resizeVertical', 'ns-resize'],
+      ['arrow', 'default'],
+    ] as const) {
+      t.control({ ...t.state, shape })
+      expect(t.style.cursor).toBe(css)
+      expect(t.snapshot().cursor.visible).toBe(false)
+      expect(t.snapshot()).toBe(before)
+    }
+    t.frame(2, true)
+    expect(t.style.cursor).toBe('')
+    expect(t.open).toHaveBeenCalledWith('pointer', expect.objectContaining({ cursorImages: true }))
+  })
+
+  it('uses only negotiated PNG cursors with matching ids, sizes and point hotspots', async () => {
+    const t = cursorSession()
+    vi.stubGlobal('CSS', { supports: () => true })
+    t.frame(1)
+    await Promise.resolve()
+    const state = { ...t.state, image: cursorImage.id }
+    t.control(state)
+    expect(t.style.cursor).toBe('pointer')
+    for (const bad of [
+      { png: 'PHN2Zz4=' },
+      { png: cursorImage.png.slice(0, -4) },
+      { png: 'x'.repeat(49152) },
+      { png: cursorImage.png.replace('gukL', 'bbbb') },
+      { hotX: -1 },
+      { hotY: 4 },
+      { width: 129 },
+      { width: 8 },
+      { height: 0 },
+      { hotY: 1.5 },
+      { id: '1234567890abcdeF' },
+      { id: '0000000000000000' },
+    ]) {
+      t.control({ ...cursorImage, ...bad })
+      t.control(state)
+      expect(t.style.cursor).toBe('pointer')
+    }
+    t.control(cursorImage)
+    const url = `url("data:image/png;base64,${cursorImage.png}")`
+    expect(t.style.cursor).toBe(`image-set(${url} 2x) 1 2, pointer`)
+    vi.stubGlobal('CSS', { supports: (_: string, value: string) => value.startsWith('url') })
+    t.control({ ...state, shape: 'ibeam' })
+    expect(t.style.cursor).toBe(`${url} 1 2, text`)
+    vi.stubGlobal('CSS', { supports: () => false })
+    t.control({ ...state, shape: 'arrow' })
+    expect(t.style.cursor).toBe('default')
+    vi.stubGlobal('CSS', { supports: () => true })
+    for (let i = 1; i <= 64; i++)
+      t.control({ ...cursorImage, id: i.toString(16).padStart(16, '0') })
+    t.control(state)
+    expect(t.style.cursor).toBe('pointer')
+    t.ready()
+    t.control(cursorImage)
+    t.control(state)
+    expect(t.style.cursor).toBe('pointer')
+  })
+
   it('sends a real double click as the presses 1 and 2 only to a host that takes clicks', () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({

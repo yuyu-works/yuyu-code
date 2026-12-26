@@ -39,6 +39,7 @@ import {
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
+import { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import { errorMessage } from '@renderer/lib/host'
 import {
   openRemoteDesktopBinaryViewer,
@@ -117,6 +118,7 @@ export interface RemoteDesktopActivityEntry {
 }
 
 export interface RemoteDesktopCanvasSink {
+  cursorStyle?: Pick<CSSStyleDeclaration, 'cursor'>
   drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): void
   resizeCanvas(width: number, height: number): void
 }
@@ -187,6 +189,7 @@ interface ManagedSession {
   returnTimer: ReturnType<typeof setTimeout> | null
   idleTimer: ReturnType<typeof setTimeout> | null
   documentHidden: boolean
+  pointer: DesktopCursor
   keyTracker: RemoteDesktopKeyTracker
   clipboard: ViewerClipboard
   snapshot: RemoteDesktopSessionSnapshot
@@ -308,6 +311,12 @@ function commitSnapshot(
   options?: { setLastActive?: boolean },
 ): void {
   entry.snapshot = { ...entry.snapshot, ...patch }
+  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
+  entry.pointer.attach(
+    phase === 'live' && mode === 'control' && hasFirstFrame && !cursorIncluded
+      ? entry.sink?.cursorStyle
+      : undefined,
+  )
   useRemoteDesktopSessionsStore.setState((state) => ({
     byKey: { ...state.byKey, [entry.key]: entry.snapshot },
     ...(options?.setLastActive ? { lastActiveKey: entry.key } : {}),
@@ -883,6 +892,8 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 }
 
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
+  entry.pointer.attach(undefined)
+  entry.pointer = new DesktopCursor()
   entry.keyTracker.clear()
   clearPing(entry)
   clearConnectTimer(entry)
@@ -1029,6 +1040,8 @@ function startConnection(
       phase: options?.automatic ? 'reconnecting' : 'connecting',
       relayConsent: undefined,
       mode: requestedMode,
+      cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
+      cursorIncluded: true,
       viewerId: null,
       codec: requestedCodec,
       hasFirstFrame: false,
@@ -1088,18 +1101,17 @@ function startConnection(
             payload: event.data instanceof Uint8Array ? event.data : new Uint8Array(0),
           })
           break
+        case 'remoteDesktop.cursorImage':
+          if (event.viewerId === entry.snapshot.viewerId)
+            entry.pointer.add(event.image, entry.snapshot.capabilities.includes('cursor.image'))
+          break
         case 'remoteDesktop.cursor': {
           if (event.viewerId !== entry.snapshot.viewerId) return
-          const prev = entry.snapshot.cursor
-          const isControl = entry.snapshot.mode === 'control'
-          commitSnapshot(entry, {
-            cursor: {
-              x: isControl ? prev.x : event.x,
-              y: isControl ? prev.y : event.y,
-              visible: isControl ? prev.visible || event.visible : event.visible,
-              shape: event.shape,
-            },
-          })
+          const cursor = entry.pointer.receive(
+            event,
+            entry.snapshot.capabilities.includes('cursor.image'),
+          )
+          if (cursor && entry.snapshot.mode === 'view') commitSnapshot(entry, { cursor })
           break
         }
         case 'remoteDesktop.displays':
@@ -1144,6 +1156,7 @@ function startConnection(
         quality: entry.snapshot.quality,
         codec: requestedCodec,
         localCursor: true,
+        cursorImages: true,
         ...(options?.takeOver && requestedMode === 'control' ? { takeOver: true } : {}),
       })
       .then((res) => {
@@ -1219,17 +1232,15 @@ function startConnection(
           ...noticeAfterDisplays(entry, msg.displays.length),
         })
         break
+      case 'cursor.image':
+        entry.pointer.add(msg, entry.snapshot.capabilities.includes('cursor.image'))
+        break
       case 'cursor.state': {
-        const prev = entry.snapshot.cursor
-        const isControl = entry.snapshot.mode === 'control'
-        commitSnapshot(entry, {
-          cursor: {
-            x: isControl ? prev.x : msg.x,
-            y: isControl ? prev.y : msg.y,
-            visible: isControl ? prev.visible || msg.visible : msg.visible,
-            shape: msg.shape,
-          },
-        })
+        const cursor = entry.pointer.receive(
+          msg,
+          entry.snapshot.capabilities.includes('cursor.image'),
+        )
+        if (cursor && entry.snapshot.mode === 'view') commitSnapshot(entry, { cursor })
         break
       }
       case 'mode.changed':
@@ -1287,6 +1298,7 @@ function startConnection(
     quality: entry.snapshot.quality,
     codec: requestedCodec,
     localCursor: true,
+    cursorImages: true,
     clipboard: true,
     ...(options?.takeOver && requestedMode === 'control' ? { takeOver: true } : {}),
     ...(options?.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
@@ -1441,6 +1453,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     returnTimer: null,
     idleTimer: null,
     documentHidden: false,
+    pointer: new DesktopCursor(),
     keyTracker: new RemoteDesktopKeyTracker(),
     clipboard: clipboardOf(() => entry),
     snapshot: createEmptySnapshot(key, hostId, hostName, codec),
