@@ -839,44 +839,241 @@ describe('lists', () => {
     return { waits, wait, passed }
   }
 
-  it('reads titles on once the server has had enough for a while', async () => {
+  const batch = () => `POST /api/v1/teams/${world.teamId}/tasks/read`
+  const batches = () => world.requests.filter((request) => request === batch())
+
+  it('keeps the new account queued when the old account gets a late 429', async () => {
+    await created(computer('lead'))
+    const ann = computer('ann', undefined, { wait: async (ms) => world.clock.sleep(ms) })
+    const bo = computer('bo')
+    const old = world.scope('ann', ann.dir).ctx!
+    const { wait, waits, passed } = held()
+    ann.state.changes = {
+      ctx: {
+        ...old,
+        fetcher: async (url, init) => {
+          if (!url.endsWith('/tasks/read')) return old.fetcher(url, init)
+          await wait(0)
+          return refusal(429, 'rate_limited', { retryAfter: 7 })
+        },
+      },
+    }
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(waits).toHaveLength(1))
+    ann.state.changes = world.scope('bo', bo.dir)
+    expect(titles(done(await ann.tasks.list(project())))).toEqual([null])
+    passed()
+    await vi.waitFor(() => expect(ann.tasks['loading']).toBe(false), LOADED)
+    expect(waits).toHaveLength(1)
+    expect(batches()).toHaveLength(1)
+    ann.state.online = false
+    expect(titles(done(await ann.tasks.list(project())))).toEqual([content.title])
+  })
+
+  it.each([false, true])(
+    'shares a pending list read with the inbox and fetches only newer titles (changed: %s)',
+    async (changed) => {
+      const lead = computer('lead')
+      const assigneeId = world.who('ann').accountId
+      const first = await created(lead, { assigneeId })
+      const second = await created(lead, { assigneeId })
+      const ann = computer('ann', undefined, online('ann'))
+      const { wait, waits, passed } = held()
+      world.after = async (request) => {
+        if (request === batch()) await wait(0)
+      }
+      done(await ann.tasks.list(project()))
+      await vi.waitFor(() => expect(waits).toHaveLength(1))
+      if (changed) {
+        const next = { ...content, title: 'New' }
+        done(await lead.tasks.updateContent({ ...ask(second), content: next }))
+      }
+      expect(done(await ann.tasks.inbox()).items.map((item) => item.title)).toEqual([null, null])
+      passed()
+      await vi.waitFor(() => expect(ann.tasks['loading']).toBe(false), LOADED)
+      const sent = world.bodies.flatMap((body) => {
+        const { tasks } = JSON.parse(body || '{}') as { tasks?: TeamTaskRef[] }
+        return tasks ? [tasks.map((task) => task.taskId)] : []
+      })
+      const both = [first.task.taskId, second.task.taskId]
+      expect(sent).toEqual(changed ? [both, [second.task.taskId]] : [both])
+      expect(ann.tasks['batches']).toHaveLength(sent.length)
+      ann.state.online = false
+      expect(titles(done(await ann.tasks.list(project())))).toEqual([
+        content.title,
+        changed ? 'New' : content.title,
+      ])
+    },
+  )
+
+  it('keeps readable titles when a batch omits a task or returns a bad item', async () => {
+    const lead = computer('lead')
+    for (const title of ['One', 'Two', 'Three', 'Four', 'Five']) {
+      await created(lead, { content: { ...content, title } })
+    }
+    world.tamper = (request, answer) => {
+      if (request !== batch()) return answer
+      const [first, , third, fourth, last] = answer.tasks as object[]
+      return {
+        tasks: [
+          first,
+          { ...third, content: null },
+          { ...fourth, projectId: generateUuidV4() },
+          last,
+        ],
+      }
+    }
+    const ann = computer('ann')
+    world.requests.length = 0
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(ann.changes).not.toEqual([]), LOADED)
+    expect(batches()).toHaveLength(1)
+    expect(reads()).toEqual([])
+    ann.state.online = false
+    expect(titles(done(await ann.tasks.list(project())))).toEqual(['One', null, null, null, 'Five'])
+  })
+
+  it('waits for Retry-After before trying a whole batch again', async () => {
+    const lead = computer('lead')
+    for (const title of ['One', 'Two']) await created(lead, { content: { ...content, title } })
+    const wait = vi.fn(world.clock.wait)
+    const ann = computer('ann', undefined, { wait })
+    world.requests.length = 0
+    world.network = (request) =>
+      request === batch()
+        ? Response.json(
+            { error: 'rate_limited' },
+            { status: 429, headers: { 'Retry-After': '75' } },
+          )
+        : 'ok'
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(wait).toHaveBeenCalled())
+    world.network = () => 'ok'
+    await world.clock.pass(74_999)
+    expect(batches()).toHaveLength(1)
+    expect(reads()).toEqual([])
+    await world.clock.pass(1)
+    await vi.waitFor(() => expect(ann.changes).not.toEqual([]), LOADED)
+    expect(batches()).toHaveLength(2)
+    expect(titles(done(await ann.tasks.list(project())))).toEqual(['One', 'Two'])
+  })
+
+  it('splits a batch that exceeds the instance response limit', async () => {
+    const lead = computer('lead')
+    for (const title of ['One', 'Two']) await created(lead, { content: { ...content, title } })
+    const ann = computer('ann')
+    world.requests.length = 0
+    world.before = async (request) => {
+      if (request === batch() && batches().length === 1) {
+        throw new Error('Instance response exceeded size limit')
+      }
+    }
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(ann.changes).not.toEqual([]), LOADED)
+    expect(batches()).toHaveLength(3)
+    expect(reads()).toEqual([])
+    expect(titles(done(await ann.tasks.list(project())))).toEqual(['One', 'Two'])
+  })
+
+  it('reads inbox titles together without fetching tasks outside the inbox', async () => {
+    const lead = computer('lead')
+    await created(lead)
+    for (const title of ['One', 'Two']) {
+      await created(lead, {
+        content: { ...content, title },
+        assigneeId: world.who('ann').accountId,
+      })
+    }
+    const ann = computer('ann', undefined, online('ann'))
+    world.requests.length = 0
+    const { items } = done(await ann.tasks.inbox())
+    expect(items.map((item) => item.title)).toEqual([null, null])
+    await vi.waitFor(() => expect(ann.changes).not.toEqual([]), LOADED)
+    expect(batches()).toHaveLength(1)
+    expect(reads()).toEqual([])
+    expect(new Set(ann.changes.flatMap((change) => change.taskIds))).toEqual(
+      new Set(items.map((item) => item.taskId)),
+    )
+    expect(
+      done(await ann.tasks.inbox())
+        .items.map((item) => item.title)
+        .sort(),
+    ).toEqual(['One', 'Two'])
+  })
+
+  const many = (count: number) => {
+    const ids = Array.from({ length: count }, () => generateUuidV4())
+    world.tamper = (request, answer) => {
+      if (request !== 'POST /tasks/query') return answer
+      const [task] = answer.tasks as object[]
+      return { tasks: ids.map((id) => ({ ...task, id })) }
+    }
+    world.requests.length = 0
+    world.bodies.length = 0
+    return ids
+  }
+
+  it('reads at most twenty titles at a time in serial batches', async () => {
+    await created(computer('lead'))
+    const ids = many(70)
+    const ann = computer('ann')
+    const { wait, passed } = held()
+    world.after = async (request) => {
+      if (request === batch()) await wait(0)
+    }
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(batches()).toHaveLength(1))
+    const sent = () =>
+      world.bodies.slice(1).map((body) => (JSON.parse(body) as { tasks: object[] }).tasks)
+    expect(sent().map((refs) => refs.length)).toEqual([20])
+    passed()
+    await vi.waitFor(() => expect(sent()).toHaveLength(4))
+    expect(sent().map((refs) => refs.length)).toEqual([20, 20, 20, 10])
+    expect(sent().flat()).toEqual(ids.map((taskId) => ({ projectId: world.projectId, taskId })))
+    expect(reads()).toEqual([])
+  })
+
+  it('reads titles individually on an older server and honors its rate limit', async () => {
     const lead = computer('lead')
     for (const title of ['One', 'Two']) await created(lead, { content: { ...content, title } })
     const { waits, wait, passed } = held()
     const ann = computer('ann', undefined, { wait })
     let left = 1
     world.requests.length = 0
-    world.network = (request) =>
-      request.startsWith('GET /tasks/') && left-- <= 0
+    world.network = (request) => {
+      if (request === batch()) return new Response('Not Found', { status: 404 })
+      return request.startsWith('GET /tasks/') && left-- <= 0
         ? refusal(429, 'rate_limited', { retryAfter: 7 })
         : 'ok'
+    }
     done(await ann.tasks.list(project()))
     await vi.waitFor(() => expect(ann.changes).toHaveLength(1), LOADED)
-    expect(new Set(waits)).toEqual(new Set([7_000]))
+    expect(batches()).toHaveLength(1)
+    expect(waits).toEqual([7_000])
     expect(reads()).toHaveLength(2)
     world.network = () => 'ok'
+    world.clock.sleep(7_000)
     passed()
     const known = () => new Set(ann.changes.flatMap(({ taskIds }) => taskIds))
     await vi.waitFor(() => expect(known()).toEqual(new Set(world.tasks.keys())), LOADED)
     expect(titles(done(await ann.tasks.list(project())))).toEqual(['One', 'Two'])
+    expect(batches()).toHaveLength(1)
   })
 
-  it('leaves requests to its member while it reads many titles', async () => {
+  it('leaves requests to its member while it reads many titles on an older server', async () => {
     await created(computer('lead'))
-    world.tamper = (request, answer) => {
-      if (request !== 'POST /tasks/query') return answer
-      const [task] = answer.tasks as object[]
-      return { tasks: Array.from({ length: 70 }, () => ({ ...task, id: generateUuidV4() })) }
-    }
+    many(70)
+    world.network = (request) => (request === batch() ? new Response(null, { status: 404 }) : 'ok')
     const { waits, wait, passed } = held()
     const ann = computer('ann', undefined, { wait })
-    world.requests.length = 0
     done(await ann.tasks.list(project()))
-    await vi.waitFor(() => expect(waits).not.toEqual([]))
-    await vi.waitFor(() => expect(reads()).toHaveLength(60))
-    expect(new Set(waits)).toEqual(new Set([60_000]))
+    await vi.waitFor(() => expect(waits).not.toEqual([]), LOADED)
+    expect(reads()).toHaveLength(60)
+    expect(waits).toEqual([60_000])
+    world.clock.sleep(60_000)
     passed()
-    await vi.waitFor(() => expect(reads()).toHaveLength(70))
+    await vi.waitFor(() => expect(reads()).toHaveLength(70), LOADED)
+    expect(batches()).toHaveLength(1)
   })
 
   it('does not take a filtered list for all there is', async () => {
