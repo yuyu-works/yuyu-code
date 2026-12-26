@@ -115,7 +115,7 @@ import {
 import { botRemovalSummary, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { HostSwitch } from '../components/HostSwitch';
-import { MarkdownText } from '../components/MarkdownText';
+import { HostMarkdownText } from '../components/ArtifactLinkHosts';
 import { TurnDots } from '../components/TurnDots';
 import { movedBotChatsText } from '../yuyu/YuyuBotMoveText';
 import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
@@ -190,6 +190,7 @@ export struct BotSettingsPage {
   @State savingRole: boolean = false;
   @State specialtiesDraft: string = '';
   @State savingPersonal: boolean = false;
+  @State savingGrants: boolean = false;
   @State savingRouting: boolean = false;
 
   @State exporting: boolean = false;
@@ -431,7 +432,9 @@ export struct BotSettingsPage {
   }
 
   private async patchBot(changes: BotChanges): Promise<void> {
-    if (!this.online()) return;
+    const editsGrants = changes.grants !== undefined;
+    if (!this.online() || (editsGrants && this.savingGrants)) return;
+    let writingGrants = false;
     try {
       const bot = this.bot();
       if (bot === undefined) return;
@@ -498,9 +501,17 @@ export struct BotSettingsPage {
         }
         canSend = (): boolean => current() && sameTargets();
       }
+      // Grants replace the whole list. Recheck after any confirmation and wait for the saved list.
+      if (editsGrants) {
+        if (this.savingGrants) return;
+        this.savingGrants = true;
+        writingGrants = true;
+      }
       await this.store.updateBot(this.hostId, this.botId, changes, canSend);
     } catch (error) {
       this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      if (writingGrants) this.savingGrants = false;
     }
   }
 
@@ -872,15 +883,12 @@ export struct BotSettingsPage {
   }
 
   private setLimit(bot: BotView, field: BotLimitField, value: number | null): void {
-    const live = this.menuBot(bot);
-    if (live === undefined) return;
-    const cur = live.limits;
-    const next: BotLimits = {
-      maxConcurrent: field === 'concurrent' ? value : cur.maxConcurrent,
-      maxDaily: field === 'daily' ? value : cur.maxDaily,
-      timeLimitMinutes: field === 'time' ? value : cur.timeLimitMinutes,
-      maxUnattendedRounds: field === 'rounds' ? value : cur.maxUnattendedRounds,
-    };
+    if (this.menuBot(bot) === undefined) return;
+    const next: Partial<BotLimits> = {};
+    if (field === 'concurrent') next.maxConcurrent = value;
+    else if (field === 'daily') next.maxDaily = value;
+    else if (field === 'time') next.timeLimitMinutes = value;
+    else next.maxUnattendedRounds = value;
     void this.patchBot({ limits: next });
   }
 
@@ -1169,6 +1177,7 @@ export struct BotSettingsPage {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control);
         }
+        .enabled(!this.savingGrants)
         .onClick((): void => onAction());
       }
     }
@@ -1389,7 +1398,9 @@ export struct BotSettingsPage {
                   .fontColor(this.palette.ink3)
                   .width('100%');
               } else {
-                MarkdownText({
+                HostMarkdownText({
+                  store: this.store,
+                  hostId: this.hostId,
                   blocks: parseMarkdown(this.roleDraft),
                   palette: this.palette,
                   language: this.lang(),
@@ -2037,6 +2048,7 @@ export struct BotSettingsPage {
               .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
+              .enabled(!this.savingGrants)
               .onClick((): void => { this.addResourceOpen = true; });
           }
         }
@@ -2083,7 +2095,7 @@ export struct BotSettingsPage {
                 }
                 YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.faint });
               }
-              .enabled(this.online())
+              .enabled(this.online() && !this.savingGrants)
               .bindMenu(this.GrantLevelMenu(this.bot()!, grant));
             }
             .width('100%')
@@ -2150,7 +2162,7 @@ export struct BotSettingsPage {
                   .fontColor(this.palette.dangerStrong)
                   .backgroundColor(this.palette.dangerTint)
                   .borderRadius(8)
-                  .enabled(this.online())
+                  .enabled(this.online() && !this.savingGrants)
                   .onClick((): void => this.revokeMcpToolGrant(this.bot()!, grant.server, grant.tool));
               }
               .width('100%')

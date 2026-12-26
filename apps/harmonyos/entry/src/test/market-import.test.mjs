@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
-import { isValidMcpServerName } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { isValidMcpServerName, parseExternalSkillsFromMarketSkills } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const { marketplaceStrings } = load('theme/MarketplaceStrings.ets');
@@ -9,7 +9,7 @@ const { MarketplaceImportAllSheet } = load('components/MarketplaceAddSheets.ets'
   marketplaceStrings, isValidMcpServerName, scaledFont: n => n, MONO_FONT_FAMILY: 'monospace',
 });
 
-function sheet(names, { mcp = false, language = 'zh-CN', answer } = {}) {
+function sheet(names, { mcp = false, language = 'zh-CN', answer, own } = {}) {
   const calls = [], notices = [];
   let closed = 0, refreshed = 0;
   const store = {
@@ -27,7 +27,9 @@ function sheet(names, { mcp = false, language = 'zh-CN', answer } = {}) {
   const page = open(MarketplaceImportAllSheet, {
     store, hostId: 'a', hostName: 'Mac', palette: {}, strings: { language },
     mcpRows: mcp ? [{ id: 'tool', name: 'tool', sources: [{ id: 's' }], existing: [], spec: { type: 'http' } }] : [],
-    externalSkills: names.map(name => ({ id: name, name, path: '/' + name, agentId: 'agent', description: '' })),
+    externalSkills: parseExternalSkillsFromMarketSkills({
+      own: own ?? names.map(name => ({ name, path: '/' + name, agentId: 'agent', description: '' })),
+    }),
     onImported: () => refreshed++, onClose: () => closed++,
   });
   const press = label => {
@@ -37,6 +39,18 @@ function sheet(names, { mcp = false, language = 'zh-CN', answer } = {}) {
   };
   return { page, calls, notices, press, events: () => [refreshed, closed] };
 }
+
+test('agent import excludes bundled skills and accepts standalone skills from older computers', async () => {
+  const { page, calls, notices } = sheet([], { own: [
+    { name: 'notes', path: '/plugins/notes/SKILL.md', agentId: 'codex', plugin: 'board' },
+    { name: 'draft', path: '/draft', agentId: 'codex', plugin: null },
+    { name: 'legacy', path: '/legacy', agentId: 'codex' },
+  ] });
+  assert.doesNotMatch(textOn(page), /notes/);
+  await page.submitImportAll();
+  assert.deepEqual(calls, [['a', '/draft', 'check'], ['a', '/legacy', 'check']]);
+  assert.deepEqual(notices, ['已导入 2 项到鱼鱼 Code']);
+});
 
 test('skill import checks each name and starts every conflict on Skip', async () => {
   const { page, calls, notices, press, events } = sheet(['fresh', 'copyA', 'copyB', 'copyC', 'last']);

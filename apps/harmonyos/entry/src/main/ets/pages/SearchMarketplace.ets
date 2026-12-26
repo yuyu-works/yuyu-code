@@ -233,6 +233,7 @@ export struct SearchMarketplace {
 
   // Installed state
   @State private installedLoading: boolean = true;
+  private installedRead?: Promise<void>;
   @State private installedFailures: MarketplaceCategory[] = [];
   @State private installedSummary: MarketplaceInstalledSummary = emptyInstalledSummary();
   @State private mcpLibraryServers: McpLibraryServer[] = [];
@@ -791,8 +792,18 @@ export struct SearchMarketplace {
   }
 
   private async loadInstalled(expectedHostGen: number = this.hostGeneration): Promise<void> {
-    const targetHostId = this.effectiveHostId();
     if (expectedHostGen !== this.hostGeneration) return;
+    const read = this.readInstalled(expectedHostGen);
+    this.installedRead = read;
+    try {
+      await read;
+    } finally {
+      if (this.installedRead === read) this.installedRead = undefined;
+    }
+  }
+
+  private async readInstalled(expectedHostGen: number): Promise<void> {
+    const targetHostId = this.effectiveHostId();
     const generation = ++this.installedGeneration;
     const current = (): boolean => generation === this.installedGeneration &&
       this.currentLoad(targetHostId, expectedHostGen);
@@ -1279,6 +1290,8 @@ export struct SearchMarketplace {
     let updated = 0;
     try {
       for (const item of list) {
+        // An update can trigger a list refresh before its receipt arrives.
+        while (current() && this.installedRead) await this.installedRead;
         if (!current()) return;
         try {
           if (!eligible(item)) continue;
@@ -1294,6 +1307,7 @@ export struct SearchMarketplace {
             if (item.sourceLabel === 'catalog') {
               const repo: SkillRepositoryRefresh = { id: item.id.split(':')[0], refresh: true };
               await this.store.requestHost(host, 'market.skillRepository', repo);
+              while (current() && this.installedRead) await this.installedRead;
               if (!current()) return;
               if (!eligible(item)) continue;
             }

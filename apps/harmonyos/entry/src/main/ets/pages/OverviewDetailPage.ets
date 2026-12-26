@@ -1616,6 +1616,7 @@ export struct OverviewDetailPage {
       need.sessionId !== undefined) {
       BotWorkRequestCard({
         store: this.store,
+        onOpenArtifactLink: this.onOpenArtifactLink,
         hostId: need.hostId,
         sessionId: need.sessionId,
         entry: req.entry.botWorkRequest,
@@ -1629,6 +1630,8 @@ export struct OverviewDetailPage {
     } else if (req !== undefined && req.kind === 'genui' && req.entry?.genUi !== undefined && need.sessionId !== undefined) {
       GenUiCard({
         entry: req.entry.genUi,
+        onOpenArtifactLink: this.onOpenArtifactLink !== undefined && need.hostId.length > 0
+          ? (url: string): void => this.onOpenArtifactLink?.(url, need.hostId) : undefined,
         online: need.hostOnline,
         palette: this.approvalPalette(),
         lang: this.lang,

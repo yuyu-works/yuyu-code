@@ -49,7 +49,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { DiffBlock } from '../components/DiffBlock';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { MarkdownText } from '../components/MarkdownText';
+import { HostMarkdownText } from '../components/ArtifactLinkHosts';
 import { TurnDots } from '../components/TurnDots';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow, BackStep } from '../components/BackStep';
@@ -1469,7 +1469,9 @@ export struct FilePreviewPage {
           } else if (isMarkdownPath(this.relativePath) && this.markdownReading) {
             Scroll() {
               Column({ space: 12 }) {
-                MarkdownText({
+                HostMarkdownText({
+                  store: this.store,
+                  hostId: this.hostId,
                   blocks: this.markdownBlocks(),
                   palette: this.palette,
                   language: this.language,

@@ -1,4 +1,6 @@
 export interface ProjectFilesText {
+  openInTerminal: string;
+  downloadZip: string;
   empty: string;
   noNames: string;
   hidden: string;
@@ -19,6 +21,8 @@ export interface ProjectFilesText {
 
 export function projectFilesText(language: string): ProjectFilesText {
   return language === 'zh-CN' ? {
+    openInTerminal: '在终端里打开',
+    downloadZip: '打包下载 ZIP…',
     empty: '这个项目里没有文件。',
     noNames: '没有匹配的文件。',
     hidden: '显示隐藏文件',
@@ -36,6 +40,8 @@ export function projectFilesText(language: string): ProjectFilesText {
     partialList: '只列出了前面一部分。',
     retry: '重试',
   } : {
+    openInTerminal: 'Open in terminal',
+    downloadZip: 'Download as ZIP…',
     empty: 'No files in this project.',
     noNames: 'No matching files.',
     hidden: 'Show hidden files',

@@ -2881,3 +2881,33 @@ for (const stop of ['removed', 'disconnect', 'cancel', 'local cancel']) {
     }
   });
 }
+
+test('file.archive writes each ZIP chunk before the response ends and cancels only its own stream', async t => {
+  const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
+  const peer = rounds[0];
+  const client = new HostSessions('mac', 'Mac', (...args) => link.send(...args), () => {}, id => link.cancelRequest(id));
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  t.after(() => client.close());
+  const seen = [];
+  const start = async (stream, cancel) => {
+    const req = client.wire.archiveFiles(['docs'], '/proj', 'docs.zip');
+    const index = peer.requests.length;
+    const finished = client.archive(req, () => true, async bytes => { seen.push([...bytes]); });
+    const result = cancel ? assert.rejects(finished, /cancelled/) : finished;
+    await until(() => peer.requests.length > index);
+    const { id } = peer.requests[index];
+    await peer.send({ type: 'response', id, result: { kind: 'granted', archiveName: 'docs.zip', bytes: { $stream: stream } } });
+    await peer.sendBytes(stream, Uint8Array.of(stream, 42));
+    await until(() => seen.some(bytes => bytes[0] === stream));
+    if (cancel) {
+      client.cancelRequest(req.id);
+      await until(() => peer.messages.some(m => m.type === 'stream.cancel' && m.stream === stream));
+    }
+    await peer.send({ type: 'stream.end', stream });
+    return result;
+  };
+  await start(2, true);
+  const response = await start(4, false);
+  assert.deepEqual(seen, [[2, 42], [4, 42]]);
+  assert.deepEqual(response.result, { kind: 'granted', archiveName: 'docs.zip' });
+});

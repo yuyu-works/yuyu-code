@@ -4,7 +4,7 @@ import type { RdRelayAccess } from '../remote-desktop/RdRelay';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
-import type { ResponseFailure } from './HostDownloads';
+import type { ArchiveWriter, ResponseFailure } from './HostDownloads';
 import type { DaemonClientInfo, RdCredential } from './AccountClient';
 import type { ChannelCompression, ChannelMessage, ChannelSendCheck } from './Channel';
 import { linkPairingCode } from './Pairing';
@@ -31,6 +31,8 @@ import type { EffectiveRelayPolicy } from './RelayRegions';
 import { isCloudRelayGroupAllowed, ownRelayEndpoint, relaySlotTierIndex, resolveEffectiveRelayPolicy } from './RelayRegions';
 import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, SponsorTarget, TransportDialer } from '../transport/Transport';
+
+export type { ArchiveWriter } from './HostDownloads';
 
 export { HostClosedError } from './RelayDial';
 
@@ -774,6 +776,10 @@ export class HostConnection {
       if (pending.stage === 'open') void this.control({ type: 'stream.cancel', stream });
       return;
     }
+  }
+
+  expectArchive(request: number, write: ArchiveWriter): void {
+    this.downloads.expectArchive(request, write);
   }
 
   expectRawResponse(request: number, onBytes: (bytes: Uint8Array) => void): void {
@@ -2107,7 +2113,10 @@ export class HostConnection {
     if (message.kind === 'bytes') {
       this.pings?.hold();
       if (!this.online || this.aside || this.promoting) return;
-      this.downloads.append(message.stream, message.data);
+      const writing = this.downloads.append(message.stream, message.data);
+      if (writing) return writing.then((): void => {
+        if (this.ended === null && !this.aside) this.countReceived();
+      });
       this.countReceived();
       return;
     }

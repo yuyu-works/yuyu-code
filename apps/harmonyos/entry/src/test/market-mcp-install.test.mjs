@@ -965,3 +965,82 @@ test('an earlier login reply leaves the next sign-in in progress', async () => {
     assert.equal(s.page.stage, 'waiting');
   }
 });
+
+test('only the replacement login can complete the install, not a connection status update', async () => {
+  const spec = { type: 'http', url: 'https://example.org/new', oauth: { flow: 'browser' } };
+  const s = install([{ ...old, spec, on: true }]);
+  s.page.item.specRaw = spec;
+  s.page.item.oauthFlow = 'browser';
+  s.page.inputValues = { workspace: 'next' };
+  const saved = [];
+  s.page.store.marketConnect = async () => ({ kind: 'browser', loginId: 'active' });
+  s.page.store.setMcpKeys = async (host, id) => saved.push([host, id]);
+  const pending = s.page.submitInstall();
+  await settle();
+  s.dialog.secondaryButton.action();
+  await pending;
+  const result = (host, serverId, loginId, state) => s.event(host, {
+    type: 'market.connectionChanged', raw: { serverId, loginId, connection: { state } },
+  });
+  result('B', old.id, undefined, 'connected');
+  result('B', old.id, undefined, 'error');
+  result('B', old.id, 'previous', 'connected');
+  result('A', old.id, 'active', 'connected');
+  result('B', 'other', 'active', 'connected');
+  await settle();
+  assert.equal(s.page.stage, 'waiting');
+  assert.deepEqual(saved, []);
+  assert.deepEqual(s.done, []);
+  result('B', old.id, 'active', 'connected');
+  await settle();
+  assert.deepEqual(saved, [['B', old.id]]);
+  assert.deepEqual(s.done, ['B']);
+});
+
+test('restarted sign-in handles a matching result before the browser reply and ignores the retired login', async () => {
+  for (const state of ['connected', 'error']) {
+    const s = await waitingForBrowser();
+    const { store } = s.page;
+    const result = (loginId, status) => s.event('B', {
+      type: 'market.connectionChanged', raw: { serverId: old.id, loginId, connection: { state: status } },
+    });
+    store.marketOpenConnect = async () => { throw new HostCallError('not_found', 'Expired'); };
+    const reply = Promise.withResolvers();
+    store.marketConnect = () => reply.promise;
+    const reopening = s.page.reopenBrowserAuth();
+    await settle();
+    result('next', state);
+    result('other', 'error');
+    await settle();
+    assert.deepEqual(s.done, []);
+    reply.resolve({ loginId: 'next', kind: 'browser', openedOnHost: true });
+    await reopening;
+    assert.equal(s.page.stage, state === 'connected' ? 'ready' : 'form');
+    assert.deepEqual(s.done, state === 'connected' ? ['B'] : []);
+    assert.equal(s.page.earlyResults.size, 0);
+    assert.deepEqual(s.messages, []);
+    s.dismiss();
+    await settle();
+    assert.equal(s.B.length, state === 'connected' ? 1 : 0);
+  }
+});
+
+test('an expired browser login cannot finish while its replacement is starting', async () => {
+  const s = await waitingForBrowser();
+  const { store } = s.page;
+  store.marketOpenConnect = async () => { throw new HostCallError('not_found', 'Expired'); };
+  const reply = Promise.withResolvers();
+  store.marketConnect = () => reply.promise;
+  const reopening = s.page.reopenBrowserAuth();
+  await settle();
+  s.event('B', { type: 'market.connectionChanged', raw: {
+    serverId: old.id, loginId: 'login', connection: { state: 'connected' },
+  } });
+  await settle();
+  assert.deepEqual(s.done, []);
+  reply.resolve({ loginId: 'next', kind: 'browser', openedOnHost: true });
+  await reopening;
+  assert.equal(s.page.stage, 'waiting');
+  assert.equal(s.page.connectInfo.loginId, 'next');
+  assert.equal(s.page.earlyResults.size, 0);
+});

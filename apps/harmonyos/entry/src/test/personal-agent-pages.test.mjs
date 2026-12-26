@@ -920,6 +920,20 @@ for (const [bot, method] of [[ASSISTANT, 'bots.sendChat'], [WRITER, 'bots.sendMa
   }
 }
 
+test('a changed Bot claim leaves the edited note open without navigating to the new Bot', async () => {
+  const mac = paired({ signal: 'offline' });
+  const payload = shared([note]);
+  await sharing(mac, payload).page.submitHandToIt();
+  const { page, ends } = sharing(mac, payload);
+  await press(page, 'Writer');
+  page.noteText = 'Keep these edits';
+  await page.submitHandToIt();
+  assert.deepEqual(ends, []);
+  assert.equal(page.noteText, 'Keep these edits');
+  assert.equal(page.submitError, copy.shareClaimChanged);
+  assert.equal(mac.store.offlineBotShares.length, 1);
+});
+
 test('a covered share sheet leaves its original item available', async () => {
   const mac = paired();
   const { page, ends } = sharing(mac, shared([note]));

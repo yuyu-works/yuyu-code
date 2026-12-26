@@ -3528,10 +3528,10 @@ export class LiveSessions {
     return this.request('file.read', params);
   }
 
-  archiveFiles(paths: string[], projectPath?: string, filename?: string): LiveSessionRequest {
+  archiveFiles(paths: string[], projectPath?: string, archiveName?: string): LiveSessionRequest {
     const params: WireObject = { paths };
     if (projectPath !== undefined && projectPath.length > 0) params.projectPath = projectPath;
-    if (filename !== undefined && filename.length > 0) params.filename = filename;
+    if (archiveName !== undefined && archiveName.length > 0) params.archiveName = archiveName;
     return this.request('file.archive', params);
   }
 
@@ -6191,15 +6191,11 @@ export class LiveSessions {
       return { sessionRequests: { entries, askedAt, suggestions } };
     }
     if (request.method === 'sessions.runningWork') {
-      const raw = optionalObject(result);
       const list: RunningWork[] = [];
-      for (const item of array(raw?.sessions ?? [])) {
-        const row = optionalObject(item);
-        if (row === undefined) continue;
-        const sid = text(row.sessionId);
-        if (sid.length === 0) continue;
+      for (const item of array(object(result).sessions)) {
+        const row = object(item);
         list.push({
-          sessionId: sid,
+          sessionId: identifier(row.sessionId),
           agentId: text(row.agentId),
           title: text(row.title) || undefined,
           turn: row.turn === true,

@@ -22,7 +22,7 @@ import {
   AccountUnreachableError, HOST_SILENCE_MS, HostClosedError, HostConnection, HostResponseError,
   HostUploadError, parseHostAddresses, RELAY_WAITING_EARLY_COMPARE_MS,
 } from './HostConnection';
-import type { ResponseFailure } from './HostDownloads';
+import type { ArchiveWriter, ResponseFailure } from './HostDownloads';
 import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions, UploadGate } from './HostConnection';
 import { AWAY_COMPARE_MS, CompareTimer, PathPings, PathTimes, PROBE_TIMEOUT_MS, rankPaths,
   shouldCarry, shouldMove, UNTRIED_MS } from './PathTimes';
@@ -149,6 +149,7 @@ interface LinkRequest {
   message: Record<string, unknown>;
   upload?: Uint8Array;
   onRawResponse?: (bytes: Uint8Array) => void;
+  writeArchive?: ArchiveWriter;
   canSend?: HostSendCheck;
   awaitingWrite?: boolean;
   mode?: 'noReplay';
@@ -751,6 +752,7 @@ export class HostLink {
     canSend?: HostSendCheck,
     mode?: 'noReplay',
     uploadGate?: UploadGate,
+    writeArchive?: ArchiveWriter,
   ): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
     if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');
@@ -763,7 +765,7 @@ export class HostLink {
     if ((!this.welcomed || this.connection === null || this.moving) && noReplay) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
-      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, mode, uploadGate,
+      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, mode, uploadGate, writeArchive,
         wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
@@ -2279,6 +2281,9 @@ export class HostLink {
   }
 
   private bindRawResponse(link: HostConnection, id: number, request: LinkRequest): void {
+    if (request.message.method === 'file.archive' && request.writeArchive) {
+      link.expectArchive(request.wire, request.writeArchive);
+    }
     const onRaw = request.onRawResponse;
     if (onRaw === undefined) return;
     const wireId = request.wire;

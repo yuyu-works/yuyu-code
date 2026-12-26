@@ -20,7 +20,7 @@ import {
 } from '../theme/WorkflowStrings';
 import {
   noMatchingWorkflows, workflowUsage, workflowsReadFailed, workflowLimitsText,
-  workflowEndingsText, unreadableWorkflowText, workflowRetryText,
+  workflowEndingsText, unreadableWorkflowText, workflowRetryText, workflowFromMarketplace,
 } from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
@@ -42,7 +42,9 @@ export struct WorkflowLibraryPage {
   @Prop bottomInset: number = 0;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
+  @Prop allowPublicMarketplace: boolean = false;
   onBack: () => void = () => {};
+  onOpenMarketplace: (hostId: string) => void = () => {};
   onOpenWorkflow: (hostId: string, workflowId: string) => void = () => {};
 
   @State hostId: string = '';
@@ -510,6 +512,27 @@ export struct WorkflowLibraryPage {
           .onClick((): void => { void this.submitAdd(); });
         }
         .width('100%');
+
+        if (this.allowPublicMarketplace && this.store.isHostConnected(this.hostId)) {
+          Row({ space: 8 }) {
+            YuyuIcon({ icon: 'marketplace', iconSize: 17, tint: this.palette.control });
+            Text(workflowFromMarketplace(this.lang))
+              .layoutWeight(1).fontSize(14).fontWeight(500).fontColor(this.palette.ink);
+            YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+          }
+          .width('100%').constraintSize({ minHeight: 44 })
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .borderRadius(12).backgroundColor(this.palette.card)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(workflowFromMarketplace(this.lang))
+          .enabled(!this.adding)
+          .onClick((): void => {
+            if (!this.showAddModal || this.adding || !this.allowPublicMarketplace ||
+              !this.store.isHostConnected(this.hostId)) return;
+            this.showAddModal = false;
+            this.onOpenMarketplace(this.hostId);
+          });
+        }
 
         // URL vs YAML segmented switch
         Row({ space: 4 }) {

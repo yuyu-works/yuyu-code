@@ -45,6 +45,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import {
   customizeMcpImport,
+  chooseMcpKeySource,
   yuyuPluginAllowsFrom,
   yuyuPluginAllowsHeading,
   yuyuPluginAllowsUnknown,
@@ -128,10 +129,11 @@ export struct MarketplaceImportAllSheet {
     const nextMcp: McpImportDraftRow[] = [];
     for (let i = 0; i < this.mcpRows.length; i++) {
       const r = this.mcpRows[i];
-      const src = r.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? r.sources[0];
+      const needsSource = (r.differentKeys?.length ?? 0) > 0;
+      const src = needsSource ? undefined : r.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? r.sources[0];
       nextMcp.push({
         id: r.id,
-        selected: r.existing.length === 0,
+        selected: !needsSource && r.existing.length === 0,
         name: r.name,
         sourceId: src?.id ?? '',
         another: r.nameConflict,
@@ -201,9 +203,10 @@ export struct MarketplaceImportAllSheet {
   private canSubmit(): boolean {
     if (this.closed || this.submitting || this.totalSelected() === 0) return false;
     for (let i = 0; i < this.mcpDrafts.length; i++) {
-      if (this.mcpDrafts[i].selected && !isValidMcpServerName(this.mcpDrafts[i].name.trim())) {
-        return false;
-      }
+      const draft = this.mcpDrafts[i];
+      if (!draft.selected) continue;
+      const row = this.mcpRows[i];
+      if (!row || row.id !== draft.id || row.differentKeys?.length || !isValidMcpServerName(draft.name.trim())) return false;
     }
     return true;
   }
@@ -343,6 +346,8 @@ export struct MarketplaceImportAllSheet {
         store: this.store,
         hostId: this.hostId,
         rows: this.mcpRows,
+        initialSelectedIds: this.mcpDrafts.filter((d: McpImportDraftRow): boolean => d.selected)
+          .map((d: McpImportDraftRow): string => d.id),
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.textSizeIndex,
@@ -466,6 +471,11 @@ export struct MarketplaceImportAllSheet {
                           .fontColor(this.palette.ink3)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis });
+                        if (row.differentKeys?.length) {
+                          Text(chooseMcpKeySource(this.strings.language))
+                            .fontSize(scaledFont(12, this.textSizeIndex))
+                            .fontColor(this.palette.warning);
+                        }
                       }
                       .alignItems(HorizontalAlign.Start)
                       .layoutWeight(1);
@@ -473,7 +483,10 @@ export struct MarketplaceImportAllSheet {
                     .width('100%')
                     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
                     .enabled(!this.submitting)
-                    .onClick((): void => this.toggleMcp(idx));
+                    .onClick((): void => {
+                      if (row.differentKeys?.length) this.customizeHost = this.hostId;
+                      else this.toggleMcp(idx);
+                    });
                   }, (row: McpDiscoveryRowFull, idx: number): string => row.id + String(this.mcpDrafts[idx]?.selected));
                 }
                 .width('100%')

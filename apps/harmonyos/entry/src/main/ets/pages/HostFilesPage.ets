@@ -74,7 +74,8 @@ export struct HostFilesPage {
   @State private draft: string = '';
   @State private editing: boolean = false;
   @State private reading: boolean = false;
-  @State private percent: number = -1;
+  @State private progressValue: number = -1;
+  @State private packing: boolean = false;
   private exporter?: HostFileExport;
   @State private localError: string = '';
 
@@ -83,7 +84,7 @@ export struct HostFilesPage {
   private closeExports(): void {
     this.exporter?.close();
     this.exporter = undefined;
-    this.percent = -1;
+    this.progressValue = -1;
   }
 
   aboutToDisappear(): void {
@@ -216,26 +217,35 @@ export struct HostFilesPage {
       (action: FileQuestion, path: string): Promise<boolean> => this.confirm(action, path));
   }
 
-  private async download(entry: HostFsEntry, action: HostFileAction): Promise<void> {
+  private async download(entry: HostFsEntry | null, action: HostFileAction | 'archive'): Promise<void> {
     const files = this.files;
-    if (!files || files.busy || this.reading || !files.entries.includes(entry) || directory(entry)) return;
+    if (!files || files.busy || this.reading || !files.listed || !this.store.hostOnline(this.hostId)) return;
+    if (entry && (!files.entries.includes(entry) || !entry.readable || directory(entry) !== (action === 'archive'))) return;
+    const path = files.path;
     const exporter = this.exporter ?? new HostFileExport();
     this.exporter = exporter;
-    const current = (): boolean => this.exporter === exporter && files === this.files && files.entries.includes(entry);
+    const current = (): boolean => this.exporter === exporter && files === this.files && files.path === path &&
+      (!entry || files.entries.includes(entry));
     this.localError = '';
     this.reading = true;
     try {
-      const guard = this.store.hostWriteGuard(this.hostId);
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const error = await exporter.run(context, entry.name, action, (): boolean => current() && guard(),
-        (percent: number): void => { if (current()) this.percent = percent; },
-        (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => files.download(entry, sink, task));
+      const progress = (value: number): void => { if (current()) this.progressValue = value; };
+      this.packing = action === 'archive';
+      let error = '';
+      if (action === 'archive') {
+        error = await exporter.saveFolder(context, this.store, this.hostId, entry?.path ?? path, undefined, current, progress);
+      } else if (entry) {
+        const guard = this.store.hostWriteGuard(this.hostId);
+        error = await exporter.run(context, entry.name, action, (): boolean => current() && guard(), progress,
+          (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => files.download(entry, sink, task));
+      }
       if (current()) this.localError = error;
     } catch {
       if (current()) this.localError = 'offline';
     } finally {
       if (current()) {
-        this.percent = -1;
+        this.progressValue = -1;
         this.reading = false;
       }
     }
@@ -285,6 +295,9 @@ export struct HostFilesPage {
     const items: MenuElement[] = [];
     if (this.model().draftFor(entry) !== undefined) {
       items.push({ value: words.hostLocalDraft, action: (): void => this.reviewDraft(entry) });
+    }
+    if (directory(entry) && entry.readable && this.store.hostOnline(this.hostId)) {
+      items.push({ value: words.hostSaveZip, action: (): void => { void this.download(entry, 'archive'); } });
     }
     if (!directory(entry) && entry.readable && entry.targetKind !== 'broken') {
       items.push({ value: words.hostPreview, action: (): void => { void this.download(entry, 'preview'); } });
@@ -406,6 +419,11 @@ export struct HostFilesPage {
             .backgroundColor(this.palette.controlTint).onClick((): void => {
               if (this.files?.listed) copyPlainText(this.files.path, this.strings.actionCopied);
             });
+          if (this.store.hostOnline(this.hostId)) {
+            Button(hostFilesCopy(this.strings.language).hostFolderZip).height(34).fontSize(14)
+              .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+              .onClick((): void => { void this.download(null, 'archive'); });
+          }
           Button(this.copy().newFolder).height(34).fontSize(14).fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint).onClick((): void => this.openName(null));
         }
@@ -475,9 +493,10 @@ export struct HostFilesPage {
           palette: this.palette, isDark: this.isDark, textStep: this.store.textSizeIndex,
           onBack: (): void => this.onBack(),
         });
-        if (this.percent >= 0) {
+        if (this.progressValue >= 0) {
           Row({ space: 12 }) {
-            Text(hostFilesCopy(this.strings.language).hostDownloading + ' ' + this.percent + '%')
+            Text(this.packing ? hostFilesCopy(this.strings.language).hostPacking + ' ' + fileSize(this.progressValue)
+              : hostFilesCopy(this.strings.language).hostDownloading + ' ' + this.progressValue + '%')
               .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
             Button(this.copy().cancel).height(34).fontSize(14).fontColor(this.palette.control)
               .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
@@ -492,7 +511,7 @@ export struct HostFilesPage {
           if (this.errorText()) {
             Text(this.errorText()).fontColor(this.palette.dangerStrong).fontSize(14).width('100%');
           }
-          if (this.percent < 0 && (this.model().loading || this.model().busy || this.reading)) {
+          if (this.progressValue < 0 && (this.model().loading || this.model().busy || this.reading)) {
             Text(this.model().loading ? hostAdminStrings(this.strings.language).loading : hostFilesCopy(this.strings.language).hostWorking)
               .fontSize(14).fontColor(this.palette.ink2);
           }

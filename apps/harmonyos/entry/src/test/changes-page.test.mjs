@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { formatFileCount, yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+import { openApp } from './app-store.mjs';
+import * as protocol from '../main/ets/state/GitFilesProtocol.ts';
 
 const parts = {
+  formatFileCount,
   ...kit, ...load('theme/GitFilesStrings.ets'), scaledFont: size => size, MONO_FONT_FAMILY: 'mono', yuyuUiCopy,
 };
 const { ChangesPage } = load('components/ChangesPage.ets', parts);
@@ -36,6 +39,180 @@ function changes(Page = ChangesPage) {
   return { page, env };
 }
 
+function changingProject() {
+  const sheets = load('components/GitSheets.ets', parts);
+  const { ChangesPage: Page } = load('components/ChangesPage.ets', { ...parts, ...sheets });
+  const { page } = changes(Page);
+  const writes = [];
+  const reads = [];
+  Object.assign(page.store, {
+    gitFullStatus: async (host, path) => {
+      reads.push([host, path]);
+      return { ...repo, projectPath: path, changes: { ...repo.changes, unstaged: 2 },
+        remote: { name: 'origin' }, push: { kind: 'remote', remote: 'origin', branch: 'branch' } };
+    },
+    gitChangesDetailed: async (host, path) => [host + path, 'common.txt'].map(path =>
+      ({ path, status: 'modified', insertions: 1, deletions: 0 })),
+    gitDiscardChanges: async (...args) => { writes.push(args); return { status: page.status }; },
+    gitFetch: async (...args) => { writes.push(args); return { status: page.status }; },
+    gitDraftCommitMessage: async () => null,
+  });
+  return { page, reads, writes, sheets };
+}
+
+test('changing computer or project clears the changes and confirmation before reading the next list', async () => {
+  for (const [host, path] of [['other', '/p'], ['mac', '/b'], ['other', '/b']]) {
+    const { page, writes, reads } = changingProject();
+    await page.reloadAll();
+    assert.match(textOn(page), /mac\/p/);
+    const discard = controls(page).filter(c => c.label === 'trash').at(-1).press;
+    const fetch = controls(page).find(c => c.label === parts.gitFilesCopy('en').fetch).press;
+    discard();
+    const confirm = controls(page).find(c => c.label === parts.gitFilesCopy('en').discard).press;
+    page.unticked = ['common.txt'];
+    Object.assign(page, { hostId: host, projectPath: path });
+    assert.doesNotMatch(textOn(page), /mac\/p|common.txt/);
+    assert.deepEqual(page.files, []);
+    assert.equal(page.discardConfirmOpen, false);
+    assert.deepEqual(page.unticked, []);
+    confirm();
+    await tick();
+    assert.deepEqual(reads, [['mac', '/p'], [host, path]]);
+    assert.ok(textOn(page).includes(host + path));
+    discard();
+    fetch();
+    assert.equal(page.discardConfirmOpen, false);
+    assert.deepEqual(writes, []);
+    page.confirmDiscard(['common.txt']);
+    confirm();
+    assert.deepEqual(writes, []);
+    await page.executeDiscard();
+    assert.deepEqual(writes[0].slice(0, 3), [host, path, ['common.txt']]);
+  }
+});
+
+test('a previous visit cannot discard on return, including with an older status response', async () => {
+  const { page, writes } = changingProject();
+  page.store.gitFullStatus = async () => ({ ...repo, projectPath: '' });
+  await page.reloadAll();
+  const oldRow = controls(page).filter(c => c.label === 'trash').at(-1).press;
+  oldRow();
+  const confirm = controls(page).find(c => c.label === parts.gitFilesCopy('en').discard).press;
+  for (const hostId of ['other', 'mac']) {
+    page.hostId = hostId;
+    textOn(page);
+    await tick();
+  }
+  oldRow();
+  assert.equal(page.discardConfirmOpen, false);
+  page.confirmDiscard(['common.txt']);
+  confirm();
+  assert.equal(writes.length, 0);
+  await page.executeDiscard();
+  assert.deepEqual(writes[0].slice(0, 3), ['mac', '/p', ['common.txt']]);
+  page.store.gitFullStatus = async () => ({ ...repo, projectPath: '/elsewhere' });
+  await page.reloadAll();
+  assert.deepEqual(page.files, []);
+  assert.match(textOn(page), /Could not load changes/);
+});
+
+test('a changes read or diff returning after a switch cannot replace the new list', async () => {
+  const { page } = changingProject();
+  await page.reloadAll();
+  textOn(page);
+  const slow = Promise.withResolvers();
+  const read = page.store.gitChangesDetailed;
+  page.store.gitChangesDetailed = (host, path) => host === 'mac' ? slow.promise : read(host, path);
+  const previous = page.reloadAll();
+  await tick();
+  page.hostId = 'other';
+  textOn(page);
+  await tick();
+  slow.resolve([{ path: 'old.txt' }]);
+  await previous;
+  assert.deepEqual(page.files.map(f => f.path), ['other/p', 'common.txt']);
+  const diff = Promise.withResolvers();
+  page.store.gitFileDiff = () => diff.promise;
+  const pending = page.openDiffAt(0);
+  page.projectPath = '/new';
+  textOn(page);
+  await tick();
+  diff.reject(new Error('old diff'));
+  await pending;
+  assert.equal(page.errorText, '');
+  assert.equal(page.busy, false);
+  assert.equal(page.status.projectPath, '/new');
+});
+
+test('a confirmed discard stays with its displayed list through the send queue and receipt', async () => {
+  for (const at of ['confirm', 'queued', 'closed']) {
+    const { page } = changingProject();
+    await page.reloadAll();
+    textOn(page);
+    const wait = Promise.withResolvers();
+    const writes = [];
+    page.store.gitDiscardChanges = async (...args) => { writes.push(args); return wait.promise; };
+    page.confirmDiscard(['common.txt']);
+    if (at === 'confirm') page.projectPath = '/next';
+    const pending = page.executeDiscard();
+    if (at === 'closed') page.aboutToDisappear?.();
+    else { page.projectPath = '/next'; textOn(page); }
+    wait.resolve({ status: repo });
+    await pending;
+    await tick();
+    if (at === 'confirm') assert.equal(writes.length, 0);
+    else assert.equal(writes[0].at(-1)(), false);
+    if (at !== 'closed') assert.equal(page.status.projectPath, '/next');
+  }
+});
+
+test('switching while a commit is pending stops the follow-up push and late sheet result', async () => {
+  const { page, sheets, writes } = changingProject();
+  await page.reloadAll();
+  textOn(page);
+  page.commitSheetOpen = true;
+  const sheet = mountedComponent(page, sheets.CommitSheet);
+  const wait = Promise.withResolvers();
+  page.store.gitCommitChanges = (...args) => { writes.push(args); return wait.promise; };
+  page.store.gitPublishBranch = async (...args) => { writes.push(args); return { status: repo }; };
+  sheet.summary = 'Subject';
+  const pending = sheet.submit(true);
+  page.hostId = 'other';
+  textOn(page);
+  await tick();
+  wait.resolve({ status: repo });
+  await pending;
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].at(-1)(), false);
+  assert.equal(page.commitSheetOpen, false);
+  assert.match(textOn(page), /other\/p/);
+});
+
+test('Git writes carry the original list check to the connection', async () => {
+  const { store } = openApp(new Map(), { ...protocol, parseGitPullRequestFull: value => value });
+  const calls = [];
+  store.hostWriteGuard = () => () => true;
+  store.requestHost = async (...args) => { calls.push(args); return { status: repo }; };
+  let shown = true;
+  const current = () => shown;
+  await store.gitCommitChanges('h1', '/p', 'Message', ['a'], current);
+  await store.gitDiscardChanges('h1', '/p', ['a'], current);
+  await store.gitFetch('h1', '/p', current);
+  await store.gitPull('h1', '/p', current);
+  await store.gitSwitchBranch('h1', '/p', 'next', false, current);
+  await store.gitPush('h1', '/p', 'origin', 'main', undefined, current);
+  await store.gitPublishBranch('h1', '/p', 'origin', undefined, current);
+  await store.gitPublishRepo('h1', '/p', 'project', 'private', current);
+  await store.gitCreatePullRequest('h1', '/p', 'Title', 'Body', 'main', false, current);
+  assert.equal(calls.length, 9);
+  for (const call of calls) assert.equal(call[4](), true, call[1]);
+  shown = false;
+  for (const call of calls) {
+    assert.equal(call[4](), false, call[1]);
+    assert.equal(call[5], 'noReplay');
+  }
+});
+
 test('retry reads changes without fetching a remote, replaying a write or showing a failed read as clean', async () => {
   const { page, env } = changes();
   await tick();
@@ -63,6 +240,23 @@ test('retry reads changes without fetching a remote, replaying a write or showin
   env.issue = 'repo';
   await page.reloadAll();
   assert.match(textOn(page), /Not a Git repository/);
+});
+
+test('expanding an empty commit explains the result only after its files arrive', async () => {
+  const { page } = changes();
+  await tick();
+  page.status = branch(1, 0);
+  const wait = Promise.withResolvers();
+  page.store.gitCommitDetails = () => wait.promise;
+  controls(page).find(c => c.label === 'chevron-right').press();
+  assert.doesNotMatch(textOn(page), /This commit changes no files/);
+  wait.resolve({ oid: '0000001', files: [] });
+  await tick();
+  assert.match(textOn(page), /This commit changes no files/);
+  page.language = 'zh-CN';
+  assert.match(textOn(page), /这次提交没有改动文件/);
+  controls(page).find(c => c.label === 'chevron-down').press();
+  assert.doesNotMatch(textOn(page), /这次提交没有改动文件/);
 });
 
 test('an empty commit still shows its subject and explicitly reports no changed files', async () => {
@@ -219,6 +413,87 @@ function diffPage() {
   const gaps = () => controls(page).filter(c => /unchanged line|未更改/.test(c.label));
   return { screen, page, payload, openFile, gaps };
 }
+
+test('a docked Changes panel shows the new project instead of the previous commit', async () => {
+  const { SessionWorkbenchPanelContent } = load('components/SessionWorkbenchSheet.ets', { ChangesPage });
+  const { page } = changes();
+  await tick();
+  const reads = [];
+  page.store.gitFullStatus = async (host, path) => {
+    reads.push([host, path]);
+    return { ...branch(1, 0), projectPath: path };
+  };
+  await tick();
+  page.store.gitCommitDetails = async () => ({
+    oid: '0000001', subject: 'First project', files: [], body: '', authorName: 'Author',
+  });
+  const panel = open(SessionWorkbenchPanelContent, {
+    store: page.store, hostId: 'mac', projectPath: '/first', sessionId: 'mac/one',
+    target: { kind: 'changes' }, palette: {}, strings: { language: 'en' },
+  });
+  textOn(panel);
+  await tick();
+  controls(panel).find(c => c.label === 'Local-1!').press();
+  await tick();
+  assert.match(textOn(panel), /First project/);
+  panel.projectPath = '/second';
+  panel.sessionId = 'mac/two';
+  textOn(panel);
+  await tick();
+  assert.deepEqual(reads, [['mac', '/first'], ['mac', '/second']]);
+  assert.doesNotMatch(textOn(panel), /First project/);
+});
+
+test('a late commit or file read cannot replace the last selection in Changes', async () => {
+  const { page, payload, openFile } = diffPage();
+  await tick();
+  const first = Promise.withResolvers();
+  page.store.gitFileDiff = async (_host, _project, path) =>
+    path === 'a' ? first.promise : { path, ...payload };
+  const reading = openFile(0, 'older');
+  await openFile(1, 'newer');
+  first.resolve({ path: 'a', ...payload });
+  await reading;
+  assert.equal(page.selectedDiff.path, 'b');
+  assert.equal(page.selectedDiffRef, 'newer');
+  assert.equal(page.selectedDiffIndex, 1);
+  page.setSelectedDiff(null);
+
+  const commit = Promise.withResolvers();
+  page.store.gitCommitDetails = () => commit.promise;
+  const opening = page.openCommit({ oid: 'older' });
+  await openFile(1, 'newer');
+  commit.resolve({ oid: 'older', files: [] });
+  await opening;
+  assert.equal(page.selectedCommit, null);
+  assert.equal(page.busy, false);
+});
+
+test('back from a diff cancels a pending next file even if its reply arrives later', async () => {
+  const { page, payload, openFile } = diffPage();
+  await tick();
+  await openFile(0);
+  const next = Promise.withResolvers();
+  page.store.gitFileDiff = () => next.promise;
+  controls(page).find(c => c.label === '›').press();
+  all(page, 'Row').find(row => row.onClick).onClick[0]();
+  assert.equal(page.selectedDiff, null);
+  next.resolve({ path: 'b', ...payload, oldText: 'before', newText: 'after' });
+  await tick();
+  assert.equal(page.selectedDiff, null);
+  assert.equal(page.busy, false);
+});
+
+test('a failed next file read keeps the current diff and explains the failure there', async () => {
+  const { page, openFile } = diffPage();
+  await tick();
+  await openFile(0);
+  page.store.gitFileDiff = async () => { throw new Error('private path'); };
+  await openFile(1);
+  assert.equal(page.selectedDiff.path, 'a');
+  assert.match(textOn(page), /Could not load changes/);
+  assert.doesNotMatch(textOn(page), /private path/);
+});
 
 test('unchanged stretches reveal from the change in batches and survive navigation and refresh per file and ref', async () => {
   const { screen, page, openFile, gaps } = diffPage();
