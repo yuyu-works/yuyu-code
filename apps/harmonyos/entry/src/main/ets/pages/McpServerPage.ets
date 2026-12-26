@@ -666,8 +666,16 @@ export struct McpServerPage {
       let next = cloneServer(latest);
       if (!edit(next)) {
         this.displayServer(latest);
-        // Keep the input. A second Save compares it with the version just acknowledged.
-        if (submitted) this.draftBase = settingsFields(latest);
+        // Only acknowledge values that were submitted and are still in the form.
+        const base = this.draftBase;
+        if (submitted && base) {
+          const fields = settingsFields(latest);
+          if (this.editCommand === submitted.command) base.command = fields.command;
+          if (this.editUrl === submitted.url) base.url = fields.url;
+          if (this.editRunMode === submitted.mode) base.mode = fields.mode;
+          if (this.editIdleMinutes === submitted.idle) base.idle = fields.idle;
+          if (this.editStartSeconds === submitted.start) base.start = fields.start;
+        }
         this.errorText = marketControls(this.strings.language).restoreChanged;
         this.toggleRevision++;
         return false;
