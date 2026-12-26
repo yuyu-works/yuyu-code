@@ -1180,6 +1180,7 @@ test('rollback belongs only to the original uncommitted pairing socket', async t
     if (mode === 'standby') f.connection.keepAsStandby();
     await f.connection.abandonPairing(mode === 'attached');
     assert.equal(f.messages.some(m => m.method === 'pairing.rollback'), false, mode);
+    if (['regular', 'standby', 'resumed', 'committed'].includes(mode)) assert.equal(f.closed(), false, mode);
     f.connection.disconnect();
   }
 });

@@ -829,9 +829,10 @@ export class HostConnection {
     if (this.cleanup !== null) return this.cleanup;
     const channel = this.rollbackChannel;
     this.rollbackChannel = null;
-    if (attachSent || !this.pairing || this.ended !== null || this.aside || this.resume !== undefined ||
-      channel === null || channel !== this.channel) {
-      this.disconnect();
+    const original = this.pairing && !this.beforeHello && !this.aside && this.resume === undefined;
+    if (!original || attachSent || this.ended !== null || channel === null || channel !== this.channel) {
+      // Stop a pending pairing hello immediately. Never tear down a trial or a live session here.
+      if (original && this.welcome === null) this.disconnect();
       return Promise.resolve(this.awaitingPairing ? 'unknown' : 'clear');
     }
     this.cleanup = new Promise<PairingCleanup>((resolve): void => {
