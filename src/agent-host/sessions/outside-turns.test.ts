@@ -1105,6 +1105,34 @@ describe('a message the agent does not take into a turn that waits for a command
   })
 })
 
+it('takes no message into the next turn as long as that has not begun', async () => {
+  const h = await setup(FULL)
+  await h.hear('What is new?', 'ask')
+  await h.reached('What is new?')
+  waits(h, true)
+  const files = vi.spyOn(h.inside, 'resolveAttachments')
+  let read!: () => void
+  files.mockImplementationOnce(async (_live, content) => {
+    await new Promise<void>((resolve) => (read = resolve))
+    return { wire: content, shown: content, written: content, ids: [] }
+  })
+  const sent = h.hear('And who?', 'ask')
+  await vi.waitFor(() => expect(files).toHaveBeenCalled())
+  h.finish()
+  await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK, FULL]))
+  await h.idle()
+  const arrive = hold(h)
+  await h.hear('What else?', 'ask')
+  await vi.waitFor(() => expect(h.agent.modes).toEqual([ASK, FULL, ASK]))
+  read()
+  await sent
+  await settled()
+  expect(h.agent.steered).toEqual([])
+  arrive()
+  await h.reached('What else?')
+  expect(h.modeFor('What else?')).toBe(ASK)
+})
+
 it("takes two of the owner's messages into their turn at once", async () => {
   const h = await setup()
   await h.type('Ship it')

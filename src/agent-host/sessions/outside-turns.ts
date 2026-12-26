@@ -314,7 +314,8 @@ export class OutsideTurns {
    * becomes of `prompt` is told to `joined` or `unjoin`.
    */
   async join(live: Live, prompt: LevelPrompt): Promise<boolean> {
-    if (!this.mayJoin(live, prompt)) return false
+    // One that is still to begin may not be at its level yet.
+    if (live.turn?.promptDispatched === false || !this.mayJoin(live, prompt)) return false
     if (live.botTurn) return true
     const level = this.levelFor(live, prompt)
     const waiting = live.thread.session.waitingBackground === true
