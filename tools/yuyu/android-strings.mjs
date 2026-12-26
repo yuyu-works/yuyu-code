@@ -166,6 +166,11 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Set as main chat', '设为主对话'],
+    ['Dispatched by %@', '%@ 派出去的'],
+    ['Start a new chat with %@', '跟 %@ 开新对话'],
+    ['Delete %lld chats?', '删除 %lld 个对话？'],
+    ['Archived %lld chats', '已归档 %lld 个对话'],
     ['Sessions on Home', '首页的会话'],
     ['Show at most', '展开时最多显示'],
     ['Show when shortened', '收短后显示'],
@@ -1163,6 +1168,7 @@ function brandTable(source) {
       '^[%lld sub-session](inflect: true) need you',
       '%lld 个子会话等你',
     ],
+    ['Dispatched (Home)', 'Dispatched', '派出去的'],
     ['Show fewer (Home)', 'Show fewer', '收短'],
     ['Show more (Home)', 'Show more', '展开'],
     ['All ^[%lld chat](inflect: true)', 'All ^[%lld chat](inflect: true)', '全部 %lld 个对话'],

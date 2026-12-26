@@ -1,0 +1,684 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
+import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import * as model from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
+import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+
+const parts = { ...kit, scaledFont: (n, step) => n * (step === 6 ? 1.32 : 1), agentMarkMedia: () => null };
+const cards = load('yuyu/parity/YuyuHomeCards.ets', parts);
+const palette = {};
+
+test('a reused card keeps the current copy, agent, stack and separate disclosure action', () => {
+  const seen = [];
+  const card = open(cards.YuyuHomeCard, {
+    palette, data: { title: 'Old', subtitle: 'Done', agentId: 'codex' },
+    onTap: () => seen.push('row'), onToggle: () => seen.push('toggle'), onLongPress: () => seen.push('menu'),
+  });
+  assert.match(textOn(card), /Old Done/);
+  card.data = { title: 'All chats', subtitle: '2 more running', marks: ['aa', 'bb', 'aa', 'cc'],
+    stacked: true, toggleLabel: 'Show fewer' };
+  assert.match(textOn(card), /A B A C All chats 2 more running/);
+  const actions = controls(card);
+  actions.find(action => action.label.includes('All chats')).press();
+  actions.find(action => action.label === 'chevron-up').press();
+  actions.find(action => action.label.includes('All chats')).hold();
+  assert.deepEqual(seen, ['row', 'toggle', 'menu']);
+  card.data = { title: 'Work', subtitle: 'Running', tag: '4 sub-sessions', ring: ['run', 'wait'] };
+  assert.equal(all(card, 'Canvas').length, 1);
+  assert.match(textOn(card), /4 sub-sessions/);
+});
+
+test('stack counts color each phrase and announce the full summary without the arrow', () => {
+  const card = open(cards.YuyuHomeCard, {
+    palette: { ink: 'ink', ink3: 'ink3', att: 'att' },
+    data: { title: 'Batch', subtitle: 'Fallback', state: 'wait', stacked: true,
+      counts: { running: '3 running', waiting: '1 needs you', rest: '25 sessions' } },
+  });
+  assert.match(textOn(card), /Batch 3 running .*1 needs you .*25 sessions chevron-right/);
+  const spans = all(card, 'Span');
+  assert.equal(spans[0].fontColor[0], 'ink');
+  assert.equal(spans[0].fontWeight[0], 'FontWeight.Medium');
+  assert.ok(spans.some(span => span.fontColor[0] === 'att'));
+  assert.equal(spans.at(-1).fontColor[0], 'ink3');
+  const label = all(card, 'Row').find(row => row.onClick).accessibilityText[0];
+  assert.match(label, /Batch.*3 running.*1 needs you.*25 sessions/);
+  assert.doesNotMatch(label, /Fallback|chevron/);
+  card.data = { title: 'All 6 sessions', subtitle: '', stacked: true, counts: { rest: 'A · B · C' } };
+  assert.match(textOn(card), /All 6 sessions A · B · C chevron-right/);
+  assert.deepEqual(all(card, 'Span').map(span => span.fontColor[0]), ['ink3']);
+});
+
+const now = 1732000000000;
+const host = (id, extra = {}) => ({ id, name: 'Computer ' + id, connection: 'direct', ...extra });
+const session = (hostId, name, extra = {}) => ({
+  id: hostId + '/' + name, hostId, hostName: 'Computer ' + hostId, title: name, projectName: 'Code',
+  projectPath: '/code', agentId: 'codex', pendingRequestCount: 0, phase: 'idle', updatedAt: now, ...extra,
+});
+const project = { name: 'Code', path: '/code', lastOpenedAt: 1 };
+const input = (extra = {}) => ({
+  hosts: [host('a')], readings: [{ hostId: 'a', phase: 'ready' }], projectsByHost: { a: [project] },
+  bots: [], sessions: [], ...extra,
+});
+const bot = { hostId: 'a', id: 'helper', name: 'Helper', agentId: 'codex', updatedAt: now, createdAt: now,
+  avatar: { kind: 'monogram' }, chats: [
+    { id: 'other', title: 'Second', sessionId: 'chat', kind: 'user', archived: false },
+    { id: 'main', title: 'Main', kind: 'main', archived: false },
+    { id: 'closed', title: 'Archived', kind: 'user', archived: true },
+  ] };
+
+test('an empty computer is only empty after it returned a complete snapshot', () => {
+  for (const [change, state] of [
+    [{ readings: [] }, 'reading'], [{ readings: [{ hostId: 'a', phase: 'failed' }] }, 'failed'],
+    [{ hosts: [host('a', { connection: 'offline' })] }, 'offline'], [{}, 'empty'],
+    [{ sessions: [session('a', 'active')] }, 'ready'],
+  ]) {
+    const result = model.homeView(input(change));
+    assert.equal(result.sections[0].state, state);
+  }
+  assert.equal(model.homeView(input({ hosts: [], hostsUnread: true })).pair, false);
+  assert.equal(model.homeView(input({ hosts: [] })).pair, true);
+});
+
+test('two computers with identical paths and ids stay separate, including a failed read', () => {
+  const result = model.homeView(input({
+    hosts: [host('a'), host('b')], projectsByHost: { a: [project], b: [project] },
+    readings: [{ hostId: 'a', phase: 'failed' }, { hostId: 'b', phase: 'ready' }],
+    sessions: [session('a', 'work'), session('b', 'work', { phase: 'running' })],
+  }));
+  assert.deepEqual(result.sections.map(s => [s.state, s.running]), [['failed', 0], ['ready', 1]]);
+  assert.notEqual(result.sections[0].blocks[0].key, result.sections[1].blocks[0].key);
+  assert.equal(result.sections[1].blocks[0].lines[0].session.id, 'b/work');
+});
+
+test('pinning, no project, Bot defaults and current computer capabilities', () => {
+  const result = model.homeView(input({
+    bots: [bot], botSessions: [session('a', 'chat', { agentId: 'pi', phase: 'running' })],
+    sessions: [session('a', 'primary', { pinnedAt: 5 }), session('a', 'new', { scratch: true }),
+      session('a', 'ask', { phase: 'needs_you', pendingRequestCount: 2 })],
+  }));
+  const [pinned, computer] = result.sections;
+  assert.equal(pinned.blocks[0].lines[0].title, 'primary');
+  assert.equal(computer.running, 1);
+  assert.equal(computer.waiting, 1);
+  const [chats, loose, folder] = computer.blocks;
+  assert.deepEqual(chats.lines.map(l => l.agentId), ['codex', 'pi']);
+  assert.equal(loose.project.project, undefined);
+  assert.deepEqual(folder.lines.map(l => l.title), ['ask']);
+  assert.equal(model.homeCan(host('a'), { phase: 'ready', missing: ['bots.newChat'] }, 'bots.newChat'), false);
+  assert.equal(model.homeView(input({ bots: [bot], readings: [{ hostId: 'a', phase: 'ready',
+    missing: ['bots.list'] }] })).sections[0].blocks.length, 0);
+});
+
+function makePage(extra = {}) {
+  const scope = { ...parts, ...cards, ...model, ...words, partsWords, personalAgentCopy,
+    ...load('theme/HomeNewSessionStrings.ets'), ...load('theme/ProjectStrings.ets'),
+    PopEntry: { row: (name, icon, action) => ({ name, icon, action, dangerous() {} }) },
+    ListScroller: class {
+      closeAllSwipeActions() {}
+      scrollToItemInGroup() {}
+      scrollTo() {}
+    },
+    curves: { springMotion: (response, damping) => ({ response, damping }) },
+    TransitionEffect: { IDENTITY: 'none', translate: value => value,
+      asymmetric: (appear, disappear) => ({ appear, disappear }) }, relativeTimeText: () => 'now', sessionReasonText: () => 'Needs approval',
+    LazyForEach(rows, draw) {
+      for (let i = 0; i < rows.totalCount(); i++) draw(rows.getData(i));
+      return { onMove() {} };
+    },
+  };
+  const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
+  return open(YuyuHomePage, {
+    palette, input: input({ projectsByHost: {} }), nowMs: now, reduceMotion: true,
+    getUIContext: () => ({ getComponentUtils: () => ({ getRectangleById: () => ({ size: { height: 0 } }) }) }),
+    ...extra,
+  });
+}
+
+test('empty and populated Home in both languages and text extremes, on the same instance', () => {
+  for (const language of ['en', 'zh-CN']) {
+    for (const textSizeIndex of [0, 6]) {
+      const chosen = [];
+      const page = makePage({ language, textSizeIndex, onOpenSession: (...args) => chosen.push(args) });
+      assert.match(textOn(page), /No sessions yet|还没有会话/);
+      page.input = input({ sessions: [session('a', 'First')], bots: [bot] });
+      assert.match(textOn(page), /First/);
+      page.input = input({ sessions: [session('a', 'Second session')], bots: [bot] });
+      assert.doesNotMatch(textOn(page), /First/);
+      controls(page).find(c => c.label.includes('Second session')).press();
+      assert.deepEqual(chosen, [['a', 'a/Second session']]);
+      page.input = input({ layout: 'flat', bots: [bot], sessions: [session('a', 'Focus')] });
+      assert.match(textOn(page), /Bots.*Helper.*(Projects|项目).*Focus/);
+      page.language = language === 'en' ? 'zh-CN' : 'en';
+      assert.match(textOn(page), language === 'en' ? /项目/ : /Projects/);
+    }
+  }
+});
+
+test('Bot and project headings keep the chevron on one line except at large text sizes', () => {
+  for (const kind of ['bot', 'project']) {
+    for (const collapsed of [false, true]) {
+      const heading = open(cards.YuyuHomeHeading, { palette, textSizeIndex: 2, data: {
+        kind, collapsed, title: 'Long title', detail: 'Laptop', runningText: '9 running',
+        waitingText: '1 needs you', total: kind === 'bot' ? '46 chats' : '46',
+      } });
+      const fields = () => all(heading, 'Text').filter(text => text.flexShrink);
+      assert.ok(fields().length > 0);
+      assert.ok(fields().every(text => text.maxLines?.[0] === 1 &&
+        text.textOverflow?.[0].overflow === 'TextOverflow.Ellipsis'));
+      if (kind === 'bot') assert.match(textOn(heading), /Laptop.*9 running.*1 needs you.*46 chats chevron-/);
+      heading.textSizeIndex = 6;
+      assert.ok(fields().every(text => text.maxLines?.[0] > 1));
+    }
+  }
+});
+
+function homeCountViews() {
+  const heading = open(cards.YuyuHomeHeading, { palette, data: {
+    kind: 'bot', title: 'Helper', runningText: '9 running', waitingText: '1 needs you', total: '46 chats',
+    accessibilityLabel: 'Helper · 46 chats · 9 running · 1 needs you',
+  } });
+  const batch = open(cards.YuyuHomeCard, { palette, data: {
+    title: 'Helper', subtitle: '', stacked: true, face: bot, counts: { running: '3 running', rest: '25 sessions' },
+  } });
+  return [[heading, '46 chats'], [batch, '25 sessions']];
+}
+
+test('Bot and batch counts drop the entire total before truncating activity beside the chevron', () => {
+  for (const [view, total] of homeCountViews()) {
+    for (const size of [2, 3, 4, 5]) {
+      view.textSizeIndex = size;
+      const fields = textNodes(view).filter(field => field.set.displayPriority);
+      assert.deepEqual(fields.map(field => field.set.maxLines[0]), [1, 1]);
+      assert.equal(fields[0].set.textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+      assert.ok(fields[0].set.constraintSize[0].maxWidth.startsWith('calc(100% - '));
+      assert.equal(fields[1].text, ' · ' + total);
+      assert.ok(fields[0].set.displayPriority[0] > fields[1].set.displayPriority[0]);
+      assert.ok(all(view, 'YuyuIcon').at(-1).displayPriority[0] > fields[1].set.displayPriority[0]);
+      assert.ok(all(view, 'Row').some(row => row.accessibilityText?.[0].includes(total)));
+    }
+  }
+});
+
+test('two-line Bot and batch summaries keep their text and chevron out of priority layout', () => {
+  for (const [view, total] of homeCountViews()) {
+    view.textSizeIndex = 6;
+    const summary = textNodes(view).find(field => !field.text && field.set.flexShrink);
+    assert.equal(summary.set.maxLines[0], 2);
+    assert.equal(summary.set.displayPriority, undefined);
+    assert.equal(all(view, 'YuyuIcon').at(-1).displayPriority, undefined);
+    assert.ok(textOn(view).includes(total + ' chevron-'));
+  }
+});
+
+test('a theme image shows through Home rows and headings except for the sticky computer', () => {
+  const page = makePage({ palette: { desk: 'desk', card: 'card' }, input: input({
+    bots: [bot], sessions: [session('a', 'Pin', { pinnedAt: 1 }), session('a', 'Work')],
+  }) });
+  const background = node => node.backgroundColor?.[0];
+  const headings = () => all(page, 'Column').filter(column => column.borderRadius?.[0] === 0).map(background);
+  for (const color of ['desk', 'Color.Transparent', 'desk']) {
+    page.clearBackground = color !== 'desk';
+    assert.equal(background(all(page, 'Column')[0]), color);
+    const rows = all(page, 'ListItem');
+    assert.ok(rows.length && rows.every(row => background(row) === color));
+    assert.deepEqual(headings(), [color, 'desk', color, color]);
+    assert.ok(all(page, 'Column').some(column => background(column) === 'card'));
+  }
+});
+
+test('only collapsed cards round their corners, keeping sticky headings opaque to the edges', () => {
+  for (const kind of ['host', 'pinned', 'section', 'bot', 'project']) {
+    const heading = open(cards.YuyuHomeHeading, { palette, data: { kind, title: 'Title' } });
+    assert.equal(all(heading, 'Column')[0].borderRadius[0], 0);
+    heading.data = { ...heading.data, collapsed: true, joinAbove: true };
+    const card = kind === 'bot' || kind === 'project';
+    assert.deepEqual(all(heading, 'Column')[0].borderRadius[0],
+      card ? { topLeft: 0, topRight: 0, bottomLeft: 18, bottomRight: 18 } : 0);
+    assert.equal(all(heading, 'Divider').length, card ? 1 : 0);
+    if (card) {
+      heading.palette = { card: 'card' };
+      heading.clearBackground = true;
+      assert.equal(all(heading, 'Column')[0].backgroundColor[0], 'card');
+    }
+  }
+});
+
+test('connection copy stays on a single line while long computer and Bot names can grow to two', () => {
+  for (const textSizeIndex of [2, 6]) {
+    for (const kind of ['host', 'bot']) {
+      const heading = open(cards.YuyuHomeHeading, { palette, textSizeIndex,
+        data: { kind, title: 'Office computer', detail: 'Offline · 1 hour ago' } });
+      const [name, detail] = all(heading, 'Text');
+      assert.equal(name.flexShrink[0], 1);
+      assert.equal(name.maxLines[0], textSizeIndex === 2 ? 1 : 2);
+      assert.equal(name.textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+      if (kind === 'host') {
+        assert.equal(detail.maxLines[0], 1);
+        assert.equal(detail.textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+        assert.equal(detail.flexShrink[0], 0);
+        assert.equal(detail.constraintSize[0].maxWidth, '60%');
+      }
+    }
+  }
+});
+
+test('flat Home only names each computer in headings and pins, and omits it on one computer', () => {
+  const source = input({ layout: 'flat', bots: [bot], sessions: [
+    session('a', 'Pinned', { pinnedAt: 1, projectName: 'web' }),
+    session('a', 'Regular', { phase: 'running', projectName: 'web' }),
+  ], projectsByHost: { a: [{ ...project, name: '官网' }] }, detailBySession: { 'a/Regular': '写测试' } });
+  const page = makePage({ input: source, language: 'zh-CN' });
+  assert.doesNotMatch(textOn(page), /Computer a|web/);
+  assert.match(textOn(page), /Pinned 官网/);
+  page.input = { ...source, hosts: [host('a'), host('b')],
+    readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })) };
+  const text = textOn(page);
+  assert.equal(text.match(/Computer a/g)?.length, 3);
+  assert.match(text, /Pinned 官网 · Computer a.*Helper.*Computer a.*官网 2 Computer a/);
+  assert.match(text, /Regular 正在运行 .*写测试/);
+  const spoken = all(page, 'Row').map(row => row.accessibilityText?.[0] ?? '');
+  assert.match(spoken.find(label => label.startsWith('Pinned')), /官网 · Computer a/);
+  assert.doesNotMatch(spoken.find(label => label.startsWith('Regular')), /Computer a/);
+});
+
+test('flat sorting and pins use the project display name on the right computer with a folder fallback', () => {
+  const source = input({ layout: 'flat', sort: 'name', hosts: [host('a'), host('b')],
+    readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })),
+    projectsByHost: { a: [{ ...project, name: 'Zulu' }], b: [{ ...project, name: 'Alpha' }] },
+    sessions: ['a', 'b'].flatMap(id => [
+      session(id, 'Pin-' + id, { pinnedAt: 1, projectName: 'web' }), session(id, 'Row-' + id),
+    ]).concat(session('a', 'Missing', { pinnedAt: 2, projectPath: '/legacy', projectName: 'legacy' })),
+  });
+  const text = textOn(makePage({ input: source }));
+  assert.match(text, /Pin-a Zulu · Computer a/);
+  assert.match(text, /Pin-b Alpha · Computer b/);
+  assert.match(text, /Missing legacy · Computer a/);
+  assert.match(text, /Projects.*Alpha.*Zulu/);
+});
+
+test('short, closed and full are independent for identical paths on different computers', () => {
+  const modes = new Map([['project:a//code', 'short'], ['project:b//code', 'closed']]);
+  const saved = [];
+  const page = makePage({
+    input: input({ hosts: [host('a'), host('b')], readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })),
+      projectsByHost: { a: [project], b: [project] },
+      sessions: ['a', 'b'].flatMap(id => [1, 2, 3].map(n => session(id, id + n))) }),
+    onReadMode: key => modes.get(key), onWriteMode: (key, mode) => { saved.push([key, mode]); modes.set(key, mode); },
+  });
+  assert.match(textOn(page), /a1/);
+  assert.doesNotMatch(textOn(page), /a2 now|b1 now/);
+  controls(page).find(c => c.label === 'chevron-down').press();
+  assert.match(textOn(page), /a2 now/);
+  controls(page).find(c => c.label.includes('Code')).press();
+  assert.doesNotMatch(textOn(page), /a1/);
+  controls(page).filter(c => c.label.includes('Code')).at(-1).press();
+  assert.match(textOn(page), /b2/);
+  assert.deepEqual(saved, [['project:a//code', 'full'], ['project:a//code', 'closed'], ['project:b//code', 'full']]);
+});
+
+test('live messages keep ties still, including the default chat, but attention rises', () => {
+  const current = model.homeView(input({ sessions: [
+    session('a', 'first', { phase: 'running' }), session('a', 'last', { phase: 'running', updatedAt: now + 1 }),
+    session('a', 'wait', { phase: 'needs_you' }),
+  ] })).sections[0].blocks[0];
+  model.retainHomeOrder(current, ['a/first', 'a/wait', 'a/last']);
+  assert.deepEqual(current.lines.map(l => l.title), ['wait', 'first', 'last']);
+});
+
+test('one tail per Bot, with hidden activity and a separate target only when every chat fits', () => {
+  const calls = [];
+  const source = input({ bots: [{ ...bot, chats: [...bot.chats,
+    { id: 'extra', kind: 'user', title: 'Another chat', archived: false }] }], botSessions: [
+    session('a', 'chat', { phase: 'running', agentId: 'pi' }),
+    session('a', 'outside', { origin: 'bot_work', bot: { botId: bot.id, role: 'work' },
+      scratch: true, phase: 'needs_you', pendingRequestCount: 1 }),
+  ] });
+  const page = makePage({ input: source, onOpenBotChats: (...args) => calls.push(args),
+  });
+  controls(page).find(c => c.label.includes('1 dispatched session')).press();
+  page.maxCount = 1;
+  assert.doesNotMatch(textOn(page), /dispatched session/);
+  assert.match(textOn(page), /All 3 chats 1 more running .*1 needs you chevron-right/);
+  controls(page).find(c => c.label.includes('All 3 chats')).press();
+  assert.deepEqual(calls, [['a', 'helper', 'sent'], ['a', 'helper', 'chats']]);
+});
+
+test('dispatched work only says more when it shares the remaining chats stack', () => {
+  const work = { origin: 'bot_work', bot: { botId: bot.id, role: 'work' }, scratch: true };
+  const source = input({ bots: [{ ...bot, chats: [...bot.chats,
+    { id: 'extra', kind: 'user', title: 'Another chat', archived: false }] }], botSessions: [
+    session('a', 'active', { ...work, phase: 'running' }),
+    session('a', 'result', { ...work, unread: true }),
+  ] });
+  const page = makePage({ input: source, language: 'zh-CN', onReadMode: () => 'full' });
+  assert.match(textOn(page), /派出去的 2 个会话 1 个运行中 .*1 个有新结果/);
+  page.language = 'en';
+  assert.match(textOn(page), /2 dispatched sessions 1 running .*1 new/);
+  page.maxCount = 1;
+  assert.match(textOn(page), /All 3 chats 1 more running .*1 new/);
+  page.language = 'zh-CN';
+  assert.match(textOn(page), /全部 3 个对话 另有 1 个运行中 .*1 个有新结果/);
+});
+
+test('the project tail takes its marks, names and navigation from the omitted lines', () => {
+  const calls = [];
+  const source = input({ sessions: ['aa', 'bb', 'cc', 'dd', 'ee', 'ff'].map(name =>
+    session('a', name, { agentId: name })) });
+  const page = makePage({ input: source, onOpenProjectList: (...args) => calls.push(args),
+    maxCount: 1 });
+  assert.match(textOn(page), /B C D E All 6 sessions bb · cc · dd/);
+  controls(page).find(c => c.label.includes('All 6 sessions')).press();
+  assert.deepEqual(calls, [['a', '/code']]);
+});
+
+test('project heading and tail count all 31 sessions across seven cards and a separate pin', () => {
+  const source = input({
+    bots: [bot], shownBotIds: [bot.id],
+    sessions: [session('a', 'Pinned', { pinnedAt: 1 }),
+      ...Array.from({ length: 6 }, (_, i) => session('a', 'Regular ' + i))],
+    botSessions: Array.from({ length: 24 }, (_, i) => session('a', 'Work ' + i, {
+      origin: 'bot_work', bot: { botId: bot.id, role: 'work' },
+    })),
+  });
+  const [pinned, computer] = model.homeView(source).sections;
+  const [chats, folder] = computer.blocks;
+  assert.equal(pinned.blocks[0].lines.length, 1);
+  assert.equal(chats.lines.length, 2);
+  assert.equal(folder.lines.length, 7);
+  const choice = model.homeSelection(folder, 'full', 5, 1);
+  assert.equal(choice.visible.length, 5);
+  assert.equal(model.homeStack(folder, choice).total, 31);
+  const page = makePage({ input: source, language: 'zh-CN' });
+  assert.match(textOn(page), /共 2 个对话.*Code 31 .*全部 31 个会话/);
+});
+
+test('approvals take precedence over running in sessions, chats and individual batch members', () => {
+  const waiting = { phase: 'running', pendingRequestCount: 2 };
+  const work = { origin: 'bot_work', bot: { botId: bot.id, role: 'work' } };
+  const source = input({
+    bots: [bot], shownBotIds: [bot.id], sessions: [session('a', 'Regular', waiting)],
+    botSessions: [session('a', 'chat', waiting), session('a', 'Review', { ...work, ...waiting }),
+      session('a', 'Build', { ...work, phase: 'running' })],
+  });
+  const computer = model.homeView(source).sections[0];
+  const [chats, folder] = computer.blocks;
+  const batch = folder.lines.find(line => line.batch);
+  assert.equal(chats.lines.find(line => line.waiting).running, 0);
+  assert.equal(folder.lines.find(line => !line.batch).running, 0);
+  assert.deepEqual([batch.running, batch.waiting], [1, 1]);
+  assert.deepEqual([computer.running, computer.waiting], [1, 3]);
+  assert.match(textOn(makePage({ input: source })), /Helper 1 running .*1 needs you .*2 sessions chevron-right/);
+});
+
+test('a project with only Bot work still opens, counting running sessions inside its one batch', () => {
+  const work = [1, 2, 3].map(i => session('a', 'w' + i, { origin: 'bot_work',
+    bot: { botId: bot.id, role: 'work' }, phase: i === 3 ? 'idle' : 'running' }));
+  const source = input({ bots: [bot], shownBotIds: [bot.id], botSessions: work });
+  const group = model.homeView(source).sections[0];
+  assert.equal(group.running, 2);
+  assert.equal(group.blocks[1].lines.length, 1);
+  assert.equal(group.blocks[1].lines[0].batch, 3);
+  assert.equal(group.blocks[1].open, true);
+  const opened = [];
+  const page = makePage({ input: source, onOpenBotWork: (...args) => opened.push(args) });
+  controls(page).find(c => c.label.includes('3 sessions')).press();
+  assert.deepEqual(opened, [['a', 'helper', '/code']]);
+  page.input = input({ bots: [bot], shownBotIds: [bot.id], botSessions: work.slice(0, 1) });
+  assert.match(textOn(page), /w1/);
+  assert.equal(all(page, 'BotAvatarView').length, 2);
+});
+
+test('nested sessions, swarm members and subagents stay inside their parent', () => {
+  const chosen = [];
+  const page = makePage({ input: input({
+    sessions: [session('a', 'parent'), session('a', 'child', { parentId: 'parent', phase: 'running' }),
+      session('a', 'deep', { parentId: 'child' })],
+    subSessions: [session('a', 'delegate', { parentId: 'parent', origin: 'subagent' })],
+  }), onOpenSession: (...args) => chosen.push(args), onOpenSwarm: (id, member) => chosen.push([id, member.name]) });
+  assert.match(textOn(page), /1 sub-session running/);
+  controls(page).find(c => c.label.startsWith('3 sub-sessions')).press();
+  assert.match(textOn(page), /child.*deep.*delegate/);
+  controls(page).find(c => c.label.includes('deep')).press();
+  page.input = input({ sessions: [session('a', 'lead')], swarmBySession: {
+    'a/lead': [{ name: 'Analyst', colorKey: 'purple', sessionId: null, summary: null, working: true, needsYou: false }],
+  } });
+  controls(page).find(c => c.label.startsWith('1 member')).press();
+  controls(page).find(c => c.label.includes('Analyst')).press();
+  assert.deepEqual(chosen, [['a', 'a/deep'], ['a/lead', 'Analyst']]);
+});
+
+test('workflow steps include future and human steps without a session target', () => {
+  const task = { id: 'w', hostId: 'a', title: 'Flow', projectPath: '/code', status: 'running',
+    createdAt: now, updatedAt: now, at: 1, running: true, agents: ['codex'], steps: [
+      { id: 's', name: 'Compile', state: 'running', rounds: 2, agentId: 'codex', sessionId: 'go' },
+      { id: 'u', name: 'Human', state: 'not_reached', rounds: 0 },
+    ] };
+  const picked = [];
+  const page = makePage({ input: input({ tasks: [task] }), onOpenSession: (...args) => picked.push(args) });
+  controls(page).find(c => c.label.startsWith('Step 1 of 2')).press();
+  assert.match(textOn(page), /Compile.*Round 2.*Human Not reached/);
+  assert.equal(controls(page).some(c => c.label.includes('Human')), false);
+  controls(page).find(c => c.label.includes('Round 2')).press();
+  assert.deepEqual(picked, [['a', 'a/go']]);
+});
+
+test('steps without an agent reserve the person mark for reached human steps', () => {
+  const steps = ['not_reached', 'waiting', 'running', 'needs_you', 'done', 'error'].map(state =>
+    ({ id: state, name: state, state, rounds: 0 }));
+  const task = { id: 'w', hostId: 'a', title: 'Flow', projectPath: '/code', status: 'running',
+    createdAt: now, updatedAt: now, at: 1, running: true, agents: [], steps };
+  const page = makePage({ input: input({ tasks: [task] }), palette: { lineStrong: 'line' } });
+  controls(page).find(c => c.label.startsWith('Step 1 of 6')).press();
+  const circles = all(page, 'Circle');
+  assert.equal(circles.length, 3);
+  assert.ok(circles.every(c => c.width[0] === 14 && c.height[0] === 14 &&
+    c.strokeWidth[0] === 1.5 && c.stroke[0] === 'line' && c.fill[0] === 'Color.Transparent'));
+  assert.match(textOn(page), /user needs_you.*user done.*user error/);
+});
+
+test('full swipe can only archive, restore uses the same target, delete waits for confirmation', () => {
+  const seen = [];
+  let undo;
+  let confirm;
+  const page = makePage({
+    input: input({ sessions: [session('a', 'Original')] }),
+    onArchive: (target, action, restore) => { seen.push([target.sessionId, action]); undo = restore; },
+    onRestore: target => seen.push([target.sessionId, 'restored']),
+    onConfirmDelete: (target, proceed) => { confirm = proceed; },
+    onDelete: target => seen.push([target.sessionId, 'deleted']),
+    getUIContext: () => ({ px2vp: n => n, getComponentUtils: () => ({
+      getRectangleById: () => ({ size: { width: 320, height: 66 }, windowOffset: { x: 0, y: 0 } }),
+    }) }),
+  });
+  const swipe = all(page, 'ListItem').at(-1).swipeAction[0];
+  assert.equal(swipe.start.onAction, undefined);
+  swipe.end.onAction();
+  undo();
+  controls(page).find(c => c.label.includes('Original')).hold();
+  assert.equal(page.menuOpen, true);
+  page.commands.find(entry => entry.name === 'Delete').action();
+  assert.deepEqual(seen, [['a/Original', 'archive'], ['a/Original', 'restored']]);
+  confirm();
+  assert.deepEqual(seen.at(-1), ['a/Original', 'deleted']);
+});
+
+test('menus drop unsupported writes, keep child archive choices and preserve host boundaries', () => {
+  const source = input({ readings: [{ hostId: 'a', phase: 'ready', missing: [
+    'sessions.delete', 'sessions.fork', 'projects.move', 'bots.newChat', 'bots.archiveChat',
+  ] }], bots: [bot], sessions: [session('a', 'root'), session('a', 'child', { parentId: 'root' })] });
+  const [chats, folder] = model.homeView(source).sections[0].blocks;
+  assert.ok(!model.blockActions(folder).includes('reorder'));
+  assert.ok(!model.blockActions(chats).includes('newChat'));
+  assert.ok(!model.lineActions(chats, chats.lines[1]).includes('archive'));
+  const actions = model.lineActions(folder, folder.lines[0]);
+  assert.ok(!actions.includes('fork') && !actions.includes('delete'));
+  assert.ok(actions.includes('archiveAll') && actions.includes('archiveOnly'));
+  assert.deepEqual(model.lineActions({ ...folder, host: host('a', { connection: 'offline' }) }, folder.lines[0]), []);
+});
+
+for (const [name, visibility, shown, scratch, expected] of [
+  ['explicit project', 'project', false, false, true],
+  ['private work overrides the Bot', 'bot_private', true, false, false],
+  ['inherited project', undefined, true, false, true],
+  ['private by default', undefined, false, false, false],
+  ['scratch with explicit project', 'project', true, true, false],
+]) {
+  test('work placement: ' + name, () => {
+    const work = session('a', 'dispatch', { origin: 'bot_work', bot: { botId: bot.id, role: 'work' }, scratch });
+    const source = input({ bots: [bot], botSessions: [work],
+      visibilityBySession: visibility ? { [work.id]: visibility } : undefined,
+      shownBotIds: shown ? [bot.id] : undefined });
+    const [chats, folder] = model.homeView(source).sections[0].blocks;
+    assert.equal(folder?.lines.length ?? 0, expected ? 1 : 0);
+    assert.equal(chats.unplaced.length, expected ? 0 : 1);
+    assert.equal(model.isProjectListed(work, visibility, shown), expected);
+  });
+}
+
+test('quiet work returns to recency except for an explicit project ordering', () => {
+  const sessions = [session('a', 'alpha'), session('a', 'beta', { updatedAt: now + 3600000 })];
+  const latest = model.homeView(input({ sessions })).sections[0].blocks[0];
+  model.retainHomeOrder(latest, ['a/alpha', 'a/beta']);
+  assert.deepEqual(latest.lines.map(line => line.title), ['beta', 'alpha']);
+  const named = model.homeView(input({ sessions, projectsByHost: { a: [{ ...project, sessionSort: 'name' }] } }))
+    .sections[0].blocks[0];
+  model.retainHomeOrder(named, ['a/beta', 'a/alpha']);
+  assert.deepEqual(named.lines.map(line => line.title), ['alpha', 'beta']);
+});
+
+test('closing a short group and rebuilding Home restores the short length', () => {
+  const modes = new Map([['project:a//code', 'short']]);
+  const props = { input: input({ sessions: ['aa', 'bb', 'cc'].map(name => session('a', name)) }),
+    onReadMode: key => modes.get(key), onWriteMode: (key, mode) => modes.set(key, mode) };
+  const first = makePage(props);
+  controls(first).find(c => c.label.includes('Code')).press();
+  const next = makePage(props);
+  assert.doesNotMatch(textOn(next), /aa now/);
+  controls(next).find(c => c.label.includes('Code')).press();
+  assert.match(textOn(next), /aa now/);
+  assert.doesNotMatch(textOn(next), /bb now/);
+  assert.equal(modes.get('project:a//code'), 'short');
+});
+
+test('two Bots with the same id inherit only their own visibility', () => {
+  const source = input({ hosts: [host('a'), host('b')], projectsByHost: { a: [project], b: [project] },
+    bots: [bot, { ...bot, hostId: 'b' }], shownBotIds: ['a/helper'],
+    botSessions: ['a', 'b'].map(id => session(id, 'sent', {
+      origin: 'bot_work', bot: { role: 'work', botId: bot.id },
+    })) });
+  const [a, b] = model.homeView(source).sections;
+  assert.equal(a.blocks[0].unplaced.length, 0);
+  assert.equal(b.blocks[0].unplaced.length, 1);
+  assert.equal(b.blocks.length, 1);
+});
+
+test('only the stack slides from below its own heading, with a reduced-motion bypass', () => {
+  const events = [];
+  const page = makePage({
+    reduceMotion: false,
+    input: input({ sessions: Array.from({ length: 8 }, (_, i) => session('a', 'item-' + i)) }),
+    getUIContext: () => ({
+      getComponentUtils: () => ({
+        getRectangleById: id => ({ size: { height: id === 'home-list' ? 800 : id.startsWith('row-') ? 0 : 50 },
+          windowOffset: { y: 0 } }),
+      }),
+      animateTo(options, change) { events.push(options); change(); },
+    }),
+  });
+  page.list.scrollToItemInGroup = (group, row) => events.push([group, row]);
+  const items = all(page, 'ListItem');
+  assert.equal(items[1].transition[0], 'none');
+  assert.equal(items.at(-1).transition[0].appear.y, -5 * 74);
+  controls(page).find(c => c.label === 'chevron-up').press();
+  assert.deepEqual(events, [[0, 0], { duration: 380, curve: { response: 0.29, damping: 0.96 } }]);
+  assert.equal(all(page, 'ListItem').at(-1).transition[0].appear.y, 4 * 74);
+  page.reduceMotion = true;
+  controls(page).find(c => c.label === 'chevron-down').press();
+  assert.equal(all(page, 'ListItem').at(-1).transition[0], 'none');
+  assert.equal(events.filter(e => e.duration).length, 1);
+});
+
+test('progress shows the clamped current step and disappears when the plan finishes', () => {
+  assert.equal(model.homeProgress(undefined), '');
+  assert.equal(model.homeProgress({ done: 0, total: 0 }), '');
+  assert.equal(model.homeProgress({ done: 3, total: 6, current: { index: 3, text: 'Build' } }), '4/6');
+  assert.equal(model.homeProgress({ done: 0, total: 6, current: { index: -2 } }), '1/6');
+  assert.equal(model.homeProgress({ done: 0, total: 6, current: { index: 8 } }), '6/6');
+  assert.equal(model.homeProgress({ done: 3, total: 6 }), '6/6');
+  assert.equal(model.homeProgress({ done: 6, total: 6, current: { index: 5 } }), '');
+  assert.equal(model.homeProgress({ done: 7, total: 6 }), '');
+});
+
+test('a card describes the activity without exposing the wire attention code', () => {
+  const source = input({ sessions: [
+    session('a', 'Allow', { phase: 'needs_you', attention: 'permission' }),
+    session('a', 'Busy', { phase: 'running', attention: 'none',
+      plan: { done: 3, total: 6, current: { index: 3, text: '' } } }),
+  ], detailBySession: { 'a/Allow': '运行命令', 'a/Busy': '写测试' } });
+  const page = makePage({ input: source, language: 'zh-CN' });
+  assert.doesNotMatch(textOn(page), /permission|none/);
+  assert.match(textOn(page), /等你批准.*运行命令/);
+  assert.match(textOn(page), /正在运行.*写测试 · 4\/6/);
+  page.input = { ...source, detailBySession: undefined };
+  assert.doesNotMatch(textOn(page), /permission|none|运行命令|写测试/);
+  assert.match(textOn(page), /正在运行.*4\/6/);
+});
+
+for (const phase of ['running', 'needs_you']) {
+  test('private work stays with its Bot while ' + phase, () => {
+    const work = session('a', 'live', { phase, origin: 'bot_work', bot: { botId: bot.id, role: 'work' },
+      pendingRequestCount: phase === 'needs_you' ? 2 : 0 });
+    const home = model.homeView(input({ bots: [bot], botSessions: [work], shownBotIds: [bot.id],
+      visibilityBySession: { [work.id]: 'bot_private' } }));
+    const [chats, project] = home.sections[0].blocks;
+    assert.equal(project, undefined);
+    const stack = model.homeStack(chats, model.homeSelection(chats, 'full', 5, 1));
+    assert.equal(stack.kind, 'sent');
+    assert.equal(stack.total, 1);
+    assert.equal(stack.running, phase === 'running' ? 1 : 0);
+    assert.equal(stack.waiting, phase === 'needs_you' ? 1 : 0);
+  });
+}
+
+test('Home gates each project action and idle cleanup by its actual host method', () => {
+  const reading = { hostId: 'a', phase: 'ready', missing: [
+    'projects.pin', 'projects.archive', 'bots.dismissIdle', 'sessions.archived',
+  ] };
+  const [chats, folder] = model.homeView(input({ bots: [bot], readings: [reading],
+    sessions: [session('a', 'work')] })).sections[0].blocks;
+  const actions = model.blockActions(folder);
+  assert.ok(actions.includes('editProject'));
+  assert.ok(!actions.includes('pinProject') && !actions.includes('archiveProject'));
+  assert.ok(!actions.includes('archived'));
+  assert.ok(!model.blockActions(chats).includes('idleBots'));
+  const menus = model.hostActions(host('a'), reading);
+  assert.ok(!menus.includes('idleBots') && !menus.includes('archived'));
+});
+
+test('flat Home preserves mixed computer Bot order and keeps personal assistants first', () => {
+  const bots = [bot, { ...bot, id: 'personal' }, { ...bot, hostId: 'b' }];
+  const home = model.homeView(input({ hosts: [host('a', { personalAgentSupported: true }), host('b')],
+    readings: [{ hostId: 'a', phase: 'ready', personalBotId: 'personal' }, { hostId: 'b', phase: 'ready' }],
+    bots, layout: 'flat', homeBotOrder: 'b/helper\na/helper\na/personal' }));
+  const blocks = home.sections[0].blocks;
+  assert.deepEqual(blocks.map(b => b.key), ['bot:a/personal', 'bot:b/helper', 'bot:a/helper']);
+  assert.ok(!model.blockActions(blocks[0]).includes('reorder'));
+});
+
+test('a remote batch disambiguates its Bot owner from its project computer', () => {
+  const calls = [];
+  const source = input({
+    hosts: [host('a'), host('b')], projectsByHost: { a: [], b: [project] },
+    readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })),
+    bots: [bot, { ...bot, hostId: 'b' }], shownBotIds: ['a/helper'],
+    botSessions: ['first', 'second'].map(name => session('b', name, { origin: 'bot_work',
+      bot: { role: 'work', botId: bot.id, homeHostId: 'a' }, phase: 'running' })),
+  });
+  const page = makePage({ input: source, onOpenBotWork: (...args) => calls.push(args) });
+  controls(page).find(c => c.label.includes('2 sessions')).press();
+  assert.deepEqual(calls, [['b', 'helper', '/code', 'a']]);
+});
