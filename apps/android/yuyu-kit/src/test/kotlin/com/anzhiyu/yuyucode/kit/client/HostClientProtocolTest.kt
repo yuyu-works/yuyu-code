@@ -68,6 +68,23 @@ import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import java.util.Base64
 
 class HostClientProtocolTest {
+    @Test
+    fun `a failed limits read survives decoding with or without an old window`() = runTest {
+        val channel = FixtureChannel().respondJson("agents.list", """[
+            {"id":"a","name":"A","state":"ready","limitsError":"timeout"},
+            {"id":"b","name":"B","state":"ready","limitsError":"offline","subscription":{"renews":false},
+             "limits":[{"window":"7d","label":"Weekly","usedPercent":87}]},
+            {"id":"c","name":"C","state":"ready"}
+        ]""")
+        val agents = HostClient(channel).agents()
+        assertNull(agents.first().subscription)
+        assertNull(agents[1].subscription?.date)
+        assertEquals(87.0, agents[1].limits.single().usedPercent)
+        assertEquals(listOf("timeout", "offline", null), agents.map {
+            YuyuJson.encodeToJsonElement(AgentStatus.serializer(), it).str("limitsError")
+        })
+    }
+
 
     /** #1484. */
     @Test

@@ -28,6 +28,39 @@ import java.io.File
 import java.nio.file.Files
 
 class PushTest {
+    @Test
+    fun `subscription alerts are an optional per-computer boolean`() {
+        assertEquals(emptyMap<String, Any>(), NotificationChoices.parsePartial(jsonObj()))
+        for (enabled in listOf(true, false)) {
+            val choices = jsonObj("subscriptionExpiry" to enabled)
+            assertEquals(mapOf("subscriptionExpiry" to enabled), NotificationChoices.parsePartial(choices))
+        }
+        assertNull(NotificationChoices.parsePartial(jsonObj("subscriptionExpiry" to "false")))
+        assertNull(NotificationChoices.parsePartial(jsonObj("subscriptionExpiry" to 1)))
+        assertEquals(jsonObj("planLimits" to false), NotificationsUpdate(planLimits = false).toJson()["choices"])
+    }
+
+    @Test
+    fun `subscription notices route without a session and never show account addresses`() {
+        val host = Relay.hostId(ByteArray(32) { 3 })
+        fun alert(level: String, vararg extra: Pair<String, Any?>) = PushContent.fromJson(jsonObj(
+            "v" to 1, "host" to host, "hostName" to "Studio", "at" to 1000, "tag" to "one",
+            "kind" to "subscription-expiry", "key" to "opaque", "level" to level, *extra,
+        ))
+        assertNull(alert("other"))
+        val single = requireNotNull(alert("stopped", "agentId" to "claude-code",
+            "title" to "Private user@example.invalid", "body" to "user@example.invalid"))
+        val shown = requireNotNull(PushPresentation.from(single))
+        assertFalse("@" in shown.title + shown.body)
+        assertEquals("claude-code", PushNotice.fromUserInfo(shown.notice.toUserInfo())?.agentId)
+        assertNull(shown.notice.sessionId)
+        val merged = requireNotNull(alert("soon", "keys" to listOf("a", "b")))
+        val hidden = requireNotNull(PushPresentation.from(merged))
+        assertEquals("Subscription expiry", hidden.title)
+        assertEquals("A subscription needs your attention.", hidden.body)
+        assertNull(PushNotice.fromUserInfo(hidden.notice.toUserInfo())?.agentId)
+    }
+
 
     @Test
     fun `push-vectors 端到端加密信封、密钥派生、标签与请求签名标准向量全通过`() {
