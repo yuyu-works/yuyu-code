@@ -325,6 +325,52 @@ export async function fetchSshVault(rpc: SshVaultRpcCaller): Promise<SshVaultFul
   return parseSshVaultSnapshot(await rpc('sshVault.get', null));
 }
 
+// Keep the original discovery objects. The host rechecks configFile and resolves jumpAlias.
+export interface SshImportCandidate {
+  alias: string;
+  host: string;
+  port: number;
+  username: string;
+  jumpAlias?: string;
+  gitOnly?: boolean;
+  alreadyAdded?: boolean;
+}
+
+export type SshConfigDiscovery =
+  | { state: 'ok'; candidates: SshImportCandidate[]; nonAsciiHosts: string[] }
+  | { state: 'failed'; reason: string };
+
+export interface SshImportResult {
+  imported: Object[];
+  skipped: string[];
+}
+
+export async function discoverSshConfig(rpc: SshVaultRpcCaller): Promise<SshConfigDiscovery> {
+  const result = obj(await rpc('sshVault.discoverConfig', null));
+  if (result?.state === 'failed') return { state: 'failed', reason: str(result.reason) };
+  if (result?.state !== 'ok' || !Array.isArray(result.candidates)) throw new Error('Invalid SSH discovery');
+  const candidates = result.candidates as SshImportCandidate[];
+  for (const item of candidates) {
+    if (!item || typeof item.alias !== 'string' || typeof item.host !== 'string' ||
+      typeof item.username !== 'string' || !Number.isFinite(item.port)) throw new Error('Invalid SSH candidate');
+  }
+  return { state: 'ok', candidates, nonAsciiHosts: strArray(result.nonAsciiHosts) };
+}
+
+export async function importSshServers(
+  rpc: SshVaultRpcCaller,
+  candidates: SshImportCandidate[],
+): Promise<SshImportResult> {
+  const params: WireObject = { candidates };
+  const result = obj(await rpc('sshVault.importServers', params));
+  if (!result || !Array.isArray(result.imported) || !Array.isArray(result.skipped) ||
+    result.imported.length + result.skipped.length !== candidates.length ||
+    result.skipped.some((alias: string) => typeof alias !== 'string')) {
+    throw new Error('Invalid SSH import result');
+  }
+  return { imported: result.imported, skipped: result.skipped };
+}
+
 export async function setSshVaultEnabled(rpc: SshVaultRpcCaller, enabled: boolean): Promise<SshVaultFullSnapshot> {
   const params: WireObject = { enabled };
   return parseSshVaultSnapshot(await rpc('sshVault.setEnabled', params as Object));

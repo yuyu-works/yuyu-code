@@ -625,6 +625,7 @@ export class HostLink {
     if (message.type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
       this.requests.has(id)) throw new Error('Invalid host request');
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
+    if (message.method === 'sshVault.importServers' && !this.welcomed) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
       this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, wire: 0, sentOn: null, resolve, reject });
@@ -1178,6 +1179,8 @@ export class HostLink {
             if (previous !== link) previous.clearRawResponse(request.wire);
             request.sentOn = link;
             this.bindRawResponse(link, id, request);
+          } else if (request.message.method === 'sshVault.importServers') {
+            this.cancelRequest(id);
           } else {
             previous.clearRawResponse(request.wire);
             request.sentOn = null;
@@ -1953,6 +1956,10 @@ export class HostLink {
     if (this.connection !== link) return;
     this.retireDesktop();
     this.retireComputerLive();
+    // Only a new selection after rediscovery may submit an import, even on standby failover.
+    for (const [id, request] of this.requests) {
+      if (request.message.method === 'sshVault.importServers') this.cancelRequest(id);
+    }
     const wasLocalDisconnect = this.localDisconnect === link;
     if (wasLocalDisconnect) {
       this.localDisconnect = null;
