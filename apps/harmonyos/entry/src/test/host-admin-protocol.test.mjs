@@ -738,7 +738,14 @@ test('held plugin updates retain desktop review requirements', () => {
     held: { revision: 'next', updateToken: 'review' },
   });
   assert.equal(plugin.held.updateToken, 'review');
-  assert.equal(pluginUpdateNeedsComputer(plugin), true);
+  assert.equal(pluginUpdateNeedsComputer(plugin), false);
+  for (const held of [{ contents: {} }, { updateToken: 'review', contents: { name: 'Demo' } }]) {
+    assert.equal(pluginUpdateNeedsComputer(parseInstalledPlugin({ ...plugin, held })), true);
+  }
+  const wire = new LiveSessions('mac', 'Mac');
+  assert.deepEqual(wire.applyPluginUpdate('example', ' A+b/=').params,
+    { pluginId: 'example', updateToken: ' A+b/=' });
+  assert.deepEqual(wire.applyPluginUpdate('example').params, { pluginId: 'example' });
   const ordinary = { ...plugin, held: { revision: 'next', permissions: ['sessions.summary'] } };
   assert.equal(pluginUpdateNeedsComputer(ordinary), false);
   assert.equal(pluginUpdateNeedsComputer({ ...ordinary, source: { kind: 'github' } }), true);
@@ -763,7 +770,7 @@ test('the app lock allows listing plugins but refuses plugin changes and bulk up
   const wire = client.wire;
   assert.deepEqual((await client.call(wire.listPlugins())).installedPlugins, []);
   for (const request of [
-    wire.applyPluginUpdate('example'), wire.declinePluginUpdate('example'), wire.checkPluginUpdates(),
+    wire.applyPluginUpdate('example', 'review'), wire.applyPluginUpdate('example'), wire.declinePluginUpdate('example'), wire.checkPluginUpdates(),
     wire.rollBackPlugin('example'), wire.uninstallPlugin('example'), wire.setPluginEnabled('example', true),
     wire.setPluginSetting('example', 'option', true), wire.setPluginSecret('example', 'key', null),
     wire.request('plugins.install'), wire.request('plugins.reload'), wire.request('plugins.setToolAgents'),

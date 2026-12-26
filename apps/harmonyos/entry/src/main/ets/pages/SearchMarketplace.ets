@@ -1063,11 +1063,13 @@ export struct SearchMarketplace {
     if (list.length === 0 || this.updatingAll) return;
     this.updatingAll = true;
     const hId = this.effectiveHostId();
+    const shown = this.store.hostPlugins(hId);
     try {
       for (let i = 0; i < list.length; i++) {
         const it = list[i];
         if (it.kind === 'plugin') {
-          await this.store.applyHostPluginUpdate(hId, it.id);
+          const plugin = shown.find((p: InstalledYuyuPlugin): boolean => p.id === it.id);
+          if (plugin !== undefined) await this.store.applyHostPluginUpdate(hId, plugin);
         } else if (it.kind === 'skill') {
           await this.store.reloadKeptSkill(hId, it.id);
         }

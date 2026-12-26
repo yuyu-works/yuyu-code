@@ -191,7 +191,7 @@ export struct MarketplacePluginPage {
     if (this.busyAction) return;
     this.busyAction = true;
     try {
-      await this.store.applyHostPluginUpdate(this.hostId, p.id);
+      await this.store.applyHostPluginUpdate(this.hostId, p);
       this.onChanged();
       this.store.showToast(this.ms().installedUpdatedToast);
     } catch (err) {
@@ -570,7 +570,9 @@ export struct MarketplacePluginPage {
       } else if (this.currentPlugin() !== null) {
         Scroll() {
           Column({ space: 16 }) {
-            this.PluginDetailBody(this.currentPlugin() as InstalledYuyuPlugin);
+            ForEach([this.currentPlugin() as InstalledYuyuPlugin], (plugin: InstalledYuyuPlugin) => {
+              this.PluginDetailBody(plugin);
+            }, (plugin: InstalledYuyuPlugin): string => `${plugin.id}:${plugin.held?.revision ?? ''}:${plugin.held?.updateToken ?? ''}:${pluginUpdateNeedsComputer(plugin)}`);
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 4, bottom: 32 + this.bottomInset });

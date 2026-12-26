@@ -1,6 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
-import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
+import { yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   AGENT_INBOX_DEFAULT_LATER_MS,
@@ -14011,13 +14011,24 @@ export class AppStore implements BotGrantLabelStore {
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }
 
-  async applyHostPluginUpdate(hostId: string, pluginId: string): Promise<void> {
+  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin): Promise<void> {
     const client = this.requireHostClient(hostId);
-    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === pluginId);
-    if (plugin !== undefined && pluginUpdateNeedsComputer(plugin)) {
+    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === shown.id);
+    if (plugin === undefined || plugin.held?.revision !== shown.held?.revision ||
+      plugin.held?.updateToken !== shown.held?.updateToken) {
+      throw new Error(yuyuPluginUpdateChanged(this.effectiveAppLanguage()));
+    }
+    if (pluginUpdateNeedsComputer(shown) || pluginUpdateNeedsComputer(plugin)) {
       throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
     }
-    await client.call(client.wire.applyPluginUpdate(pluginId));
+    try {
+      await client.call(client.wire.applyPluginUpdate(shown.id, shown.held?.updateToken));
+    } catch (error) {
+      if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'restricted')) {
+        await this.refreshHostPlugins(hostId).catch((): void => {});
+      }
+      throw error;
+    }
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }
 

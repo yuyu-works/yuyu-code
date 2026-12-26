@@ -972,6 +972,7 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
     version: optStr(heldObj.version),
     revision: str(heldObj.revision),
     updateToken: optStr(heldObj.updateToken),
+    hasContents: heldObj.contents !== undefined,
     hasServerChanges: Array.isArray(heldObj.servers) && heldObj.servers.length > 0,
     script: bool(heldObj.script, false),
     permissions: strArray(heldObj.permissions),

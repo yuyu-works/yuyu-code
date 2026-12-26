@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
@@ -24,7 +25,7 @@ afterEach(async () => {
 });
 
 const parts = {
-  ...kit, ...serverCopy, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
+  ...kit, ...serverCopy, ...marketText, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
   AppStorage: { setOrCreate: (_, toast) => told.push(toast.message), get: () => undefined },
   pasteboard: { getSystemPasteboard: () => ({ setData: async () => {} }), createData: () => ({}) },
 };
@@ -69,20 +70,21 @@ const ASKING = update({ kind: 'ready', version: '1.1.0' }, {
 
 /** A phone paired with one computer, which refuses with an error, or with `refusal` as its answer. */
 async function paired(status = READY) {
-  const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords });
-  const mac = { store, asked: [], refuse: undefined };
+  const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText });
+  const mac = { store, asked: [], refuse: undefined, plugin, applied: [] };
   const answers = {
-    'plugins.list': () => [plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
+    'plugins.list': () => [mac.plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
     'sharing.refresh': () => sharing, 'sharing.remove': () => ({ ...sharing, cloudflare: null }),
     'sharing.unpublish': () => ({ status: { ...sharing, published: [] } }),
     'sharing.openLink': () => ({ url: 'https://example.com/once' }),
     'updates.dismiss': () => null,
   };
   const client = new HostSessions('h1', 'Mac', async (raw) => {
-    const { id, method } = JSON.parse(raw);
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'plugins.applyUpdate') mac.applied.push(params);
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
-    if (mac.refuse === undefined) {
+    if (mac.refuse === undefined || method === 'plugins.list') {
       const answer = answers[method] ?? (method.startsWith('updates.') ? () => status : () => plugin);
       return reply({ type: 'response', result: answer() });
     }
@@ -120,6 +122,33 @@ async function plugins(mac) {
   page.secretDrafts = { 'p1:token': 'abc' };
   return page;
 }
+
+test('plugin approval sends the displayed token once and rereads a changed update', async () => {
+  const mac = await paired();
+  const offer = (token) => ({ ...plugin, held: { ...plugin.held, updateToken: token } });
+  mac.plugin = offer('first');
+  const page = await plugins(mac);
+  const approve = () => controls(page).find((control) => control.label === copy.pluginsApplyUpdate);
+  const original = approve();
+  assert.ok(original);
+  mac.asked.length = 0;
+  mac.plugin = offer('second');
+  mac.refuse = { code: 'conflict', message: 'Review again' };
+  original.press();
+  await settled();
+  assert.deepEqual(mac.asked, ['plugins.applyUpdate', 'plugins.list']);
+  assert.deepEqual(mac.applied, [{ pluginId: 'p1', updateToken: 'first' }]);
+  assert.equal(mac.store.hostPlugins('h1')[0].held.updateToken, 'second');
+  original.press();
+  await settled();
+  assert.equal(mac.applied.length, 1);
+  await press(page, copy.pluginsApplyUpdate);
+  assert.deepEqual(mac.applied[1], { pluginId: 'p1', updateToken: 'second' });
+  mac.plugin = { ...plugin, held: { ...plugin.held, contents: plugin.contents } };
+  await mac.store.refreshHostPlugins('h1');
+  assert.equal(approve(), undefined);
+  assert.ok(textOn(page).includes(marketText.yuyuPluginUpdateOnComputer('en')));
+});
 
 for (const [name, method, act] of [
   ['updates', 'applyUpdate', (page) => press(page, copy.pluginsApplyUpdate)],
