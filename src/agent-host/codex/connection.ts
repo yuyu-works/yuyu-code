@@ -2327,15 +2327,18 @@ export class CodexConnection implements AgentConnection {
     const { entries } = await this.readHistory(sessionId, true, thread.historyMode === 'legacy')
     const mapper = this.makeMapper(sessionId, { codexHome: this.codexHome, cwd })
     const home = this.effectiveCodexHome()
+    const prompted = new Set<string>()
     await paced(entries, ({ item, turnId }) => {
       const apply = (value: ThreadItem): void => {
         const output = mapper.replay(value, target.context(), sessionId)
-        // Live prompts record the turn id. The mapper also keeps the native item id.
-        if (turnId && item.type === 'userMessage') {
+        // Only the opening prompt can rewind this turn. Count even prompts mapped to cards.
+        if (item.type === 'userMessage') {
+          const opening = turnId && !prompted.has(turnId)
+          if (turnId) prompted.add(turnId)
           for (const patch of output.patches) {
-            if (patch.op === 'entry.add' && patch.entry.kind === 'user') {
-              patch.entry.agentRef = turnId
-            }
+            if (patch.op !== 'entry.add' || patch.entry.kind !== 'user') continue
+            if (opening) patch.entry.agentRef = turnId
+            else patch.entry.steered = true
           }
         }
         target.apply(output)
