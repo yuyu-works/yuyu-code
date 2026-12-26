@@ -90,20 +90,26 @@ export function withSyncedSource(value: unknown): unknown {
 export function forUpload(
   record: CollectionItemRecord,
 ): Pick<CollectionItemRecord, 'value' | 'checksum'> {
-  if (record.domain !== 'plugins' || !record.itemId.startsWith('github:')) return record
-  const item = record.value as { source?: { kind?: string; url?: unknown } } | null
+  if (record.domain !== 'plugins') return record
+  const value = withOriginalSource(record.itemId, record.value)
+  return value === record.value ? record : { value, checksum: computeSyncChecksum(value) }
+}
+
+// Compare older approvals and send updates using the exact URL paired with this key.
+export function withOriginalSource(id: string, value: unknown): unknown {
+  if (!id.startsWith('github:')) return value
+  const item = value as { source?: { kind?: string; url?: unknown } } | null
   const source = item?.source
-  if (source?.kind !== 'github' || typeof source.url !== 'string') return record
-  const url = record.itemId.slice('github:'.length)
+  if (source?.kind !== 'github' || typeof source.url !== 'string') return value
+  const url = id.slice('github:'.length)
   if (
     url === source.url ||
     sanitizeUrlSecrets(url).url !== url ||
     syncedGithubSource(url) !== source.url
   ) {
-    return record
+    return value
   }
-  const value = { ...item, source: { ...source, url } }
-  return { value, checksum: computeSyncChecksum(value) }
+  return { ...item, source: { ...source, url } }
 }
 
 /** Normalize the saved baseline too, without marking an unsent local edit as synced. */
