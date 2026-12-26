@@ -2659,6 +2659,11 @@ export class SessionManager {
     return null
   }
 
+  /** Whether `sessionId` is a subagent session (`origin === 'subagent'`). */
+  isSubagent(sessionId: string): boolean {
+    return (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.origin === 'subagent'
+  }
+
   /** Whether the agent's session `id` is a subagent of a session attached through `connection`. */
   isSubagentCall(connection: object, id: string): boolean {
     for (const live of this.live.values()) {

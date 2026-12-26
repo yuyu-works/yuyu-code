@@ -503,6 +503,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   memory?: MemoryToolsDeps
   /** Whether the agent's session `id` is a subagent that runs under a session of its own. */
   subagentCall?(process: AgentProcess, id: string): boolean
+  /** Whether Kettu's own `sessionId` is a subagent session (`origin === 'subagent'`). */
+  isSubagent?(sessionId: string): boolean
   /** The mobile devices behind the `device_*` tools; without them every call fails. */
   devices?: Omit<DeviceToolDeps, 'sessionOf' | 'projectOf'>
   /** The terminal host behind the `terminal_*` tools; without it every call fails. */
@@ -1767,6 +1769,16 @@ export class ArtifactService {
     return true
   }
 
+  /**
+   * Whether `sessionId` is a subagent session (`origin === 'subagent'`), including in hosts where
+   * `sessions.info()` intentionally hides subagents and returns `null`.
+   */
+  private isSubagentSession(sessionId: string): boolean {
+    if (this.deps.isSubagent?.(sessionId) === true) return true
+    const owner = this.deps.browserSession?.(sessionId)
+    return owner !== null && owner !== undefined && owner !== sessionId
+  }
+
   /** Resolves the caller session's role and flags for role-scoped MCP tool exposure. */
   private sessionRoleOf(sessionId: string | null): {
     origin: ToolSessionOrigin | null
@@ -2009,6 +2021,7 @@ export class ArtifactService {
     plan: boolean,
     skills: boolean,
     geminiSchema = false,
+    promptSessionId?: string,
   ): McpServer[] {
     const mode = normalizeSuggestMode(suggests)
     grant.gateway = listing === 'core'
@@ -2038,7 +2051,13 @@ export class ArtifactService {
     return entry(
       serverUrl,
       grant.token,
-      this.guidePrompt(skills, listing, mode, effectivePlan, grantSessionId ?? undefined),
+      this.guidePrompt(
+        skills,
+        listing,
+        mode,
+        effectivePlan,
+        promptSessionId ?? grantSessionId ?? undefined,
+      ),
       effectivePlan,
       mode,
       hasTieredHeld,
@@ -2174,7 +2193,7 @@ export class ArtifactService {
     const url = this.url
     if (!url) return []
     const grant = this.folderGrant(process, folder, sessionId, true)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
+    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema, sessionId)
   }
 
   private folderGrant(
@@ -3230,18 +3249,24 @@ export class ArtifactService {
   private mcpServer(sdk: Sdk, grant: Grant): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
     const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
+    const role = this.sessionRoleOf(grantSessionId)
     const flags = this.guideFlagsFor(grantSessionId)
     const effectivePlan = grant.plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
-    const sessionScopeNote = sessionRoleRestrictionNote(this.sessionRoleOf(grantSessionId))
+    const sessionScopeNote = sessionRoleRestrictionNote(role)
     const hasTieredHeld =
       grant.tiered &&
       this.allTools(grant).some((tool) => this.heldBack(grant, tool.name, grantSessionId))
+    const receivesGuide =
+      grantSessionId !== null &&
+      role.origin !== 'subagent' &&
+      !this.isSubagentSession(grantSessionId)
     const instructions = this.noBuiltins(this.allTools(grant))
       ? undefined
       : serviceInstructions(flags, effectivePlan, {
           skills: grant.skills,
           tiered: hasTieredHeld && !grant.lean, // yuyu: whose guide says it
           sessionScopeNote,
+          toolPreference: !receivesGuide,
         })
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: PRODUCT_NAME, version: this.deps.appVersion },

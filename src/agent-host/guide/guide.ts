@@ -398,6 +398,11 @@ export interface InstructionsFor {
   tiered?: boolean
   /** Role-specific explanation when session dispatch tools are intentionally omitted. */
   sessionScopeNote?: string | null
+  /**
+   * Include the general tool-preference rule in MCP server instructions (defaults to true).
+   * Set false when the session already receives `guidePrompt`, which states the same rule.
+   */
+  toolPreference?: boolean
 }
 
 /**
@@ -409,7 +414,12 @@ export interface InstructionsFor {
 export function serviceInstructions(
   flags: GuideFlags,
   plan = true,
-  { skills = false, tiered = false, sessionScopeNote = null }: InstructionsFor = {},
+  {
+    skills = false,
+    tiered = false,
+    sessionScopeNote = null,
+    toolPreference = true,
+  }: InstructionsFor = {},
 ): string {
   const browserOn = isGuideGroupEnabled('browser', flags)
   const devicesOn = isGuideGroupEnabled('devices', flags)
@@ -452,12 +462,13 @@ export function serviceInstructions(
     (computerOn ? " Use the user's desktop apps only when they ask." : '') +
     passwordRule
   const artifacts = hasTool('create_artifact')
-    ? 'Artifacts: use create_artifact unasked for reports, comparisons, drafts, prototypes, docs or ' +
-      'slides instead of long replies; never for project files.'
+    ? 'Artifacts: show reports, option comparisons, design drafts, prototypes, documents or slide ' +
+      'decks with create_artifact rather than a long reply, without being asked; never for project files.'
     : 'Artifacts: inspect or update existing Kettu artifacts with the available artifact tools.'
   const problems =
-    `Problems: ${REPORT_TOOL} drafts a Kettu bug report (only for Kettu itself, never project bugs, ` +
-    'provider limits or your own mistakes); the user sends it.'
+    `Problems: ${REPORT_TOOL} drafts a report for the Kettu team, only for problems with Kettu ` +
+    "itself, never for bugs in the user's project, your model provider's limits or your own " +
+    'mistakes; the user sends it.'
   const fileAccess =
     flags.fileAccess !== false
       ? [
@@ -508,15 +519,15 @@ export function serviceInstructions(
     const tabsOn = hasTool('browser_tabs')
     const tail =
       navOn && tabsOn
-        ? ' Reuse active tab with browser_navigate, keep user-facing tabs open, close temporary tabs with browser_tabs (action: "close").'
+        ? ' Reuse your active tab with browser_navigate, keep user-facing tabs open, and close temporary verification tabs with browser_tabs (action: "close").'
         : navOn
-          ? ' Reuse active tab with browser_navigate, keep user-facing tabs open.'
+          ? ' Reuse your active tab with browser_navigate and keep user-facing tabs open.'
           : tabsOn
-            ? ' Keep user-facing tabs open, close temporary tabs with browser_tabs (action: "close").'
+            ? ' Keep user-facing tabs open, and close temporary verification tabs with browser_tabs (action: "close").'
             : ''
     return (
-      'Browser: browser_* checks web apps, dev servers or pages visibly' +
-      `${navOn ? '; use on demand for visible UI or interaction changes, deferring to AGENTS.md or user preferences' : ''}.${tail}${topicSuffix('browser')}`
+      "Browser: browser_* opens and checks web apps, local dev servers or requested pages in Kettu's " +
+      `visible browser${navOn ? '; use on demand for visible UI or interaction changes, deferring to AGENTS.md or user preferences' : ''}.${tail}${topicSuffix('browser')}`
     )
   }
   const terminalLine = (): string => {
@@ -527,8 +538,9 @@ export function serviceInstructions(
       ? ', and close temporary ones with terminal_stop close: true'
       : ''
     return (
-      'Terminals: terminal_run runs servers, watchers, long/password commands visibly (shell for ' +
-      `one-shots; reuse idle terminals, keep user-facing ones open${stopHint}).${topicSuffix('terminals')}`
+      'Terminals: terminal_run runs servers, watchers, long or password commands visibly (use your ' +
+      'own shell tool for one-shot commands; reuse idle terminals instead of opening new tabs, ' +
+      `keep user-facing terminals open${stopHint}).${topicSuffix('terminals')}`
     )
   }
   const workflowLine = (): string => {
@@ -548,7 +560,7 @@ export function serviceInstructions(
     hasGuideTopics
       ? `${rules} ${GUIDE_TOOL} explains each part by topic; read the topic before you first use a part.`
       : rules,
-    TOOL_PREFERENCE,
+    ...(toolPreference ? [TOOL_PREFERENCE] : []),
     ...fileAccess,
     'Even in Full access Kettu asks before: publishing or removing a listing, deleting a Bot or ' +
       'Routine, sensitive settings, approving a workflow, repo MCP/hooks, production or risky SSH.',
