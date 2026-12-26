@@ -5,6 +5,7 @@ import {
   type RemoteDesktopKeyTracker,
   type RemoteDesktopModifierFlagsLike,
 } from '@shared/remote-desktop'
+import { wheelNotches } from '@renderer/app/wheel-zoom'
 
 const WHEEL_IDLE = 200
 const ZOOM_IDLE = 150
@@ -24,11 +25,11 @@ interface WheelSession extends WheelPlatforms {
   send(event: RemoteDesktopInputEvent): void
 }
 
-type Turn = 'scroll' | 'pinch' | 'steps'
+type Turn = 'scroll' | 'ctrl' | 'cmd' | 'pinch' | 'steps' | 'ctrlZoom'
 
 /** A turn belongs to one canvas and one kind of input, even across a modifier change mid-frame. */
 export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSession) {
-  const { remote, send, keys } = session
+  const { local, remote, send, keys } = session
   let physicalCtrl = false
   let turn: Turn | null = null
   let borrowed: 'ControlLeft' | 'MetaLeft' | null = null
@@ -39,19 +40,22 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
   let idle: ReturnType<typeof setTimeout> | undefined
 
   function zooming(): boolean {
-    return turn === 'pinch'
+    return turn === 'pinch' || turn === 'ctrlZoom'
   }
 
   function pressModifier(): void {
-    if (borrowed || turn !== 'steps' || keys.has('ControlLeft') || keys.has('ControlRight')) return
-    borrowed = 'ControlLeft'
+    if (borrowed || turn === 'scroll') return
+    const code = turn === 'cmd' && remote !== 'win32' ? 'Meta' : 'Control'
+    if (keys.has(`${code}Left`) || keys.has(`${code}Right`)) return
+    borrowed = code === 'Control' ? 'ControlLeft' : 'MetaLeft'
+    // No DOM modifier flags: a borrowed Ctrl may come from Cmd or a pinch with no Ctrl held.
     send({ kind: 'key', action: 'down', code: borrowed })
   }
 
   function flush(): void {
     frame = undefined
     if (zooming()) {
-      const amount = Math.expm1(-dy / 100)
+      const amount = turn === 'pinch' ? Math.expm1(-dy / 100) : dy
       dy = 0
       if (amount) send({ kind: 'zoom', phase: 'change', amount: Math.max(-0.9, Math.min(9, amount)), ...point })
       return
@@ -90,6 +94,11 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
       if (session.canZoom()) return 'pinch'
       return remote === 'win32' ? 'steps' : null
     }
+    if (event.ctrlKey) {
+      if (local === 'win32' && remote === 'darwin' && session.canZoom()) return 'ctrlZoom'
+      return 'ctrl'
+    }
+    if (local === 'darwin' && event.metaKey) return 'cmd'
     return 'scroll'
   }
 
@@ -108,8 +117,17 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
     const first = turn === null
     turn = next
     if (first && zooming()) send({ kind: 'zoom', phase: 'begin', amount: 0, ...point })
-    if (turn === 'scroll') dx += event.deltaX
-    dy += event.deltaY
+    const notches = turn === 'ctrlZoom'
+      ? wheelNotches((event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY ?? 0, session.zoom())
+      : 0
+    if (turn === 'ctrlZoom') {
+      dy -= notches ? Math.sign(event.deltaY) * notches / 10 : event.deltaY / 1000
+    } else if (turn === 'steps' || turn === 'pinch') {
+      dy += event.deltaY
+    } else {
+      dx += event.deltaX
+      dy += event.deltaY
+    }
     if (frame === undefined) frame = requestAnimationFrame(flush)
     clearTimeout(idle)
     idle = setTimeout(finish, zooming() ? ZOOM_IDLE : WHEEL_IDLE)
@@ -117,6 +135,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
 
   function modifier(event: KeyboardEvent | PointerEvent): void {
     physicalCtrl = event.ctrlKey
+    if ((turn === 'cmd' && !event.metaKey) || ((turn === 'ctrl' || turn === 'ctrlZoom') && !physicalCtrl)) finish()
   }
   function blur(): void {
     physicalCtrl = false

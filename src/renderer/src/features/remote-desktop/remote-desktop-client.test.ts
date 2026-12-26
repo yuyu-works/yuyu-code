@@ -2104,6 +2104,89 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     ])
   })
 
+  const command = { ...ctrl, ctrlKey: false, metaKey: true }
+  const physicalCtrl = () => window.dispatchEvent(Object.assign(new Event('keydown'), ctrl))
+
+  it('uses zoom for physical Windows Ctrl-wheel on a Mac that announced it', () => {
+    const t = cursorSession()
+    t.ready(['input.zoom'])
+    const wheel = wheelCanvas('win32', 'darwin')
+    physicalCtrl()
+    wheel(-100, { ...ctrl, wheelDeltaY: 120 })
+    frame()
+    wheel(100, { ...ctrl, wheelDeltaY: -120 })
+    vi.advanceTimersByTime(150)
+    expect(t.inputs()).toMatchObject([
+      { kind: 'zoom', phase: 'begin' },
+      { kind: 'zoom', phase: 'change', amount: 0.1 },
+      { kind: 'zoom', phase: 'change', amount: -0.1 },
+      { kind: 'zoom', phase: 'end' },
+    ])
+  })
+
+  it.each([
+    ['darwin', 'darwin', command, 'MetaLeft'],
+    ['darwin', 'darwin', ctrl, 'ControlLeft'],
+    ['darwin', 'win32', command, 'ControlLeft'],
+    ['win32', 'darwin', ctrl, 'ControlLeft'],
+  ] as const)('holds a single modifier from %s to %s across frames', (local, remote, flags, code) => {
+    const t = cursorSession()
+    const wheel = wheelCanvas(local, remote)
+    if (flags.ctrlKey) physicalCtrl()
+    wheel(5, flags)
+    frame()
+    wheel(10, flags)
+    vi.advanceTimersByTime(199)
+    expect(t.inputs()).toMatchObject([
+      { kind: 'key', action: 'down', code },
+      { kind: 'wheel', deltaY: 5 },
+      { kind: 'wheel', deltaY: 10 },
+    ])
+    vi.advanceTimersByTime(1)
+    expect(t.inputs().at(-1)).toMatchObject({ kind: 'key', action: 'up', code })
+  })
+
+  it.each(['blur', 'view', 'display', 'disconnect', 'click', 'key', 'flags', 'keyup'])(
+    'releases a borrowed modifier before %s and never releases it twice',
+    async (end) => {
+      const t = cursorSession()
+      const wheel = wheelCanvas('darwin', 'win32')
+      wheel(5, command)
+      frame()
+      if (end === 'blur') window.dispatchEvent(new Event('blur'))
+      if (end === 'view') await toggleRemoteDesktopReadOnly('pointer')
+      if (end === 'display') await selectRemoteDesktopDisplay('pointer', 1)
+      if (end === 'disconnect') disconnectRemoteDesktopSession('pointer')
+      if (end === 'click') sendRemoteDesktopInput('pointer', { kind: 'mouseButton', button: 'left', action: 'down' })
+      if (end === 'key') sendRemoteDesktopKeyEvent('pointer', 'down', { ...command, code: 'KeyC' })
+      if (end === 'flags') wheel(10)
+      if (end === 'keyup') window.dispatchEvent(new Event('keyup'))
+      expect(t.inputs()[2]).toMatchObject({ kind: 'key', action: 'up', code: 'ControlLeft' })
+      vi.advanceTimersByTime(500)
+      expect(t.inputs().filter((e) => e.kind === 'key' && e.action === 'up')).toHaveLength(1)
+    },
+  )
+
+  it('leaves captured Ctrl held and never borrows Windows or Alt', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas('win32', 'win32')
+    physicalCtrl()
+    const key = { ...ctrl, code: 'ControlRight' }
+    sendRemoteDesktopKeyEvent('pointer', 'down', key, { captureShortcuts: true })
+    wheel(5, ctrl)
+    vi.advanceTimersByTime(201)
+    expect(t.inputs()).toHaveLength(2)
+    sendRemoteDesktopKeyEvent('pointer', 'up', { ...key, ctrlKey: false })
+    wheel(8, { metaKey: true, altKey: true })
+    vi.advanceTimersByTime(201)
+    expect(t.inputs()).toMatchObject([
+      { kind: 'key', code: 'ControlRight', action: 'down' },
+      { kind: 'wheel', deltaY: 5 },
+      { kind: 'key', code: 'ControlRight', action: 'up' },
+      { kind: 'wheel', deltaY: 8 },
+    ])
+  })
+
   it('captures the pointer before waiting for the mouse click count', () => {
     const presses = new RemoteDesktopMousePresses()
     const setPointerCapture = vi.fn()
