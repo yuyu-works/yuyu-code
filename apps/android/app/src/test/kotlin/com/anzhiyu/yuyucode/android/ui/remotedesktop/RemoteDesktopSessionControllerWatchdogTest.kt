@@ -292,7 +292,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
             )
             runCurrent()
 
-            // Drop 1s before the 15s watchdog deadline; the 1.5s P2P reconnect backoff crosses 15s.
+            // Drop a second before the original watchdog deadline.
             advanceTimeBy(14_000L)
             runCurrent()
             assertEquals(RemoteDesktopSessionUiState.Phase.Live, harness.controller.uiState.value.phase)
@@ -306,21 +306,21 @@ class RemoteDesktopSessionControllerWatchdogTest {
             )
             runCurrent()
             assertEquals(
-                RemoteDesktopSessionUiState.Phase.ReconnectingP2p,
+                RemoteDesktopSessionUiState.Phase.Reconnecting,
                 harness.controller.uiState.value.phase,
             )
-            assertEquals(1, harness.openedParams.size)
+            assertEquals(2, harness.openedParams.size)
 
-            // Cross the original 15s first-frame deadline while backoff is still pending.
+            // Cross the original 15s first-frame deadline after the immediate retry.
             advanceTimeBy(1_000L)
             runCurrent()
             assertEquals(
-                RemoteDesktopSessionUiState.Phase.ReconnectingP2p,
+                RemoteDesktopSessionUiState.Phase.Reconnecting,
                 harness.controller.uiState.value.phase,
             )
-            assertEquals(1, harness.openedParams.size)
+            assertEquals(2, harness.openedParams.size)
 
-            // Backoff finishes at +1.5s and opens a fresh binary session with bypassP2pBackoff=true.
+            // The previous timer must never start another attempt.
             advanceTimeBy(500L)
             runCurrent()
             assertEquals(2, harness.openedParams.size)
