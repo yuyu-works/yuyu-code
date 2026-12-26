@@ -171,6 +171,8 @@ internal fun cardHomeRows(
                 waiting = if (summary != null || session?.isWaitingUser == true) 1 else 0, request = summary,
             )
         }
+        // A pinned chat is a shortcut. Its Bot still needs the main chat first and the same count as its page.
+        rows.filter { it.node.pinnedAt != null }.forEach { pinned.add(it.copy(key = "pinned:${it.key}")) }
         CardHomeSection(
             "card-bot:${item.key}", item.host, rows, bot = item,
             dispatched = dispatch.byBot[item.key].orEmpty().sortedByDescending { it.node.updatedAt },

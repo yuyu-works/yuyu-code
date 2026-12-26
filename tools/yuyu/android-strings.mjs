@@ -1150,6 +1150,7 @@ function brandTable(source) {
     if (chinese.delete(key)) changed++
   }
   for (const [key, en, zh] of [
+    ['Release to archive', 'Release to archive', '松手归档'],
     ['Active only (Home)', 'Active only', '只看有动静的'],
     ['Waiting for approval (Home)', 'Waiting for approval', '等你批准'],
     ['Failed (Home)', 'Failed', '出错了'],

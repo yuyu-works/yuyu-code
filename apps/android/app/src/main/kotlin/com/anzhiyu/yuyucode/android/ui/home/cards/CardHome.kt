@@ -59,6 +59,8 @@ internal class CardHomeState(
     val nowMs: Long,
     val expanded: Map<String, Boolean>,
     val lists: Map<String, CardList>,
+    val opened: MutableState<String?>,
+    val motion: CardHomeMotion,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -98,7 +100,11 @@ internal fun CardHome(
     val expanded = resolveHomeTreeExpanded(
         rows.projects.map { HomeTreeProjectMeta(it.key, it.rows.isEmpty(), it.running + it.waiting > 0) }, folds,
     )
-    val state = CardHomeState(app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections))
+    val opened = remember(grouped) { mutableStateOf<String?>(null) }
+    LaunchedEffect(listState, opened) {
+        snapshotFlow { listState.isScrollInProgress }.collect { if (it) opened.value = null }
+    }
+    val state = CardHomeState(app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections), opened, rememberCardMotion(listState))
     val groups = snapshot.groups.distinctBy { it.id }
     val foldKeys = sections.map { it.key } + if (grouped) groups.map { homeHostFoldKey(it.id) }
         else listOf(HOME_BOTS_FOLD_KEY, "card-projects")
@@ -166,7 +172,7 @@ internal fun CardHome(
             val visual = host?.effectiveLinkVisual(nowMs)
             val open = folds[key] != false
             val offline = visual == HostLinkVisual.Failed || visual == HostLinkVisual.Offline
-            val ownPins = pinned.filter { !botList && (group == null || it.node.host.id == group.id) }
+            val ownPins = pinned.filter { it.chat == null && !botList && (group == null || it.node.host.id == group.id) }
             stickyHeader(key = key) {
                 var options by remember { mutableStateOf(false) }
                 Box(Modifier.fillMaxWidth().background(Palette.colors.desk).padding(horizontal = 12.dp)) {

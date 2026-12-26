@@ -69,7 +69,7 @@ internal fun rememberCardLists(sections: List<CardHomeSection>): Map<String, Car
     return lists
 }
 
-internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeState) {
+internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeState, reveal: CardReveal?) {
     val list = state.lists.getValue(section.key)
     val plan = list.plan
     val shortKey = "card-short:${section.key}"
@@ -77,11 +77,22 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
     val visible = if (short) plan.short.orEmpty() else plan.full
     val stack = if (short) plan.shortStack else plan.fullStack
     val toggle: (() -> Unit)? = if (plan.canShorten) ({
-        state.app.setHomeFolds(mapOf(section.key to true, shortKey to !short))
+        state.motion.change(section.key, opening = short, visibleCount = visible.size) {
+            state.app.setHomeFolds(mapOf(section.key to true, shortKey to !short))
+        }
     }) else null
-    visible.forEach { cardRow(list.byKey.getValue(it), state) }
+    val lengthOnly = reveal?.lengthOnly == true
+    val rows = if (lengthOnly) plan.full else visible
+    val fixed = if (lengthOnly) plan.short.orEmpty() else emptyList()
+    val moving = rows.size - fixed.size
+    var position = 0
+    rows.forEach { key ->
+        val clip = if (reveal == null || key in fixed) Modifier else reveal.row(position++, moving)
+        cardRow(list.byKey.getValue(key), state, reveal = clip)
+    }
+    val tailClip = if (reveal != null && !lengthOnly) reveal.row(0, 1, tail = true) else Modifier
     if (stack != null || section.dispatched.isNotEmpty()) {
-        item("stack:${section.key}", contentType = "stack") {
+        item("tail:${section.key}", contentType = "tail") {
             val bot = section.bot
             val project = section.project
             val title = when {
@@ -100,12 +111,12 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
                     }
                 },
                 shortened = short, onToggle = toggle,
-                modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp),
+                modifier = cardPlacement(state).then(tailClip).padding(horizontal = 12.dp).padding(bottom = 12.dp),
             )
         }
     } else if (toggle != null) {
-        item("shorten:${section.key}", contentType = "shorten") {
-            Box(Modifier.padding(horizontal = 12.dp)) { HomeShortenRow(toggle) }
+        item("tail:${section.key}", contentType = "tail") {
+            Box(cardPlacement(state).then(tailClip).padding(horizontal = 12.dp)) { HomeShortenRow(toggle) }
         }
     }
 }

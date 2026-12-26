@@ -21,7 +21,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -38,16 +37,18 @@ internal fun CardHomeSession(
 ) {
     val node = row.node
     val subtitle = listOfNotNull(
-        row.subtitle(state.nowMs), row.project?.displayName?.takeIf { pinned },
+        row.subtitle(state.nowMs), (row.project?.displayName ?: row.bot?.bot?.name)?.takeIf { pinned },
         node.hostState.name.takeUnless { state.grouped },
     ).joinToString(" · ")
-    CardSessionTree(
-        node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
-        onOpen = { state.actions.navigate(row.route) },
-        onSession = { state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, it))) },
-        modifier = modifier, channel = row.channel, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
-        batch = row.batch.isNotEmpty(), nowMs = state.nowMs,
-    )
+    CardHomeControls(row, state, modifier) { onOpen, onLongClick ->
+        CardSessionTree(
+            node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
+            onOpen = onOpen, onLongClick = onLongClick,
+            onSession = { state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, it))) },
+            channel = row.channel, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
+            batch = row.batch.isNotEmpty(), nowMs = state.nowMs,
+        )
+    }
 }
 
 @Composable

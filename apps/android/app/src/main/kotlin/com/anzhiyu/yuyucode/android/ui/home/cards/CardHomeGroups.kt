@@ -49,13 +49,14 @@ internal fun LazyListScope.cardSections(sections: List<CardHomeSection>, state: 
         val joinBottom = !expanded && section.project != null && below?.project != null && !open(below)
         val bucket = section.bucket()
         item(section.key, contentType = if (section.bot != null) "bot" else "folder") {
-            Box(Modifier.padding(horizontal = 12.dp).padding(bottom = if (expanded || joinBottom) 0.dp else 8.dp)) {
+            Box(cardPlacement(state).padding(horizontal = 12.dp).padding(bottom = if (expanded || joinBottom) 0.dp else 8.dp)) {
                 SectionHeading(
                     section, state, expanded, joinTop, joinBottom, "$parent:$bucket", keys.getValue(bucket),
                 )
             }
         }
-        if (expanded) cardList(section, state)
+        val reveal = state.motion.reveal?.takeIf { it.key == section.key }
+        if (expanded || reveal != null) cardList(section, state, reveal)
     }
 }
 
@@ -77,7 +78,9 @@ private fun SectionHeading(
     val hostName = (bot?.hostState ?: project?.hostState)?.name?.takeUnless { state.grouped }
     var menu by remember(section.key) { mutableStateOf(false) }
     val toggle = {
-        if (section.rows.isNotEmpty()) state.app.setHomeFold(section.key, !expanded)
+        if (section.rows.isNotEmpty()) state.motion.change(section.key, !expanded) {
+            state.app.setHomeFold(section.key, !expanded)
+        }
         else if (project != null) actions.openProject(project)
         else if (bot != null) actions.navigate(AppRoute.BotPage(host.id, bot.bot.id))
         Unit
@@ -157,8 +160,8 @@ private fun SectionHeading(
     }
 }
 
-internal fun LazyListScope.cardRow(row: CardHomeRow, state: CardHomeState, pinned: Boolean = false) {
+internal fun LazyListScope.cardRow(row: CardHomeRow, state: CardHomeState, pinned: Boolean = false, reveal: Modifier = Modifier) {
     item(row.key, contentType = "session") {
-        CardHomeSession(row, state, pinned, Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp))
+        CardHomeSession(row, state, pinned, cardPlacement(state).then(reveal).padding(horizontal = 12.dp).padding(bottom = 8.dp))
     }
 }
