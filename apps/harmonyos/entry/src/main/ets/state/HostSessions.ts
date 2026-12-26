@@ -160,7 +160,7 @@ export class HostSessions {
     if (this.probeId !== undefined) this.cancelRequest(this.probeId);
   }
 
-  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: (resending?: boolean) => boolean,
+  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
     mode?: 'noReplay', uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
     if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode, uploadGate);
     return this.pictures.following(request, upload,
@@ -212,7 +212,7 @@ export class HostSessions {
     };
   }
 
-  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: (resending?: boolean) => boolean,
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
     mode?: 'noReplay', uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
     if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode, uploadGate);
@@ -233,7 +233,7 @@ export class HostSessions {
     request: LiveSessionRequest,
     upload?: Uint8Array,
     onSettled?: () => void,
-    current?: (resending?: boolean) => boolean,
+    current?: HostSendCheck,
     mode?: 'noReplay',
     uploadGate?: UploadGate,
   ): Promise<LiveSessionUpdate> {
@@ -256,7 +256,7 @@ export class HostSessions {
       // An earlier upload can keep the request queued until after the app locks.
       const canSend = (resending?: boolean, writing: boolean = true): boolean => {
         if (needsUnlock && this.isAppLocked()) return false;
-        if (current !== undefined && (this.calls.get(request.id) !== call || !current(resending))) return false;
+        if (current !== undefined && (this.calls.get(request.id) !== call || !current(resending, writing))) return false;
         // The link can drop and trigger prefix cancellation before its rejection reaches this call.
         if (writing) call.started = true;
         return true;

@@ -5925,11 +5925,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (gate.paused()) await this.waitForShareAccess(gate.current);
       if (!gate.current() || (current && !current())) throw new HostRequestNotStarted('offline');
       let paused = false;
-      const canSend = (): boolean => {
+      const canSend = (_resending?: boolean, writing: boolean = true): boolean => {
         if (!gate.current() || (current && !current())) return false;
         paused = gate.paused();
         if (paused) return false;
-        onDispatch?.();
+        if (writing) onDispatch?.();
         return true;
       };
       try {

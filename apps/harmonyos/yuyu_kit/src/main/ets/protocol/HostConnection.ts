@@ -955,6 +955,23 @@ export class HostConnection {
             };
           }).then((): Promise<void> => sendPart(part, submit));
         }
+        // A heartbeat may hold this part in the channel. Only retry before its first write.
+        let deferred = false;
+        const canWrite = (writing: boolean): boolean => {
+          if (pending.cancelled || !gate.current()) return false;
+          if (gate.paused()) {
+            deferred = !writing;
+            return false;
+          }
+          if (writing) pending.stage = submit ? 'submitted' : 'open';
+          return true;
+        };
+        return channel.send(part, { canSend: canWrite }).catch((error: Error): Promise<void> => {
+          if (!this.uploadActive(pending)) return Promise.resolve();
+          if (!gate.current()) throw new HostUploadError('Upload cancelled');
+          if (deferred) return sendPart(part, submit);
+          throw error;
+        });
       }
       pending.stage = submit ? 'submitted' : 'open';
       return channel.send(part);

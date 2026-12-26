@@ -12,6 +12,9 @@ import { HostStorageState, canClean } from '../../../entry/src/main/ets/state/Ho
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { parseBotView } from '../../../entry/src/main/ets/state/BotProtocol.ts';
+import { mayHaveArrived } from '../../../entry/src/main/ets/state/PendingSend.ts';
+import { shareFailureText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { GitHubReferences, GitHubReferenceWatch } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
 
@@ -2722,6 +2725,77 @@ test('prefix cancellation removes waiting writes and leaves sent outcomes unconf
   assert.deepEqual(peer.requests.map(r => r.method), ['usage.clearRecord', 'attachments.add', 'sessions.list']);
   assert.deepEqual(await Promise.all([sent, waiting]), ['Request cancelled', 'offline']);
 });
+
+for (const boundary of ['message', 'account change', 'disconnect', 'bytes', 'attachments.add']) {
+  test('a share behind a heartbeat checks access at the channel before ' + boundary, async t => {
+    const { link, rounds: [peer] } = await fixture(t, () => ({ features: ['bytes'] }));
+    const channel = link.connection.channel;
+    const securityLock = { isLocked: false, canProcessShares: true, snapshot: () => ({ enabled: true }) };
+    const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'one' } } }, sessionGeneration: 1 };
+    const { store } = openApp(new Map(), {
+      accountSession, securityLock, mayHaveArrived, shareFailureText, SharedFileError: class extends Error {},
+    });
+    const client = new HostSessions('h1', 'Mac', (...args) => link.send(...args), () => {});
+    t.after(() => client.close());
+    link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+    store.clients.set('h1', client);
+    store.connections.get('h1').setDesktopLocked = () => {};
+    const bot = { id: 'bot-pa', name: 'Assistant', handle: 'me', agentId: 'claude-code', targets: [],
+      scope: { level: 'commands', web: false }, status: 'idle', createdAt: 1, updatedAt: 1 };
+    store.bots = [parseBotView(bot, 'h1')];
+    const blocked = Promise.withResolvers();
+    t.after(blocked.resolve);
+    const block = () => {
+      peer.blockWrites = blocked.promise;
+      return channel.send({ kind: 'json', value: { type: 'ping' } }, { priority: 'high' });
+    };
+    const file = boundary === 'bytes' || boundary === 'attachments.add';
+    const after = boundary === 'bytes' ? 'stream.open' : 'stream.end';
+    const observed = [];
+    let ping;
+    peer.onMessage = frame => {
+      const m = frame.value;
+      if (m?.type === 'ping') return;
+      observed.push(m?.method ?? m?.type ?? frame.kind);
+      if (m?.type === after && !ping) ping = block();
+      if (m?.type === 'request') return peer.send({ type: 'response', id: m.id,
+        result: m.method === 'attachments.add' ? { id: 'file', type: 'file', name: 'a.txt' } : { bot, sessionId: 's' } });
+    };
+    if (!file) ping = block();
+    await store.handOverToBot(store.bots[0], 'Note', 'Note', file ? ['file:///staged/a.txt'] : [],
+      file ? ['a.txt'] : [], file ? ['file'] : [], 'original');
+    await until(() => ping && channel.normalQueue.length > 0);
+    const before = [...observed];
+    assert.deepEqual(peer.requests, []);
+    if (boundary === 'disconnect') {
+      peer.drop();
+      blocked.resolve();
+      await ping.catch(() => {});
+      await until(() => store.botShareQueue().running.size === 0);
+      assert.equal(store.offlineBotShares[0]?.status, 'waiting_host');
+      return;
+    }
+    securityLock.isLocked = true;
+    securityLock.canProcessShares = false;
+    store.setDesktopLocked(true);
+    if (boundary === 'account change') {
+      accountSession.state.reading.account.id = 'two';
+      accountSession.sessionGeneration++;
+      store.botShareQueue().accountChanged();
+    }
+    blocked.resolve();
+    await ping;
+    await until(() => !channel.flushing);
+    assert.deepEqual(observed, before);
+    securityLock.isLocked = false;
+    securityLock.canProcessShares = true;
+    store.setDesktopLocked(false);
+    await until(() => store.botShareQueue().running.size === 0);
+    assert.deepEqual(store.offlineBotShares, []);
+    assert.deepEqual(observed, boundary === 'account change' ? [] :
+      file ? ['stream.open', 'bytes', 'stream.end', 'attachments.add', 'bots.sendMain'] : ['bots.sendMain']);
+  });
+}
 
 function shareUploadGate() {
   const listeners = new Set();
