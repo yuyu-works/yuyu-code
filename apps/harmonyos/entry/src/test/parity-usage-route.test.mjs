@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
 import * as limits from '../main/ets/state/UsageLimitsFeed.ts';
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
@@ -559,4 +559,34 @@ test('a new storage owner or account scope invalidates cached readings and queue
     f.page.syncHosts();
     assert.equal(f.board().page, null);
   }
+});
+
+test('each usage sheet handles only its own dismissal and cancel callbacks', async t => {
+  const f = route(t, 'a', new Map([['a', plan()]]));
+  await settle();
+  const options = () => all(f.page, 'Stack').find(stack => stack.bindSheet).bindSheet[2];
+  const reset = f.openReset();
+  const oldReset = options();
+  reset.onCancel();
+  f.props().onOpenRecords('a', 'logs');
+  const oldLogs = options();
+  const close = press(f.page, 'Close');
+  f.props().onOpenRecords('a', 'clear');
+  const current = options();
+  const id = f.page.target.id;
+  let dismissed = 0;
+  const action = { dismiss() { dismissed++; } };
+  oldReset.onWillDismiss(action);
+  oldLogs.onDisappear();
+  oldReset.onDisappear();
+  reset.onCancel();
+  close.press();
+  assert.equal(dismissed, 0);
+  assert.equal(f.page.target?.id, id);
+  assert.match(textOn(f.page), /record on A/);
+  current.onWillDismiss(action);
+  assert.equal(dismissed, 1);
+  current.onDisappear();
+  assert.equal(f.page.target, null);
+  assert.deepEqual(writes(f), []);
 });

@@ -45,6 +45,7 @@ export struct YuyuUsageRoute {
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
 
   @State private target: UsageTarget | null = null;
+  @State private sheetOpen: boolean = false;
   @State private busy: boolean = false;
   @State private exporting: boolean = false;
   private sequence: number = 0;
@@ -301,7 +302,7 @@ export struct YuyuUsageRoute {
   }
 
   private present(hostId: string, kind: 'logs' | 'clear' | 'reset', card?: UsageLimitsCard): void {
-    if (this.target || this.busy || !this.active()) return;
+    if (this.sheetOpen || this.busy || !this.active()) return;
     const host = this.input?.usage?.hosts.find(h => h.id === hostId);
     if (!host || !this.current(hostId, this.epoch)) {
       showAppToast(usageWords(this.language).changed);
@@ -315,10 +316,11 @@ export struct YuyuUsageRoute {
       return;
     }
     this.target = target;
+    this.sheetOpen = true;
   }
 
   private sameTarget(target: UsageTarget): boolean {
-    return this.target?.id === target.id && this.active() && this.current(target.hostId, this.epoch) &&
+    return this.sheetOpen && this.target?.id === target.id && this.active() && this.current(target.hostId, this.epoch) &&
       this.store.hostConnectionGeneration(target.hostId) === target.connection &&
       this.store.hosts.some(h => h.id === target.hostId && h.name === target.hostName) &&
       (!this.selected || this.selected === target.hostId);
@@ -331,10 +333,28 @@ export struct YuyuUsageRoute {
     return !!host && recordAvailable(target, host.status, choice);
   }
 
-  private dismiss(): void {
-    this.target = null;
+  private dismiss(id?: number): void {
+    if (id !== undefined && this.target?.id !== id) return;
+    // Keep the content mounted until its own closing animation finishes.
+    this.sheetOpen = false;
     this.busy = false;
     this.permitWrite = undefined;
+  }
+
+  private willDismiss(id?: number): (action: DismissSheetAction) => void {
+    return (action: DismissSheetAction): void => {
+      if (id === undefined || this.target?.id !== id || this.busy) return;
+      this.dismiss(id);
+      action.dismiss();
+    };
+  }
+
+  private sheetClosed(id?: number): () => void {
+    return (): void => {
+      if (id === undefined || this.target?.id !== id) return;
+      this.dismiss(id);
+      this.target = null;
+    };
   }
 
   private async spend(target: UsageTarget, host: string, agent: string, credit: string, request: string): Promise<string> {
@@ -371,7 +391,7 @@ export struct YuyuUsageRoute {
     } catch (error) {
       if (this.sameTarget(target)) showAppToast(recordFailure(words, clear, submitted, error as Error));
     } finally {
-      if (this.target?.id === target.id) this.dismiss();
+      this.dismiss(target.id);
     }
   }
 
@@ -390,8 +410,8 @@ export struct YuyuUsageRoute {
             await refreshUsageLimits(card, (host: string, agent: string) => limits.refreshAgent(host, agent));
           }
         },
-        onBusyChange: (busy: boolean): void => { if (this.target?.id === target.id) this.busy = busy; },
-        onCancel: (): void => this.dismiss(),
+        onBusyChange: (busy: boolean): void => { if (this.sheetOpen && this.target?.id === target.id) this.busy = busy; },
+        onCancel: (): void => this.dismiss(target.id),
         onSpent: (): void => {
           if (this.sameTarget(target)) {
             this.dismiss();
@@ -403,7 +423,7 @@ export struct YuyuUsageRoute {
       UsageRecordsSheet({ host: recordHost(target, this.input)!, limitHosts: this.input!.limitHosts,
         clear: target.kind === 'clear', language: this.language, palette: this.palette, textSizeIndex: this.textSizeIndex,
         busy: this.busy, onConfirm: (agent: string): void => { void this.importOrClear(target, agent); },
-        onClose: (): void => this.dismiss() });
+        onClose: (): void => this.dismiss(target.id) });
     } else {
       Text(usageWords(this.language).changed).fontColor(this.palette.ink2).padding(18);
     }
@@ -412,7 +432,9 @@ export struct YuyuUsageRoute {
   @Builder
   private Sheet() {
     if (this.target) {
-      this.Confirm(this.target!);
+      ForEach([this.target!], (target: UsageTarget) => {
+        this.Confirm(target);
+      }, (target: UsageTarget): string => String(target.id));
     }
   }
 
@@ -444,8 +466,8 @@ export struct YuyuUsageRoute {
         exporting: this.exporting, onExport: (file: UsageFile): void => { void this.share(file); },
       });
     }.width('100%').height('100%')
-    .bindSheet(this.target !== null, this.Sheet, { height: SheetSize.LARGE, dragBar: false, showClose: false,
-      onWillDismiss: (action: DismissSheetAction): void => { if (!this.busy) action.dismiss(); },
-      onDisappear: (): void => this.dismiss(), backgroundColor: this.palette.card });
+    .bindSheet(this.sheetOpen, this.Sheet, { height: SheetSize.LARGE, dragBar: false, showClose: false,
+      onWillDismiss: this.willDismiss(this.target?.id), onDisappear: this.sheetClosed(this.target?.id),
+      backgroundColor: this.palette.card });
   }
 }
