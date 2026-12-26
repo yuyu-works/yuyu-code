@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "One task record couldn’t be read. Check the computer for pending items.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一条任务记录读不出。请到电脑上查看待办事项。"
+          }
+        }
+      }
+    },
+    "%lld task records couldn’t be read. Check the computer for pending items.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 条任务记录读不出。请到电脑上查看待办事项。"
+          }
+        }
+      }
+    },
     "%@ (Home)": {
       "extractionState": "manual",
       "localizations": {
