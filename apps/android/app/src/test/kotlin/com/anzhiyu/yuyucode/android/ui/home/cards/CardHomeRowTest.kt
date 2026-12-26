@@ -70,4 +70,19 @@ class CardHomeRowTest {
             YuyuStrings.currentLocale = locale
         }
     }
+
+    @Test fun onlyCombinedStacksSayMoreRunning() {
+        val locale = YuyuStrings.currentLocale
+        fun counts(dispatchOnly: Boolean) = homeStackCounts(3, 0, 1, dispatchOnly)
+        try {
+            YuyuStrings.currentLocale = "zh"
+            assertEquals("3 个运行中 · 1 个有新结果", counts(true))
+            assertEquals("另有 3 个运行中 · 1 个有新结果", counts(false))
+            YuyuStrings.currentLocale = "en"
+            assertEquals("3 running · 1 new", counts(true))
+            assertEquals("3 more running · 1 new", counts(false))
+        } finally {
+            YuyuStrings.currentLocale = locale
+        }
+    }
 }

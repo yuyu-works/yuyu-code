@@ -392,6 +392,7 @@ internal fun HomeDeviceHeader(
     modifier: Modifier = Modifier,
     offline: Boolean = false,
     reconnecting: Boolean = false,
+    optionalDetail: Boolean = false,
     onLongClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -404,16 +405,37 @@ internal fun HomeDeviceHeader(
                 .heightIn(min = 48.dp).semantics { heading() },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Text(
-                name, Modifier.weight(1f, false), fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                color = if (offline) colors.ink3 else colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            val hideOnline = LocalDensity.current.fontScale > 1.3f && detail == YuyuStrings.t("Online")
-            if (detail.isNotBlank() && !hideOnline) {
-                Text(
-                    detail, Modifier.widthIn(max = 138.dp), fontSize = 14.sp,
-                    color = if (reconnecting) colors.warning else colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+            // The right-hand counters and disclosure have already reserved their space.
+            BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+                val nameStyle = LocalTextStyle.current.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                val detailStyle = LocalTextStyle.current.copy(fontSize = 14.sp)
+                val showDetail = when {
+                    detail.isBlank() -> false
+                    !optionalDetail -> true
+                    LocalDensity.current.fontScale > 1.3f && detail == YuyuStrings.t("Online") -> false
+                    else -> {
+                        val measurer = rememberTextMeasurer()
+                        val nameWidth = measurer.measure(name, nameStyle, softWrap = false, maxLines = 1).size.width
+                        val detailWidth = measurer.measure(detail, detailStyle, softWrap = false, maxLines = 1).size.width
+                        nameWidth + with(LocalDensity.current) { 7.dp.roundToPx() } + detailWidth <= constraints.maxWidth
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(
+                        name, Modifier.weight(1f, false), style = nameStyle,
+                        color = if (offline) colors.ink3 else colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (showDetail) {
+                        Text(
+                            detail, Modifier.widthIn(max = 138.dp), style = detailStyle,
+                            color = if (reconnecting) colors.warning else colors.ink3,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             if (onClick != null) Disclosure(expanded)
         }

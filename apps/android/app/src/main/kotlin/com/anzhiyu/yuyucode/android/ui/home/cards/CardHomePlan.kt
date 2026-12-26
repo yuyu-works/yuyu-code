@@ -127,6 +127,15 @@ private data class StackDetail(
     val waiting: Int,
 )
 
+internal fun homeStackCounts(running: Int, waiting: Int, fresh: Int, dispatchOnly: Boolean): String =
+    buildList {
+        if (running > 0) {
+            add(if (dispatchOnly) YuyuStrings.tf("%lld running", running) else YuyuStrings.tf("%lld more running", running))
+        }
+        if (waiting > 0) add(YuyuStrings.tf("%lld need you", waiting))
+        if (fresh > 0) add(YuyuStrings.tf("%lld new (Home)", fresh))
+    }.joinToString(" · ")
+
 /** The standalone dispatch stack and the combined stack both count only hidden work. */
 private fun stackDetail(
     stack: HomeListStack?,
@@ -136,17 +145,14 @@ private fun stackDetail(
     val running = (stack?.running ?: 0) + dispatched.sumOf { it.running }
     val waiting = (stack?.waiting ?: 0) + dispatched.count { it.waiting > 0 }
     val fresh = (stack?.fresh ?: 0) + dispatched.count { it.priority == 2 }
-    val detail = buildList {
-        if (running > 0) add(YuyuStrings.tf("%lld more running", running))
-        if (waiting > 0) add(YuyuStrings.tf("%lld need you", waiting))
-        if (fresh > 0) add(YuyuStrings.tf("%lld new (Home)", fresh))
-        if (isEmpty()) {
+    val detail = homeStackCounts(running, waiting, fresh, dispatchOnly = stack == null).ifEmpty {
+        buildList {
             stack?.names.orEmpty().forEach { add(list.byKey.getValue(it).title) }
             dispatched.take(3 - size).forEach { add(it.title) }
-        }
+        }.joinToString(" · ")
     }
     val marks = stack?.marks.orEmpty().map { list.byKey.getValue(it).agent }
     return StackDetail(
-        detail.joinToString(" · "), marks + dispatched.take(4 - marks.size).map { it.agent }, running, waiting,
+        detail, marks + dispatched.take(4 - marks.size).map { it.agent }, running, waiting,
     )
 }
