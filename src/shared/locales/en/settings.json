@@ -5999,6 +5999,18 @@
       "testConnection": "Test connection",
       "testing": "Testing…",
       "moreActions": "More actions",
+      "copyLink": {
+        "action": "Copy configuration link",
+        "preset": "The link includes only this preset and its route. The other computer uses its own copy of the preset’s addresses and models. Re-enter any API key and custom headers there.",
+        "custom": "The link includes this provider’s name, public HTTPS addresses and model IDs. It leaves out hidden URL parameters, keys and headers. Re-enter any credentials on the other computer.",
+        "copied": "Configuration link copied. Use Import from link on the other computer.",
+        "unavailable": "The preset list isn’t available yet. Reload the providers and try again.",
+        "unsafeAddress": "Can’t copy this address. Use a public HTTPS domain with a standard API path and no parameters or fragment.",
+        "unsafeText": "Check the provider name and model IDs for private information or unsupported characters.",
+        "incompatible": "Importing this link could change the provider’s addresses, authentication or models. Add the provider manually.",
+        "tooLong": "This configuration is too long for a link. Nothing was copied.",
+        "clipboard": "Couldn’t copy the link. Check clipboard access and try again."
+      },
       "stateConnected": "Connected · tested {{ago}} · {{ms}} ms",
       "stateConnectedNoTime": "Connected · {{ms}} ms",
       "stateConnectedSimple": "Connected",

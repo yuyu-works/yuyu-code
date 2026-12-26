@@ -28,8 +28,8 @@ import com.anzhiyu.yuyucode.android.ui.settings.SettingsGroupSection
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsItemRow
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsRowDivider
 
-private const val SHOWN = "homeShownRows"
-private const val SHORTENED = "homeShortenedRows"
+private const val SHOWN = "homeListMax"
+private const val SHORTENED = "homeListShort"
 private val shownChoices = listOf(1, 2, 3, 5, 8, 10)
 private val shortChoices = listOf(1, 2, 3)
 
