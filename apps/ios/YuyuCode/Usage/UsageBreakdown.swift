@@ -110,23 +110,25 @@ struct UsageBreakdownCard: View {
       )
       .frame(width: 104, height: 104)
       VStack(alignment: .leading, spacing: 0) {
-        Text(verbatim: UsageWords.value(value, kind, currency: board.currency))
+        Text(verbatim: UsageWords.value(value, kind, currency: board.currency, symbols: board.currencySymbols))
           .font(Typography.scaled(26, .semibold, relativeTo: .title2))
           .tracking(-0.78).foregroundStyle(Palette.ink)
         Group {
           if chosen {
-            Text("of \(UsageWords.value(total, kind, currency: board.currency))")
+            Text("of \(UsageWords.value(total, kind, currency: board.currency, symbols: board.currencySymbols))")
           } else {
             count(rows.count)
           }
           if kind == .cost {
             Text("\(Text.figure(UsageFormat.figure(Double(tokens)))) tokens")
           } else if group == .type {
-            if let costText = UsageWords.costSummary(board.allParts.pricedCurrencies, fallback: board.allParts.cost) {
+            if let costText = UsageWords.costSummary(
+              board.allParts.pricedCurrencies, fallback: board.allParts.cost, symbols: board.currencySymbols)
+            {
               Text("\(Text.figure(costText)) at API prices")
             }
           } else if let costText = UsageWords.costSummary(
-            mergedCurrencies, fallback: costs.isEmpty ? nil : costs.reduce(0, +))
+            mergedCurrencies, fallback: costs.isEmpty ? nil : costs.reduce(0, +), symbols: board.currencySymbols)
           {
             Text("\(Text.figure(costText)) at API prices")
           }
@@ -232,9 +234,9 @@ struct UsageBreakdownCard: View {
     let amount = kind == .requests || kind == .turns ? requests : tokens
     let costText: String =
       if kind == .cost {
-        cost.map { UsageWords.costShort($0, board.currency) } ?? "–"
+        cost.map { UsageWords.costShort($0, board.currency, symbols: board.currencySymbols) } ?? "–"
       } else {
-        UsageWords.costShortSummary(currencyCosts, fallback: cost) ?? "–"
+        UsageWords.costShortSummary(currencyCosts, fallback: cost, symbols: board.currencySymbols) ?? "–"
       }
     return HStack(spacing: 9) {
       RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 9, height: 9)

@@ -133,10 +133,13 @@ jobs:
           key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-${{ github.sha }}
           restore-keys: |
             tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-
-      # Every project `pnpm typecheck` covers, at the same time. With --no-bail pnpm exits 0 even
-      # when one of them fails.
+      # Run node on its own first, then run the remaining type checks in parallel as before.
       - name: Type-check
-        run: pnpm run '/^typecheck:(?!fast)/'
+        run: |
+          status=0
+          NODE_OPTIONS=--max-old-space-size=12288 pnpm run typecheck:node || status=1
+          pnpm run '/^typecheck:(?!fast|node$)/' || status=1
+          exit "$status"
         env:
           NODE_OPTIONS: --max-old-space-size=8192
       - name: Exercise the offline plugin kit outside the checkout

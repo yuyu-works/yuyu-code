@@ -1077,14 +1077,14 @@ describe('sync provider whitelist & sanitization', () => {
     expect(ghSkillPayload?.kind === 'ref' ? ghSkillPayload.id : null).toBe(githubSkillId)
 
     // 超 128 字符 GitHub URL 插件走哈希截断，同时载荷保留完整 URL 与业务 id
-    const longPluginKey = `github:${longGithubPluginUrl}`
+    const longPluginKey = `github:${longGithubPluginUrl.toLowerCase()}`
     const longPluginWire = encodeSyncItemId(longPluginKey)
     expect(isValidSyncItemId(longPluginWire)).toBe(true)
     expect(longPluginWire.length).toBeLessThanOrEqual(128)
     expect(exported.plugins[longPluginKey]?.id).toBe(longPluginKey)
     expect(exported.plugins[longPluginKey]?.source).toEqual({
       kind: 'github',
-      url: longGithubPluginUrl,
+      url: longGithubPluginUrl.toLowerCase(),
     })
 
     // 已有纯安全短键原样透传
@@ -1541,6 +1541,15 @@ describe('sync provider whitelist & sanitization', () => {
     const sanitizedPlain = sanitizePluginItem(plain)
     expect(sanitizedPlain).not.toBeNull()
     expect(sanitizedPlain?.hasNativeBinary).toBeUndefined()
+  })
+
+  it('uses the download URL as the sync id of a GitHub subfolder', () => {
+    const url = 'https://github.com/example/kits/tree/main/plugins/foo'
+    const plugin = makeSamplePlugin({ source: { kind: 'github', url } })
+    expect(sanitizePluginItem(plugin)).toMatchObject({
+      id: `github:${url}`,
+      source: { kind: 'github', url },
+    })
   })
 
   it('takes a plugin whose contents list no settings, and still no secret of it', () => {
