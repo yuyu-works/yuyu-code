@@ -5,6 +5,7 @@
 import type { FromSession, QueuedPrompt, UserContent } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { JsonFile, SessionRecord, SessionsFile } from '../storage'
+import { queuedSource } from '../turn-origin'
 import type { Live, Turn } from './live'
 import type { HeldMessage, RunningSessionSnapshot, RunningSessionsFile } from './running-file'
 import { promptAttachmentIds } from './prompt-queue'
@@ -173,7 +174,8 @@ export class RunningTurns {
                 ...(entry.kettu ? { kettu: entry.kettu } : {}),
                 ...(entry.channel ? { channel: entry.channel } : {}),
                 ...(turn.interSession ? { interSessionKind: turn.interSession } : {}),
-                ...(turn.source ? { source: turn.source } : {}),
+                // It waits again, so what goes before it may be anyone's.
+                ...(turn.source ? { source: queuedSource(turn.source)! } : {}),
               },
               entryId: entry.id,
               ...(turn.handover === 'giving' ? { giving: true as const } : {}),

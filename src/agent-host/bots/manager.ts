@@ -5933,6 +5933,19 @@ export class BotManager {
       }
     }
 
+    // An ended hand-off no longer pins its work or lists its ids. Count even archived parts,
+    // and leave a gap if the ledger cannot say what belonged to it.
+    const requestIds: string[] = []
+    let incomplete = false
+    if (endedHandoff) {
+      const stored = await this.storage.records.allRequests(endedHandoff.toBotId)
+      incomplete = !stored || stored.unread.length > 0
+      for (const { id, source } of stored?.requests ?? []) {
+        if (source.kind === 'handoff' && source.handoffId === endedHandoff.id) requestIds.push(id)
+      }
+      await this.requests.recall(requestIds)
+    }
+
     // A nested job answers the hand-off or the work that waits for it. Its replacement must do the
     // same and stay under their level, or they would end without an answer.
     const waitingHandoff = liveHandoff?.parentHandoffId
@@ -5947,7 +5960,8 @@ export class BotManager {
     // The user picks who does the work now, but what it asks still came from where it came from.
     const works = sourceRequest
       ? [sourceRequest]
-      : this.worksOfHandoff(liveHandoff ?? { id: endedHandoff!.id, requestIds: [] })
+      : this.worksOfHandoff(liveHandoff ?? { id: endedHandoff!.id, requestIds })
+    if (incomplete) works.push(undefined)
     const kept = {
       turnOrigin: this.originOfWorks(works),
       keptCeiling: lowestGrantLevel(...works.map((work) => work && this.outsideCeiling(work))),
@@ -13633,8 +13647,10 @@ export class BotManager {
     received: TurnOrigin | undefined,
   ): Promise<void> {
     if (!this.loaded) await this.load()
-    let changed = false
+    // Read first: the ceiling is that of the turn this comes with, which may be over by then.
     const ceiling = received === 'outside' ? this.ceilingOf(sessionId) : undefined
+    await this.recallWorkOf(sessionId)
+    let changed = false
     for (const request of this.requests.values()) {
       if (request.botId !== ref.botId || request.targetHostId !== null) continue
       if (request.id !== ref.requestId && request.sessionId !== sessionId) continue

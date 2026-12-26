@@ -989,6 +989,220 @@ describe('what a session sends out', () => {
       expect(await goesOnAs(h)).toEqual(held)
     })
 
+    const NOTE = 'Check the logs'
+    const nothing = { held: null, text: 'Thanks', by: [], attached: [], asked: new Set(['p1']) }
+    const attachment = { pluginId: 'p1', plugin: 'Helper', text: NOTE }
+    const rewritten = {
+      ...{ ...nothing, text: `Thanks. ${NOTE}` },
+      by: [{ pluginId: 'p1', plugin: 'Helper' }],
+    }
+
+    /** Plugins that do `does` with a message while `on` says so, and nothing else. */
+    const pluginsOf = (on: { it: boolean }, does: Record<string, unknown>) =>
+      ({
+        wants: (event: string) => on.it && event === 'session.beforeSend',
+        rewrite: async () => nothing,
+        attachments: async () => [],
+        mentions: async () => [],
+        emit: () => {},
+        controls: () => PLUGIN_CONTROLS_DEFAULT,
+        title: (id: string) => id,
+        ...does,
+      }) as unknown as NonNullable<Deps['plugins']>
+
+    const raw = (h: Harness) =>
+      (h.sessions as unknown as { live: Map<string, { record: SessionRecord }> }).live.get('own')!
+        .record
+
+    const ways: [string, Record<string, unknown>, string[]][] = [
+      ['has no part in it', {}, held],
+      ['changes it', { rewrite: async () => rewritten }, asks],
+      [
+        'attaches to it, asked whether to change it',
+        { rewrite: async () => ({ ...nothing, attached: [attachment] }) },
+        asks,
+      ],
+      ['attaches to it', { attachments: async () => [attachment] }, asks],
+    ]
+
+    describe("when a plugin sees the user's message", () => {
+      it.each(ways)('%s', async (name, does, expected) => {
+        const on = { it: false }
+        const h = await setup([record('own')], { plugins: pluginsOf(on, does) })
+        await h.turn('own', () => h.say('own', 'user'))
+        on.it = true
+        await h.turn('own', () => h.say('own', 'user', 'Thanks'))
+        on.it = false
+        const got = h.got.at(-1)!
+        expect(h.sessions.workOrigin('own')).toBe('owner')
+        expect(got.text.includes(NOTE)).toBe(expected === asks)
+        // On disk before the agent got it.
+        expect({ name, savedMark: got.saved.stillOwn === true }).toEqual({
+          name,
+          savedMark: expected === held,
+        })
+        expect(await goesOnAs(h)).toEqual(expected)
+        // The user's next word makes up for it.
+        await h.turn('own', () => h.say('own', 'user'))
+        expect(await goesOnAs(h)).toEqual(held)
+      })
+
+      it.each(ways.filter(([name]) => name !== 'attaches to it'))(
+        'sent into a running turn: %s',
+        async (_name, does, expected) => {
+          const on = { it: false }
+          const h = await setup([record('own')], { plugins: pluginsOf(on, does) })
+          await h.say('own', 'user')
+          await h.started('own')
+          on.it = true
+          const { itemId } = await h.say('own', 'user', 'Thanks')
+          await h.sessions.steer('own', itemId!)
+          on.it = false
+          const got = h.got.at(-1)!
+          expect(got.text).toContain('Thanks')
+          expect(got.text.includes(NOTE)).toBe(expected === asks)
+          await h.ended('own')
+          expect(await goesOnAs(h)).toEqual(expected)
+        },
+      )
+    })
+
+    describe("when the agent never gets the user's message", () => {
+      const refusal = { ...nothing, held: { pluginId: 'p1', plugin: 'Guard', reason: 'No' } }
+
+      it('retries the earlier outside turn as such after a plugin holds the next message', async () => {
+        const on = { it: false }
+        const h = await setup([record('own')], {
+          plugins: pluginsOf(on, { rewrite: async () => refusal }),
+        })
+        await h.tell('own', outside, 'Words of a stranger')
+        await h.started('own')
+        h.running.get('acp-own')!.fail(new Error('Lost the connection'))
+        await vi.waitFor(
+          () => expect(h.sessions.summary('own').status).not.toBe('running'),
+          PATIENT,
+        )
+        on.it = true
+        await h.say('own', 'user', 'Thanks')
+        await vi.waitFor(async () => {
+          const { entries } = await h.sessions.snapshot('own')
+          expect(entries.filter(({ kind }) => kind === 'notice').length).toBeGreaterThan(1)
+        }, PATIENT)
+        on.it = false
+        const got = h.got.length
+        h.running.delete('acp-own')
+        await h.sessions.retry('own')
+        await vi.waitFor(() => expect(h.got.length).toBeGreaterThan(got), PATIENT)
+        expect(h.got.at(-1)!.text).toContain('Words of a stranger')
+        expect(h.sessions.workOrigin('own')).toBe('outside')
+        expect(h.sessions.actsForUser('own')).toBe(false)
+        await h.ended('own')
+      })
+
+      it('saves the previous origin at once when a plugin holds the message', async () => {
+        const on = { it: false }
+        const h = await setup([record('own')], {
+          plugins: pluginsOf(on, {
+            rewrite: async () => {
+              await h.file.flushWritten()
+              return refusal
+            },
+          }),
+        })
+        await h.turn('own', () => h.tell('own', outside, 'Words of a stranger'))
+        on.it = true
+        await h.say('own', 'user', 'Thanks')
+        await vi.waitFor(async () => {
+          const { entries } = await h.sessions.snapshot('own')
+          expect(entries.filter(({ kind }) => kind === 'notice')).toHaveLength(1)
+        }, PATIENT)
+        expect(raw(h).stillOwn).toBeUndefined()
+        // The index is written seconds later unless it is told to go at once.
+        await vi.waitFor(
+          () => {
+            const now = onDisk('own')
+            expect(now.workOrigin).toBe('outside')
+            expect(now.stillOwn).toBeUndefined()
+          },
+          { timeout: 500, interval: 5 },
+        )
+      })
+
+      it('keeps Full access for earlier work of the user when a plugin holds the message', async () => {
+        const on = { it: false }
+        const h = await setup([record('own')], {
+          plugins: pluginsOf(on, { rewrite: async () => refusal }),
+        })
+        await h.turn('own', () => h.say('own', 'user'))
+        on.it = true
+        await h.say('own', 'user', 'Thanks')
+        await vi.waitFor(async () => {
+          const { entries } = await h.sessions.snapshot('own')
+          expect(entries.filter(({ kind }) => kind === 'notice')).toHaveLength(1)
+        }, PATIENT)
+        on.it = false
+        expect(await goesOnAs(h)).toEqual(held)
+      })
+
+      it('asks after the user stops the message before dispatch', async () => {
+        const on = { it: false }
+        const asked = Promise.withResolvers<never[]>()
+        const h = await setup([record('own', { workOrigin: 'unattended', stillOwn: undefined })], {
+          plugins: pluginsOf(on, { attachments: () => asked.promise }),
+        })
+        on.it = true
+        await h.say('own', 'user', 'Thanks')
+        await vi.waitFor(() => expect(raw(h).workOrigin).toBe('owner'), PATIENT)
+        await h.sessions.cancel('own')
+        on.it = false
+        asked.resolve([])
+        await vi.waitFor(() => expect(h.sessions.summary('own').status).toBe('ready'), PATIENT)
+        expect(h.got).toEqual([])
+        await h.turn('own', () => h.tell('own', from('owner')))
+        expect(h.got.map(({ text }) => text).join('\n')).not.toContain('Thanks')
+        expect(h.sessions.workOrigin('own')).toBe('unattended')
+      })
+
+      const failBeforeSending = async (when: 'connecting' | 'sending') => {
+        const h = await setup([record('own')])
+        await h.turn('own', () => h.tell('own', outside))
+        const error = new Error('Lost the connection')
+        if (when === 'connecting') {
+          const sessions = h.sessions as unknown as { connect(): Promise<unknown> }
+          vi.spyOn(sessions, 'connect').mockRejectedValueOnce(error)
+        } else {
+          vi.spyOn(h.sessions.runningTurns, 'give').mockRejectedValueOnce(error)
+        }
+        await h.say('own', 'user', 'My message')
+        await vi.waitFor(
+          () => expect(h.sessions.summary('own').status).not.toBe('running'),
+          PATIENT,
+        )
+        expect(h.got).toHaveLength(1)
+        return h
+      }
+
+      it('asks after another session follows a message that failed before dispatch', async () => {
+        for (const when of ['connecting', 'sending'] as const) {
+          const failed = await failBeforeSending(when)
+          // A failed connection accepts no messages until the session reopens.
+          const h = when === 'connecting' ? await setup([]) : failed
+          await h.turn('own', () => h.tell('own', from('owner')))
+          expect(h.sessions.workOrigin('own'), when).toBe('unattended')
+        }
+      })
+
+      it("keeps the user's own origin on retry after a failure before dispatch", async () => {
+        for (const when of ['connecting', 'sending'] as const) {
+          const h = await failBeforeSending(when)
+          await h.turn('own', () => h.sessions.retry('own'))
+          expect(h.got.at(-1)!.text).toContain('My message')
+          expect(h.sessions.workOrigin('own'), when).toBe('owner')
+          expect(h.sessions.actsForUser('own')).toBe(true)
+        }
+      })
+    })
+
     it.each(['claude-code', 'codex', 'pi'] as const)(
       'but asks once a program outside Kettu wrote to it, in %s, until the user writes here',
       async (agentId) => {

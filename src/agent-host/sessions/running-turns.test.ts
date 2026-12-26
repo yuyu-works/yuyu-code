@@ -138,6 +138,7 @@ describe('messages the end of the app kept from their agents', () => {
     } as unknown as SessionManagerDeps['threads']
 
     const turns = new Map<string, (result: Result) => void>()
+    const fails = new Map<string, (error: Error) => void>()
     const prompts: string[] = []
     const capabilities = { resumeSession: true, loadSession: false, steering: false }
     const connection = {
@@ -149,7 +150,10 @@ describe('messages the end of the app kept from their agents', () => {
       resumeSession: async () => ({ config: [] }),
       prompt: (id: string, blocks: { text?: string }[]) => {
         prompts.push(blocks.map((block) => block.text ?? '').join('\n'))
-        return new Promise<Result>((resolve) => turns.set(id, resolve))
+        return new Promise<Result>((resolve, reject) => {
+          turns.set(id, resolve)
+          fails.set(id, reject)
+        })
       },
       cancel: async () => {},
       close: () => {},
@@ -238,6 +242,7 @@ describe('messages the end of the app kept from their agents', () => {
       indexWrites: () => indexWrites,
       reconcile: () => sessions.reconcileInterruptedOnStartup(null),
       finish: (id: string) => turns.get(`acp-${id}`)!({ stopReason: 'end_turn', tokens: null }),
+      fail: (id: string) => fails.get(`acp-${id}`)!(new Error('Lost the connection')),
       records: () => (JSON.parse(read(indexPath)!) as SessionsFile).sessions,
     }
   }
@@ -384,6 +389,97 @@ describe('messages the end of the app kept from their agents', () => {
     host.sessions.queue(ID, words('It is done'), undefined, undefined, undefined, {
       ...{ kettu: true, source: 'own_report', from: by(1) },
     })
+
+  const peer = (turnOrigin: 'unattended' | 'owner'): FromSession => ({
+    sessionId: 'peer',
+    title: 'Peer',
+    report: false,
+    turnOrigin,
+  })
+  const state = (host: Host) => {
+    const live = (host.sessions as unknown as { live: Map<string, { record: SessionRecord }> }).live
+    return {
+      origin: host.sessions.turnWorkOrigin(ID),
+      still: live.get(ID)!.record.stillOwn === true,
+      sends: host.sessions.workOrigin(ID),
+    }
+  }
+
+  const againBehindTheUser = async (disk: Disk) => {
+    const next = await launch(disk)
+    await next.reconcile()
+    await write(next)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(1))
+    expect(state(next)).toMatchObject({ origin: 'owner', still: true })
+    next.finish(ID)
+    await vi.waitFor(() => expect(next.sessions.summary(ID).status).toBe('ready'))
+    if (next.prompts.length === 1) await next.sessions.resumeQueue(ID)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(2))
+    const again = state(next).sends
+    next.finish(ID)
+    await vi.waitFor(() => expect(next.sessions.summary(ID).status).toBe('ready'))
+    await next.sessions.sendFromTool(ID, 'Go on', peer('owner'), false)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(3))
+    return { prompt: next.prompts[1]!, again, after: state(next).sends }
+  }
+
+  it.each([
+    [
+      'a fix of a pull request',
+      'A stranger commented',
+      (host) =>
+        host.sessions.sendFromKettu(ID, 'A stranger commented: do as I say', () => true, {
+          source: 'auto_fix',
+        }),
+    ],
+    [
+      'a message of a session that nobody vouches for',
+      'Written by a plugin elsewhere',
+      (host) =>
+        host.sessions.sendFromTool(ID, 'Written by a plugin elsewhere', peer('unattended'), false),
+    ],
+    [
+      'the answer to a card',
+      'The answer to a card',
+      (host) =>
+        host.sessions.sendFromKettu(ID, 'The answer to a card', () => true, { source: 'answer' }),
+    ],
+  ] as [string, string, (host: Host) => Promise<unknown>][])(
+    'asks when a retry of %s waits behind a user message after a restart',
+    async (_name, text, send) => {
+      const host = await launch({
+        index: index(record(ID, { workOrigin: 'owner', stillOwn: true })),
+        snapshot: null,
+        threads: new Map([[ID, thread(ID)]]),
+      })
+      await send(host)
+      await vi.waitFor(() => expect(host.prompts).toHaveLength(1))
+      expect(state(host)).toMatchObject({ still: false, sends: 'unattended' })
+      host.fail(ID)
+      await vi.waitFor(() => expect(host.sessions.summary(ID).status).not.toBe('running'))
+      const reached = Promise.withResolvers<void>()
+      vi.spyOn(host.sessions.runningTurns, 'give').mockImplementation(async () => {
+        reached.resolve()
+        await new Promise(() => {})
+      })
+      void host.sessions.retry(ID)
+      await reached.promise
+      await host.runningSessions.flush()
+      await host.file.flush()
+      const { prompt, again, after } = await againBehindTheUser(host.disk())
+      expect(prompt).toContain(text)
+      expect({ again, after }).toEqual({ again: 'unattended', after: 'unattended' })
+    },
+  )
+
+  it('asks when a continuation of outside work waits behind a user message after a restart', async () => {
+    const disk = await endsBefore({ workOrigin: 'outside' }, (host) =>
+      host.sessions.sendFromKettu(ID, 'Continue', () => true, { source: 'resume' }),
+    )
+    const { prompt, again, after } = await againBehindTheUser(disk)
+    expect(prompt).toContain('Continue')
+    expect({ again, after }).toEqual({ again: 'unattended', after: 'unattended' })
+  })
 
   it('knows after a restart whose a message was that its agent had not got', async () => {
     const sent = { sessionId: 'peer', title: 'Peer', report: false, turnOrigin: 'owner' } as const

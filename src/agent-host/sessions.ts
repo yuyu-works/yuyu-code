@@ -9708,6 +9708,7 @@ export class SessionManager {
     // What an earlier turn left running may send out work in the middle of this one.
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
     if (!joins) live.workOriginBefore = kept
+    if (!options?.joins) live.stillOwnBefore = record.stillOwn === true
     const holds = fullAccessHolds(added)
     // A resume only goes on with a turn, which the user may have taken out of the thread since.
     const begins = !joins && prompts.every(({ source }) => source !== 'resume')
@@ -9825,6 +9826,30 @@ export class SessionManager {
     void saved.then(() => {
       if (live.originSaved === saved) live.originSaved = null
     })
+  }
+
+  /**
+   * A plugin has a part in what the user wrote. The turn stays the user's as before, but nothing
+   * goes on from it as their own until they write again. Wait for `live.originSaved` before the
+   * agent gets it.
+   */
+  private notePluginPart(live: Live): void {
+    const record = this.rootRecordOf(live.record)
+    const root = this.live.get(record.id) ?? live
+    if (root.workOriginAsked) root.workOriginAsked.stillOwn = false
+    if (!record.stillOwn) return
+    delete record.stillOwn
+    this.saveOrigin(live, record, true, undefined)
+  }
+
+  /** The agent never got what opened the turn, so the session counts for no more than before it. */
+  private takeBackOrigin(live: Live): void {
+    const { record } = live
+    if (this.rootRecordOf(record) !== record) return
+    live.askedBy = undefined
+    setOrigin(record, 'workOrigin', leastTrusted(live.workOriginBefore, record.workOrigin))
+    if (!live.stillOwnBefore) delete record.stillOwn
+    this.saveOrigin(live, record, true, undefined)
   }
 
   /** Keeps and saves the origins of prompts about to be steered into the running turn. */
@@ -12525,6 +12550,7 @@ export class SessionManager {
       channelTurn: false,
       originSaved: null,
       workOriginBefore: undefined,
+      stillOwnBefore: false,
       workOriginAsked: null,
       askedBy: undefined,
       titlePrompt: null,
@@ -30754,6 +30780,7 @@ export class SessionManager {
           this.removeQueuedItem(live, itemId, true)
           return 'cancelled'
         }
+        if (offered?.rewritten || offered?.attached.length) this.notePluginPart(live)
         await this.noteBeforeSteer(live, [{ ...item, own: isUserMessage }])
         if (!stillQueued()) return 'cancelled'
         // The user may have let the session do more while that was written.
@@ -33232,6 +33259,7 @@ export class SessionManager {
               : null
           if (added && opening && !turn.ended) {
             cachedPluginAttachments = added.blocks
+            this.notePluginPart(live)
             this.emit(live, [
               { op: 'entry.update', id: opening.id, changes: { attached: added.attached } },
             ])
@@ -33686,6 +33714,7 @@ export class SessionManager {
     if (offered.rewritten) {
       const changes = { content: offered.content, rewritten: offered.rewritten }
       turn.content = offered.content
+      this.notePluginPart(live)
       this.emit(live, [{ op: 'entry.update', id: entry.id, changes }])
       this.keepOrigin(live, { ...entry, ...changes })
     }
@@ -33700,8 +33729,6 @@ export class SessionManager {
     if (live.turn === null && entryId !== null && entryId in live.thread.byId) {
       this.cutThread(live, entryId)
       delete live.record.lastTurn
-      // The user has written nothing there after all.
-      delete live.record.stillOwn
     }
     this.noteHeld(live, held)
   }
@@ -35693,8 +35720,9 @@ export class SessionManager {
     const chosenInterSession =
       live.sendNextInterSession && (stopReason === 'cancelled' || stopReason === 'end_turn')
     // One stopped before its prompt went out left the agent nothing to be told about.
-    if (stopReason === 'cancelled' && turn.promptDispatched) {
-      live.stopUnexplained = turn.stoppedForMessage === true
+    if (stopReason === 'cancelled') {
+      if (turn.promptDispatched) live.stopUnexplained = turn.stoppedForMessage === true
+      else this.takeBackOrigin(live)
     }
     // A turn stopped for a message goes on with it, so its work is still open.
     live.stopped =
@@ -36476,6 +36504,13 @@ export class SessionManager {
     return [...paths]
   }
 
+  /** A failed prompt is still the user's to retry, but cannot make earlier work theirs. */
+  private noteFailedPrompt(live: Live, turn: Turn): void {
+    if (turn.promptDispatched || live.stillOwnBefore) return
+    delete live.record.stillOwn
+    this.saveOrigin(live, live.record, true, undefined)
+  }
+
   private failTurn(
     live: Live,
     turn: Turn,
@@ -36518,6 +36553,7 @@ export class SessionManager {
       this.convergeSubagentsOnProcessExit(live)
       return
     }
+    this.noteFailedPrompt(live, turn)
     const conversionFailure = this.resolveConversionFailure(live, error)
     // 使用第三方模型服务商的单会话鉴权失败绝不升级为智能体全局登录锁定，仅在当前会话报错可重试。
     const authRequired =
@@ -37103,6 +37139,7 @@ export class SessionManager {
 
   /** The session could not attach for the turn: it fails as a start does, and Retry sends again. */
   private failConnect(live: Live, turn: Turn, error: unknown): void {
+    this.noteFailedPrompt(live, turn)
     const conversionFailure = this.resolveConversionFailure(live, error)
     if (conversionFailure) {
       // Sidecar startup failure ends this turn with the dedicated protocol conversion notice

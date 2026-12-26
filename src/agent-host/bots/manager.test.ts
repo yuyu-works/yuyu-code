@@ -30,6 +30,9 @@ import type { InstalledBotChannel } from '../plugins/service'
 import { SessionManager } from '../sessions'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ChannelInboundMessage } from './channels/types'
+import { requestStart } from './bot-records'
+import type { RequestLedger } from './request-ledger'
+import type { BotRequestStart } from './records/calls'
 import { BotManager } from './manager'
 import { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from './delivery-cleanup'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
@@ -4899,6 +4902,112 @@ describe('What a Bot may do with the work it sent out itself', () => {
       // The user has written in the chat since.
       await answer('owner')
       expect(saved).toEqual(['owner'])
+    })
+
+    describe('work the ledger let go of', () => {
+      /** Lets a request go as `RequestLedger.evict` does, or as a start that does not load it. */
+      const letGo = async (manager: BotManager, request: BotRequest) => {
+        await (manager as unknown as { persistRequests(): Promise<void> }).persistRequests()
+        const requests = ledger(manager) as unknown as RequestLedger
+        const inner = requests as unknown as {
+          keepStart(start: BotRequestStart): void
+          source(): { forgetRequest(id: string): void }
+        }
+        inner.keepStart(requestStart(requests.get(request.id)!))
+        Map.prototype.delete.call(requests, request.id)
+        inner.source().forgetRequest(request.id)
+        expect(requests.isAway(request.id)).toBe(true)
+        return requests
+      }
+      const workRef = (bot: Bot, request: BotRequest) =>
+        ({ botId: bot.id, role: 'work', requestId: request.id, homeHostId: null }) as const
+
+      it('keeps what reached it meanwhile', async () => {
+        const { manager, bot, work } = await setUp()
+        const request = await work()
+        await end(manager, request)
+        const requests = await letGo(manager, request)
+        await manager.noteWorkReceived(request.sessionId!, workRef(bot, request), 'outside')
+        await requests.recall([request.id])
+        expect(requests.get(request.id)!.turnOrigin).toBe('outside')
+      })
+
+      it('says so to the attempt that takes its place', async () => {
+        const { manager, bot, work } = await setUp()
+        const request = await work()
+        await end(manager, request)
+        await letGo(manager, request)
+        await manager.noteWorkReceived(request.sessionId!, workRef(bot, request), 'outside')
+        const again = await work({ retryOf: request.id, prompt: 'Go on with it' })
+        expect(again.turnOrigin).toBe('outside')
+        expect(isLetThrough(manager, again)).toBe(false)
+      })
+
+      it('keeps the same origin while the ledger has the work', async () => {
+        const { manager, bot, work } = await setUp()
+        const request = await work()
+        await end(manager, request)
+        await manager.noteWorkReceived(request.sessionId!, workRef(bot, request), 'outside')
+        const again = await work({ retryOf: request.id, prompt: 'Go on with it' })
+        expect(again.turnOrigin).toBe('outside')
+        expect(isLetThrough(manager, again)).toBe(false)
+      })
+
+      it('retains what it received when the user writes again', async () => {
+        const { manager, bot, work } = await setUp()
+        const request = await work()
+        await end(manager, request)
+        const requests = await letGo(manager, request)
+        await manager.noteWorkReceived(request.sessionId!, workRef(bot, request), 'outside')
+        // As `BotWorkUserSends`: the work is called back first, and the session tells all it received.
+        await manager.rearmForRework(null, request.sessionId!, { byUser: true })
+        await manager.noteWorkReceived(request.sessionId!, workRef(bot, request), 'outside')
+        expect(requests.get(request.id)!.turnOrigin).toBe('outside')
+      })
+
+      it.each([
+        ['unattended', 'unattended'],
+        ['owner', 'owner'],
+        ['unavailable', undefined],
+        ['unreadable', undefined],
+      ] as const)(
+        'includes earlier work when reassigning a completed handoff (%s)',
+        async (state, expected) => {
+          const { manager, bot, other, work } = await setUp({ personalAgentV1: true })
+          const mainId = await manager.ensureMainSession(bot.id)
+          const { requestId, botSessionId } = await manager.handoff({
+            botId: other.id,
+            sessionId: mainId,
+            text: 'Look into it',
+            turnOrigin: 'owner',
+          })
+          const job = ledger(manager).get(requestId!)!
+          const part = await work({ botId: other.id, parentSessionId: botSessionId! })
+          if (state === 'unattended') {
+            await manager.noteWorkReceived(part.sessionId!, workRef(other, part), 'unattended')
+          }
+          await end(manager, part)
+          await end(manager, job)
+          const requests = await letGo(manager, part)
+          expect(requests.get(job.id)!.turnOrigin).toBe('owner')
+          const { storage } = manager as unknown as { storage: BotStorage }
+          if (state === 'unavailable') {
+            vi.spyOn(storage.records, 'allRequests').mockResolvedValueOnce(null)
+          }
+          if (state === 'unreadable') {
+            vi.spyOn(storage.records, 'allRequests').mockResolvedValueOnce({
+              requests: [job],
+              unread: [{ id: part.id, json: '' }],
+            })
+          }
+          const back = await manager.reassign({
+            handoffId: job.source.handoffId!,
+            target: { kind: 'self', hostId: null, projectPath: APP },
+          })
+          expect(requests.get(back.request!.id)!.turnOrigin).toBe(expected)
+          expect(isLetThrough(manager, back.request!)).toBe(expected === 'owner')
+        },
+      )
     })
 
     it('saves what work here received before the work goes on', async () => {

@@ -654,6 +654,8 @@ export interface Live {
   originSaved: Promise<void> | null
   /** The origin of work sent out from the turn before the last one. */
   workOriginBefore: TurnOrigin | undefined
+  /** Whether that work was still the user's own before the last turn began. */
+  stillOwnBefore: boolean
   /** That of the running turn without what its agent went on with by itself; null before that. */
   workOriginAsked: { origin: TurnOrigin | undefined; stillOwn: boolean } | null
   /**
