@@ -20,6 +20,7 @@ export async function hasStoredHosts(dir: string, log: LogFn): Promise<boolean> 
   const hosts = read.kind === 'ok' ? (read.value as { hosts?: unknown } | null)?.hosts : null
   if (Array.isArray(hosts)) return hosts.length > 0
   const store = await HostStore.load(dir, log)
+  await store.release()
   if (!store.hasSnapshot) throw new Error('remote/hosts.json cannot be read')
   return store.list().length > 0
 }
@@ -31,8 +32,8 @@ export interface StoredDevices {
   remove(id: string): Promise<boolean>
   /** Newest first. */
   activity(id: string): DeviceActivity[]
-  /** Writes what loading left to write, as old events going, before the remote host reads. */
-  flush(): Promise<void>
+  /** Finish the last write and hand the device files to the remote host. */
+  release(): Promise<void>
 }
 
 export async function loadStoredDevices(userDataPath: string, log: LogFn): Promise<StoredDevices> {
@@ -59,8 +60,8 @@ export async function loadStoredDevices(userDataPath: string, log: LogFn): Promi
       return true
     },
     activity: (id) => activity.list(id),
-    flush: async () => {
-      await Promise.all([devices.flush(), activity.flush()])
+    release: async () => {
+      await Promise.all([devices.release(), activity.flush()])
     },
   }
 }

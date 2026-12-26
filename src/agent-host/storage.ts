@@ -335,7 +335,7 @@ export class JsonFile<T> {
   /** 动态注入的原始 JSON 序列化器，优先级高于构造参数 `options.serializeRaw`。 */
   private serializeRawFn?: (data: T) => string
   private readonly original: DamagedOriginal
-  /** A file from a newer version of the app is never overwritten. */
+  /** Neither newer files nor files handed to another writer may be changed. */
   readOnly = false
   /** `corrupt` when some of the file did not read, even if the rest did. */
   status: LoadStatus = 'missing'
@@ -542,10 +542,7 @@ export class JsonFile<T> {
     this.generation += 1
     this.pending = data
     this.pendingGeneration = this.generation
-    if (this.retryTimer) {
-      clearTimeout(this.retryTimer)
-      this.retryTimer = null
-    }
+    this.clearRetry()
     const delay = Math.max(0, options?.delayMs ?? this.options.debounceMs ?? 500)
     const dueAt = Date.now() + delay
     if (this.timer !== null) {
@@ -566,10 +563,7 @@ export class JsonFile<T> {
     if (data === null) return this.writing
     const writeGen = this.pendingGeneration
     this.pending = null
-    if (this.retryTimer) {
-      clearTimeout(this.retryTimer)
-      this.retryTimer = null
-    }
+    this.clearRetry()
     const { serialize, compact, stamp, file } = this.options
     const serializeRaw = this.serializeRawFn ?? this.options.serializeRaw
     const content = (): unknown => {
@@ -594,10 +588,7 @@ export class JsonFile<T> {
           if (this.pending !== null && this.pendingGeneration <= this.persistedGeneration) {
             this.pending = null
           }
-          if (this.retryTimer && this.pending === null) {
-            clearTimeout(this.retryTimer)
-            this.retryTimer = null
-          }
+          if (this.pending === null) this.clearRetry()
           if (customWriter) notifyStorageWrite(this.options.file, true)
           this.emitWrite({ file: this.options.file, ok: true })
           return true
@@ -609,6 +600,7 @@ export class JsonFile<T> {
           )
           if (customWriter) notifyStorageWrite(this.options.file, false, error)
           this.emitWrite({ file: this.options.file, ok: false, error })
+          if (this.readOnly) return false
           // Only retry if this failed write is still the latest snapshot and has not been
           // superseded by a newer queued or persisted save.
           if (writeGen === this.generation && writeGen > this.persistedGeneration) {
@@ -622,6 +614,11 @@ export class JsonFile<T> {
     return this.writing
   }
 
+  private clearRetry(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = null
+  }
+
   private retryLater(): void {
     if (this.timer || this.retryTimer) return
     const delay = Math.min((this.options.retryMs ?? 5_000) * 2 ** this.failures, MAX_RETRY_MS)
@@ -631,6 +628,12 @@ export class JsonFile<T> {
       void this.writePending()
     }, delay)
     this.retryTimer.unref?.()
+  }
+
+  /** Drain pending writes once. Neither later saves nor failures can queue another write. */
+  release(): Promise<void> {
+    this.readOnly = true
+    return this.flush()
   }
 
   /** Writes what is pending now, and waits for writes in flight. */

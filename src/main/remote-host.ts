@@ -1869,7 +1869,7 @@ export class RemoteHost {
   private async releaseDevices(): Promise<void> {
     const stored = this.stored
     this.stored = null
-    await stored?.flush().catch((error: unknown) => {
+    await stored?.release().catch((error: unknown) => {
       log.error('Could not write the paired devices', error)
     })
   }

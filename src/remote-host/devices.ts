@@ -194,6 +194,7 @@ export class DeviceStore {
 
   private constructor(
     private readonly file: JsonFile<DevicesFile>,
+    private readonly ledger: DamagedRecords,
     devices: StoredDevice[],
     removed: RemovedDevice[],
     readonly requiresConfirmation: boolean,
@@ -230,6 +231,7 @@ export class DeviceStore {
     const { devices, removed = [] } = await file.load()
     return new DeviceStore(
       file,
+      ledger,
       devices,
       removed,
       file.readOnly || (await removalsUnknown(ledger)),
@@ -562,6 +564,11 @@ export class DeviceStore {
     this.save()
     await this.flush()
     return true
+  }
+
+  async release(): Promise<void> {
+    while (this.pendingAdd) await this.pendingAdd.write
+    await this.ledger.release(this.file)
   }
 
   async flush(): Promise<void> {

@@ -251,6 +251,15 @@ export class DamagedRecords {
     return names
   }
 
+  /** The owner's last write can still need to record damage. Release its ledger last. */
+  async release<T>(owner: JsonFile<T>): Promise<void> {
+    try {
+      await owner.release()
+    } finally {
+      await this.file.release()
+    }
+  }
+
   flush(): Promise<void> {
     return this.file.flush()
   }

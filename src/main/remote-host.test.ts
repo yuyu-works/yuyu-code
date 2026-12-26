@@ -187,7 +187,7 @@ function createRemoteHost(options?: {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        flush: async () => {},
+        release: async () => {},
       })),
     direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
     terminal: () => true,
@@ -292,10 +292,10 @@ describe('two-way pairing with remote access off', () => {
       const stored = await loadStoredDevices(dir, log)
       expect(await stored.rename(paired.id, 'Office')).toBe(true)
       expect(await stored.rename(paired.id, 'Unexpected', 'device')).toBe(true)
-      await stored.flush()
+      await stored.release()
       const reloaded = await loadStoredDevices(dir, log)
       expect(reloaded.list()[0]).toMatchObject({ name: 'Unexpected', pairingName: 'Office' })
-      await reloaded.flush()
+      await reloaded.release()
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -323,7 +323,7 @@ describe('two-way pairing with remote access off', () => {
         remove: async (id) => id === device.id && !!devices.pop(),
         rename: async () => false,
         activity: () => [],
-        flush: async () => {},
+        release: async () => {},
       }),
     })
     await host.setEnabled(false)
@@ -1463,8 +1463,8 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
     await expect(host.stop()).resolves.toBeUndefined()
   })
 
-  it('still flushes devices and isolates the queue when stop() encounters an end() rejection', async () => {
-    const flush = vi.fn(async () => {})
+  it('still releases devices and isolates the queue when stop() encounters an end() rejection', async () => {
+    const release = vi.fn(async () => {})
     const host = new RemoteHost({
       userDataPath: '/tmp/kettu-test',
       appVersion: '0.1.82',
@@ -1486,7 +1486,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        flush,
+        release,
       })),
       direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
       terminal: () => true,
@@ -1502,12 +1502,12 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
     await host.setEnabled(true)
     const child = fakeHosts.instances[0]!
     // Put a stored handle in place to verify releaseDevices() runs in finally even when end() throws.
-    ;(host as unknown as { stored: { flush: () => Promise<void> } | null }).stored = { flush }
-    flush.mockClear()
+    ;(host as unknown as { stored: { release: () => Promise<void> } | null }).stored = { release }
+    release.mockClear()
     child.stopError = new Error('stop failed')
 
     await expect(host.stop()).rejects.toThrow('stop failed')
-    expect(flush).toHaveBeenCalledTimes(1)
+    expect(release).toHaveBeenCalledTimes(1)
     // Internal queue remains settled so a follow-up stop() does not replay the old failure.
     await expect(host.stop()).resolves.toBeUndefined()
   })
@@ -1534,7 +1534,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        flush: async () => {},
+        release: async () => {},
       })),
       direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
       terminal: () => true,
@@ -1597,7 +1597,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        flush: async () => {},
+        release: async () => {},
       })),
       direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
       terminal: () => true,
@@ -1693,7 +1693,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        flush: async () => {},
+        release: async () => {},
       })),
       direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
       terminal: () => true,

@@ -7753,7 +7753,7 @@ export class HostClient {
     for (const link of this.links.values()) link.close()
     this.links.clear()
     await Promise.all(finishing)
-    await this.options.hosts.flush()
+    await this.options.hosts.release()
   }
 
   /**

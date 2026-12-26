@@ -2929,6 +2929,26 @@ describe('devices not seen for 90 days', () => {
   })
 })
 
+it.each(['reset', 'stop'])('releases devices on %s despite a write failure', async (how) => {
+  const t = await setup()
+  vi.useFakeTimers()
+  try {
+    const unblock = blockFileWrites(path.join(t.dir, 'remote', 'devices.json'))
+    t.devices.connected(t.phone.id)
+    if (how === 'reset') await t.server.reset()
+    else await t.server.stop('remote_off')
+    unblock()
+    const current = await DeviceStore.load(t.dir, () => {})
+    expect(await current.remove(t.phone.id)).toBe(true)
+    await vi.advanceTimersByTimeAsync(65_000)
+    await t.devices.flush()
+    const after = await DeviceStore.load(t.dir, () => {})
+    expect(after.removedWithKey(t.phoneKey.publicKey)).not.toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 describe('reset', () => {
   it('removes every device, closing its sessions, and voids the code', async () => {
     const t = await setup()

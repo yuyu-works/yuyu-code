@@ -925,7 +925,7 @@ export class RemoteServer {
     this.options.discovery?.stop()
     for (const device of this.options.devices.list()) await this.removeDevice(device.id, 'reset')
     await this.options.devices.clearRemoved()
-    await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
+    await Promise.all([this.options.devices.release(), this.options.activity.flush()])
   }
 
   /** Tells every device why, ends every connection and writes the devices' last connections. */
@@ -947,7 +947,7 @@ export class RemoteServer {
       ...[...this.sessions].map((session) => session.close(reason)),
       ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
-    await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
+    await Promise.all([this.options.devices.release(), this.options.activity.flush()])
   }
 
   note(id: string, event: NewActivity): void {

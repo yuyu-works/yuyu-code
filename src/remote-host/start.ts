@@ -1333,13 +1333,17 @@ export function startRemoteHost(
           log('warn', `Cannot read host revocations: ${(error as Error).message}`)
           return null
         }))
-      if (hosts?.hasSnapshot) await twoWay.reconcile(server, hosts)
-      else {
-        for (const device of devices.list()) {
-          if (device.twoWayHostId) server.suspendedLinks.add(device.id)
+      try {
+        if (hosts?.hasSnapshot) await twoWay.reconcile(server, hosts)
+        else {
+          for (const device of devices.list()) {
+            if (device.twoWayHostId) server.suspendedLinks.add(device.id)
+          }
+          if (server.suspendedLinks.size)
+            log('warn', 'Linked devices cannot connect until host revocations can be checked')
         }
-        if (server.suspendedLinks.size)
-          log('warn', 'Linked devices cannot connect until host revocations can be checked')
+      } finally {
+        if (!client) await hosts?.release()
       }
     }
     notifications?.setWaiting(waiting)
