@@ -526,6 +526,7 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
 });
 
 const connectionActions = [
+  'terminals.input', 'terminals.create',
   'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.save', 'roles.delete',
   'sessions.importBatch', 'storage.clean', 'sshVault.importServers',
   'sshVault.upsertServer', 'sshVault.upsertCredential',
