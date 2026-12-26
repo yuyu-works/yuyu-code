@@ -443,7 +443,11 @@ describe('UtilityHost ready timeout', () => {
         child.emitReady()
         host.kill(blameless)
         child.emit('exit', 1)
-        for (let step = 0; step < 100 && host.state === 'waiting' && children.length === before; step++) {
+        for (
+          let step = 0;
+          step < 100 && host.state === 'waiting' && children.length === before;
+          step++
+        ) {
           await vi.advanceTimersToNextTimerAsync()
         }
       }
