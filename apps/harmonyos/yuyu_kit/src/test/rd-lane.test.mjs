@@ -12,6 +12,7 @@ import {
   ClientDataLane, DataLaneCancelled, DataLaneFailure, DataLaneForbidden, LocalNetworkDenied,
 } from '../main/ets/remote-desktop/ClientDataLane.ts';
 import { P2pPunchError } from '../main/ets/remote-desktop/P2PProtocol.ts';
+import * as kit from '../main/ets/index.ts';
 import { RemoteDesktopClient, REMOTE_DESKTOP_PLUGIN_ID } from '../main/ets/remote-desktop/RemoteDesktopClient.ts';
 
 const keys = currentCryptoPrimitives();
@@ -731,4 +732,24 @@ test('a replacement uses only the control welcome and never combines replaces wi
     assert.equal(meta.replaces, supports ? replaces : undefined);
     assert.equal(meta.takeOver, supports ? undefined : true);
   }
+});
+
+test('the desktop trace times the node and gives a closed vocabulary for errors and networks', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, grant } = await nodeFixture(t);
+  const lines = [];
+  const write = line => lines.push(line);
+  const trace = new kit.ViewerTrace(false, 'wifi', Date.now, write);
+  options.trace = trace;
+  const lane = await ClientDataLane.dial(options, rdRequest);
+  trace.finish('picture', lane.route);
+  lane.close();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /network=wifi .*rdRelay=0ms.*listed=0ms.*ask=0ms.*prepare=0ms.*prepared=0ms.*socket=0ms.*welcome=0ms.*picked=0ms.*picture=0ms route=rdRelay/);
+  assert.ok(!lines[0].includes(grant.token) && !lines[0].includes(grant.node.id));
+  const bad = new kit.ViewerTrace(true, 'secret', Date.now, write);
+  bad.mark('secret');
+  bad.failed('direct', 'secret');
+  bad.finish('secret', 'secret');
+  assert.doesNotMatch(lines.join(' '), /secret|Test node|invalid|alice|https|example/);
 });

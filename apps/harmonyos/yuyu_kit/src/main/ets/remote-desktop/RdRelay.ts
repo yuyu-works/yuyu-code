@@ -198,6 +198,7 @@ export class RdSession {
     const access = this.control.access;
     const offered = await this.bounded(access.rdGrant(undefined, request.preferred), 15000);
     if (!offered || !this.valid(offered)) throw new RdDenied('no-node');
+    path?.trace?.mark('listed');
     this.grant = offered;
     this.unwatch = access.onRdChange(() => {
       if (this.grant && !this.valid(this.grant)) this.fail(this.control.check() ?? 'policy');
@@ -212,6 +213,7 @@ export class RdSession {
       if (path) await path.turn();
       this.check();
       if (!request.consent) throw new RdDenied('declined');
+      path?.trace?.mark('ask');
       path?.asking(true);
       try {
         if (!await this.bounded(request.consent(this.name), 120000, 'approval-timeout')) throw new RdDenied('declined');
@@ -226,8 +228,10 @@ export class RdSession {
     this.active = request.purpose !== undefined
       ? { regionId: node.id, generation: node.generation, viewerId: request.viewerId, purpose: request.purpose }
       : { regionId: node.id, generation: node.generation, viewerId: request.viewerId };
+    path?.trace?.mark('prepare');
     const answer = await this.bounded(this.control.prepare(this.active), 31000);
     if (answer) throw new RdDenied(prepared(answer));
+    path?.trace?.mark('prepared');
     this.check();
     // Approval and host registration can outlive the original signed view.
     const confirmed = await this.bounded(access.rdGrant(offered), 15000);
@@ -255,6 +259,7 @@ export class RdSession {
         continue;
       }
       if (!this.valid(grant)) { socket.close(); throw new RdDenied('node-failed'); }
+      path?.trace?.mark('socket');
       this.socket = socket;
       this.nodeEnd = undefined;
       socket.onClose(code => {

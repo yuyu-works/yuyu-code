@@ -1,6 +1,7 @@
 import type { DataLaneRoute, ClientDataLane, DataLaneOptions } from './ClientDataLane';
 import { CancelController } from '../transport/Transport';
 import type { CancelSignal } from '../transport/Transport';
+import type { ViewerTrace } from './ViewerTrace';
 import { ViewerRace } from './ViewerRace';
 
 interface Running {
@@ -10,6 +11,7 @@ interface Running {
 
 export interface ViewerAttempt {
   way: DataLaneRoute;
+  trace?: ViewerTrace;
   signal: CancelSignal;
   retry: boolean;
   ended(error: Error): void;
@@ -55,6 +57,7 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
           winner.cancel.abort();
           lane.close(cancelled());
         }) ?? (() => {});
+        options.trace?.mark('picked');
         options.selected?.(lane.route);
         if (options.signal?.aborted || lane.closed) {
           lane.close();
@@ -65,6 +68,7 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
     const start = (way: DataLaneRoute): void => {
       const path: Running = { cancel: new CancelController() };
       running.set(way, path);
+      options.trace?.mark(way);
       const retry = tried.has(way);
       tried.add(way);
       const failed = (error: Error): void => {
@@ -76,7 +80,7 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
         advance();
       };
       const attempt: ViewerAttempt = {
-        way, signal: path.cancel.signal, retry,
+        way, signal: path.cancel.signal, retry, trace: options.trace,
         turn: () => turn,
         asking: active => {
           race.asking = active;
@@ -92,6 +96,7 @@ export function raceViewer(options: DataLaneOptions, ways: DataLaneRoute[],
       void open(attempt).then(lane => {
         if (done || running.get(way) !== path) { lane.close(); return; }
         if (lane.closed) { failed(failure()); return; }
+        options.trace?.mark('welcome');
         path.lane = lane;
         if (way === 'p2p') options.notePunch?.(true);
         race.through(way, now());

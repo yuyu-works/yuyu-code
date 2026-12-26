@@ -1,3 +1,4 @@
+import type { ViewerTrace } from './ViewerTrace';
 import type { RdNode } from '../protocol/RdCatalog';
 import { encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
@@ -62,6 +63,7 @@ function displayIndex(value: unknown): value is number {
 export type DesktopEvent = Record<string, unknown>;
 
 export interface RemoteDesktopSink {
+  trace?: ViewerTrace;
   language?: string;
   consent?: (node: string) => Promise<boolean>;
   withdraw?: () => void;
@@ -238,10 +240,12 @@ export class RemoteDesktopBinarySession {
       const pluginId = REMOTE_DESKTOP_PLUGIN_ID;
       const control = await lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/control' },
         { initWindow: 256 * 1024, meta: { ...params, viewerId } });
+      sink.trace?.mark('control');
       session.control = control;
       session.watch(control, bytes => session.receiveControl(bytes));
       const video = await lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/video' },
         { initWindow: 1024 * 1024, meta: { viewerId } });
+      sink.trace?.mark('video');
       session.watch(video, bytes => session.receiveVideo(bytes));
       if (session.closed) throw new Error('Desktop closed during setup');
       return session;

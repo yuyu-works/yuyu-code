@@ -1,9 +1,11 @@
+import { connection } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
   DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
-  RemoteDesktopVideoPacket,
+  RemoteDesktopVideoPacket, ViewerNetwork,
 } from '@yuyu/kit';
 import { RemoteDesktopCanvas } from '../components/RemoteDesktopCanvas';
 import { desktopHaptic, RemoteDesktopControls } from '../components/RemoteDesktopControls';
@@ -43,6 +45,19 @@ import {
 } from '../yuyu/YuyuDesktopText';
 
 // The picture takes the whole screen.
+function desktopNetwork(): ViewerNetwork {
+  try {
+    const net = connection.getDefaultNetSync();
+    if (net.netId > 0) {
+      const types = connection.getNetCapabilitiesSync(net).bearerTypes;
+      if (types.includes(connection.NetBearType.BEARER_VPN)) return 'vpn';
+      if (types.includes(connection.NetBearType.BEARER_WIFI)) return 'wifi';
+      if (types.includes(connection.NetBearType.BEARER_CELLULAR)) return 'cellular';
+    }
+  } catch { /* A network change can leave the device without a default route. */ }
+  return 'unknown';
+}
+
 function showStatusBar(shown: boolean): void {
   AppStorage.setOrCreate<boolean>(STATUS_BAR_HIDDEN_KEY, !shown);
   const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
@@ -218,6 +233,8 @@ struct DesktopStage {
   private openViewer(retry: boolean): void {
     this.streamed = false;
     const output: DesktopOutput = {
+      network: desktopNetwork(),
+      log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
       language: this.language,
       update: (state: DesktopViewState): void => {
         if (!this.visible || this.desktopOutput !== output) return;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, MAX_CHANNEL_BYTES,
-  MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient,
+  MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError,
 } from '../main/ets/index.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 
@@ -1377,4 +1377,36 @@ test('only the original control connection can answer for a closing viewer', asy
   assert.ok(binding.allowed());
   f.link.accountChanged();
   assert.equal(binding.allowed(), false, 'a queued retry must not outlive a sign-in');
+});
+
+test('a forbidden desktop status reply survives the control adapter as a refusal', async t => {
+  const f = await fixture(t, peerWelcome);
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const pending = binding.link.request('remoteDesktop.status', {});
+  const rejected = assert.rejects(pending, error => error instanceof LaneRequestError && error.code === 'forbidden');
+  await until(() => f.rounds[0].requests.length);
+  await f.rounds[0].send({ type: 'error', id: f.rounds[0].requests[0].id,
+    error: { code: 'forbidden', message: 'private host text' } });
+  await rejected;
+  binding.dispose();
+});
+
+test('changing an owner relay only retires a viewer whose winning way used it', async t => {
+  for (const way of ['direct', 'p2p', 'ownRelay']) {
+    const origin = 'https://owner.invalid';
+    const pin = encodeBase64Url(new Uint8Array(32));
+    const relay = { id: 'a'.repeat(26), urls: [origin], own: { url: origin, pin } };
+    let allowed = true;
+    const f = await fixture(t, () => ({ ...peerWelcome(), relay }), {
+      resolveRelayTargets: () => allowed ? [{ origin, pin, sendsToken: false }] : [],
+    });
+    f.dialer.dialRelay = async () => { throw new Error('unreachable'); };
+    const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+    await assert.rejects(binding.options.dialer.dialRelay(origin, relay.id, null, undefined, pin, {}));
+    binding.options.selected(way);
+    allowed = false;
+    f.link.relayChanged();
+    assert.equal(binding.options.signal.aborted, way === 'ownRelay', way);
+    binding.dispose();
+  }
 });

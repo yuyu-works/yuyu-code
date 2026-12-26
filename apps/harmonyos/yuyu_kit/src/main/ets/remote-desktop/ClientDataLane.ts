@@ -19,6 +19,7 @@ import { RD_PLUGIN_ID, RD_RELAY_FEATURE, RdDenied, RdSession } from './RdRelay';
 import type { RdNode } from '../protocol/RdCatalog';
 import type { NodeEnd, RdControl, RdFailure, RdRequest } from './RdRelay';
 import { raceViewer } from './ViewerDial';
+import type { ViewerTrace } from './ViewerTrace';
 import type { ViewerAttempt } from './ViewerDial';
 import { StreamMux } from './StreamMux';
 import type { MuxStream, OpenStreamOptions } from './StreamMux';
@@ -71,6 +72,7 @@ export interface DataLaneOptions {
   bypassPeerBackoff?: boolean;
   now?: () => number;
   lastRoute?: DataLaneRoute;
+  trace?: ViewerTrace;
   relayed?: boolean;
   punchFailed?: boolean;
   notePunch?: (through: boolean) => void;
@@ -302,6 +304,8 @@ export class ClientDataLane {
     if (openPeer && options.controlFeatures?.includes(P2P_DATA_FEATURE)) ways.push('p2p');
     if (relays.length) ways.push('ownRelay');
     if (options.rd && viewer) ways.push('rdRelay');
+    if (!dials.length) options.trace?.failed('direct', direct);
+    if (!ways.includes('p2p')) options.trace?.failed('p2p', peer.kind);
     let nodeError: DataLaneFailure | undefined;
     const failure = (): DataLaneFailure => new DataLaneFailure(direct, peer,
       nodeError?.relay ?? (relays.length ? 'failed' : 'unavailable'), nodeError?.nodeName, nodeError?.maxStreams, nodeError?.nodeEnd);
@@ -315,6 +319,7 @@ export class ClientDataLane {
         } catch (error) {
           checkRetry(error, options.signal);
           direct = error instanceof DirectDialError ? error.reason : 'handshake';
+          options.trace?.failed(way, direct);
         }
       }
 
@@ -331,6 +336,7 @@ export class ClientDataLane {
               localDiagnosis: error.localDiagnosis };
           } else if (error instanceof AuthenticationFailed) peer = { kind: 'handshake' };
           else peer = { kind: 'negotiation', reason: error instanceof DialTimeout ? 'timeout' : 'ice_failed' };
+          options.trace?.failed(way, peer.kind === 'negotiation' ? peer.reason : peer.kind);
         }
       }
 
@@ -342,6 +348,7 @@ export class ClientDataLane {
           return await ClientDataLane.open(selected, options, 'ownRelay', undefined, undefined, computerLiveViewerId);
         } catch (error) {
           checkRetry(error, options.signal);
+          options.trace?.failed(way, error instanceof DialTimeout ? 'timeout' : 'handshake');
         }
       }
       if (way === 'rdRelay' && options.rd && viewer) {
@@ -371,6 +378,7 @@ export class ClientDataLane {
           if (error instanceof DataLaneUnsupported) throw error;
           nodeError = failure(rd.failure ?? (error instanceof RdDenied ? error.reason :
             error instanceof DataLaneForbidden ? 'forbidden' : 'node-failed'));
+          options.trace?.failed(way, rd.nodeEnd ?? nodeError.relay);
           if (path && rd.nodeEnd === 'left' && await viewer.hostAnswers?.()) throw new DataLaneForbidden();
         }
       }
@@ -393,7 +401,7 @@ export class ClientDataLane {
       const attempt: DataLaneOptions = {
         host: options.host, deviceKey: options.deviceKey, dialer: options.dialer,
         appVersion: options.appVersion, osVersion: options.osVersion, compression: options.compression,
-        controlFeatures: options.controlFeatures, signal: path.signal, rd: options.rd,
+        controlFeatures: options.controlFeatures, signal: path.signal, rd: options.rd, trace: options.trace,
         bypassPeerBackoff: path.retry || options.bypassPeerBackoff, onStage: show, onEnded: path.ended,
         dialTimeoutMs: options.dialTimeoutMs, welcomeTimeoutMs: path.way === 'rdRelay'
           ? options.welcomeTimeoutMs ?? 8000 : options.welcomeTimeoutMs, idleTimeoutMs: options.idleTimeoutMs,

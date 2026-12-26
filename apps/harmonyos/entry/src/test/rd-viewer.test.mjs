@@ -25,7 +25,9 @@ const frame = (seq, displayIndex = 0, kind = 'jpeg') => ({
 
 function fixture(t, route = 'direct', version = '1.1.1', choices = new DesktopChoices()) {
   const f = { calls: [], states: [], cursors: [], packets: [], disposed: 0, depth: 0, now: 1000, choices };
+  f.logs = [];
   f.viewer = new RemoteDesktopViewer({
+    network: 'vpn', log: line => f.logs.push(line),
     update(state) { f.state = state; f.states.push(state); },
     cursor(...args) { f.cursors.push(args); },
     video(packet) { f.packets.push(packet); },
@@ -1184,4 +1186,51 @@ test('the desktop sends a ping at once and stats cannot mask an unanswered one',
     assert.equal(f.state.rtt, Math.max(40, (i - 2) * 1000));
   }
   assert.equal(f.messages.filter(m => m.type === 'session.ping').length, 4);
+});
+
+test('one local line for each opening, at the first picture or on failure, without host details', async t => {
+  const f = await binary(t);
+  f.now += 8;
+  f.ready();
+  f.video(1);
+  f.now += 32;
+  f.presented();
+  f.video(2);
+  f.viewer.lose();
+  assert.equal(f.logs.length, 1, 'a retry logs the first presentation once');
+  assert.match(f.logs[0], /^desktop retry network=vpn /);
+  assert.match(f.logs[0], /status=0ms.*control=0ms.*video=0ms.*ready=8ms.*picture=40ms route=p2p/);
+  assert.ok(!f.logs[0].includes(f.id));
+  const refused = fixture(t);
+  refused.answers.status = () => ({ ...ready, permissionsReady: false, detail: 'private.example' });
+  await refused.start();
+  assert.deepEqual(refused.logs, ['desktop open network=vpn status=0ms permission=0ms']);
+});
+
+test('a node that loses the host while opening video still needs the old computer to answer', async t => {
+  let checked = 0;
+  const f = fixture(t);
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  f.binding.link.hostAnswers = async () => { checked++; return true; };
+  t.mock.method(ClientDataLane, 'dial', async () => ({
+    async openStream(target) {
+      if (target.channel === 'rd/control') return { onData() {}, onEnd() {}, onClose() {} };
+      throw new DataLaneFailure('cellular', { kind: 'unsupported' }, 'node-failed', '', 0, 'left');
+    },
+    close() {},
+  }));
+  await f.start(true);
+  await setImmediate();
+  assert.equal(checked, 1, 'probe even if video did not open');
+  assert.equal(f.state.lost, false);
+  assert.equal(f.state.issue, 'disconnected');
+});
+
+test('a refusal is not traced or retried as a broken connection', async t => {
+  const f = fixture(t);
+  f.answers.status = () => { throw new LaneRequestError({ code: 'forbidden', message: 'private.example' }); };
+  await f.start(true);
+  assert.equal(f.state.lost, false);
+  assert.match(f.logs[0], /forbidden=0ms/);
+  assert.doesNotMatch(f.logs[0], /private/);
 });

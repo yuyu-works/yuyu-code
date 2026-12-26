@@ -3,7 +3,7 @@ import { P2P_DATA_FEATURE, P2P_FEATURE, P2pPunchError, PeerOffer } from '../remo
 import type { P2pMessage, PeerSystem } from '../remote-desktop/P2P';
 import { RdControl, RD_RELAY_FEATURE } from '../remote-desktop/RdRelay';
 import type { RdFailure } from '../remote-desktop/RdRelay';
-import { COMPUTER_LIVE_FEATURE, DATA_LANE_FEATURE } from '../remote-desktop/DataLane';
+import { COMPUTER_LIVE_FEATURE, DATA_LANE_FEATURE, LaneRequestError } from '../remote-desktop/DataLane';
 import {
   buildComputerLiveRenew,
   buildComputerLiveSubscribe,
@@ -11,6 +11,7 @@ import {
   parseComputerLiveStatus,
 } from '../remote-desktop/ComputerLive';
 import type { ComputerLiveStatus } from '../remote-desktop/ComputerLive';
+import type { ViewerTrace } from '../remote-desktop/ViewerTrace';
 import type { DataLaneOptions, DataLaneRoute } from '../remote-desktop/ClientDataLane';
 import type { DesktopControlLink, DesktopEvent } from '../remote-desktop/RemoteDesktopClient';
 import { CancelController } from '../transport/Transport';
@@ -275,7 +276,7 @@ export class HostLink {
   }
 
   /** Only the active authenticated control path may negotiate a new data transport. */
-  async openPeerData(signal?: CancelSignal, bypassBackoff = false): Promise<FrameTransport> {
+  async openPeerData(signal?: CancelSignal, bypassBackoff = false, trace?: ViewerTrace): Promise<FrameTransport> {
     const link = this.connection;
     if (!link || link.failure !== null || !this.welcomed || this.moving || this.stopped || !this.foreground ||
       this.desktopLocked || signal?.aborted) throw new P2pPunchError('closed');
@@ -291,7 +292,7 @@ export class HostLink {
       this.peer = offer;
     }
     const peer = this.peer;
-    const transport = await peer.openData(signal, bypassBackoff);
+    const transport = await peer.openData(signal, bypassBackoff, trace);
     if (this.peer !== peer || this.connection !== link || signal?.aborted) {
       transport.close();
       throw new P2pPunchError('closed');
@@ -409,7 +410,7 @@ export class HostLink {
     if (this.peerSystem) {
       options.openPeer = async (signal: CancelSignal, bypass: boolean): Promise<FrameTransport> => {
         if (this.desktop !== binding || this.connection !== connection) throw new P2pPunchError('closed');
-        return this.openPeerData(signal, bypass);
+        return this.openPeerData(signal, bypass, options.trace);
       };
     }
     this.desktop = binding;
@@ -1911,7 +1912,9 @@ export class HostLink {
         if (message.type === 'response') desktopCall.resolve(message.result as DesktopEvent);
         else {
           const error = message.error as DesktopEvent | undefined;
-          desktopCall.reject(new Error(typeof error?.message === 'string' ? error.message : 'Desktop request failed'));
+          const detail = typeof error?.message === 'string' ? error.message : 'Desktop request failed';
+          desktopCall.reject(error?.code === 'forbidden' ?
+            new LaneRequestError({ code: 'forbidden', message: detail }) : new Error(detail));
         }
         return;
       }

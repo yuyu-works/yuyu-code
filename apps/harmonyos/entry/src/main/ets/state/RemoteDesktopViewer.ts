@@ -1,11 +1,11 @@
 import {
-  DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
+  ViewerTrace, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
   RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
-  DataLaneRoute, RdNode, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
+  ViewerNetwork, DataLaneRoute, RdNode, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
   RemoteDesktopMode, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
@@ -117,6 +117,8 @@ export class DesktopChoices {
 }
 
 export interface DesktopOutput {
+  network?: ViewerNetwork;
+  log?: (line: string) => void;
   language?: string;
   update(state: DesktopViewState): void;
   cursor(x: number, y: number, visible: boolean): void;
@@ -185,6 +187,7 @@ export class RemoteDesktopViewer {
   private readonly version?: string;
   private choices = new DesktopChoices();
   private binding?: DesktopConnection;
+  private trace?: ViewerTrace;
   private client?: RemoteDesktopClient;
   private binary?: RemoteDesktopBinarySession;
   private legacy = false;
@@ -276,6 +279,9 @@ export class RemoteDesktopViewer {
 
   async start(binding: DesktopConnection | undefined, choices: DesktopChoices, retry: boolean): Promise<void> {
     if (this.closed || this.binding) { binding?.dispose(); return; }
+    if (this.output.log) {
+      this.trace = new ViewerTrace(retry, this.output.network ?? 'unknown', this.output.nowMs, this.output.log);
+    }
     if (!binding) { this.close('offline'); return; }
     this.binding = binding;
     const client = new RemoteDesktopClient(binding.link);
@@ -290,6 +296,7 @@ export class RemoteDesktopViewer {
     try {
       const status = record(await client.status());
       if (this.closed) return;
+      this.trace?.mark('status');
       this.state.answered = true;
       const issue = status ? desktopSetup(status) : 'unsupported';
       if (issue) { this.close(issue); return; }
@@ -306,6 +313,7 @@ export class RemoteDesktopViewer {
       options.bypassPeerBackoff = retry;
       options.now = () => this.output.nowMs();
       options.lastRoute = choices.lastRoute;
+      options.trace = this.trace;
       if (choices.declined) options.rd = undefined;
       options.onStage = (route: DataLaneRoute, nodeName?: string): void => {
         if (this.closed) return;
@@ -318,6 +326,7 @@ export class RemoteDesktopViewer {
         if (binding.link.route !== 'direct' && binding.link.route !== 'ownRelay') {
           throw new DataLaneFailure('noAddresses', { kind: 'unsupported' }, options.rd ? 'unsupported' : 'unavailable');
         }
+        this.trace?.mark('legacy');
         this.legacy = true;
         this.state.route = binding.link.route;
         const opened = record(await client.openLegacy(params));
@@ -331,12 +340,12 @@ export class RemoteDesktopViewer {
       } else {
         const session = await client.open(options, params, {
           onControl: e => this.control(e), onVideo: packet => this.video(packet),
-          language: this.output.language,
+          language: this.output.language, trace: this.trace,
           consent: name => this.approve(name),
           withdraw: () => this.answer(false, true),
           preferred: choices.node,
           attaching: id => { if (!choices.replaces && !this.closed) choices.replaces = id; },
-          onClose: (error, hasLine) => { void this.ended(error, hasLine); },
+          onClose: (error, hasLine) => { void this.ended(error, hasLine, true); },
           decoderQueueDepth: () => this.output.depth(),
           nowUs: () => Math.floor(this.output.nowMs() * 1000), pluginVersion: this.version,
         });
@@ -374,10 +383,14 @@ export class RemoteDesktopViewer {
     this.close(reason === 'host_disconnected' ? 'owner' : 'disconnected');
   }
 
-  private async ended(error?: Error, hasLine = false): Promise<void> {
+  private async ended(error?: Error, hasLine = false, attached = false): Promise<void> {
     if (this.closed || this.state.askingHost) return;
     if (error instanceof RemoteDesktopDisabled) { this.close('enable'); return; }
-    if (error instanceof DataLaneForbidden) { this.close('disconnected'); return; }
+    if (error instanceof DataLaneForbidden) {
+      this.trace?.finish('forbidden', this.state.route);
+      this.close('disconnected');
+      return;
+    }
     if (error instanceof LaneRequestError) {
       if (error.code === 'forbidden' && error.dataReason === 'rd_owner_disconnected') {
         this.close('owner');
@@ -385,6 +398,7 @@ export class RemoteDesktopViewer {
       }
       if (/^Closed: \w+$/.test(error.message)) { this.goodbye(error.message.slice(8)); return; }
       if (error.code === 'forbidden' || (!this.ready && error.code !== 'timeout')) {
+        this.trace?.finish(error.code, this.state.route);
         this.close('disconnected');
         return;
       }
@@ -393,7 +407,7 @@ export class RemoteDesktopViewer {
     if (error instanceof DataLaneFailure) {
       left = error.nodeEnd === 'left';
       if (error.nodeEnd) hasLine = false;
-      if (!this.binary || (!left && error.nodeEnd !== 'lost' && error.relay !== 'node-failed') ||
+      if (!attached || (!left && error.nodeEnd !== 'lost' && error.relay !== 'node-failed') ||
         error.nodeEnd === 'refused') {
         this.state.failure = error;
         this.close('restricted');
@@ -520,6 +534,7 @@ export class RemoteDesktopViewer {
           e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
         // Packets that never render would leave a blank screen with no deadline.
         if (!this.ready) this.awaitPicture();
+        if (!this.ready) this.trace?.mark('ready');
         this.ready = true;
         const pending = this.earlyVideo;
         this.earlyVideo = [];
@@ -567,6 +582,8 @@ export class RemoteDesktopViewer {
   private live(): void {
     clearTimeout(this.timeout);
     this.clearStartupRecovery();
+    this.trace?.finish('picture', this.state.route);
+    this.trace = undefined;
     this.state.phase = 'live';
     this.choices.lastRoute = this.state.route;
     this.choices.allowed = this.binding?.allowed;
@@ -588,6 +605,7 @@ export class RemoteDesktopViewer {
     if (this.closed || packet.kind === 'config') return;
     if (packet.kind === 'key' || packet.kind === 'jpeg') {
       // A decodable picture for the selected display is in the decoder even before presentation.
+      if (!this.pictureQueued) this.trace?.mark('frame');
       this.pictureQueued = true;
       this.clearStartupRecovery();
     }
@@ -744,6 +762,8 @@ export class RemoteDesktopViewer {
     this.acks.reset();
     this.state.phase = 'stopped';
     this.state.control = false;
+    this.trace?.finish(this.state.failure?.relay ?? reason, this.state.route);
+    this.trace = undefined;
     this.state.issue = reason;
     this.binary?.close();
     if (this.id && this.legacy) void this.client?.close(this.id).catch(() => {});
