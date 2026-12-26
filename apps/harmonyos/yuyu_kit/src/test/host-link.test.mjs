@@ -1285,6 +1285,69 @@ test('resumed connection re-registers expectRawResponse and clears stale raw han
   }
 });
 
+test('host files stream project uploads in source.bytes', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const first = f.rounds[0];
+  const params = { projectPath: '/p', path: 'notes', source: { bytes: null } };
+  const send = f.link.send(JSON.stringify({ type: 'request', id: 1, method: 'files.upload', params }), Uint8Array.of(7));
+  await Promise.race([send, until(() => first.requests.length === 1)]);
+  assert.deepEqual(first.requests[0].params.source.bytes, { $stream: 1 });
+  assert.deepEqual([...first.wireMessages.find(m => m.kind === 'bytes').data], [7]);
+  await first.send({ type: 'response', id: first.requests[0].id, result: null });
+  await send;
+});
+
+test('host file actions never move to a resumed connection or wait for one', async t => {
+  const welcome = Promise.withResolvers();
+  const f = await fixture(t, n => n === 1 ? { features: ['bytes'] } : welcome.promise);
+  const actions = [
+    ['fs.delete', { paths: ['/a'], permanently: true }],
+    ['fs.write', { path: '/a', text: 'changed', version: null }],
+    ['files.upload', { projectPath: '/', path: 'a', source: { bytes: null }, replace: true }],
+    ['fs.mkdir', { path: '/b' }], ['fs.rename', { from: '/b', to: '/c' }],
+  ];
+  function send(id, method, params) {
+    return f.link.send(JSON.stringify({ type: 'request', id, method, params }),
+      method === 'files.upload' ? Uint8Array.of(7) : undefined).then(() => 'ok', e => e.message);
+  }
+  const pending = actions.map(([method, params], i) => send(i + 1, method, params));
+  await until(() => f.rounds[0].requests.length === actions.length);
+  f.rounds[0].drop();
+  await until(() => f.rounds.length === 2);
+  const offline = send(21, ...actions[0]);
+  const read = send(22, 'fs.roots', {});
+  welcome.resolve({ resumed: { request: 0 }, features: ['bytes'] });
+  await until(() => f.rounds[1]?.requests.some(r => r.method === 'fs.roots'));
+  assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['fs.roots']);
+  assert.equal(f.rounds[1].wireMessages.some(m => m.kind === 'bytes'), false);
+  await f.rounds[1].send({ type: 'response', id: f.rounds[1].requests[0].id, result: {} });
+  assert.equal(await read, 'ok');
+  assert.equal(await offline, 'offline');
+  assert.deepEqual(await Promise.all(pending), actions.map(() => 'Request cancelled'));
+});
+
+test('project writes and deletes still resume when the host has not read them', async t => {
+  const welcome = Promise.withResolvers();
+  const f = await fixture(t, n => n === 1 ? {} : welcome.promise);
+  const actions = [
+    ['files.write', { projectPath: '/p', path: 'a', text: 'changed', version: 'v1' }],
+    ['files.delete', { projectPath: '/p', paths: ['b'] }],
+  ];
+  const pending = actions.map(([method, params], i) =>
+    f.link.send(JSON.stringify({ type: 'request', id: i + 1, method, params })).then(() => 'ok', e => e.message));
+  await until(() => f.rounds[0].requests.length === actions.length);
+  f.rounds[0].drop();
+  await until(() => f.rounds.length === 2);
+  const read = f.link.send(JSON.stringify({ type: 'request', id: 3, method: 'fs.roots', params: {} }));
+  welcome.resolve({ resumed: { request: 0 } });
+  await until(() => f.rounds[1].requests.some(r => r.method === 'fs.roots'));
+  const received = f.rounds[1].requests;
+  for (const request of received) await f.rounds[1].send({ type: 'response', id: request.id, result: {} });
+  await read;
+  assert.deepEqual(await Promise.all(pending), ['ok', 'ok']);
+  assert.deepEqual(received.slice(0, 2).map(r => [r.method, r.params]), actions);
+});
+
 async function resumableDesktop(t, change = '', route = 'rdRelay') {
   const relay = { id: 'a'.repeat(26), urls: ['https://relay.invalid'], groups: ['community'] };
   let allowed = true, account = 'alice';

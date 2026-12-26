@@ -195,6 +195,7 @@ import { HostGeneralSettingsPage } from './HostGeneralSettingsPage';
 import { HostHarnessesPage } from './HostHarnessesPage';
 import { HostStoragePage } from './HostStoragePage';
 import { HostImportSessionsPage } from './HostImportSessionsPage';
+import { HostFilesPage } from './HostFilesPage';
 import { HostLoadPage } from './HostLoadPage';
 import { HostMemoryPage } from './HostMemoryPage';
 import { HostRolesPage } from './HostRolesPage';
@@ -283,6 +284,7 @@ type NavRouteKind =
   | 'host_view'
   | 'host_storage'
   | 'host_import_sessions'
+  | 'host_files'
   | 'host_load'
   | 'host_desktop'
   | 'host_diagnostics'
@@ -1311,7 +1313,8 @@ struct Index {
       return;
     }
     let kind: NavRouteKind = 'host_general';
-    if (dest === 'load') kind = 'host_load';
+    if (dest === 'files') kind = 'host_files';
+    else if (dest === 'load') kind = 'host_load';
     else if (dest === 'remoteDesktop') kind = 'host_desktop';
     else if (dest === 'diagnostics') kind = 'host_diagnostics';
     else if (dest === 'computerUse') kind = 'host_computer_use';
@@ -2735,6 +2738,15 @@ struct Index {
       });
     } else if (route.kind === 'host_import_sessions') {
       HostImportSessionsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_files') {
+      HostFilesPage({
         store: this.store,
         hostId: route.hostId ?? '',
         palette: this.palette(),

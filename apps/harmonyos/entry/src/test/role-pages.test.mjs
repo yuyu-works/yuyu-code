@@ -23,6 +23,7 @@ function store() {
     onHostEvent(fn) { this.event = fn; return () => { this.event = null; }; },
     hostConnectionGeneration: () => 1, refreshAgentOptions: async () => {}, availableAgents: async () => [],
     hostAgentsByHost: {}, isHostLoadSupported: () => false, loadHostAdminCore: () => {},
+    probeHostFiles: async () => true,
     async requestHost(host, method, params) {
       if (method.startsWith('roles.list')) {
         this.loads++;

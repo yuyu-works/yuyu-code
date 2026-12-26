@@ -122,6 +122,11 @@ function isSetupAction(message: DesktopEvent): boolean {
   return message.method === 'worktrees.retrySetup' || message.method === 'worktrees.skipSetup';
 }
 
+function isHostFileChange(message: DesktopEvent): boolean {
+  return message.method === 'fs.write' || message.method === 'fs.delete' || message.method === 'fs.mkdir' ||
+    message.method === 'fs.rename' || message.method === 'files.upload';
+}
+
 interface LinkRequest {
   message: Record<string, unknown>;
   upload?: Uint8Array;
@@ -736,6 +741,7 @@ export class HostLink {
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
     if (isSetupAction(message) && (!this.welcomed || this.connection === null || this.moving)) throw new Error('offline');
     if (this.roleWrite(message.method as string) && (!this.welcomed || this.moving)) throw new Error('offline');
+    if (isHostFileChange(message) && (!this.welcomed || this.connection === null || this.moving)) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
       this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, wire: 0, sentOn: null, resolve, reject });
@@ -1277,8 +1283,16 @@ export class HostLink {
     }
   }
 
+  // A file may have changed since the user confirmed, even when the old host never saw the request.
+  private cancelHostFileChanges(): void {
+    for (const [id, request] of this.requests) {
+      if (isHostFileChange(request.message)) this.cancelRequest(id);
+    }
+  }
+
   private connected(link: HostConnection, next: PairedHost): void {
       this.cancelSetupActions();
+      this.cancelHostFileChanges();
       this.connection = link;
       if (link.pathKey !== this.drainingPath) this.drainingPath = undefined;
       clearTimeout(this.attemptTimer);
@@ -2109,6 +2123,7 @@ export class HostLink {
   private dropped(link: HostConnection, error: Error): void {
     if (this.connection !== link) return;
     this.cancelSetupActions();
+    this.cancelHostFileChanges();
     if (!this.desktop?.route) {
       const refused = error instanceof HostClosedError && error.reason !== 'offline';
       this.retireDesktop(true, refused ? 'over' : 'cut');

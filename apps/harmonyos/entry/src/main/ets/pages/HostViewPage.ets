@@ -32,6 +32,7 @@ import type {
   RecordedSpan,
   RichAgentStatus,
 } from '@yuyu/kit';
+import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
 import { storageDestination } from '../state/HostStorageProtocol';
 import { hostStorageStrings } from '../yuyu/HostStorageStrings';
@@ -73,6 +74,7 @@ import { RemoteAccessPage } from './RemoteAccessPage';
 
 export type HostManageDestination =
   | 'general'
+  | 'files'
   | 'agents'
   | 'harnesses'
   | 'roles'
@@ -101,7 +103,7 @@ export struct HostViewPage {
   @StorageLink(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('probeFiles') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -123,6 +125,9 @@ export struct HostViewPage {
   @State projectQuery: string = '';
   @State activeSubPage: '' | 'providers' | 'ssh' | 'sync' | 'remoteAccess' = '';
 
+  @State showFiles: boolean = true;
+  private filesProbe: number = 0;
+
   probeRoles(): void {
     const probe = ++this.roleProbe;
     if (this.roleConnection < 0) return;
@@ -133,8 +138,17 @@ export struct HostViewPage {
     });
   }
 
+  private probeFiles(): void {
+    const probe = ++this.filesProbe;
+    this.showFiles = true;
+    void this.store.probeHostFiles(this.hostId).then((supported: boolean): void => {
+      if (probe === this.filesProbe) this.showFiles = supported;
+    });
+  }
+
   aboutToAppear(): void {
     this.probeRoles();
+    this.probeFiles();
     void this.store.loadHostAdminCore(this.hostId);
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.startWatchingHostLoad(this.hostId);
@@ -143,6 +157,7 @@ export struct HostViewPage {
 
   aboutToDisappear(): void {
     this.roleProbe++;
+    this.filesProbe++;
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.stopWatchingHostLoad(this.hostId);
     }
@@ -978,6 +993,10 @@ export struct HostViewPage {
                 .padding({ left: 4 });
 
               Column() {
+                if (this.showFiles) {
+                  this.ManageRow('folder', (): string => hostFilesCopy(this.strings.language).hostManageFiles, 'files');
+                  Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                }
                 this.ManageRow('sliders', hostAdminStrings(this.strings.language).hostManageGeneral, 'general');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('sparkles', hostAdminStrings(this.strings.language).hostManageAgents, 'agents');
