@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { SLOW_LOOK_MS, SLOW_PING_MS } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
@@ -2006,6 +2007,28 @@ test('a local parse failure releases the snapshot without publishing a computer 
     await assert.rejects(call, error => error instanceof HostCallError && error.code === code &&
       error.reason === 'host_reason' && error.hostText === 'Denied');
   }
+  client.close();
+});
+
+test('report and sharing failures keep the reasons in ordinary replies', async () => {
+  const client = new HostSessions('host', 'Mac', async () => {}, () => {});
+  const answer = (request, result) => {
+    const call = client.call(request);
+    client.receive({ type: 'response', id: request.id, result });
+    return call.catch(error => error);
+  };
+  for (const reason of ['too_large', 'failed']) {
+    const error = await answer(client.wire.buildReport('Details', 'day', []), { ok: false, reason });
+    assert.ok(error instanceof HostCallError);
+    assert.equal(error.reason, reason);
+    assert.match(rpcFailureWords(error, 'zh-CN'), reason === 'too_large' ? /过大|太大/ : /失败/);
+  }
+  const malformed = await answer(client.wire.buildReport('Details', 'day', []), { ok: true });
+  assert.ok(malformed instanceof kit.HostResponseError);
+  const refused = await answer(client.wire.openSharedLink('page'), { failed: 'network', message: 'No connection' });
+  assert.ok(refused instanceof HostCallError);
+  assert.equal(refused.reason, 'network');
+  assert.equal(refused.hostText, 'No connection');
   client.close();
 });
 

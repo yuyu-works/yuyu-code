@@ -3478,13 +3478,17 @@ export class AppStore implements BotGrantLabelStore {
         this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
         return;
       }
-      const hasMsg = error instanceof Error && error.message.trim().length > 0;
-      const msg = hasMsg ? error.message : this.fallbackError('load_routines');
-      if (hasMsg) {
-        this.routinesFallbackErrorByHost.delete(hostId);
-      } else {
-        this.routinesFallbackErrorByHost.set(hostId, 'load_routines');
+      let kind: AppStoreFallbackErrorKind | undefined;
+      if (error instanceof HostCallError && error.code === 'routines_problem') {
+        if (error.reason === 'corrupt') kind = 'routines_corrupt';
+        if (error.reason === 'newer') kind = 'routines_newer';
       }
+      const message = error instanceof Error ? error.message : '';
+      if (message.trim().length === 0) kind = 'load_routines';
+      if (kind === undefined) this.routinesFallbackErrorByHost.delete(hostId);
+      else this.routinesFallbackErrorByHost.set(hostId, kind);
+      const msg = kind !== undefined ? this.fallbackError(kind)
+        : error instanceof HostResponseError ? rpcFailureWords(error, this.effectiveAppLanguage()) : message;
       this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, msg);
     }
   }
