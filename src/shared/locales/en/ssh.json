@@ -1,6 +1,7 @@
 {
   "signIn": {
     "title": "{{server}} asks you to sign in",
+    "wsl": "Connecting through WSL ({{host}}) on this computer.",
     "otherComputer": "{{host}} is connecting to it, not this computer.",
     "jumpHost": "It is the jump host on the way to {{target}}.",
     "forSession": "A command in “{{title}}” needs this connection.",

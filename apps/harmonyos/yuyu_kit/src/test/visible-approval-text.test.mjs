@@ -244,3 +244,16 @@ test('Item 15: BotChannelReplyCard reveals U+202E and U+200B in destination, ask
   assert.match(replyText, EXPECTED_MARKS);
   assert.match(replyText, /Reply body safe\[U\+202E\]/);
 });
+
+for (const alertKind of ['host_key_mismatch', 'unverified_host']) {
+  test('SSH fingerprint alert titles mark hidden characters in ' + alertKind, () => {
+    for (const lang of ['en', 'zh-CN']) {
+      const entry = { id: 'alert', alertKind, alias: 'DB\u202E\nA', endpoint: 'db.example', serverId: 'srv' };
+      const text = textOn(open(parts.SshAlertCard, { entry, palette, lang }));
+      const copy = parts.sshSessionStrings(lang);
+      const title = alertKind === 'host_key_mismatch' ? copy.alertMismatchTitle : copy.alertUnverifiedTitle;
+      assert.ok(text.includes(title.replace('{alias}', 'DB[U+202E]↵A')));
+      assert.doesNotMatch(text, /\u202E/);
+    }
+  });
+}

@@ -42,6 +42,13 @@ export interface RelayPort {
   close(): void
 }
 
+interface SshClaim {
+  hostId: string
+  askId: string
+  owner: Window | null
+  timer: ReturnType<typeof setTimeout>
+}
+
 interface Window {
   port: RelayPort
   /** Takes the window's end off its page's cleanup: a reloaded page brings a new port. */
@@ -140,6 +147,8 @@ const offline = (): PortError => ({
 export class HostSessions {
   private readonly hosts = new Map<string, RelayPort>()
   private readonly windows = new Set<Window>()
+  // All the windows share a single port at the peer. Keep the owner here, never an answer.
+  private readonly sshClaims = new Map<string, SshClaim>()
   private readonly inFlight = new Map<number, InFlight>()
   /** Main's own requests, by id, with their host and method, whose answers go nowhere. */
   private readonly own = new Map<number, { hostId: string; method: string }>()
@@ -175,6 +184,9 @@ export class HostSessions {
     port.on('close', () => this.detach(window))
     port.start()
     for (const hostId of this.hosts.keys()) this.post(window, { kind: 'open', hostId })
+    for (const claim of this.sshClaims.values()) {
+      if (!claim.owner) this.offerSignIn(window, claim)
+    }
     return window
   }
 
@@ -279,6 +291,9 @@ export class HostSessions {
     for (const [mainId, request] of [...this.own]) {
       if (request.hostId === hostId) this.own.delete(mainId)
     }
+    for (const [key, claim] of this.sshClaims) {
+      if (claim.hostId === hostId) this.forgetClaim(key)
+    }
     this.options.ended?.(hostId)
     const endedError: PortError = {
       code: 'host_restarted',
@@ -299,6 +314,16 @@ export class HostSessions {
   private detach(window: Window): void {
     if (!this.windows.delete(window)) return
     window.leave?.()
+    for (const claim of this.sshClaims.values()) {
+      if (claim.owner !== window) continue
+      claim.owner = null
+      for (const other of this.windows) this.offerSignIn(other, claim)
+      // Focus can move after the old page goes away. Give the new front window another chance.
+      setTimeout(() => {
+        if (claim.owner || this.sshClaims.get(claim.hostId + ':' + claim.askId) !== claim) return
+        for (const other of this.windows) this.offerSignIn(other, claim)
+      }, 500).unref()
+    }
     for (const [mainId, request] of [...this.inFlight]) {
       if (request.asker.window === window) this.inFlight.delete(mainId)
     }
@@ -316,6 +341,20 @@ export class HostSessions {
       if (kept.length > 0) this.mediaReadQueue.set(hostId, kept)
       else this.mediaReadQueue.delete(hostId)
     }
+  }
+
+  private forgetClaim(key: string): void {
+    const claim = this.sshClaims.get(key)
+    if (claim) clearTimeout(claim.timer)
+    this.sshClaims.delete(key)
+  }
+
+  private offerSignIn(window: Window, { hostId, askId }: SshClaim): void {
+    this.post(window, {
+      kind: 'message',
+      hostId,
+      message: { type: 'event', event: { type: 'ssh.signInOffer', askId } },
+    })
   }
 
   private fromWindow(window: Window, data: unknown): void {
@@ -338,6 +377,39 @@ export class HostSessions {
         type: 'error',
         error: { code: 'unknown_method', message: `Unknown method "${String(method)}"` },
       })
+    }
+    if (method === 'ssh.claimSignIn' || method === 'ssh.answerSignIn') {
+      const askId = (params as { askId?: unknown })?.askId
+      const taking = method === 'ssh.claimSignIn'
+      const refuse = () =>
+        asker.answer({ type: 'response', result: taking ? { taken: false } : { accepted: false } })
+      if (typeof askId !== 'string' || !this.windows.has(window)) return refuse()
+      const key = hostId + ':' + askId
+      const claim = this.sshClaims.get(key)
+      if (!taking) {
+        if (claim?.owner !== window) return refuse()
+        return this.ask(asker, hostId, method, params)
+      }
+      if (!claim || (claim.owner && claim.owner !== window)) return refuse()
+      claim.owner = window
+      return this.ask(
+        {
+          ...asker,
+          answer: (reply) => {
+            if (
+              reply.type === 'response' &&
+              (reply.result as { taken?: unknown })?.taken === false &&
+              this.sshClaims.get(key) === claim &&
+              claim.owner === window
+            )
+              this.forgetClaim(key)
+            asker.answer(reply)
+          },
+        },
+        hostId,
+        method,
+        params,
+      )
     }
     if (method === 'agents.submitCodexCallback') {
       const target = params as InFlight['signIn']
@@ -607,6 +679,8 @@ export class HostSessions {
           attention?: unknown
           agentId?: unknown
           signInId?: unknown
+          askId?: unknown
+          ask?: { askId?: unknown }
         }
       | undefined
     if (
@@ -632,6 +706,36 @@ export class HostSessions {
           continue
         this.post(asker.window, { kind: 'message', hostId, message: message as HostSessionMessage })
         break
+      }
+      return
+    }
+    if (
+      message.type === 'event' &&
+      (event?.type === 'ssh.signInOffer' ||
+        event?.type === 'ssh.signInAsk' ||
+        event?.type === 'ssh.signInEnded')
+    ) {
+      const askId = event.type === 'ssh.signInAsk' ? event.ask?.askId : event.askId
+      if (typeof askId !== 'string') return
+      const key = hostId + ':' + askId
+      const claim = this.sshClaims.get(key)
+      if (event.type === 'ssh.signInOffer') {
+        if (claim?.owner) return
+        if (claim) this.forgetClaim(key)
+        // The peer only sends the end to the port that took the sign-in.
+        const timer = setTimeout(() => this.forgetClaim(key), 4 * 60_000)
+        timer.unref()
+        this.sshClaims.set(key, { hostId, askId, owner: null, timer })
+        for (const window of this.windows)
+          this.post(window, { kind: 'message', hostId, message: message as HostSessionMessage })
+      } else {
+        if (event.type === 'ssh.signInEnded') this.forgetClaim(key)
+        if (claim?.owner)
+          this.post(claim.owner, {
+            kind: 'message',
+            hostId,
+            message: message as HostSessionMessage,
+          })
       }
       return
     }
