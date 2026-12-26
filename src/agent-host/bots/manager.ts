@@ -2945,7 +2945,11 @@ export class BotManager {
   /** Whether work out of memory came from outside, a group's chat included. */
   private isStartOutside(start: BotRequestStart): boolean {
     const bot = this.bots.get(start.botId)
-    return start.outside || (bot !== undefined && !!this.outsideChatOf(bot, start.sourceSessionId))
+    return (
+      start.outside ||
+      this.badRequest(start.parentId) ||
+      (bot !== undefined && !!this.outsideChatOf(bot, start.sourceSessionId))
+    )
   }
 
   /**
@@ -2968,8 +2972,7 @@ export class BotManager {
       else if (start.sourceSessionId) from.push(start.sourceSessionId)
       const serving = this.handoffServing(start.id)
       if (serving) from.push(serving.sourceSessionId)
-      const req = this.requests.get(start.id)
-      if (req && this.badRequest(req.parentRequestId)) channel = true
+      if (this.badRequest(start.parentId)) channel = true
     }
     return { channel, from }
   }
@@ -12618,7 +12621,11 @@ export class BotManager {
   /** A removed backup says nothing about the origin of missing work. */
   private badRequest(id: string | null | undefined): boolean {
     if (!id || this.requests.has(id)) return false
-    return this.unreadRequest(id) || this.storage.unreadable[2].releasedId(id)
+    return (
+      this.unreadRequest(id) ||
+      this.storage.unreadable[0].releasedId(id) ||
+      this.storage.unreadable[2].releasedId(id)
+    )
   }
 
   /** Whether a request that is not in the ledger may only be one whose record did not read. */

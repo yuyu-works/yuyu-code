@@ -142,7 +142,12 @@ describe('unreadable Bot ledger guards', () => {
       isSessionRunning: (sessionId: string) => listed.get(sessionId)?.status === 'running',
       workState: (sessionId: string) => listed.get(sessionId) ?? null,
       deliverReport: async () => true,
-      botRefOf: () => ({ botId: bot.id, role: 'work', requestId: 'r', homeHostId: null }),
+      botRefOf: (sessionId: string) => ({
+        botId: bot.id,
+        role: 'work',
+        requestId: sessionId === 's-done' ? 'done-job' : sessionId.replace(/^s-/, ''),
+        homeHostId: null,
+      }),
       worktreeState: () => 'active',
       removeBotWorktree: async (sessionId: string) => {
         removedWorktrees.push(sessionId)
@@ -192,6 +197,46 @@ describe('unreadable Bot ledger guards', () => {
     await manager?.dispose()
     manager = null
   })
+
+  it.each(['refresh', 'restart'])(
+    'keeps a missing legacy parent restricted after %s',
+    async (how) => {
+      await mkdir(path.join(dir, 'state'), { recursive: true })
+      await writeFile(
+        path.join(dir, 'state', 'bots-requests.json'),
+        JSON.stringify({
+          version: 1,
+          requests: [
+            { ...job('parent', { source: { kind: 'channel' } }), agentId: 'unknown-agent' },
+            job('child', {
+              sessionId: 's-child',
+              parentRequestId: 'parent',
+              workspace: true,
+              level: 'full',
+            }),
+          ],
+        }),
+      )
+      const m = await start()
+      const check = (host: QuietBotManager) => {
+        expect(host.handoffTrailOf('s-child').origin).toBe('outside')
+        expect(host.sessionStart('s-child').channel).toBe(true)
+        expect(host.turnCeiling('s-child', null)).toBe('read')
+      }
+      check(m)
+      const [notice] = await unreadableNotices(m.unreadable)
+      expect(notice?.kind).toBe('botRequests')
+      await rm(notice!.copy)
+      if (how === 'refresh') {
+        await m.unreadable[0].refresh()
+        expect(m.workUnread).toBe(false)
+        check(m)
+      }
+      const restarted = await start()
+      expect(restarted.workUnread).toBe(false)
+      check(restarted)
+    },
+  )
 
   it('does not auto-archive finished work when the requests ledger has unreadable entries', async () => {
     await mkdir(path.join(dir, 'state'), { recursive: true })
@@ -717,6 +762,38 @@ describe('unreadable Bot ledger guards', () => {
       expect(m.workUnread).toBe(false)
       check(m)
       check(await start())
+    })
+
+    it('checks the parent of a child kept only as a work summary', async () => {
+      putRow('parent', newerRow('parent'))
+      const at = clock - 3 * 24 * 60 * 60_000
+      putRow(
+        'child',
+        JSON.stringify(
+          job('child', {
+            sessionId: 's-child',
+            parentRequestId: 'parent',
+            createdAt: at,
+          }),
+        ),
+        at,
+      )
+      inDatabase((db) =>
+        db
+          .prepare('UPDATE requests SET parent_id = ?, session_id = ? WHERE id = ?')
+          .run('parent', 's-child', 'child'),
+      )
+      for (let n = 0; n < 100; n++) putRow('recent-' + n, JSON.stringify(job('recent-' + n)))
+      const m = await start()
+      const ledger = (m as unknown as { requests: { isAway(id: string): boolean } }).requests
+      expect(ledger.isAway('child')).toBe(true)
+      const [notice] = await unreadableNotices(m.unreadable)
+      await rm(notice!.copy)
+      await m.unreadable[2].refresh()
+      expect(m.handoffTrailOf('s-child').origin).toBe('outside')
+      expect(m.sessionStart('s-child').channel).toBe(true)
+      expect(m.turnCeiling('s-child', null)).toBe('read')
+      expect(m.handoffTrailOf('s-done').origin).toBe('owner')
     })
 
     it('cleans up nothing until the user removes the copy, and leaves the row as it is', async () => {
