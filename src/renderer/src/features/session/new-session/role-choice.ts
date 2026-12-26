@@ -19,8 +19,8 @@ export interface RoleNotice {
 
 interface RoleChoiceStore {
   ref: string | null
-  /** What of the role's suggestions was applied for this agent already. */
-  applied: { key: string; model: boolean; effort: boolean } | null
+  /** Unmatched suggestions can still arrive with a later model list. */
+  applied: { key: string; model?: 'role' | 'user'; effort?: 'role' | 'user' } | null
   notices: RoleNotice[]
 }
 
@@ -61,6 +61,16 @@ export function toggleRole(ref: string): void {
 export function roleStarted(consumed = true): void {
   clearRoleDrafts(consumed)
   useRoleChoice.setState({ ref: null, applied: null, notices: [] })
+}
+
+/** A manual choice ends retries even once the prepared session has acknowledged the pick. */
+export function overrideRole(kind: 'model' | 'effort'): void {
+  const { applied, notices } = useRoleChoice.getState()
+  if (!applied) return
+  useRoleChoice.setState({
+    applied: { ...applied, [kind]: 'user' },
+    notices: notices.filter((notice) => notice.kind !== kind),
+  })
 }
 
 /** The agent a role suggests among the host's: by its id, or the first of the harness named. */
@@ -149,35 +159,32 @@ export function applyRole(
     if (fresh && store.applied) useRoleChoice.setState({ applied: null, notices: [] })
     return
   }
-  const applied =
-    fresh || !store.applied ? { key, model: false, effort: false } : { ...store.applied }
+  const applied: NonNullable<RoleChoiceStore['applied']> =
+    fresh || !store.applied ? { key } : { ...store.applied }
   const found: RoleNotice[] = []
   const model = config.find((o) => o.category === 'model' && isSelect(o))
   const effort = config.find((o) => o.category === 'thought_level' && isSelect(o))
   let waits = false
-  if (!applied.model) {
-    applied.model = true
-    if (suggests.model) {
-      const value = matchChoice(model, suggests.model)
-      if (value === null) {
-        found.push({ kind: 'model', wanted: suggests.model, actual: shown(model) })
-      } else if (model) {
-        setOption(hostId, agentId, model.id, value, { sendToPrepared: false, fromRole: true })
-        // The model's own efforts show once it is picked.
-        waits = model.value !== value
-      }
+  if (!applied.model && suggests.model) {
+    const value = matchChoice(model, suggests.model)
+    if (value === null) {
+      found.push({ kind: 'model', wanted: suggests.model, actual: shown(model) })
+    } else if (model) {
+      applied.model = 'role'
+      setOption(hostId, agentId, model.id, value, { sendToPrepared: false, fromRole: true })
+      // The model's own efforts show once it is picked.
+      waits = model.value !== value
+      if (waits && applied.effort === 'role') delete applied.effort
     }
   }
-  if (!applied.effort && !waits) {
-    applied.effort = true
-    if (suggests.effort) {
-      const value = matchChoice(effort, suggests.effort)
-      if (value === null) {
-        found.push({ kind: 'effort', wanted: suggests.effort, actual: shown(effort) })
-      } else if (effort) {
-        setOption(hostId, agentId, effort.id, value, { sendToPrepared: false, fromRole: true })
-      }
+  if (!applied.effort && !waits && suggests.effort) {
+    const value = matchChoice(effort, suggests.effort)
+    if (value === null) {
+      found.push({ kind: 'effort', wanted: suggests.effort, actual: shown(effort) })
+    } else if (effort) {
+      applied.effort = 'role'
+      setOption(hostId, agentId, effort.id, value, { sendToPrepared: false, fromRole: true })
     }
   }
-  useRoleChoice.setState({ applied, notices: [...(fresh ? [] : store.notices), ...found] })
+  useRoleChoice.setState({ applied, notices: found })
 }

@@ -290,6 +290,7 @@ import {
 } from './new-session/start-options'
 import {
   applyRole,
+  overrideRole,
   roleStarted,
   suggestedAgent,
   toggleRole,
@@ -1870,6 +1871,7 @@ function DraftComposer({
 
   // The role's suggested agent, when this computer has it, is the tray's agent; the user may change it.
   const chooseRole = (picked: YuyuRole, suggested: AgentId | null) => {
+    if (sending.current) return
     toggleRole(picked.ref)
     if (useRoleChoice.getState().ref !== null && suggested && paneId) {
       choosePaneAgent(paneId, suggested)
@@ -1974,14 +1976,26 @@ function DraftComposer({
     return targetConfig?.some((o) => o.id === optionId && o.category === 'thought_level') ?? false
   }
 
-  // New session's picks only change what the session starts with, which the send reads.
-  const pick = (optionId: string, value: string | boolean) => {
-    if (agentId) {
-      const sendToPrepared = !(
-        displayProvider !== null && isProviderEffortOption(agentId, optionId)
-      )
-      setOption(hostId, agentId, optionId, value, { sendToPrepared })
+  const pickDraftOption = (
+    targetId: AgentId,
+    optionId: string,
+    value: string | boolean,
+    onProvider = false,
+  ) => {
+    const level = isProviderEffortOption(targetId, optionId)
+    const activeRole = targetId === agentId && role !== null
+    // The role's model exists only in the draft. Its levels need not exist on the prepared model.
+    const localModel = activeRole && useRoleChoice.getState().applied?.model === 'role'
+    if (activeRole) {
+      if (level) overrideRole('effort')
+      if (model?.id === optionId) overrideRole('model')
     }
+    setOption(hostId, targetId, optionId, value, {
+      sendToPrepared: !(level && (onProvider || localModel)),
+    })
+  }
+  const pick = (optionId: string, value: string | boolean) => {
+    if (agentId) pickDraftOption(agentId, optionId, value, displayProvider !== null)
     return Promise.resolve(true)
   }
   const mode: SelectOption | undefined = useMemo(() => {
@@ -2103,10 +2117,10 @@ function DraftComposer({
     pendingOptions,
   }: UnifiedModelPick): void => {
     for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      setOption(hostId, nextAgentId, optId, optVal)
+      pickDraftOption(nextAgentId, optId, optVal)
     }
     if (modelOptionId && modelValue !== null) {
-      setOption(hostId, nextAgentId, modelOptionId, modelValue)
+      pickDraftOption(nextAgentId, modelOptionId, modelValue)
     }
     if (nextAgentId !== agentId) {
       choose(nextAgentId)
@@ -2124,8 +2138,7 @@ function DraftComposer({
       if (effortId) clearOptionRefused(hostId, targetAgentId, effortId)
     }
     for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      const sendToPrepared = !(selectingProvider && isProviderEffortOption(targetAgentId, optId))
-      setOption(hostId, targetAgentId, optId, optVal, { sendToPrepared })
+      pickDraftOption(targetAgentId, optId, optVal, selectingProvider)
     }
     const targetKey = `${hostId ?? ''}:${targetAgentId}`
     const targetModelOptId =
@@ -2135,6 +2148,7 @@ function DraftComposer({
             (o) => o.category === 'model',
           )?.id
     if (selection.provider && selection.protocol) {
+      if (targetAgentId === agentId && role) overrideRole('model')
       if (targetModelOptId) dropPick(hostId, targetAgentId, targetModelOptId)
       setDraftProviderState({
         key: targetKey,
@@ -2148,13 +2162,14 @@ function DraftComposer({
       return
     }
     setDraftProviderState({ key: targetKey, value: null })
-    if (targetModelOptId) setOption(hostId, targetAgentId, targetModelOptId, selection.modelId)
+    if (targetModelOptId) pickDraftOption(targetAgentId, targetModelOptId, selection.modelId)
     if (targetAgentId !== agentId) choose(targetAgentId)
   }
 
   const stableKeyDown = useStableCallback(onKeyDown)
   const stableChooseRole = useStableCallback(chooseRole)
   const stableClearRole = useCallback(() => {
+    if (sending.current) return
     roleStarted(false)
     requestAnimationFrame(() => editor.current?.focus())
   }, [editor])
