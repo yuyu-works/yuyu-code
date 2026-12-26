@@ -14,8 +14,11 @@ struct HomeView: View {
   @State private var motion = HomeFoldMotion()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var chatActions = BotChatActions()
-  @State private var showingChats: HostBot?
-  @State private var workID: String?
+  private enum SessionList: Hashable {
+    case bot(host: String, id: String, page: BotChatsPage)
+    case work(host: String, project: String, row: String)
+  }
+  @State private var sessionList: SessionList?
   /// Home's reads of running sessions stop while another page covers it, so they do not hold up
   /// the session opened from it.
   @State private var onScreen = false
@@ -63,23 +66,16 @@ struct HomeView: View {
     }
     .fadesInAfterSwitch()
     #if DEBUG
-      .modifier(BotsGalleryStage(showing: $showingChats))
+      .modifier(
+        BotsGalleryStage(
+          showing: Binding(
+            get: { nil },
+            set: { item in
+              if let item { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .chats) }
+            })))
     #endif
-    .navigationDestination(item: $workID) { id in
-      if let row = content.allProjects.lazy.compactMap({ $0.preview?.rows[id] }).first {
-        List(row.nodes) { node in
-          HomeNodeRow(node: node, run: nil, place: .underBot, selected: isOpen(node))
-        }
-        .listStyle(.plain).scrollContentBackground(.hidden).background(Palette.desk)
-        .navigationTitle(row.botName(in: app))
-      }
-    }
+    .navigationDestination(item: $sessionList) { page in destination(page) }
     .modifier(BotChatAlerts(actions: chatActions))
-    .drawer(item: $showingChats) { item in
-      BotChatsDrawer(host: item.host, botId: item.bot.id) { id in
-        app.open(.botChat(BotChatRoute(hostId: item.host.id, botId: item.bot.id, chatId: id)))
-      }
-    }
     .tabTopBar(
       search: companyHome ? .hidden : .app,
       home: companyHome || !app.hosts.isEmpty || (app.teamInstancesEnabled && !app.teams.all.isEmpty),
@@ -119,6 +115,31 @@ struct HomeView: View {
         ) { path in
           _ = try await host.client.addProject(path)
         }
+      }
+    }
+  }
+
+  @ViewBuilder private func destination(_ page: SessionList) -> some View {
+    switch page {
+    case .bot(let hostID, let id, let tab):
+      if let host = app.host(hostID) {
+        BotChatsDrawer(host: host, botId: id, page: tab) { chat in
+          app.open(.botChat(BotChatRoute(hostId: hostID, botId: id, chatId: chat)))
+        }
+      } else {
+        ContentUnavailableView("Bot not found", image: .bot)
+      }
+    case .work(let hostID, let projectID, let rowID):
+      // Home stops rebuilding its board while covered. Follow the host directly on this page.
+      if let host = app.host(hostID),
+        let project = HomeProject.rows(for: host, shownBotIds: app.shownProjectBotIds).first(where: {
+          $0.id == projectID
+        }),
+        let row = project.rows.first(where: { $0.id == rowID })
+      {
+        BotWorkSessionsPage(row: row)
+      } else {
+        ContentUnavailableView("No sessions yet", image: .chat)
       }
     }
   }
@@ -379,10 +400,10 @@ struct HomeView: View {
       if open {
         HomeBotChats(
           item: item, list: line.preview, dispatch: line.dispatch, workRunning: line.running.work,
-          showWork: { app.open(.botPanel(BotPanelRoute(hostId: item.host.id, botId: item.bot.id, tab: .tasks))) },
+          showWork: { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .dispatched) },
           shortened: shortened,
           toggle: { fold(key, open: true, shortened: !shortened) }, actions: chatActions,
-          showAll: { showingChats = item }
+          showAll: { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .chats) }
         ) {
           isOpen($0, of: item) || ($0.id == item.bot.defaultChat?.id && isOpen(item))
         }
@@ -421,9 +442,9 @@ struct HomeView: View {
                 .transition(.identity)
             }
           } else {
-            HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) { workID = row.id }.transition(
-              .identity
-            ).plainRow()
+            HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) {
+              sessionList = .work(host: item.host.id, project: item.id, row: row.id)
+            }.transition(.identity).plainRow()
           }
         }
         if let preview = item.preview {
