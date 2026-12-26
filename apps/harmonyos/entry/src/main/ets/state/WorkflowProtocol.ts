@@ -276,6 +276,10 @@ function parseLocalesMap(value: unknown): Record<string, WorkflowLocale> {
   return locales;
 }
 
+function positiveLimit(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -326,6 +330,8 @@ export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | un
     description: str(raw.description),
     locales: parseLocalesMap(raw.locales),
     sendBackLimit: Math.max(1, Math.round(num(raw.sendBackLimit, 3))),
+    maxRounds: positiveLimit(optNum(raw.maxRounds)),
+    maxDurationMinutes: positiveLimit(optNum(raw.maxDurationMinutes)),
     steps,
   };
 }

@@ -21,6 +21,7 @@ import {
   workflowCopy,
   workflowGroupLabel,
 } from '../theme/WorkflowStrings';
+import { workflowLimitsText, workflowEndingsText } from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
@@ -360,6 +361,16 @@ export struct WorkflowLibraryPage {
             .textOverflow({ overflow: TextOverflow.Ellipsis });
         }
 
+        if (wf.workflow !== undefined && workflowLimitsText(wf.workflow, this.lang).length > 0) {
+          Text(workflowLimitsText(wf.workflow, this.lang))
+            .fontSize(12.5)
+            .fontColor(this.palette.ink2);
+        }
+        if (wf.workflow !== undefined && workflowEndingsText(wf.workflow, this.lang).length > 0) {
+          Text(workflowEndingsText(wf.workflow, this.lang))
+            .fontSize(12.5)
+            .fontColor(this.palette.ink2);
+        }
         Text(this.wfMetaLine(wf))
           .fontSize(11.5)
           .fontColor(this.palette.faint);

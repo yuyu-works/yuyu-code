@@ -83,6 +83,8 @@ export interface WorkflowDefinition {
   description: string;
   locales: Record<string, WorkflowLocale>;
   sendBackLimit: number;
+  maxRounds?: number;
+  maxDurationMinutes?: number;
   steps: WorkflowStep[];
 }
 

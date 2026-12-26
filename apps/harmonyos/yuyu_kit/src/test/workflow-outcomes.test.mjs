@@ -616,3 +616,53 @@ test('TaskFlowchart updates back-arrow label position and text when layout or la
   const secondMaxY = Math.max(...secondRows.map((set) => set.position[0].y));
   assert.ok(secondMaxY > firstMaxY, `expected rendered back-arrow label y (${secondMaxY}) to move past ${firstMaxY}`);
 });
+
+test('the library and step review explain limits and localized endings before approval', async () => {
+  const raw = structuredClone(FRONTEND_BACKEND_RAW);
+  delete raw.steps[3].outcomes[1].limit;
+  raw.maxRounds = 12;
+  raw.maxDurationMinutes = 45;
+  raw.steps.at(-1).prompt = '  \n Ship safely\nMore instructions';
+  raw.steps.at(-1).hint = 'Pick an agent';
+  raw.steps.at(-1).outcomes.push({ name: 'Skip', to: [], end: 'dropped' }, { name: '', to: [], end: 'future' });
+  const workflow = parseWorkflowDefinition(raw);
+  assert.equal(workflow.maxRounds, 12);
+  assert.equal(workflow.maxDurationMinutes, 45);
+  const copy = await import('../../../entry/src/main/ets/yuyu/YuyuWorkflowText.ts');
+  const parts = { ...kit, ...workflowStrings, ...copy, marketplaceStrings: () => ({}) };
+  const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
+  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', parts);
+  const entry = { hostId: 'h', id: 'id', name: 'Workflow', source: 'user', workflow, problems: [],
+    approval: 'pending', pins: {}, hash: 'abc' };
+  const store = {
+    hosts: [{ id: 'h', signal: 'connected' }], isHostConnected: () => true,
+    refreshWorkflows() {}, workflowsForHost: () => [entry], workflowFor: () => entry,
+    readWorkflowFile: async () => ({ entry }),
+  };
+  const props = { lang: 'en', hostId: 'h', initialHostId: 'h', workflowId: 'id', palette: {}, store };
+  const library = open(WorkflowLibraryPage, props);
+  const detail = open(WorkflowDetailPage, props);
+  await Promise.resolve();
+  for (const page of [library, detail]) {
+    const words = String(textOn(page));
+    assert.match(words, /12 rounds/);
+    assert.match(words, /45 minutes/);
+    assert.match(words, /Default send-back limit.*3/);
+    assert.match(words, /Done · Ends the task as Done/);
+    assert.match(words, /Skip · Ends the task as Not worth doing/);
+    assert.match(words, /Ends the task early/);
+    page.lang = 'zh-CN';
+    const chinese = String(textOn(page));
+    assert.match(chinese, /12 轮/);
+    assert.match(chinese, /45 分钟/);
+    assert.match(chinese, /完成 · 任务完成/);
+  }
+  const review = String(textOn(detail));
+  assert.match(review, /Ship safely/);
+  assert.doesNotMatch(review, /More instructions|Pick an agent/);
+  assert.match(review, /需要修改 · 退回到拆分，最多 2 次/);
+  assert.match(review, /前端有问题 · 退回到前端，最多 3 次/);
+  const simple = parseWorkflowDefinition({ name: 'Old', steps: [{ id: 'a', outcomes: [] }] });
+  assert.equal(copy.workflowLimitsText(simple, 'en'), '');
+  assert.equal(copy.workflowEndingsText(simple, 'en'), '');
+});
