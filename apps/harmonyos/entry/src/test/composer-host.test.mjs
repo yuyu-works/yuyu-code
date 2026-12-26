@@ -146,3 +146,27 @@ test('refusals, malformed or oversized image bytes leave the draft intact and re
   assert.equal(store.draftImageUnsupported.b, undefined);
   assert.ok(a.calls.every(c => c.method === 'attachments.read'));
 });
+
+test('only a confirmed current workflow list can forget a project choice', async () => {
+  const { store, a } = computers();
+  const old = store.refreshWorkflows('a');
+  const current = store.refreshWorkflows('a');
+  a.answer(1, [{ id: 'chosen' }]);
+  await current;
+  a.answer(0, []);
+  await old;
+  assert.equal(store.workflowFor('a', 'chosen')?.id, 'chosen');
+  for (const value of [null, [{}], 'unsupported']) {
+    const index = a.calls.length;
+    const result = store.refreshWorkflows('a');
+    if (value === 'unsupported') a.reject(index, 'unknown_method');
+    else a.answer(index, value);
+    await result;
+    assert.equal(!!store.workflowsLoadedByHost.a, false);
+  }
+  const final = store.refreshWorkflows('a');
+  a.answer(a.calls.length - 1, []);
+  await final;
+  assert.equal(store.workflowsLoadedByHost.a, true);
+  assert.equal(store.workflowFor('a', 'chosen'), undefined);
+});

@@ -1182,6 +1182,7 @@ export class AppStore implements BotGrantLabelStore {
   routinesErrorByHost: Record<string, string> = {};
   routineRunsByKey: Record<string, RoutineRun[]> = {};
   workflows: WorkflowEntry[] = [];
+  private workflowReads: Map<string, LiveSessionRequest> = new Map();
   workflowsLoadedByHost: Record<string, boolean> = {};
   workflowsErrorByHost: Record<string, string> = {};
   sessionOutputsByKey: Record<string, SessionOutputs> = {};
@@ -3785,9 +3786,16 @@ export class AppStore implements BotGrantLabelStore {
   async refreshWorkflows(hostId: string): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
+    let request: LiveSessionRequest | undefined;
+    const generation = this.hostConnectionGeneration(hostId);
+    this.workflowsLoadedByHost = recordDropKey(this.workflowsLoadedByHost, hostId);
+    const current = (): boolean => this.clients.get(hostId) === client && this.workflowReads.get(hostId) === request &&
+      generation === this.hostConnectionGeneration(hostId);
     try {
-      const res = await client.call(client.wire.listWorkflows());
-      if (this.clients.get(hostId) !== client) return;
+      request = client.wire.listWorkflows();
+      this.workflowReads.set(hostId, request);
+      const res = await client.call(request);
+      if (!current()) return;
       if (res.workflows !== undefined) {
         this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
         this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
@@ -3795,10 +3803,7 @@ export class AppStore implements BotGrantLabelStore {
         this.workflowsFallbackErrorByHost.delete(hostId);
       }
     } catch (error) {
-      if (this.isMethodUnavailable(error)) {
-        this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
-        return;
-      }
+      if (!current() || this.isMethodUnavailable(error)) return;
       const hasMsg = error instanceof Error && error.message.trim().length > 0;
       const msg = hasMsg ? error.message : this.fallbackError('load_workflows');
       if (hasMsg) {
@@ -3807,6 +3812,8 @@ export class AppStore implements BotGrantLabelStore {
         this.workflowsFallbackErrorByHost.set(hostId, 'load_workflows');
       }
       this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, msg);
+    } finally {
+      if (this.workflowReads.get(hostId) === request) this.workflowReads.delete(hostId);
     }
   }
 
@@ -9780,6 +9787,7 @@ export class AppStore implements BotGrantLabelStore {
     this.routinesErrorByHost = {};
     this.routineRunsByKey = {};
     this.workflows = [];
+    this.workflowReads.clear();
     this.workflowsLoadedByHost = {};
     this.workflowsErrorByHost = {};
     this.artifacts = [];
@@ -10206,7 +10214,8 @@ export class AppStore implements BotGrantLabelStore {
       if (tellsRunEnd(active, update.routineRunEvent)) this.emitRoutineRunCompletion(hostId, update.routineRunEvent);
       listsDirty = true;
     }
-    if (update.workflows !== undefined) {
+    // List replies must pass the request and connection checks in refreshWorkflows.
+    if (update.workflows !== undefined && update.ack?.method !== 'workflows.list') {
       this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(update.workflows);
       this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
       this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);

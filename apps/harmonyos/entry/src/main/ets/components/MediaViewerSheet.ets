@@ -463,7 +463,7 @@ export struct MediaViewerSheet {
   @Prop hostId: string = '';
   @Prop @Watch('onItemsChanged') items: MediaItem[] = [];
   readDraftImage?: DraftImageReader;
-  private draftOpen: number = 0;
+  private draftLoads: Map<string, MediaItem> = new Map();
   @Prop initialSourceKey: string = '';
   @Prop zh: boolean = false;
   @Prop palette: ThemePalette;
@@ -494,6 +494,13 @@ export struct MediaViewerSheet {
   onCurrentKeyChange: (key: string) => void = () => {};
 
   onItemsChanged(): void {
+    // An upload can acquire a host record while the picker URI is still being checked.
+    this.draftLoads.forEach((old: MediaItem, key: string): void => {
+      if (!this.items.some((row: MediaItem): boolean => row.sourceKey === key && row.attachmentId === old.attachmentId)) {
+        this.draftLoads.delete(key);
+        this.slotStates.delete(key);
+      }
+    });
     if (this.alive) void this.loadActiveAndNeighbors();
   }
 
@@ -506,7 +513,7 @@ export struct MediaViewerSheet {
 
   aboutToDisappear(): void {
     this.alive = false;
-    this.draftOpen++;
+    this.draftLoads.clear();
     this.slotStates.clear();
     this.orientation.leave();
   }
@@ -609,10 +616,10 @@ export struct MediaViewerSheet {
 
   private async loadDraft(item: MediaItem): Promise<void> {
     const host = this.hostId;
-    const generation = this.draftOpen;
-    const current = (): boolean => this.alive && generation === this.draftOpen && this.hostId === host &&
-      this.items.some((row: MediaItem): boolean => row.sourceKey === item.sourceKey && row.attachmentId === item.attachmentId);
     const key = item.sourceKey;
+    this.draftLoads.set(key, item);
+    const current = (): boolean => this.alive && this.draftLoads.get(key) === item && this.hostId === host &&
+      this.items.some((row: MediaItem): boolean => row.sourceKey === key && row.attachmentId === item.attachmentId);
     this.setSlotState(key, { status: 'loading', dataUrl: item.thumb });
     let url: string | undefined;
     if (item.dataUrl && item.dataUrl !== item.thumb && await this.localImageReadable(item.dataUrl)) url = item.dataUrl;

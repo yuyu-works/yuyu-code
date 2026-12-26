@@ -118,11 +118,9 @@ test('history selection keeps attachments and the original until edited, with no
   store.activeTiles = [{ key: 'image' }];
   store.activeThread = { sessionId: 'h1/s', entries: [{ id: 'm', kind: 'user', text: 'again' }] };
   const page = detail(store);
-  let caret = -1;
-  page.editor = { caretPosition: n => { caret = n; } };
+  const moved = new Promise(resolve => { page.editor = { caretPosition: resolve }; });
   page.pickHistory(page.historyRows()[0]);
-  await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(caret, 5);
+  assert.equal(await moved, 5);
   assert.equal(page.recalledText() || store.activeDraft.text, 'again');
   assert.equal(store.draftText('h1/s'), 'draft');
   page.leaveHistory();

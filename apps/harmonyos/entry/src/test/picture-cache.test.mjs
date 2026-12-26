@@ -691,3 +691,26 @@ test('a failed original without a thumbnail is retryable, and closing the viewer
   await viewer.loadSlot(item, true);
   assert.equal(viewer.slotStateOf(item.sourceKey).dataUrl, undefined);
 });
+
+test('an upload finishing during the local check can use the new record without waiting on the expired URI', async () => {
+  const { MediaViewerSheet } = screen('components/MediaViewerSheet.ets');
+  const viewer = new MediaViewerSheet.struct();
+  const tile = { key: 'inflight', name: 'local', localUri: 'file://expired' };
+  const pending = draftTileToMediaItem(tile);
+  let finish;
+  let reads = 0;
+  Object.assign(viewer, {
+    hostId: 'h1', items: [pending], alive: true, currentSourceKey: pending.sourceKey,
+    localImageReadable: () => new Promise(resolve => { finish = resolve; }),
+    readDraftImage: async () => { reads++; return urlOf(picture(1)); },
+  });
+  const first = viewer.loadSlot(pending);
+  viewer.items = [draftTileToMediaItem({ ...tile, record: { type: 'image', name: 'local', id: 'ready' } })];
+  viewer.localImageReadable = async () => false;
+  viewer.onItemsChanged();
+  finish(false);
+  await first;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  assert.equal(viewer.slotStateOf(pending.sourceKey).status, 'ready');
+});

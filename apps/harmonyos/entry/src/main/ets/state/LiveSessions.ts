@@ -5348,7 +5348,8 @@ export class LiveSessions {
       return {};
     }
     if (request.method === 'workflows.list') {
-      return { workflows: parseWorkflowList(result, this.hostId) };
+      const workflows = parseWorkflowList(result, this.hostId);
+      return Array.isArray(result) && workflows.length === result.length ? { workflows } : {};
     }
     if (request.method === 'workflows.read') {
       const workflowFile = parseWorkflowFile(result, this.hostId);
