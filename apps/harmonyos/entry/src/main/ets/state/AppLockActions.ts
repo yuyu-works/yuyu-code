@@ -9,7 +9,12 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'routines.create', 'routines.update', 'artifacts.consent', 'artifacts.restoreVersion',
   'host.submitReport', 'diagnostics.clearVerbose', 'bots.channelOwnerUnbind',
   'devices.forget', 'settings.update', 'market.acceptMcpTools', 'market.bundleCommit',
-  'market.withdrawVersion', 'plugins.install', 'agents.clearApiKey', 'usage.clearRecord',
+  'market.withdrawVersion', 'market.reloadSkill', 'agents.clearApiKey', 'usage.clearRecord',
+  // Checking for updates can also install them on the host.
+  'plugins.checkUpdates', 'plugins.applyUpdate', 'plugins.declineUpdate', 'plugins.rollBack',
+  'plugins.install', 'plugins.reload', 'plugins.setEnabled', 'plugins.setToolAgents',
+  'plugins.setSetting', 'plugins.setSecret',
+  'worktrees.retrySetup', 'worktrees.skipSetup',
   'sessions.setConfigOption', 'sessions.sideClear', 'git.publish', 'git.publishBranch',
 ]);
 

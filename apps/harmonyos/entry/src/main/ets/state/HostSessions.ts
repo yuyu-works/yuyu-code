@@ -214,7 +214,7 @@ export class HostSessions {
     request: LiveSessionRequest,
     upload?: Uint8Array,
     onSettled?: () => void,
-    canSend?: () => boolean,
+    current?: () => boolean,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
@@ -223,10 +223,15 @@ export class HostSessions {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'), timeout);
       }
       this.calls.set(request.id, call);
-      if (this.isAppLocked() && needsUnlockedApp(request.method)) {
+      const needsUnlock = needsUnlockedApp(request.method);
+      if (this.isAppLocked() && needsUnlock) {
         this.fail(request.id, new Error(yuyuSecurityText(shownLanguage()).unlockFirst));
         return;
       }
+      // An earlier upload can keep the request queued until after the app locks.
+      const canSend = needsUnlock
+        ? (): boolean => !this.isAppLocked() && (current === undefined || current())
+        : current;
       void this.send(JSON.stringify(request), upload, undefined, canSend).catch((error: Error) => this.fail(request.id, error));
     });
   }

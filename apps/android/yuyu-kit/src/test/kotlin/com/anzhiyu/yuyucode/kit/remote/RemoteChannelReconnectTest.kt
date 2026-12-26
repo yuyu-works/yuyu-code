@@ -130,6 +130,24 @@ class RemoteChannelReconnectTest {
     }
 
     @Test
+    fun `padded answers belong to the oldest trial even after it was given up`() {
+        val pings = PaddedPings { true }
+        val old = CompletableDeferred<Unit>()
+        val next = CompletableDeferred<Unit>()
+        pings.ask(1) { old.complete(Unit) }
+        old.cancel()
+        pings.ask(1) { next.complete(Unit) }
+        assertFalse(pings.receive(jsonObj("type" to "pong", "pad" to 1)))
+        assertTrue(pings.receive(jsonObj("type" to "pong", "pad" to "x")))
+        assertFalse(next.isCompleted)
+        assertTrue(pings.receive(jsonObj("type" to "pong", "pad" to "y")))
+        assertTrue(next.isCompleted)
+        assertNull(behindOf(jsonObj("behind" to "20000")))
+        assertNull(behindOf(jsonObj("behind" to -1)))
+        assertEquals(20_000L, behindOf(jsonObj("behind" to 20_000)))
+    }
+
+    @Test
     fun `only the dedicated data hello carries a viewer binding`() {
         val binding = RdRelayBinding("example", 42, "rd_test")
         val hello = helloMessage(testClient, role = HelloRole.DATA, rd = binding)
