@@ -3,7 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildDecisionFallbackMarkdown, DECISION_LIMITS, type DecisionOption } from '@shared/decision'
+import {
+  buildDecisionFallbackMarkdown,
+  DECISION_LIMITS,
+  type DecisionOption,
+} from '@shared/decision'
 import { needsYou } from '@shared/session-groups'
 import type { DecisionEntry, GenUiEntry, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
