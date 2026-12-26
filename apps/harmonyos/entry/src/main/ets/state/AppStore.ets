@@ -3925,7 +3925,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return fresh;
     } catch (error) {
       if (!valid()) return undefined;
-      throw error;
+      throw error as Error;
     } finally {
       if (this.routineReads.get(hostId) === changed) this.routineReads.delete(hostId);
     }
