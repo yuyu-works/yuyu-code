@@ -237,6 +237,7 @@ struct BotChatsDrawer: View {
         archivedRow(target)
       } else {
         openButton(target, main: main)
+          .buttonStyle(HomeCardPressStyle())
           .homeCardSurface(dim: host.isOffline)
           .modifier(BotChatRowActions(target: target, actions: actions))
       }
@@ -261,13 +262,13 @@ struct BotChatsDrawer: View {
     } label: {
       label(target, main: main)
     }
-    .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
   }
 
   private func archivedRow(_ target: BotChatTarget) -> some View {
     HStack(spacing: 10) {
       openButton(target, main: false)
+        .buttonStyle(HomeTitlePressStyle())
       Button("Restore") { actions.restore(target) }
         .buttonStyle(.secondary(.small))
         .disabled(!online || actions.busy)

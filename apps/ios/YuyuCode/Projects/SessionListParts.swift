@@ -77,11 +77,12 @@ struct SessionListSection<Rows: View>: View {
         Button(action: fold.toggle) {
           heading
             .padding(.horizontal, 17).frame(minHeight: 54)
-            .homeCardSurface(joinedAbove: fold.joinedAbove, joinedBelow: fold.joinedBelow)
-            .homeCardInsets(bottom: fold.joinedBelow ? 0 : 8)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(RowPressStyle())
+        .buttonStyle(HomeTitlePressStyle(open: false))
         .accessibilityHint("Double-tap to expand")
+        .homeTitleSurface(dim: false, open: false, joinedAbove: fold.joinedAbove, joinedBelow: fold.joinedBelow)
+        .homeCardInsets(bottom: fold.joinedBelow ? 0 : 8)
         .plainRow()
       } else {
         Section {
@@ -246,7 +247,7 @@ struct SessionListNode: View {
           detail: HomeCardStatus.joined([status.detail, project.map { Text(verbatim: $0) }]),
           end: status.end, unread: status.unread, selected: selected, dim: true)
       }
-      .buttonStyle(RowPressStyle())
+      .buttonStyle(HomeCardPressStyle())
       .homeCardInsets().plainRow()
     }
   }
@@ -278,10 +279,10 @@ struct SessionListArchive: View {
       .padding(.leading, 17).padding(.trailing, 15)
       .frame(minHeight: 54)
       .homeCardSurface()
-      .homeCardInsets()
-      .padding(.top, 10)
       .contentShape(Rectangle())
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeCardPressStyle())
+    .homeCardInsets()
+    .padding(.top, 10)
   }
 }

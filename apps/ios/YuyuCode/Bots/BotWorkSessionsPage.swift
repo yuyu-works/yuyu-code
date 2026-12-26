@@ -108,7 +108,7 @@ struct BotWorkSessionList: View {
       } label: {
         label(row, run: nil).homeCardSurface(dim: row.host.isOffline)
       }
-      .buttonStyle(RowPressStyle()).homeCardInsets().plainRow()
+      .buttonStyle(HomeCardPressStyle()).homeCardInsets().plainRow()
     }
   }
 
