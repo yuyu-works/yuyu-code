@@ -185,7 +185,12 @@ public struct PendingShareStore: Sendable {
   }
 
   /// Adds `share`, copying in each of `sources` as the file at its index in `share.files`.
-  public func add(_ share: PendingShare, copying sources: [URL]) throws {
+  public func add(_ share: PendingShare, copying sources: [URL], access: ShareSheetAccess) throws {
+    try add(share, copying: sources, authorized: { access.isValid })
+  }
+
+  func add(_ share: PendingShare, copying sources: [URL], authorized: () -> Bool = { true }) throws {
+    guard authorized() else { throw CocoaError(.userCancelled) }
     let manager = FileManager.default
     let staging = folder.appending(path: ".\(share.id.uuidString)")
     try manager.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -198,6 +203,7 @@ public struct PendingShareStore: Sendable {
       }
       let data = try JSONEncoder().encode(share)
       try data.write(to: staging.appending(path: Self.record), options: .completeFileProtectionUnlessOpen)
+      guard authorized() else { throw CocoaError(.userCancelled) }
       try manager.moveItem(at: staging, to: folder.appending(path: share.id.uuidString))
     } catch {
       try? manager.removeItem(at: staging)

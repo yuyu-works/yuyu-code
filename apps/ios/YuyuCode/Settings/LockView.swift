@@ -18,7 +18,13 @@ struct LockView: View {
         protectedToggle(
           Text(AppLock.requireToOpenTitle),
           lead: .icon(AppLock.biometryIcon),
-          on: $openKettu,
+          on: Binding(
+            get: { openKettu },
+            set: { enabled in
+              if enabled { AppLock.publishShareLock(true) }
+              openKettu = enabled
+              if !enabled { AppLock.publishShareLock(false) }
+            }),
           turnOffReason: String(localized: "Turn off app lock", table: "Yuyu")
         )
       } footer: {

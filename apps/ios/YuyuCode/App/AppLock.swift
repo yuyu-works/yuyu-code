@@ -3,6 +3,7 @@ import LocalAuthentication
 import Observation
 import SwiftUI
 import YuyuKit
+import os
 
 /// Face ID or the passcode when the user turned it on: before Kettu shows, before an answer that
 /// allows an agent's request, and before choosing Full access in the composer.
@@ -34,6 +35,15 @@ final class AppLock {
 
   var locked: Bool { state.locked }
 
+  static func publishShareLock(_ enabled: Bool) {
+    guard let container = AppGroup.container else { return }
+    do {
+      try ShareSheetAccess.publish(enabled: enabled, in: container)
+    } catch {
+      Logger.appGroup.error("Could not update App Lock for sharing")
+    }
+  }
+
   /// Whether the user asked for Face ID before Kettu shows.
   var isOn: Bool { UserDefaults.standard.bool(forKey: Self.unlockKey) }
 
@@ -61,6 +71,7 @@ final class AppLock {
   /// The scene moved: Kettu locks on its way to the background, or once back after longer than the
   /// chosen delay, and asks for Face ID as it comes to the front.
   func sceneChanged(from old: ScenePhase, to new: ScenePhase) {
+    if new == .active { Self.publishShareLock(isOn) }
     let effect = state.sceneChanged(
       from: AppLockState.ScenePhase(old),
       to: AppLockState.ScenePhase(new),

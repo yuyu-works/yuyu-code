@@ -1,8 +1,8 @@
 import ImageIO
-import YuyuKit
 import Observation
 import UIKit
 import UniformTypeIdentifiers
+import YuyuKit
 import os
 
 /// What came from the other app: links and text go into the draft's text, pictures and files are
@@ -63,7 +63,15 @@ final class ShareModel {
   @ObservationIgnored private let folder = FileManager.default.temporaryDirectory.appending(
     path: "Shared-\(UUID().uuidString)")
 
-  init(choices: ShareChoices) {
+  private let access: ShareSheetAccess
+  private(set) var accessExpired = false
+
+  func checkAccess() {
+    if !access.isValid { accessExpired = true }
+  }
+
+  init(choices: ShareChoices, access: ShareSheetAccess) {
+    self.access = access
     self.choices = choices.online
     offline = choices.offlineHosts
     bots = self.choices.orderedBots
@@ -137,6 +145,10 @@ final class ShareModel {
 
   /// Leaves the share for the app, which either hands it off right away or puts it in the draft.
   func save(action: PendingShare.Action = .draft) async -> Bool {
+    guard access.isValid, !accessExpired else {
+      accessExpired = true
+      return false
+    }
     guard let destination, let store = PendingShareStore.appGroup else {
       failure = String(localized: "Kettu can't keep this here. Open Kettu and try again.")
       return false
@@ -172,8 +184,13 @@ final class ShareModel {
       accountId: choices.accountId
     )
     do {
-      try await Task.detached(priority: .userInitiated) { try store.add(share, copying: sources) }.value
+      try await Task.detached(priority: .userInitiated) { [access] in
+        try store.add(share, copying: sources, access: access)
+      }.value
       return true
+    } catch let error as CocoaError where error.code == .userCancelled {
+      accessExpired = true
+      return false
     } catch {
       failure = error.localizedDescription
       return false

@@ -352,4 +352,14 @@ struct ApprovalLockGuardTests {
     let addExecIdx = try #require(addServers.range(of: "level: .exec"))
     #expect(addAuthIdx.lowerBound < addExecIdx.lowerBound)
   }
+
+  @Test("App Lock covers sharing")
+  func appLockCoversSharing() throws {
+    let controller = try read("YuyuShare/ShareViewController.swift")
+    let view = try read("YuyuShare/ShareView.swift")
+    let beforeReading = try slice(controller + view, from: "import ", to: "AppGroupFile.shareChoices(")
+    #expect(beforeReading.contains("ShareSheetAccess.authorize("))
+    let save = try slice(try read("YuyuShare/ShareModel.swift"), from: "func save(", to: "store.add(")
+    #expect(save.contains("access.isValid"))
+  }
 }

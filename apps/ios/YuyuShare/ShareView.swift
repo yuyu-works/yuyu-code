@@ -1,10 +1,58 @@
+import LocalAuthentication
 import SwiftUI
 import UIKit
 import YuyuKit
 
+struct ShareView: View {
+  let items: [NSExtensionItem]
+  let close: (_ saved: Bool) -> Void
+  @State private var model: ShareModel?
+  @State private var closed = false
+
+  var body: some View {
+    ZStack {
+      if let model, !model.accessExpired {
+        ShareForm(model: model, close: finish)
+      } else {
+        Button("Cancel", role: .cancel) { finish(false) }
+          .buttonStyle(ShareBarButton())
+          .foregroundStyle(Palette.primaryInk)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(Palette.app)
+      }
+    }
+    .task {
+      guard model == nil, !closed, let access = await ShareSheetAccess.authorize(authenticate: authenticate),
+        !Task.isCancelled, !closed, access.isValid
+      else { return }
+      let choices = AppGroup.container.flatMap { AppGroupFile.shareChoices(in: $0).read() }
+      let form = ShareModel(choices: choices ?? ShareChoices(hosts: [], sessions: []), access: access)
+      model = form
+      await form.load(items)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .NSExtensionHostWillEnterForeground)) { _ in
+      model?.checkAccess()
+    }
+  }
+
+  private func authenticate() async -> Bool {
+    let context = LAContext()
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return false }
+    let reason = ShownLanguage.localized("Unlock Yuyu Code to share", table: "Yuyu")
+    return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
+  }
+
+  private func finish(_ saved: Bool) {
+    guard !closed else { return }
+    closed = true
+    model?.discard()
+    close(saved)
+  }
+}
+
 /// Share to Kettu: what was shared, a note, and where it goes: a Bot, a new session in a project,
 /// or a recent session. Offline computers are left out and named at the end.
-struct ShareView: View {
+private struct ShareForm: View {
   @Bindable var model: ShareModel
   let close: (_ saved: Bool) -> Void
   @State private var showsAll = false
