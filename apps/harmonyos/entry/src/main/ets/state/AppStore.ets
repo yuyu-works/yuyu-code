@@ -217,7 +217,7 @@ import {
   directSubagents,
   ElicitationFormValue,
   emptyHostUpdateTracker,
-  fleetAutoConfirmAction,
+  updateTargetVersion,
   FleetHostInput,
   FleetUpdateStrategy,
   FleetUpdateSummary,
@@ -853,6 +853,7 @@ import type {
   SwarmSidebarMember,
   SwarmSnapshot,
 } from './SwarmProtocol';
+import { acceptedUpdate, batchAnswer, continuesUpdate, UpdateBatchItem } from '../yuyu/YuyuUpdateBatch';
 import { i18n } from '@kit.LocalizationKit';
 
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
@@ -1662,7 +1663,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   hostUpdateErrorByHost: Record<string, string> = {};
   fleetStrategy: FleetUpdateStrategy = 'whenIdle';
   fleetCheckingAll: boolean = false;
-  fleetInBatchHosts: Record<string, boolean> = {};
+  private fleetInBatchHosts: Map<string, UpdateBatchItem> = new Map();
   fleetSkippedHosts: Record<string, boolean> = {};
   hostLoadByHost: Record<string, LiveLoadState> = {};
   hostSharingByHost: Record<string, SharingStatus> = {};
@@ -1696,7 +1697,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private hydratingEntries: Set<string> = new Set();
   private hostLoadWatchCounts: Map<string, number> = new Map();
   private hostLoadRenewTimers: Map<string, number> = new Map();
-  private fleetAutoConfirmedRequestIds: Set<string> = new Set();
 
   deviceJoins: DeviceJoinNotice[] = [];
   private readonly recentJoins = new DeviceJoins();
@@ -10591,6 +10591,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
+    this.fleetInBatchHosts.clear();
     this.clearMcpInstalls();
     this.hostConnectionGenByHost.clear();
     this.closePairingSheet();
@@ -10646,6 +10647,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.routinesFallbackErrorByHost.clear();
     this.workflowsFallbackErrorByHost.clear();
     this.hostUpdateFallbackErrorByHost.clear();
+    this.fleetInBatchHosts.clear();
     this.remoteAccessSettingsByHost = {};
     this.cloudEnabledByHost = {};
     this.promptSuggestionsByHost = {};
@@ -14727,7 +14729,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.hostUpdateTrackersByHost = recordDropKey(this.hostUpdateTrackersByHost, hostId);
     this.hostUpdateSupportedByHost = recordDropKey(this.hostUpdateSupportedByHost, hostId);
     this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
-    this.fleetInBatchHosts = recordDropKey(this.fleetInBatchHosts, hostId);
+    this.fleetInBatchHosts.delete(hostId);
     this.fleetSkippedHosts = recordDropKey(this.fleetSkippedHosts, hostId);
     this.hostLoadByHost = recordDropKey(this.hostLoadByHost, hostId);
     this.hostSharingByHost = recordDropKey(this.hostSharingByHost, hostId);
@@ -15371,19 +15373,25 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.hostUpdateFallbackErrorByHost.delete(hostId);
     this.hostUpdatesRevision++;
 
-    // Fleet batch auto-confirmation (never auto-confirms when unsavedFiles > 0)
-    const inBatch = this.fleetInBatchHosts[hostId] === true;
-    const conf = status.confirmation;
-    if (inBatch && conf !== undefined && !this.fleetAutoConfirmedRequestIds.has(conf.requestId)) {
-      const action = fleetAutoConfirmAction(conf, this.fleetStrategy, true);
-      if (action !== undefined) {
-        this.fleetAutoConfirmedRequestIds.add(conf.requestId);
-        void this.confirmHostUpdate(hostId, conf.requestId, action).catch((): void => {});
-      }
+    this.followBatchUpdate(hostId, status);
+  }
+
+  private followBatchUpdate(hostId: string, status: HostUpdateStatus): void {
+    const item = this.fleetInBatchHosts.get(hostId);
+    if (!item?.requestId) return;
+    if (!continuesUpdate(item, status)) {
+      this.fleetInBatchHosts.delete(hostId);
+      return;
     }
+    if (!status.confirmation) return;
+    // Consume this decision even when the user needs to answer it manually.
+    this.fleetInBatchHosts.delete(hostId);
+    const action = batchAnswer(item, status);
+    if (action) void this.updateAnswer(hostId, action)().catch((): void => {});
   }
 
   private markHostUpdateDisconnected(hostId: string): void {
+    this.fleetInBatchHosts.delete(hostId);
     const prev = this.hostUpdateTrackersByHost[hostId];
     if (prev === undefined) return;
     const next = trackerConnectionChanged(prev, false, Date.now());
@@ -15434,7 +15442,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         tracker: this.hostUpdateTrackersByHost[h.id] ?? emptyHostUpdateTracker(),
         runningSessions,
         localError: this.hostUpdateErrorByHost[h.id],
-        inBatch: this.fleetInBatchHosts[h.id] === true,
+        inBatch: this.fleetInBatchHosts.has(h.id),
         batchSkipped: this.fleetSkippedHosts[h.id] === true,
       });
     }
@@ -15481,8 +15489,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     expectedRestart: boolean,
     request: (client: HostSessions) => LiveSessionRequest,
     current?: () => boolean,
+    batch?: UpdateBatchItem,
   ): Promise<void> {
     if (current && !current()) return;
+    if (batch) this.fleetInBatchHosts.set(hostId, batch);
+    else this.fleetInBatchHosts.delete(hostId);
     this.clearHostUpdateError(hostId);
     try {
       const client = this.requireHostClient(hostId);
@@ -15494,7 +15505,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId,
         trackerFinishAction(cur, res.updateStatus, expectedRestart, Date.now()));
       this.hostUpdatesRevision++;
+      if (batch && this.fleetInBatchHosts.get(hostId) === batch) {
+        batch.requestId = acceptedUpdate(batch, res.updateStatus);
+        if (!batch.requestId || batch.requestId === prev.status?.requestId) this.fleetInBatchHosts.delete(hostId);
+        else if (res.updateStatus) this.followBatchUpdate(hostId, res.updateStatus);
+      }
     } catch (caught) {
+      if (batch && this.fleetInBatchHosts.get(hostId) === batch) this.fleetInBatchHosts.delete(hostId);
       const err = caught as Error;
       const next = trackerFailAction(this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker());
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
@@ -15519,14 +15536,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async downloadHostUpdate(hostId: string): Promise<void> {
+  async downloadHostUpdate(hostId: string, batch?: UpdateBatchItem): Promise<void> {
     await this.runHostUpdate(hostId, { kind: 'downloading' }, 'download_update', false,
-      (client: HostSessions): LiveSessionRequest => client.wire.updatesDownload());
+      (client: HostSessions): LiveSessionRequest => client.wire.updatesDownload(), batch?.current, batch);
   }
 
-  async restartHostUpdate(hostId: string): Promise<void> {
+  async restartHostUpdate(hostId: string, batch?: UpdateBatchItem): Promise<void> {
     await this.runHostUpdate(hostId, { kind: 'restarting' }, 'restart_update', true,
-      (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart());
+      (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart(), batch?.current, batch);
   }
 
   // An update can stop needing an answer, or gain unsaved work, even with the same request ID.
@@ -15537,9 +15554,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     const pairing = this.hostPairingKey(hostId);
     const owner = this.hostWriteGuard(hostId);
-    const shown = JSON.stringify(question);
-    const current = (): boolean => owner() && pairing === this.hostPairingKey(hostId) &&
-      shown === JSON.stringify(this.hostUpdateTrackersByHost[hostId]?.status?.confirmation);
+    const signature = (): string => {
+      const status = this.hostUpdateTrackersByHost[hostId]?.status;
+      return status ? JSON.stringify([status.requestId, updateTargetVersion(status), status.confirmation]) : '';
+    };
+    const shown = signature();
+    const current = (): boolean => owner() && pairing === this.hostPairingKey(hostId) && shown === signature();
     return (): Promise<void> => this.confirmHostUpdate(hostId, question.requestId, action, current);
   }
 
@@ -15550,6 +15570,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async cancelHostUpdate(hostId: string): Promise<void> {
+    this.fleetInBatchHosts.delete(hostId);
     this.clearHostUpdateError(hostId);
     try {
       const client = this.requireHostClient(hostId);
@@ -15562,6 +15583,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async dismissHostUpdate(hostId: string): Promise<void> {
+    this.fleetInBatchHosts.delete(hostId);
     const cur = this.hostUpdateTrackersByHost[hostId];
     if (cur !== undefined && cur.completedUpdate !== undefined) {
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerDismissCompleted(cur));
@@ -15600,12 +15622,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const tasks: Promise<void>[] = [];
     for (let i = 0; i < summary.primaryHosts.length; i++) {
       const item = summary.primaryHosts[i];
-      if (!item.canTrigger) continue;
-      this.fleetInBatchHosts = recordSet(this.fleetInBatchHosts, item.id, true);
+      if (!item.canTrigger || !this.clients.has(item.id)) continue;
+      const id = item.id;
+      const pairing = this.hostPairingKey(id);
+      const owner = this.hostWriteGuard(id);
+      const batch: UpdateBatchItem = {
+        version: item.targetVersion ?? '', device: this.deviceIdForHost(id), strategy: this.fleetStrategy,
+        current: (): boolean => owner() && pairing === this.hostPairingKey(id),
+      };
       if (item.phase === 'ready' && this.fleetStrategy !== 'downloadOnly') {
-        tasks.push(this.restartHostUpdate(item.id).catch((): void => {}));
+        tasks.push(this.restartHostUpdate(id, batch).catch((): void => {}));
       } else if (item.phase === 'available' || item.phase === 'failed') {
-        tasks.push(this.downloadHostUpdate(item.id).catch((): void => {}));
+        tasks.push(this.downloadHostUpdate(id, batch).catch((): void => {}));
       }
     }
     this.hostUpdatesRevision++;

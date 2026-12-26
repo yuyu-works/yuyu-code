@@ -11,6 +11,7 @@ import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
+import * as batchUpdates from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 
 const REASON = 'The disk is full';
 const settled = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
@@ -72,7 +73,7 @@ const ASKING = update({ kind: 'ready', version: '1.1.0' }, {
 async function paired(status = READY) {
   const lock = { isLocked: false, lockCount: 0 };
   const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText,
-    securityLock: lock, LiveHost: { pairingKey: id => id + '/' + mac.pairing } });
+    ...batchUpdates, securityLock: lock, LiveHost: { pairingKey: id => id + '/' + mac.pairing } });
   const mac = { store, lock, pairing: 1, answered: [], asked: [], refuse: undefined, plugin, applied: [] };
   const answers = {
     'plugins.list': () => [mac.plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
@@ -88,7 +89,7 @@ async function paired(status = READY) {
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
     if (mac.refuse === undefined || method === 'plugins.list') {
-      const answer = answers[method] ?? (method.startsWith('updates.') ? () => status : () => plugin);
+      const answer = answers[method] ?? (method.startsWith('updates.') ? () => mac.updateReply ?? status : () => plugin);
       return reply({ type: 'response', result: answer() });
     }
     if (mac.refuse.failed !== undefined) return reply({ type: 'response', result: mac.refuse });
@@ -344,6 +345,64 @@ test('update answers recheck the choices and unsaved work as the send queue drai
   assert.deepEqual(mac.asked, []);
   assert.equal(mac.store.hostUpdateErrorByHost.h1, undefined);
   assert.ok(textOn(page).includes(copy.updateUnsavedWarning));
+});
+
+const started = { ...DOWNLOADING, phase: 'downloading', requestId: 'r1', initiator: ASKING.confirmation.initiator };
+const prompt = { ...ASKING, requestId: 'r1', initiator: started.initiator };
+
+async function beginBatch(reply = started, rejected = false) {
+  const mac = await paired(AVAILABLE);
+  mac.store.hostDeviceIds.set('h1', 'me');
+  const sheet = await show(FleetUpdateSheet, mac);
+  await press(sheet, copy.fleetStrategyNow);
+  mac.refuse = rejected ? ERROR : undefined;
+  mac.updateReply = reply;
+  await press(sheet, copy.fleetUpdateAll);
+  mac.refuse = undefined;
+  mac.updateReply = READY;
+  return { mac, sheet };
+}
+
+test('a cancelled or refused batch cannot answer a later individual update', async () => {
+  for (const rejected of [false, true]) {
+    const { mac, sheet } = await beginBatch(started, rejected);
+    if (!rejected) await press(sheet, copy.updateCancel);
+    statusEvent(mac, AVAILABLE);
+    const single = await show(HostUpdatesPage, mac);
+    await press(single, copy.updateDownloadNow);
+    statusEvent(mac, changedQuestion({ requestId: 'solo-2' }));
+    await settled();
+    assert.deepEqual(mac.asked, rejected ? ['updates.download', 'updates.download'] :
+      ['updates.download', 'updates.cancel', 'updates.download']);
+  }
+});
+
+test('a batch answers only its own acknowledged update once, including an immediate question', async () => {
+  for (const reply of [started, prompt]) {
+    const { mac } = await beginBatch(reply);
+    statusEvent(mac, prompt);
+    await settled();
+    statusEvent(mac, prompt);
+    await settled();
+    assert.deepEqual(mac.answered, [{ requestId: 'r1', action: 'now' }]);
+  }
+});
+
+test('a batch stops at a new request, version, owner, pairing, cancellation or completion', async () => {
+  for (const change of ['request', 'version', 'device', 'pairing', 'owner', 'cancel', 'complete', 'missing', 'unsaved']) {
+    const { mac } = await beginBatch(change === 'missing' ? DOWNLOADING : started);
+    if (change === 'request') statusEvent(mac, changedQuestion({ requestId: 'another' }));
+    if (change === 'version') statusEvent(mac, changedQuestion({ version: '3.0.0' }));
+    if (change === 'device') statusEvent(mac, changedQuestion({ initiator: { kind: 'remote', deviceId: 'elsewhere' } }));
+    if (change === 'pairing') mac.pairing++;
+    if (change === 'owner') mac.store.accountConnectionEpoch++;
+    if (change === 'cancel') statusEvent(mac, { ...started, phase: 'cancelled' });
+    if (change === 'complete') statusEvent(mac, update({ kind: 'idle' }, { current: '1.1.0' }));
+    if (change === 'unsaved') statusEvent(mac, changedQuestion({ busy: { ...ASKING.confirmation.busy, unsavedFiles: 1 } }));
+    statusEvent(mac, prompt);
+    await settled();
+    assert.deepEqual(mac.answered, [], change);
+  }
 });
 
 const updates = [
