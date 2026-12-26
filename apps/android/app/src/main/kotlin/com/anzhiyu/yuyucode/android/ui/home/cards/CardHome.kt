@@ -201,6 +201,8 @@ internal fun CardHome(
                     HomeDeviceHeader(
                         name = host?.name ?: YuyuStrings.t(if (botList) "Bots" else "Projects"),
                         detail = host?.compactHeaderConnection(region, app.regions.main, nowMs).orEmpty(),
+                        optionalDetail = visual == HostLinkVisual.Online &&
+                            host?.linkVisual == HostLinkVisual.Online && !host.needsYuyuUpdate,
                         running = children.sumOf { it.running } + ownPins.sumOf { it.running },
                         waiting = if (group != null) needs.count { it.host.id == group.id }
                             else children.sumOf { it.waiting } + ownPins.sumOf { it.waiting },
