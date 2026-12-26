@@ -1,3 +1,4 @@
+import type { RemoteDesktopClipboardPart } from './RemoteDesktopClipboard';
 import type { ViewerTrace } from './ViewerTrace';
 import type { RdNode } from '../protocol/RdCatalog';
 import { encodeHex } from '../crypto/BaseEncoding';
@@ -307,7 +308,7 @@ export class RemoteDesktopBinarySession {
       const viewerId = this.viewerId;
       const pluginId = REMOTE_DESKTOP_PLUGIN_ID;
       const control = await this.lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/control' },
-        { initWindow: 256 * 1024, meta: { ...params, viewerId } });
+        { initWindow: 256 * 1024, meta: { ...params, viewerId, clipboard: true } });
       this.sink.trace?.mark('control');
       this.control = control;
       this.watch(control, bytes => this.receiveControl(bytes));
@@ -441,6 +442,11 @@ export class RemoteDesktopBinarySession {
     this.gate.lost();
     this.decoderDrained();
     this.requestRecovery();
+  }
+
+  clipboard(part: RemoteDesktopClipboardPart): Promise<void> {
+    if (this.mode !== 'control') return Promise.reject(new Error('Desktop is view-only'));
+    return this.send(part);
   }
 
   input(value: RemoteDesktopInputEvent): Promise<void> {

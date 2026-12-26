@@ -265,30 +265,12 @@
   gap: 5px;
   color: var(--text-tertiary);
 }
-.ksw-lanes-toggle__status[data-kind='needs'] {
-  color: var(--ksw-fox-ink);
-}
-.ksw-lanes-toggle__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
-  flex: none;
-}
-.ksw-lanes-toggle__status[data-kind='needs'] .ksw-lanes-toggle__dot {
-  background: var(--ksw-fox);
-  animation: ksw-board-pulse 1400ms ease-in-out infinite;
-}
-.ksw-lanes-toggle__status[data-kind='done'] .ksw-lanes-toggle__dot {
-  background: var(--ksw-ok);
-}
 
 @media (prefers-reduced-motion: reduce) {
   .ksw-board-toggle,
   .ksw-board-toggle__chev,
   .ksw-board-toggle__pulse,
-  .ksw-lanes-collapse,
-  .ksw-lanes-toggle__dot {
+  .ksw-lanes-collapse {
     animation: none;
     transition: none;
   }
@@ -296,8 +278,7 @@
 :root[data-reduce-motion='always'] .ksw-board-toggle,
 :root[data-reduce-motion='always'] .ksw-board-toggle__chev,
 :root[data-reduce-motion='always'] .ksw-board-toggle__pulse,
-:root[data-reduce-motion='always'] .ksw-lanes-collapse,
-:root[data-reduce-motion='always'] .ksw-lanes-toggle__dot {
+:root[data-reduce-motion='always'] .ksw-lanes-collapse {
   animation: none;
   transition: none;
 }
