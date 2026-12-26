@@ -5630,10 +5630,7 @@ export class ConfigSyncManager {
     )
   }
 
-  /**
-   * A memory deleted here also goes under the keys other computers know its project by. Without
-   * that the next of them would bring it back.
-   */
+  /** Delete the memory under every project key so another computer cannot restore it. */
   private deleteOtherKeys(round: SyncRound, local: LocalRead): void {
     const { state } = round
     for (const [key, entry] of Object.entries(state.items)) {
@@ -5650,11 +5647,7 @@ export class ConfigSyncManager {
     }
   }
 
-  /**
-   * Settles a deletion that leaves the content where it is. The cloud may hold a project's item
-   * under two keys, since computers with more projects of one folder name use longer ones; one key
-   * going while the other stays is a project that moved to the other.
-   */
+  /** When project folders share a name, an item can move to a longer key without being deleted. */
   private isMoveOnly(
     round: SyncRound,
     local: LocalRead,
