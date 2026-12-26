@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.HomeProject
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
+import com.anzhiyu.yuyucode.kit.model.isBotWorkListedInProject
 import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 
 /** Normal project trees deliberately omit Bot work. Index it once by its execution project or owning Bot. */
@@ -28,7 +29,9 @@ internal class CardHomeDispatch(
                 if (!session.isBotWork || session.prepared != null || state.isSessionArchived(session.id)) continue
                 val ref = session.bot ?: continue
                 val owner = owners["${resolveBotHomeHost(group.id, ref, hosts)}/${ref.botId}"]
-                val project = projects["${group.id}/${session.projectPath}"]?.takeUnless { session.scratch }
+                val project = if (session.isBotWorkListedInProject(owner?.bot)) {
+                    projects["${group.id}/${session.projectPath}"]
+                } else null
                 val node = HomeNode(group.host, state, session)
                 val asks = questions.forNode(node)
                 val row = CardHomeRow(
@@ -50,8 +53,8 @@ internal class CardHomeDispatch(
             if (batch.size == 1 || owner == null) batch
             else listOf(
                 first.copy(
-                    key = first.batchKey(), title = owner.bot.name, agent = owner.bot.agentId,
-                    route = AppRoute.BotWorkRecord(owner.host.id, owner.bot.id), batch = batch,
+                    key = "batch:${project.id}/${owner.key}", title = owner.bot.name, agent = owner.bot.agentId,
+                    route = AppRoute.BotWorkRecord(owner.host.id, owner.bot.id, project.id), batch = batch,
                     waiting = batch.sumOf { it.waiting }, running = batch.sumOf { it.running },
                     fresh = batch.any { it.fresh },
                 ),
@@ -59,5 +62,3 @@ internal class CardHomeDispatch(
         }
     }
 }
-
-internal fun CardHomeRow.batchKey() = "batch:${project?.id}/${bot?.key}"

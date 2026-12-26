@@ -99,11 +99,7 @@ internal fun CardHomeControls(
 
     HomeCardSwipe(row.key, state.opened, leading, erase, store, modifier) { close ->
         content(
-            {
-                if (!close()) {
-                    if (single) actions.navigate(row.route) else state.batch.value = row.key
-                }
-            },
+            { if (!close()) actions.navigate(row.route) },
             if (!single) null else ({ close(); menu = true }),
         )
         if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
