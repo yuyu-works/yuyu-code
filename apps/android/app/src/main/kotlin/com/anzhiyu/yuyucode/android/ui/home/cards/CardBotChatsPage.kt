@@ -134,7 +134,6 @@ private fun BotLists(
     val state = owner.hostState
     val bot = owner.bot
     val online = state.effectiveLinkVisual() == HostLinkVisual.Online
-    val requests by app.requests.state.collectAsState()
     val now = listClock()
     val language = LocalLanguageVersion.current
     val index = rememberDispatchedRows(app)
@@ -178,12 +177,13 @@ private fun BotLists(
                 chatPreviewText(chat, byId).contains(needle, true) || chat.channel?.chatTitle?.contains(needle, true) == true
         }.sortedByDescending { it.updatedAt }
     }
-    val chatSections = remember(shown, main, nodes, now) {
+    val questions = index.questions
+    val chatSections = remember(shown, main, nodes, now, questions) {
         sessionListSections(shown.map { chat ->
             val node = nodes.getValue(chat.id)
             SessionListEntry(
                 chat, ProjectSessionOrder.day(chat.updatedAt, now),
-                !chat.archived && node.needsYou,
+                !chat.archived && questions.forChat(owner, chat, chat.id == main).isNotEmpty(),
                 !chat.archived && node.running,
                 main = !chat.archived && chat.id == main,
             )
@@ -196,7 +196,7 @@ private fun BotLists(
         }.map { row ->
             val n = row.node
             SessionListEntry(
-                row, ProjectSessionOrder.day(n.updatedAt, now), n.needsYou, n.running,
+                row, ProjectSessionOrder.day(n.updatedAt, now), row.waiting > 0, n.running,
                 project = if (batch == null) row.project?.id ?: "${n.host.id}/:none" else null,
             )
         })
@@ -291,7 +291,7 @@ private fun BotLists(
                     projectLabel = { row -> row.project?.displayName ?: YuyuStrings.t("No project") },
                 ) { row ->
                     CardSessionRow(
-                        app, row.node, requests, now, onNavigate, swipe, bot,
+                        app, row.node, questions.forNode(row.node), now, onNavigate, swipe, bot,
                         suffix = if (batch == null) row.project?.displayName ?: YuyuStrings.t("No project") else null,
                         chosen = if (selecting) row.key in selected else null,
                         onSelect = { toggle(row.key) },
@@ -303,7 +303,8 @@ private fun BotLists(
                 }
                 cardSections(chatSections, expanded, { expanded = it }, query.isNotBlank(), { it.id }) { chat ->
                     BotListChatRow(
-                        owner, chat, byId, nodes.getValue(chat.id), requests, now, swipe,
+                        owner, chat, byId, nodes.getValue(chat.id),
+                        questions.forChat(owner, chat, chat.id == main), now, swipe,
                         onSession = { sid ->
                             onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
                         },

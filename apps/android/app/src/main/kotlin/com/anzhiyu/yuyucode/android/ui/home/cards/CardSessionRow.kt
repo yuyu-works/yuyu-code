@@ -16,18 +16,14 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.home.*
-import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.kit.model.BotView
 
 internal fun HomeNode.asker() =
     session?.takeIf { it.isWaitingUser } ?: askingSubagent ?: children.firstNotNullOfOrNull { it.asking }
 
 @Composable
-internal fun nodeSubtitle(node: HomeNode, requests: RequestStore.Snapshot, now: Long): String {
-    val asker = node.asker()
-    val request = asker?.let { requests.waitingRequestsFor(node.host.id, it.id).firstOrNull() }
-    val suggestion = asker?.let { requests.suggestionFor(node.host.id, it.id) }
-    if (node.waitsOnBackground) node.session?.let { return BackgroundWords.of(it).orEmpty() }
+internal fun nodeSubtitle(node: HomeNode, asks: List<WaitingRequestEntry>, now: Long): String {
+    if (asks.isEmpty() && node.waitsOnBackground) node.session?.let { return BackgroundWords.of(it).orEmpty() }
     return CardHomeRow(
         key = node.stableListKey,
         title = node.title,
@@ -35,12 +31,8 @@ internal fun nodeSubtitle(node: HomeNode, requests: RequestStore.Snapshot, now: 
         route = if (node.isTask) AppRoute.Task(TaskRef(node.host.id, node.parentId))
             else AppRoute.Session(SessionRef(node.host.id, node.parentId)),
         node = node,
-        waiting = node.requestsCount,
-        request = when {
-            suggestion != null -> YuyuStrings.tf("Suggests a workflow: %@", suggestion.title ?: suggestion.task)
-            request != null -> requestHeadline(request)
-            else -> null
-        },
+        waiting = asks.size,
+        request = asks.firstHeadline(),
     ).subtitle(now)
 }
 
@@ -54,7 +46,7 @@ internal fun selectionBorder(chosen: Boolean): Modifier =
 internal fun CardSessionRow(
     app: AppModel,
     node: HomeNode,
-    requests: RequestStore.Snapshot,
+    asks: List<WaitingRequestEntry>,
     now: Long,
     onNavigate: (AppRoute) -> Unit,
     swipe: MutableState<String?>,
@@ -115,10 +107,10 @@ internal fun CardSessionRow(
             CardSessionTree(
                 node = node,
                 title = node.title,
-                subtitle = listOfNotNull(nodeSubtitle(node, requests, now), suffix).joinToString(" · "),
+                subtitle = listOfNotNull(nodeSubtitle(node, asks, now), suffix).joinToString(" · "),
                 agent = agent,
                 unread = node.isUnread,
-                waiting = if (node.needsYou) node.requestsCount.coerceAtLeast(1) else 0,
+                waiting = asks.size,
                 running = node.running,
                 nowMs = now,
                 dispatchedBy = bot,

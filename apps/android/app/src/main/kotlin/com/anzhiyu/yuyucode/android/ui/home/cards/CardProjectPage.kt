@@ -105,7 +105,7 @@ private fun CardProjectPage(
     val scope = rememberCoroutineScope()
     val hosts by app.state.collectSliceAsState { it.hosts }
     val state by host.state.collectAsState()
-    val requests by app.requests.state.collectAsState()
+    val questions = dispatch.questions
     val online = state.effectiveLinkVisual() == HostLinkVisual.Online
     val projects = remember(host, state) { HomeProject.rowsForHost(host, state) }
     val project = path?.let { p -> state.projects.find { it.path == p } }
@@ -152,11 +152,11 @@ private fun CardProjectPage(
         (if (grouped) dispatch.projectRows(item) else work).associateBy { it.node.stableListKey }
     }
     val rows = remember(item.nodes, workRows) { item.nodes + workRows.values.map { it.node } }
-    val sections = remember(rows, workRows, item.currentSessionSort, project, state.noProject, query, filter, now) {
+    val sections = remember(rows, workRows, questions, item.currentSessionSort, project, state.noProject, query, filter, now) {
         val visible = rows.filter { node ->
             node.matches(query) && when (filter) {
                 RowFilter.All -> true
-                RowFilter.Waiting -> node.needsYou
+                RowFilter.Waiting -> questions.forNode(node).isNotEmpty()
                 RowFilter.Running -> node.running
                 RowFilter.Unread -> node.isUnread
                 RowFilter.Worktrees -> node.session?.worktree?.isLive == true
@@ -172,7 +172,7 @@ private fun CardProjectPage(
             group.items.map { node ->
                 val batch = workRows[node.stableListKey]?.batch.orEmpty()
                 SessionListEntry(
-                    node, group.kind, node.needsYou || batch.any { it.node.needsYou },
+                    node, group.kind, questions.forNode(node).isNotEmpty() || batch.any { it.waiting > 0 },
                     node.running || batch.any { it.node.running },
                 )
             }
@@ -308,14 +308,17 @@ private fun CardProjectPage(
             if (sections.isEmpty()) item(key = "empty") {
                 ListMessage(YuyuStrings.t(if (rows.isEmpty()) "No sessions yet" else "No matching sessions"))
             }
-            cardSections(sections, expanded, { expanded = it }, query.isNotBlank(), { it.stableListKey }) { node ->
+            cardSections(
+                sections, expanded, { expanded = it }, query.isNotBlank(), { it.stableListKey },
+                sessionCount = { workRows[it.stableListKey]?.batch?.size?.coerceAtLeast(1) ?: 1 },
+            ) { node ->
                 val id = node.stableListKey
                 val entry = workRows[id]
                 val owner = entry?.bot
                 if (entry != null && owner != null && entry.batch.isNotEmpty()) {
                     WorkBatchRow(owner, entry.batch) { onBatch(owner) }
                 } else CardSessionRow(
-                    app, node, requests, now, onNavigate, swipe, bot = owner?.bot,
+                    app, node, questions.forNode(node), now, onNavigate, swipe, bot = owner?.bot,
                     chosen = if (selecting) id in selected else null,
                     onSelect = { selected = if (id in selected) selected - id else selected + id },
                 )

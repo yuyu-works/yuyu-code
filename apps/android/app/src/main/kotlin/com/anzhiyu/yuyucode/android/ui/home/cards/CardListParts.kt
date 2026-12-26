@@ -224,6 +224,7 @@ internal fun <T> LazyListScope.cardSections(
     searching: Boolean,
     key: (T) -> String,
     projectLabel: (T) -> String = { "" },
+    sessionCount: (T) -> Int = { 1 },
     row: @Composable (T) -> Unit,
 ) {
     for ((section, entries) in sections) {
@@ -247,7 +248,7 @@ internal fun <T> LazyListScope.cardSections(
                     }
                 }
                 SectionLabel(
-                    title, entries.size, waiting = section == SessionListSection.Waiting,
+                    title, entries.sumOf(sessionCount), waiting = section == SessionListSection.Waiting,
                     expanded = open.takeIf { folded && !searching },
                 ) { onExpand(if (open) expanded - id else expanded + id) }
             }

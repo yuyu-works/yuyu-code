@@ -7,7 +7,7 @@ import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
-import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
+import com.anzhiyu.yuyucode.android.ui.requests.rememberGlobalWaitingEntries
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
@@ -29,12 +29,12 @@ internal fun HomeNode.withBotChildren(index: BotSessionChildren): HomeNode {
     )
 }
 
-internal class CardWorkIndex(private val source: CardHomeDispatch) {
+internal class CardWorkIndex(private val source: CardHomeDispatch, val questions: Questions) {
     private val children = mutableMapOf<String, BotSessionChildren>()
     private fun enrich(row: CardHomeRow): CardHomeRow {
         val tree = children.getOrPut(row.node.host.id) { row.node.hostState.botChildren() }
         val node = row.node.withBotChildren(tree)
-        return row.copy(node = node, running = if (node.running) 1 else 0, fresh = node.isUnread, waiting = node.requestsCount)
+        return row.copy(node = node, running = if (node.running) 1 else 0, fresh = node.isUnread)
     }
     val byBot = source.byBot.mapValues { (_, rows) -> rows.map(::enrich) }
     val byProject = source.byProject.mapValues { (_, rows) -> rows.map(::enrich) }
@@ -52,8 +52,10 @@ internal class CardWorkIndex(private val source: CardHomeDispatch) {
 @Composable
 internal fun rememberDispatchedRows(app: AppModel): CardWorkIndex {
     val hosts by app.state.collectSliceAsState { it.hosts }
-    val pairs = collectKeyedHostStates(hosts)
-    return remember(pairs) {
+    val (entries, states) = rememberGlobalWaitingEntries(app)
+    return remember(hosts, states, entries) {
+        val pairs = hosts.mapNotNull { host -> states[host.id]?.let { host to it } }
+        val questions = Questions(entries)
         val snapshot = HomeProjectsSnapshot.build(
             pairs, pairs.size > 1, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
             showEmpty = true, flatOrder = emptyList(),
@@ -62,13 +64,13 @@ internal fun rememberDispatchedRows(app: AppModel): CardWorkIndex {
             if (!host.isPairedBotHomeHost || !state.isPairedBotHomeHost) emptyList()
             else state.bots.map { HomeBotItem(host, state, it) }
         }
-        CardWorkIndex(CardHomeDispatch(snapshot, bots, Questions(emptyList())))
+        CardWorkIndex(CardHomeDispatch(snapshot, bots, questions), questions)
     }
 }
 
 @Composable
 internal fun WorkBatchRow(owner: HomeBotItem, rows: List<CardHomeRow>, onClick: () -> Unit) {
-    val waiting = rows.count { it.node.needsYou }
+    val waiting = rows.sumOf { it.waiting }
     val running = rows.count { it.node.running }
     val title = owner.bot.name
     HomeSessionCard(

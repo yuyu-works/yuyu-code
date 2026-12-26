@@ -5,7 +5,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
-import com.anzhiyu.yuyucode.android.app.RequestStore
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -91,7 +91,7 @@ internal fun BotListChatRow(
     chat: BotChat,
     byId: Map<String, SessionSummary>,
     node: HomeNode,
-    requests: RequestStore.Snapshot,
+    asks: List<WaitingRequestEntry>,
     now: Long,
     swipe: MutableState<String?>,
     enabled: Boolean,
@@ -106,9 +106,8 @@ internal fun BotListChatRow(
     val main = bot.isDefaultChat(chat)
     val session = byId[chat.sessionId]
     val unread = chat.unread == true || node.isUnread
-    val channel = chat.channel?.channelKey?.let { key ->
-        state.botChannels.firstOrNull { it.channelKey == key }?.displayShortLabel ?: key.substringAfterLast(':')
-    }
+    val channelKey = chat.channel?.channelKey
+    val channel = channelKey?.let { key -> state.botChannels.firstOrNull { it.channelKey == key } }
     val agent = session?.agentId?.takeIf { it.isNotBlank() } ?: bot.agentId
     val colors = Palette.colors
     var menu by remember { mutableStateOf(false) }
@@ -142,11 +141,14 @@ internal fun BotListChatRow(
             CardSessionTree(
                 node = node,
                 title = if (main) YuyuStrings.t("Main chat") else chatDisplayTitle(chat, bot, byId),
-                subtitle = if (session == null || chat.archived) formatShortAgo(chat.updatedAt, now) else nodeSubtitle(node, requests, now),
-                agent = agent, channel = channel, nowMs = now, onSession = onSession,
+                subtitle = if (chat.archived || (session == null && asks.isEmpty())) formatShortAgo(chat.updatedAt, now)
+                    else nodeSubtitle(node, asks, now),
+                agent = agent, nowMs = now, onSession = onSession,
+                channel = channel?.displayShortLabel ?: channelKey?.substringAfterLast(':'),
+                channelIcon = channel?.pluginIcon,
                 unread = unread && !chat.archived,
                 running = node.running && !chat.archived,
-                waiting = if (chat.archived) 0 else node.requestsCount,
+                waiting = if (chat.archived) 0 else asks.size,
                 modifier = if (chosen != null) selectionBorder(chosen) else Modifier,
                 onOpen = { if (!close()) onClick() },
                 onLongClick = if (interactive) ({ close(); menu = true }) else null,
