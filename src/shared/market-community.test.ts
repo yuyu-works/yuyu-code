@@ -5,7 +5,9 @@ import {
   communityDescription,
   communityName,
   hasCommunityLocaleText,
+  installedToolSource,
   itemText,
+  kettuId,
   mergeCommunityLocales,
   pluginContentsLocales,
   resolveCommunityAbout,
@@ -274,6 +276,44 @@ describe('mergeCommunityLocales & local package locale adapters', () => {
       },
     })
     expect(mergeCommunityLocales(item, wfLocales)).toBe(item)
+  })
+})
+
+describe('installedToolSource', () => {
+  const listing = makeItem({
+    kind: 'skill',
+    name: 'Chinese copy editing',
+    locales: { 'zh-CN': { title: '中文文案校对' } },
+  })
+  const skill = {
+    id: kettuId(listing.id),
+    source: 'kettu' as const,
+    name: 'copy-editing',
+    displayName: 'Copy editor',
+    description: '',
+  }
+
+  it('uses the same skill name as the listing in each language', () => {
+    const { listingId, files } = installedToolSource(skill)
+    const cached = listingId === listing.id ? listing : null
+    expect(itemText(cached, files, 'zh-CN').name).toBe('中文文案校对')
+    expect(itemText(cached, files, 'en').name).toBe('Chinese copy editing')
+    expect(itemText({ ...listing, locales: {} }, files, 'zh-CN').name).toBe(listing.name)
+    expect(itemText(null, files, 'zh-CN').name).toBe('Copy editor')
+  })
+
+  it('keeps the local name even if the skill id matches a listing', () => {
+    const { listingId, files } = installedToolSource({ ...skill, source: 'local' })
+    expect(listingId).toBeNull()
+    expect(itemText(null, files, 'zh-CN').name).toBe('Copy editor')
+  })
+
+  it('uses the cached MCP listing and keeps the server title as a fallback', () => {
+    const server = { id: kettuId(listing.id), source: 'kettu' as const, title: 'Editor' }
+    const { listingId, files } = installedToolSource(server)
+    const cached = listingId === listing.id ? { ...listing, kind: 'mcp-server' as const } : null
+    expect(itemText(cached, files, 'zh-CN').name).toBe('中文文案校对')
+    expect(itemText(null, files, 'zh-CN').name).toBe('Editor')
   })
 })
 

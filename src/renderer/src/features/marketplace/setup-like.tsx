@@ -302,7 +302,7 @@ function SetUpLikeBody({
           <div className="mx-sheet-lbl">
             <span>{t('marketplace:computers.setup.missingOn', { to: toFacts.name })}</span>
             <span className="mx-lbl-end">
-              <span>{t('marketplace:computers.picked', { count: chosen.length })}</span>
+              <span>{t('marketplace:itemsPicked', { count: chosen.length })}</span>
             </span>
           </div>
           {missing.length === 0 ? (

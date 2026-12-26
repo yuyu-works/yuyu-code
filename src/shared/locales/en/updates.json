@@ -4,6 +4,8 @@
   "close": "Close",
   "app": {
     "ready": "Kettu {{version}} is ready",
+    "missed": "Update not installed",
+    "missedNote": "Restart again to finish",
     "readyNote": "Your sessions come back",
     "readyRow": "Needs a restart · sessions come back",
     "waiting_one": "Waits for {{count}} session",

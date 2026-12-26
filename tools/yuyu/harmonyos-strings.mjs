@@ -249,6 +249,33 @@ for (const [key, en, zh] of [
 }
 
 for (const [table, key, en, zh] of [
+  ['RoutineStrings', 'runNow', 'Run now', '现在跑'],
+  ['RoutineStrings', 'sectionOff', 'Off', '关着'],
+  [
+    'RoutineStrings',
+    'runsEmptyHint',
+    'No runs yet. Tap “Run now” to try it.',
+    '还没跑过。点「现在跑」可以先试一次。',
+  ],
+  ['RoutineStrings', 'runBannerManual', 'By hand', '手动'],
+  ['RoutineStrings', 'runTriggerManual', 'By hand', '手动'],
+  ['RoutineStrings', 'runStatusFailed', 'Failed', '没跑成'],
+  ['RoutineStrings', 'rcRunHeading', 'Run routine now', '现在跑定时任务'],
+  ['RoutineStrings', 'rcConfirmRun', 'Run now', '现在跑'],
+  [
+    'RoutineStrings',
+    'pausedUsageNote',
+    'On hold until the agent’s plan limit resets.',
+    '先停着，智能体的套餐额度恢复后接着跑。',
+  ],
+  ['OverviewStrings', 'toastRoutineStarted', 'Started "{name}"', '「{name}」开始跑了'],
+  ['OverviewStrings', 'routinesRunNow', 'Run now', '现在跑'],
+  [
+    'SystemTabletStrings',
+    'onbNotifRowErrorsSub',
+    'A turn or a routine failed',
+    '一轮对话失败或定时任务没跑成时提醒',
+  ],
   ['HostAdminStrings', 'computerUseAccessibility', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['HostAdminStrings', 'computerUseScreenRecording', MAC_SCREEN.en, MAC_SCREEN.zh],
   [
@@ -509,6 +536,28 @@ const PROVIDERS_LABEL = [
 ]
 
 function patchCode(source, path) {
+  if (path.endsWith('/RoutineStrings.ets')) {
+    let text = source
+    for (const [from, to] of [
+      ['额度暂停 · ', '先停着 · '],
+      ['Paused · resets ', 'On hold until '],
+      ['因额度暂停', '先停着'],
+      ['Paused on usage limit', 'On hold'],
+      ["? '已关闭' : 'Off'", "? '关着' : 'Off'"],
+      ['上次失败', '上次没跑成'],
+      ['接近套餐限额而暂停', '额度快用完了，先停着'],
+      ['Paused near plan limit', 'On hold near the plan limit'],
+    ]) {
+      text = text.replaceAll(from, to)
+    }
+    // Only a run can fail to run. Keep the action error for create, update and delete.
+    text = text.replace(
+      'return msg.length > 0 ? `${c.rcSettledFailed}: ${msg}` : c.rcSettledFailed;',
+      "const failed = entry.action === 'run' ? c.runStatusFailed : c.rcSettledFailed;\n" +
+        '  return msg.length > 0 ? `${failed}: ${msg}` : failed;',
+    )
+    return { text, changed: Number(text !== source) }
+  }
   if (!path.endsWith('/ProvidersThemesStrings.ets')) return patchBotStrings(source, path)
   const [theirs, ours] = PROVIDERS_LABEL
   if (source.includes(ours)) return { text: source, changed: 0 }
