@@ -6,7 +6,7 @@ import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
 import type { ResponseFailure } from './HostDownloads';
 import type { DaemonClientInfo, RdCredential } from './AccountClient';
-import type { ChannelCompression, ChannelMessage } from './Channel';
+import type { ChannelCompression, ChannelMessage, ChannelSendCheck } from './Channel';
 import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
 import {
@@ -903,14 +903,14 @@ export class HostConnection {
     this.finishWelcome();
   }
 
-  async send(rawJson: string, upload?: Uint8Array, gate?: UploadGate): Promise<void> {
+  async send(rawJson: string, upload?: Uint8Array, canSend?: ChannelSendCheck, gate?: UploadGate): Promise<void> {
     if (!this.online || this.channel === null || this.ended !== null) {
       throw this.ended ?? new Error('Host is not connected');
     }
     const value = objectValue(JSON.parse(rawJson));
     if (value === null) throw new Error('A host message must be a JSON object');
     if (upload === undefined) {
-      await this.channel.send({ kind: 'json', value });
+      await this.channel.send({ kind: 'json', value }, canSend ? { canSend } : undefined);
       return;
     }
     const params = objectValue(value.params);

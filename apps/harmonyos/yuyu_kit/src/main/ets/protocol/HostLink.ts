@@ -142,11 +142,15 @@ function isNonReplayable(message: DesktopEvent, mode?: 'noReplay'): boolean {
   return mode === 'noReplay' || (typeof message.method === 'string' && NON_REPLAYABLE_METHODS.has(message.method));
 }
 
+/** Guarded writes check with writing=false while queued and true at the transport handoff. */
+export type HostSendCheck = (resending?: boolean, writing?: boolean) => boolean;
+
 interface LinkRequest {
   message: Record<string, unknown>;
   upload?: Uint8Array;
   onRawResponse?: (bytes: Uint8Array) => void;
-  canSend?: (resending?: boolean) => boolean;
+  canSend?: HostSendCheck;
+  awaitingWrite?: boolean;
   mode?: 'noReplay';
   uploadGate?: UploadGate;
   wire: number;
@@ -744,7 +748,7 @@ export class HostLink {
     raw: string,
     upload?: Uint8Array,
     onRawResponse?: (bytes: Uint8Array) => void,
-    canSend?: (resending?: boolean) => boolean,
+    canSend?: HostSendCheck,
     mode?: 'noReplay',
     uploadGate?: UploadGate,
   ): Promise<void> {
@@ -1349,12 +1353,11 @@ export class HostLink {
     return link;
   }
 
-  // Once queued the outcome is uncertain, even if the next welcome reports the request as unread.
+  // Once handed to the transport the outcome is uncertain, even if the next welcome reports it as unread.
   private cancelNonReplayableRequests(): void {
     for (const [id, request] of this.requests) {
       if (!isNonReplayable(request.message, request.mode)) continue;
-      // Only a request still waiting for its first wire ID is definitely unsent.
-      this.cancelPending(id, request.wire === 0 ? 'offline' : 'Request cancelled');
+      this.cancelPending(id, request.wire === 0 || request.awaitingWrite ? 'offline' : 'Request cancelled');
     }
   }
 
@@ -2289,6 +2292,15 @@ export class HostLink {
     });
   }
 
+  private maySend(request: LinkRequest, writing?: boolean): boolean {
+    if (request.canSend === undefined) return true;
+    try {
+      return request.canSend(request.unread === true, writing);
+    } catch {
+      return false;
+    }
+  }
+
   private async flush(): Promise<void> {
     const link = this.connection;
     if (!this.welcomed || link === null || this.sending === link || this.moving) return;
@@ -2299,13 +2311,10 @@ export class HostLink {
         if (this.connection !== link || this.moving) break;
         if (request.sentOn === link) continue;
         // An upload ahead of this request can outlive the failure the user acted on.
-        if (request.canSend !== undefined) {
-          let current = false;
-          try { current = request.canSend(request.unread === true); } catch { /* The owner is gone. */ }
-          if (!current) {
-            this.cancelPending(id, request.wire === 0 || request.unread ? 'offline' : 'Request cancelled');
-            continue;
-          }
+        const guarded = request.mode === 'noReplay' && request.canSend !== undefined && request.upload === undefined;
+        if (!this.maySend(request, guarded ? false : undefined)) {
+          this.cancelPending(id, request.wire === 0 || request.unread ? 'offline' : 'Request cancelled');
+          continue;
         }
         this.inFlight.delete(request.wire);
         request.unread = false;
@@ -2314,10 +2323,22 @@ export class HostLink {
         this.inFlight.set(request.wire, id);
         this.bindRawResponse(link, id, request);
         const message: Record<string, unknown> = { ...request.message, id: request.wire };
+        // A ping can still be writing. Keep the original request and its confirmation through the first frame.
+        const canSend = guarded ? (writing: boolean): boolean => {
+          if (this.connection !== link || this.requests.get(id) !== request) return false;
+          if (!this.maySend(request, writing)) {
+            this.cancelPending(id, request.awaitingWrite ? 'offline' : 'Request cancelled');
+            return false;
+          }
+          if (writing) request.awaitingWrite = false;
+          return true;
+        } : undefined;
+        if (guarded) request.awaitingWrite = true;
         try {
-          await link.send(JSON.stringify(message), request.upload, request.uploadGate);
+          await link.send(JSON.stringify(message), request.upload, canSend, request.uploadGate);
         } catch (error) {
           if (this.connection !== link) break;
+          if (guarded && this.requests.get(id) !== request) continue;
           if (!(error instanceof ChannelMessageTooLarge) && !(error instanceof HostUploadError)) throw error;
           link.clearRawResponse(request.wire);
           this.requests.delete(id);
