@@ -70,3 +70,16 @@ test('Discover offers the same host additions and disables them offline', () => 
   assert.ok(controls(page).some(c => c.label === ms.themeImportAction));
   assert.ok(!controls(page).some(c => c.label === ms.installedAddMcp));
 });
+
+test('manual additions from a search offer address, repository and directory', () => {
+  const page = shelf('DiscoverSpaceBody');
+  page.query = 'missing';
+  const ms = page.ms();
+  for (const [label, key] of [[ms.installedAddMcp, 'addMcpOpen'], [ms.installedAddGitHub, 'addGitHubOpen'],
+    [ms.installedAddFolder.replace('{host}', 'Work'), 'addFolderOpen']]) {
+    controls(page).find(c => c.label === label).press();
+    assert.equal(page[key], true);
+    page[key] = false;
+  }
+  assert.ok(!controls(page).some(c => c.label === ms.installedAddImport));
+});

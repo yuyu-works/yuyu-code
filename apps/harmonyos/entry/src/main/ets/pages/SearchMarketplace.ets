@@ -1525,21 +1525,33 @@ export struct SearchMarketplace {
   // MARK: - Top Bar & Menus
 
   @Builder
+  private ManualAddItems() {
+    MenuItem({ content: this.ms().installedAddMcp })
+      .onClick((): void => {
+        this.addMcpOpen = true;
+      });
+    MenuItem({ content: this.ms().installedAddGitHub })
+      .onClick((): void => {
+        this.addGitHubOpen = true;
+      });
+    MenuItem({ content: this.ms().installedAddFolder.replace('{host}', this.currentHostName()) })
+      .onClick((): void => {
+        this.addFolderOpen = true;
+      });
+  }
+
+  @Builder
+  private ManualAddMenu() {
+    Menu() {
+      this.ManualAddItems();
+    }
+  }
+
+  @Builder
   private InstalledAddMenu() {
     Menu() {
       if (this.isCurrentHostOnline()) {
-        MenuItem({ content: this.ms().installedAddMcp })
-          .onClick((): void => {
-            this.addMcpOpen = true;
-          });
-        MenuItem({ content: this.ms().installedAddGitHub })
-          .onClick((): void => {
-            this.addGitHubOpen = true;
-          });
-        MenuItem({ content: this.ms().installedAddFolder.replace('{host}', this.currentHostName()) })
-          .onClick((): void => {
-            this.addFolderOpen = true;
-          });
+        this.ManualAddItems();
         MenuItem({ content: this.ms().installedAddImport })
           .onClick((): void => {
             this.importAllOpen = true;
@@ -2093,9 +2105,8 @@ export struct SearchMarketplace {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.control)
                   .backgroundColor(this.palette.controlTint)
-                  .onClick((): void => {
-                    this.addMcpOpen = true;
-                  });
+                  .enabled(!this.locked && this.isCurrentHostOnline())
+                  .bindMenu(this.ManualAddMenu);
               }
               .width('100%')
               .padding(14)
