@@ -1241,6 +1241,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
+  private sshVaultReads: Map<string, LiveSessionRequest> = new Map();
   sshLeasesByHost: Record<string, SshAccessLease[]> = {};
   private sshLeasesLoadedHosts: Set<string> = new Set();
   private sshLeasesInFlight: Set<string> = new Set();
@@ -6812,16 +6813,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.sshServersByHost[hostId] ?? [];
   }
 
+  private receiveSshVault(hostId: string, snapshot: SshVaultSnapshot): void {
+    this.sshVaultReads.delete(hostId);
+    this.sshServersByHost = recordSet(this.sshServersByHost, hostId, activeSshServers(snapshot));
+  }
+
   async getSshVault(hostId: string): Promise<SshVaultSnapshot> {
     const client = this.requireBotClient(hostId);
+    const generation = this.hostConnectionGeneration(hostId);
+    const request = client.wire.getSshVault();
+    this.sshVaultReads.set(hostId, request);
     try {
-      const res = await client.call(client.wire.getSshVault());
-      const snapshot = res.sshVaultSnapshot ?? emptySshVaultSnapshot();
-      this.sshServersByHost = recordSet(this.sshServersByHost, hostId, activeSshServers(snapshot));
-      return snapshot;
+      const res = await client.call(request, undefined, undefined, 'noReplay');
+      // A push or a newer read may have overtaken a multipart response.
+      if (this.sshVaultReads.get(hostId) !== request || this.clients.get(hostId) !== client ||
+        this.hostConnectionGeneration(hostId) !== generation || !res.sshVaultSnapshot) return emptySshVaultSnapshot();
+      this.receiveSshVault(hostId, res.sshVaultSnapshot);
+      return res.sshVaultSnapshot;
     } catch (error) {
       if (this.isMethodUnavailable(error as Error)) return emptySshVaultSnapshot();
       throw error instanceof Error ? error : new Error(this.fallbackError('load_ssh_vault'));
+    } finally {
+      if (this.sshVaultReads.get(hostId) === request) this.sshVaultReads.delete(hostId);
     }
   }
 
@@ -10627,6 +10640,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botPendingAsks = {};
     this.botWorkRestrictedSessions = {};
     this.sshServersByHost = {};
+    this.sshVaultReads.clear();
     this.sshLeasesByHost = {};
     this.sshLeasesLoadedHosts.clear();
     this.sshLeasesInFlight.clear();
@@ -11026,8 +11040,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.botTargetsChanged === true) {
       void this.refreshBotTargets(hostId);
     }
-    if (update.sshVaultSnapshot !== undefined) {
-      this.sshServersByHost = recordSet(this.sshServersByHost, hostId, activeSshServers(update.sshVaultSnapshot));
+    if (update.sshVaultSnapshot !== undefined && update.ack === undefined) {
+      this.receiveSshVault(hostId, update.sshVaultSnapshot);
     }
     if (update.sshLeases !== undefined) {
       this.sshLeasesByHost = recordSet(this.sshLeasesByHost, hostId, update.sshLeases);
@@ -14617,6 +14631,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botShareQueue().removeHost(hostId);
     this.botListsRead.delete(hostId);
     this.sshServersByHost = recordDropKey(this.sshServersByHost, hostId);
+    this.sshVaultReads.delete(hostId);
     this.sshLeasesByHost = recordDropKey(this.sshLeasesByHost, hostId);
     this.sshLeasesLoadedHosts.delete(hostId);
     this.sshLeasesInFlight.delete(hostId);

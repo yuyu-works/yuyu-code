@@ -1472,3 +1472,30 @@ test('Bot creation never replays and only retries an explicit unsupported avatar
     }
   }
 });
+
+test('a late vault response cannot replace a newer SSH address or authorize the old one', async () => {
+  for (const change of ['event', 'read', 'connection']) {
+    const { store } = openApp();
+    const snapshot = host => ({ enabled: true, servers: [{ id: 'ops', alias: 'box', host, port: 22, username: 'bot' }] });
+    const requests = [];
+    const client = new HostSessions('h1', 'Home', async raw => requests.push(JSON.parse(raw)),
+      update => store.receiveUpdate('h1', update));
+    store.clients.set('h1', client);
+    store.hostOnline = () => true;
+    const old = store.getSshVault('h1');
+    const reply = (index, host) => client.receive({ type: 'response', id: requests[index].id, result: snapshot(host) });
+    if (change === 'event') {
+      client.receive({ type: 'event', event: { type: 'sshVault.changed', snapshot: snapshot('new.test') } });
+    } else if (change === 'read') {
+      const recent = store.getSshVault('h1');
+      reply(1, 'new.test');
+      await recent;
+    } else {
+      store.connections.get('h1').connectionGeneration = 2;
+    }
+    reply(0, 'old.test');
+    assert.deepEqual((await old).servers, [], change);
+    assert.equal(store.sshServersForHost('h1')[0]?.host, change === 'connection' ? undefined : 'new.test', change);
+    client.close();
+  }
+});

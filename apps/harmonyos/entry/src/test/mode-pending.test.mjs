@@ -1236,3 +1236,24 @@ test('Bot settings require explicit consent and verification for new or upgraded
     assert.equal(lock.prompts, 2);
   }
 });
+
+test('queued removals and downgrades cannot restore a different revoked grant', async () => {
+  for (const remove of [false, true]) {
+    const lock = gate();
+    const grants = ['one', 'two'].map(serverId => ({ kind: 'ssh', serverId, level: 'exec' }));
+    const bot = { id: 'bot', name: 'Helper', grants };
+    let current;
+    const page = modePage('BotSettingsPage', lock, {
+      store: {
+        isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home' }),
+        hostConnectionGeneration: () => 1,
+        updateBot: async (_host, _id, _change, guard) => { current = guard; },
+      },
+    });
+    await page.patchBot({ grants: remove ? [grants[0]] : [grants[0], { ...grants[1], level: 'read' }] });
+    assert.equal(lock.prompts, 0);
+    assert.equal(current(), true);
+    bot.grants = [{ ...grants[0], level: 'read' }, grants[1]];
+    assert.equal(current(), false);
+  }
+});

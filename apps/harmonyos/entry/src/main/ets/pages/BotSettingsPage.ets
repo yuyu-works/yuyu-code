@@ -424,7 +424,7 @@ export struct BotSettingsPage {
       const elevated = (changes.grants ?? []).filter((next: BotGrant): boolean =>
         botGrantIsFullAccess(next) && !grants.some((old: BotGrant): boolean =>
           botGrantId(old) === botGrantId(next) && botGrantIsFullAccess(old)));
-      if (elevated.length > 0 || (changes.chatLevel === 'full' && bot.chatLevel !== 'full')) {
+      if (changes.grants !== undefined || changes.chatLevel !== undefined) {
         const hostId = this.hostId;
         const generation = this.store.hostConnectionGeneration(hostId);
         const locks = securityLock.lockCount;
@@ -469,7 +469,9 @@ export struct BotSettingsPage {
           });
           if (!accepted || !current() || !sameTargets()) return;
         }
-        if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) || !current() || !sameTargets()) return;
+        const needsAuth = elevated.length > 0 || (changes.chatLevel === 'full' && bot.chatLevel !== 'full');
+        if (needsAuth && !await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang()))) return;
+        if (!current() || !sameTargets()) return;
         if (ssh.length > 0) {
           const vault = await this.store.getSshVault(hostId);
           if (!current() || !sameTargets() || ssh.some((g: BotGrant, index: number): boolean =>
