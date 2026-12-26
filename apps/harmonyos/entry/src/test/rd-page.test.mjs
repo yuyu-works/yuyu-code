@@ -369,8 +369,9 @@ function switching(route = 'rdRelay') {
   const f = desktop({}, true, { relayRegions, showAppToast: text => notices.push(text) });
   const stage = f.stage;
   stage.store.desktopReachable = () => true;
+  stage.store.hostConnectionGeneration = () => 1;
   stage.viewer.allowsNodes = () => true;
-  stage.viewer.switchNode = (target, save) => { starts.push({ target, save }); return true; };
+  stage.viewer.switchNode = (target, save, sameSession) => { starts.push({ target, save, sameSession }); return true; };
   stage.choices.node = route === 'rdRelay' ? old : undefined;
   stage.regions = { relayOn: true, officialOnly: false, rdNodes: relayRegions.nodes, preference: 'auto' };
   stage.onRetry = user => { assert.equal(user, false); };
@@ -449,6 +450,36 @@ test('a switch keeps the old picture until consent and return does not overwrite
   assert.equal(starts[1].target.node.id, 'a');
   starts[1].save();
   assert.deepEqual(saved, []);
+});
+
+test('a new computer session invalidates both the switch and return prompts', async () => {
+  for (const returning of [true, false]) {
+    const { stage, next, old, starts, saved, press, ended } = switching();
+    let generation = 1;
+    stage.store.hostConnectionGeneration = id => {
+      assert.equal(id, 'h1');
+      return generation;
+    };
+    if (returning) {
+      ended('restricted');
+      stage.info.previousNode = old;
+    }
+    const choose = () => stage.selectNode(returning ? old : next, returning);
+    const pending = choose();
+    generation++;
+    press(stage, 'Use node');
+    await pending;
+    assert.equal(starts.length, 0, 'a previous session cannot approve this connection');
+    assert.deepEqual(saved, []);
+    const fresh = choose();
+    assert.match(textOn(stage), /Use (North|South) for Remote Desktop/);
+    press(stage, 'Use node');
+    await fresh;
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].sameSession(), true);
+    generation++;
+    assert.equal(starts[0].sameSession(), false);
+  }
 });
 
 test('the same node saves immediately and withdrawal during a switch leaves the old picture', async () => {

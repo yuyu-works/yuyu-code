@@ -495,7 +495,11 @@ struct DesktopStage {
       if (this.info.route === 'direct' || this.info.route === 'p2p') showAppToast(this.copy().directNoNode);
       return;
     }
-    const allowed = (): boolean => this.visible && this.viewer === viewer && this.foreground &&
+    const store = this.store;
+    const hostId = this.hostId;
+    const generation = store.hostConnectionGeneration(hostId);
+    const sameSession = (): boolean => store.hostConnectionGeneration(hostId) === generation;
+    const allowed = (): boolean => sameSession() && this.visible && this.viewer === viewer && this.foreground &&
       returning === !!this.info.previousNode &&
       !this.security.locked && !this.inactive && this.store.desktopReachable(this.hostId) &&
       this.availableNodes().some((item: RdNode): boolean => sameRdNode(target, item));
@@ -516,7 +520,7 @@ struct DesktopStage {
           this.switchPrompt = localizedRegionName(target.name, target.names, this.language);
         })).catch((): undefined => undefined);
       if (!this.visible || this.viewer !== viewer || declined) return;
-      if (!approved || !allowed() || !viewer.switchNode(approved, save)) {
+      if (!approved || !allowed() || !viewer.switchNode(approved, save, sameSession)) {
         showAppToast(this.copy().switchFailed);
         return;
       }

@@ -98,6 +98,7 @@ interface DesktopNodeChange {
   target: RdSwitch;
   previous: RdNode;
   save: () => void;
+  sameSession: () => boolean;
 }
 
 /** What the user chose on a desktop, for the one that replaces it. */
@@ -317,6 +318,7 @@ export class RemoteDesktopViewer {
     choices.change = undefined;
     if (!binding) { this.close('offline'); return; }
     this.binding = binding;
+    if (this.change && !this.change.sameSession()) { this.close('disconnected'); return; }
     const client = new RemoteDesktopClient(binding.link);
     this.client = client;
     this.modern = binding.link.features.includes(REMOTE_DESKTOP_REPLACES);
@@ -370,6 +372,7 @@ export class RemoteDesktopViewer {
         this.early = [];
         for (const event of queued) this.event(event);
       } else {
+        if (this.change && !this.change.sameSession()) { this.close('disconnected'); return; }
         const session = await client.open(options, params, {
           onControl: e => this.control(e), onVideo: packet => this.video(packet),
           language: this.output.language, trace: this.trace,
@@ -662,7 +665,7 @@ export class RemoteDesktopViewer {
     return !!rd && !rd.check() && !this.closed && !this.state.askingHost;
   }
 
-  switchNode(target: RdSwitch, save: () => void): boolean {
+  switchNode(target: RdSwitch, save: () => void, sameSession: () => boolean): boolean {
     const previous = this.state.previousNode ?? this.choices.node;
     if (!previous || this.change || this.choices.change) return false;
     if (this.closed) {
@@ -672,7 +675,7 @@ export class RemoteDesktopViewer {
       this.choices.screen = this.state.screen;
       if (this.state.control) this.choices.lostId = this.id;
     }
-    this.choices.change = { target, previous, save };
+    this.choices.change = { target, previous, save, sameSession };
     this.choices.declined = false;
     return true;
   }
