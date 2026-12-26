@@ -2412,6 +2412,7 @@ data class PluginHeldUpdate(
     val native: Boolean? = null,
     val allows: List<PluginAllowance> = emptyList(),
     val foundAt: Double = 0.0,
+    val updateToken: String? = null,
 ) {
     val unchanged: List<String> get() = (declared ?: emptyList()).filter { it !in permissions }
 }
