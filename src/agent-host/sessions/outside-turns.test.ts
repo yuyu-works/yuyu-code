@@ -2268,6 +2268,47 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     expect([h.modeFor('Go on'), h.agent.mode]).toEqual([mode, mode])
   }
 
+  it('waits for a pending Antigravity downgrade to take effect before sending', async () => {
+    const h = await setup(AGY_FULL, { ...own, agentId: 'antigravity' }, AGY_MODES)
+    await h.type('Start the server')
+    await h.reached('Start the server')
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    expect(h.agent.next).toBe(ASK)
+    h.agent.end!()
+    h.agent.end = null
+    await h.idle()
+    h.agent.refuses = [ASK]
+    await fromBot(h, 'Read the log')
+    await settled()
+    expect(h.modeFor('Read the log')).toBeUndefined()
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(1)
+    h.agent.refuses = []
+    await h.reached('Read the log')
+    expect(h.modeFor('Read the log')).toBe(ASK)
+  })
+
+  it('does not steer through a pending Antigravity downgrade', async () => {
+    const h = await setup(AGY_FULL, { ...own, agentId: 'antigravity' }, AGY_MODES)
+    await h.type('Start the server')
+    await h.reached('Start the server')
+    await h.sessions.setConfigOption(CHAT, 'mode', ASK)
+    expect(h.agent.next).toBe(ASK)
+    const cancel = vi.spyOn(h.sessions, 'cancel').mockResolvedValue(undefined)
+    await h.sessions.sendFromBot(
+      CHAT,
+      'Read the log',
+      {
+        sessionId: 'bot-main',
+        title: 'Dev',
+        report: false,
+        bot: { id: 'bot-1', name: 'Dev', level: 'read' },
+      },
+      { now: true },
+    )
+    expect(h.agent.steered).toEqual([])
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('stays after a restart in the middle of it', async () => {
     const botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
     const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)

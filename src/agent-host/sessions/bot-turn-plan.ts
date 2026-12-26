@@ -36,8 +36,19 @@ export function planBotTurn(
   const agentId = live.record.agentId
   if (outside && level === 'read' && readHoldOf(agentId) === 'none') return null
   const turn = botTurnLevel(level, rankOf(agentId, userConfig))
-  if (!turn.lowers || turn.level === 'full') return { mode: null }
-  const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
+  if (turn.level === 'full') return { mode: null }
+  // Antigravity can leave the process in full access until a pending restart succeeds.
+  const pending = nextModeOf(live)
+  if (!turn.lowers) {
+    if (pending === null) return { mode: null }
+    const next = config.map((item) => (item === option ? { ...item, value: pending } : item))
+    if (
+      !botTurnLevel(turn.level, rankOf(agentId, config)).lowers &&
+      !botTurnLevel(turn.level, rankOf(agentId, next)).lowers
+    )
+      return { mode: null }
+  }
+  const asking = turn.lowers ? askingModeForScope(agentId, scopeLevelOf(turn.level)) : own
   if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
     return null
   }
