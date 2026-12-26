@@ -299,6 +299,7 @@
   },
   "permission": {
     "untrusted": {
+      "servers": "{{agent}} 的 MCP 服务器（{{servers}}）被拒绝，无法使用“始终允许”，可在对话顶部的横幅中选择“{{action}}”。",
       "why": "这里没有“始终允许”，因为 {{agent}} 还没有信任这个文件夹。",
       "show": "查看文件夹请求",
       "trust": "信任文件夹"

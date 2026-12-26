@@ -8849,6 +8849,550 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(view.held()).toEqual(host.entries('S'))
       })
     })
+
+    describe('pending batches across a slow reconnect snapshot (#1213)', () => {
+      it('keeps the reply tail when batches arriving during a snapshot span its seq', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'start-',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 10), reply])
+        const view = await shown('S', 1)
+        const frames: FrameRequestCallback[] = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => {})
+
+        // Host advances one step right before the slow snapshot is taken.
+        reply.markdown += 'mid-'
+        host.set('S', { ...reply })
+        const snapSeq = host.seq('S')
+        host.line.bytesPerSecond = 2 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+
+        // While the snapshot is in flight, seq=snapSeq and seq=snapSeq+1 arrive in the same frame.
+        reply.markdown += 'tail-end'
+        reply.streaming = false
+        host.set('S', { ...reply })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq,
+          patches: [{ op: 'entry.appendText', id: 'reply', text: 'mid-' }],
+        })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq + 1,
+          patches: [
+            { op: 'entry.appendText', id: 'reply', text: 'tail-end' },
+            { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+          ],
+        })
+        for (const frame of frames.splice(0)) frame(16)
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(1)
+      })
+
+      it('refetches once when a host-merged batch straddles the returning snapshot seq', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'start-',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 10), reply])
+        const view = await shown('S', 1)
+
+        reply.markdown += 'mid-'
+        host.set('S', { ...reply })
+        const snapSeq = host.seq('S')
+        host.line.bytesPerSecond = 2 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+
+        // Host itself sends one pre-merged batch that starts before and ends after snapSeq.
+        reply.markdown += 'final-sentence'
+        reply.streaming = false
+        host.set('S', { ...reply })
+        view.receive(snapSeq - 1, snapSeq + 1, [
+          { op: 'entry.appendText', id: 'reply', text: 'mid-final-sentence' },
+          { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+        ])
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(2)
+      })
+
+      it('fetches at most once on a slow line while a reply keeps streaming across frames', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'head:',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 30, 300), reply])
+        const view = await shown('S', 1)
+        const frames: FrameRequestCallback[] = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => {})
+
+        // First chunk lands at snapSeq; snapshot takes ~1s on the slow link.
+        reply.markdown += '0,'
+        host.set('S', { ...reply })
+        const snapSeq = host.seq('S')
+        host.line.bytesPerSecond = 10 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+
+        // Deliver snapSeq and snapSeq+1 together in the first frame while the snapshot is in flight,
+        // then continue streaming chunks across subsequent frames past when the snapshot lands.
+        reply.markdown += '1,'
+        host.set('S', { ...reply })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq,
+          patches: [{ op: 'entry.appendText', id: 'reply', text: '0,' }],
+        })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snapSeq + 1,
+          patches: [{ op: 'entry.appendText', id: 'reply', text: '1,' }],
+        })
+        for (const frame of frames.splice(0)) frame(16)
+
+        for (let step = 2; step <= 30; step++) {
+          await vi.advanceTimersByTimeAsync(100)
+          const chunk = `${step},`
+          reply.markdown += chunk
+          if (step === 30) reply.streaming = false
+          host.set('S', { ...reply })
+          const seq = host.seq('S')
+          view.threads.receiveBatch({
+            sessionId: 'S',
+            seq,
+            patches:
+              step === 30
+                ? [
+                    { op: 'entry.appendText', id: 'reply', text: chunk },
+                    { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+                  ]
+                : [{ op: 'entry.appendText', id: 'reply', text: chunk }],
+          })
+          for (const frame of frames.splice(0)) frame(16)
+        }
+
+        await vi.advanceTimersByTimeAsync(10_000)
+        for (const frame of frames.splice(0)) frame(16)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(1)
+      })
+
+      it('skips batches at or before the snapshot without refetching and refetches once on a true gap', async () => {
+        const host = farHost()
+        const reply: Extract<ThreadEntry, { kind: 'agent' }> = {
+          kind: 'agent',
+          id: 'reply',
+          markdown: 'v0',
+          attachments: [],
+          streaming: true,
+        }
+        host.add('S', [...texts('e', 0, 10), reply])
+        const view = await shown('S', 1)
+
+        // Part A: batches entirely at or before snapSeq are skipped without another snapshot.
+        reply.markdown += '-a'
+        host.set('S', { ...reply })
+        const seqA = host.seq('S')
+        reply.markdown += '-b'
+        host.set('S', { ...reply })
+        const snapSeqA = host.seq('S')
+        host.line.bytesPerSecond = 2 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+        view.receive(seqA, seqA, [{ op: 'entry.appendText', id: 'reply', text: '-a' }])
+        view.receive(snapSeqA, snapSeqA, [{ op: 'entry.appendText', id: 'reply', text: '-b' }])
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(1)
+
+        // Part B: a true missing sequence after snapSeq triggers exactly one refetch.
+        const snapSeqB = host.seq('S')
+        host.asked.length = 0
+        view.threads.rewatchAll()
+        await vi.advanceTimersByTimeAsync(0)
+        reply.markdown += '-missed'
+        host.set('S', { ...reply })
+        reply.markdown += '-after-gap'
+        reply.streaming = false
+        host.set('S', { ...reply })
+        view.receive(snapSeqB + 2, snapSeqB + 2, [
+          { op: 'entry.appendText', id: 'reply', text: '-after-gap' },
+          { op: 'entry.update', id: 'reply', changes: { streaming: false } },
+        ])
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(view.held()).toEqual(host.entries('S'))
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(2)
+      })
+    })
+
+    describe('rare long-thread refresh and jump races (#1214)', () => {
+      it('refetches the page whole when the latest page boundary is truncated during rereadKept', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 150))
+        const view = await shown('S', 3)
+
+        // While offline, host rewinds e100..e149 and adds exactly one full page so snapshot.older === from (gap is null).
+        host.rewind('S', 'e100')
+        host.add('S', texts('new', 0, PAGE))
+        host.line.bytesPerSecond = 2 * KB
+        view.threads.rewatchAll()
+        while (!view.order().includes('new0')) await vi.advanceTimersByTimeAsync(1)
+
+        // While rereadKept's sessions.entry('e149') is still in flight (10ms reject), live truncate removes 'new0'.
+        const known = host.seq('S')
+        host.rewind('S', 'new0')
+        const after = texts('after', 0, 1)
+        host.add('S', after)
+        view.receive(known + 1, host.seq('S'), [
+          { op: 'thread.truncate', id: 'new0' },
+          { op: 'entry.add', entry: after[0]! },
+        ])
+        expect(view.order()).toContain('e149')
+        expect(view.order()).not.toContain('new0')
+
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(view.replica()).toMatchObject({ status: 'ready', error: null })
+        expect(view.order().filter((id) => !host.ids('S').includes(id))).toEqual([])
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it.each(['after', 'before'] as const)(
+        'keeps the gap mark when a same-frame truncate removes the gap anchor during loadGap (%s)',
+        async (direction) => {
+          const host = farHost()
+          host.add('S', texts('e', 0, 160))
+          const view = await shown('S', 1)
+          await view.run(view.threads.loadForJump('S', { pos: 0, entryId: 'e0' }))
+          expect(view.replica().gap).toMatchObject({
+            from: PAGE,
+            before: 100,
+            beforeEntryId: 'e100',
+          })
+
+          const frames: FrameRequestCallback[] = []
+          vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) =>
+            frames.push(frame),
+          )
+          vi.stubGlobal('cancelAnimationFrame', () => {})
+
+          const targetMethod = direction === 'after' ? 'sessions.pageWindow' : 'sessions.page'
+          const baseImpl = hostMock.getMockImplementation()!
+          let releaseGap!: () => void
+          let intercepted = false
+          hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+            if (!intercepted && method === targetMethod) {
+              intercepted = true
+              const pendingResult = baseImpl(method, params)
+              return new Promise((resolve, reject) => {
+                releaseGap = () => void pendingResult.then(resolve, reject)
+              })
+            }
+            return baseImpl(method, params)
+          })
+
+          host.line.bytesPerSecond = 2 * KB
+          const loading = view.threads.loadGap('S', direction, true)
+          expect(intercepted).toBe(true)
+          await vi.advanceTimersByTimeAsync(5_000)
+
+          // Same frame: host truncates the gap's anchor entry and appends more than a page of new entries.
+          const known = host.seq('S')
+          host.rewind('S', 'e100')
+          const after = texts('after', 0, 70)
+          host.add('S', after)
+          view.threads.receiveBatch({
+            sessionId: 'S',
+            from: known + 1,
+            seq: host.seq('S'),
+            patches: [
+              { op: 'thread.truncate', id: 'e100' },
+              ...after.map((entry) => ({ op: 'entry.add' as const, entry })),
+            ],
+          })
+
+          releaseGap()
+          const applied = await loading
+          expect(applied).toBe(false)
+          expect(view.replica().gap).not.toBeNull()
+
+          // Refetch triggered by the lost gap settles and reading the gap recovers e60..e99.
+          await vi.advanceTimersByTimeAsync(10_000)
+          for (const frame of frames.splice(0)) frame(16)
+          await view.readAll('after')
+          expect(view.held()).toEqual(host.entries('S'))
+        },
+      )
+
+      it('does not overwrite a >64 KB card with stale state when a live patch overtakes sessions.entry', async () => {
+        const makeDecision = (
+          status: 'waiting' | 'answered',
+          context: string,
+        ): Extract<ThreadEntry, { kind: 'decision' }> => ({
+          kind: 'decision',
+          id: 'big-card',
+          format: 1,
+          version: 1,
+          title: 'Large decision',
+          context,
+          options: [],
+          compare: 'side',
+          blocking: false,
+          status,
+          answer: status === 'answered' ? { kind: 'pick', optionId: 'a', answeredAt: 2 } : null,
+          fallbackMarkdown: 'd'.repeat(70 * KB),
+          after: null,
+          at: 1,
+        })
+        const makeGenUi = (
+          status: 'waiting' | 'submitted',
+        ): Extract<ThreadEntry, { kind: 'genui' }> => ({
+          kind: 'genui',
+          id: 'big-form',
+          format: 1,
+          mode: 'html',
+          title: 'Large form',
+          interaction: 'blocking',
+          status,
+          html: `<div>${'g'.repeat(70 * KB)}</div>`,
+          state: {},
+          after: null,
+        })
+
+        const host = farHost()
+        host.add('S', [
+          ...texts('e', 0, 5),
+          makeDecision('waiting', 'before-offline'),
+          makeGenUi('waiting'),
+          ...texts('f', 0, 60),
+        ])
+        const view = await shown('S', 2)
+
+        // While offline, the decision card's context changed and new entries pushed both cards before the latest page.
+        host.set('S', makeDecision('waiting', 'updated-offline'))
+        host.add('S', texts('new', 0, 20))
+        host.line.bytesPerSecond = 20 * KB
+        host.asked.length = 0
+        view.threads.rewatchAll()
+
+        // Wait until snapshot lands and rereadKept asks for 'big-form' (which takes ~3.5s on the slow link).
+        while (
+          !host.asked.some((req) => req.method === 'sessions.entry' && req.entryId === 'big-form')
+        ) {
+          await vi.advanceTimersByTimeAsync(1)
+        }
+        await vi.advanceTimersByTimeAsync(500)
+
+        // Live patch overtakes the >64 KB sessions.entry response on the front lane.
+        const seqForm = host.seq('S')
+        host.set('S', makeGenUi('submitted'))
+        view.receive(seqForm + 1, host.seq('S'), [
+          { op: 'entry.update', id: 'big-form', changes: { status: 'submitted' } },
+        ])
+
+        // Wait until rereadKept advances to 'big-card', then answer it while its >64 KB read is in flight.
+        while (
+          !host.asked.some((req) => req.method === 'sessions.entry' && req.entryId === 'big-card')
+        ) {
+          await vi.advanceTimersByTimeAsync(10)
+        }
+        await vi.advanceTimersByTimeAsync(500)
+        const seqCard = host.seq('S')
+        const answeredCard = makeDecision('answered', 'updated-offline')
+        host.set('S', answeredCard)
+        view.receive(seqCard + 1, host.seq('S'), [
+          {
+            op: 'entry.update',
+            id: 'big-card',
+            changes: { status: 'answered', answer: answeredCard.answer },
+          },
+        ])
+
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(view.replica().state!.byId['big-form']).toMatchObject({ status: 'submitted' })
+        expect(view.replica().state!.byId['big-card']).toMatchObject({
+          status: 'answered',
+          context: 'updated-offline',
+        })
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it('retries loadForJump when the first loaded entry is truncated while the jump is in flight', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 600))
+        const view = await shown('S', 1)
+        expect(view.replica().older).toBe(540)
+
+        host.line.bytesPerSecond = 2 * KB
+        const jumping = view.threads.loadForJump('S', { pos: 100, entryId: 'e100' })
+        await vi.advanceTimersByTimeAsync(0)
+
+        // While the jump window is in flight, the first loaded entry ('e540') is truncated and replaced.
+        const known = host.seq('S')
+        host.rewind('S', 'e540')
+        const after = texts('after', 0, 1)
+        host.add('S', after)
+        view.receive(known + 1, host.seq('S'), [
+          { op: 'thread.truncate', id: 'e540' },
+          { op: 'entry.add', entry: after[0]! },
+        ])
+
+        await view.run(jumping)
+        expect(await jumping).toEqual({ ok: true })
+        expect(view.replica().gap).toMatchObject({
+          from: 100 + PAGE,
+          before: 540,
+          beforeEntryId: 'after0',
+        })
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it('retries loadForJump when a concurrent refresh introduces a gap while the jump is in flight', async () => {
+        const host = farHost()
+        host.add('S', texts('e', 0, 600))
+        const view = await shown('S', 1)
+
+        const baseImpl = hostMock.getMockImplementation()!
+        let releaseJump!: () => void
+        let intercepted = false
+        hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+          if (!intercepted && method === 'sessions.pageWindow') {
+            intercepted = true
+            const pendingResult = baseImpl(method, params)
+            return new Promise((resolve, reject) => {
+              releaseJump = () => void pendingResult.then(resolve, reject)
+            })
+          }
+          return baseImpl(method, params)
+        })
+
+        const jumping = view.threads.loadForJump('S', { pos: 100, entryId: 'e100' })
+        expect(intercepted).toBe(true)
+
+        // Another pane triggers a refresh after >1 page of new entries arrived, leaving a gap while 'e540' stays held.
+        host.add('S', texts('new', 0, 200))
+        await view.run(view.threads.reloadSession('S'))
+        expect(view.replica().gap).toMatchObject({
+          from: 600,
+          before: 740,
+          beforeEntryId: 'new140',
+        })
+        expect(view.order()).toContain('e540')
+
+        releaseJump()
+        await view.run(jumping)
+        expect(await jumping).toEqual({ ok: true })
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it('records the ended epoch when a whole-page reload replaces the replica after a host restart', async () => {
+        const host = farHost()
+        let epoch = 'epoch-1'
+        const baseImpl = hostMock.getMockImplementation()!
+        hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+          const res = baseImpl(method, params) as Promise<unknown>
+          if (method === 'sessions.open' || method === 'sessions.snapshot') {
+            const snapEpoch = epoch
+            return res.then((snap) => ({ ...(snap as SessionSnapshot), epoch: snapEpoch }))
+          }
+          return res
+        })
+
+        host.add('S', texts('e', 0, 150))
+        const view = await shown('S', 3)
+        expect(view.replica().epoch).toBe('epoch-1')
+
+        // Offline rewind + exact 1-page addition so snapshot.older === from (gap is null).
+        host.rewind('S', 'e100')
+        host.add('S', texts('new', 0, PAGE))
+        host.line.bytesPerSecond = 2 * KB
+        view.threads.rewatchAll()
+        while (!view.order().includes('new0')) await vi.advanceTimersByTimeAsync(1)
+
+        // While rereadKept's sessions.entry('e149') is in flight, truncate 'new0' on epoch-1.
+        const known = host.seq('S')
+        host.rewind('S', 'new0')
+        const after = texts('after', 0, 1)
+        host.add('S', after)
+        const { flushFrame } = await import('./frame-batch')
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          from: known + 1,
+          seq: host.seq('S'),
+          epoch: 'epoch-1',
+          patches: [
+            { op: 'thread.truncate', id: 'new0' },
+            { op: 'entry.add', entry: after[0]! },
+          ],
+        })
+        flushFrame()
+        const oldSeq = host.seq('S')
+
+        // Host restarts with a new epoch before the whole-page replacement snapshot arrives.
+        epoch = 'epoch-2'
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(view.replica()).toMatchObject({ status: 'ready', error: null, epoch: 'epoch-2' })
+        expect(view.order().filter((id) => !host.ids('S').includes(id))).toEqual([])
+        const snap2Seq = view.replica().seq
+
+        // In one frame after the replacement snapshot lands, a late patch from epoch-1 arrives
+        // right before a live patch from epoch-2: the old patch must be ignored without crowding
+        // out the new one or triggering another snapshot.
+        host.asked.length = 0
+        const frames: FrameRequestCallback[] = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => {})
+
+        const [stale] = texts('stale', 0, 1)
+        const [fresh] = texts('fresh', 0, 1)
+        host.add('S', [fresh!])
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: oldSeq + 1,
+          epoch: 'epoch-1',
+          patches: [{ op: 'entry.add', entry: stale! }],
+        })
+        view.threads.receiveBatch({
+          sessionId: 'S',
+          seq: snap2Seq + 1,
+          epoch: 'epoch-2',
+          patches: [{ op: 'entry.add', entry: fresh! }],
+        })
+        for (const frame of frames.splice(0)) frame(16)
+
+        expect(view.order()).toContain('fresh0')
+        expect(view.order()).not.toContain('stale0')
+        expect(host.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(0)
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+    })
   })
 
   describe('routines draft saver and editingDrafts races (#6337)', () => {

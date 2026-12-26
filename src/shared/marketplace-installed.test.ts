@@ -278,6 +278,22 @@ describe('summarizeBuiltinContext', () => {
 })
 
 describe('countInstalledTabs', () => {
+  it('keeps plugin and total counts unknown until the list is readable', () => {
+    const counts = countInstalledTabs({
+      plugins: null,
+      nativePlugins: 1,
+      mcp: 2,
+      skills: 0,
+      workflows: 0,
+      userThemes: 0,
+      avatarPacks: 0,
+    })
+    expect(counts.plugins).toBeUndefined()
+    expect(counts.total).toBeUndefined()
+    expect(otherInstalledTabs('skills', counts)).toEqual([{ id: 'mcp', count: 2 }])
+    expect(otherInstalledTabs('plugins', counts)).toEqual([])
+  })
+
   it('counts only user-installed items and leaves the built-in theme out of the total', () => {
     expect(
       countInstalledTabs({

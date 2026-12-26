@@ -3,6 +3,7 @@
 import type {
   AgentOptions,
   AgentStatus,
+  PlanProgress,
   YuyuRole,
   RunningWork,
   SessionUsageItem,
@@ -66,6 +67,10 @@ export interface ToolSession {
   status: SessionStatus
   /** Live model-wait / stream-retry progress when the running turn is waiting on the model. */
   modelWait?: TurnWaitState | null
+  /** Latest plan progress for the current turn; omitted when none or unreported. */
+  plan?: PlanProgress | null
+  /** In-memory epoch ms of the latest activity in the active turn; omitted when idle or unreported. */
+  lastActivityAt?: number | null
   /** Pending requests waiting for user input, approval, or decision (0/omitted when none). */
   waitingRequests?: number
   /** Active background work snapshot when detailed `RunningWork` entries are unavailable. */

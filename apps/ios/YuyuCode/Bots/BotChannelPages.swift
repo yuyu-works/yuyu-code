@@ -406,7 +406,7 @@ struct BotChannelPage: View {
       }
     ]
       + BotPlaces.grantedProjects(for: bot, on: host, app: app).map { project in
-        .row(project.name, art: ProjectFolderMark(size: 16), on: binding.project?.path == project.path) {
+        .row(project.name, art: ProjectFolderMark(size: 16), on: binding.project?.id == project.id) {
           bind(BotChannelBindingPatch(project: .some(project)))
         }
       }

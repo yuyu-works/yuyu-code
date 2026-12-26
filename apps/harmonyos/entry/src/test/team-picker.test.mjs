@@ -218,6 +218,17 @@ test('the list of servers says how many teams each has, and none only once a ser
   assert.deepEqual([line('told', 2), line('told', 0)], ['公司服务器 · 2 个团队', '公司服务器 · 没登录']);
 });
 
+test('nothing can be tapped in the list of servers while one of them is removed', async () => {
+  const { pages } = await twoTeams();
+  const page = pages.open('InstanceServerPage');
+  const isFree = () => all(page, 'Column').find(({ enabled }) => enabled).enabled[0];
+  const look2 = () => [textOn(page).includes('移除这台服务器…'), all(page, 'TurnDots').length, isFree()];
+  assert.deepEqual(look2(), [true, 0, true]);
+  pages.instance = { ...pages.instance, leavingId: 'shanque' };
+  look(pages, page);
+  assert.deepEqual(look2(), [false, 1, false]);
+});
+
 test('the official service in the list of servers stands for the computers there', async () => {
   const { pages } = await twoTeams();
   const page = pages.open('InstanceServerPage', { onSwitched: () => pages.did.push('switched') });
@@ -239,4 +250,29 @@ test('with teams switched off the switcher and the capsule are as before', async
   const tiles = all(page, 'Stack').filter(({ width }) => width?.[0] === 38);
   assert.deepEqual(tiles.map(({ backgroundColor }) => backgroundColor[0]), ['subtle', 'subtle', 'subtle']);
   assert.equal(textOn(pages.open('ComputerScopeCapsule')), 'layers 全部 chevron-down');
+});
+
+test('the server removal dialog explains the scope and recovery in both languages', async () => {
+  for (const [language, remove, scope, recovery] of [
+    ['zh-CN', '移除这台服务器…', /当前服务器.*所有团队.*注销/, /重新加入.*团队恢复码/],
+    ['en', 'Remove this server…', /current server.*revoked from every team on that server/, /recovery code to rejoin/],
+  ]) {
+    const { pages } = await twoTeams();
+    pages.language = language;
+    const removed = [];
+    pages.parts.instanceStore.removeCompanyServer = async (id) => { removed.push(id); return true; };
+    let dialog;
+    const page = pages.open('InstanceServerPage', {
+      getUIContext: () => ({ showAlertDialog: (options) => { dialog = options; } }),
+    });
+    press(page, remove);
+    assert.match(dialog.message, scope, language);
+    assert.match(dialog.message, recovery, language);
+    assert.deepEqual(removed, []);
+    dialog.primaryButton.action();
+    assert.deepEqual(removed, []);
+    press(page, remove);
+    dialog.secondaryButton.action();
+    assert.deepEqual(removed, [SHANQUE.id]);
+  }
 });

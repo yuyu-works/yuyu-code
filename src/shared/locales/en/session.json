@@ -317,6 +317,7 @@
   },
   "permission": {
     "untrusted": {
+      "servers": "MCP access was denied for {{servers}}, so {{agent}} can’t offer “Always allow” until you choose “{{action}}” in the banner above the conversation.",
       "why": "There is no “Always allow” because {{agent}} does not trust this folder yet.",
       "show": "Show folder request",
       "trust": "Trust folder"

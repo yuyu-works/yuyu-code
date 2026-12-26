@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -10,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.ModelJson
@@ -52,13 +56,26 @@ class HostClientAgentInstallTest {
         return """{"task": {"kind": "$kind", "state": "failed", "command": "it ran", "error": "exit 1", "method": $way}}"""
     }
 
-    private suspend fun sent(call: suspend HostClient.() -> Unit): Pair<String, JsonObject> {
-        val channel = FixtureChannel(fallback = { _, _ -> JsonNull })
-        HostClient(channel).call()
-        return channel.recorded.single().let { it.method to it.params }
+    private fun statusJson(changes: String = "{}", cli: String = "{}"): JsonObject {
+        val program = JsonObject(broken.getValue("cli").jsonObject + parse(cli))
+        return JsonObject(broken + ("cli" to program) + parse(changes))
     }
 
-    private suspend fun install(status: AgentStatus) = sent { installAgent(status.id, status.installMethod) }
+    private suspend fun sent(call: suspend HostClient.() -> Unit): Pair<String, JsonObject> {
+        val channel = FixtureChannel(fallback = { method, _ ->
+            if (method == "agents.check") JsonArray(emptyList()) else JsonNull
+        })
+        HostClient(channel).call()
+        val first = channel.recorded.first()
+        if (first.method == "agents.install") {
+            assertEquals(listOf("agents.install", "agents.check"), channel.recorded.map { it.method })
+        } else {
+            assertEquals(1, channel.recorded.size)
+        }
+        return first.method to first.params
+    }
+
+    private suspend fun install(status: AgentStatus) = sent { installAndRegisterAgent(status, status.installMethod) }
     private suspend fun retry(status: AgentStatus) = sent { retryFailed(status) }
 
     private fun request(name: String, method: String? = null): Pair<String, JsonObject> =
@@ -134,5 +151,187 @@ class HostClientAgentInstallTest {
         assertFalse(status(cli = old).isBroken)
         assertFalse(status("""{"uninstalled": true}""").isBroken)
         assertFalse(status("""{"cli": null}""").isBroken)
+    }
+
+    @Test
+    fun `installAndRegisterAgent waits for install to finish, re-checks status, and registers the harness`() = runTest {
+        val installStarted = CompletableDeferred<Unit>()
+        val finishInstall = CompletableDeferred<Unit>()
+        val runs = """{"installed": {"path": "/usr/local/bin/opencode", "version": "1.0.0", "problem": null}}"""
+        val checked = statusJson("""{"state": "available", "registered": false, "uninstalled": false, "task": null}""", cli = runs)
+        val channel = FixtureChannel()
+            .handle("agents.install") {
+                installStarted.complete(Unit)
+                finishInstall.await()
+                JsonNull
+            }
+            .respond("agents.check", JsonArray(listOf(checked)))
+            .respondJson("settings.update", "{}")
+
+        val initial = status("""{"registered": false, "uninstalled": false}""", cli = """{"installed": null, "method": null}""")
+        val job = launch { HostClient(channel).installAndRegisterAgent(initial, "npm") }
+        installStarted.await()
+        // Must not register before agents.install completes.
+        assertEquals(listOf("agents.install"), channel.recorded.map { it.method })
+
+        finishInstall.complete(Unit)
+        job.join()
+
+        assertEquals(listOf("agents.install", "agents.check", "settings.update"), channel.recorded.map { it.method })
+        assertEquals(buildJsonObject { put("agentId", "opencode"); put("method", "npm") }, channel.recorded[0].params)
+        assertEquals(buildJsonObject { put("agentId", "opencode") }, channel.recorded[1].params)
+        assertEquals(
+            parse("""{"patch": {"agents": {"opencode": {"enabled": true}}}}"""),
+            channel.recorded[2].params,
+        )
+    }
+
+    @Test
+    fun `installAndRegisterAgent registers an SDK harness once its CLI is available`() = runTest {
+        val checked = parse(
+            """
+            {
+              "id": "claude-code", "name": "Claude Code", "harnessId": "claude-code",
+              "state": "available", "registered": false, "uninstalled": false, "task": null,
+              "package": {"installed": false, "isSdk": true, "name": "@anthropic-ai/claude-agent-sdk"},
+              "cli": {"command": "claude", "installed": {"path": "/usr/local/bin/claude", "version": "2.1.0", "problem": null}}
+            }
+            """.trimIndent(),
+        )
+        val channel = FixtureChannel()
+            .respondOk("agents.install")
+            .respond("agents.check", JsonArray(listOf(checked)))
+            .respondJson("settings.update", "{}")
+
+        val initial = ModelJson.decodeFromJsonElement(
+            AgentStatus.serializer(),
+            parse("""{"id": "claude-code", "name": "Claude Code", "harnessId": "claude-code", "state": "not-installed", "registered": false}"""),
+        )
+        HostClient(channel).installAndRegisterAgent(initial, "script")
+
+        assertEquals(listOf("agents.install", "agents.check", "settings.update"), channel.recorded.map { it.method })
+        assertEquals(
+            parse("""{"patch": {"agents": {"claude-code": {"enabled": true}}}}"""),
+            channel.recorded[2].params,
+        )
+    }
+
+    @Test
+    fun `installAndRegisterAgent does not check or register when install fails`() = runTest {
+        val channel = FixtureChannel()
+            .fail("agents.install", "agent_error", "install failed")
+            .respond("agents.check", JsonArray(emptyList()))
+            .respondJson("settings.update", "{}")
+
+        val initial = status("""{"registered": false}""", cli = """{"installed": null, "method": null}""")
+        val err = runCatching { HostClient(channel).installAndRegisterAgent(initial, "npm") }.exceptionOrNull()
+        assertTrue(err is HostRpcException)
+        assertEquals(listOf("agents.install"), channel.recorded.map { it.method })
+    }
+
+    @Test
+    fun `installAndRegisterAgent does not register cancelled, registered, disabled, uninstalled, or active task agents`() = runTest {
+        val runs = """{"installed": {"path": "/usr/local/bin/opencode", "version": "1.0.0", "problem": null}}"""
+        val cases = listOf(
+            statusJson("""{"state": "not-installed", "registered": false}""", cli = """{"installed": null}"""),
+            statusJson("""{"state": "available", "registered": false, "package": {"installed": false, "name": "@kettu/pi-acp"}, "cli": null}"""),
+            statusJson("""{"state": "available", "registered": true}""", cli = runs),
+            statusJson("""{"state": "available"}""", cli = runs),
+            statusJson("""{"state": "available", "registered": false, "disabled": true}""", cli = runs),
+            statusJson("""{"state": "available", "registered": false, "uninstalled": true}""", cli = runs),
+            statusJson(
+                """{"state": "available", "registered": false, "task": {"kind": "install", "state": "running", "command": "npm i"}}""",
+                cli = runs,
+            ),
+            statusJson(
+                """{"state": "available", "registered": false, "task": {"kind": "install", "state": "failed", "command": "npm i", "error": "exit 1"}}""",
+                cli = runs,
+            ),
+        )
+        val initial = status("""{"registered": false}""", cli = """{"installed": null, "method": null}""")
+        for (checked in cases) {
+            val channel = FixtureChannel()
+                .respondOk("agents.install")
+                .respond("agents.check", JsonArray(listOf(checked)))
+                .respondJson("settings.update", "{}")
+            HostClient(channel).installAndRegisterAgent(initial, "npm")
+            assertEquals(listOf("agents.install", "agents.check"), channel.recorded.map { it.method })
+        }
+    }
+
+    @Test
+    fun `installAndRegisterAgent takes back an uninstalled harness before installing or registering`() = runTest {
+        val runs = """{"installed": {"path": "/usr/local/bin/opencode", "version": "1.0.0", "problem": null}}"""
+        val missing = """{"installed": null, "method": null}"""
+
+        // Program is still on the computer: take back and register without calling agents.install.
+        val presentChannel = FixtureChannel()
+            .respondJson("settings.update", "{}")
+            .respond(
+                "agents.check",
+                JsonArray(listOf(statusJson("""{"state": "available", "registered": false, "uninstalled": false}""", cli = runs))),
+            )
+        val uninstalled = status("""{"registered": false, "uninstalled": true}""", cli = missing)
+        HostClient(presentChannel).installAndRegisterAgent(uninstalled, "npm")
+        assertEquals(
+            listOf("settings.update", "agents.check", "settings.update"),
+            presentChannel.recorded.map { it.method },
+        )
+        assertEquals(
+            parse("""{"patch": {"agents": {"opencode": {"uninstalled": false}}}}"""),
+            presentChannel.recorded[0].params,
+        )
+        assertEquals(
+            parse("""{"patch": {"agents": {"opencode": {"enabled": true}}}}"""),
+            presentChannel.recorded[2].params,
+        )
+
+        // Program is missing: take back, install, re-check, and register.
+        var installed = false
+        val missingChannel = FixtureChannel()
+            .respondJson("settings.update", "{}")
+            .handle("agents.install") {
+                installed = true
+                JsonNull
+            }
+            .handle("agents.check") {
+                JsonArray(
+                    listOf(
+                        if (installed) statusJson("""{"state": "available", "registered": false, "uninstalled": false}""", cli = runs)
+                        else statusJson("""{"state": "not-installed", "registered": false, "uninstalled": false}""", cli = missing),
+                    ),
+                )
+            }
+        HostClient(missingChannel).installAndRegisterAgent(uninstalled, "npm")
+        assertEquals(
+            listOf("settings.update", "agents.check", "agents.install", "agents.check", "settings.update"),
+            missingChannel.recorded.map { it.method },
+        )
+        assertEquals(
+            parse("""{"patch": {"agents": {"opencode": {"enabled": true}}}}"""),
+            missingChannel.recorded[4].params,
+        )
+    }
+
+    @Test
+    fun `retryFailed registers a newly installed unregistered agent after a failed install succeeds`() = runTest {
+        val runs = """{"installed": {"path": "/usr/local/bin/opencode", "version": "1.0.0", "problem": null}}"""
+        val missing = """{"installed": null, "method": null}"""
+        val checked = statusJson("""{"state": "available", "registered": false, "uninstalled": false, "task": null}""", cli = runs)
+        val channel = FixtureChannel()
+            .respondOk("agents.install")
+            .respond("agents.check", JsonArray(listOf(checked)))
+            .respondJson("settings.update", "{}")
+
+        val failedInstall = status(
+            """{"registered": false, "task": {"kind": "install", "state": "failed", "command": "npm i", "error": "exit 1", "method": "npm"}}""",
+            cli = missing,
+        )
+        HostClient(channel).retryFailed(failedInstall)
+        assertEquals(listOf("agents.install", "agents.check", "settings.update"), channel.recorded.map { it.method })
+        assertEquals(
+            parse("""{"patch": {"agents": {"opencode": {"enabled": true}}}}"""),
+            channel.recorded[2].params,
+        )
     }
 }
