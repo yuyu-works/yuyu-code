@@ -824,10 +824,18 @@ export class RemoteDesktopViewer {
     }
   }
 
+  // On older plugins the key tracker can only synthesize keyboard releases.
+  private releaseButtons(): void {
+    if (this.state.control && !pluginSupportsRemoteDesktopInputReleaseAll(this.version)) {
+      for (const button of this.buttons) this.send(this.writeInput({ kind: 'mouseButton', button, action: 'up' }));
+    }
+    this.buttons.clear();
+  }
+
   release(): void {
     this.pasting?.release();
-    this.buttons.clear();
     if (this.closed || !this.state.control) return;
+    this.releaseButtons();
     if (this.binary) this.send(this.binary.releaseAll());
     else if (this.legacy && this.id) {
       const ups = this.keys.releaseAll();
@@ -838,10 +846,12 @@ export class RemoteDesktopViewer {
 
   setMode(mode: RemoteDesktopMode, takeOver = false): void {
     if (this.closed || !this.ready) return;
-    if (mode === 'view' && this.legacy) this.release();
+    if (mode === 'view') {
+      if (this.legacy) this.release();
+      else this.releaseButtons();
+    }
     this.cancelPaste();
     this.resetClipboard();
-    this.buttons.clear();
     this.locked = mode === 'view';
     this.choices.viewOnly = this.locked;
     this.state.control = false;
@@ -894,7 +904,7 @@ export class RemoteDesktopViewer {
     if (this.closed || !this.ready || !this.streaming() || index === this.state.screen ||
         !this.state.screens.includes(index)) return;
     this.cancelPaste();
-    this.buttons.clear();
+    if (this.binary) this.releaseButtons();
     this.selecting = index;
     this.state.phase = 'opening';
     this.clearStartupRecovery();

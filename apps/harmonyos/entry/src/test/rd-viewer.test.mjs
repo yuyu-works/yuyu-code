@@ -1881,3 +1881,21 @@ test('a screen lock forgets partial and confirmed copies without stopping a phon
   await setImmediate();
   assert.equal(f.actions().at(-1).type, 'clipboard');
 });
+
+test('release sends a held mouse up during a paste on plugins without releaseAll', async t => {
+  const f = fixture(t, 'direct', '1.1.0');
+  await f.start();
+  f.frame(1);
+  f.presented();
+  const read = Promise.withResolvers();
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.release();
+  assert.deepEqual(f.sent('input').map(p => p.event.action), ['down', 'up']);
+  f.viewer.input(buttonEvent('up'));
+  f.viewer.input(enterKey);
+  read.resolve({ text: 'paste', shareable: true });
+  await setImmediate();
+  assert.deepEqual(f.sent('input').map(p => p.event.kind), ['mouseButton', 'mouseButton', 'text', 'key']);
+  assert.equal(f.sent('releaseAll').length, 0);
+});
