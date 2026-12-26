@@ -105,6 +105,7 @@ struct HomeBotWorkRow: View {
         end: end, dim: host.isOffline, selected: selected, open: open
       )
       .botWorkActions(row, on: host, open: nil)
+      .homeCardPile()
       .homeCardInsets(bottom: 13)
     }
   }
@@ -117,6 +118,7 @@ extension View {
       .accessibilityHint(
         open.map { $0 ? Text("Double-tap to collapse") : Text("Double-tap to expand") } ?? Text("All sessions")
       )
+      .homeCardPreview()
       .contextMenu { BotWorkMenu(row: row, host: host) }
       .swipeActions(edge: .leading) {
         if host.state.isConnected && !row.unread.isEmpty {

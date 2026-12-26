@@ -21,7 +21,7 @@ struct HomeSessionRow<Label: View>: View {
   var body: some View {
     Group {
       if ownsButtons {
-        label()
+        label().homeCardPreview()
       } else {
         Button(action: open, label: label)
           .buttonStyle(RowPressStyle())

@@ -173,15 +173,24 @@ struct HomeCard: View {
   }
 }
 
+func homeCardOutline(joinedAbove: Bool, joinedBelow: Bool) -> UnevenRoundedRectangle {
+  let top: CGFloat = joinedAbove ? 0 : 18
+  let bottom: CGFloat = joinedBelow ? 0 : 18
+  return UnevenRoundedRectangle(
+    topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top)
+}
+
 extension View {
+  /// Apply to the whole face before the menu, with the pile and row margins outside it.
+  func homeCardPreview(enabled: Bool = true) -> some View {
+    contentShape(enabled ? .contextMenuPreview : [], RoundedRectangle(cornerRadius: 18, style: .continuous))
+  }
+
   /// A joined run of closed folders has one outside border and inset separators.
   func homeCardSurface(
     selected: Bool = false, dim: Bool = false, open: Bool = false, joinedAbove: Bool = false, joinedBelow: Bool = false
   ) -> some View {
-    let top: CGFloat = joinedAbove ? 0 : 18
-    let bottom: CGFloat = joinedBelow ? 0 : 18
-    let shape = UnevenRoundedRectangle(
-      topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top)
+    let shape = homeCardOutline(joinedAbove: joinedAbove, joinedBelow: joinedBelow)
     return grayscale(dim ? 1 : 0).opacity(dim ? 0.62 : 1)
       .background {
         shape.fill(open ? Color.clear : Palette.card)
@@ -240,7 +249,6 @@ struct HomeCardStack: View {
       }
     }
     .homeCardSurface(selected: selected, dim: dim)
-    .homeCardPile()
   }
 }
 

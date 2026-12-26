@@ -72,6 +72,7 @@ struct BotChatRowActions: ViewModifier {
 
   func body(content: Content) -> some View {
     content
+      .homeCardPreview()
       .contextMenu { commands }
       .accessibilityActions { commands }
       .swipeActions(edge: .trailing) {
