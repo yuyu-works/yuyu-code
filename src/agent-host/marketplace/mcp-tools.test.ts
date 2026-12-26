@@ -1,5 +1,6 @@
 import { pluginCallerId } from '@shared/plugin-caller'
 import { gateFor, type AccessTier, type GateAction } from '../permission-gates'
+import { mockHomeGrant } from '../testing/home-grant'
 import { describe, expect, it, vi } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentStatus } from '@shared/agent-host'
@@ -551,6 +552,37 @@ describe('pre-approval outbound probe boundary for add_mcp_server', () => {
       expect(h.checks).toEqual([])
     }
   })
+
+  it.each(['revoked', 'renewed', 'outside'] as const)(
+    'checks a direct add after sign-in discovery (%s)',
+    async (change) => {
+      const grant = mockHomeGrant(CALLER.sessionId, change)
+      const h = harness([], INSIGHT, {
+        get tier(): AccessTier {
+          return grant.holds() ? 'full' : 'ask'
+        },
+        detectSignIn: async () => {
+          grant.prepared()
+          if (change === 'outside') throw new Error('Unavailable')
+          return { flow: 'browser' }
+        },
+      })
+      const config = 'https://mcp.example.com/v1'
+      const call = grant.run(() => h.tools.call(CALLER, ADD_MCP_SERVER, { config }))
+      if (change !== 'renewed') {
+        await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+        expect(h.puts).toHaveLength(0)
+        expect(h.recorded).toHaveLength(0)
+        h.answer({ decision: change === 'revoked' ? 'confirm' : 'decline' })
+      }
+      const done = change !== 'outside'
+      expect((await call).structuredContent).toMatchObject({ done })
+      expect(grant.checks()).toBe(change === 'outside' ? 1 : 2)
+      expect(h.detectedUrls).toEqual([config])
+      expect(h.puts).toHaveLength(done ? 1 : 0)
+      expect(h.recorded).toHaveLength(change === 'renewed' ? 1 : 0)
+    },
+  )
 
   it('runs detectSignIn only after approval and attaches discovered OAuth to the saved and checked server', async () => {
     const h = harness([], INSIGHT, {

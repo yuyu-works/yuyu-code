@@ -6,6 +6,10 @@ export function yuyuEnglishOriginal(language: string): string {
   return language.toLowerCase().startsWith('zh') ? 'EN 原文' : 'EN';
 }
 
+export function yuyuPluginUpdateChanged(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '更新已变更，请重新查看' : 'The update changed. Review it again.';
+}
+
 export function yuyuPluginUpdateOnComputer(language: string): string {
   return language.toLowerCase().startsWith('zh') ? '请到电脑上更新' : 'Update on your computer';
 }
@@ -35,4 +39,120 @@ export function yuyuPluginNativeNote(language: string): string {
   return language.toLowerCase().startsWith('zh')
     ? '包含会在电脑上直接运行的本机程序，不受脚本权限限制。'
     : 'Includes a native program that runs directly on your computer outside script permissions.';
+}
+
+export interface MarketControls {
+  youCannotPublish: string;
+  youReadFailed: string;
+  agentSignIn: string;
+  detectSignIn: string;
+  detecting: string;
+  detectFailed: string;
+  installComputers: string;
+  installDifferent: string;
+  installReplacement: string;
+  installOffline: string;
+  installDenied: string;
+  installFailed: string;
+  installRetry: string;
+  installUnconfirmed: string;
+  installCheck: string;
+  serverRuns: string;
+  serverConnects: string;
+  incompleteServers: string;
+}
+
+const CONTROLS_EN: MarketControls = {
+  youCannotPublish: "You don’t have permission to publish on this computer.",
+  youReadFailed: "Couldn’t read publishing information. Check the connection or update the computer app.",
+  agentSignIn: "You may need to sign in through the agent.",
+  detectSignIn: "Check sign-in method",
+  detecting: "Checking sign-in method…",
+  detectFailed: "Couldn’t check the sign-in method. Check the address and try again.",
+  installComputers: "Install on",
+  installDifferent: "The version, permissions or package contents changed. Review it on this computer.",
+  installReplacement: "Would replace an installation. Review it on this computer.",
+  installOffline: "Computer disconnected",
+  installDenied: "No permission to install",
+  installFailed: "Couldn’t install the plugin",
+  installRetry: "Check again and retry",
+  installUnconfirmed: "Installation not confirmed",
+  installCheck: "Check installation status",
+  serverRuns: "Runs",
+  serverConnects: "Connects to",
+  incompleteServers: "Some MCP commands or destinations are missing. Multiple computers can’t be selected.",
+};
+
+const CONTROLS_ZH: MarketControls = {
+  youCannotPublish: "你没有在这台电脑上发布的权限。",
+  youReadFailed: "无法读取发布信息。请检查连接或更新电脑端。",
+  agentSignIn: "这台服务器可能需要通过智能体登录。",
+  detectSignIn: "检查登录方式",
+  detecting: "正在检查登录方式…",
+  detectFailed: "无法检查登录方式，请检查地址后重试。",
+  installComputers: "安装到以下电脑",
+  installDifferent: "版本、权限或包内容有变化，请在这台电脑上重新确认。",
+  installReplacement: "会替换已有插件，请在这台电脑上重新确认。",
+  installOffline: "电脑已断开连接",
+  installDenied: "没有安装权限",
+  installFailed: "未能安装插件",
+  installRetry: "重新检查并重试",
+  installUnconfirmed: "结果待确认",
+  installCheck: "检查安装结果",
+  serverRuns: "运行命令",
+  serverConnects: "连接主机",
+  incompleteServers: "部分 MCP 服务缺少命令或目标主机，不能同时安装到多台电脑。",
+};
+
+export function marketControls(language: string): MarketControls {
+  return language.toLowerCase().startsWith('zh') ? CONTROLS_ZH : CONTROLS_EN;
+}
+
+interface MarketNotices {
+  unconfirmed: string;
+  description: string;
+  failed: string;
+}
+
+export function marketNotices(language: string): MarketNotices {
+  if (language.toLowerCase().startsWith('zh')) {
+    return { description: '选择通过这个渠道接收的通知。', failed: '通知选择未保存，已显示电脑上的设置。',
+      unconfirmed: '暂时无法确认通知设置，请连接电脑后再试。' };
+  }
+  return { description: 'Choose which notifications this channel delivers.',
+    failed: 'Couldn’t save notification choices. Showing the settings on your computer.',
+    unconfirmed: 'Couldn’t confirm notification settings. Reconnect your computer and try again.' };
+}
+
+export function noticeKindTitle(kind: string, language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  switch (kind) {
+    case 'permission': return zh ? '权限请求' : 'Permission requests';
+    case 'turnEnded': return zh ? '回合完成' : 'Turn completed';
+    case 'error': return zh ? '会话错误' : 'Session errors';
+    case 'routines': return zh ? '定时任务' : 'Routine runs';
+    case 'planLimits': return zh ? '套餐限额' : 'Plan limits';
+    default: return kind;
+  }
+}
+
+export function pluginRiskTitle(risk: string, language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (risk === 'normal') return zh ? '普通' : 'Normal';
+  if (risk === 'caution') return zh ? '注意' : 'Caution';
+  return yuyuPluginHighRisk(language);
+}
+
+export function marketLinkNotice(reason: string, language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  switch (reason) {
+    case 'invalid': return zh ? '市场链接无效，请检查作者和条目名。' : 'Invalid Marketplace link. Check the author and listing name.';
+    case 'choose': return zh ? '选择一台电脑打开这个市场条目。' : 'Choose a computer to open this Marketplace listing.';
+    case 'opening': return zh ? '正在打开市场条目…' : 'Opening Marketplace listing…';
+    case 'gone': return zh ? '找不到这个市场条目。' : 'Marketplace listing not found.';
+    case 'taken-down': return zh ? '已下架' : 'Taken down';
+    case 'newer': return yuyuPluginUpdateOnComputer(language);
+    case 'offline': return zh ? '连接电脑后即可打开这条市场链接。' : 'Connect a computer to open this Marketplace listing.';
+    default: return zh ? '无法读取这个条目。' : 'Couldn’t read this listing.';
+  }
 }

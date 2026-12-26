@@ -385,6 +385,28 @@ describe('agy MCP tool normalization', () => {
     }
   })
 
+  it.each([
+    { _meta: { toolName: 'mcp_docs_list' } },
+    { _meta: { mcp: { server: 'docs', tool: 'list' } } },
+    { _meta: { serverName: 'docs', toolName: 'list' } },
+    { title: 'Run mcp_docs_list' },
+    { name: 'mcp_docs_list' },
+  ])('keeps the latest MCP identity across updates for %o', (frame) => {
+    const scope = newTurnScope()
+    const toolCallId = 'docs'
+    unwrapAgyMcpTool({ toolCallId, _meta: { mcp: { server: 'docs', tool: 'search' } } }, scope)
+    const current = unwrapAgyMcpTool({ toolCallId, ...frame }, scope)
+    const last = unwrapAgyMcpTool({ toolCallId, status: 'completed' }, scope)
+    for (const call of [current, last] as AgyUpdate[]) {
+      expect(resolveAgyMcpIdentity(call, ['docs'])).toEqual({
+        server: 'docs',
+        tool: 'list',
+        configured: true,
+      })
+      expect(fromAgy(call, ['docs']).title).toBe('mcp__docs__list')
+    }
+  })
+
   it('reads a server and bare tool name from _meta', () => {
     const _meta = { serverName: 'sentry', toolName: 'list_projects' }
     expect(fromAgy({ toolCallId: 'm5', title: 'Run tool', _meta }).title).toBe(

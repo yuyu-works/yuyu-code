@@ -4,6 +4,7 @@
 //   3-column stats strip, Needs you card (Fix in a session + Review and publish / Discard drafts),
 //   Your listings card -> MarketplaceListingManagePage, and + Publish -> MarketplacePublishSheet.
 
+import { marketControls } from '../yuyu/YuyuMarketText';
 import {
   buildFixListingPrompt,
   computeAvatarInitial,
@@ -25,7 +26,6 @@ import {
 } from '../components/MarketplaceTiles';
 import { TurnDots } from '../components/TurnDots';
 import { MarketplaceListingManagePage } from './MarketplaceListingManagePage';
-import { accountSession } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -42,6 +42,9 @@ export struct MarketplaceYouPage {
   @Prop hostName: string = '';
   @Prop windows: boolean = false;
   @Prop publishedResult: MarketplacePublishedResult | null = null;
+  @Prop @Watch('clearPublisher') publisherRevision: number = 0;
+  @Prop publishingState: string = 'failed';
+  verifyPublisher: (revision: number) => Promise<boolean> = async () => false;
   @Prop loading: boolean = false;
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop strings: YuyuStrings;
@@ -65,15 +68,12 @@ export struct MarketplaceYouPage {
   }
 
   private displayName(): string {
-    const profile = accountSession.state.reading?.account;
     const fromResult = this.publishedResult?.accountName;
     if (fromResult !== null && fromResult !== undefined && fromResult.length > 0) return fromResult;
-    const profileName = profile?.name ?? '';
-    if (profileName.length > 0) return profileName;
     if (this.publishedResult?.publisherHandle !== null && this.publishedResult?.publisherHandle !== undefined) {
       return `@${this.publishedResult.publisherHandle}`;
     }
-    return this.publishedResult?.accountEmail ?? profile?.email ?? this.ms().youPageTitle;
+    return this.publishedResult?.accountEmail ?? this.ms().youPageTitle;
   }
 
   private handleText(): string {
@@ -81,11 +81,10 @@ export struct MarketplaceYouPage {
   }
 
   private avatarInitial(): string {
-    const profile = accountSession.state.reading?.account;
     return computeAvatarInitial(
-      this.publishedResult?.accountName ?? profile?.name ?? null,
+      this.publishedResult?.accountName ?? null,
       this.publishedResult?.publisherHandle ?? null,
-      this.publishedResult?.accountEmail ?? profile?.email ?? null,
+      this.publishedResult?.accountEmail ?? null,
     );
   }
 
@@ -127,7 +126,17 @@ export struct MarketplaceYouPage {
     return this.rejectedItems().length > 0 || this.drafts().length > 0;
   }
 
-  private openPublishFlow(path: string = '', draftId: string = ''): void {
+  private clearPublisher(): void {
+    this.publishInitialPath = '';
+    this.publishDraftId = '';
+    this.publishSheetOpen = false;
+    this.editHandleOpen = false;
+    this.handleDraft = '';
+    this.selectedListing = null;
+  }
+
+  private async openPublishFlow(path: string = '', draftId: string = ''): Promise<void> {
+    if (!await this.verifyPublisher(this.publisherRevision)) return;
     this.publishInitialPath = path;
     this.publishDraftId = draftId;
     this.publishSheetOpen = true;
@@ -135,6 +144,7 @@ export struct MarketplaceYouPage {
 
   private async discardDraft(draftId: string): Promise<void> {
     try {
+      if (!await this.verifyPublisher(this.publisherRevision)) return;
       await this.store.discardMarketDraft(this.hostId, draftId);
       this.onReload();
     } catch (err) {
@@ -147,6 +157,7 @@ export struct MarketplaceYouPage {
     if (cleaned.length < 3 || this.savingHandle) return;
     this.savingHandle = true;
     try {
+      if (!await this.verifyPublisher(this.publisherRevision)) return;
       await this.store.setPublisherHandle(this.hostId, cleaned);
       this.editHandleOpen = false;
       this.store.showToast(this.ms().youHandleSavedToast);
@@ -175,6 +186,8 @@ export struct MarketplaceYouPage {
   @Builder
   private PublishSheetBuilder() {
     MarketplacePublishSheet({
+      revision: this.publisherRevision,
+      verifyPublisher: this.verifyPublisher,
       store: this.store,
       hostId: this.hostId,
       hostName: this.hostName,
@@ -266,6 +279,8 @@ export struct MarketplaceYouPage {
   build() {
     if (this.selectedListing !== null) {
       MarketplaceListingManagePage({
+        revision: this.publisherRevision,
+        verifyPublisher: this.verifyPublisher,
         store: this.store,
         hostId: this.hostId,
         hostName: this.hostName,
@@ -281,7 +296,7 @@ export struct MarketplaceYouPage {
         },
         onPublishNewVersion: (originPath: string): void => {
           this.selectedListing = null;
-          this.openPublishFlow(originPath, '');
+          void this.openPublishFlow(originPath, '');
         },
         onFixInSession: (hId: string, prompt: string, projectPath?: string): void => {
           this.selectedListing = null;
@@ -316,7 +331,7 @@ export struct MarketplaceYouPage {
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
               .backgroundColor(this.palette.control)
-              .onClick((): void => this.openPublishFlow('', ''));
+              .onClick((): void => { void this.openPublishFlow('', ''); });
           } else {
             Column().width(40).height(40);
           }
@@ -334,6 +349,17 @@ export struct MarketplaceYouPage {
           .padding({ top: 72 })
           .alignItems(HorizontalAlign.Center)
           .layoutWeight(1);
+        } else if (this.publishedResult === null && this.publishingState !== 'signedOut') {
+          Column({ space: 14 }) {
+            Text(this.publishingState === 'denied' ? marketControls(this.strings.language).youCannotPublish : marketControls(this.strings.language).youReadFailed)
+              .fontSize(scaledFont(15, this.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .textAlign(TextAlign.Center);
+            Button(this.ms().youCheckSignInStatus)
+              .backgroundColor(this.palette.subtle)
+              .fontColor(this.palette.ink)
+              .onClick((): void => this.onReload());
+          }.padding(24).width('100%');
         } else if (this.publishedResult === null || !this.publishedResult.signedIn) {
           // Signed-out computer guide (matching g10-market/notes.html & iOS MarketYouPage.swift)
           Scroll() {
@@ -649,7 +675,7 @@ export struct MarketplaceYouPage {
                             .fontColor('#FFFFFF')
                             .backgroundColor(this.palette.control)
                             .onClick((): void => {
-                              this.openPublishFlow(draft.draftPath ?? '', draft.draftId ?? draft.id);
+                              void this.openPublishFlow(draft.draftPath ?? '', draft.draftId ?? draft.id);
                             });
                           Button(this.ms().youDiscardDraft)
                             .type(ButtonType.Capsule)
@@ -703,7 +729,7 @@ export struct MarketplaceYouPage {
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#FFFFFF')
                       .backgroundColor(this.palette.control)
-                      .onClick((): void => this.openPublishFlow('', ''));
+                      .onClick((): void => { void this.openPublishFlow('', ''); });
                   }
                   .width('100%')
                   .padding(24)

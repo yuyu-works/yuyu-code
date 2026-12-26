@@ -10,6 +10,10 @@ import {
   formatThemeLoadFailure,
   pullRequestStateLabel,
 } from '@yuyu/kit';
+import * as kit from '@yuyu/kit';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { parseInstalledPlugin } from '../main/ets/state/HostAdminProtocol.ts';
+import { yuyuPluginUpdateOnComputer } from '../main/ets/yuyu/YuyuMarketText.ts';
 import { parseBotRoutines } from '../main/ets/state/BotProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
@@ -125,6 +129,67 @@ test('H-01: buildBeforeYouInstallFacts localizes theme pre-install facts in zh-C
   assert.equal(enFacts[1].title, 'Dark only');
   assert.equal(enFacts[2].title, 'Includes custom CSS (desktop only)');
   assert.equal(enFacts[3].title, '2 low-contrast pairs');
+});
+
+test('installed search keeps nested plugin names and shows the same review requirement as details', () => {
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
+    ...kit, yuyuPluginUpdateOnComputer, yuyuUiCopy: () => ({ attentionUpdateNeedsApproval: 'Review' }),
+    marketplaceStrings: () => ({ installedStatusUpdateAvailable: 'Update' }),
+  });
+  const plugins = [
+    { id: 'full', contents: { name: 'Full' }, held: { contents: {}, updateToken: 'A' } },
+    { id: 'phone', title: 'Phone', contents: { name: 'old' }, held: { updateToken: 'B' } },
+    { id: 'nested', contents: { title: 'Title', name: 'Name' }, availableUpdate: null },
+    { id: 'both', name: 'Both', held: {}, availableUpdate: { revision: 'r2' } },
+    { id: 'auto', name: 'Auto', held: null, availableUpdate: { revision: 'r2', version: '2' } },
+  ];
+  const summary = buildInstalledSummary({ plugins: { plugins } });
+  const find = (id) => summary.items.find((item) => item.id === id);
+  assert.deepEqual(plugins.map(({ id }) => find(id)?.name), ['Full', 'Phone', 'Title', 'Both', 'Auto']);
+  const page = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
+    effectiveHostId: () => 'host', installedSummary: summary,
+    store: { hostPlugins: () => plugins.map(parseInstalledPlugin) },
+  });
+  for (const language of ['en', 'zh-CN']) {
+    page.strings = { language };
+    assert.equal(page.attentionTagText(find('full')), yuyuPluginUpdateOnComputer(language));
+    assert.equal(page.installedStatusLabel(find('full')), yuyuPluginUpdateOnComputer(language));
+    assert.equal(page.attentionTagText(find('phone')), 'Review');
+    assert.equal(page.installedStatusLabel(find('phone')), 'Update');
+    assert.deepEqual(page.updatableItems().map((item) => item.id), ['auto']);
+    assert.equal(find('auto').needsAttention, false);
+    assert.equal(find('auto').updateVersion, '2');
+  }
+  // A held offer in the displayed list cannot join a batch through a newer cache.
+  plugins.find((p) => p.id === 'both').held = null;
+  plugins.find((p) => p.id === 'auto').availableUpdate = { revision: 'r3' };
+  assert.deepEqual(page.updatableItems(), []);
+});
+
+test('Update All rechecks each available plugin before sending it', async () => {
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', { ...kit, marketplaceStrings: () => ({}) });
+  const plugins = ['first', 'second', 'third'].map((id) => ({
+    id, name: id, availableUpdate: { revision: 'r2', version: null },
+  }));
+  let cache = plugins.map(parseInstalledPlugin);
+  const applied = [];
+  const page = Object.assign(Object.create(SearchMarketplace.struct.prototype), {
+    installedSummary: buildInstalledSummary({ plugins }), effectiveHostId: () => 'host',
+    loadInstalled: async () => {}, strings: { language: 'en' },
+    store: {
+      hostPlugins: () => cache,
+      applyHostPluginUpdate: async (host, plugin) => {
+        applied.push([host, plugin.id]);
+        cache = cache.map((p) => p.id === 'second'
+          ? parseInstalledPlugin({ ...p, held: { revision: 'r2', updateToken: 'review' } }) : p);
+      },
+      showToast: (_text, _icon, _action, kind) => assert.notEqual(kind, 'alert'),
+    },
+  });
+  assert.deepEqual(page.updatableItems().map((item) => item.id), ['first', 'second', 'third']);
+  cache[2] = parseInstalledPlugin({ ...plugins[2], held: { revision: 'r2' } });
+  await page.runUpdateAll();
+  assert.deepEqual(applied, [['host', 'first']]);
 });
 
 test('H-02: buildInstalledSummary emits structured attentionKind for all 8 installed warnings', () => {

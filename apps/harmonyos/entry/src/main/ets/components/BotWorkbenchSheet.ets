@@ -25,6 +25,7 @@ import type {
   ConfigChoice,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
 import { formatBytes } from '../state/DeviceCache';
 import type { AgentStartOptions } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
@@ -1725,26 +1726,32 @@ export struct BotWorkbenchSheet {
       // Separate zero-size sheet anchors: ArkUI overwrites earlier .bindSheet() calls on the same node.
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.quickDispatchOpen, this.QuickDispatchSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.projectsSheetOpen, this.ProjectsSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.editorOpen, this.EditorSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.channelSheetOpen, this.ChannelConfigSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.roleEditorOpen, this.RoleEditorSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
       Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.previewOpen, this.FilePreviewSheetBuilder, {
+          onWillAppear: (): void => backSteps.notifyCover(),
           height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         });
     }

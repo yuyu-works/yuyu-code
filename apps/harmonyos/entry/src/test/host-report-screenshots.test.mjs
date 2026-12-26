@@ -1,47 +1,465 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as words from '../main/ets/yuyu/YuyuReportText.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
-const { HostReportPage } = load('pages/HostReportPage.ets', {
-  ...load('theme/HostAdminStrings.ets'),
-  ...load('theme/ProvidersThemesStrings.ets'),
-  scaledFont: size => size,
-  attachmentName: uri => uri.split('/').pop(),
-});
-
-function report(hostId) {
-  return open(HostReportPage, {
-    hostId, store: { hosts: [], cloudEnabledByHost: {} }, palette: {},
-    strings: { language: 'en' }, description: '  Screen went blank.  ',
-  });
+function shot(value) {
+  const bytes = Uint8Array.from([255, 216, 255, value, 0, 254, 255, 217]);
+  return { bytes, preview: Buffer.from(bytes).toString('base64'), width: 123, height: 456 };
 }
 
-test('the report form offers no screenshot attachments', () => {
-  const page = report('host');
-  assert.doesNotMatch(textOn(page), /Screenshots|\/ 4 attached/);
+function report(hostId = '', online = true) {
+  const calls = [];
+  const accountSession = {
+    state: { status: 'signedIn' }, sessionGeneration: 3,
+    async submitReport(report, version, id, current) {
+      assert.ok(current());
+      calls.push(['phone', report, version, id]);
+      return 'KR-123ABC';
+    },
+  };
+  const instance = kit.createOfficialInstanceRecord();
+  const env = {
+    scope: 'official', accountSession, calls,
+    policy: kit.evaluateInstancePolicy(instance, '1.0.2', Date.now(), {}),
+    photos: [shot(23), shot(41)],
+    save: async bytes => { env.saved = bytes; return true; },
+  };
+  const { HostReportPage } = load('pages/HostReportPage.ets', {
+    ...kit, ...words, ...load('theme/HostAdminStrings.ets'), ...load('theme/ProvidersThemesStrings.ets'),
+    rpcFailureWords: () => 'failed', scaledFont: size => size,
+    yuyuUiCopy, accountSession, getAppVersionName: () => '1.0.2',
+    accountScopeKey: () => env.scope,
+    instanceStore: { activePolicy: () => env.policy, activeScopeKey: () => env.scope },
+    pickReportShots: async () => env.photos,
+    maskReportShot: async () => {
+      if (env.refuseMask) throw new Error('private image error');
+      return shot(66);
+    },
+    savePhoneReport: async (_, bytes) => env.save(bytes),
+  });
+  const store = {
+    hosts: hostId ? [{ id: hostId, name: 'Studio' }] : [],
+    cloudEnabledByHost: { [hostId]: true }, isHostConnected: () => online,
+    hostById(id) { return this.hosts.find(h => h.id === id); },
+    phoneReportLog: new kit.PhoneReportLog(),
+    async buildHostProblemReport(...args) {
+      calls.push(['build', ...args]);
+      return { ref: 'private-reference', files: [{ name: 'token=private-path.log', size: 3 }], size: 42 };
+    },
+    async submitHostProblemReport(id, ref, current) {
+      assert.ok(current());
+      calls.push(['host', id, ref]);
+      return { id: 'KR-7F3K2Q' };
+    },
+  };
+  const page = open(HostReportPage, {
+    hostId, store, palette: {}, strings: { language: 'en' }, description: '  Screen went blank.  ',
+    getUIContext: () => ({ getHostContext: () => ({}) }),
+  });
+  return { page, env, store, calls };
+}
+
+function files(report) {
+  const zip = Buffer.from(report.bytes);
+  const entries = new Map();
+  let start = 0;
+  while (zip.readUInt32LE(start) === 0x04034b50) {
+    const length = zip.readUInt16LE(start + 26);
+    const offset = start + 30 + length;
+    const end = offset + zip.readUInt32LE(start + 18);
+    entries.set(zip.toString('utf8', start + 30, offset), zip.subarray(offset, end));
+    start = end;
+  }
+  return entries;
+}
+
+test('screenshots require review and only the remaining edited bytes reach the preview, ZIP and upload', async () => {
+  const { page, env, calls } = report();
+  assert.match(textOn(page), /Screenshots/);
   page.strings = { language: 'zh-CN' };
-  assert.doesNotMatch(textOn(page), /截图附件|已添加 .*张/);
+  assert.match(textOn(page), /截图/);
+  await page.addShots();
+  assert.equal(page.shots.length, 2);
+  await page.buildBundle();
+  assert.equal(page.phone, null);
+  page.removeShot(0);
+  page.reviewShot(0);
+  await page.maskShot(0.5);
+  page.confirmShot();
+  await page.buildBundle();
+  assert.deepEqual([...files(page.phone).keys()], ['description.txt', 'screenshot-1.jpg']);
+  assert.deepEqual(files(page.phone).get('screenshot-1.jpg'), Buffer.from(shot(66).bytes));
+  for (const original of env.photos) assert.equal(Buffer.from(page.phone.bytes).includes(original.bytes), false);
+  await page.saveBundle();
+  assert.deepEqual(env.saved, page.phone.bytes);
+  await page.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['phone']);
+  assert.deepEqual(calls[0][1].bytes, env.saved);
+  assert.equal(page.submitted.id, 'KR-123ABC');
 });
 
-test('the report request keeps the description free of local filenames', async () => {
-  const page = report('host');
-  page.screenshotUris = ['file:///photos/private.png'];
-  let request;
-  page.store.buildHostProblemReport = async (...args) => {
-    request = args;
-    return { ref: 'bundle' };
+test('the host request preserves recorded bounds and carries no local filenames or phone data', async () => {
+  const { page, calls } = report('host');
+  page.recordedFrom = 100;
+  page.recordedTo = 500;
+  page.rangeKind = 'span';
+  await page.addShots();
+  page.confirmShot();
+  page.confirmShot();
+  page.description = 'Screen went blank.\nAuthorization: Bearer confidential';
+  await page.buildBundle();
+  assert.deepEqual(calls[0].slice(0, 5), ['build', 'host', 'Screen went blank.\n[redacted]',
+    { kind: 'span', from: 100, to: 500 }, { titles: true, messages: false, verbose: true, dumps: true }]);
+  assert.doesNotMatch(textOn(page), /private-path|private-reference|confidential/);
+  assert.doesNotMatch(JSON.stringify(calls), /photos|screenshot|private.png/);
+  assert.doesNotMatch(Buffer.from(page.phone.bytes).toString(), /private|confidential/);
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(page.phone.description, /confidential/);
+  page.invalidate();
+  await page.submitBundle();
+  assert.equal(page.builtReport, null);
+  assert.equal(page.phone, null);
+  assert.equal(calls.length, 1);
+});
+
+test('preview and an unconfirmed upload keep both original fields until a valid receipt', async () => {
+  const { page, env, store, calls } = report('host');
+  const original = '  搜索 token 后页面闪退，重启无效  ';
+  const error = 'Authorization: Bearer private-error';
+  page.description = original;
+  page.draftError = error;
+  await page.buildBundle();
+  assert.equal(page.description, original);
+  assert.equal(page.draftError, error);
+  assert.equal(page.phone.description, '[redacted]');
+  assert.equal(calls[0][2], '[redacted]');
+  assert.doesNotMatch(textOn(page), /token|private-error/);
+  await page.saveBundle();
+  assert.doesNotMatch(Buffer.from(env.saved).toString(), /token|private-error/);
+  const send = env.accountSession.submitReport;
+  env.accountSession.submitReport = async () => '';
+  await page.submitBundle();
+  assert.equal(page.description, original);
+  assert.equal(page.draftError, error);
+  controls(page).find(button => button.label === 'I checked my feedback list').press();
+  const reply = Promise.withResolvers();
+  store.draftHostProblemReport = () => reply.promise;
+  const pending = page.draft();
+  env.accountSession.submitReport = send;
+  await page.submitBundle();
+  assert.equal(calls.at(-1)[1].description, '[redacted]');
+  assert.equal(page.submitted.id, 'KR-123ABC');
+  reply.resolve('Late draft');
+  await pending;
+  assert.equal(page.description, '');
+  assert.equal(page.draftError, '');
+  assert.equal(page.candidate, '');
+});
+
+test('computer and phone reports share the same copy without split pairing codes', async () => {
+  const { page, calls } = report('host');
+  page.description = 'Screen froze.\nABC2-\nDEF3';
+  await page.buildBundle();
+  const description = files(page.phone).get('description.txt').toString();
+  assert.doesNotMatch(description, /ABC2|DEF3/);
+  assert.match(description, /Screen froze\./);
+  assert.equal(calls[0][2], description);
+  await page.submitBundle();
+  assert.equal(calls[2][1].description, description);
+  assert.doesNotMatch(JSON.stringify(calls), /ABC2|DEF3/);
+});
+
+test('a phone-only report works offline and never promotes an offline computer or sends blank text', async () => {
+  const { page, env, store, calls } = report('offline', false);
+  env.accountSession.state.status = 'signedOut';
+  store.phoneReportLog.record({ scope: 'official', generation: 3 }, 'disconnected');
+  page.description = '  ';
+  await page.buildBundle();
+  await page.submitBundle();
+  assert.equal(page.phone, null);
+  page.description = 'test';
+  await page.buildBundle();
+  await page.submitBundle();
+  await page.saveBundle();
+  assert.deepEqual(calls, []);
+  assert.equal(files(page.phone).get('description.txt').toString(), 'test');
+  assert.match(files(page.phone).get('phone.log').toString(), /disconnected/);
+  assert.deepEqual(env.saved, page.phone.bytes);
+  page.aboutToDisappear();
+  assert.equal(page.phone, null);
+});
+
+test('a change in policy, destination, account, generation or computer vetoes both submissions', async () => {
+  for (const change of [
+    env => { env.policy.allowPublicSharing = false; },
+    env => { env.policy.allowCloudSync = false; },
+    env => { env.policy.policyBlocked = true; },
+    env => { env.policy.isPrivateInstance = true; },
+    env => { env.policy.origin = 'https://other.example'; },
+    env => { env.accountSession.state.status = 'signedOut'; },
+    env => { env.accountSession.sessionGeneration++; },
+    env => { env.scope = 'other'; },
+    (_, store) => { store.cloudEnabledByHost.host = false; },
+    (_, store) => { delete store.cloudEnabledByHost.host; },
+    (_, store) => { store.hosts.push({ id: 'other', cloudEnabled: false }); },
+    (_, store) => { store.isHostConnected = () => false; },
+  ]) {
+    const { page, env, store, calls } = report('host');
+    await page.buildBundle();
+    assert.equal(calls.length, 1);
+    change(env, store);
+    await page.submitBundle();
+    assert.equal(calls.length, 1, String(change));
+    assert.equal(page.submitted, null);
+  }
+  const { page, env, calls } = report('host');
+  env.policy.allowPublicSharing = false;
+  page.selectHost('');
+  await page.buildBundle();
+  await page.submitBundle();
+  await page.saveBundle();
+  assert.deepEqual(calls, []);
+  assert.ok(env.saved);
+});
+
+test('a lost computer submission reply leaves delivery uncertain and the phone unsent', async () => {
+  for (const reason of ['Request cancelled', 'host_restarted', 'Request timed out']) {
+    const { page, store, calls } = report('host');
+    page.strings = { language: 'zh-CN' };
+    await page.buildBundle();
+    const preview = page.phone;
+    store.submitHostProblemReport = async () => {
+      calls.push(['host']);
+      store.isHostConnected = () => false;
+      throw new Error(reason);
+    };
+    await page.submitBundle();
+    assert.match(page.errorText, /不确定有没有送到/);
+    assert.doesNotMatch(page.errorText, /失败|重试/);
+    assert.equal(page.phone, preview);
+    assert.equal(page.submitted, null);
+    assert.equal(page.computerReceipt, '');
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  }
+});
+
+test('editing phone attachments after a 413 keeps the computer receipt across previews', async () => {
+  const { page, env, store, calls } = report('host');
+  await page.addShots();
+  page.confirmShot();
+  page.confirmShot();
+  await page.buildBundle();
+  const send = env.accountSession.submitReport;
+  env.accountSession.submitReport = async () => {
+    calls.push(['too large']);
+    throw new kit.AccountError('report_too_large');
+  };
+  await page.submitBundle();
+  assert.match(page.errorText, /Remove attachments/);
+  page.removeShot(0);
+  await page.buildBundle();
+  assert.equal(page.computerReceipt, 'KR-7F3K2Q');
+  assert.match(textOn(page), /KR-7F3K2Q/);
+  assert.deepEqual(files(page.phone).get('screenshot-1.jpg'), Buffer.from(shot(41).bytes));
+  env.photos = [shot(55)];
+  await page.addShots();
+  await page.maskShot(0.3);
+  page.confirmShot();
+  const toggles = all(page, 'Toggle');
+  toggles[1].onChange[0](false);
+  assert.equal(page.includeLog, false);
+  store.isHostConnected = () => false;
+  await page.buildBundle();
+  assert.equal(page.computerReceipt, 'KR-7F3K2Q');
+  env.accountSession.submitReport = send;
+  await page.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'too large', 'phone']);
+  assert.equal(calls[3][3], 'KR-7F3K2Q');
+  assert.deepEqual(files(calls[3][1]).get('screenshot-2.jpg'), Buffer.from(shot(66).bytes));
+  assert.equal(page.submitted.id, 'KR-123ABC');
+});
+
+test('an uncertain phone upload keeps the draft and requires a feedback check before resending', async () => {
+  for (const issue of ['report_unconfirmed', 'missing']) {
+    const { page, env, calls } = report(issue === 'missing' ? '' : 'host');
+    page.strings = { language: 'zh-CN' };
+    page.description = '闪退';
+    await page.addShots();
+    page.confirmShot();
+    page.confirmShot();
+    await page.buildBundle();
+    const preview = page.phone;
+    const send = env.accountSession.submitReport;
+    let attempts = 0;
+    env.accountSession.submitReport = async () => {
+      attempts++;
+      if (issue === 'missing') return '';
+      throw new kit.AccountError(issue);
+    };
+    await page.submitBundle();
+    assert.match(textOn(page), /不确定有没有送到.*反馈/);
+    assert.doesNotMatch(textOn(page), /只需重试|重新生成|发送失败/);
+    assert.equal(page.description, '闪退');
+    assert.equal(page.phone, preview);
+    assert.equal(page.shots.length, 2);
+    assert.equal(page.submitted, null);
+    await page.saveBundle();
+    await page.submitBundle();
+    assert.equal(attempts, 1);
+    assert.equal(env.saved, preview.bytes);
+    env.accountSession.submitReport = send;
+    controls(page).find(button => button.label === '已核对反馈列表').press();
+    assert.equal(page.submitted, null);
+    await page.submitBundle();
+    assert.equal(page.submitted.id, 'KR-123ABC');
+    assert.equal(calls.at(-1)[3], issue === 'missing' ? '' : 'KR-7F3K2Q');
+  }
+});
+
+test('after computer success a single manual retry sends only the phone ZIP with the receipt', async () => {
+  const { page, env, calls } = report('host');
+  await page.buildBundle();
+  const send = env.accountSession.submitReport;
+  env.accountSession.submitReport = async () => { throw new kit.AccountError('network'); };
+  await Promise.all([page.submitBundle(), page.submitBundle()]);
+  assert.equal(page.submitted, null);
+  assert.match(textOn(page), /KR-7F3K2Q/);
+  assert.match(page.errorText, /network|connect|offline/i);
+  await page.saveBundle();
+  assert.ok(env.saved);
+  page.selectHost('host');
+  env.accountSession.submitReport = send;
+  await page.submitBundle();
+  assert.equal(page.submitted.id, 'KR-123ABC');
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+  assert.equal(calls[2][3], 'KR-7F3K2Q');
+});
+
+test('leaving or switching accounts during a build discards all old content and attachments', async () => {
+  for (const change of [(env, page) => page.aboutToDisappear(), env => env.accountSession.sessionGeneration++]) {
+    const { page, env, store } = report('host');
+    store.buildHostProblemReport = async () => {
+      change(env, page);
+      return { ref: 'old', files: [], size: 1 };
+    };
+    page.description = 'previous account';
+    await page.buildBundle();
+    assert.equal(page.phone, null);
+    assert.equal(page.builtReport, null);
+    assert.equal(page.description, '');
+    assert.deepEqual(page.shots, []);
+  }
+});
+test('photo access failures, cancelled exports, stale pickers and short writes never report success', async () => {
+  let uris = [];
+  const writes = [];
+  const fileIo = {
+    OpenMode: {}, open: async () => ({ fd: 42 }), close: async () => {},
+    stat: async () => { throw new Error('permission denied'); },
+    write: async (_, buffer) => { writes.push(buffer); return buffer.byteLength - 1; },
+    fsync: async () => {}, truncate: async () => { writes.length = 0; },
+  };
+  const picker = {
+    DocumentViewPicker: class { async save() { return uris; } }, DocumentSaveOptions: class {},
+  };
+  const { pickReportShots, savePhoneReport } = load('state/PhoneReportFiles.ets', {
+    fileIo, picker, pickAttachments: async () => ['file:///photos/key-private.png'],
+  });
+  await assert.rejects(pickReportShots({}, 4, () => true), /permission denied/);
+  const bytes = Uint8Array.of(10, 20);
+  assert.equal(await savePhoneReport({}, bytes, () => true), false);
+  uris = ['save.zip'];
+  assert.equal(await savePhoneReport({}, bytes, () => false), false);
+  assert.equal(writes.length, 0);
+  await assert.rejects(savePhoneReport({}, bytes, () => true), /write_failed/);
+  fileIo.write = async () => { throw new Error('disk full'); };
+  await assert.rejects(savePhoneReport({}, bytes, () => true), /write_failed/);
+  assert.equal(writes.length, 0);
+});
+
+test('photo decoding re-encodes pixels without metadata and the mask overwrites the entire chosen row', async () => {
+  const encoded = [];
+  let released = 0;
+  const src = () => {
+    const pixels = new Uint8Array(3 * 100 * 4);
+    return {
+      getImageInfo: async () => ({ mimeType: 'image/jpeg', size: { width: 3, height: 100 } }),
+      createPixelMap: async () => ({
+        getImageInfo: async () => ({ size: { width: 3, height: 100 } }),
+        getPixelBytesNumber: () => pixels.length,
+        readPixelsToBuffer: async buffer => { new Uint8Array(buffer).set(pixels); },
+        writeBufferToPixels: async buffer => { pixels.set(new Uint8Array(buffer)); },
+        release: async () => { released++; }, pixels,
+      }),
+      release: async () => { released++; },
+    };
+  };
+  const { pickReportShots, maskReportShot } = load('state/PhoneReportFiles.ets', {
+    fileIo: {
+      OpenMode: {}, open: async () => ({ fd: 42 }), close: async () => {}, stat: async () => ({ size: 200 }),
+    },
+    pickAttachments: async () => ['file:///user/GPS-token=private.png'],
+    image: {
+      createImageSource: src, PixelMapFormat: {}, DecodingDynamicRange: {},
+      createImagePacker: () => ({
+        packToData: async (map, options) => {
+          assert.equal(options.needsPackProperties, false);
+          assert.equal(options.format, 'image/jpeg');
+          encoded.push(map.pixels);
+          return shot(encoded.length).bytes.buffer;
+        },
+        release: async () => { released++; },
+      }),
+    },
+    util: { Base64Helper: class { encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); } } },
+  });
+  const [photo] = await pickReportShots({}, 1, () => true);
+  const masked = await maskReportShot(photo, 0.5);
+  assert.doesNotMatch(JSON.stringify(masked), /GPS|private/);
+  assert.ok(encoded[1].subarray(50 * 12, 51 * 12).every(v => v === 255));
+  assert.equal(encoded[1][0], 0);
+  assert.deepEqual(masked.bytes, shot(2).bytes);
+  assert.equal(released, 6);
+});
+
+test('failed masking removes the unsafe shot and never exposes the underlying error', async () => {
+  const { page, env } = report();
+  env.refuseMask = true;
+  env.photos = [shot(99)];
+  await page.addShots();
+  await page.maskShot(0.5);
+  assert.equal(page.shots.length, 0);
+  assert.doesNotMatch(page.errorText, /private/);
+  await page.buildBundle();
+  assert.deepEqual([...files(page.phone).keys()], ['description.txt']);
+});
+
+test('the computer selection and name follow a second choice on the same form', () => {
+  const { page, store } = report('host');
+  store.hosts.push({ id: 'second', name: 'Office' });
+  store.cloudEnabledByHost.second = true;
+  assert.match(textOn(page), /Include logs from Studio/);
+  page.selectHost('second');
+  assert.match(textOn(page), /Include logs from Office/);
+  assert.doesNotMatch(textOn(page), /Include logs from Studio/);
+});
+
+test('revocation during computer submission blocks the phone stage and retains the receipt', async () => {
+  const { page, store, env, calls } = report('host');
+  const submit = store.submitHostProblemReport;
+  store.submitHostProblemReport = async (...args) => {
+    const receipt = await submit(...args);
+    env.policy.allowCloudSync = false;
+    return receipt;
   };
   await page.buildBundle();
-  assert.deepEqual(request, ['host', 'Screen went blank.', { kind: 'hour' },
-    { titles: true, messages: false, verbose: true, dumps: true }]);
-});
-
-test('a phone-only summary never claims screenshots were attached', async () => {
-  const page = report('');
-  let summary;
-  page.copyText = text => { summary = text; };
-  await page.buildBundle();
-  assert.equal(summary, [
-    'Yuyu Code HarmonyOS Problem Report', 'Description: Screen went blank.', 'Range: hour', 'Computer: none',
-  ].join('\n'));
+  await page.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  assert.equal(page.computerReceipt, 'KR-7F3K2Q');
+  env.policy.allowCloudSync = true;
+  await page.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
 });

@@ -100,6 +100,8 @@ import {
   resolveLayerStatus,
 } from '@renderer/features/settings/memory-providers'
 import { Glyph } from '@renderer/features/shell/glyph'
+import type { RequestFolds } from '@renderer/features/session/entries/request-folds'
+import { MemoryProposalCard } from './bot-memory-proposal'
 import { copyText } from '@renderer/lib/copy-text'
 import { bytes, clockTime, fullTime, monthDay } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
@@ -483,13 +485,19 @@ export function BotMemorySection({
       .catch(() => {})
   }
 
-  const decide = async (proposal: BotMemoryProposal, decision: 'remember' | 'skip') => {
+  const decide = async (
+    proposal: BotMemoryProposal,
+    decision: 'remember' | 'skip',
+    folds: RequestFolds,
+  ) => {
     const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
     if (!liveAccess.canMutateHost) return
     setBusy(proposal.entryId)
     try {
-      const result = await guardBotMemoryMutation(liveAccess, () =>
-        answer(bot.id, proposal, decision),
+      const result = await guardBotMemoryMutation(
+        liveAccess,
+        () => answer(bot.id, proposal, decision),
+        { proposal, decision, folds },
       )
       if (!result.executed) return
       if (decision === 'remember') await reload()
@@ -663,44 +671,25 @@ export function BotMemorySection({
                 <span>{t('memory.pendingGroup')}</span>
                 <em>{proposals.length}</em>
               </div>
-              {proposals.map((proposal) => {
-                const from = chatName(proposal.sessionId) ?? t('memory.outside')
-                const desc = proposal.description
-                  ? `${proposal.description} ${t('memory.proposalNote')}`
-                  : t('memory.proposalFromNote', { from })
-                return (
-                  <div key={`${proposal.sessionId}:${proposal.entryId}`} className="kbp-ask">
-                    <span className="kbp-it__tile" aria-hidden>
-                      <Glyph icon={BubbleChatIcon} size={15} />
-                    </span>
-                    <div className="kbp-it__main">
-                      <span className="kbp-it__t" title={proposal.title}>
-                        {proposal.title}
-                      </span>
-                      <span className="kbp-it__d">{desc}</span>
-                      <div className="kbp-ask__acts">
-                        <Button
-                          type="button"
-                          size="xs"
-                          disabled={busy === proposal.entryId || !canWrite}
-                          onClick={() => void decide(proposal, 'remember')}
-                        >
-                          {t('memory.remember')}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          disabled={busy === proposal.entryId || !canMutateHost}
-                          onClick={() => void decide(proposal, 'skip')}
-                        >
-                          {t('memory.skip')}
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })}
+              {proposals.map((proposal) => (
+                <MemoryProposalCard
+                  key={JSON.stringify([
+                    bot.id,
+                    proposal.sessionId,
+                    proposal.entryId,
+                    proposal.body,
+                    proposal.digest,
+                  ])}
+                  bot={bot}
+                  home={home}
+                  proposal={proposal}
+                  from={chatName(proposal.sessionId) ?? t('memory.outside')}
+                  busy={busy !== null}
+                  canWrite={canWrite}
+                  canSkip={canMutateHost}
+                  decide={decide}
+                />
+              ))}
             </div>
           )}
 

@@ -27,8 +27,15 @@ export function signInFailedResult(
 }
 
 export class SshUnverifiedHostError extends Error {
-  constructor(readonly server: ManagedSshServer) {
-    super(`Server "${server.alias}" has no trusted host fingerprint. Verify it in Settings first.`)
+  constructor(
+    readonly server: ManagedSshServer,
+    readonly knownHostsError?: string,
+  ) {
+    super(
+      knownHostsError
+        ? `Cannot verify "${server.alias}". Cannot read SSH host keys from ${knownHostsError}.`
+        : `Server "${server.alias}" has no trusted host fingerprint. Verify it in Settings first.`,
+    )
     this.name = 'SshUnverifiedHostError'
   }
 }

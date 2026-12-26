@@ -34,6 +34,8 @@ import {
   groupPluginAllowances,
   listPluginPermissions,
   normalizeHostFolderForComparison,
+  cloneNotificationChoices,
+  isNotificationKindEnabled,
   offeredNotificationKinds,
   ownRelayKeyTail,
   ownRelayUrlProblem,
@@ -390,4 +392,39 @@ test('parseInspectedPluginPlan decodes allows and native programs and UI renders
   );
   assert.doesNotMatch(marketProto, /platform:\s*2/);
   assert.doesNotMatch(marketProto, /['"]access['"]/);
+});
+
+test('platform permissions keep domain rules, stable risk order and conservative unknowns', () => {
+  const raw = ['yuyu.jobs.submit', 'yuyu.files.pick', 'yuyu.pages', 'yuyu.library', 'yuyu.media.export',
+    'yuyu.profiles.use', 'yuyu.sessions.attach', 'yuyu.future', 'network:*.example.org', 'network:bad'];
+  assert.deepEqual(listPluginPermissions(raw).map(p => [p.raw, p.risk]), [
+    ['yuyu.pages', 'normal'], ['network:*.example.org', 'normal'],
+    ['yuyu.files.pick', 'caution'], ['yuyu.library', 'caution'], ['yuyu.media.export', 'caution'],
+    ['yuyu.jobs.submit', 'high'], ['yuyu.profiles.use', 'high'], ['yuyu.sessions.attach', 'high'],
+    ['yuyu.future', 'high'], ['network:bad', 'high'],
+  ]);
+});
+
+test('MCP review shows every command and destination without remote paths or query strings', () => {
+  const plan = parseInspectedPluginPlan({ token: 'review', contents: { name: 'files', servers: [
+    { name: 'files', type: 'stdio', runs: 'node server.js --arg\u202e' },
+    { name: 'docs', type: 'streamable-http', runs: 'https://Docs.example:8443/path?value=private' },
+    { name: 'stream', type: 'sse', runs: 'https://stream.example/feed' },
+  ] } });
+  assert.deepEqual(plan.serverTargets, [
+    { name: 'files', command: true, target: 'node server.js --arg[U+202E]' },
+    { name: 'docs', command: false, target: 'docs.example:8443' },
+    { name: 'stream', command: false, target: 'stream.example' },
+  ]);
+});
+
+test('expiry follows plan limits even when turned off, but is absent on older computers', () => {
+  const base = { muted: [], tasks: true, planLimits: true, updates: true };
+  assert.equal(offeredNotificationKinds(cloneNotificationChoices(base)).includes('subscriptionExpiry'), false);
+  for (const value of [false, true]) {
+    const copy = cloneNotificationChoices({ ...base, subscriptionExpiry: value });
+    assert.deepEqual(offeredNotificationKinds(copy).slice(-3), ['planLimits', 'subscriptionExpiry', 'updates']);
+    assert.equal(isNotificationKindEnabled(copy, 'subscriptionExpiry'), value);
+    assert.equal(isNotificationKindEnabled(copy, 'planLimits'), true);
+  }
 });

@@ -444,6 +444,44 @@ describe('bot-memory-access (#6843)', () => {
   })
 
   describe('guardBotMemoryRead and guardBotMemoryMutation', () => {
+    it('only answers complete proposals and expands before remembering', async () => {
+      const access = resolveBotMemoryAccess({
+        botId: 'bot-local',
+        homes: { 'bot-local': null },
+        isLiveBot: true,
+      })
+      const answer = vi.fn(async () => {})
+      const folds = { interceptAllow: vi.fn((allows: boolean) => allows) }
+      const remember = { decision: 'remember', folds } as const
+      const complete = { action: 'remember' as const, digest: 'version' }
+      for (const proposal of [
+        {},
+        { body: 'old' },
+        { body: 'old', action: 'remember' as const },
+        { body: 'no target', action: 'update' as const, digest: 'version' },
+        { body: 'no draft', action: 'forget' as const, digest: 'version', targetTitle: 'Original' },
+        { ...complete, body: '  ' },
+        { ...complete, body: 'part', bodyIncomplete: true },
+      ]) {
+        await guardBotMemoryMutation(access, answer, { proposal, ...remember })
+      }
+      expect(answer).not.toHaveBeenCalled()
+      expect(folds.interceptAllow).not.toHaveBeenCalled()
+      await guardBotMemoryMutation(access, answer, { proposal: {}, decision: 'skip', folds })
+      expect(answer).toHaveBeenCalledOnce()
+      answer.mockClear()
+
+      const proposal = { ...complete, body: 'one\ntwo' }
+      await guardBotMemoryMutation(access, answer, { proposal, ...remember })
+      expect(folds.interceptAllow).toHaveBeenCalledWith(true)
+      expect(answer).not.toHaveBeenCalled()
+      await guardBotMemoryMutation(access, answer, { proposal, decision: 'skip', folds })
+      expect(answer).toHaveBeenCalledOnce()
+      folds.interceptAllow.mockReturnValue(false)
+      await guardBotMemoryMutation(access, answer, { proposal, ...remember })
+      expect(answer).toHaveBeenCalledTimes(2)
+    })
+
     it('prevents reads and writes from reaching local host for offline backup and offline remote Bots', async () => {
       const backupAccess = resolveBotMemoryAccess({
         botId: 'kettu-host:host-remote-1:bot-alpha',

@@ -3817,6 +3817,263 @@ describe('a turn', () => {
 
   const turns = (): MapperEffect[] => target.effects.filter((effect) => effect.kind === 'agentTurn')
 
+  describe('what starts a Claude turn', () => {
+    const since = 1_700_000_000_000
+    const prompt = (text: string) => s.connection.prompt(sessionId, [{ type: 'text', text }])
+    const heard = { kind: 'heardElsewhere' }
+    const started = { kind: 'agentTurn', phase: 'started' }
+    const joined = { kind: 'agentTurn', phase: 'joined' }
+    const changed = { kind: 'agentTurnCause' }
+    const effects = () =>
+      target.effects.filter(
+        (e) => e.kind === 'agentTurn' || e.kind === 'agentTurnCause' || e.kind === 'heardElsewhere',
+      )
+    const command = (command_uuid: string) => ({
+      type: 'command_lifecycle',
+      state: 'started',
+      command_uuid,
+    })
+    const replay = (uuid: string, kind?: string) => ({
+      type: 'user',
+      message: { role: 'user', content: [] },
+      parent_tool_use_id: null,
+      isReplay: true,
+      uuid,
+      ...(kind ? { origin: { kind } } : {}),
+    })
+    const emit = (...frames: object[]) =>
+      s.sdk.last.emit(...frames.map((frame) => ({ ...frame, session_id: sessionId }) as SdkMessage))
+    const init = { type: 'system', subtype: 'init' }
+    const request = { type: 'stream_event', event: { type: 'message_start' } }
+    const tasks = {
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: [{ task_id: 'build', start_time: since, task_type: 'local_bash' }],
+    }
+    const ended = {
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'build',
+      status: 'completed',
+    }
+    const result = {
+      type: 'result',
+      subtype: 'success',
+      stop_reason: 'end_turn',
+      usage: {},
+      modelUsage: {},
+    }
+
+    beforeEach(() => {
+      s.sdk.script = (q, input) => {
+        q.running()
+        emit(command(input.uuid), replay(input.uuid), request)
+        q.finish()
+      }
+    })
+
+    it.each(['init', 'running', 'notification', 'stream', 'assistant'])(
+      'reports the task start when %s opens the turn',
+      async (first) => {
+        await prompt('Build')
+        const q = s.sdk.last
+        emit(tasks, ended)
+        const frames = {
+          init,
+          running: { type: 'system', subtype: 'session_state_changed', state: 'running' },
+          notification: replay('done', 'task-notification'),
+          stream: request,
+          assistant: assistant(q, 'answer', [{ type: 'text', text: 'Done' }]),
+        }
+        emit(frames[first as keyof typeof frames])
+        await settle()
+        expect(effects()).toStrictEqual([{ ...started, since }])
+        q.finish()
+        await settle()
+      },
+    )
+
+    it.each([true, false])(
+      'reports a continuation after the answer with evidence %s',
+      async (known) => {
+        s.sdk.script = (q, input) => {
+          q.running()
+          emit(command(input.uuid), request, result)
+          if (known) emit(tasks, ended)
+          emit(init, request, assistant(q, 'answer', [{ type: 'text', text: 'Done' }]))
+          q.finish()
+        }
+        await prompt('Build')
+        expect(effects()).toStrictEqual([known ? { ...joined, since } : joined])
+      },
+    )
+
+    it.each([true, false])(
+      'joins the opening cause only while it stays clear (%s)',
+      async (clear) => {
+        await prompt('Build')
+        emit(tasks, ended, init, request)
+        if (!clear) emit({ ...command('timer'), wakeup_source: 'schedule_wakeup' }, request)
+        await settle()
+        await prompt('Test')
+        expect(effects()).toStrictEqual([
+          { ...started, since },
+          clear ? { ...joined, since } : joined,
+        ])
+      },
+    )
+
+    it.each([true, false])('forgets a turn ending at idle alone (%s)', async (streamed) => {
+      await prompt('Build')
+      emit(tasks, ended, streamed ? request : init)
+      emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+      await settle()
+      expect(turns().at(-1)).toMatchObject({ phase: 'ended' })
+      emit(command('other'), init)
+      await settle()
+      expect(effects().slice(2)).toStrictEqual([heard, started])
+      s.sdk.last.finish()
+      await settle()
+    })
+
+    it('corrects an early start once before the first request', async () => {
+      await prompt('Build')
+      emit(tasks, ended, init, replay('other', 'peer'), command('other'), request)
+      await settle()
+      expect(effects()).toStrictEqual([{ ...started, since }, heard, changed])
+      await prompt('Test')
+      expect(effects()).toStrictEqual([{ ...started, since }, heard, changed, joined])
+    })
+
+    it.each([
+      { name: 'earlier continuation', starts: [since, since - 10], earliest: since - 10 },
+      { name: 'earlier opening', starts: [since, since + 10], earliest: since },
+      { name: 'unknown opening', starts: [null, since], earliest: null },
+      { name: 'unknown continuation', starts: [since, null], earliest: null },
+      { name: 'unknown middle', starts: [since, null, since - 10], earliest: null },
+    ])('reports each cause before joining the entire turn with an $name', async (example) => {
+      await prompt('Build')
+      const q = s.sdk.last
+      for (const [index, start] of example.starts.entries()) {
+        const task_id = `task-${index}`
+        if (start !== null) {
+          emit(
+            { ...tasks, tasks: [{ task_id, start_time: start, task_type: 'local_bash' }] },
+            { ...ended, task_id },
+            { ...tasks, tasks: [] },
+          )
+        }
+        if (index === 0) q.running()
+        emit(init, request, assistant(q, task_id, [{ type: 'text', text: 'Done' }]))
+        if (index < example.starts.length - 1) emit(result)
+      }
+      await settle()
+      const causes = example.starts.map((start, index) => ({
+        ...(index === 0 ? started : changed),
+        ...(start === null ? {} : { since: start }),
+      }))
+      expect(effects()).toStrictEqual(causes)
+      await prompt('Test')
+      const join = example.earliest === null ? joined : { ...joined, since: example.earliest }
+      expect(effects()).toStrictEqual([...causes, join])
+    })
+
+    it('reports a message that did not come through the app before opening an idle turn', async () => {
+      await prompt('Build')
+      emit(tasks, ended, command('other'), init, replay('other', 'peer'), request)
+      await settle()
+      expect(effects()).toStrictEqual([heard, started])
+      s.sdk.last.finish()
+      await settle()
+    })
+
+    it.each(['running', 'settling'])(
+      'reports a message that did not come through the app once while %s',
+      async (phase) => {
+        s.sdk.script = (q, input) => {
+          q.running()
+          emit(command(input.uuid), request)
+          if (phase === 'settling') emit(result)
+        }
+        const turn = prompt('Build')
+        await settle()
+        emit(replay('other', 'peer'), command('other'))
+        await settle()
+        expect(effects()).toStrictEqual([heard])
+        emit(request, assistant(s.sdk.last, 'answer', [{ type: 'text', text: 'Done' }]))
+        s.sdk.last.finish()
+        await turn
+        expect(effects()).toStrictEqual(phase === 'settling' ? [heard, joined] : [heard])
+      },
+    )
+
+    it('ignores messages in a hidden session', async () => {
+      const hidden = await s.connection.newSession('/repo', { hidden: 'titles' })
+      s.connection.register(hidden.sessionId, target)
+      s.sdk.last.emit({ ...command('other'), session_id: hidden.sessionId }, {
+        ...replay('other', 'peer'),
+        session_id: hidden.sessionId,
+      } as SdkMessage)
+      await settle()
+      expect(effects()).toStrictEqual([])
+    })
+
+    it.each(['Build', '/compact'])(
+      'recognizes the app prompt %s even after its result',
+      async (text) => {
+        await prompt(text)
+        emit(command(s.sdk.last.inputs[0]!.uuid))
+        await settle()
+        expect(effects()).toStrictEqual([])
+      },
+    )
+
+    it('recognizes a prompt sent again on a new query and forgets old tasks', async () => {
+      await prompt('Build')
+      const first = s.sdk.last
+      emit(tasks)
+      await settle()
+      first.close()
+      await settle()
+      await prompt('Build')
+      expect(s.sdk.last).not.toBe(first)
+      emit(ended, init)
+      await settle()
+      expect(effects()).toStrictEqual([started])
+      s.sdk.last.finish()
+      await settle()
+    })
+
+    it('recognizes a collected prompt', async () => {
+      await s.connection.collect(sessionId, 'Build')
+      expect(effects()).toStrictEqual([])
+    })
+
+    it.each(['now', 'between steps', 'behind calls', 'slash command'])(
+      'recognizes a message the app steers %s',
+      async (route) => {
+        s.sdk.script = (q, input) => {
+          if (q.inputs.length === 1) q.running()
+          emit(command(input.uuid), replay(input.uuid))
+        }
+        const turn = prompt('Build')
+        await settle()
+        const text = route === 'slash command' ? '/compact' : 'Test'
+        const held = route === 'behind calls'
+        const outcome = await s.connection.steer(sessionId, [{ type: 'text', text }], {
+          behindCalls: held ? { read: () => {}, unread: () => {} } : undefined,
+          betweenSteps: route === 'between steps' ? true : undefined,
+        })
+        expect(outcome).toBe(held ? 'held' : 'injected')
+        await settle()
+        expect(s.sdk.last.inputs).toHaveLength(2)
+        s.sdk.last.finish()
+        await turn
+        expect(effects()).toStrictEqual([])
+      },
+    )
+  })
+
   it('reports a turn Claude Code starts between turns, as when a background command ends', async () => {
     await s.connection.prompt(sessionId, [{ type: 'text', text: 'Build it' }])
     const query = s.sdk.last

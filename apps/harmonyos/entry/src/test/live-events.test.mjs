@@ -47,6 +47,7 @@ const EVENTS = {
   'updates.changed': { status: {} },
   'host.load': { load: { cpu: { percent: 10 }, memory: { used: 1, total: 2, state: 'plenty' } } },
   'plugins.changed': {},
+  'agent.options': { options: { agentId: 'codex', config: [] } },
   'agent.status': { status: { id: 'codex', name: 'Codex', state: 'ready' } },
   'agents.signInLink': { agentId: 'codex', url: 'https://auth.openai.com/codex/device', signInId: 's1', deviceCode: 'ABCD-1234' },
   'environment.changed': { environment: {} },
@@ -54,6 +55,7 @@ const EVENTS = {
   'providers.changed': {},
   'agentProviders.changed': { agentId: 'codex' },
   'remote.changed': { status: {} },
+  'remote.deviceJoined': { device: { id: 'a'.repeat(32), name: 'Phone' }, via: 'account' },
   'forwards.changed': { status: { enabled: false, active: [] } },
   'inbox.changed': { status: { enabled: false, items: [] } },
   'settings.changed': { settings: {} },
@@ -171,6 +173,7 @@ function storeClass() {
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
     ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator,
     currentHostStorageScope: () => 'official',
+    securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
   };
   return new Function(...Object.keys(deps), source + '\nreturn AppStore;')(...Object.values(deps));

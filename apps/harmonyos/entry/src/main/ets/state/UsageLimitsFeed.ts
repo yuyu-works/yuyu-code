@@ -507,6 +507,15 @@ export class UsageLimitsFeed {
     }
   }
 
+  /** An agent link must not resolve against the previous sign-in while a new list is on its way. */
+  async waitForAgents(hostId: string): Promise<void> {
+    const saved = this.snapshots.get(hostId);
+    if (!this.active || !saved?.host.online || !this.selected.includes(hostId)) throw new Error('offline');
+    const generation = this.generation;
+    await this.listAgents(saved);
+    if (!this.validRead(saved, generation) || saved.listFailed) throw new Error('List unavailable');
+  }
+
   private async listAgents(saved: LimitsSnapshot): Promise<void> {
     if (saved.listing) return saved.listing;
     saved.events.clear();

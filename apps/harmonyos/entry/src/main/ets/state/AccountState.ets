@@ -6,7 +6,7 @@ import { i18n } from '@kit.LocalizationKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  ACCOUNT_ORIGIN, AccountCrypto, AccountError, AccountResponse, AccountService, AccountSession,
+  ACCOUNT_ORIGIN, REPORT_PATH, AccountCrypto, AccountError, AccountResponse, AccountService, AccountSession,
   AccountTransport, AccountViewState, ClientInfo, currentCryptoPrimitives,
   encodeBase64Url, SessionRenewal, utf8Encode, YUYU_CONTACT_EMAIL, YUYU_HOST, yuyuShownName, yuyuSiteUrl,
 } from '@yuyu/kit';
@@ -54,7 +54,7 @@ class HarmonyAccountTransport implements AccountTransport {
     this.boundBinding = binding;
   }
 
-  async request(path: string, method: string, headers: Record<string, string>, body: string,
+  async request(path: string, method: string, headers: Record<string, string>, body: string | ArrayBuffer,
     quiet: boolean = false, maxAnswerBytes?: number): Promise<AccountResponse> {
     // Without a server of its own, a transport speaks to the official service only, if the active server lets it.
     const binding = this.boundBinding;
@@ -65,7 +65,12 @@ class HarmonyAccountTransport implements AccountTransport {
     if (gate !== null && !gate.isOutboundAllowed(origin + path, context)) {
       throw new AccountError('policy_blocked');
     }
+    if (typeof body !== 'string' && (binding === null || binding !== activeAccountBinding ||
+      binding.config.mode !== 'hosted' || origin !== ACCOUNT_ORIGIN || path !== REPORT_PATH || method !== 'POST')) {
+      throw new AccountError('policy_blocked');
+    }
     if (binding !== null && binding.config.mode === 'self-hosted') {
+      if (typeof body !== 'string') throw new AccountError('policy_blocked');
       if (binding.pinnedRequest === undefined) {
         throw new AccountError('certificate_changed');
       }
@@ -81,11 +86,11 @@ class HarmonyAccountTransport implements AccountTransport {
       maxRedirects: 0,
       maxLimit: maxAnswerBytes ?? 64 * 1024,
       connectTimeout: 15000,
-      readTimeout: 15000,
+      readTimeout: typeof body === 'string' ? 15000 : 120000,
     };
     // HarmonyOS @kit.NetworkKit rejects extraData: "" with error 401 ("parameter error");
     // omit extraData on empty-body POSTs such as /api/v1/relay/token.
-    if (method === 'POST' && body.length > 0) {
+    if (method === 'POST' && (typeof body !== 'string' || body.length > 0)) {
       options.extraData = body;
     }
     try {

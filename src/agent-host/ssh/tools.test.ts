@@ -840,6 +840,44 @@ describe('SshTools after the master switch goes off', () => {
   const FULL = { mode: 'full_access', tier: 'full', unattended: false, agentName: 'agy' } as const
   const ASK = { mode: 'ask', tier: 'ask', unattended: false, agentName: 'agy' } as const
 
+  it.each([SSH_REQUEST_ACCESS, SSH_EXEC])(
+    'reports the unreadable host file in the session for %s',
+    async (tool) => {
+      const server = { ...STANDARD_SERVER, signIn: 'ssh_config' } as const
+      const recordAlert = vi.fn()
+      const h = createHarness({
+        deps: {
+          recordAlert,
+          sessionMode: () => FULL,
+          vault: () => ({ ...VAULT, servers: [server] }),
+          systemTransport: {
+            home: process.cwd(),
+            knownHostsFile: process.cwd(),
+            controlDir: 'unused-controls',
+            resolve: async () => ({ stdout: 'hostname example.test\nuserknownhostsfile none' }),
+          },
+        },
+      })
+      const result = await h.tools.call(
+        tool,
+        { servers: [server.alias], reason: 'Check uptime', command: 'uptime' },
+        { sessionId: 's-blocked' } as never,
+      )
+      expect(result.isError).toBe(true)
+      expect(result.structuredContent?.error).toContain(process.cwd())
+      expect(result.structuredContent?.error).toContain('EISDIR')
+      expect(recordAlert).toHaveBeenCalledWith(
+        's-blocked',
+        expect.objectContaining({
+          alias: server.alias,
+          knownHostsError: expect.stringContaining('EISDIR'),
+        }),
+      )
+      expect(h.tools.leases.listActive()).toEqual([])
+      expect(h.execSpy).not.toHaveBeenCalled()
+    },
+  )
+
   it.each([
     ['ssh_request_access in Full access', FULL, SSH_REQUEST_ACCESS],
     ['ssh_request_access in Ask', ASK, SSH_REQUEST_ACCESS],

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { devicePreviewText } from '../main/ets/yuyu/YuyuDeviceText.ts';
+import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as sessionInfo from '../main/ets/state/SessionInfoModel.ts';
@@ -71,7 +72,7 @@ function makeParts(extra = {}) {
     usageLimitsWindows: () => [],
     ...botHelpers,
     botWorkAskedInChats,
-    devicePreviewText, hostFilesCopy, yuyuUiCopy,
+    devicePreviewText, hostFilesCopy, terminalPageText, yuyuUiCopy,
     ...teamText,
     usageLimitsText,
     $r: (name) => name,
@@ -345,7 +346,7 @@ test('OverviewPage tier headers, HostViewPage/HostsView route status, and FileEd
     sessions: [],
   };
   const hv = open(HostViewPage, { store: hvStore, hostId: 'mac', palette, strings: { language: 'zh-CN' } });
-  textOn(hv);
+  assert.ok(textOn(hv).includes('终端'));
   assert.deepEqual(findStatusDots(hv), [], 'HostViewPage must not draw status dots beside online/route labels');
 
   // 3. FileEditorPage dirty indicator

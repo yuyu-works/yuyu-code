@@ -257,16 +257,16 @@ export function computerLiveDiagnosticsLines(failure: DataLaneFailure, language:
   }
   let peerText: string;
   const peer = failure.peer;
-  if (peer.kind === 'negotiation') {
+  if (peer?.kind === 'negotiation') {
     const r = peer.localDiagnosis ?? peer.reason;
     if (r === 'symmetric_nat') peerText = zh ? '网络 NAT 类型不支持打洞' : 'Blocked by symmetric NAT';
     else if (r === 'udp_blocked') peerText = zh ? 'UDP 被当前网络拦截' : 'UDP blocked on this network';
     else if (r === 'no_stun') peerText = zh ? '未配置跨网 STUN 服务器' : 'No STUN servers available across networks';
     else if (r === 'timeout') peerText = zh ? 'P2P 建连超时' : 'Timed out';
     else peerText = zh ? 'P2P 打洞未成功' : 'ICE negotiation failed';
-  } else if (peer.kind === 'offline') {
+  } else if (peer?.kind === 'offline') {
     peerText = zh ? '控制通道未连接' : 'Control channel offline';
-  } else if (peer.kind === 'unsupported') {
+  } else if (peer?.kind === 'unsupported') {
     peerText = zh ? '电脑不支持 P2P 数据通道' : 'Computer does not support P2P';
   } else {
     peerText = zh ? 'P2P 握手失败' : 'Handshake failed';
@@ -289,9 +289,9 @@ export function computerLiveDiagnosticsLines(failure: DataLaneFailure, language:
     case 'failed': relayText = zh ? '自建中继连接失败' : 'Own relay failed'; break;
     default: relayText = zh ? '无可用自建或远程桌面中继' : 'No own or Remote Desktop relay available'; break;
   }
-  return [
-    `${ui.diagDirectLabel}: ${directText}`,
-    `${ui.diagPeerLabel}: ${peerText}`,
-    `${ui.diagRelayLabel}: ${relayText}`,
-  ];
+  const lines: string[] = [];
+  if (failure.direct) lines.push(`${ui.diagDirectLabel}: ${directText}`);
+  if (peer) lines.push(`${ui.diagPeerLabel}: ${peerText}`);
+  lines.push(`${ui.diagRelayLabel}: ${relayText}`);
+  return lines;
 }
