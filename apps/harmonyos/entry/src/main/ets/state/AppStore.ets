@@ -1839,6 +1839,8 @@ export class AppStore implements BotGrantLabelStore {
   onHostConnected: ((hostId: string) => void) | null = null;
   onSessionCardChange: ((freshHost?: string) => void) | null = null;
 
+  cardOwner: (() => number) | null = null;
+  onCardProjects: ((hostId: string) => void) | null = null;
   onCardBots: ((hostId: string) => void) | null = null;
   onCardUsage: (() => void) | null = null;
   onCardRead: ((id: string, method: string, params: Object | null) =>
@@ -3050,16 +3052,18 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   async refreshHostProjects(hostId: string): Promise<void> {
+    const owner = this.cardOwner?.();
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
     await Promise.all([
       (async (): Promise<void> => {
         try {
           const res = await client.call(client.wire.listProjects());
-          if (this.clients.get(hostId) === client && res.projects !== undefined) {
+          if (this.clients.get(hostId) === client && owner === this.cardOwner?.() && res.projects !== undefined) {
             this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
             this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
             this.saveListsToCache(hostId);
+            this.onCardProjects?.(hostId);
           }
         } catch (err) {
           if (this.isMethodUnavailable(err as Error)) {
@@ -3108,6 +3112,7 @@ export class AppStore implements BotGrantLabelStore {
       ? list.map((p: Project): Project => p.path === updated.path ? updated : p)
       : list.concat([updated]);
     this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, nextList);
+    this.onSessionCardChange?.();
     this.saveListsToCache(hostId);
   }
 
@@ -3147,6 +3152,7 @@ export class AppStore implements BotGrantLabelStore {
       await client.call(client.wire.removeProject(projectPath));
       const nextList = (this.hostProjectsByHost[hostId] ?? []).filter((p: Project): boolean => p.path !== projectPath);
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, nextList);
+      this.onSessionCardChange?.();
       this.saveListsToCache(hostId);
       return true;
     } catch {
@@ -5815,9 +5821,10 @@ export class AppStore implements BotGrantLabelStore {
       await Promise.all([
         (async (): Promise<void> => {
           try {
+            const owner = this.cardOwner?.();
             const askedAt = this.botChatsOrder.taken;
             const update = await client.call(client.wire.listBots());
-            if (this.clients.get(id) !== client || update.botList === undefined) return;
+            if (this.clients.get(id) !== client || owner !== this.cardOwner?.() || update.botList === undefined) return;
             const list = update.botList;
             if (hostBotsShowOrigamiSupport(list.bots)) {
               this.clearLegacyBotAvatarHost(id);
@@ -5881,6 +5888,7 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private async refreshHostBotMeta(hostId: string): Promise<void> {
+    const owner = this.cardOwner?.();
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
     await Promise.all([
@@ -5898,11 +5906,12 @@ export class AppStore implements BotGrantLabelStore {
       (async (): Promise<void> => {
         try {
           const res = await client.call(client.wire.listProjects());
-          if (this.clients.get(hostId) === client && res.projects !== undefined) {
+          if (this.clients.get(hostId) === client && owner === this.cardOwner?.() && res.projects !== undefined) {
             const next: Record<string, LiveProject[]> = {};
             for (const k of Object.keys(this.hostProjectsByHost)) next[k] = this.hostProjectsByHost[k];
             next[hostId] = res.projects;
             this.hostProjectsByHost = next;
+            this.onCardProjects?.(hostId);
           }
         } catch { /* ignore */ }
       })(),
@@ -10625,6 +10634,7 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (update.projects !== undefined) {
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, update.projects);
+      this.onSessionCardChange?.();
       this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
       this.saveListsToCache(hostId);
     }

@@ -1,6 +1,6 @@
 import { cardDate, cardTime, sessionCardText } from '../yuyu/YuyuSessionCardText';
 import type { SessionCardText } from '../yuyu/YuyuSessionCardText';
-import type { HomeRow, HomeSnapshot } from './HomeSnapshot';
+import type { CardChoice, CardComputer, HomeRow, HomeSnapshot, ProjectRow } from './HomeSnapshot';
 
 interface DisplayLine {
   title: string;
@@ -33,11 +33,53 @@ function botLine(row: HomeRow, words: SessionCardText): DisplayLine {
   return { title: row.title || words.bot, label, link: 'bot/' + row.id, detail: '', attention: state === 'waiting' };
 }
 
+function projectSummary(project: ProjectRow, words: SessionCardText): string {
+  return words.waiting + ' ' + project.needs.toString() + '  ' + words.running + ' ' + project.working.toString() +
+    '  ' + words.done + ' ' + project.unread.toString();
+}
+
+function showProjects(result: HomeData, data: HomeSnapshot, words: SessionCardText, single: boolean,
+  selected: string, count: number): void {
+  const projects = data.projects.filter((row: ProjectRow): boolean => !selected || row.id === selected);
+  if (!projects.length) return;
+  if (single) {
+    const project = projects[0];
+    result.link = 'project/' + project.id;
+    const title = project.title || words.project;
+    if (result.small) {
+      result.heading = title;
+      const labels = [words.waiting, words.running, words.done];
+      const counts = [project.needs, project.working, project.unread];
+      for (let i = 0; i < counts.length; i++) {
+        if (counts[i] === 0 && count < 3 && project.rows.length) continue;
+        result.rows.push({ title: labels[i], label: counts[i].toString(), detail: '', link: result.link,
+          attention: i === 0 && counts[i] > 0 });
+      }
+      result.rows = result.rows.slice(0, count);
+    } else if (project.rows.length) {
+      result.heading = title;
+      for (const row of project.rows.slice(0, count)) {
+        const label = row.state === 'waiting' ? words.waiting : row.state === 'running' ? words.running : words.done;
+        result.rows.push({ title: row.title || words.untitled, label, link: result.link, detail: '',
+          attention: row.state === 'waiting' });
+      }
+    } else {
+      result.rows.push({ title, label: projectSummary(project, words), detail: '', link: result.link,
+        attention: project.needs > 0 });
+    }
+  } else {
+    for (const project of projects.slice(0, count)) {
+      result.rows.push({ title: project.title || words.project, label: projectSummary(project, words),
+        detail: '', link: 'project/' + project.id, attention: project.needs > 0 });
+    }
+  }
+}
+
 export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, now: number,
-  dimension: number = 3, scale: number = 1): HomeData {
+  dimension: number = 3, scale: number = 1, choice: CardChoice | null = null): HomeData {
   const words = sessionCardText(zh);
   const small = dimension === 2;
-  const count = small ? 1 : Math.max(1, (dimension === 4 ? 6 : 3) - (scale > 1.15 ? 1 : 0));
+  const count = small && name !== 'Project' ? 1 : Math.max(1, (dimension === 4 ? 6 : 3) - (scale > 1.15 ? 1 : 0));
   const result: HomeData = { heading: words.overview, updated: data ? cardTime(data.updatedAt) : '',
     hint: words.noUpdates, link: 'overview', rows: [], small };
   if (name === 'Usage') {
@@ -61,9 +103,48 @@ export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, n
     result.hint = words.noPlans;
     result.link = 'usage';
   }
+  if (name === 'Bot' || name === 'Bots') {
+    result.heading = name === 'Bot' ? words.bot : words.bots;
+    result.hint = words.noBots;
+  } else if (name === 'Project' || name === 'Projects') {
+    result.heading = name === 'Project' ? words.project : words.projects;
+    result.hint = words.noProjects;
+  }
+  const selected = choice?.id ?? '';
+  if (choice) {
+    result.hint = name === 'Bot' ? words.goneBot : name === 'Project' ? words.goneProject : words.goneComputer;
+    if (!data || choice.ownerId !== data.ownerId) return result;
+    const computer = data.hosts.find((host: CardComputer): boolean => host.id === selected.split('/')[0]);
+    if (!computer) return result;
+    if (computer.offline || computer.loading) {
+      result.hint = computer.offline ? words.disconnected : words.connecting;
+      return result;
+    }
+    if (name === 'Overview') result.hint = words.noUpdates;
+  }
   if (!data) return result;
+  if (name === 'Bot' || name === 'Bots') {
+    const bots = data.bots.filter((row: HomeRow): boolean => !selected || row.id === selected);
+    for (const row of bots.slice(0, name === 'Bot' ? 1 : count)) {
+      const line = botLine(row, words);
+      if (name === 'Bot') {
+        result.link = line.link;
+        if (row.activity) {
+          result.heading = line.title;
+          line.title = row.activity;
+        }
+      }
+      result.rows.push(line);
+    }
+    return result;
+  }
+  if (name === 'Project' || name === 'Projects') {
+    showProjects(result, data, words, name === 'Project', selected, count);
+    return result;
+  }
   const plans: DisplayLine[] = [];
   for (const item of data.limits) {
+    if (selected && item.host !== selected) continue;
     if (item.reset && item.reset <= now) continue;
     const link = 'usage/' + item.host;
     if (name === 'PlanLimits' && !plans.length) result.link = link;
@@ -72,10 +153,11 @@ export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, n
   }
   if (name === 'PlanLimits') result.rows = plans.slice(0, count);
   else {
-    const waiting: DisplayLine[] = data.waiting.map((row: HomeRow): DisplayLine => ({
+    const matches = (row: HomeRow): boolean => !selected || row.id.startsWith(selected + '/');
+    const waiting: DisplayLine[] = data.waiting.filter(matches).map((row: HomeRow): DisplayLine => ({
       title: row.title || words.untitled, label: words.waiting, attention: true, link: 'session/' + row.id, detail: '',
     }));
-    const bots = data.bots.map((row: HomeRow): DisplayLine => botLine(row, words));
+    const bots = data.bots.filter(matches).map((row: HomeRow): DisplayLine => botLine(row, words));
     for (let i = 0; i < count; i++) {
       if (waiting[i]) result.rows.push(waiting[i]);
       if (bots[i]) result.rows.push(bots[i]);

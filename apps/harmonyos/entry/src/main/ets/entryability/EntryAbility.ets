@@ -589,7 +589,7 @@ export default class EntryAbility extends UIAbility {
     if (shortcut !== undefined) {
       parsed = typeof shortcut === 'string' ? parseIconShortcut(shortcut) : null;
       if (parsed === null) return;
-    } else if (!uri && (extraParams['sessionCardId'] || extraParams['homeCard'] || extraParams['params'])) {
+    } else if (!uri && (extraParams['sessionCardId'] || extraParams['homeCard'] || extraParams['formId'] || extraParams['params'])) {
       parsed = sessionCardFeed.link(extraParams);
     }
     if (parsed === null) {

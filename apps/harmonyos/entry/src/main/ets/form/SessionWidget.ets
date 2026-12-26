@@ -1,12 +1,13 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { formProvider } from '@kit.FormKit';
 import { utf8Encode } from '@yuyu/kit';
-import type { AccountViewState } from '@yuyu/kit';
+import type { AccountViewState, Project } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { notificationController } from '../state/NotificationController';
 import { securityLock } from '../state/SecurityLockStore';
+import { cardKey } from './HomeItems';
 import { SessionCardFeed, SessionCardSink } from './SessionCardFeed';
-import { formData, cardUsesChinese, snapshotPath } from './SessionCardData';
+import { formData, cardUsesChinese, snapshotPath, selection, removeSelection, writeSelection } from './SessionCardData';
 
 class Launcher implements SessionCardSink {
   filesDir: string = '';
@@ -42,7 +43,10 @@ class Launcher implements SessionCardSink {
     const forms = await formProvider.getPublishedRunningFormInfos();
     const updates: Promise<void>[] = [];
     for (const form of forms) {
-      const data = formData(form.formName, latest(form.formName), form.dimension, this.scale);
+      const name = form.formName;
+      const choice = name === 'Bot' || name === 'Project' || name === 'Overview' ?
+        selection(this.filesDir, form.formId) : null;
+      const data = formData(name, latest(name), form.dimension, this.scale, choice);
       if (data !== null) updates.push(formProvider.updateForm(form.formId, data));
     }
     const results = await Promise.allSettled(updates);
@@ -65,7 +69,8 @@ export function observeCardAccount(filesDir: string, scope: string, state: Accou
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
   const lock = securityLock.snapshot();
   const details = !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
-  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, details, freshHost, cardUsesChinese(), store.bots);
+  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, details, freshHost, cardUsesChinese(), store.bots,
+    (id: string): Project[] => store.projectsForHost(id));
 }
 
 export async function readCardUsage(store: AppStore): Promise<void> {
@@ -79,4 +84,78 @@ export async function readCardUsage(store: AppStore): Promise<void> {
       (id: string, method: string, params: Object | null): Promise<Object | null> => store.requestHost(id, method, params));
     updateSessionCard(store);
   } catch { /* The launcher may be unavailable. */ }
+}
+
+export interface CardEditor {
+  formId: string;
+  name: string;
+  owner: number;
+  selected: string;
+}
+
+// A Want can ask to open this screen. Only a user tap, checked against the current live
+// list and an installed editable form, can change a selection.
+export async function cardEditor(formId: string, owner: number): Promise<CardEditor | null> {
+  if (!/^[0-9]{1,20}$/.test(formId)) return null;
+  try {
+    const forms = await formProvider.getPublishedRunningFormInfos();
+    if (!sessionCardFeed.belongsTo(owner) || securityLock.snapshot().locked) return null;
+    for (const form of forms) {
+      const name = form.formName;
+      if (form.formId === formId && (name === 'Bot' || name === 'Project' || name === 'Overview')) {
+        const choice = selection(launcher.filesDir, formId);
+        return { formId, name, owner, selected: choice?.id ?? '' };
+      }
+    }
+  } catch { /* A missing form cannot be edited. */ }
+  return null;
+}
+
+export async function chooseCard(editor: CardEditor, id: string): Promise<boolean> {
+  const current = await cardEditor(editor.formId, editor.owner);
+  if (current === null || current.name !== editor.name || !sessionCardFeed.belongsTo(editor.owner) ||
+    securityLock.snapshot().locked) return false;
+  const snapshot = sessionCardFeed.current(editor.name);
+  if (!id) {
+    if (!removeSelection(launcher.filesDir, editor.formId)) return false;
+  } else {
+    if (!snapshot) return false;
+    const exists = editor.name === 'Bot' ? snapshot.bots.some(row => row.id === id) :
+      editor.name === 'Project' ? snapshot.projects.some(row => row.id === id) : snapshot.hosts.some(row => row.id === id);
+    if (!exists || !writeSelection(launcher.filesDir, editor.formId, { id, ownerId: snapshot.ownerId })) return false;
+  }
+  sessionCardFeed.refreshSelection();
+  return true;
+}
+
+export interface CardOption {
+  id: string;
+  title: string;
+  computer: string;
+}
+
+// In the unlocked application, resolve the names again. Hidden launcher labels stay hidden on disk.
+export function cardOptions(store: AppStore, editor: CardEditor): CardOption[] {
+  const options: CardOption[] = [];
+  const snapshot = sessionCardFeed.current(editor.name);
+  if (!snapshot || !sessionCardFeed.belongsTo(editor.owner)) return options;
+  for (const host of store.sessionCardHosts()) {
+    const computer = snapshot.hosts.find(row => row.id === host.id);
+    if (!computer) continue;
+    if (editor.name === 'Overview') {
+      options.push({ id: host.id, title: host.name, computer: '' });
+    } else if (editor.name === 'Bot') {
+      for (const bot of store.bots) {
+        const id = host.id + '/' + bot.id;
+        if (bot.hostId !== host.id || !snapshot.bots.some(row => row.id === id)) continue;
+        options.push({ id, title: bot.name, computer: host.name });
+      }
+    } else {
+      for (const folder of store.projectsForHost(host.id)) {
+        const id = host.id + '/' + cardKey(folder.path);
+        if (snapshot.projects.some(row => row.id === id)) options.push({ id, title: folder.name, computer: host.name });
+      }
+    }
+  }
+  return options;
 }

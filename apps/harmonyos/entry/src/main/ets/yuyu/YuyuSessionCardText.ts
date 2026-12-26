@@ -23,6 +23,23 @@ export interface SessionCardText {
   bot: string;
   done: string;
   paused: string;
+  bots: string;
+  project: string;
+  projects: string;
+  noBots: string;
+  noProjects: string;
+  goneBot: string;
+  goneProject: string;
+  goneComputer: string;
+  disconnected: string;
+  connecting: string;
+  automatic: string;
+  all: string;
+  cancel: string;
+  chooseBot: string;
+  chooseProject: string;
+  chooseComputer: string;
+  saveFailed: string;
   waiting: string;
   running: string;
   idle: string;
@@ -33,6 +50,11 @@ const english: SessionCardText = {
   unavailable: 'This item is no longer available.', plans: 'Plan limits', usage: 'Usage', overview: 'Overview',
   noPlans: 'No limits yet', noUsage: 'No usage yet', noUpdates: 'Nothing needs you',
   tokens: 'tokens', fortnight: '14 days', resets: 'Resets', plan: 'Plan', bot: 'Bot', done: 'Done', paused: 'Paused',
+  bots: 'Bots', project: 'Project', projects: 'Projects', noBots: 'No Bots yet', noProjects: 'No projects yet',
+  goneBot: 'Bot unavailable. Long press to choose again.', goneProject: 'Project unavailable. Long press to choose again.',
+  goneComputer: 'Computer unavailable. Long press to choose again.', disconnected: 'Computer offline',
+  connecting: 'Connecting…', automatic: 'Automatic', all: 'All computers', cancel: 'Cancel', chooseBot: 'Choose a Bot',
+  chooseProject: 'Choose a project', chooseComputer: 'Choose a computer', saveFailed: 'Could not update the widget.',
   heading: 'Sessions', untitled: 'Session', empty: 'No sessions yet', offline: 'Computers offline',
   noHosts: 'No computers paired', open: 'Open Yuyu Code to see sessions',
   missing: 'This session is no longer available.',
@@ -43,7 +65,11 @@ const english: SessionCardText = {
 const chinese: SessionCardText = {
   unavailable: '找不到这一项了。', plans: '套餐限额', usage: '用量', overview: '总览',
   noPlans: '还没有套餐限额', noUsage: '还没有用量', noUpdates: '暂时没有待处理的事',
-  tokens: '词元', fortnight: '近两周', resets: '重置', plan: '套餐', bot: 'Bot', done: '待查看', paused: '已暂停',
+  tokens: 'token', fortnight: '近两周', resets: '重置', plan: '套餐', bot: 'Bot', done: '待查看', paused: '已暂停',
+  bots: '几个 Bot', project: '项目', projects: '几个项目', noBots: '还没有 Bot', noProjects: '还没有项目',
+  goneBot: '这个 Bot 不在了，长按重选', goneProject: '这个项目不在了，长按重选', goneComputer: '这台电脑不在了，长按重选',
+  disconnected: '电脑没连上', connecting: '正在连接…', automatic: '自动选择', all: '所有电脑', cancel: '取消',
+  chooseBot: '选择 Bot', chooseProject: '选择项目', chooseComputer: '选择电脑', saveFailed: '未能更新卡片。',
   heading: '会话', untitled: '会话', empty: '还没有会话', offline: '电脑已离线',
   noHosts: '还没有配对的电脑', open: '打开鱼鱼 Code 查看会话',
   missing: '找不到这个会话，可能已被删除。', reconnect: '电脑已离线，请在重新连接后打开会话。',
