@@ -5471,7 +5471,7 @@ export class ConfigSyncManager {
         ) {
           continue
         }
-        if (entry.pendingApply && !wasUninstalled(entry.record, local.exported)) {
+        if (entry.pendingApply && !pluginIds.uninstalledAlias(entry, local.exported)) {
           // Hold the conflict even while the clear is being written. Only the
           // local choice needs proof of deletion. A first import still retries.
           if (

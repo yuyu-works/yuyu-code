@@ -1,6 +1,7 @@
 import { encodeSyncItemId } from '@shared/config-sync'
 import { sanitizeUrlSecrets } from '@shared/left-out-values'
 import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
+import { wasUninstalled } from './deletions'
 import type { SyncRunResult } from './manager'
 import { computeSyncChecksum, type CollectionItemRecord } from './merge'
 import { clearPendingApply, type PendingApply } from './pending-apply'
@@ -107,6 +108,11 @@ export function otherPluginEntry(id: string, items: Tracked): boolean {
       record.itemId !== id &&
       canonicalPluginId(record.itemId) === canonical,
   )
+}
+
+/** An old uninstall does not cancel a later download that has yet to succeed. */
+export function uninstalledAlias(entry: PluginEntry, local: ExportedSyncItems): boolean {
+  return entry.pendingApplyReason === 'not_visible' && wasUninstalled(entry.record, local)
 }
 
 /**
