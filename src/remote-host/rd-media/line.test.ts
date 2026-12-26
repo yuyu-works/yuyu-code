@@ -81,13 +81,14 @@ function direction(path: Path, seed: number, now: () => number) {
   return { send, next: () => queue[0]?.at ?? Infinity, take: () => queue.shift()!.packet }
 }
 
-function simulate(path: Path, seed: number) {
+function simulate(path: Path, seed: number, limits?: { bps: number; fps: number }) {
   let time = START
   const now = () => time
   const out = direction(path, seed * 31 + 1, now)
   const back = direction(path, seed * 31 + 2, now)
   const draw = random(seed)
   const sender = new MediaSender({ now, random: random(seed), send: out.send })
+  if (limits) sender.setLimits(limits)
   let bytes = 0
   let gap = 0
   let last = FROM
@@ -152,6 +153,7 @@ function simulate(path: Path, seed: number) {
     }
   }
   return {
+    fps: (delays.length * 1000) / (CUT - FROM),
     mbps: (bytes * 8) / (CUT - FROM) / 1000,
     delay: delays.sort((a, b) => a - b)[Math.floor(delays.length / 2)] ?? Infinity,
     gap: Math.max(gap, CUT - last),
@@ -194,3 +196,21 @@ for (const path of scenarios) {
     for (const result of results) expect(result.fresh).toBeLessThan(1000)
   })
 }
+
+it('raises the frame rate on a wide path without increasing delay or the longest gap', () => {
+  const run = (fps: number) => {
+    const rows = [1, 2, 3].map((seed) =>
+      simulate({ mbps: 30, loss: 3 }, seed, { bps: 12_000_000, fps }),
+    )
+    const median = (key: keyof (typeof rows)[number]) =>
+      rows.map((row) => row[key]).sort((a, b) => a - b)[1]
+    return { fps: median('fps'), delay: median('delay'), gap: median('gap'), mbps: median('mbps') }
+  }
+  const standard = run(30)
+  const fast = run(60)
+  console.info('Frame rate comparison', { standard, fast })
+  expect(fast.fps).toBeGreaterThan(55)
+  expect(fast.mbps).toBeGreaterThan(10)
+  expect(fast.delay).toBeLessThanOrEqual(standard.delay)
+  expect(fast.gap).toBeLessThanOrEqual(standard.gap)
+})

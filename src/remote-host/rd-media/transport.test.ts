@@ -1,17 +1,17 @@
 import { expect, it } from 'vitest'
-import { encodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
+import { encodeRemoteDesktopVideoFrame, frameKindToByte } from '@shared/remote-desktop'
 import { decodeFeedback, encodeFeedback, type Feedback, WHOLE } from './feedback'
 import { decodeShard, encodeShard, MAX_FRAME, MTU, PING } from './packet'
 import { MediaReceiver } from './receiver'
 import { MediaSender } from './sender'
 
-function video(bytes: number, key = true) {
+function video(bytes: number, key = true, seq = 2) {
   return encodeRemoteDesktopVideoFrame({
     kind: key ? 'key' : 'delta',
     displayIndex: 0,
     cursorIncluded: false,
     hardwareEncoded: true,
-    seq: 2,
+    seq,
     timestampUs: 123,
     width: 640,
     height: 480,
@@ -237,7 +237,9 @@ it('keeps the repair queue bounded when a peer repeats a whole-frame request', (
   for (let i = 0; i < 20; i++) {
     sender.receive(encodeFeedback({ ...reports[0], sequence: i, requests: [[1, WHOLE, 0]] }))
   }
-  const resent = advance(990)
+  const sent = advance(990)
+  const resent = sent.filter((packet) => packet[0] !== PING)
+  expect(sent.slice(256)).toEqual([Uint8Array.of(PING), Uint8Array.of(PING)])
   expect(resent).toHaveLength(256)
   expect(resent.every((packet) => decodeShard(packet)?.resent)).toBe(true)
 })
@@ -259,4 +261,88 @@ it('reports every 40 ms without requiring matching clock origins', () => {
   expect(reports[0].delay).toBeLessThan(0)
   expect(reports[1].echo).toBeNull()
   expect(reports[2].samples[0].count).toBe(1)
+})
+
+it('carries a config and its key as one recoverable picture and rejects other pairs', () => {
+  const { sender, receiver, shown, advance } = pair()
+  const config = video(64)
+  config[1] = frameKindToByte('config')
+  const key = video(3000)
+  const bytes = Buffer.concat([config, key])
+  for (const invalid of [
+    config,
+    Buffer.concat([config, video(64, false)]),
+    Buffer.concat([key, key]),
+    bytes.subarray(0, -1),
+  ]) {
+    expect(sender.enqueue(invalid, 0)).toBe(false)
+  }
+  expect(sender.enqueue(bytes, 0)).toBe(true)
+  for (const packet of advance(45).slice(1)) receiver.receive(packet)
+  expect(shown).toEqual([new Uint8Array(bytes)])
+})
+
+it('accepts two late deltas beyond the ready threshold before enforcing the hard limit', () => {
+  const { sender } = pair()
+  sender.enqueue(video(32_000), 0)
+  expect(sender.target.ready).toBe(false)
+  for (let i = 0; i < 2; i++) expect(sender.enqueue(video(12_000, false), 0)).toBe(true)
+  expect(sender.target.key).toBe(false)
+  expect(sender.enqueue(video(60_000, false), 0)).toBe(true)
+  expect(sender.enqueue(video(500, false), 0)).toBe(false)
+  expect(sender.target.key).toBe(true)
+})
+
+it('replaces an in-flight key with a newer key even across sequence wrap', () => {
+  const { sender, receiver, shown, advance, now } = pair()
+  sender.enqueue(video(100_000, true, 0xffffffff), 0)
+  const stale = advance(6)
+  const fresh = video(4000, true, 0)
+  expect(sender.enqueue(fresh, now())).toBe(true)
+  const delta = video(2000, false, 1)
+  expect(sender.enqueue(delta, now())).toBe(true)
+  for (const packet of [...advance(45), ...stale]) receiver.receive(packet)
+  expect(shown).toEqual([fresh, delta])
+})
+
+it('updates encoder limits in place and immediately respects lower caps', () => {
+  const { sender } = pair()
+  sender.setLimits({ bps: 1_500_000, fps: 15 })
+  expect(sender.target).toMatchObject({ bps: 1_500_000, fps: 15 })
+  sender.setLimits({ bps: 24_000_000, fps: 60 })
+  expect(sender.target.bps).toBeGreaterThan(1_500_000)
+  expect(sender.target.fps).toBeLessThanOrEqual(30)
+})
+
+it('pings after 250 ms of inactivity even with feedback flowing', () => {
+  const { sender, receiver, reports, advance } = pair()
+  receiver.tick()
+  sender.receive(encodeFeedback(reports[0]))
+  expect(advance(249)).toEqual([])
+  expect(advance(3)).toEqual([Uint8Array.of(PING)])
+  sender.enqueue(video(500), 0)
+  expect(advance(249).every((p) => decodeShard(p))).toBe(true)
+  expect(advance(6)).toEqual([Uint8Array.of(PING)])
+})
+
+it('tracks peer activity separately from undelivered pictures through key requests', () => {
+  const { sender, receiver, advance, now } = pair()
+  expect(receiver.waitingSince).toBeNull()
+  expect(receiver.lastReceived).toBeNull()
+  sender.enqueue(video(6000), 0)
+  const [first] = advance(60)
+  receiver.receive(first)
+  const since = now()
+  expect(receiver.waitingSince).toBe(since)
+  advance(700)
+  receiver.tick()
+  receiver.receive(Uint8Array.of(PING))
+  expect(receiver.lastReceived).toBe(now())
+  advance(15)
+  receiver.receive(Uint8Array.of(0))
+  expect(receiver.lastReceived).toBe(now() - 15)
+  expect(receiver.waitingSince).toBe(since)
+  sender.enqueue(video(500), now())
+  advance(30).forEach((p) => receiver.receive(p))
+  expect(receiver.waitingSince).toBeNull()
 })

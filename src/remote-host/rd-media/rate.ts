@@ -3,7 +3,12 @@ import { BLOCK, MAX_RTT, MTU, PAYLOAD } from './packet'
 import { Protection } from './protection'
 
 const FLOOR = 150_000
-const CEILING = 8_000_000
+export interface MediaLimits {
+  bps: number
+  fps: number
+}
+
+const FAST_BPS = 8_000_000
 const USE = 0.9
 const PROBE_INTERVAL = 6
 
@@ -26,6 +31,7 @@ export class MediaRate {
   bps = 2_500_000
   rtt = 0
   readonly protection = new Protection()
+  private limits: MediaLimits = { bps: 8_000_000, fps: 30 }
   private width = 3_250_000
   private resendShare = 0
   private starting = true
@@ -48,12 +54,18 @@ export class MediaRate {
     this.current = this.open(1, now)
   }
 
+  setLimits(limits: MediaLimits): void {
+    this.limits = limits
+    this.retarget()
+  }
+
   get fps(): number {
-    return this.bps > 2_500_000 ? 30 : this.bps > 1_200_000 ? 24 : 15
+    if (this.limits.fps >= 60 && this.bps >= FAST_BPS && !this.draining) return 60
+    return Math.min(this.limits.fps, this.bps > 2_500_000 ? 30 : this.bps > 1_200_000 ? 24 : 15)
   }
 
   get spare(): boolean {
-    return this.bps >= CEILING * 0.95
+    return this.bps >= this.limits.bps * 0.95
   }
 
   get segment(): number {
@@ -79,13 +91,13 @@ export class MediaRate {
   }
 
   private get maximum(): number {
-    return (CEILING * this.overhead * 1.25) / USE
+    return (this.limits.bps * this.overhead * 1.25) / USE
   }
 
   private retarget(): void {
     this.width = Math.max(FLOOR, Math.min(this.maximum, this.width))
     const usable = this.width * (this.draining ? 0.7 : USE)
-    this.bps = Math.max(FLOOR, Math.min(CEILING, usable / this.overhead))
+    this.bps = Math.max(FLOOR, Math.min(this.limits.bps, usable / this.overhead))
   }
 
   private open(serial: number, start: number): Segment {

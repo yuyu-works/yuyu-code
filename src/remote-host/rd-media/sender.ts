@@ -1,4 +1,3 @@
-import { decodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
 import { decodeFeedback, WHOLE, type Feedback } from './feedback'
 import {
   blockStart,
@@ -12,7 +11,8 @@ import {
   validTime,
 } from './packet'
 import { parityShard } from './parity'
-import { MediaRate } from './rate'
+import { decodePicture } from './picture'
+import { MediaRate, type MediaLimits } from './rate'
 
 const MAX_HISTORY = 90
 const MAX_BYTES = 12 * 1024 * 1024
@@ -60,25 +60,35 @@ export class MediaSender {
   private keySent = -Infinity
   private heard: number
   private silent = false
-  private pingAt = -Infinity
+  private lastSent: number
+  private keySeq = 0
   private ticked: number
   private budget = 0
 
   constructor(io: MediaIO & { random: () => number }) {
     this.io = io
-    this.heard = this.ticked = io.now()
+    this.lastSent = this.heard = this.ticked = io.now()
     this.rate = new MediaRate(this.ticked)
     this.sequence = (io.random() * 2 ** 32) >>> 0
+  }
+
+  setLimits(limits: MediaLimits): void {
+    this.rate.setLimits(limits)
+  }
+
+  get lastReceived(): number | null {
+    return this.lastReport === undefined ? null : this.heard
+  }
+
+  get queuedMs(): number {
+    return ((this.queue.length + this.retries.length) * MTU * 1000) / this.rate.bytesPerSecond
   }
 
   // Consult before encoding. Dropping a delta after encoding would break
   // the next frame's reference chain.
   get target() {
-    const waiting = (this.queue.length + this.retries.length) * MTU
     return {
-      ready:
-        !this.silent &&
-        (this.keyWanted ? this.keySent !== Infinity : waiting <= this.rate.bytesPerSecond * 0.06),
+      ready: !this.silent && (this.keyWanted ? this.keySent !== Infinity : this.queuedMs <= 60),
       key: this.keyWanted,
       bps: this.rate.bps,
       fps: this.rate.fps,
@@ -96,16 +106,18 @@ export class MediaSender {
   enqueue(bytes: Uint8Array, captured: number): boolean {
     if (this.silent || !validTime(captured) || captured > this.io.now() || bytes.length > MAX_FRAME)
       return false
-    const video = decodeRemoteDesktopVideoFrame(bytes)
+    const video = decodePicture(bytes)?.frame
     if (!video) return false
     const key = video.kind === 'key' || video.kind === 'jpeg'
-    if (!key && !this.target.ready) {
+    // Capture can be a couple of frames ahead of a pause command.
+    if (!key && this.queuedMs >= 250) {
       this.keyWanted = true
       return false
     }
     if (!key && this.keyWanted) return false
     if (key) {
-      if (this.keySent === Infinity) return false
+      if (this.keySent === Infinity && !newer(video.seq, this.keySeq)) return false
+      this.keySeq = video.seq
       this.clear()
       this.keyWanted = false
       this.keySent = Infinity
@@ -157,13 +169,11 @@ export class MediaSender {
       this.silent = true
       this.clear()
     }
-    if (this.silent) {
-      if (now - this.pingAt >= 100) {
-        this.pingAt = now
-        this.io.send(Uint8Array.of(PING))
-      }
-      return
+    if (now - this.lastSent >= 250 && !this.queue.length && !this.retries.length) {
+      this.lastSent = now
+      this.io.send(Uint8Array.of(PING))
     }
+    if (this.silent) return
     this.rate.tick(now)
     const pace = this.rate.bytesPerSecond
     this.budget = Math.min(this.budget + (pace * elapsed) / 1000, Math.max(3 * MTU, pace * 0.008))
@@ -206,6 +216,7 @@ export class MediaSender {
         this.keySent = now
       this.budget -= packet.length
       this.rate.sent(packet.length, !!retry)
+      this.lastSent = now
       this.io.send(packet)
     }
   }

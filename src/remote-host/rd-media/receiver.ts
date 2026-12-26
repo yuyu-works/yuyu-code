@@ -1,8 +1,8 @@
-import { decodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
 import { Accounting } from './accounting'
 import { encodeFeedback, MAX_REQUESTS, WHOLE, type Feedback } from './feedback'
 import { blockStart, decodeShard, layout, newer, PING } from './packet'
 import { repair } from './parity'
+import { decodePicture } from './picture'
 import type { MediaIO } from './sender'
 
 const WINDOW = 64
@@ -42,7 +42,7 @@ function assemble(frame: Frame): Uint8Array | null {
       out.set(group.shards.get(i)!.subarray(0, frame.bytes - offset), offset)
     }
   }
-  const video = decodeRemoteDesktopVideoFrame(out)
+  const video = decodePicture(out)?.frame
   if (!video || frame.key !== (video.kind === 'key' || video.kind === 'jpeg')) return null
   return out
 }
@@ -60,19 +60,34 @@ export class MediaReceiver {
   private rtt = 100
   private repeat: Feedback['requests'] = []
   private lastReport = -Infinity
+  private heard: number | null = null
+  private waiting: number | null = null
+
+  get lastReceived(): number | null {
+    return this.heard
+  }
+
+  get waitingSince(): number | null {
+    return this.waiting
+  }
 
   constructor(io: MediaIO & { show: (bytes: Uint8Array, captured: number) => void }) {
     this.io = io
   }
 
   receive(packet: Uint8Array): void {
-    if (packet.length === 1 && packet[0] === PING) return
-    const s = decodeShard(packet)
     const now = this.io.now()
+    if (packet.length === 1 && packet[0] === PING) {
+      this.heard = now
+      return
+    }
+    const s = decodeShard(packet)
     if (!s || !this.accounting.record(s, now)) return
+    this.heard = now
     if (s.rtt) this.rtt = s.rtt
     const id = s.frame
     if (id !== this.next && !newer(id, this.next)) return
+    this.waiting ??= now
     if (this.needKey !== null && !s.key) return
     const distance = (id - this.next) >>> 0
     if (
@@ -159,6 +174,7 @@ export class MediaReceiver {
     while (frame?.complete) {
       this.remove(frame)
       this.next = (this.next + 1) >>> 0
+      this.waiting = this.frames.size ? this.io.now() : null
       this.io.show(frame.complete, frame.captured)
       frame = this.frames.get(this.next)
     }
