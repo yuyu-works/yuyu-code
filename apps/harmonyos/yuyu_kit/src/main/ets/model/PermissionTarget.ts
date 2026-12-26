@@ -318,6 +318,60 @@ function pathsOf(permission: PermissionRequest, input: Record<string, unknown> |
   return out;
 }
 
+const FILE_ARGUMENTS = new Set<string>([
+  'path', 'file_path', 'filepath', 'notebook_path', 'notebookpath', 'absolute_path', 'absolutepath',
+  'target_file', 'targetfile', 'target_path', 'targetpath', 'filename', 'file_name', 'paths', 'files', 'targets',
+]);
+
+interface FileArgument {
+  value: Object | null;
+  namesFiles: boolean;
+  changes: boolean;
+}
+
+/** A diff only accounts for the files it names. Walk nested tool arguments without using the call stack. */
+function hasUnlistedFilePaths(raw: string, paths: string[], folder?: string): boolean {
+  if (!raw.trim()) return false;
+  let root: Object | null;
+  try {
+    root = JSON.parse(raw);
+  } catch {
+    return /^[\s]*[\[{]/.test(raw);
+  }
+  const windows = /^[a-z]:[\\/]|^\\\\/i.test(folder ?? '') || paths.some((p: string): boolean => p.includes('\\'));
+  const normalize = (path: string): string => {
+    const clean = path.trim().replace(/^\/private\//, '/');
+    return (windows ? clean.replace(/\\/g, '/').toLowerCase() : clean).replace(/^(\.\/)+/, '');
+  };
+  const base = normalize(folder ?? '');
+  const known = new Set<string>(paths.map(normalize));
+  const unlisted = (path: string): boolean => {
+    const name = normalize(path);
+    return name.length > 0 && !known.has(name) && !known.has(relativePath(name, base));
+  };
+  const pending: FileArgument[] = [{ value: root, namesFiles: true, changes: false }];
+  while (pending.length > 0) {
+    const arg = pending.pop()!;
+    const value = arg.value;
+    if (typeof value === 'string') {
+      if (arg.namesFiles && unlisted(value)) return true;
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        pending.push({ value: item, namesFiles: arg.namesFiles, changes: false });
+      }
+    } else if (value !== null && typeof value === 'object') {
+      for (const pair of Object.entries(value as Record<string, Object | null>)) {
+        const key = pair[0];
+        if ((arg.changes || /[\\/]/.test(key)) && unlisted(key)) return true;
+        const lower = key.toLowerCase();
+        pending.push({ value: pair[1], namesFiles: !arg.changes && FILE_ARGUMENTS.has(lower),
+          changes: !arg.changes && lower === 'changes' });
+      }
+    }
+  }
+  return false;
+}
+
 function targetOf(
   permission: PermissionRequest,
   kind: PermissionTargetKind,
@@ -362,11 +416,11 @@ export function permissionTarget(permission: PermissionRequest, folder?: string)
     case 'read': {
       const onlyPathInput = input !== null &&
         Object.keys(input).every((key: string): boolean => isPathOnlyEntry(key, input[key]));
-      const paths = pathsOf(permission, input, folder, onlyPathInput && permissionDiffs(permission).length === 0);
-      const more = permissionDiffs(permission).length === 0 && (
-        (input !== null && !onlyPathInput) ||
-        (input === null && raw.trim().length > 0)
-      );
+      const hasDiff = permissionDiffs(permission).length > 0;
+      const paths = pathsOf(permission, input, folder, onlyPathInput && !hasDiff);
+      const more = hasDiff
+        ? hasUnlistedFilePaths(raw, paths, folder)
+        : (input !== null ? !onlyPathInput : raw.trim().length > 0);
       return targetOf(permission, 'path', paths.join('\n'), (paths.length === 0 && !onlyPathInput) || more ? raw : '');
     }
     case 'fetch': {

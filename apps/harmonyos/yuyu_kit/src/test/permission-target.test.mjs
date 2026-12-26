@@ -242,15 +242,44 @@ test('an Edit bot_work_request keeps rawInput with new_string as detail and bloc
     id: 'e-edit', kind: 'permission', createdAt: 1, permission: { ...entry.permission, risk: 'safe' },
   })), false);
 
-  // An edit request that already carries diffs does not duplicate rawInput into detail.
+  // The input names a different file from the one in the diff.
   const withDiff = permissionOf({
     toolKind: 'edit', title: 'Edit', rawInput: payload,
     locations: [{ path: '/repo/app/a.ts' }],
     content: [{ type: 'diff', path: '/repo/app/a.ts', oldText: 'a', newText: 'b' }],
   });
-  assert.equal(permissionTarget(withDiff, FOLDER).detail, '');
-  assert.equal(permissionFitsLine(withDiff, FOLDER), true);
-  assert.equal(permissionNotice(withDiff, FOLDER, false).allowOnce, true);
+  assert.equal(permissionTarget(withDiff, FOLDER).detail, payload);
+  assert.equal(permissionFitsLine(withDiff, FOLDER), false);
+  assert.equal(permissionNotice(withDiff, FOLDER, false).allowOnce, false);
+});
+
+test('diffs expose extra file paths at any depth without repeating ordinary edit input', () => {
+  const edit = (rawInput) => permissionOf({
+    toolKind: 'edit', title: 'Edit', rawInput,
+    content: [{ type: 'diff', path: '/repo/app/a.ts', oldText: 'a', newText: 'b' }],
+  });
+  for (const extra of [
+    { edits: [{ data: { files: [{ targetPath: 'b.ts' }] } }] },
+    { body: { changes: { 'b.ts': {} } } },
+    { changes: { 'a.ts': { fileName: 'b.ts' } } },
+    { nested: { 'src/b.ts': {} } },
+    { targets: ['a.ts', ['b.ts']] },
+    { paths: ['/repo/app/A.ts'] },
+    ['a.ts', 'b.ts'],
+  ]) {
+    const raw = JSON.stringify(extra);
+    const request = edit(raw);
+    assert.equal(permissionTarget(request, FOLDER).detail, raw, raw);
+    assert.equal(permissionFitsLine(request, FOLDER), false);
+    assert.equal(permissionNotice(request, FOLDER, false).allowOnce, false);
+  }
+  const normal = edit(JSON.stringify({
+    file_path: '/repo/app/a.ts', old_string: 'a', new_string: 'b',
+    edits: [{ targetFile: './a.ts' }], changes: { 'a.ts': {} },
+  }));
+  assert.equal(permissionTarget(normal, FOLDER).detail, '');
+  assert.equal(permissionFitsLine(normal, FOLDER), true);
+  assert.equal(permissionNotice(normal, FOLDER, false).allowOnce, true);
 });
 
 test('a Bot\'s work request carries the command as well', () => {
