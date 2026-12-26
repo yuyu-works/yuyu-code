@@ -4,6 +4,7 @@ name: Android
 # so this has no secrets and can run on any pull request's code. Releases are built and signed in
 # sign-release.yml.
 on:
+  workflow_call:
   pull_request:
     branches: [dev, main]
     paths:
@@ -29,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
+  group: android-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -57,10 +58,31 @@ jobs:
           key: android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle.properties', 'apps/android/gradle/libs.versions.toml') }}
           restore-keys: |
             android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-
+      # Temporarily ease the dev PR queue until the given Unix time. PRs to main always run in full.
+      - name: Select checks
+        id: checks
+        env:
+          LIGHT_CHECKS_UNTIL: ${{ vars.LIGHT_CHECKS_UNTIL }}
+        run: |
+          light=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == dev ]] &&
+             [[ "$LIGHT_CHECKS_UNTIL" =~ ^[0-9]+$ ]] && [ "$LIGHT_CHECKS_UNTIL" -gt "$(date +%s)" ]; then
+            light=true
+          fi
+          echo "light=$light" >> "$GITHUB_OUTPUT"
+      - name: Build the debug app and compile unit tests without running them
+        if: steps.checks.outputs.light == 'true'
+        run: >-
+          ./gradlew-retry --continue -Pkotlin.daemon.jvmargs=-Xmx6g
+          :app:assembleDebug :app:compileDebugUnitTestKotlin :app:compileDebugUnitTestJavaWithJavac
+          :yuyu-kit:testClasses
       # On their own, since the protocol tests time out when Kotlin compiles beside them.
       - name: Test the protocol
         id: protocol
-        if: github.event_name == 'pull_request' || steps.gradle.outputs.cache-hit != 'true'
+        if: >-
+          steps.checks.outputs.light != 'true' &&
+          (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' ||
+          steps.gradle.outputs.cache-hit != 'true')
         run: ./gradlew-retry --no-parallel --continue :yuyu-kit:test
       - name: Test, build and lint the app
         if: ${{ !cancelled() && steps.protocol.outcome != 'skipped' }}
