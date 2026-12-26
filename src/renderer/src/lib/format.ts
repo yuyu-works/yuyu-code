@@ -647,6 +647,7 @@ export function fileUrlPath(uri: string, platform: string): string | null {
 /** A path relative to the project when it is inside it; another host's as that host writes it. */
 export function relativePath(path: string, projectPath: string): string {
   const root = hostPath(projectPath).replace(/[\\/]+$/, '')
+  if (!root || /^[a-zA-Z]:$/.test(root)) return path
   if (path === root) return basename(path)
   if (path.startsWith(root + '/') || path.startsWith(root + '\\'))
     return path.slice(root.length + 1)

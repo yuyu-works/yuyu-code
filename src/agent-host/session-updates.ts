@@ -2,6 +2,7 @@
 // acts on. Every protocol's mapper produces these, and the helpers here hold for each of them.
 
 import type { PlanLimit } from '@shared/agent-host'
+import { isCommandDirectory, storedCommand } from '@shared/command-input'
 import type { Platform } from '@shared/platform'
 import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
 import type { SwarmMemberInfo } from '@shared/swarm'
@@ -19,6 +20,7 @@ import {
   type ToolKind,
 } from '@shared/thread'
 import type { PromptResult } from './connection'
+import { samePath } from './paths'
 
 const TASK_NOTIFICATION = /^\s*<(?:background-)?task-notification[\s>]/
 
@@ -79,6 +81,8 @@ export function newTurnScope(): TurnScope {
 
 export interface MapperContext {
   readonly thread: ThreadState
+  /** The agent's working folder, which can be a worktree outside the sidebar project. */
+  readonly cwd?: string
   /** True while `session/load` replays history into the thread. */
   readonly replaying: boolean
   /** The user stopped the turn and the agent has not answered its prompt yet. */
@@ -536,6 +540,59 @@ export function toLf(text: string): string {
 
 const RAW_INPUT_LIMIT = 64 * 1024
 
+const COMMAND_METADATA =
+  /^(?:description|commanddescription|toolsummary|toolaction|timeout(?:ms|s|seconds|milliseconds)?|waitmsbeforeasync|notificationtimeout(?:seconds)?|isdaemon|isbackground|background|runinbackground)$/
+
+/** Preserve the original call when its shell text alone would omit execution arguments. */
+export function commandInputOf(
+  raw: unknown,
+  cwd: string,
+  platform: Platform = process.platform,
+  shownCommand?: string | null,
+): string | null {
+  if (!raw || typeof raw !== 'object' || !('command' in raw)) return null
+  const { command } = raw
+  if (Array.isArray(command)) return commandJson(raw, shownCommand)
+  if (typeof command !== 'string') return null
+  const hasExtra = Object.entries(raw).some(([name, value]) => {
+    if (name === 'command' || value == null || value === '') return false
+    const key = name.toLowerCase().replace(/[_-]/g, '')
+    if (value === false) return key === 'sandbox' || key === 'sandboxenabled'
+    if (typeof value === 'object') return Object.keys(value).length > 0
+    if (COMMAND_METADATA.test(key)) return false
+    if (isCommandDirectory(name, value)) {
+      // Resolving ".." lexically can hide a different destination through a symlink.
+      return !cwd || value.split(/[/\\]/).includes('..') || !samePath(value, cwd, platform)
+    }
+    return true
+  })
+  return hasExtra ? commandJson(raw, shownCommand) : null
+}
+
+/** Long commands already live in rawInput. Only extra arguments use the preview budget. */
+function commandJson(raw: Record<string, unknown>, shownCommand?: string | null): string | null {
+  if (typeof raw.command !== 'string' || raw.command.length <= RAW_INPUT_LIMIT) {
+    const json = inputJson(raw, 0)
+    if (!json?.endsWith('\n…')) return json ?? null
+  }
+  const { command, ...extras } = raw
+  const shown = shownCommand === undefined ? rawInputText(raw) : shownCommand
+  const stored = storedCommand(command, shown)
+  const directories: [string, string][] = []
+  const other: [string, unknown][] = []
+  for (const [key, value] of Object.entries(extras)) {
+    if (isCommandDirectory(key, value) && value.length < RAW_INPUT_LIMIT) {
+      directories.push([key, value])
+    } else {
+      other.push([key, value])
+    }
+  }
+  const rest = inputJson(Object.fromEntries(other), 0)
+  if (!rest?.endsWith('\n…')) return JSON.stringify({ command: stored, ...extras })
+  // Keep a complete first line so a clipped environment cannot hide the working directory.
+  return JSON.stringify({ command: stored, ...Object.fromEntries(directories) }) + '\n' + rest
+}
+
 /** The command or input of a tool call as text: a command when there is one, else JSON. */
 export function rawInputText(raw: unknown): string | undefined {
   if (raw === undefined || raw === null) return undefined
@@ -547,9 +604,13 @@ export function rawInputText(raw: unknown): string | undefined {
       return command.join(' ')
     }
   }
+  return inputJson(raw, 2)
+}
+
+function inputJson(raw: unknown, indent: number): string | undefined {
   let json: string | undefined
   try {
-    json = JSON.stringify(raw, null, 2)
+    json = JSON.stringify(raw, null, indent)
   } catch {
     return undefined
   }

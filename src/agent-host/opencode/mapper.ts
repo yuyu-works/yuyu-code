@@ -25,6 +25,7 @@ import { extractPatchInputPaths } from '../patch-paths'
 import {
   addEntry,
   commandDescription,
+  commandInputOf,
   compactionEntryId,
   findActiveToolEntryId,
   findMessageEntryId,
@@ -70,7 +71,7 @@ const DATA_URL = /^data:([^;,]+);base64,([\s\S]+)$/
 
 type ToolChanges = Partial<Omit<ToolEntry, 'kind' | 'id'>>
 type ToolFacts = Pick<ToolEntry, 'title' | 'toolKind' | 'locations' | 'content'> &
-  Pick<Partial<ToolEntry>, 'rawInput' | 'description' | 'question'>
+  Pick<Partial<ToolEntry>, 'rawInput' | 'commandInput' | 'description' | 'question'>
 
 interface Call {
   name: string
@@ -237,12 +238,14 @@ export function toolFacts(name: string, input: Record<string, unknown>, cwd: str
     case SHELL: {
       const command = toLf(str(input.command) ?? '')
       const description = commandDescription(input)
+      const commandInput = commandInputOf(input, cwd)
       return {
         title: command || t('codex.tool.runCommand'),
         toolKind: 'execute',
         locations: [],
         content: [],
         ...(command ? { rawInput: command } : {}),
+        ...(commandInput ? { commandInput } : {}),
         ...(description ? { description } : {}),
       }
     }

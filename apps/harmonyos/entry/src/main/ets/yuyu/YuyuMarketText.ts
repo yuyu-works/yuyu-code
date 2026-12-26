@@ -6,6 +6,10 @@ export function yuyuEnglishOriginal(language: string): string {
   return language.toLowerCase().startsWith('zh') ? 'EN 原文' : 'EN';
 }
 
+export function yuyuPluginUpdateOnComputer(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '请到电脑上更新' : 'Update on your computer';
+}
+
 // Plugin permission risk, auto-allowed actions, and bundled native program copy (ohos-gates).
 export function yuyuPluginHighRisk(language: string): string {
   return language.toLowerCase().startsWith('zh') ? '高风险' : 'High risk';

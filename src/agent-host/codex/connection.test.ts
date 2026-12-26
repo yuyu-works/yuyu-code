@@ -2644,6 +2644,36 @@ describe('approvals', () => {
     })
   })
 
+  it('updates the approval directory even for an already started command', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession(os.tmpdir())
+    const t = threadTarget(() => ({ optionId: 'decline' }))
+    connection.register('thread-1', t.target)
+    const at = { threadId: 'thread-1', turnId: 'turn-1' }
+    const command = 'pnpm test'
+    const itemId = 'exec-cwd'
+    server.notify('item/started', {
+      ...at,
+      item: {
+        type: 'commandExecution',
+        id: itemId,
+        command,
+        cwd: '/other',
+        status: 'inProgress',
+        commandActions: [],
+        aggregatedOutput: null,
+        exitCode: null,
+      },
+    })
+    await server.request('item/commandExecution/requestApproval', {
+      ...at,
+      itemId,
+      command,
+      cwd: os.tmpdir(),
+    }).answer
+    expect(t.entry('t:exec-cwd')).toMatchObject({ rawInput: command, commandInput: null })
+  })
+
   it('offers no rule Codex would keep for a command whose options can write', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -4121,6 +4151,23 @@ describe('forks', () => {
 })
 
 describe('a replay', () => {
+  it('reads the stored history without resuming the thread or taking its writer lock', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/read', () => ({ thread: threadResponse('thread-old').thread }))
+    server.history.set('thread-old', [
+      {
+        turnId: 't1',
+        item: { type: 'agentMessage', id: 'a1', text: 'Seen', phase: 'final_answer' },
+      },
+    ])
+    const t = threadTarget()
+    t.state.replaying = true
+    await connection.replayHistory('thread-old', '/project', t.target)
+    expect(t.entries()).toMatchObject([{ kind: 'agent', markdown: 'Seen' }])
+    expect(server.sent('thread/resume')).toHaveLength(0)
+    expect(server.sent('thread/start')).toHaveLength(0)
+  })
+
   it('replays the history with attachments back as Kettu sent them', async () => {
     const { server, connection } = await connect()
     const png = 'iVBORw0KGgo='

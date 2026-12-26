@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { ConfigLocation } from './agent-details'
+import { subscriptionTime } from './agent-manager/kept-subscription'
 import type { LogFn } from './storage'
 
 /** "default_claude_max_5x" -> "5x"; null for a value that does not end in `_<n>x`. */
@@ -29,6 +30,8 @@ export interface ClaudeProfile {
   tier: string | null
   plan: string | null
   email: string | null
+  /** When the subscription began: null without one, absent when Claude Code did not write it. */
+  began?: number | null
 }
 
 /** The tier in a `.claude.json`; null when the file, the field or the pattern is not there. */
@@ -65,9 +68,13 @@ export async function readClaudeProfile(file: string, log: LogFn): Promise<Claud
       tier: tierOf(fields.organizationRateLimitTier),
       plan: value('planDisplayName'),
       email: value('emailAddress'),
+      ...('subscriptionCreatedAt' in fields
+        ? { began: subscriptionTime(fields.subscriptionCreatedAt) }
+        : {}),
     }
-  } catch (error) {
-    log('warn', `Could not parse ${file}: ${(error as Error).message}`)
+  } catch {
+    // The parser's own words quote the file, which holds the account's address.
+    log('warn', `Could not parse ${file}`)
     return null
   }
 }

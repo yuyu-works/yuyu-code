@@ -54,6 +54,7 @@ import {
   addEntry,
   closeThoughts,
   commandDescription,
+  commandInputOf,
   compactionEntryId,
   findMessageEntryId,
   firstUserMessage,
@@ -643,7 +644,15 @@ function mapToolCall(
     changes.locations = explicitLocations
   }
   const raw = rawInputText(update.rawInput)
-  if (raw !== undefined) changes.rawInput = raw
+  if (raw !== undefined) {
+    changes.rawInput = raw
+    const input = commandInputOf(
+      update.rawInput,
+      ctx.cwd ?? ctx.thread.session.projectPath,
+      platform,
+    )
+    if (input || (existing?.kind === 'tool' && existing.commandInput)) changes.commandInput = input
+  }
   const description = commandDescription(update.rawInput)
   if (description !== undefined) changes.description = description
   const autoReview = parseAutoReview(update._meta)
@@ -705,6 +714,7 @@ function mapToolCall(
     permission: null,
     permissionResult: null,
     ...(changes.rawInput !== undefined ? { rawInput: changes.rawInput } : {}),
+    ...(changes.commandInput ? { commandInput: changes.commandInput } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(autoReview ? { autoReview } : {}),
     ...(question !== undefined ? { question } : {}),

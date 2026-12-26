@@ -150,6 +150,7 @@ enum InboxCopy {
     case .botChange(let e):
       return e.bot.name
     case .botTargetAccess(let e):
+      if e.unregisterProjectOnly { return BotTargetAccessCopy.placeLine(for: e) }
       return e.requestedProjectName ?? e.hostName
     case .botSshAccess(let e):
       return e.alias.isEmpty ? e.endpoint : e.alias
