@@ -227,7 +227,6 @@ import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.harnessOf
 import com.anzhiyu.yuyucode.kit.model.menuAgents
-import com.anzhiyu.yuyucode.kit.model.startValues
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
@@ -332,6 +331,7 @@ private class NewSessionFormState(
     }
 
     fun selectProject(path: String?) {
+        if (submitting) return
         selectedProjectPath = path
         noProject = path == null
         projectNeedsChoice = false
@@ -340,6 +340,7 @@ private class NewSessionFormState(
     }
 
     fun selectAgent(status: AgentStatus) {
+        if (submitting) return
         if (status.id != selectedAgentId || agentNeedsChoice) {
             selectedAgentId = status.id
             draftProvider = null
@@ -409,7 +410,7 @@ private class NewSessionFormState(
         prevHostState: HostUiState?,
         nextHostState: HostUiState,
     ) {
-        if (nextHost.id == (prevHostId ?: selectedHostId)) return
+        if (submitting || nextHost.id == (prevHostId ?: selectedHostId)) return
         val prevProjPath = if (projectNeedsChoice || noProject) null else selectedProjectPath
         val prevProjName = prevProjPath?.let { p ->
             prevHostState?.projects?.firstOrNull { it.path == p }?.name ?: ProjectRpcActions.folderName(p)
@@ -672,6 +673,7 @@ fun NewSessionScreen(
         effectiveAgentId,
         preparedState.preparedForKey,
         preparedState.optionPicks,
+        preparedState.draftEffortId,
         startKey,
         hints,
     ) {
@@ -1208,24 +1210,15 @@ private fun submitNewSession(
     val pluginRefsSnapshot = form.pendingPluginMentions
     val roleRef = form.activeRole?.ref
     val hints = form.roleHints.takeIf { composeKind == ComposeKind.Session }
-    val roleProvider = form.draftProvider
-    val rolePrep = roleRef?.let { preparedController.state.value }
-    val roleHost = roleRef?.let { h.state.value }
+    val draftProvider = form.draftProvider
 
     form.submitting = true
     form.errorText = null
     scope.launch {
-        preparedController.awaitSettled()
-        val latestPrep = rolePrep ?: preparedController.state.value
-        val latestHostState = roleHost ?: h.state.value
         val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath)
-        val draftProvider = if (roleRef != null) roleProvider else form.draftProvider
-        val startProvider = newSessionProvider(draftProvider, latestHostState, agentId)
-        val latestOptions = resolveDraftOptions(
-            latestHostState, latestPrep, latestKey, agentId, startProvider, hints,
+        val (startOpts, preparedId) = preparedController.optionsForStart(
+            h, latestKey, agentId, draftProvider, roleRef, hints,
         )
-        val startOpts = latestOptions.config.startValues(latestOptions.picks)
-        val preparedId = latestPrep.matchedPreparedId(latestKey)
 
         if (composeKind == ComposeKind.Workflow) {
             if (selectedWorkflow == null || effectiveProjectPath == null) {
@@ -1276,7 +1269,7 @@ private fun submitNewSession(
                     uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
                     pluginRefsSnapshot.forEach { add(UserContent.Ref(ContentRef.Plugin(it))) }
                 }
-                val effectiveDraftProvider = (if (roleRef != null) roleProvider else form.draftProvider)?.takeUnless {
+                val effectiveDraftProvider = draftProvider?.takeUnless {
                     it is SessionProviderArg.Official && h.isOfficialDisabled(agentId)
                 }
                 val providerArg = effectiveDraftProvider
@@ -2187,7 +2180,8 @@ private fun NewSessionModalSheets(
                     running = false,
                     onSelect = { chosen ->
                         val choice = modeOption.choices.orEmpty().firstOrNull { it.value == chosen }
-                        val apply = {
+                        val apply = applyMode@{
+                            if (form.submitting) return@applyMode
                             preparedController.pickOption(
                                 host = selectedHost,
                                 agentId = form.effectiveAgentId,
@@ -2229,7 +2223,8 @@ private fun NewSessionModalSheets(
                     activeProvider = activeNewProv,
                     baseProvider = activeNewProv,
                     hasTurns = false,
-                    onPickProvider = { selection ->
+                    onPickProvider = pickProvider@{ selection ->
+                        if (form.submitting) return@pickProvider
                         val officialDisabled = selectedHost.isOfficialDisabled(aid)
                         if (selection.provider != null || !officialDisabled) {
                             form.markAgentUserSelected()
@@ -2276,11 +2271,12 @@ private fun NewSessionModalSheets(
                             }
                         }
                     },
-                    onSetOption = { optId, value ->
+                    onSetOption = setOption@{ optId, value ->
+                        if (form.submitting) return@setOption
                         form.markAgentUserSelected()
                         val opt = pillsState.modelSheetOptions.firstOrNull { it.id == optId }
                         val draftEffort = opt?.category == ConfigOption.Category.THOUGHT_LEVEL &&
-                            form.composeKind == ComposeKind.Session && form.roleHints?.model != null
+                            form.composeKind == ComposeKind.Session && form.roleHints?.model != null && activeNewProv == null
                         when (opt?.category) {
                             ConfigOption.Category.MODEL -> form.roleHints = form.roleHints?.copy(model = null)
                             ConfigOption.Category.THOUGHT_LEVEL -> form.roleHints = form.roleHints?.copy(effort = null)
@@ -2289,7 +2285,7 @@ private fun NewSessionModalSheets(
                         val choice = opt?.choices?.firstOrNull { it.value == (value as? ConfigValue.Text)?.value }
                         if (opt?.category == ConfigOption.Category.MODE && choice != null) {
                             scope.pickMode(app.lock, choice, (opt.value as? ConfigValue.Text)?.value) {
-                                preparedController.pickOption(selectedHost, aid, optId, value)
+                                if (!form.submitting) preparedController.pickOption(selectedHost, aid, optId, value)
                             }
                         } else {
                             preparedController.pickOption(selectedHost, aid, optId, value, draftEffort)

@@ -1,8 +1,11 @@
 package com.anzhiyu.yuyucode.android.ui.newsession
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,10 +33,12 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.PreparedInfo
 import com.anzhiyu.yuyucode.kit.model.ProviderProtocol
+import com.anzhiyu.yuyucode.kit.model.RoleSuggests
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.SessionProviderView
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.startValues
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 class NewSessionPreparedSessionControllerTest {
@@ -87,7 +92,7 @@ class NewSessionPreparedSessionControllerTest {
 
     private inner class FakePreparedChannel(
         private val onPrepare: (PrepareCall, Int) -> SessionSummary,
-        private val onSetConfigOption: (SetOptionCall) -> Unit = {},
+        private val onSetConfigOption: suspend (SetOptionCall) -> Unit = {},
         private val onSetProvider: (sessionId: String, providerId: String?) -> Unit = { _, _ -> },
     ) : HostChannel {
         private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 32)
@@ -171,6 +176,96 @@ class NewSessionPreparedSessionControllerTest {
                 ),
             )
             else -> null
+        }
+    }
+
+    private fun startSummary(levels: List<String>): SessionSummary {
+        val base = preparedSummary("warm", "sonnet")
+        fun option(id: String, category: ConfigOption.Category, choices: List<String>) = ConfigOption(
+            id = id, name = id, category = category, type = "select",
+            value = ConfigValue.Text(choices.first()),
+            choices = choices.map { ConfigOption.Choice(value = it, name = it) },
+        )
+        return base.copy(
+            prepared = PreparedInfo(
+                openedAt = 1_000.0,
+                config = listOf(
+                    modelOption("sonnet"),
+                    option("depth", ConfigOption.Category.THOUGHT_LEVEL, levels),
+                    option("mode", ConfigOption.Category.MODE, listOf("ask", "full")),
+                ),
+            ),
+        )
+    }
+
+    private suspend fun withPrepared(
+        channel: FakePreparedChannel,
+        check: suspend (HostModel, NewSessionPreparedSessionController, String) -> Unit,
+    ) {
+        val host = HostModel(
+            knownHost = testKnownHost(), channel = channel, deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = NewSessionPreparedSessionController(scope)
+        try {
+            controller.syncTarget(host, "claude-code", "/work/repo", true, 1L)
+            check(host, controller, newSessionStartKey(host.id, "claude-code", "/work/repo")!!)
+        } finally {
+            controller.dispose()
+            scope.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `only a compatible manual role effort reaches the explicit preparation before adoption`() = runBlocking {
+        for (compatible in listOf(true, false)) {
+            val levels = if (compatible) listOf("low", "medium") else listOf("low")
+            val channel = FakePreparedChannel(onPrepare = { _, _ -> startSummary(levels) })
+            withPrepared(channel) { host, controller, key ->
+                val medium = ConfigValue.Text("medium")
+                controller.pickOption(host, "claude-code", "depth", medium, draftEffort = true)
+                val target = startSummary(listOf("high", "medium")).prepared!!.config[1]
+                val known = AgentOptions(agentId = "claude-code", levels = mapOf("opus" to target))
+                val shown = resolveDraftOptions(
+                    host.state.value.copy(agentOptions = listOf(known)), controller.state.value, key,
+                    "claude-code", null, RoleSuggests(model = "opus"),
+                )
+                assertEquals(medium, shown.config.startValues(shown.picks)["depth"])
+                assertTrue(channel.setOptionCalls.isEmpty())
+                val start = controller.optionsForStart(host, key, "claude-code", null, null, null)
+                assertEquals("warm", start.preparedId)
+                assertEquals(ConfigValue.Text("sonnet"), start.options["model"])
+                assertEquals(if (compatible) medium else ConfigValue.Text("low"), start.options["depth"])
+                val expected = if (compatible) listOf(SetOptionCall("warm", "depth", "medium")) else emptyList()
+                assertEquals(expected, channel.setOptionCalls)
+            }
+        }
+    }
+
+    @Test
+    fun `quick role send respects delayed mode and model refusals`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val channel = FakePreparedChannel(
+            onPrepare = { _, _ -> startSummary(listOf("low", "high")) },
+            onSetConfigOption = {
+                gate.await()
+                throw HostRpcException("invalid_params", "Refused")
+            },
+        )
+        withPrepared(channel) { host, controller, key ->
+            controller.pickOption(host, "claude-code", "mode", ConfigValue.Text("full"))
+            controller.pickOption(host, "claude-code", "model", ConfigValue.Text("opus"))
+            val sending = async(start = CoroutineStart.UNDISPATCHED) {
+                controller.optionsForStart(host, key, "claude-code", null, "writer", RoleSuggests(effort = "high"))
+            }
+            assertFalse(sending.isCompleted)
+            gate.complete(Unit)
+            val start = sending.await()
+            assertEquals(listOf("mode", "model"), channel.setOptionCalls.map { it.optionId })
+            assertEquals(ConfigValue.Text("ask"), start.options["mode"])
+            assertEquals(ConfigValue.Text("sonnet"), start.options["model"])
+            assertEquals(ConfigValue.Text("high"), start.options["depth"])
         }
     }
 
