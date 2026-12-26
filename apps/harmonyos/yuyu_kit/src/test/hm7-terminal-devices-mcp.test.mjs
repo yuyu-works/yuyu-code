@@ -726,6 +726,7 @@ async function devicePage(t, options = {}) {
       if (options.noShot) throw new HostCallError('unknown_method', 'unknown_method');
       return options.shot ? options.shot() : 'AA==';
     },
+    deviceSendInput: async (...args) => { calls.push(['input', ...args]); },
     deviceAck: async (...args) => { calls.push(['ack', ...args]); },
   };
   const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
@@ -859,4 +860,29 @@ test('simulator turns once and touch coordinates stay in the displayed orientati
   event('device.screen', { screen: { ...portrait, width: 960, height: 540, orientation: 'landscape_left' } });
   assert.equal(page.deviceAspectRatio(), 960 / 540);
   assert.equal(page.pictureRotation(), 0);
+});
+
+test('snapshot mode retains ordered input only while the session holds the device', async t => {
+  const { page, event, calls, tick } = await devicePage(t, { watch: 'unknown_method' });
+  page.sendHardwareButton('home');
+  await tick(1);
+  event('device.opened', { sessionId: 'other' });
+  page.sendHardwareButton('back');
+  await tick(1);
+  assert.deepEqual(calls.filter(([key]) => key === 'input'), [
+    ['input','h','sim','s',{ type: 'button', button: 'home' }],
+  ]);
+});
+
+test('a missing key after reconfiguration recovers once without opening the device', async t => {
+  const { calls, frame, tick } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  frame(2, 'key', keyPicture);
+  await tick(40);
+  frame(3, 'description', [...avcDescription.slice(0,-1), 207]);
+  frame(4, 'delta', deltaPicture);
+  await tick(3000);
+  await tick(1);
+  assert.equal(calls.filter(([key]) => key === 'watch').length, 2);
+  assert.equal(calls.filter(([key]) => key === 'unwatch').length, 1);
 });

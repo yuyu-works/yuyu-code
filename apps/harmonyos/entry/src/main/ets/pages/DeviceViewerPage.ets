@@ -400,6 +400,7 @@ export struct DeviceViewerPage {
         if (this.watching) this.frameDataUrl = mediaBytesToDataUrl(encoded, 'image/jpeg');
         else this.pendingSeed = encoded;
       }
+      if (parsed.frameKind === 'description' && this.watching && this.preview) this.waitForKey();
     }
   }
 
@@ -451,6 +452,11 @@ export struct DeviceViewerPage {
         return;
       }
       this.device = current;
+      this.inputQueue = new MobileDeviceInputQueue(async (input: MobileDeviceInput): Promise<void> => {
+        if (token !== this.generation || !this.active() || (!this.watching && !this.fallbackReason)) return;
+        try { await this.store.deviceSendInput(host, id, session, input); }
+        catch (error) { if (token === this.generation) this.requestFailed(error as Error); }
+      });
       this.preview = new MobileDevicePreview({
         configure: (screen: MobileDeviceScreen, codec: 'avc' | 'hevc', sets: Uint8Array): boolean =>
           this.configureDecoder(screen, codec, sets),
@@ -488,11 +494,6 @@ export struct DeviceViewerPage {
       this.screen = this.screen ?? screen;
       if (this.screen) this.preview?.screen(this.screen);
       if (!this.liveVideo && this.preview) this.waitForKey();
-      this.inputQueue = new MobileDeviceInputQueue(async (input: MobileDeviceInput): Promise<void> => {
-        if (token !== this.generation || !this.active()) return;
-        try { await this.store.deviceSendInput(host, id, session, input); }
-        catch (error) { if (token === this.generation) this.requestFailed(error as Error); }
-      });
       const appearance = await this.store.deviceAppearance(host, id, session).catch((): null => null);
       if (token === this.generation) this.appearance = appearance;
     } catch (error) {
@@ -503,7 +504,7 @@ export struct DeviceViewerPage {
   }
 
   private waitForKey(): void {
-    if (this.keyTimer >= 0) return;
+    if (this.keyTimer !== -1) return;
     this.keyTimer = setTimeout((): void => this.recover(), 2500);
   }
 
