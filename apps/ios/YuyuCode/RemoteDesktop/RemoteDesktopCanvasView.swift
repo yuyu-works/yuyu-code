@@ -118,6 +118,13 @@ final class RemoteDesktopCanvasUIView: UIView {
     )
   }()
 
+  /// Receives iPad external trackpad pinch transform events without competing with screen touches.
+  private lazy var trackpadPinchGesture: UIPinchGestureRecognizer = {
+    let g = UIPinchGestureRecognizer(target: self, action: #selector(handleTrackpadPinch(_:)))
+    g.allowedTouchTypes = []
+    return g
+  }()
+
   // Live gesture tracking state
   private var isPanTrackingTrackpad = false
   private var isDirectDragging = false
@@ -147,6 +154,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     stage.addSubview(cursorPin)
 
     addGestureRecognizer(surfaceGesture)
+    addGestureRecognizer(trackpadPinchGesture)
 
     NotificationCenter.default.addObserver(
       self, selector: #selector(stopScrollGlide), name: UIApplication.willResignActiveNotification, object: nil
@@ -215,7 +223,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     if !canControl {
       surfaceGesture.stopGlide()
     }
-    if modeChanged || countsChanged || !canControl {
+    if modeChanged || countsChanged || !canControl || displayChanged {
       if isPanTrackingTrackpad || surfaceGesture.isTrackpadFollowing {
         isPanTrackingTrackpad = false
         stream.endTrackpadInteraction()
@@ -429,16 +437,45 @@ final class RemoteDesktopCanvasUIView: UIView {
         stream.sendWheel(deltaX: dx, deltaY: dy, x: anchor.x, y: anchor.y)
 
       case .pinch(let anchor, let factor, let dx, let dy):
-        var next = viewport
-        let stageAnchor = RemoteDesktopViewport.Point(x: anchor.x, y: anchor.y + Double(lift))
-        next.zoom(to: next.scale * factor, anchor: stageAnchor, videoSize: video, containerSize: container)
-        next.pan(dx: dx, dy: dy, videoSize: video, containerSize: container)
-        commitViewport(next)
+        applyPinch(anchor: anchor, factor: factor, dx: dx, dy: dy)
 
       case .panViewport(let dx, let dy):
         applyViewportPan(dx: dx, dy: dy)
       }
     }
+  }
+
+  @objc private func handleTrackpadPinch(_ gesture: UIPinchGestureRecognizer) {
+    let center = gesture.location(in: self)
+    let anchor = RemoteDesktopViewport.Point(x: Double(center.x), y: Double(center.y))
+    switch gesture.state {
+    case .began:
+      stopScrollGlide()
+      let scale = Double(gesture.scale)
+      if scale.isFinite, scale > 0, scale != 1 {
+        applyPinch(anchor: anchor, factor: scale)
+        gesture.scale = 1
+      }
+    case .changed:
+      let scale = Double(gesture.scale)
+      guard scale.isFinite, scale > 0, scale != 1 else { return }
+      applyPinch(anchor: anchor, factor: scale)
+      gesture.scale = 1
+    case .ended, .cancelled, .failed:
+      break
+    default:
+      break
+    }
+  }
+
+  private func applyPinch(anchor: RemoteDesktopViewport.Point, factor: Double, dx: Double = 0, dy: Double = 0) {
+    var next = viewport
+    let stageAnchor = RemoteDesktopViewport.Point(x: anchor.x, y: anchor.y + Double(lift))
+    next.zoom(to: next.scale * factor, anchor: stageAnchor, videoSize: video, containerSize: container)
+    if dx != 0 || dy != 0 {
+      next.pan(dx: dx, dy: dy, videoSize: video, containerSize: container)
+    }
+    commitViewport(next)
   }
 
   /// Does what one finger in trackpad mode comes down to.
@@ -627,6 +664,10 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    guard Self.pointerButtons(of: event).isAccepted else {
+      for touch in touches { ignore(touch, for: event) }
+      return
+    }
     pruneEndedTouches()
     let existing = activeTouches.map { makeFinger(for: $0) }
     var added: [RemoteDesktopCanvasTouch.Finger] = []
@@ -647,11 +688,13 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
       let finger = activeTouches[0]
       guard touches.contains(finger) else { return }
       let id = fingerId(for: finger)
+      let kind = Self.touchKind(of: finger)
       for sample in event.coalescedTouches(for: finger) ?? [finger] {
         let loc = sample.location(in: view)
         let moved = RemoteDesktopCanvasTouch.Finger(
           id: id,
-          point: RemoteDesktopViewport.Point(x: Double(loc.x), y: Double(loc.y))
+          point: RemoteDesktopViewport.Point(x: Double(loc.x), y: Double(loc.y)),
+          kind: kind
         )
         tell(engine.touchesMoved([moved], at: sample.timestamp, in: context))
       }
@@ -726,8 +769,24 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     let loc = touch.location(in: view)
     return RemoteDesktopCanvasTouch.Finger(
       id: fingerId(for: touch),
-      point: RemoteDesktopViewport.Point(x: Double(loc.x), y: Double(loc.y))
+      point: RemoteDesktopViewport.Point(x: Double(loc.x), y: Double(loc.y)),
+      kind: Self.touchKind(of: touch)
     )
+  }
+
+  private static func touchKind(of touch: UITouch) -> RemoteDesktopCanvasTouch.TouchKind {
+    switch touch.type {
+    case .direct: .finger
+    case .indirectPointer: .indirectPointer
+    case .pencil: .pencil
+    default: .other
+    }
+  }
+
+  private static func pointerButtons(of event: UIEvent) -> RemoteDesktopCanvasTouch.PointerButtons {
+    let mask = event.buttonMask
+    if mask.isEmpty { return .none }
+    return mask == .primary ? .primary : .nonPrimary
   }
 
   private func tell(_ actions: [RemoteDesktopCanvasTouch.Action]) {

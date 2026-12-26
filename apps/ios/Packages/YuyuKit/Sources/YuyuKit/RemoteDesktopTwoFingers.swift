@@ -288,14 +288,38 @@ public struct RemoteDesktopScroll: Sendable {
 public struct RemoteDesktopCanvasTouch: Sendable {
   public typealias Point = RemoteDesktopViewport.Point
 
-  /// One active finger on the canvas, identified by an opaque per-touch token.
+  /// Input source of a touch. Only direct finger touches wait for a second finger to join.
+  public enum TouchKind: Hashable, Sendable {
+    case finger
+    case indirectPointer
+    case pencil
+    case other
+
+    /// Whether a second finger may still join within `RemoteDesktopTwoFingers.joinWindow`.
+    public var waitsForSecondFinger: Bool { self == .finger }
+  }
+
+  /// Mouse button state attached to a touch event (none for direct finger or pencil touches).
+  public enum PointerButtons: Hashable, Sendable {
+    case none
+    case primary
+    case nonPrimary
+
+    /// Direct/pencil touches and primary mouse clicks are accepted; secondary or auxiliary mouse
+    /// button presses are ignored rather than converted into left clicks.
+    public var isAccepted: Bool { self != .nonPrimary }
+  }
+
+  /// One active touch on the canvas, identified by an opaque per-touch token.
   public struct Finger: Hashable, Sendable {
     public var id: Int
     public var point: Point
+    public var kind: TouchKind
 
-    public init(id: Int, point: Point) {
+    public init(id: Int, point: Point, kind: TouchKind = .finger) {
       self.id = id
       self.point = point
+      self.kind = kind
     }
   }
 
@@ -436,7 +460,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       || (waitsForSecondFinger && (!earlyTrackpadActions.isEmpty || pendingDirectDrag))
       || trackpad.deadline != nil
       || longPressDeadline != nil
-      || pendingDirectTap != nil
+      || (pendingDirectTap != nil && fingers.isEmpty)
   }
 
   /// Immediately stops any active scroll glide and discards fractional wheel remainder.
@@ -456,46 +480,35 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [Action] {
-    if modeChanged || countsChanged || controlLost || displayChanged {
-      stopGlide()
-    }
     guard modeChanged || countsChanged || controlLost || displayChanged else { return [] }
+    stopGlide()
+    self.countsClicks = countsClicks
+    tapRow.end()
+    pendingDirectTap = nil
+    longPressDeadline = nil
+    waitsForSecondFinger = false
+    earlyTrackpadActions = []
+    pendingDirectDrag = false
 
     var out: [Action] = []
-    if modeChanged || countsChanged || controlLost {
-      self.countsClicks = countsClicks
-      tapRow.end()
-      pendingDirectTap = nil
-      longPressDeadline = nil
-      waitsForSecondFinger = false
-      earlyTrackpadActions = []
-      pendingDirectDrag = false
-      if isSteering {
-        isSteering = false
-        out.append(.steerEnd)
-      }
-      if isDirectDragging {
-        isDirectDragging = false
-        if !controlLost {
-          out.append(.directDragUp(point: nil))
-        }
-      }
-      if trackpad.isFollowing {
-        let cancelled = trackpad.cancel()
-        if !cancelled.isEmpty, !controlLost {
-          out.append(.trackpad(cancelled))
-        }
-      }
-      trackpad = RemoteDesktopTrackpadTouch(countsClicks: countsClicks)
-      resetActiveFingerSession()
-    } else if displayChanged {
-      twoFingers.reset()
-      activePair = nil
-      scrollAnchor = nil
-      if enteredMultiTouch {
-        resetActiveFingerSession()
+    if isSteering {
+      isSteering = false
+      out.append(.steerEnd)
+    }
+    if isDirectDragging {
+      isDirectDragging = false
+      if !controlLost {
+        out.append(.directDragUp(point: nil))
       }
     }
+    if trackpad.isFollowing {
+      let cancelled = trackpad.cancel()
+      if !cancelled.isEmpty, !controlLost {
+        out.append(.trackpad(cancelled))
+      }
+    }
+    trackpad = RemoteDesktopTrackpadTouch(countsClicks: countsClicks)
+    resetActiveFingerSession()
     return out
   }
 
@@ -543,7 +556,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
         firstDownPoint = first.point
         lastSinglePoint = first.point
         lastSingleTime = time
-        waitsForSecondFinger = context.canControl && !context.holdsMouseKey
+        waitsForSecondFinger = context.canControl && !context.holdsMouseKey && first.kind.waitsForSecondFinger
 
         if usesTrackpadForTouch {
           let actions = trackpad.down(at: first.point, time: time, allowsTap: !caughtGlide)
@@ -661,7 +674,8 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       return out
     }
 
-    if context.holdsMouseKey {
+    let inDirectDragPath = directSlid || pendingDirectDrag || isDirectDragging
+    if !inDirectDragPath && (isSteering || context.holdsMouseKey) {
       waitsForSecondFinger = false
       longPressDeadline = nil
       let dt = max(0.004, time - lastSingleTime)
@@ -801,22 +815,27 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     }
     waitsForSecondFinger = false
 
+    let endedSteering = isSteering
     if isSteering {
       isSteering = false
       out.append(.steerEnd)
-    } else if isDirectDragging {
+    }
+    let endedDirectDrag = isDirectDragging
+    if isDirectDragging {
       isDirectDragging = false
       out.append(.directDragUp(point: normalizedPoint(for: liftPoint, in: context)))
-    } else if isViewOnlyPanning {
+    }
+    if isViewOnlyPanning {
       isViewOnlyPanning = false
-    } else if !isDirectLongPressed, !directSlid, !caughtGlide, context.canControl, !context.holdsMouseKey,
+    } else if !endedSteering, !endedDirectDrag, !isDirectLongPressed, !directSlid, !caughtGlide,
+      context.canControl, !context.holdsMouseKey,
       time - firstDownTime <= RemoteDesktopTrackpadTouch.tapTime
     {
       if countsClicks {
         let follows = tapRow.tap(down: firstDownPoint, at: firstDownTime, up: liftPoint, at: time)
         out.append(.directClick(point: liftPoint, order: follows ? .next : .first))
       } else if let pending = pendingDirectTap,
-        time - pending.time < RemoteDesktopTrackpadTouch.doubleTapTime,
+        firstDownTime - pending.time < RemoteDesktopTrackpadTouch.doubleTapTime,
         Self.distance(liftPoint, pending.point) <= Self.directDoubleTapDistance
       {
         pendingDirectTap = nil
@@ -826,6 +845,11 @@ public struct RemoteDesktopCanvasTouch: Sendable {
           out.append(.directClick(point: pending.point, order: .first))
         }
         pendingDirectTap = PendingTap(point: liftPoint, time: time)
+      }
+    } else if let pending = pendingDirectTap {
+      pendingDirectTap = nil
+      if context.canControl, !context.holdsMouseKey {
+        out.append(.directClick(point: pending.point, order: .first))
       }
     }
 
@@ -860,6 +884,12 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       isDirectDragging = false
       out.append(.directDragUp(point: nil))
     }
+    if let pending = pendingDirectTap {
+      pendingDirectTap = nil
+      if context.canControl, !context.holdsMouseKey {
+        out.append(.directClick(point: pending.point, order: .first))
+      }
+    }
     resetActiveFingerSession()
     return out
   }
@@ -893,7 +923,9 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       }
     }
 
-    if let pending = pendingDirectTap, time >= pending.time + RemoteDesktopTrackpadTouch.doubleTapTime {
+    if fingers.isEmpty, let pending = pendingDirectTap,
+      time >= pending.time + RemoteDesktopTrackpadTouch.doubleTapTime
+    {
       pendingDirectTap = nil
       if context.canControl, !context.holdsMouseKey {
         out.append(.directClick(point: pending.point, order: .first))

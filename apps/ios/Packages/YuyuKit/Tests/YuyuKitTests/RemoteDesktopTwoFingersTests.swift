@@ -425,6 +425,31 @@ import Testing
       apply(engine.touchesEnded(ended, remaining: active, at: time, in: context))
     }
 
+    mutating func cancel(_ ids: [Int]? = nil) {
+      let removeIds = Set(ids ?? active.map(\.id))
+      let cancelled = active.filter { removeIds.contains($0.id) }
+      active.removeAll { removeIds.contains($0.id) }
+      apply(engine.touchesCancelled(cancelled, at: time, in: context))
+    }
+
+    mutating func environmentChange(
+      modeChanged: Bool = false,
+      countsChanged: Bool = false,
+      controlLost: Bool = false,
+      displayChanged: Bool = false
+    ) {
+      active.removeAll()
+      apply(
+        engine.handleEnvironmentChange(
+          modeChanged: modeChanged,
+          countsChanged: countsChanged,
+          controlLost: controlLost,
+          displayChanged: displayChanged,
+          countsClicks: context.countsClicks
+        )
+      )
+    }
+
     mutating func wait(_ seconds: TimeInterval, frameStep: TimeInterval = 0.016) {
       let end = time + seconds
       while time + frameStep < end {
@@ -902,7 +927,11 @@ import Testing
     #expect(canvas.contains("UIApplication.didEnterBackgroundNotification"))
     #expect(canvas.contains("stream.onStopScrollGlide"))
     #expect(canvas.contains("surfaceGesture.tearDown()"))
-    #expect(!canvas.contains("UIPinchGestureRecognizer"))
+    #expect(canvas.contains("allowedTouchTypes = []"))
+    #expect(canvas.contains("handleTrackpadPinch"))
+    #expect(canvas.contains("applyPinch(anchor:"))
+    #expect(canvas.contains("pointerButtons(of: event).isAccepted"))
+    #expect(canvas.contains("touchKind(of:"))
     #expect(!canvas.contains("handleTwoFingerPan"))
 
     let keys = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopMouseKeys.swift"), encoding: .utf8)
@@ -910,6 +939,297 @@ import Testing
 
     let keyboard = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopKeyboard.swift"), encoding: .utf8)
     #expect(keyboard.contains("stream.stopScrollGlide()"))
+  }
+
+  // MARK: - Review Regression & Invariant Guards
+
+  @Test func steeringAndDirectDragStayLockedToOnePathAndNeverLeaveLeftButtonHeld() {
+    // 1. Hold on-screen mouse key and steer on canvas, release mouse key, move slightly, then lift:
+    //    must stay in steering and never start a direct drag or leave left button pressed.
+    var steerThenReleaseKey = Harness(isTrackpad: false)
+    steerThenReleaseKey.context.holdsMouseKey = true
+    steerThenReleaseKey.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    steerThenReleaseKey.slide(to: [Finger(id: 1, point: Point(x: 230, y: 200))], duration: 0.05)
+    steerThenReleaseKey.context.holdsMouseKey = false
+    steerThenReleaseKey.slide(to: [Finger(id: 1, point: Point(x: 245, y: 200))], duration: 0.05)
+    steerThenReleaseKey.up()
+
+    let steerDowns = steerThenReleaseKey.actions.filter { if case .directDragDown = $0 { true } else { false } }
+    let steerUps = steerThenReleaseKey.actions.filter { if case .directDragUp = $0 { true } else { false } }
+    let steerBegins = steerThenReleaseKey.actions.filter { $0 == .steerBegin }
+    let steerEnds = steerThenReleaseKey.actions.filter { $0 == .steerEnd }
+    #expect(steerDowns.isEmpty)
+    #expect(steerUps.isEmpty)
+    #expect(steerBegins.count == 1)
+    #expect(steerEnds.count == 1)
+
+    // 2. Start direct drag (> 0.1 s), press on-screen key mid-drag, move, then lift:
+    //    must stay in direct drag and emit matching directDragUp without switching to steering.
+    var dragThenPressKey = Harness(isTrackpad: false)
+    dragThenPressKey.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    dragThenPressKey.slide(to: [Finger(id: 1, point: Point(x: 230, y: 200))], duration: 0.15)
+    dragThenPressKey.context.holdsMouseKey = true
+    dragThenPressKey.slide(to: [Finger(id: 1, point: Point(x: 250, y: 200))], duration: 0.05)
+    dragThenPressKey.up()
+
+    let dragDowns = dragThenPressKey.actions.filter { if case .directDragDown = $0 { true } else { false } }
+    let dragUps = dragThenPressKey.actions.filter { if case .directDragUp = $0 { true } else { false } }
+    let dragSteers = dragThenPressKey.actions.filter { $0 == .steerBegin || $0 == .steerEnd }
+    #expect(dragDowns.count == 1)
+    #expect(dragUps.count == 1)
+    #expect(dragSteers.isEmpty)
+
+    // 3. Pending direct drag (< 0.1 s) when on-screen key is pressed mid-swipe still balances down/up.
+    var pendingThenPressKey = Harness(isTrackpad: false)
+    pendingThenPressKey.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    pendingThenPressKey.slide(to: [Finger(id: 1, point: Point(x: 225, y: 200))], duration: 0.05)
+    pendingThenPressKey.context.holdsMouseKey = true
+    pendingThenPressKey.slide(to: [Finger(id: 1, point: Point(x: 240, y: 200))], duration: 0.03)
+    pendingThenPressKey.up()
+
+    let pendingDowns = pendingThenPressKey.actions.filter { if case .directDragDown = $0 { true } else { false } }
+    let pendingUps = pendingThenPressKey.actions.filter { if case .directDragUp = $0 { true } else { false } }
+    #expect(pendingDowns.count == pendingUps.count)
+    #expect(!pendingThenPressKey.actions.contains(.steerBegin))
+  }
+
+  @Test func randomizedTouchKeyAndDisplaySequenceAlwaysBalancesDirectDragDownAndUp() {
+    struct DeterministicRNG {
+      var state: UInt64
+      mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+      }
+      mutating func int(in range: Range<Int>) -> Int {
+        range.lowerBound + Int(next() % UInt64(range.count))
+      }
+      mutating func double(in range: ClosedRange<Double>) -> Double {
+        let unit = Double(next() >> 11) / Double(1 << 53)
+        return range.lowerBound + (range.upperBound - range.lowerBound) * unit
+      }
+    }
+
+    var rng = DeterministicRNG(state: 0x1293_1522_CAFE_BABE)
+    var h = Harness(isTrackpad: false, canControl: true)
+    var downIds: [Int] = []
+    var nextId = 1
+    var dragDownCount = 0
+    var dragUpCount = 0
+    var steerBeginCount = 0
+    var steerEndCount = 0
+    var checkedUpTo = 0
+
+    func checkBalance(_ step: Int) {
+      for action in h.actions[checkedUpTo...] {
+        switch action {
+        case .directDragDown: dragDownCount += 1
+        case .directDragUp: dragUpCount += 1
+        case .steerBegin: steerBeginCount += 1
+        case .steerEnd: steerEndCount += 1
+        default: break
+        }
+        #expect(dragDownCount >= dragUpCount && dragDownCount - dragUpCount <= 1, "step=\(step)")
+        #expect(steerBeginCount >= steerEndCount && steerBeginCount - steerEndCount <= 1, "step=\(step)")
+      }
+      checkedUpTo = h.actions.count
+    }
+
+    for step in 0..<600 {
+      let op = rng.int(in: 0..<10)
+      switch op {
+      case 0, 1:
+        // Add a finger (up to 3 active).
+        if downIds.count < 3 {
+          let id = nextId
+          nextId += 1
+          downIds.append(id)
+          let p = Point(x: rng.double(in: 40...360), y: rng.double(in: 100...300))
+          h.down([Finger(id: id, point: p)])
+        }
+      case 2, 3, 4:
+        // Move active fingers after advancing time.
+        if !downIds.isEmpty {
+          h.wait(rng.double(in: 0.01...0.16), frameStep: 0.016)
+          let moved = downIds.map { id in
+            Finger(id: id, point: Point(x: rng.double(in: 20...380), y: rng.double(in: 90...310)))
+          }
+          h.move(moved)
+        }
+      case 5, 6:
+        // Lift one or all active fingers.
+        if !downIds.isEmpty {
+          h.wait(rng.double(in: 0.01...0.08), frameStep: 0.016)
+          if rng.int(in: 0..<2) == 0 {
+            let idx = rng.int(in: 0..<downIds.count)
+            let id = downIds.remove(at: idx)
+            h.up([id])
+          } else {
+            let ids = downIds
+            downIds.removeAll()
+            h.up(ids)
+          }
+        }
+      case 7:
+        // Toggle on-screen mouse key mid-gesture.
+        h.context.holdsMouseKey.toggle()
+      case 8:
+        // Host switches display (while control stays granted).
+        h.context.screenWidth = rng.int(in: 0..<2) == 0 ? 1600 : 1280
+        downIds.removeAll()
+        h.environmentChange(displayChanged: true)
+      default:
+        // Advance idle/hold clock.
+        h.wait(rng.double(in: 0.02...0.25), frameStep: 0.016)
+      }
+      checkBalance(step)
+    }
+
+    if !downIds.isEmpty {
+      h.up(downIds)
+      downIds.removeAll()
+    }
+    h.wait(0.5)
+    checkBalance(600)
+
+    #expect(dragDownCount > 10)
+    #expect(dragDownCount == dragUpCount)
+    #expect(steerBeginCount == steerEndCount)
+    #expect(!h.engine.hasActiveFingers)
+  }
+
+  @Test func displayChangeDuringSingleFingerTouchClearsFingersAndReleasesDrag() {
+    // 1. Direct touch mid-drag when display switches: releases left button and leaves no ghost finger.
+    var direct = Harness(isTrackpad: false)
+    direct.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    direct.slide(to: [Finger(id: 1, point: Point(x: 240, y: 200))], duration: 0.15)
+    let beforeSwitch = direct.actions.count
+    direct.environmentChange(displayChanged: true)
+
+    let switchActions = Array(direct.actions.dropFirst(beforeSwitch))
+    #expect(switchActions == [.directDragUp(point: nil)])
+    #expect(!direct.engine.hasActiveFingers)
+
+    // Next single-finger tap behaves as an ordinary single click, NOT a two-finger gesture.
+    let beforeTap = direct.actions.count
+    direct.down([Finger(id: 2, point: Point(x: 200, y: 200))])
+    direct.wait(0.05)
+    direct.up()
+    direct.wait(0.4)
+    #expect(Array(direct.actions.dropFirst(beforeTap)) == [.directClick(point: Point(x: 200, y: 200), order: .first)])
+
+    // 2. Direct touch resting (not yet dragging) when display switches: leaves no ghost finger.
+    var resting = Harness(isTrackpad: false)
+    resting.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    resting.wait(0.03)
+    resting.environmentChange(displayChanged: true)
+    #expect(!resting.engine.hasActiveFingers)
+    resting.down([Finger(id: 2, point: Point(x: 200, y: 200))])
+    resting.wait(0.05)
+    resting.up()
+    resting.wait(0.4)
+    #expect(resting.actions == [.directClick(point: Point(x: 200, y: 200), order: .first)])
+
+    // 3. Trackpad mode mid-hold-drag when display switches: releases held button and clears finger.
+    var pad = Harness(isTrackpad: true)
+    pad.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    pad.wait(0.05)
+    pad.up()
+    pad.wait(0.1)
+    pad.down([Finger(id: 2, point: Point(x: 200, y: 200))])
+    pad.wait(0.2)
+    let beforePadSwitch = pad.actions.count
+    pad.environmentChange(displayChanged: true)
+    #expect(Array(pad.actions.dropFirst(beforePadSwitch)) == [.trackpad([.release])])
+    #expect(!pad.engine.hasActiveFingers)
+  }
+
+  @Test func directTouchSlowDoubleTapWithoutClickCountingDoubleClicksAndFlushesOrphanFirstTap() {
+    // 1. First tap lifts at 10.06, second tap lands 0.30 s later (10.36 < 10.41) and holds 0.06 s
+    //    lifting at 10.42 (passing 10.41 while finger is down): must produce a single double-click.
+    var slowDouble = Harness(isTrackpad: false, countsClicks: false)
+    slowDouble.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    slowDouble.wait(0.06)
+    slowDouble.up()
+    slowDouble.wait(0.30)
+    #expect(slowDouble.actions.isEmpty)
+    slowDouble.down([Finger(id: 2, point: Point(x: 202, y: 201))])
+    // Tick past 10.41 while the second finger is still down: must NOT flush first click early.
+    slowDouble.wait(0.06)
+    #expect(slowDouble.actions.isEmpty)
+    slowDouble.up()
+    slowDouble.wait(0.5)
+    #expect(slowDouble.actions == [.directDoubleClick(point: Point(x: 202, y: 201))])
+
+    // 2. Second tap held past tapTime without ticking long press (e.g. abrupt lift at 0.45 s):
+    //    does not double-click, and flushes the pending first click instead of dropping it.
+    var heldTooLong = Harness(isTrackpad: false, countsClicks: false)
+    heldTooLong.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    heldTooLong.wait(0.06)
+    heldTooLong.up()
+    heldTooLong.wait(0.20)
+    heldTooLong.down([Finger(id: 2, point: Point(x: 200, y: 200))])
+    heldTooLong.time += 0.45
+    heldTooLong.up()
+    #expect(heldTooLong.actions == [.directClick(point: Point(x: 200, y: 200), order: .first)])
+
+    // 3. Second tap cancelled by system: flushes the pending first click.
+    var cancelledSecond = Harness(isTrackpad: false, countsClicks: false)
+    cancelledSecond.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    cancelledSecond.wait(0.06)
+    cancelledSecond.up()
+    cancelledSecond.wait(0.20)
+    cancelledSecond.down([Finger(id: 2, point: Point(x: 200, y: 200))])
+    cancelledSecond.wait(0.04)
+    cancelledSecond.cancel()
+    #expect(cancelledSecond.actions == [.directClick(point: Point(x: 200, y: 200), order: .first)])
+  }
+
+  @Test func nonFingerTouchesSkipJoinWindowAndPointerButtonsRejectNonPrimary() {
+    // Pure YuyuKit policy checks.
+    #expect(RemoteDesktopCanvasTouch.TouchKind.finger.waitsForSecondFinger == true)
+    #expect(RemoteDesktopCanvasTouch.TouchKind.indirectPointer.waitsForSecondFinger == false)
+    #expect(RemoteDesktopCanvasTouch.TouchKind.pencil.waitsForSecondFinger == false)
+    #expect(RemoteDesktopCanvasTouch.TouchKind.other.waitsForSecondFinger == false)
+
+    #expect(RemoteDesktopCanvasTouch.PointerButtons.none.isAccepted == true)
+    #expect(RemoteDesktopCanvasTouch.PointerButtons.primary.isAccepted == true)
+    #expect(RemoteDesktopCanvasTouch.PointerButtons.nonPrimary.isAccepted == false)
+
+    // Indirect pointer (mouse/trackpad) and Apple Pencil start moving/dragging immediately (< 0.1 s).
+    for kind in [RemoteDesktopCanvasTouch.TouchKind.indirectPointer, .pencil] {
+      var direct = Harness(isTrackpad: false)
+      direct.down([Finger(id: 1, point: Point(x: 200, y: 200), kind: kind)])
+      direct.wait(0.02)
+      direct.move([Finger(id: 1, point: Point(x: 225, y: 200), kind: kind)])
+      #expect(
+        direct.actions.contains { if case .directDragDown = $0 { true } else { false } },
+        "direct kind=\(kind)"
+      )
+      direct.up()
+
+      var pad = Harness(isTrackpad: true)
+      pad.down([Finger(id: 1, point: Point(x: 200, y: 200), kind: kind)])
+      pad.wait(0.02)
+      pad.move([Finger(id: 1, point: Point(x: 225, y: 200), kind: kind)])
+      let moved = pad.actions.contains {
+        if case .trackpad(let steps) = $0 {
+          return steps.contains { if case .move = $0 { true } else { false } }
+        }
+        return false
+      }
+      #expect(moved, "trackpad kind=\(kind)")
+      pad.up()
+    }
+
+    // Control: a direct finger still buffers for 0.1 s.
+    var finger = Harness(isTrackpad: false)
+    finger.down([Finger(id: 1, point: Point(x: 200, y: 200), kind: .finger)])
+    finger.wait(0.02)
+    finger.move([Finger(id: 1, point: Point(x: 225, y: 200), kind: .finger)])
+    #expect(finger.actions.isEmpty)
   }
 }
 
