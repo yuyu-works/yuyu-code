@@ -10,14 +10,16 @@ import {
   planDiffStats,
 } from '@yuyu/kit';
 import type {
+  ArtifactCommentAnchor,
   ArtifactCommentMessage,
+  MarkdownBlock,
   ArtifactCommentThreadFull,
   PlanDiffLine,
   PlanDiffStats,
 } from '@yuyu/kit';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { parseArtifactVersionEvent } from '../state/ArtifactsProtocol';
-import { documentVersionChanged, readDocumentHead, taskDocumentOwner, threadStamp,
+import { documentVersionChanged, passageAnchor, postDocumentComment, readDocumentHead, taskDocumentOwner, threadStamp,
   writeDocumentThread, documentFailure } from '../yuyu/YuyuDocumentComments';
 import type { DocumentAction, DocumentHead, DocumentWrite } from '../yuyu/YuyuDocumentComments';
 import { documentWords } from '../yuyu/YuyuDocumentText';
@@ -55,6 +57,9 @@ export struct TaskDocumentScreen {
   onOpenArtifactLink?: (rawUrl: string) => void;
 
   @State markdown: string = '';
+  @State private blocks: MarkdownBlock[] = [];
+  @State private passage: ArtifactCommentAnchor | null = null;
+  @State private commentText: string = '';
   @State prevMarkdown: string | null = null;
   @State loading: boolean = true;
   @State showDiff: boolean = false;
@@ -100,12 +105,16 @@ export struct TaskDocumentScreen {
   private checkOwner(): void {
     if (!this.opened || !this.owner || this.owner === taskDocumentOwner(this.store, this.hostId)) return;
     this.closeDocument();
+    this.commentBusy = false;
     this.comments = [];
     this.head = null;
     this.replyText = '';
     this.reviewNote = '';
     this.markPending = [];
     this.markdown = '';
+    this.blocks = [];
+    this.passage = null;
+    this.commentText = '';
     this.prevMarkdown = null;
     this.loading = false;
     this.errorText = documentWords(this.lang).owner;
@@ -129,6 +138,9 @@ export struct TaskDocumentScreen {
     this.reviewNote = '';
     this.obsolete = false;
     this.markdown = '';
+    this.blocks = [];
+    this.passage = null;
+    this.commentText = '';
     this.prevMarkdown = null;
     const host = this.hostId;
     const id = this.artifactId;
@@ -160,6 +172,7 @@ export struct TaskDocumentScreen {
       const text = await this.store.readArtifactDocumentMarkdown(host, id, version);
       if (!this.sameDocument(page)) return;
       this.markdown = text ?? '';
+      this.blocks = parseMarkdown(this.markdown, { trackSource: true });
       if (version > 1) {
         const prev = await this.store.readArtifactDocumentMarkdown(host, id, version - 1);
         if (!this.sameDocument(page)) return;
@@ -168,6 +181,7 @@ export struct TaskDocumentScreen {
     } catch (e) {
       if (this.sameDocument(page)) this.errorText = rpcFailureWords(e, this.lang);
     } finally {
+      this.checkOwner();
       if (this.sameDocument(page)) this.loading = false;
     }
     if (this.sameDocument(page)) await this.refreshComments();
@@ -194,6 +208,7 @@ export struct TaskDocumentScreen {
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = rpcFailureWords(err, this.lang);
     } finally {
+      this.checkOwner();
       if (this.sameDocument(page)) this.commentBusy = false;
     }
   }
@@ -257,6 +272,43 @@ export struct TaskDocumentScreen {
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, sending);
     } finally {
+      this.checkOwner();
+      if (this.sameDocument(page)) this.commentBusy = false;
+    }
+  }
+
+  private selectPassage(block: MarkdownBlock, words: string): void {
+    if (this.showComments || this.showDiff || this.commentText || !this.sameDocument(this.pageId)) return;
+    this.passage = passageAnchor(this.blocks, block, words, this.version);
+    if (!this.passage) {
+      this.store.showToast(documentWords(this.lang).missing);
+      return;
+    }
+    if (this.head) this.commentError = '';
+  }
+
+  private async postComment(): Promise<void> {
+    const anchor = this.passage;
+    const page = this.pageId;
+    const body = this.commentText.trim();
+    if (!anchor || !body || !this.canComment() || this.showComments || this.showDiff) return;
+    this.commentError = '';
+    this.commentBusy = true;
+    try {
+      const write = this.writeTarget(page);
+      await postDocumentComment(this.store, write, anchor, this.markdown, body);
+      if (!this.sameDocument(page)) return;
+      this.passage = null;
+      this.commentText = '';
+      this.showComments = true;
+      const rows = await this.store.readArtifactCommentsFull(write.hostId, write.head.id);
+      if (!this.sameDocument(page)) return;
+      this.comments = rows;
+      this.commentsRevision++;
+    } catch (err) {
+      if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, false);
+    } finally {
+      this.checkOwner();
       if (this.sameDocument(page)) this.commentBusy = false;
     }
   }
@@ -382,8 +434,12 @@ export struct TaskDocumentScreen {
                 this.DiffSection();
               } else {
                 Column() {
+                  Text(this.stale() ? documentWords(this.lang).version : documentWords(this.lang).select)
+                    .fontSize(12).fontColor(this.stale() ? this.palette.danger : this.palette.ink3)
+                    .margin({ bottom: 10 });
                   MarkdownText({
-                    blocks: parseMarkdown(this.markdown),
+                    blocks: this.blocks,
+                    onSelectWords: (block: MarkdownBlock, words: string): void => this.selectPassage(block, words),
                     palette: this.palette,
                     language: this.lang,
                     textSizeIndex: this.textSizeIndex,
@@ -404,7 +460,7 @@ export struct TaskDocumentScreen {
               left: 16,
               right: 16,
               top: 14,
-              bottom: this.reviewRoundId.length > 0 ? this.bottomInset + 146 : this.bottomInset + 32,
+              bottom: this.passage || this.reviewRoundId.length > 0 ? this.bottomInset + 166 : this.bottomInset + 32,
             })
             .alignItems(HorizontalAlign.Start);
           }
@@ -419,8 +475,9 @@ export struct TaskDocumentScreen {
       .height('100%')
       .backgroundColor(this.palette.desk);
 
-      // Liquid-glass bottom review bar when opened from a review gate
-      if (this.reviewRoundId.length > 0 && this.taskId.length > 0) {
+      if (this.passage && !this.showComments && !this.showDiff) {
+        this.PassageComposer();
+      } else if (this.reviewRoundId.length > 0 && this.taskId.length > 0) {
         this.ReviewBar();
       }
     }
@@ -622,6 +679,43 @@ export struct TaskDocumentScreen {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private PassageComposer() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text(`“${this.passage?.text ?? ''}”`)
+          .fontSize(13).fontColor(this.palette.ink2)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+        Text(documentWords(this.lang).cancel)
+          .fontSize(13).fontColor(this.palette.control).height(36).enabled(!this.commentBusy)
+          .onClick((): void => {
+            this.passage = null;
+            this.commentText = '';
+            this.commentError = '';
+          });
+      }.width('100%');
+      if (this.stale() || this.commentError) {
+        Text(this.stale() ? documentWords(this.lang).version : this.commentError)
+          .fontSize(13).fontColor(this.palette.danger).width('100%');
+      }
+      Row({ space: 8 }) {
+        TextInput({ text: this.commentText, placeholder: documentWords(this.lang).hint })
+          .placeholderColor(this.palette.ink2).fontColor(this.palette.ink)
+          .fontSize(14).maxLength(ARTIFACT_COMMENT_MAX_CHARS).layoutWeight(1)
+          .enabled(!this.commentBusy)
+          .onChange((value: string): void => { this.commentText = value; });
+        Button(documentWords(this.lang).add)
+          .height(38).fontSize(13).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+          .enabled(this.canComment() && this.commentText.trim().length > 0)
+          .onClick((): void => { void this.postComment(); });
+      }.width('100%');
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 10, bottom: this.bottomInset + 12 })
+    .backgroundColor(this.palette.card)
+    .border({ width: { top: 0.5 }, color: this.palette.lineSubtle });
   }
 
   @Builder

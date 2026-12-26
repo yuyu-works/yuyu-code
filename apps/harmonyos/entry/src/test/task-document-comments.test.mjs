@@ -16,6 +16,11 @@ const parts = {
   ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
 };
 Object.assign(parts, load('yuyu/YuyuDocumentComments.ets', parts));
+const plain = () => '';
+Object.assign(parts, load('components/MarkdownText.ets', {
+  ...kit, $r: plain, scaledFont: plain, themeCodeFontFamily: plain, themeProseFontFamily: plain,
+  inlineMathStore: { ensureStorageInitialized() {} },
+}));
 const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', parts);
 const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 function button(page, label, index = 0) {
@@ -66,6 +71,11 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.') 
     if (f.reject === method) return client.receive({ type: 'error', id: req.id, error: { code: 'internal', message: 'Disk full' } });
     if (f.lost === method) throw new Error('host_restarted');
     const row = f.threads.find(t => t.id === p.threadId);
+    if (method === 'artifacts.comment') {
+      const added = { ...thread('new', p.body), anchor: p.anchor };
+      f.threads.push(added);
+      return reply(added);
+    }
     if (method === 'artifacts.reply') {
       row.comments.push(note(p.body, row.comments.length));
       row.sentAt = null;
@@ -229,4 +239,91 @@ test('document replies do not follow a replacement account even if the same comp
   assert.deepEqual(f.writes, []);
   assert.doesNotMatch(textOn(page), /First note|Private/);
   assert.match(textOn(page), /computer or account/i);
+});
+
+function select(page, block, start, end) {
+  const options = all(page, 'Text').filter(t => t.onTextSelectionChange);
+  assert.ok(options[block], 'No selectable text at block ' + block);
+  options[block].onTextSelectionChange[0](start, end);
+}
+
+function typeComment(page, body) {
+  const input = all(page, 'TextInput')[0];
+  assert.ok(input?.placeholderColor);
+  input.onChange[0](body);
+}
+
+test('selected words use the second matching Markdown block and the visible substring across emphasis', async () => {
+  const para = 'One **two** three.';
+  const markdown = '# 🐟\r\n\r\n' + para + '\r\n\r\n' + para;
+  const { page, writes } = await fixture(false, markdown);
+  select(page, 2, 4, 13);
+  assert.match(textOn(page), /“two three”/);
+  assert.deepEqual(writes, []);
+  typeComment(page, '  Expand this  ');
+  select(page, 2, 0, 0);
+  const submit = button(page, 'Add comment');
+  submit();
+  submit();
+  await tick();
+  assert.deepEqual(writes, [{
+    method: 'artifacts.comment', mode: 'noReplay', p: { id: 'doc', body: 'Expand this', anchor: {
+      version: 2, path: 'document.md', tag: 'p', offset: markdown.lastIndexOf(para),
+      text: 'two three', page: null, missing: false,
+    } },
+  }]);
+  assert.match(textOn(page), /Expand this/);
+});
+
+test('selected words keep their heading, list or quote location and cap the snippet in code points', async () => {
+  const long = '字'.repeat(119) + '🐟尾';
+  const markdown = '## A title\n\n- First\n- Second\n\n> ' + long;
+  for (const [block, expected, tag, offset] of [
+    [0, 'A title', 'h2', 0], [2, 'Second', 'ul', markdown.indexOf('- First')],
+    [3, long.slice(0, -1), 'blockquote', markdown.indexOf('> ')],
+  ]) {
+    const f = await fixture(false, markdown);
+    select(f.page, block, 0, block === 3 ? long.length : expected.length);
+    typeComment(f.page, 'On this');
+    await press(f.page, 'Add comment');
+    const anchor = f.writes[0].p.anchor;
+    assert.deepEqual([anchor.tag, anchor.offset, anchor.text], [tag, offset, expected]);
+  }
+});
+
+test('selected words never relocate after the source changes, the version advances, or the pairing changes', async () => {
+  for (const [change, reason] of [
+    [f => f.markdown = 'Elsewhere\n\nA short passage.', /passage/i],
+    [f => f.doc.version++, /version/i],
+    [f => f.beforeWrite = () => f.lock.lockCount++, /computer|offline|connect/i],
+    [f => f.beforeWrite = () => f.pairing = 'new-pair', /computer or account/i],
+  ]) {
+    const f = await fixture();
+    select(f.page, 1, 2, 7);
+    typeComment(f.page, 'Question');
+    change(f);
+    await press(f.page, 'Add comment');
+    assert.deepEqual(f.writes, []);
+    assert.match(textOn(f.page), reason);
+  }
+});
+
+test('selected words can open the first thread, and refusing it leaves the draft for another attempt', async () => {
+  const f = await fixture(true);
+  f.threads = [];
+  await press(f.page, /^chat/);
+  await press(f.page, 'Refresh comments');
+  await press(f.page, /^chat/);
+  select(f.page, 1, 0, 1);
+  await press(f.page, 'Cancel');
+  assert.equal(f.writes.length, 0);
+  select(f.page, 1, 2, 7);
+  typeComment(f.page, 'Check');
+  f.reject = 'artifacts.comment';
+  await press(f.page, 'Add comment');
+  assert.match(textOn(f.page), /Disk full/);
+  f.reject = '';
+  await press(f.page, 'Add comment');
+  assert.deepEqual(f.writes.map(w => w.p.body), ['Check', 'Check']);
+  assert.ok(!controls(f.page).some(c => c.label === 'Send to session'));
 });
