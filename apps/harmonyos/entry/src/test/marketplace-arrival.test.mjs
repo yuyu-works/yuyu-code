@@ -228,3 +228,29 @@ test('account and server changes discard the widget and a tap queued behind the 
     assert.equal(page.pendingDeepLink, '');
   }
 });
+
+test('moving to another page or tab drops a widget tap waiting for the computer', async () => {
+  for (const field of ['navStack', 'currentTab']) {
+    const { page, opened, messages, restored, ability, receive } = cardLaunch();
+    ability.onCreate({});
+    page.aboutToAppear();
+    restored.resolve();
+    await settle();
+    page.store.hosts[0].signal = 'connecting';
+    ability.onNewWant({ parameters: { sessionCardId: 'h/one' } });
+    page.consumeDeepLink();
+    assert.ok(page.pendingDeepLink);
+    if (field === 'navStack') page.pushRoute({ kind: 'session', sessionId: 'h/other' });
+    else page.switchToTab(2);
+    for (const [name, watch] of page.constructor.watches) {
+      if (name === field) page[watch]();
+    }
+    page.store.hosts[0].signal = 'connected';
+    receive();
+    assert.deepEqual(opened, []);
+    assert.equal(page.pendingDeepLink, '');
+    assert.deepEqual(messages, []);
+    if (field === 'navStack') assert.equal(page.topRoute().sessionId, 'h/other');
+    else assert.equal(page.currentTab, 2);
+  }
+});

@@ -425,12 +425,13 @@ struct Index {
   @State @Watch('syncActiveMainTab') splashActive: boolean = true;
   @State shellReady: boolean = false;
   private linkHostsReady: boolean = false;
-  @State @Watch('syncActiveMainTab') currentTab: number = 0;
+  private waitingCardLink: string = '';
+  @State @Watch('onMainTabChanged') currentTab: number = 0;
   @State tabScrolled: boolean = false;
   @State computerPickerOpen: boolean = false;
   @State usageRefresh: number = 0;
   @State usageBusy: boolean = false;
-  @State navStack: NavRoute[] = [];
+  @State @Watch('cancelWaitingCard') navStack: NavRoute[] = [];
   @State activeBotHostId: string = '';
   @State activeBotId: string = '';
   @State botCreateTrigger: number = 0;
@@ -1934,6 +1935,16 @@ struct Index {
     this.teamFlows?.setInFront(this.hostForeground);
   }
 
+  onMainTabChanged(): void {
+    this.cancelWaitingCard();
+    this.syncActiveMainTab();
+  }
+
+  cancelWaitingCard(): void {
+    if (this.waitingCardLink && this.pendingDeepLink === this.waitingCardLink) this.pendingDeepLink = '';
+    this.waitingCardLink = '';
+  }
+
   syncActiveMainTab(): void {
     const active = (!this.splashActive && !this.security.locked) ? this.currentTab : -1;
     AppStorage.setOrCreate<number>(BOT_AVATAR_ACTIVE_TAB_KEY, active);
@@ -2223,12 +2234,14 @@ struct Index {
   consumeDeepLink(): void {
     if (this.security.locked || this.pendingDeepLink.length === 0) return;
     const link = this.parsePendingEnvelope(this.pendingDeepLink);
+    this.waitingCardLink = link?.cardOwner !== undefined ? this.pendingDeepLink : '';
     if ((link?.kind === 'marketplace' || link?.cardOwner !== undefined) && (!this.linkHostsReady || this.account.status === 'loading' ||
       this.splashActive || this.isGated())) return;
     if (link?.cardOwner !== undefined) {
       const target = sessionCardFeed.destination(link, this.store.sessionCardHosts(), this.store.sessions,
         this.strings().language);
       if (target === null) return;
+      this.waitingCardLink = '';
       this.pendingDeepLink = '';
       this.store.dropArtifactLink();
       this.clearRoutes();
