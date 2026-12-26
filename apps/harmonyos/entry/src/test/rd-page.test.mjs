@@ -8,7 +8,7 @@ import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
-import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
+import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
@@ -437,16 +437,31 @@ test('view-only and locked pictures allow switching nodes without enabling voice
   }
 });
 
-async function dictating(t) {
+async function dictating(t, { cloud = false, offline = true } = {}) {
   const backSteps = new BackSteps();
-  const events = [], heard = [], writes = [], logs = [];
+  const events = [], heard = [], writes = [], logs = [], engines = [];
+  const storage = { foreground: true, inactive: false, security: { locked: false }, cloud };
+  const watchers = new Set();
+  const voiceVault = {
+    revision: 1, load: () => ({ selected: storage.cloud }),
+    watch(stop) { watchers.add(stop); return () => watchers.delete(stop); },
+    invalidate() { this.revision++; watchers.forEach(stop => stop()); storage.cloud = false; },
+  };
+  class Engine {
+    start(listener) { engines.push(this.constructor.name); heard.push(listener); listener.started(); }
+    finish() { events.push('finish'); }
+    cancel() { events.push('cancel'); }
+    shutdown() { events.push('shutdown'); }
+  }
+  class Volcengine extends Engine {}
+  class System extends Engine {}
   let callChanged;
   const system = {
-    backSteps, VoiceInputController, voiceText, supportsVoiceInput: () => true,
-    VOLCENGINE_SELECTED: 'cloud',
+    backSteps, VoiceInputController, voiceText, voiceFailure, supportsVoiceInput: () => offline,
+    VOLCENGINE_SELECTED: 'cloud', voiceVault, VolcengineVoiceInput: Volcengine,
     emptySecuritySnapshot: () => ({ locked: false }), requestMicrophone: async () => true,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
-    AppStorage: { get: key => ({ foreground: true, inactive: false, security: { locked: false } })[key] },
+    AppStorage: { get: key => storage[key] },
     commonEventManager: { Support: {}, createSubscriberSync: () => ({}), subscribe() {}, unsubscribe() {} },
     canIUse: () => true, call: { TelCallState: { TEL_CALL_STATE_IDLE: 0 }, hasCallSync: () => false },
     observer: {
@@ -454,15 +469,12 @@ async function dictating(t) {
       off(name, cb) { assert.equal(cb, callChanged); callChanged = undefined; },
     },
     hilog: { info: (...args) => logs.push(args) },
-    createVoiceEngine: async () => ({
-      start(listener) { heard.push(listener); listener.started(); },
-      finish() { events.push('finish'); },
-      cancel() { events.push('cancel'); },
-      shutdown() { events.push('shutdown'); },
-    }),
+    createVoiceEngine: async () => new System(),
   };
   const f = switching('rdRelay', { ...system, ...load('components/VoiceRecordingBar.ets', system) });
   const { stage, press, panel } = f;
+  stage.cloudVoice = cloud;
+  Object.assign(panel, f.see().panel);
   stage.getUIContext = () => ({ getHostContext: () => ({}) });
   stage.viewer.sendLiteralText = async (text, current) => {
     assert.equal(current(), true);
@@ -471,7 +483,7 @@ async function dictating(t) {
   };
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const preview = () => {
-    heard.at(-1).result('private words');
+    heard.at(-1).result('private words', cloud);
     heard.at(-1).complete();
     assert.match(textOn(stage), /Preview before sending to computer/);
   };
@@ -479,14 +491,89 @@ async function dictating(t) {
     stage.aboutToDisappear();
     assert.doesNotMatch(JSON.stringify([logs, f.notices, stage.info]), /private words/);
     assert.equal(callChanged, undefined);
+    assert.equal(watchers.size, 0);
     assert.equal(backSteps.back(), false);
   });
   press(panel, 'Voice input');
   textOn(stage);
   await settle();
   assert.equal(heard.length, 1);
-  return Object.assign(f, { events, heard, writes, preview, settle, backSteps, ring: () => callChanged(1) });
+  assert.deepEqual(engines, [cloud ? 'Volcengine' : 'System']);
+  return Object.assign(f, { events, heard, writes, preview, settle, backSteps, ring: () => callChanged(1),
+    voiceVault, engines, storage });
 }
+
+test('desktop dictation uses the selected cloud engine even without offline recognition', async t => {
+  const f = await dictating(t, { cloud: true, offline: false });
+  f.heard[0].result('first guess', true);
+  f.preview();
+  assert.equal(f.stage.preview, 'private words');
+  assert.deepEqual(f.writes, []);
+});
+
+test('switching recognition or revoking the grant stops desktop dictation and discards previews', async t => {
+  for (const cloud of [false, true]) {
+    for (const revoke of [false, true]) {
+      const f = await dictating(t, { cloud });
+      const g = await dictating(t, { cloud });
+      f.heard[0].result('partial');
+      g.preview();
+      const send = controls(g.stage).find(item => item.label === 'Send').press;
+      for (const page of [f, g]) {
+        if (revoke) page.voiceVault.invalidate();
+        else {
+          page.storage.cloud = page.stage.cloudVoice = !cloud;
+          textOn(page.stage);
+        }
+      }
+      assert.deepEqual(f.events, ['cancel', 'shutdown']);
+      f.heard[0].complete();
+      send();
+      assert.equal(f.stage.voiceStep, 0);
+      assert.equal(g.stage.voiceStep, 0);
+      assert.deepEqual([...f.writes, ...g.writes], []);
+    }
+  }
+});
+
+test('a desktop cloud error stays visible with retry, with or without partial words', async t => {
+  const f = await dictating(t, { cloud: true });
+  f.heard[0].failed('quota');
+  assert.match(textOn(f.stage), /Volcengine quota/);
+  assert.ok(!controls(f.stage).some(item => item.label === 'Send'));
+  f.press(f.stage, 'Retry');
+  assert.doesNotMatch(textOn(f.stage), /Volcengine quota/);
+  await f.settle();
+  assert.deepEqual(f.engines, ['Volcengine', 'Volcengine']);
+  f.heard[1].result('private words', true);
+  f.heard[1].failed('network');
+  assert.match(textOn(f.stage), /reach Volcengine/);
+  assert.equal(f.stage.preview, 'private words');
+  assert.equal(all(f.stage, 'TextArea').length, 1);
+  assert.deepEqual(f.writes, []);
+  f.press(f.stage, 'Cancel');
+  assert.equal(f.stage.voiceStep, 0);
+});
+
+test('unavailable cloud credentials allow retry without silently starting system recognition', async t => {
+  const f = await dictating(t, { cloud: true });
+  f.preview();
+  const load = f.voiceVault.load;
+  for (const unavailable of [() => { throw new Error('locked'); }, () => null]) {
+    f.voiceVault.load = unavailable;
+    f.press(f.stage, 'Retry');
+    textOn(f.stage);
+    assert.match(textOn(f.stage), /read voice credentials/);
+    assert.deepEqual(f.engines, ['Volcengine']);
+    assert.equal(f.stage.preview, null);
+  }
+  f.voiceVault.load = load;
+  f.press(f.stage, 'Retry');
+  textOn(f.stage);
+  await f.settle();
+  assert.deepEqual(f.engines, ['Volcengine', 'Volcengine']);
+  assert.deepEqual(f.writes, []);
+});
 
 test('recording, editing and retry are local, and a double tap sends just the reviewed text', async t => {
   const { stage, press, see, preview, writes, settle, heard, events, sent } = await dictating(t);
@@ -528,8 +615,9 @@ test('an unconfirmed write leaves the preview editable and never retries by itse
   assert.deepEqual(f.writes, ['private words']);
 });
 
-test('a replaced viewer or revoked account cannot accept a preview before the page redraws', async t => {
-  for (const change of [s => { s.viewer = { ...s.viewer, close() {} }; }, s => { s.choices.allowed = () => false; }]) {
+test('a replaced host, session, viewer or revoked account cannot accept a preview before redraw', async t => {
+  for (const change of [s => { s.viewer = { ...s.viewer, close() {} }; }, s => { s.choices.allowed = () => false; },
+    s => { s.hostId = 'h2'; }, s => { s.store.hostConnectionGeneration = () => 2; }]) {
     const f = await dictating(t);
     f.preview();
     const send = controls(f.stage).find(item => item.label === 'Send').press;
@@ -581,21 +669,23 @@ for (const [name, interrupt] of [
   ['back', f => assert.equal(f.backSteps.back(), true)],
   ['leave', f => f.stage.aboutToDisappear()],
 ]) {
-  test(name + ' stops capture and invalidates both late words and a previous send button', async t => {
-    const f = await dictating(t);
-    const g = await dictating(t);
-    f.heard[0].result('partial');
-    g.preview();
-    const send = controls(g.stage).find(item => item.label === 'Send').press;
-    interrupt(f);
-    interrupt(g);
-    assert.deepEqual(f.events, ['cancel', 'shutdown']);
-    f.heard[0].complete();
-    send();
-    assert.deepEqual([...f.sent, ...g.sent, ...f.writes, ...g.writes], []);
-    assert.equal(f.stage.voiceStep, 0);
-    assert.equal(g.stage.voiceStep, 0);
-  });
+  for (const cloud of [false, true]) {
+    test(name + ' stops ' + (cloud ? 'cloud' : 'system') + ' capture and invalidates late words and send', async t => {
+      const f = await dictating(t, { cloud });
+      const g = await dictating(t, { cloud });
+      f.heard[0].result('partial');
+      g.preview();
+      const send = controls(g.stage).find(item => item.label === 'Send').press;
+      interrupt(f);
+      interrupt(g);
+      assert.deepEqual(f.events, ['cancel', 'shutdown']);
+      f.heard[0].complete();
+      send();
+      assert.deepEqual([...f.sent, ...g.sent, ...f.writes, ...g.writes], []);
+      assert.equal(f.stage.voiceStep, 0);
+      assert.equal(g.stage.voiceStep, 0);
+    });
+  }
 }
 
 test('switching, failure and return leave no voice overlay or back step', async t => {

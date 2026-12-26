@@ -16,6 +16,7 @@ export struct VoiceRecordingBar {
   @Prop @Watch('cancel') target: string;
   @Prop original: VoiceDraft;
   onReady: (cancel: () => void) => void = () => {};
+  onCloudFailure?: (message: string) => void;
   onClose: () => void = () => {};
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('visibilityChanged') foreground: boolean = true;
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('visibilityChanged') inactive: boolean = false;
@@ -65,9 +66,17 @@ export struct VoiceRecordingBar {
       const copy = voiceText(this.language);
       const message = this.phase === 'denied' ? copy.denied : this.phase === 'empty' ? copy.empty :
         voiceFailure(this.language, this.controller.failure);
-      try { this.getUIContext().getPromptAction().showToast({ message, duration: 5000 }); } catch { /* Window closed. */ }
+      this.showFailure(message, this.cloud !== undefined && this.phase === 'failed');
     }
     this.onClose();
+  }
+
+  private showFailure(message: string, cloud: boolean): void {
+    if (cloud && this.onCloudFailure) {
+      this.onCloudFailure(message);
+      return;
+    }
+    try { this.getUIContext().getPromptAction().showToast({ message, duration: 5000 }); } catch { /* Window closed. */ }
   }
 
   aboutToAppear(): void {
@@ -80,12 +89,13 @@ export struct VoiceRecordingBar {
       try {
         const record = voiceVault.load();
         if (!record?.selected) {
+          if (!record) this.onCloudFailure?.(voiceText(this.language).readError);
           this.onClose();
           return;
         }
         this.cloud = new VolcengineVoiceInput(record, voiceVault.revision);
       } catch {
-        this.getUIContext().getPromptAction().showToast({ message: voiceText(this.language).readError });
+        this.showFailure(voiceText(this.language).readError, true);
         this.onClose();
         return;
       }

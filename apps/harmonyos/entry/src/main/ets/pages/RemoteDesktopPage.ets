@@ -42,6 +42,7 @@ import type { DesktopClipboardNotice, DesktopPasteReader } from '../state/Remote
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { supportsVoiceInput } from '../state/SystemVoiceInput';
 import type { VoiceDraft } from '../state/VoiceInputController';
+import { VOLCENGINE_SELECTED, voiceVault } from '../state/VoiceVault';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopControlsStrings, desktopStrings, DesktopStrings } from '../yuyu/RemoteDesktopStrings';
@@ -173,6 +174,7 @@ struct DesktopStage {
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('checkVisibility') inactive: boolean = false;
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('checkVisibility') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @StorageProp(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
+  @StorageProp(VOLCENGINE_SELECTED) @Watch('closeVoice') cloudVoice: boolean = false;
   @State private info: DesktopViewState = new DesktopViewState();
   @State private switchPrompt: string = '';
   private askingSwitch: boolean = false;
@@ -188,11 +190,15 @@ struct DesktopStage {
   @State private panel: boolean = false;
   @State private voiceStep: number = 0;
   @State private preview: string | null = null;
+  @State private voiceError: string = '';
   @State private sendingVoice: boolean = false;
   @State private checkVoice: boolean = false;
   private voiceViewer?: RemoteDesktopViewer;
+  private voiceHost: string = '';
+  private voiceGeneration: number = 0;
   private stopRecording?: () => void;
   private unwatchVoice?: () => void;
+  private unwatchGrant?: () => void;
   private callChanged?: (state: call.TelCallState) => void;
   @State private areaWidth: number = 0;
   @State private areaHeight: number = 0;
@@ -369,7 +375,7 @@ struct DesktopStage {
     if (this.security.locked || !this.foreground) this.pause();
     else if (this.inactive) {
       // The recording bar distinguishes a microphone permission dialog from an interruption.
-      if (this.preview !== null) this.closeVoice();
+      if (this.preview !== null || this.voiceError) this.closeVoice();
       this.release();
     } else if (this.visible && (this.paused || this.info.previousNode) && this.resumeTimer === -1) {
       // EntryAbility publishes foreground before the relay store and security state are ready.
@@ -450,11 +456,13 @@ struct DesktopStage {
 
   private canSpeak(): boolean {
     return this.canSendInput() && !this.info.screenLocked && !this.info.askingHost && !this.info.approval &&
-      !this.askingSwitch && !this.reconnecting && this.choices.allowed?.() !== false && supportsVoiceInput();
+      !this.askingSwitch && !this.reconnecting && this.choices.allowed?.() !== false &&
+      (this.cloudVoice || supportsVoiceInput());
   }
 
   private voiceCurrent(step: number): boolean {
     return this.voiceStep === step && this.viewer === this.voiceViewer && this.canSpeak() && !backSteps.covered &&
+      this.hostId === this.voiceHost && this.store.hostConnectionGeneration(this.hostId) === this.voiceGeneration &&
       AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
       AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
       AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false;
@@ -466,10 +474,13 @@ struct DesktopStage {
     this.voiceStep = 0;
     this.voiceViewer = undefined;
     this.preview = null;
+    this.voiceError = '';
     this.sendingVoice = false;
     this.checkVoice = false;
     this.unwatchVoice?.();
     this.unwatchVoice = undefined;
+    this.unwatchGrant?.();
+    this.unwatchGrant = undefined;
     if (this.callChanged) {
       try { observer.off('callStateChangeEx', this.callChanged); } catch { /* Service already gone. */ }
       this.callChanged = undefined;
@@ -487,8 +498,11 @@ struct DesktopStage {
     backSteps.notifyCover();
     const step = backSteps.open((): void => this.closeVoice());
     this.voiceViewer = this.viewer;
+    this.voiceHost = this.hostId;
+    this.voiceGeneration = this.store.hostConnectionGeneration(this.hostId);
     this.voiceStep = step;
     this.unwatchVoice = backSteps.watchCover((): void => this.closeVoice());
+    this.unwatchGrant = voiceVault.watch((): void => this.closeVoice());
     try {
       if (canIUse('SystemCapability.Telephony.StateRegistry')) {
         this.callChanged = (state: call.TelCallState): void => {
@@ -950,32 +964,35 @@ struct DesktopStage {
   private VoiceCard(step: number) {
     Scroll() {
       Column({ space: 8 }) {
-        if (this.preview === null) {
+        if (this.preview === null && !this.voiceError) {
           VoiceRecordingBar({
             palette: this.dark, language: this.language, target: step.toString(),
             original: { target: step.toString(), text: '', caret: 0 },
             draft: (): VoiceDraft => ({ target: this.voiceCurrent(step) ? step.toString() : '', text: '', caret: 0 }),
             onReady: (stop: () => void): void => { if (this.voiceStep === step) this.stopRecording = stop; },
             insert: (text: string): void => { if (this.voiceCurrent(step)) this.preview = text; },
+            onCloudFailure: (message: string): void => { if (this.voiceCurrent(step)) this.voiceError = message; },
             onClose: (): void => {
               if (this.voiceStep !== step) return;
               this.stopRecording = undefined;
-              if (this.preview === null) this.closeVoice();
+              if (this.preview === null && !this.voiceError) this.closeVoice();
             },
           });
         } else {
           Text(this.checkVoice ? desktopControlsStrings(this.language).voiceCheck :
-            desktopControlsStrings(this.language).voicePreview)
-            .fontSize(13).maxFontScale(1.3).fontColor(this.checkVoice ? this.dark.warning : this.dark.ink2)
+            this.voiceError || desktopControlsStrings(this.language).voicePreview)
+            .fontSize(13).maxFontScale(1.3).fontColor(this.checkVoice || this.voiceError ? this.dark.warning : this.dark.ink2)
             .width('100%');
-          TextArea({ text: this.preview })
-            .width('100%').constraintSize({ minHeight: 48, maxHeight: 112 }).fontSize(16).maxFontScale(1.3)
-            .fontColor(this.dark.ink).backgroundColor(this.dark.raised)
-            .enableAutoFill(false).enablePreviewText(false).enabled(!this.sendingVoice)
-            .accessibilityText(desktopControlsStrings(this.language).voicePreview)
-            .onChange((text: string): void => {
-              if (this.voiceStep === step && !this.sendingVoice) this.preview = text;
-            });
+          if (this.preview !== null) {
+            TextArea({ text: this.preview })
+              .width('100%').constraintSize({ minHeight: 48, maxHeight: 112 }).fontSize(16).maxFontScale(1.3)
+              .fontColor(this.dark.ink).backgroundColor(this.dark.raised)
+              .enableAutoFill(false).enablePreviewText(false).enabled(!this.sendingVoice)
+              .accessibilityText(desktopControlsStrings(this.language).voicePreview)
+              .onChange((text: string): void => {
+                if (this.voiceStep === step && !this.sendingVoice) this.preview = text;
+              });
+          }
           Row({ space: 8 }) {
             Button(voiceText(this.language).cancel).height(44).layoutWeight(1).fontSize(14).maxFontScale(1.3)
               .padding({ left: 4, right: 4 }).fontColor(this.dark.ink).backgroundColor(this.dark.raised)
