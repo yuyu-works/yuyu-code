@@ -1574,6 +1574,7 @@ export class SessionManager {
   private updateAutoResumeDrainAgain = false
   /** Sessions currently executing rewind or put-back, distinct from deferred `live.rewinding`. */
   private readonly historyEdits = new Map<string, Promise<void>>()
+  private readonly storedHistoryWrites = new Set<string>()
   /** Sessions currently executing a native branch switch (`switchBranch`). */
   private readonly branchSwitches = new Map<string, Promise<void>>()
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
@@ -12312,6 +12313,14 @@ export class SessionManager {
   }
 
   private makeLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
+    const live = this.createLive(record,saved,status)
+    this.live.set(record.id, live)
+    this.indexRecordLinks(record)
+    this.deps.agents.sessionsChanged(record.agentId)
+    return live
+  }
+
+  private createLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
     const view: SessionView = { ...this.closedView(record), status }
     const seq = this.seqs.get(record.id) ?? 0
     const target: SessionTarget = {
@@ -12543,9 +12552,6 @@ export class SessionManager {
       unreadSuggestTurnId: null,
       codexLastCompletedModel: null,
     }
-    this.live.set(record.id, live)
-    this.indexRecordLinks(record)
-    this.deps.agents.sessionsChanged(record.agentId)
     return live
   }
 
@@ -24339,17 +24345,19 @@ export class SessionManager {
   // until a turn or a setting needs it.
 
   /** The live session, brought back from its stored thread when it is not live. */
-  private async revive(sessionId: string, cacheOnly = false): Promise<Live> {
+  private async revive(sessionId: string): Promise<Live> {
     // A session being let go or closed comes back once teardown finishes.
     while (this.releasing.has(sessionId) || this.closing.has(sessionId)) {
       await this.releasing.get(sessionId)
       await this.closing.get(sessionId)
     }
+    // A closed thread must not be revived at the old positions during an insert.
+    while (this.storedHistoryWrites.has(sessionId)) await this.historyEdits.get(sessionId)
     const live = this.live.get(sessionId)
     if (live) return live
     let reviving = this.reviving.get(sessionId)
     if (!reviving) {
-      reviving = this.runRevive(sessionId, cacheOnly)
+      reviving = this.runRevive(sessionId)
         .then((revived) => {
           this.refreshRelease(revived)
           return revived
@@ -24360,24 +24368,17 @@ export class SessionManager {
     return reviving
   }
 
-  private async runRevive(sessionId: string, cacheOnly: boolean): Promise<Live> {
+  private async runRevive(sessionId: string): Promise<Live> {
     const rootRecord = this.recordOf(sessionId)
     // One whose worktree is being deleted comes back to what that left, not to an attach that fails.
     const folder = rootRecord.worktree?.path
     if (folder) await this.worktreeRemovals.get(pathKey(folder, this.deps.platform))
     const stored = this.live.has(sessionId)
       ? null
-      : await this.readThread(rootRecord, true, cacheOnly)
+      : await this.readThread(rootRecord, true)
     const existing = this.live.get(sessionId)
     if (existing) return existing
     const record = this.recordOf(sessionId)
-    if (cacheOnly) {
-      if (!stored) throw new HostError('unavailable', t('session.reloadMismatch'))
-      const cached = this.makeLive(record, true, 'closed')
-      this.fill(cached, stored)
-      this.runningTurns.takeBack(cached)
-      return cached
-    }
     if (
       !stored ||
       isEmptyStoredThread(
@@ -24446,6 +24447,25 @@ export class SessionManager {
     return live
   }
 
+  /** Read the stored rows without registering a live session, settling cards or splitting links. */
+  private async historySnapshot(record: SessionRecord): Promise<Live> {
+    const stored = await this.readThread(record, false, true)
+    if (!stored) throw new HostError('unavailable', t('session.reloadMismatch'))
+    const snapshot = this.createLive(record, true, 'closed')
+    snapshot.thread = threadFromSnapshot({
+      session: snapshot.thread.session,
+      entries: stored.entries.map(({entry}) => entry),
+      seq: snapshot.seq,
+    })
+    for (const {entry,pos} of stored.entries) {
+      snapshot.positions.set(entry.id,pos)
+      snapshot.counter = Math.max(snapshot.counter,idNumber(entry.id))
+      snapshot.nextPos = Math.max(snapshot.nextPos,pos + 1)
+    }
+    for (const {entry} of stored.setAside) snapshot.counter = Math.max(snapshot.counter,idNumber(entry.id))
+    return snapshot
+  }
+
   async rereadHistory(sessionId: string): Promise<boolean> {
     this.assertRegistered(sessionId)
     const record = this.recordOf(sessionId)
@@ -24469,21 +24489,25 @@ export class SessionManager {
 
     const release = this.beginExclusiveReservation(this.historyEdits, sessionId)
     try {
-      const live = await this.revive(sessionId, true)
+      const live = current ?? await this.historySnapshot(record)
       await this.notingTail.get(sessionId)
-      await live.lastWrite
-      // A retry still refers to the old positions, including the start of any cut.
-      if (live.writeFailures || live.cutAt !== null || live.rewrite || live.setAsideDirty)
-        throw new HostError('busy', t('session.reloadBusy'))
-      await this.flushed(live)
-      await this.ensureWhole(live)
+      if (current) {
+        await live.lastWrite
+        // A retry still refers to the old positions, including the start of any cut.
+        if (live.writeFailures || live.cutAt !== null || live.rewrite || live.setAsideDirty)
+          throw new HostError('busy', t('session.reloadBusy'))
+        await this.flushed(live)
+        await this.ensureWhole(live)
+      }
       const origins = await this.keptOrigins(sessionId)
       const filled = await rereadHistory(
         live,
         {
           deps: this.deps,
           idle: () =>
-            this.isLiveCurrent(sessionId, live) &&
+            (current ? this.isLiveCurrent(sessionId, live) :
+              !this.stopped && this.records.get(sessionId) === record && !this.live.has(sessionId) &&
+              !this.reviving.has(sessionId) && !this.runningTurns.takesBack(record)) &&
             !this.isArchived(record) &&
             !this.isTeardownPending(sessionId) &&
             this.holdsWholeThread(live) &&
@@ -24493,6 +24517,10 @@ export class SessionManager {
             !this.userActions.has(sessionId) &&
             this.holdReason(live, { ignoreHistoryEdit: true }) === null,
           commit: (entries, images) => {
+            if (!current) {
+              this.storedHistoryWrites.add(sessionId)
+              return commitHistory(live, this.deps, entries, images)
+            }
             const pending = { counter: live.counter, final: false, afterShutdown: false }
             live.historyWrite = pending
             live.lastWrite = commitHistory(live, this.deps, entries, images).finally(() => {
@@ -24506,11 +24534,13 @@ export class SessionManager {
       )
       if (filled) {
         this.flushPatches(live)
+        if (!current) this.seqs.set(sessionId,live.seq)
         this.touch(sessionId)
         this.saveIndex(sessionId)
       }
       return filled
     } finally {
+      this.storedHistoryWrites.delete(sessionId)
       release()
       const live = this.live.get(sessionId)
       if (live && this.isLiveCurrent(sessionId, live)) {
