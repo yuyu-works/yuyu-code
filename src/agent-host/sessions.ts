@@ -45486,14 +45486,14 @@ export class SessionManager {
    * Steers an inter-session batch directly into a running turn. Keeps each report/message as its
    * own thread entry while sending a single coalesced wire prompt, and never skips user questions.
    * Unless it goes `now` it stops none of the turn's calls: an agent that would stop them holds it
-   * instead, and it stays pending until the agent reads it. `check` throws to keep it out, called
-   * in the same tick as the steer.
+   * instead, and it stays pending until the agent reads it. A synchronous check may throw to
+   * refuse delivery. A running-turn check can return false to defer it to the next turn.
    */
   private async steerInterSessionBatch(
     live: Live,
     batch: readonly QueuedPrompt[],
     now = false,
-    check?: () => void,
+    check?: () => void | Promise<boolean>,
   ): Promise<SteerOutcome> {
     let outcome: SteerOutcome = 'promptRequired'
     try {
@@ -45509,7 +45509,7 @@ export class SessionManager {
     live: Live,
     batch: readonly QueuedPrompt[],
     now: boolean,
-    check: (() => void) | undefined,
+    check: (() => void | Promise<boolean>) | undefined,
   ): Promise<SteerOutcome> {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     const fromWaiting = live.thread.session.waitingBackground === true
@@ -45527,9 +45527,10 @@ export class SessionManager {
       batch.map((item) => ({ ...item, own: false })),
     )
     if (!(await this.outsideTurns.join(live, batch[0]!))) return 'promptRequired'
-    if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     // The user may have let the session do more while that was written.
-    check?.()
+    const confirmed = check?.()
+    if (confirmed && !(await confirmed)) return 'promptRequired'
+    if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     if (batch.some((item) => this.waitsForUser(live, item))) return 'promptRequired'
     // A question asked while this was prepared would take the report for its answer.
     if (this.blockingWaitingCount(live) > 0) return 'promptRequired'
@@ -46101,8 +46102,22 @@ export class SessionManager {
         live.deliveringInterSession = true
         let outcome: SteerOutcome | 'error' = 'error'
         let steerReason: string | undefined
+        let waitForNext = plan.mode !== null && !!live.connection?.holdTurn
+        const confirm = async () => {
+          const held = await this.outsideTurns.holdTurn(live)
+          waitForNext =
+            !held ||
+            !matchesBotMode(live, plan, this.changing(live) !== null) ||
+            !live.pendingInterSession.some((pending) => pending.id === item.id)
+          return !waitForNext
+        }
         try {
-          outcome = await this.steerInterSessionBatch(live, [item], true)
+          outcome = await this.steerInterSessionBatch(
+            live,
+            [item],
+            true,
+            waitForNext ? confirm : undefined,
+          )
         } catch (error) {
           steerReason = (error as Error).message
           this.deps.diagnostics.log('warn', `Could not send a Bot's message now: ${steerReason}`)
@@ -46112,6 +46127,10 @@ export class SessionManager {
         if (outcome === 'injected') {
           if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live)
           return { delivered: 'steered' }
+        }
+        if (waitForNext) {
+          this.drainInterSessionSync(live)
+          return { delivered: 'queued' }
         }
         this.takeBackIfRefused(live, item, () =>
           this.refuseAboveTurn(live.record, live.thread.session.config, from),

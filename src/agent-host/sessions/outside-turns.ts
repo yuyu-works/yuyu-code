@@ -1071,6 +1071,26 @@ export class OutsideTurns {
     return !this.goesWider(live, restore)
   }
 
+  /** A thread setting alone does not confirm what a running turn can do. */
+  async holdTurn(live: Live, check = new AbortController()): Promise<boolean> {
+    const { turn, connection } = live
+    if (!turn?.promptDispatched || turn.ended || !connection?.holdTurn) return false
+    const timer = setTimeout(() => check.abort(), 2500)
+    try {
+      const held = connection.holdTurn(live.record.acpSessionId, check.signal)
+      return (
+        (await raceAbort(held, check.signal)) &&
+        live.turn === turn &&
+        !turn.ended &&
+        live.connection === connection
+      )
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   /** Block steers before changing the mode. Check the running turn outside the config queue. */
   async applyLate(
     live: Live,
@@ -1092,17 +1112,7 @@ export class OutsideTurns {
     try {
       const refused = await change()
       if (!current() || !turn.promptDispatched || this.unheld.has(turn)) return
-      if (!refused && live.connection === connection) {
-        const timer = setTimeout(() => check.abort(), 2500)
-        try {
-          const held = connection.holdTurn(live.record.acpSessionId, check.signal)
-          if (await raceAbort(held, check.signal)) return
-        } catch {
-          // A missing answer is not confirmation that the running turn took the mode.
-        } finally {
-          clearTimeout(timer)
-        }
-      }
+      if (!refused && live.connection === connection && (await this.holdTurn(live, check))) return
       if (!current()) return
       this.goesOnWider(live, outsideTurn)
       this.unheld.add(turn)

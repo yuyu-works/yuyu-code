@@ -2486,6 +2486,75 @@ describe("the owner's commands", () => {
 
 describe("a mode the owner picks in a session of their own that a Bot's message lowered", () => {
   const own = { origin: 'user' as const, bot: undefined, botModeChosen: undefined }
+
+  it.each([
+    ['agent-full-access', 'read-only', 'write', 'readOnly', 'user'],
+    ['agent-full-access', 'agent', 'commands', 'workspaceWrite', 'auto_review'],
+    ['agent-full-access', 'workspace-write', 'commands', 'workspaceWrite', 'user'],
+    ['agent', 'workspace-write', 'commands', 'workspaceWrite', 'user'],
+    ['agent', 'agent', 'commands', 'workspaceWrite', 'auto_review'],
+    ['agent-full-access', 'agent-full-access', 'full', 'dangerFullAccess', 'user'],
+  ] as const)(
+    'delivers an urgent Bot message once when Codex goes from %s to %s',
+    async (start, next, level, sandbox, reviewer) => {
+      const server = new FakeAppServer()
+      server.on('turn/settings/update', () => ({ status: 'targetUnavailable' }))
+      const connection = await openCodex(server)
+      const check = vi.spyOn(connection, 'holdTurn')
+      const h = await setup(
+        start,
+        { ...own, agentId: 'codex' },
+        CODEX_MODES,
+        undefined,
+        'full',
+        'full',
+        connection,
+      )
+      await h.type('My work')
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      expect(server.sent('turn/start')[0]).toMatchObject({
+        sandboxPolicy: {
+          type: start === 'agent-full-access' ? 'dangerFullAccess' : 'workspaceWrite',
+        },
+      })
+      server.notify('turn/started', { threadId: ACP, turn: turn('turn-1') })
+      if (start !== next) await h.sessions.setConfigOption(CHAT, 'mode', next)
+      const result = await h.sessions.sendFromBot(
+        CHAT,
+        'Check the build',
+        {
+          sessionId: 'bot-main',
+          title: 'Dev',
+          report: false,
+          bot: { id: 'bot-1', name: 'Dev', level },
+        },
+        { now: true },
+      )
+      const joins = start === next
+      expect(server.sent('turn/steer')).toHaveLength(joins ? 1 : 0)
+      expect(server.sent('turn/interrupt')).toEqual([])
+      expect(result.delivered).toBe(joins ? 'steered' : 'queued')
+      expect(server.sent('turn/start')).toHaveLength(1)
+      expect(server.sent('turn/settings/update')).toHaveLength(start === 'agent' && !joins ? 1 : 0)
+      if (level === 'full') expect(check).not.toHaveBeenCalled()
+      server.notify('turn/completed', { threadId: ACP, turn: turn('turn-1', 'completed') })
+      if (!joins) {
+        await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+        expect(server.sent('turn/start')[1]).toMatchObject({
+          sandboxPolicy: { type: sandbox },
+          approvalsReviewer: reviewer,
+        })
+        server.notify('turn/completed', { threadId: ACP, turn: turn('turn-2', 'completed') })
+      }
+      await h.idle()
+      const deliveries = [...server.sent('turn/start'), ...server.sent('turn/steer')]
+      expect(
+        deliveries.filter(({ input }) => JSON.stringify(input).includes('Check the build')),
+      ).toHaveLength(1)
+      expect(server.sent('turn/interrupt')).toEqual([])
+    },
+  )
+
   const fromBot = (h: Host, text: string) =>
     h.sessions.sendFromBot(CHAT, text, {
       sessionId: 'bot-main',
