@@ -49,6 +49,15 @@ export function isRunnableHarness(
   return isInstalled(status) && !status.uninstalled && !awaitsPackage(status)
 }
 
+/** New session can retry a failed start and install an adapter for the user's own CLI. */
+export function canStartSession(status: AgentStatus): boolean {
+  if (status.registered === false || status.disabled) return false
+  if (status.cli?.installed?.problem?.kind === 'too-old') return false
+  if (status.state === 'installing' || status.state === 'failed') return true
+  if (!isRunnableHarness(status)) return false
+  return !status.package || status.package.installed || !!status.cli
+}
+
 /** The reason an older host, which names none, says only by its state and its program. */
 function olderReason(status: Pick<AgentStatus, 'state' | 'cli' | 'detail'>): HarnessReason {
   if (status.state !== 'not-installed')

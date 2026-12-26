@@ -1169,7 +1169,7 @@ function DraftComposer({
     if (!paneId || !agentId) return
     return showDraftProvider(paneId, { hostId, agentId, providerId: shownProviderId })
   }, [paneId, hostId, agentId, shownProviderId])
-  const roleAgents = useMemo(() => (onAgents ?? []).filter(canStart), [onAgents])
+  const roleAgents = useMemo(() => menuAgents(onAgents ?? []), [onAgents])
   useEffect(() => {
     applyRole(role, agentId, roleAgents, hostId, config)
   }, [role, agentId, roleAgents, hostId, config])

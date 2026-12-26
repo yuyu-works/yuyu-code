@@ -16531,7 +16531,7 @@ export class SessionManager {
           modeIds: this.modeOptionIdsOf(params.agentId),
           providerModelIds: record.provider ? this.modelOptionIdsOf(params.agentId) : [],
         })
-        if (role && roleFitsAgent(role.suggests, params.agentId, this.deps.agents)) {
+        if (role && roleFitsAgent(role.suggests, params.agentId, this.deps)) {
           live.startRoleSuggestions = role.suggests
         }
       }

@@ -8,6 +8,7 @@ import {
 import { providerStartLevels } from '@shared/provider-start-levels'
 import { harnessOf, isStartMode } from '@shared/agents'
 import { harnessSearchAliases } from '@shared/harness-list'
+import { canStartSession as canStart } from '@shared/harness-install-state'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { shouldFillModelPickerList } from '@shared/model-picker-fill'
 import type { ModelProvider } from '@shared/providers'
@@ -71,11 +72,7 @@ function listable(status: AgentStatus): boolean {
   return need !== 'install' && need !== 'adapter'
 }
 
-/** Whether New session can start the agent. */
-export function canStart(status: AgentStatus): boolean {
-  const need = agentNeed(status)
-  return listable(status) && need !== 'update' && need !== 'blocked'
-}
+export { canStart }
 
 /** Whether every agent New session could start failed to, so it has none to choose by itself. */
 export function allFailed(statuses: AgentStatus[]): boolean {

@@ -1,7 +1,9 @@
 import type { RoleSuggests } from '@shared/agent-host'
+import { sortAgentIds } from '@shared/agents'
+import { canStartSession } from '@shared/harness-install-state'
 import { harnessOf, type AgentId, type ConfigOption } from '@shared/thread'
 import { mergeStartValues } from '../agent-options'
-import type { AgentManager } from '../agents'
+import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 
 type Values = Record<string, string | boolean>
@@ -9,12 +11,16 @@ type Values = Record<string, string | boolean>
 export function roleFitsAgent(
   { agent }: RoleSuggests,
   agentId: AgentId,
-  agents: Pick<AgentManager, 'ids'>,
+  { agents, settings }: Pick<SessionManagerDeps, 'agents' | 'settings'>,
 ): boolean {
   if (!agent || agent === agentId) return true
   if (agent !== harnessOf(agentId)) return false
-  const ids = agents.ids()
-  return !ids.some((id) => id === agent) && ids.find((id) => harnessOf(id) === agent) === agentId
+  const ids = agents.ids().filter((id) => {
+    if (harnessOf(id) !== agent) return false
+    const status = agents.status(id)
+    return !status.hidden && canStartSession(status)
+  })
+  return !ids.some((id) => id === agent) && sortAgentIds(ids, settings().agentOrder)[0] === agentId
 }
 
 // Compare against the live choices after setting the model. A cached effort menu can be stale.

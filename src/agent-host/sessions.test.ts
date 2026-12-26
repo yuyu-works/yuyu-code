@@ -57200,8 +57200,17 @@ describe('role start options', () => {
     ['new levels', both, suggested, defaults],
     ['missing', { model: 'other', effort: 'extreme' }, suggested, suggested],
     ['another agent', { ...both, agent: 'pi' }, suggested, suggested],
+    ['disabled default', { ...both, agent: 'codex' }, suggested, defaults],
+    ['hidden default', { ...both, agent: 'codex' }, suggested, defaults],
+    ['preferred instance', { ...both, agent: 'codex' }, suggested, defaults],
+    ['second instance', { ...both, agent: 'codex' }, suggested, suggested],
+    ['prepared only value', both, suggested, defaults],
+    ['target only effort', both, values('b', 'medium'), values('a', 'medium')],
+    ['empty cache', both, suggested, {}],
+    ['provider', { effort: 'high' }, suggested, defaults],
   ] as const)('%s', async (scenario, suggests, picks, expected) => {
-    const config = ({ engine, depth }: typeof defaults): ConfigOption[] => [
+    type State = typeof defaults & { extra?: boolean }
+    const config = ({ engine, depth, extra }: State): ConfigOption[] => [
       {
         id: 'engine',
         category: 'model',
@@ -57218,20 +57227,28 @@ describe('role start options', () => {
         value: depth,
         choices: [
           { value: 'low', name: 'Low' },
-          { value: 'medium', name: 'Medium' },
+          ...(scenario === 'target only effort' && engine === 'a'
+            ? []
+            : [{ value: 'medium', name: 'Medium' }]),
           ...(scenario === 'new levels' && engine === 'a' ? [] : [{ value: 'high', name: 'Deep' }]),
         ],
       },
+      { id: 'extra', category: 'other', name: 'Extra', type: 'boolean', value: extra ?? false },
     ]
-    const agentId = 'codex'
+    const instance = scenario === 'preferred instance' || scenario === 'second instance'
+    const fallbackAgent = scenario === 'disabled default' || scenario === 'hidden default'
+    const agentId = instance || fallbackAgent ? 'codex~work' : 'codex'
+    const provider = scenario === 'provider' ? { providerId: 'custom', model: 'b' } : undefined
     const base = { agentId, projectPath: dir } as const
     const options = new AgentOptionsStore({ file: agentOptionsFile(dir, log), changed: () => {} })
     const initial = scenario === 'already active' ? suggested : defaults
     const own = config(initial)
-    options.started(agentId, own, dir)
-    options.chose(agentId, own[0]!, 'a', own)
-    options.chose(agentId, own[1]!, 'low', own)
-    const states = new Map<string, typeof defaults>()
+    if (scenario !== 'empty cache') {
+      options.started(agentId, own, dir)
+      options.chose(agentId, own[0]!, 'a', own)
+      options.chose(agentId, own[1]!, 'low', own)
+    }
+    const states = new Map<string, State>()
     const runtime = {
       agentId,
       init: { capabilities: { prompt: {}, closeSession: true } },
@@ -57241,12 +57258,14 @@ describe('role start options', () => {
         register: () => {},
         unregister: () => {},
         closeSession: async () => {},
-        newSession: async () => {
+        newSession: async (_cwd: string, opts?: SessionOptions) => {
           const sessionId = `role-${states.size}`
-          states.set(sessionId, { ...initial })
-          return { sessionId, config: config(initial) }
+          const engine = opts?.providerLaunch?.codexThreadConfig?.model ?? initial.engine
+          const state = { ...initial, engine }
+          states.set(sessionId, state)
+          return { sessionId, config: config(state) }
         },
-        setConfigOption: async (id: string, key: string, value: string) => {
+        setConfigOption: async (id: string, key: string, value: string | boolean) => {
           const next = { ...states.get(id)!, [key]: value }
           states.set(id, next)
           return config(next)
@@ -57257,11 +57276,33 @@ describe('role start options', () => {
       {},
       {
         options,
+        settings: { agentOrder: scenario === 'preferred instance' ? [agentId] : [] },
+        ...(provider && {
+          agentProviders: {
+            library: {},
+            getConfig: () => ({ bindings: [] }),
+            prepareSessionLaunch: async () => ({
+              ...provider,
+              protocol: 'responses',
+              launch: { env: {}, codexThreadConfig: { model: provider.model } },
+            }),
+          } as never,
+        }),
         agents: {
-          ids: () => [agentId],
+          ids: () => {
+            if (instance) return ['codex~alpha', agentId]
+            return fallbackAgent ? ['codex', agentId] : [agentId]
+          },
           name: () => 'Codex',
           signedIn: () => {},
-          status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+          status: (id: AgentId) => ({
+            id,
+            disabled: scenario === 'disabled default' && id === 'codex',
+            hidden: scenario === 'hidden default' && id === 'codex',
+            state: 'ready',
+            capabilities: runtime.init.capabilities,
+            limits: [],
+          }),
           runtime: () => runtime,
           ensureReady: async () => runtime,
         },
@@ -57278,23 +57319,34 @@ describe('role start options', () => {
       },
     )
     await sessions.load()
-    const prepared = scenario === 'prepared' ? await sessions.prepare(base, 'win') : null
+    const borrow = scenario === 'prepared only value'
+    const prepared =
+      scenario === 'prepared' || borrow || scenario === 'target only effort' || provider
+        ? await sessions.prepare({ ...base, ...(borrow && { options: { extra: true } }) }, 'win')
+        : null
+    if (prepared && scenario === 'target only effort') {
+      await expect(sessions.setConfigOption(prepared.id, 'depth', 'medium')).rejects.toThrow()
+    }
     const first = await sessions.create(
       {
         ...base,
         ...(prepared && { preparedId: prepared.id }),
         ...(suggests && { role: 'writer' }),
-        options: picks,
+        ...(provider && { provider }),
+        options: provider ? { ...picks, engine: 'c' } : picks,
       },
       'win',
     )
     const actual = async (id: string) =>
       Object.fromEntries((await sessions.snapshot(id)).session.config.map((o) => [o.id, o.value]))
     expect(await actual(first.id)).toMatchObject(picks)
+    if (borrow) expect(await actual(first.id)).toMatchObject({ extra: true })
+    if (provider) expect(first.provider).toMatchObject(provider)
     expect(options.rememberedOf(agentId)).toEqual(expected)
     if (prepared) await sessions.discard(prepared.id)
     const next = await sessions.create(base, 'win')
-    expect(await actual(next.id)).toMatchObject(expected)
+    const fallback = scenario === 'empty cache' || scenario === 'target only effort'
+    expect(await actual(next.id)).toMatchObject(fallback ? defaults : expected)
     if (scenario === 'fresh') {
       await sessions.setConfigOption(first.id, 'depth', 'medium')
       expect(options.rememberedOf(agentId)).toEqual(values('a', 'medium'))
