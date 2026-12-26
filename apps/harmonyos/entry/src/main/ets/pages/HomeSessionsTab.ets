@@ -76,6 +76,7 @@ import {
   primaryPullRequestOf,
   userSubSessionsOf,
 } from '../components/HomeTreeRows';
+import { sessionReasonText } from '../components/RequestCopy';
 import type { ArchiveChildrenAsk } from '../components/HomeTreeRows';
 import { ImportSessionsSheet } from '../components/ImportSessionsSheet';
 import { YuyuButton } from '../components/YuyuControls';
@@ -1597,7 +1598,7 @@ export struct HomeSessionsTab {
           .alignItems(VerticalAlign.Center);
 
           if (node.session?.needsYouReason !== undefined && node.session.needsYouReason.length > 0) {
-            Text(node.session.needsYouReason)
+            Text(sessionReasonText(node.session.needsYouReason, this.strings.language))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.att)
               .maxLines(1)
