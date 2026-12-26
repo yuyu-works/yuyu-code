@@ -12,6 +12,8 @@
 // - Streamlined composer with enabled `@` mentions (project files + plugins), `/` slash commands,
 //   and camera/photo/file attachments.
 
+import { securityLock } from '../state/SecurityLockStore';
+import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type {
@@ -30,6 +32,7 @@ import type {
 } from '@yuyu/kit';
 import {
   insertMentionSign,
+  picksFullAccess,
   isBooleanOption,
   resolveSessionProviderModelLabel,
   resolveDraftSessionConfig,
@@ -402,7 +405,7 @@ export struct NewSessionPage {
       if (officialModelId !== undefined && officialModelId.length > 0) {
         const modelOpt = this.effectiveConfig().find((item: SessionConfig): boolean => item.category === 'model' && !isBooleanOption(item));
         if (modelOpt !== undefined) {
-          this.pick(modelOpt.id, officialModelId, switchingSource);
+          void this.pick(modelOpt.id, officialModelId, switchingSource);
         }
         void this.store.setAgentDefaultProvider(this.hostId, this.agentId, { kind: 'official', model: officialModelId });
       } else {
@@ -673,8 +676,14 @@ export struct NewSessionPage {
     }
   }
 
-  private pick(id: string, value: string | boolean, switchingSource: boolean = false): void {
+  private async pick(id: string, value: string | boolean, switchingSource: boolean = false): Promise<void> {
     const option = this.effectiveConfig().find((item: SessionConfig): boolean => item.id === id);
+    if (picksFullAccess(option, value)) {
+      const generation = this.generation;
+      const picks = this.picks;
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||
+        !this.visible || this.starting || this.generation !== generation || this.picks !== picks) return;
+    }
     this.picks = new Map(this.picks).set(id, value);
     if (option?.category === 'model') {
       const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
@@ -1368,7 +1377,7 @@ export struct NewSessionPage {
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
         commands: this.availableSlashCommands(),
-        onPick: (id: string, value: string | boolean): void => this.pick(id, value),
+        onPick: (id: string, value: string | boolean): void => { void this.pick(id, value); },
         onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {
           this.handlePickProvider(provider, officialModelId);
         },

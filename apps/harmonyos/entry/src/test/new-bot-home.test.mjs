@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -127,6 +128,7 @@ function loadNewBotPage(extraParts = {}) {
   };
   return load('pages/NewBotPage.ets', {
     ...kit,
+    finishInBackground: (work) => work(),
     homeComputerSwitchedText,
     reconfirmFullAccessGrantMessage,
     reconfirmFullChatLevelMessage,
@@ -825,4 +827,144 @@ test('HarmonyOS NewBotPage guards all 5 full-access paths: auto-switch re-confir
     0,
     'stale confirmation for host-c must not grant full access after switching to host-a',
   );
+});
+
+function newBotForm(parts = {}, props = {}) {
+  const { NewBotPage } = loadNewBotPage(parts);
+  const agents = [{ id: 'codex', name: 'Codex' }];
+  const store = makeStore([
+    { id: 'a', name: 'First', online: true },
+    { id: 'b', name: 'Second', online: true },
+  ], { a: agents, b: agents });
+  const page = open(NewBotPage, {
+    store, palette, initialHostId: 'a', strings: { language: 'en' },
+    getUIContext: () => ({ showAlertDialog() {} }), ...props,
+  });
+  page.step = 'form';
+  page.name = 'Assistant';
+  return page;
+}
+
+test('a late resource grant from the previous computer cannot enter the new draft', () => {
+  let sheet;
+  const page = newBotForm({ BotAddResourceSheet: (props) => { sheet = props; } });
+  const add = () => {
+    controls(page).find((c) => c.label.includes('Add')).press();
+    textOn(page);
+    return sheet;
+  };
+  const first = add();
+  assert.equal(first.hostId, 'a');
+  page.selectHomeHost(page.store.hostById('b'));
+  const second = add();
+  assert.equal(second.hostId, 'b');
+  first.onAddGrants([{ kind: 'computer', hostId: null, level: 'full' }]);
+  first.onDismiss();
+  assert.deepEqual(page.grants, []);
+  assert.equal(page.addResourceOpen, true);
+  second.onAddGrants([{ kind: 'computer', hostId: null, level: 'read' }]);
+  assert.equal(page.grants[0].level, 'read');
+});
+
+test('an unanswered origin card cannot delay opening the Bot or cause a second creation', async () => {
+  const opened = [];
+  const replies = [];
+  const reply = Promise.withResolvers();
+  let creates = 0;
+  let background;
+  const page = newBotForm({
+    finishInBackground: (work) => { background = work(); return background; },
+  }, {
+    onCreated: (host, bot) => opened.push([host, bot]),
+  });
+  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card' };
+  page.store.createBot = async () => ({ id: 'bot-' + ++creates });
+  page.store.answerBotChange = async (...args) => {
+    replies.push(args);
+    await reply.promise;
+  };
+  const creating = page.submitCreate();
+  await setImmediate();
+  assert.deepEqual(opened, [['a', 'bot-1']]);
+  assert.ok(background instanceof Promise);
+  assert.deepEqual(replies, [['a/source', 'card', 'confirm', undefined, 'bot-1']]);
+  await page.submitCreate();
+  assert.equal(creates, 1);
+  await creating;
+  page.aboutToDisappear?.();
+  reply.resolve();
+  await background;
+  assert.equal(page.createError, '');
+});
+
+test('an offline home computer cannot create a Bot', async () => {
+  const page = newBotForm();
+  const calls = [];
+  page.store.createBot = async (host) => { calls.push(host); return { id: 'bot' }; };
+  page.store.setOnline('a', false);
+  await page.submitCreate();
+  assert.deepEqual(calls, []);
+});
+
+test('an undelivered decline after creating elsewhere does not fail creation', async () => {
+  const opened = [];
+  const replies = [];
+  const page = newBotForm({}, { onCreated: (host, bot) => opened.push([host, bot]) });
+  page.prefill = { sourceSessionId: 'source', sourceEntryId: 'card' };
+  page.selectHomeHost(page.store.hostById('b'));
+  page.store.createBot = async () => ({ id: 'bot' });
+  page.store.answerBotChange = async (...args) => {
+    replies.push(args);
+    throw new Error('Offline');
+  };
+  await page.submitCreate();
+  await setImmediate();
+  assert.deepEqual(replies, [['a/source', 'card', 'decline', undefined, undefined]]);
+  assert.deepEqual(opened, [['b', 'bot']]);
+  assert.equal(page.createError, '');
+});
+
+test('switching computers closes the open resource sheet', () => {
+  const page = newBotForm();
+  controls(page).find((c) => c.label.includes('Add')).press();
+  assert.equal(page.addResourceOpen, true);
+  page.selectHomeHost(page.store.hostById('b'));
+  assert.equal(page.addResourceOpen, false);
+});
+
+test('a delayed Full chat confirmation only applies to the computer it named', async () => {
+  const auth = Promise.withResolvers();
+  const page = newBotForm({ securityLock: { confirmRoutineFullAccess: () => auth.promise } });
+  page.chatLevel = 'full';
+  page.selectHomeHost(page.store.hostById('b'));
+  const checking = page.confirmPendingFullChatLevel('b');
+  page.selectHomeHost(page.store.hostById('a'));
+  auth.resolve(true);
+  await checking;
+  assert.notEqual(page.chatLevel, 'full');
+  assert.equal(page.verifiedFullChatLevel, false);
+});
+
+test('creating with unverified Full chat access requires verification even without grants', async () => {
+  let prompts = 0;
+  let creates = 0;
+  const page = newBotForm({
+    securityLock: { confirmRoutineFullAccess: async () => { prompts++; return false; } },
+  });
+  page.chatLevel = 'full';
+  page.store.createBot = async () => { creates++; return { id: 'bot' }; };
+  await page.submitCreate();
+  assert.equal(prompts, 1);
+  assert.equal(creates, 0);
+});
+
+test('switching computers discards verified Full chat access', async () => {
+  const page = newBotForm();
+  page.chatLevel = 'full';
+  page.selectHomeHost(page.store.hostById('b'));
+  await page.confirmPendingFullChatLevel('b');
+  assert.equal(page.verifiedFullChatLevel, true);
+  page.selectHomeHost(page.store.hostById('a'));
+  assert.equal(page.verifiedFullChatLevel, false);
+  assert.notEqual(page.chatLevel, 'full');
 });

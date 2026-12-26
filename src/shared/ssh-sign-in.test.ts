@@ -1,5 +1,31 @@
 import { describe, expect, it } from 'vitest'
-import { cleanServerText, cleanServerTitle, isSignInAnswer } from './ssh-sign-in'
+import { claimSignIn, cleanServerText, cleanServerTitle, isSignInAnswer } from './ssh-sign-in'
+
+describe('claimSignIn', () => {
+  it('rechecks a lost reply but stops on a refusal or a closed window', async () => {
+    for (const taken of [true, false]) {
+      let calls = 0
+      const result = await claimSignIn(
+        async () => {
+          if (++calls === 1) throw new Error('timeout')
+          return { taken }
+        },
+        () => true,
+      )
+      expect(calls).toBe(2)
+      expect(result).toBe(taken)
+    }
+    let open = true
+    const result = await claimSignIn(
+      async () => {
+        open = false
+        throw new Error('closed')
+      },
+      () => open,
+    )
+    expect(result).toBeUndefined()
+  })
+})
 
 describe('cleanServerText', () => {
   it('drops terminal escapes, control, invisible and direction-changing characters', () => {

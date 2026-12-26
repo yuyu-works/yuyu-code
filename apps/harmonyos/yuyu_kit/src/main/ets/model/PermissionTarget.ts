@@ -76,14 +76,12 @@ function inRanges(code: number, ranges: number[][]): boolean {
   return ranges.some((range: number[]): boolean => code >= range[0] && code <= range[1]);
 }
 
-/** The emoji and the characters that have an emoji form, without the digits. */
-const PICTURE_RANGES: number[][] = [
-  [0xa9, 0xa9], [0xae, 0xae], [0x203c, 0x203c], [0x2049, 0x2049], [0x2122, 0x2122], [0x2139, 0x2139],
-  [0x2194, 0x2199], [0x21a9, 0x21aa], [0x231a, 0x231b], [0x2328, 0x2328], [0x23cf, 0x23cf], [0x23e9, 0x23f3],
-  [0x23f8, 0x23fa], [0x24c2, 0x24c2], [0x25aa, 0x25ab], [0x25b6, 0x25b6], [0x25c0, 0x25c0], [0x25fb, 0x25fe],
-  [0x2600, 0x27bf], [0x2934, 0x2935], [0x2b05, 0x2b07], [0x2b1b, 0x2b1c], [0x2b50, 0x2b50], [0x2b55, 0x2b55],
-  [0x3030, 0x3030], [0x303d, 0x303d], [0x3297, 0x3297], [0x3299, 0x3299], [0x1f000, 0x1faff],
-];
+const PICTOGRAPH = /[\p{So}\p{Extended_Pictographic}\u{1f3fb}-\u{1f3ff}]/u;
+
+function isPictograph(code: number): boolean {
+  return PICTOGRAPH.test(String.fromCodePoint(code));
+}
+
 /** Chinese characters, which have variants. */
 const IDEOGRAPH_RANGES: number[][] = [
   [0x3005, 0x3007], [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xf900, 0xfaff], [0x20000, 0x3ffff],
@@ -92,14 +90,15 @@ const IDEOGRAPH_RANGES: number[][] = [
 const JOINING_RANGES: number[][] = [[0x0620, 0x0dff]];
 
 /** Whether a hidden character is part of how the ones beside it are drawn; 0 stands for none beside it. */
-function joinsNeighbours(before: number, code: number, after: number): boolean {
+function joinsNeighbours(previous: number, before: number, code: number, after: number): boolean {
   if ((code >= 0xfe00 && code <= 0xfe0f) || (code >= 0xe0100 && code <= 0xe01ef)) {
-    // A digit has a variant only as a keycap.
-    return inRanges(before, PICTURE_RANGES) || inRanges(before, IDEOGRAPH_RANGES) || after === 0x20e3;
+    if (inRanges(before, IDEOGRAPH_RANGES)) return true;
+    const keycap = after === 0x20e3 && (before === 0x23 || before === 0x2a || (before >= 0x30 && before <= 0x39));
+    return code === 0xfe0f && (isPictograph(before) || keycap);
   }
   if (code !== 0x200c && code !== 0x200d) return false;
   if (inRanges(before, JOINING_RANGES) && inRanges(after, JOINING_RANGES)) return true;
-  return code === 0x200d && (before === 0xfe0f || inRanges(before, PICTURE_RANGES)) && inRanges(after, PICTURE_RANGES);
+  return code === 0x200d && isPictograph(before === 0xfe0f ? previous : before) && isPictograph(after);
 }
 
 function isBlank(code: number): boolean {
@@ -121,11 +120,14 @@ export function visibleText(text: string): string {
   const source = text.replace(/\r\n/g, '\n');
   let out = '';
   let i = 0;
+  let previous = 0;
   let before = 0;
   while (i < source.length) {
     const code = source.codePointAt(i) ?? 0;
     const size = code > 0xffff ? 2 : 1;
     const left = before;
+    const prior = previous;
+    previous = before;
     before = code;
     if (isBlank(code)) {
       let end = i;
@@ -136,13 +138,14 @@ export function visibleText(text: string): string {
       }
       out += width > LONGEST_BLANK_RUN ? `[␣ ×${end - i}]` : source.substring(i, end);
       i = end;
-    } else if (isHidden(code) && !joinsNeighbours(left, code, source.codePointAt(i + size) ?? 0)) {
+    } else if (isHidden(code) && !joinsNeighbours(prior, left, code, source.codePointAt(i + size) ?? 0)) {
       let count = 0;
       while (i < source.length && source.codePointAt(i) === code) {
         count++;
         i += size;
       }
       out += hiddenMark(code, count);
+      previous = 0;
     } else {
       out += source.substring(i, i + size);
       i += size;
@@ -236,13 +239,13 @@ export function permissionCommandOf(
 }
 
 function relativePath(path: string, folder?: string): string {
-  const trimmed = path.trim();
-  if (folder === undefined) return trimmed;
+  if (!path.trim()) return '';
+  if (folder === undefined) return path;
   const root = folder.replace(/[\\/]+$/, '');
-  if (root.length > 0 && (trimmed.startsWith(`${root}/`) || trimmed.startsWith(`${root}\\`))) {
-    return trimmed.substring(root.length + 1);
+  if (root.length > 0 && (path.startsWith(`${root}/`) || path.startsWith(`${root}\\`))) {
+    return path.substring(root.length + 1);
   }
-  return trimmed;
+  return path;
 }
 
 /** Files stand a line each, so a line break in a name is shown as a mark. */
@@ -318,6 +321,67 @@ function pathsOf(permission: PermissionRequest, input: Record<string, unknown> |
   return out;
 }
 
+const FILE_ARGUMENTS = new Set<string>([
+  'path', 'file_path', 'filepath', 'notebook_path', 'notebookpath', 'absolute_path', 'absolutepath',
+  'target_file', 'targetfile', 'target_path', 'targetpath', 'filename', 'file_name', 'paths', 'files', 'targets',
+  'from', 'to', 'source', 'destination', 'dest', 'file', 'uri', 'file_paths', 'filepaths',
+  'old_path', 'oldpath', 'new_path', 'newpath', 'move_path', 'movepath', 'source_path', 'sourcepath',
+  'dest_path', 'destpath', 'destination_path', 'destinationpath', 'directory', 'dir',
+  'searchdirectory', 'searchpath', 'directorypath',
+]);
+
+type FileArgumentValue = string | number | boolean | object | null;
+
+interface FileArgument {
+  value: FileArgumentValue;
+  namesFiles: boolean;
+  changes: boolean;
+}
+
+/** A diff only accounts for the files it names. Walk nested tool arguments without using the call stack. */
+function hasUnlistedFilePaths(raw: string, paths: string[], folder?: string): boolean {
+  if (!raw.trim()) return false;
+  let root: FileArgumentValue;
+  try {
+    root = JSON.parse(raw);
+  } catch {
+    const start = raw.trimStart();
+    return start.startsWith('[') || start.startsWith('{');
+  }
+  const windows = /^[a-z]:[\\/]|^\\\\/i.test(folder ?? '') || paths.some((p: string): boolean => p.includes('\\'));
+  const normalize = (path: string): string => {
+    const clean = path.replace(/^\/private\//, '/');
+    return (windows ? clean.replace(/\\/g, '/').toLowerCase() : clean).replace(/^(\.\/)+/, '');
+  };
+  const base = normalize(folder ?? '');
+  const known = new Set<string>(paths.map(normalize));
+  const unlisted = (path: string): boolean => {
+    const name = normalize(path);
+    return name.trim().length > 0 && !known.has(name) && !known.has(relativePath(name, base));
+  };
+  const pending: FileArgument[] = [{ value: root, namesFiles: true, changes: false }];
+  while (pending.length > 0) {
+    const arg = pending.pop()!;
+    const value = arg.value;
+    if (typeof value === 'string') {
+      if (arg.namesFiles && unlisted(value)) return true;
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        pending.push({ value: item, namesFiles: arg.namesFiles || arg.changes, changes: false });
+      }
+    } else if (value !== null && typeof value === 'object') {
+      for (const pair of Object.entries(value as Record<string, FileArgumentValue>)) {
+        const key = pair[0];
+        if ((arg.changes || /[\\/]/.test(key)) && unlisted(key)) return true;
+        const lower = key.toLowerCase();
+        pending.push({ value: pair[1], namesFiles: !arg.changes && FILE_ARGUMENTS.has(lower),
+          changes: !arg.changes && lower === 'changes' });
+      }
+    }
+  }
+  return false;
+}
+
 function targetOf(
   permission: PermissionRequest,
   kind: PermissionTargetKind,
@@ -362,11 +426,11 @@ export function permissionTarget(permission: PermissionRequest, folder?: string)
     case 'read': {
       const onlyPathInput = input !== null &&
         Object.keys(input).every((key: string): boolean => isPathOnlyEntry(key, input[key]));
-      const paths = pathsOf(permission, input, folder, onlyPathInput && permissionDiffs(permission).length === 0);
-      const more = permissionDiffs(permission).length === 0 && (
-        (input !== null && !onlyPathInput) ||
-        (input === null && raw.trim().length > 0)
-      );
+      const hasDiff = permissionDiffs(permission).length > 0;
+      const paths = pathsOf(permission, input, folder, onlyPathInput && !hasDiff);
+      const more = hasDiff
+        ? hasUnlistedFilePaths(raw, paths, folder)
+        : (input !== null ? !onlyPathInput : raw.trim().length > 0);
       return targetOf(permission, 'path', paths.join('\n'), (paths.length === 0 && !onlyPathInput) || more ? raw : '');
     }
     case 'fetch': {
@@ -702,6 +766,20 @@ export function permissionDiffHasHidden(
   const first = diffs[0];
   const lineCount = first.lines !== undefined ? first.lines.length : 0;
   return lineCount > maxPreviewLines || (first.added + first.removed) > maxPreviewLines;
+}
+
+// Snapshots rebuild permission objects. Only the request itself needs to match across progress updates.
+export function permissionToVerify(permission: PermissionRequest | undefined, optionId: string): string | undefined {
+  if (permission === undefined || permission.resolvedOptionId !== undefined ||
+    !permission.options.some((item): boolean => item.optionId === optionId)) return undefined;
+  return JSON.stringify([
+    permission.sessionId, permission.requestId, permission.actionKind, permission.toolKind, permission.title,
+    permission.titleMessage, permission.summary, permission.command, permission.filePath, permission.locationPaths,
+    permission.mcpTool, permission.rawInput, permission.rawInputDigest, permission.description, permission.questionText,
+    permission.risk, permission.risky, permission.reason, permission.texts, permission.diff, permission.diffs,
+    permission.plan, permission.planVersion, permission.elicitation, permission.askedElicitation,
+    permission.options.map((item): string[] => [item.optionId, item.kind ?? '']),
+  ]);
 }
 
 /** Names what was opened, so that another request, or other content of the same one, starts closed again. */

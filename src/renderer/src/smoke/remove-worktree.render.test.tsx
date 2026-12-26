@@ -3,9 +3,12 @@ import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { GitStatus } from '@shared/git'
+import { PortRequestError } from '@shared/port-rpc'
+import type { TaskSummary } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
 import { NewBranchForm } from '@renderer/features/git/git-dialogs'
+import { DeleteTasksDialog } from '@renderer/features/tasks/delete-task-dialog'
 import { RemoveWorktreeDialog } from '@renderer/features/worktrees/remove-worktree-dialog'
 import { Toaster } from '@renderer/components/ui/toast'
 import {
@@ -114,6 +117,97 @@ async function ask(first: Inspected) {
   const root = document.querySelector('[data-kettu-protected="overlay"]')!.shadowRoot!
   return { root, page: within(root as unknown as HTMLElement) }
 }
+
+describe('cancelling a hidden work warning', () => {
+  const calls: unknown[][] = []
+  const tasks = ['first', 'second', 'third'].map(
+    (id) => ({ id, title: id, worktreePath: TREE + id, steps: [] }) as unknown as TaskSummary,
+  )
+  const inspectedTasks: string[] = []
+  const overlays = () =>
+    [...document.querySelectorAll('[data-kettu-protected="overlay"]')].map(
+      (el) => el.shadowRoot as unknown as HTMLElement,
+    )
+
+  beforeEach(() => {
+    applyLanguage('en')
+    calls.length = 0
+    inspectedTasks.length = 0
+    const api = window.kettu as unknown as Record<string, unknown>
+    const terminals = api.terminals
+    api.terminals = { request: async () => [] }
+    api.agents = {
+      request: async (method: string, params: { taskId: string; expected: Inspected }) => {
+        const { taskId } = params
+        if (method === 'tasks.leftWorktrees') {
+          inspectedTasks.push(taskId)
+          return [
+            { lane: 'own', path: TREE + taskId, branch: taskId, holds: [], state: inspected({}) },
+          ]
+        }
+        if (method === 'tasks.delete') {
+          calls.push([method, taskId])
+          return
+        }
+        if (method !== 'worktrees.remove' && method !== 'tasks.removeWorktree') {
+          return request(method, params)
+        }
+        calls.push([method, taskId, params.expected.hiddenWork])
+        if (taskId === 'first') return { task: tasks[0] }
+        throw new PortRequestError({
+          code: 'conflict',
+          message: 'Unpushed commits',
+          data: { hiddenWork: 'review' },
+        })
+      },
+    }
+    return () => {
+      api.terminals = terminals
+    }
+  })
+
+  async function cancelWarning() {
+    await settle()
+    const warning = overlays().find((el) => el.textContent?.includes('Unpushed commits'))!
+    act(() => within(warning).getByRole('button', { name: 'Cancel' }).click())
+    await settle()
+  }
+
+  it('keeps the original removal available without rechecking or retrying', async () => {
+    const { page } = await ask(inspected({}))
+    const remove = () =>
+      page.getByRole<HTMLButtonElement>('button', { name: 'Delete worktree only' })
+    act(() => remove().click())
+    await cancelWarning()
+    expect(calls).toEqual([['worktrees.remove', undefined, '']])
+    expect(page.queryAllByRole('alert')).toHaveLength(0)
+    expect(remove().disabled).toBe(false)
+  })
+
+  it('stops before deleting the current task and retains only pending tasks', async () => {
+    const close = vi.fn()
+    render(
+      <TooltipProvider>
+        <DeleteTasksDialog tasks={tasks} open onOpenChange={close} />
+      </TooltipProvider>,
+    )
+    await settle()
+    const page = within(overlays()[0]!)
+    const box = overlays()[0]!.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    act(() => box.click())
+    await settle()
+    act(() => page.getByRole('button', { name: 'Delete with worktrees' }).click())
+    await cancelWarning()
+    expect(calls).toEqual([
+      ['tasks.removeWorktree', 'first', ''],
+      ['tasks.delete', 'first'],
+      ['tasks.removeWorktree', 'second', ''],
+    ])
+    expect(inspectedTasks).toEqual(['first', 'second', 'third', 'second', 'third'])
+    expect(close).not.toHaveBeenCalled()
+    expect(page.queryAllByRole('alert')).toHaveLength(0)
+  })
+})
 
 describe.each([
   {
