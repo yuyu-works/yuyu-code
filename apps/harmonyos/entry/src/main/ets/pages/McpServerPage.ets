@@ -171,6 +171,8 @@ export struct McpServerPage {
   @State private toolFilter: ToolFilter = 'all';
 
   // Calls tab state
+  private callsGeneration: number = 0;
+  @State private callsReadFailed: boolean = false;
   @State private callsLoading: boolean = false;
   @State private calls: McpCallRecord[] = [];
   @State private callsQuery: string = '';
@@ -236,6 +238,7 @@ export struct McpServerPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.callsGeneration++;
     this.loadGeneration++;
     this.resetSignIn();
     if (this.unsubEvents !== null) {
@@ -283,6 +286,11 @@ export struct McpServerPage {
   }
 
   private targetChanged(): void {
+    this.callsGeneration++;
+    this.calls = [];
+    this.callsReadFailed = false;
+    this.callsLoading = false;
+    this.expandedCallKey = '';
     this.resetSignIn();
     this.server = null;
     this.check = undefined;
@@ -342,7 +350,10 @@ export struct McpServerPage {
         this.saving = false;
       }
       this.server = found;
-      if (found !== null) this.syncSettingsDraft(found);
+      if (found !== null) {
+        this.syncSettingsDraft(found);
+        if (!previous && this.tab === 'calls') void this.loadCalls();
+      }
       this.check = results[1][this.serverId];
       this.connection = results[2][this.serverId];
       this.insight = results[3].find((i: McpServerInsight): boolean => i.serverId === this.serverId) ?? results[3][0] ?? null;
@@ -412,18 +423,27 @@ export struct McpServerPage {
   }
 
   private async loadCalls(): Promise<void> {
+    const generation = ++this.callsGeneration;
+    const host = this.hostId;
+    const id = this.serverId;
+    const failed = this.callsFailedOnly;
+    const range = this.callsRange;
+    const query = this.callsQuery;
+    const current = (): boolean => this.alive && generation === this.callsGeneration &&
+      host === this.hostId && id === this.serverId && failed === this.callsFailedOnly &&
+      range === this.callsRange && query === this.callsQuery;
     this.callsLoading = true;
+    this.callsReadFailed = false;
+    this.expandedCallKey = '';
+    this.calls = [];
     try {
-      const spanMs = this.callsRange === '1h'
-        ? 3600 * 1000
-        : (this.callsRange === '7d' ? 7 * 24 * 3600 * 1000 : 24 * 3600 * 1000);
-      const since = Date.now() - spanMs;
-      const list = await this.store.fetchMcpCalls(this.hostId, this.serverId, this.callsFailedOnly, since, this.callsQuery);
-      if (this.alive) this.calls = list;
-    } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+      const spanMs = range === '1h' ? 3600 * 1000 : (range === '7d' ? 7 : 1) * 24 * 3600 * 1000;
+      const list = await this.store.fetchMcpCalls(host, id, failed, Date.now() - spanMs, query);
+      if (current()) this.calls = list;
+    } catch {
+      if (current()) this.callsReadFailed = true;
     } finally {
-      if (this.alive) this.callsLoading = false;
+      if (current()) this.callsLoading = false;
     }
   }
 
@@ -1798,6 +1818,10 @@ export struct McpServerPage {
         .width('100%')
         .padding({ top: 32, bottom: 32 })
         .alignItems(HorizontalAlign.Center);
+      } else if (this.callsReadFailed || !this.store.hostOnline(this.hostId)) {
+        Text(this.store.hostOnline(this.hostId) ? marketControls(this.strings.language).callsReadFailed
+          : marketControls(this.strings.language).installOffline).fontColor(this.palette.ink2);
+        Button(this.ms().retry).onClick((): void => { void this.loadCalls(); });
       } else if (this.calls.length === 0) {
         Text(this.ms().callsEmpty)
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1849,7 +1873,7 @@ export struct McpServerPage {
             const k = `${call.at}:${idx}`;
             this.expandedCallKey = this.expandedCallKey === k ? '' : k;
           });
-        }, (call: McpCallRecord, idx: number): string => `${call.at}:${call.tool}:${idx}:${this.expandedCallKey}`);
+        }, (call: McpCallRecord, idx: number): string => `${this.callsGeneration}:${call.at}:${call.tool}:${idx}:${this.expandedCallKey}`);
       }
     }
     .width('100%');

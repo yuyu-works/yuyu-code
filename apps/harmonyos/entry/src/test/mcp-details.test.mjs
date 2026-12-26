@@ -173,3 +173,58 @@ test('a late MCP update check cannot restore the previous target', async () => {
   assert.equal(page.server, null);
   assert.deepEqual(messages, []);
 });
+
+test('only the newest MCP call filters can finish loading, fail or publish rows', async () => {
+  const { page, store } = detail();
+  page.tab = 'calls';
+  const pending = [];
+  store.fetchMcpCalls = (...args) => {
+    const read = Promise.withResolvers();
+    pending.push({ ...read, args });
+    return read.promise;
+  };
+  const allCalls = page.loadCalls();
+  page.callsFailedOnly = true;
+  const failed = page.loadCalls();
+  pending[1].resolve([{ tool: 'failure' }]);
+  await failed;
+  pending[0].resolve([{ tool: 'success' }]);
+  await allCalls;
+  assert.deepEqual(page.calls, [{ tool: 'failure' }]);
+  page.callsQuery = 'first';
+  const search = page.loadCalls();
+  page.callsRange = '1h';
+  page.callsQuery = 'last';
+  const latest = page.loadCalls();
+  assert.equal(pending[3].args[2], true);
+  assert.equal(pending[3].args[4], 'last');
+  pending[2].reject(new Error('old error'));
+  await search;
+  assert.equal(page.callsLoading, true);
+  assert.equal(page.errorText, '');
+  pending[3].reject(new Error('timeout'));
+  await latest;
+  assert.equal(page.callsLoading, false);
+  assert.deepEqual(page.calls, []);
+  assert.doesNotMatch(textOn(page), /No tool calls/);
+  controls(page).find(c => c.label === 'Retry').press();
+  pending[4].resolve([]);
+  await settle();
+  assert.match(textOn(page), /No tool calls/);
+});
+
+test('a call list cannot cross computers even when the filters are identical', async () => {
+  const { page, store, server } = detail();
+  const late = Promise.withResolvers();
+  page.tab = 'calls';
+  store.fetchMcpCalls = () => late.promise;
+  const first = page.loadCalls();
+  library(store, () => ({ marketplace: { mcp: [server.raw] } }));
+  page.hostId = 'B';
+  page.targetChanged();
+  await settle();
+  late.resolve([{ tool: 'previous' }]);
+  await first;
+  assert.deepEqual(page.calls, []);
+  assert.equal(page.callsLoading, false);
+});
