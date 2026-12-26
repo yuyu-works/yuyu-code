@@ -30,6 +30,7 @@ import {
   type BotDeliverableArtifactType,
   type BotGrantLevel,
   type BotHostTarget,
+  type BotList,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
@@ -1458,6 +1459,13 @@ export async function handleBotRemoteCall(params: {
         return await sendRemoteBotSession({ call, hosts, callHost })
       case 'stop_session':
         return await stopRemoteBotSession({ call, callHost })
+      case 'count_bot_requests': {
+        // Older hosts return the work of all Bots together. Only the total needs to cross the bridge.
+        const list = (await callHost(call.hostId, 'bots.list', undefined)) as Partial<BotList> | null
+        return Array.isArray(list?.requests)
+          ? { ok: true, data: list.requests.length }
+          : { ok: false, code: 'failed', message: 'Work history is unavailable.' }
+      }
       case 'move_bot':
         return await moveRemoteBot({ call, callHost })
       case 'session_state': {

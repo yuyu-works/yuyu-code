@@ -4,7 +4,7 @@
   "routineDispatchCancelled": "完全访问权限已撤销，未向另一台电脑派发这项工作。",
   "botMoveBusy": "这个 Bot 正在搬家，请稍后再试。",
   "botMovePending": "「{{name}}」还有 {{count}} 条网页钩子来信在排队或投递中。请等处理完再搬家。",
-  "botMoveHistoryLimit": "请先更新「{{host}}」上的 Kettu 再搬家。这个版本的所有 Bot 合起来只能保留最近 {{limit}} 条工作记录。",
+  "botMoveHistoryLimit": "请先更新「{{host}}」上的 Kettu 再搬家。这台电脑可能无法完整保留所有 Bot 的工作记录。",
   "botMoveUpdate": "请先更新「{{host}}」上的 Kettu 再搬家。当前版本可能漏掉以下工作记录：{{ids}}。",
   "botMoveUnread": "Kettu 读不出「{{name}}」的一部分工作记录，搬走会丢掉它们，所以没有搬。如果这些记录是新版 Kettu 写的，请先更新这台电脑上的 Kettu，再试一次。",
   "providers": {

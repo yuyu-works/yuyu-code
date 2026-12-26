@@ -1371,7 +1371,20 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(asked).toEqual([HOST_ID])
   })
 
-  it('routes all 18 remote Bot calls and their results', async () => {
+  it('does not treat missing remote work history as an empty list', async () => {
+    const callHost = vi.fn(async () => ({ bots: [] }))
+    const answer = await handleBotRemoteCall({
+      call: { kind: 'count_bot_requests', hostId: HOST_ID },
+      hosts: [makeHost([])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith(HOST_ID, 'bots.list', undefined)
+    expect(answer.ok).toBe(false)
+  })
+
+  it('routes all remote Bot calls and their results', async () => {
     const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
     const accountContext: BotAccountContextData = {
       hostId: 'home-host',
@@ -1410,6 +1423,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           ]
         case 'sessions.create':
           return { id: 'remote-work-1', branch: 'bot/fix' }
+        case 'bots.list':
+          return { requests: [{ botId: 'a' }, { botId: 'b' }] }
         case 'bots.checkFolder':
           return { ok: true, path: '/srv/api', name: 'api' }
         case 'sessions.toolSend':
@@ -1499,12 +1514,13 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         botId: 'bot-1',
         requestId: 'req-1',
       },
+      count_bot_requests: { kind: 'count_bot_requests', hostId: HOST_ID },
       move_bot: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
       work_delivery: { kind: 'work_delivery', hostId: HOST_ID, sessionId: 'work-1', op: 'read' },
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(20)
+    expect(kinds).toHaveLength(21)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
@@ -1512,6 +1528,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       expect(results[kind].ok, `kind=${kind} should succeed`).toBe(true)
     }
 
+    expect(results.count_bot_requests).toEqual({ ok: true, data: 2 })
     expect(results.account_context).toEqual({ ok: true, data: accountContext })
     expect(results.dispatch_session).toEqual({
       ok: true,

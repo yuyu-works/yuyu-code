@@ -56,9 +56,19 @@ describe('unreadable Bot ledger guards', () => {
   /** What the other computer was sent of the Bots that moved there. */
   let movedAway: BotMoveBundle[]
   let destinationVersion: string | undefined
+  let destinationRecords: number | null
+  let countCalls: number
 
   /** Another computer, which takes in every Bot. */
   const remote = (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
+    if (call.kind === 'count_bot_requests') {
+      countCalls++
+      return Promise.resolve(
+        destinationRecords === null
+          ? { ok: false, code: 'failed', message: 'Unavailable' }
+          : { ok: true, data: destinationRecords },
+      )
+    }
     if (call.kind === 'move_bot') movedAway.push(call.bundle)
     const laptop = {
       version: destinationVersion,
@@ -181,6 +191,8 @@ describe('unreadable Bot ledger guards', () => {
     archived = []
     movedAway = []
     destinationVersion = undefined
+    destinationRecords = 0
+    countCalls = 0
     const m = await start()
     bot = await m.create({
       name: 'Ops',
@@ -664,6 +676,33 @@ describe('unreadable Bot ledger guards', () => {
     expect((await m.workOf(bot.id)).find((r) => r.id === fresh.id)?.status).toBe('delivered')
   })
 
+  it.each([
+    [420, 100, false],
+    [400, 100, true],
+    [null, 1, false],
+    [null, 0, true],
+  ] as const)(
+    'checks the older host with %s existing records before moving %i more',
+    async (existing, incoming, allowed) => {
+      const seed = new BotStorage(dir, log)
+      const jobs = Array.from({ length: incoming }, (_, i) => job('work-' + i))
+      await seed.saveRequests(jobs)
+      await seed.close()
+      destinationVersion = '0.2.13'
+      destinationRecords = existing
+      const m = await start()
+      if (allowed) {
+        await m.moveHome(bot.id, 'laptop')
+        expect(movedAway[0]!.requests).toHaveLength(incoming)
+      } else {
+        await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(/Update .*Laptop.*work history/)
+        expect(movedAway).toEqual([])
+        expect((await m.list()).requests).toHaveLength(incoming)
+      }
+      expect(countCalls).toBe(incoming ? 1 : 0)
+    },
+  )
+
   describe('with a row of bots.db that does not read', () => {
     /** As a newer version leaves the work of an agent only it knows. */
     const newerRow = (id: string): string =>
@@ -936,15 +975,19 @@ describe('unreadable Bot ledger guards', () => {
           db.exec('COMMIT')
         })
         destinationVersion = version
+        if (version === '0.2.14') destinationRecords = null
         const m = await start()
         if (!allowed) {
-          await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(/Update .*Laptop.*500/)
+          await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(
+            /Update .*Laptop.*work history/,
+          )
           expect(movedAway).toEqual([])
           expect(rowText('history-500')).toBeTruthy()
           return
         }
         await m.moveHome(bot.id, 'laptop')
         expect(movedAway[0]!.requests.map((r) => r.id).sort()).toEqual(ids.sort())
+        if (version === '0.2.14') expect(countCalls).toBe(0)
       },
     )
 

@@ -3498,6 +3498,7 @@ export type BotRemoteCall =
       requestId: string
       excludeSessionIds?: string[]
     }
+  | { kind: 'count_bot_requests'; hostId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 

@@ -241,12 +241,6 @@ export class BotMoves {
     if (!older) throw new HostError('unavailable', 'The work record could not be read. Try again.')
     const requests = new Map(older.requests.map((request) => [request.id, request]))
     for (const r of this.host.requests.values()) if (r.botId === botId) requests.set(r.id, r)
-    if (requests.size > OLDER_REQUESTS && !hostKnownSince(target.version, SINCE_KETTU_0_1_107)) {
-      throw new HostError(
-        'conflict',
-        tYuyu('botMoveHistoryLimit', { host: target.name, limit: OLDER_REQUESTS }),
-      )
-    }
     const unsupported = [...requests.values()].filter(({ agentId }) => {
       const since = READS_AGENT_SINCE[harnessOf(agentId)]
       return (
@@ -296,6 +290,22 @@ export class BotMoves {
       workspace: await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget),
       requests: [...requests.values()],
       ...(groupName !== null ? { groupName } : {}),
+    }
+    if (requests.size && !hostKnownSince(target.version, SINCE_KETTU_0_1_107)) {
+      // Older computers keep one history for all their Bots. Check it just before sending.
+      const result =
+        requests.size <= OLDER_REQUESTS
+          ? await this.host.callRemote({ kind: 'count_bot_requests', hostId })
+          : null
+      const count = result?.ok ? result.data : null
+      if (
+        typeof count !== 'number' ||
+        !Number.isSafeInteger(count) ||
+        count < 0 ||
+        count + requests.size > OLDER_REQUESTS
+      ) {
+        throw new HostError('conflict', tYuyu('botMoveHistoryLimit', { host: target.name }))
+      }
     }
     const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
