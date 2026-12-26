@@ -337,6 +337,15 @@ export struct SurfacesPage {
     return this.devices.filter((d: MobileDeviceInfo): boolean => rawSid.length > 0 && d.sessionId === rawSid);
   }
 
+  private pickerDevices(): MobileDeviceInfo[] {
+    const session = this.rawSessionId();
+    return this.devices.filter((d: MobileDeviceInfo): boolean => !d.sessionId || d.sessionId === session);
+  }
+
+  private pickerKey(dev: MobileDeviceInfo): string {
+    return JSON.stringify([dev.id, dev.state, dev.sessionId ?? '', dev.name, dev.platform, dev.kind, dev.osVersion ?? '']);
+  }
+
   private availableToAddDevices(): MobileDeviceInfo[] {
     return this.devices.filter((d: MobileDeviceInfo): boolean => !d.sessionId);
   }
@@ -666,7 +675,9 @@ export struct SurfacesPage {
     }
   }
 
-  private async openDeviceSurface(device: MobileDeviceInfo): Promise<void> {
+  private async openDeviceSurface(row: MobileDeviceInfo): Promise<void> {
+    const device = this.devices.find((d: MobileDeviceInfo): boolean => d.id === row.id);
+    if (!device) return;
     const host = this.hostId;
     const session = this.rawSessionId();
     if (!session || !host || this.openingDeviceId || !this.isOnScreen || device.state === 'unavailable' ||
@@ -928,7 +939,7 @@ export struct SurfacesPage {
           Column({ space: 8 }) {
             ForEach(this.availableToAddDevices(), (dev: MobileDeviceInfo) => {
               this.DevicePickerRow(dev);
-            }, (dev: MobileDeviceInfo): string => `${dev.id}:${dev.state}`);
+            }, (dev: MobileDeviceInfo): string => this.pickerKey(dev));
           }.width('100%');
         }.constraintSize({ maxHeight: 280 }).width('100%');
       }
@@ -969,9 +980,7 @@ export struct SurfacesPage {
     .opacity(dev.state === 'unavailable' ? 0.55 : 1)
     .alignItems(VerticalAlign.Center)
     .onClick((): void => {
-      if (dev.state !== 'unavailable') {
-        void this.openDeviceSurface(dev);
-      }
+      void this.openDeviceSurface(dev);
     });
   }
 
@@ -1066,7 +1075,7 @@ export struct SurfacesPage {
                   this.selectedId = dev.id;
                 },
               });
-            }, (dev: MobileDeviceInfo): string => `d:${dev.id}:${dev.state}:${dev.operator?.user ? 'u' : (dev.operator !== undefined ? 'a' : '')}`);
+            }, (dev: MobileDeviceInfo): string => `d:${this.pickerKey(dev)}:${dev.operator?.user ? 'u' : (dev.operator !== undefined ? 'a' : '')}`);
           }
           .padding({ left: 12, right: 6 });
         }
@@ -1251,13 +1260,13 @@ export struct SurfacesPage {
             .padding({ top: 16, bottom: 8 })
             .alignItems(HorizontalAlign.Center);
 
-            if (this.devices.length > 0) {
+            if (this.pickerDevices().length > 0) {
               Column({ space: 8 }) {
                 Text(formatLiveCopy(this.copy().devicesOnHost, 'host', this.hostName()))
                   .fontSize(12.5).fontWeight(600).fontColor(this.palette.ink3).width('100%');
-                ForEach(this.devices, (dev: MobileDeviceInfo) => {
+                ForEach(this.pickerDevices(), (dev: MobileDeviceInfo) => {
                   this.DevicePickerRow(dev);
-                }, (dev: MobileDeviceInfo): string => `pick:${dev.id}:${dev.state}`);
+                }, (dev: MobileDeviceInfo): string => this.pickerKey(dev));
               }.width('100%');
             }
           }

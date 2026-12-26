@@ -227,6 +227,7 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
     showToast: message => toasts.push(message),
   };
   const parts = {
+    formatLiveCopy: (template, key, value) => template.replace('{' + key + '}', value),
     ...kit, ...load('theme/TerminalDevicesStrings.ets'), deviceOpenMatches, parseMobileDeviceWireEvent, parseTerminalWireEvent: () => null,
     ...await import('../main/ets/yuyu/YuyuDeviceText.ts'),
     ...await import('../main/ets/yuyu/YuyuProjectToolsText.ts'),
@@ -388,4 +389,18 @@ test('leaving a session while a device opens discards its answer, even on the sa
   assert.equal(page.openingDeviceId, '');
   assert.equal(page.selectedDevice(), null);
   assert.deepEqual(page.openDevices(), []);
+});
+
+test('picker excludes other sessions and rechecks a released row by id', async t => {
+  const held = { ...used, name: 'Held', sessionId: 'other' };
+  const own = { ...used, id: 'own', name: 'Mine' };
+  const { page, store, actions } = await deviceList(t, [held, own], [mine], 'SurfacesPage');
+  page.selectedKind = 'picker';
+  assert.equal(textOn(page).includes('Held'), false);
+  assert.equal(textOn(page).includes('Mine'), true);
+  store.event('h1', { type: 'devices.changed', raw: { devices: [free] } });
+  store.listMobileDevicesFull = async () => [free];
+  assert.ok(textOn(page).includes('Phone'));
+  await page.openDeviceSurface(held);
+  assert.deepEqual(actions(), [['open', 'h1', 'phone', 's']]);
 });
