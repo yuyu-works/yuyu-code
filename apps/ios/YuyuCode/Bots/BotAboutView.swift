@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What a Bot is and can do, opened from its picture: its tasks, memory and files, then every
 /// setting on one page, each row opening one page of its own. Beside its chat on a wide screen it
@@ -234,10 +234,12 @@ struct BotAboutView: View {
       .compactMap { $0 }.joined(separator: " · ")
   }
 
-  private func places(_ bot: BotView) -> Int { bot.effectiveGrants.count { $0.isPlaceGrant } }
+  private func places(_ bot: BotView) -> Int {
+    bot.effectiveGrants.count { $0.isPlaceGrant || ($0.isUnsupported && !$0.isSshGrant) }
+  }
 
   private func servers(_ bot: BotView) -> Int {
-    bot.effectiveGrants.count { if case .ssh = $0 { true } else { false } }
+    bot.effectiveGrants.count { $0.isSshGrant }
   }
 
   private func channelsValue(_ bot: BotView) -> String? {
