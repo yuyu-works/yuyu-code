@@ -26,6 +26,7 @@ import type {
   MarkdownBlock,
   ThreadEntry,
 } from '@yuyu/kit';
+import { resolveRevisionTarget, RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore } from '../state/AppStore';
 import { grantLevelTitle } from '../theme/BotV2Strings';
 import type { ThemePalette } from '../theme/Palette';
@@ -683,7 +684,7 @@ export struct PersonalAgentResultCard {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenArtifact: (art: ArtifactSummary) => void = () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
-  onAskToRevise: (prompt: string) => void = () => {};
+  onAskToRevise?: (target: RevisionTarget, prompt: string) => void;
   onOpenSheet?: (request: BotJobSheetRequest) => void;
 
   aboutToAppear(): void {
@@ -692,6 +693,17 @@ export struct PersonalAgentResultCard {
 
   private copy(): YuyuPersonalAgentCopy {
     return personalAgentCopy(this.lang);
+  }
+
+  private revisionTarget(): RevisionTarget | undefined {
+    const prefix = this.hostId + '/';
+    if (this.result.failed || !this.onAskToRevise || !this.parentSessionId.startsWith(prefix)) return undefined;
+    return resolveRevisionTarget(this.store, this.hostId, this.parentSessionId.slice(prefix.length), true);
+  }
+
+  private revise(): void {
+    const target = this.revisionTarget();
+    if (target && this.onAskToRevise) this.onAskToRevise(target, revisionPrompt(this.result.title, this.lang));
   }
 
   /** The words to pass on, which a job that did not finish has none of. */
@@ -930,8 +942,9 @@ export struct PersonalAgentResultCard {
           wrap: FlexWrap.Wrap,
           space: { main: LengthMetrics.vp(10), cross: LengthMetrics.vp(8) },
         }) {
-          this.WideAction(this.copy().resultAskToRevise, false, false, (): void =>
-            this.onAskToRevise(revisionPrompt(this.result.title, this.lang)));
+          if (this.revisionTarget() !== undefined) {
+            this.WideAction(this.copy().resultAskToRevise, false, true, (): void => this.revise());
+          }
           if (this.reply() !== undefined && !this.hasFiles()) {
             this.WideAction(this.copy().resultCopyReply, true, false, (): void => this.copyReply());
           } else if (this.canSendBack()) {

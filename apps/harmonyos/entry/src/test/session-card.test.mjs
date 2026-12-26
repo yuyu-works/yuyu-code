@@ -5,6 +5,7 @@ import { utf8Encode } from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionCardText.ts';
 import { SessionCardFeed } from '../main/ets/form/SessionCardFeed.ts';
+import { cardKey } from '../main/ets/form/HomeItems.ts';
 import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
 import { launch } from './external-arrival.mjs';
 
@@ -66,6 +67,7 @@ test('the widget saves only three display rows, waiting before running, newest f
   ], true, 'h');
   const saved = JSON.parse([...card.files.values()][0]);
   assert.deepEqual(saved, {
+    ownerId: cardKey(JSON.stringify(['official', 'user'])),
     status: 'sessions', updatedAt: saved.updatedAt, rows: [
       { id: 'h/answer', title: 'answer', status: 'waiting', updatedAt: 4 },
       { id: 'h/review', title: 'review', status: 'waiting', updatedAt: 2 },

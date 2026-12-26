@@ -13,7 +13,8 @@
       "isDefault": true,
       "colorMode": "auto",
       "isDynamic": true,
-      "updateEnabled": false,
+      "updateEnabled": true,
+      "updateDuration": 1,
       "defaultDimension": "2*4",
       "supportDimensions": ["2*4"]
     },
