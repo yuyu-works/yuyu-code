@@ -338,8 +338,8 @@ export struct HostGeneralSettingsPage {
   }
 
   @Builder
-  private LightButton(label: string, selected: () => boolean, choose: () => void) {
-    Button(label)
+  private LightButton(label: () => string, selected: () => boolean, choose: () => void) {
+    Button(label())
       .height(32).padding({ left: 12, right: 12 }).borderRadius(16)
       .fontSize(scaledFont(13, this.store.textSizeIndex))
       .fontColor(selected() ? '#FFFFFF' : this.palette.ink2)
@@ -355,11 +355,11 @@ export struct HostGeneralSettingsPage {
         .fontColor(this.palette.ink3).padding({ left: 4 });
       Scroll() {
         Row({ space: 8 }) {
-          this.LightButton(this.strings.language === 'zh-CN' ? '小模型' : 'Small model',
+          this.LightButton((): string => this.strings.language === 'zh-CN' ? '选一个小模型' : 'Pick a small model',
             (): boolean => this.lightMode() === 'small', (): void => { void this.saveLight({ mode: 'small' }); });
-          this.LightButton(this.strings.language === 'zh-CN' ? '跟会话一样' : 'Same as session',
+          this.LightButton((): string => this.strings.language === 'zh-CN' ? '和会话一样' : 'Same as the session',
             (): boolean => this.lightMode() === 'session', (): void => { void this.saveLight({ mode: 'session' }); });
-          this.LightButton(this.strings.language === 'zh-CN' ? '固定模型' : 'Pinned model',
+          this.LightButton((): string => this.strings.language === 'zh-CN' ? '指定一个模型' : 'A specific model',
             (): boolean => this.lightMode() === 'pinned', (): void => { this.pinning = true; });
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
@@ -380,7 +380,7 @@ export struct HostGeneralSettingsPage {
           Scroll() {
             Row({ space: 8 }) {
               ForEach(this.lightAgents, (agent: LightAgentChoice) => {
-                this.LightButton(agent.name, (): boolean => agent.agentId === this.selectedLightAgent(),
+                this.LightButton((): string => agent.name, (): boolean => agent.agentId === this.selectedLightAgent(),
                   (): void => { this.lightAgentId = agent.agentId; });
               }, (agent: LightAgentChoice): string => agent.agentId + ':' + agent.name);
             }
@@ -392,7 +392,7 @@ export struct HostGeneralSettingsPage {
             Scroll() {
               Row({ space: 8 }) {
                 ForEach(this.lightModels(), (model: ConfigChoice) => {
-                  this.LightButton(model.name || model.value, (): boolean =>
+                  this.LightButton((): string => model.name || model.value, (): boolean =>
                     this.settings()?.general.lightModel?.agentId === this.selectedLightAgent() &&
                     this.settings()?.general.lightModel?.model === model.value, (): void => {
                       void this.saveLight({ mode: 'pinned', agentId: this.selectedLightAgent(), model: model.value });
