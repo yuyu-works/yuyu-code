@@ -9040,6 +9040,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (item.sending !== undefined) out.sending = item.sending;
     if (item.sendNow === true) out.sendNow = true;
     if (item.compactBeforeSend === true) out.compactBeforeSend = true;
+    if (item.denyRequestId !== undefined) out.denyRequestId = item.denyRequestId;
     if (item.attachments !== undefined) out.attachments = item.attachments;
     if (item.refs !== undefined) out.refs = item.refs;
     if (item.send !== undefined) out.send = item.send;
@@ -9057,6 +9058,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (item.sending !== undefined) out.sending = item.sending;
       if (item.sendNow === true) out.sendNow = true;
       if (item.compactBeforeSend === true) out.compactBeforeSend = true;
+      if (item.denyRequestId !== undefined) out.denyRequestId = item.denyRequestId;
       if (item.attachments !== undefined) out.attachments = item.attachments;
       if (item.refs !== undefined) out.refs = item.refs;
       if (item.send !== undefined) out.send = item.send;
@@ -9095,6 +9097,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (item.sending !== undefined) out.sending = item.sending;
       if (item.sendNow === true) out.sendNow = true;
       if (item.compactBeforeSend === true) out.compactBeforeSend = true;
+      if (item.denyRequestId !== undefined) out.denyRequestId = item.denyRequestId;
       if (item.attachments !== undefined) out.attachments = item.attachments;
       if (item.refs !== undefined) out.refs = item.refs;
       if (item.switchTo !== undefined) out.switchTo = item.switchTo;
@@ -9640,7 +9643,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   restoreHeld(id: string, itemId: string): void {
     const item = this.loadDraft(id).held.find((entry: HeldMessage): boolean => entry.id === itemId);
-    if (!item?.send?.needsReview || item.sending === true) return;
+    if (!item || item.sending === true || (item.denyRequestId === undefined && !item.send?.needsReview)) return;
     this.dropHeld(id, itemId);
     this.coordHeldMeta.delete(itemId);
     this.putBack(id, item.text, item.attachments, item.refs, item.switchTo);
