@@ -3024,6 +3024,8 @@
       "startAsk": "开始「{{title}}」"
     },
     "webhook": {
+      "storageFull": "网页钩子排队消息的存储空间已满，请稍后再试。",
+      "conversationFull": "这场对话排满了",
       "notTaken": "这个地址现在不接收调用。",
       "removed": "Webhook 已删除。",
       "failedTitle": "「{{name}}」没做成",

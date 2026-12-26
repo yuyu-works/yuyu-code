@@ -486,7 +486,7 @@ interface BotsStore {
     expected?: WorktreeInspection,
   ): Promise<BotRequest>
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
-  moveHome(botId: string, hostId: string): Promise<void>
+  moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void>
   archiveDone(botId: string): Promise<number>
   /** Dismisses specific finished or approval-timed-out requests from the Tasks panel. */
   archiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
@@ -1782,9 +1782,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return req
   },
 
-  async moveHome(botId, hostId) {
+  async moveHome(botId, hostId, skipUnread) {
     const home = get().homes[botId] ?? botHost(botId)
-    await hostAt(home, 'bots.moveHome', { botId, hostId })
+    await hostAt(home, 'bots.moveHome', { botId, hostId, ...(skipUnread ? { skipUnread } : {}) })
     await get().load(home)
   },
 

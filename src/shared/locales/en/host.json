@@ -3045,6 +3045,8 @@
       "startAsk": "Start “{{title}}”"
     },
     "webhook": {
+      "storageFull": "Webhook queue storage is full. Try again later.",
+      "conversationFull": "This conversation’s queue is full",
       "notTaken": "This address takes no calls right now.",
       "removed": "This webhook was removed.",
       "failedTitle": "“{{name}}” was not done",

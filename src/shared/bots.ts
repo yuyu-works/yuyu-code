@@ -3121,6 +3121,8 @@ export function groupBotAttempts<T extends BotRequest>(
 
 /** Live snapshot of a target host's online state, projects, agents and load. */
 export interface BotHostTarget extends HostReach {
+  /** The paired app's version, when known, for checking the records it can take. */
+  version?: string
   /** null for this local Home Host. */
   hostId: string | null
   name: string
@@ -3496,6 +3498,7 @@ export type BotRemoteCall =
       requestId: string
       excludeSessionIds?: string[]
     }
+  | { kind: 'count_bot_requests'; hostId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
