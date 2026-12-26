@@ -1313,6 +1313,7 @@ describe('the host files', () => {
         {
           agentId: 'claude-code',
           acpSessionId: 'acp-official',
+          unresumable: true,
           provider: null,
           endedAt: 'e4',
         },

@@ -180,6 +180,10 @@ function createMemoryThreadStore() {
       return []
     },
     async putOrigin() {},
+    async head(sessionId: string) {
+      const s = stored.get(sessionId)
+      return s ? { ...s.head, session: s.session } : null
+    },
     async tail() {
       return null
     },
@@ -245,6 +249,8 @@ async function createSwitchBackHarness(params?: {
     text: string,
     target: SessionTarget | undefined,
   ) => Promise<PromptResult | void>
+  onReadProviderKey?: (providerId: string) => Promise<void>
+  defaultMode?: (agentId: AgentId) => string | null
 }) {
   const dir = await makeTempDir('kettu-1183-')
   const repoDir = path.join(dir, 'repo')
@@ -320,7 +326,10 @@ async function createSwitchBackHarness(params?: {
       getProvider: async (id) => providersList.find((p) => p.id === id) ?? null,
       getProviderSync: (id) => providersList.find((p) => p.id === id) ?? null,
       listPresets: async () => [],
-      readProviderKey: async (id) => `sk-${id}`,
+      readProviderKey: async (id) => {
+        await params?.onReadProviderKey?.(id)
+        return `sk-${id}`
+      },
       importProvider: async () => providersList[0]!,
     },
     backups: new SealedConfigBackups({
@@ -691,7 +700,8 @@ async function createSwitchBackHarness(params?: {
     resumeSession: async (sessionId, _cwd, options = {}) => {
       zcodeResumeCalls.push({ sessionId, options })
       const existing = zcodeThreadState.get(sessionId)
-      const model = existing?.model ?? options.providerLaunch?.zcodeProvider?.model ?? 'gpt-5-a'
+      const model = options.providerLaunch?.zcodeProvider?.model ?? existing?.model ?? 'gpt-5-a'
+      if (existing) existing.model = model
       return { config: makeZCodeConfig(model) }
     },
     setConfigOption: async (sessionId) =>
@@ -922,6 +932,9 @@ async function createSwitchBackHarness(params?: {
       },
       authRequired: () => {},
       signedIn: () => {},
+      ...(params?.defaultMode
+        ? { defaultMode: async (id: AgentId) => params.defaultMode!(id) }
+        : {}),
       refreshLimits: async () => {},
     } as unknown as AgentManager,
     agentProviders,
@@ -2793,5 +2806,442 @@ describe('resuming earlier native session across agent switches with explicit pr
     await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
     expect(h.zcodeNewCalls).toHaveLength(1)
     expect(h.zcodeResumeCalls[1]!.sessionId).toBe(originalZCodeId)
+  })
+  it('applies chosen model and mode when retrying with switchAgent onto a fresh agent, and still clamps mode to maxRank', async () => {
+    const setupFailedCodexRetry = async (opts?: {
+      withParentForNarrow?: boolean
+      defaultMode?: (agentId: AgentId) => string | null
+    }) => {
+      let failClaude = false
+      let failCodex = false
+      const h = await createSwitchBackHarness({
+        withMemoryThreads: true,
+        piPermissionModes: true,
+        defaultMode: opts?.defaultMode,
+        outside: {
+          lastRequest: async () => null,
+          holder: async () => null,
+          tail: async (agentId) =>
+            agentId === 'claude-code' && failClaude
+              ? { uuid: 'ext-claude-trigger', outside: true }
+              : null,
+        },
+        onEnsureReady: async (agentId) => {
+          if (agentId === 'claude-code' && failClaude) {
+            throw new Error('Claude unavailable')
+          }
+        },
+        onCodexResume: async () => {
+          if (failCodex) throw new AgentRequestError('agent_error', 'network timeout on resume')
+        },
+        onCodexNew: async () => {
+          if (failCodex) throw new AgentRequestError('agent_error', 'network timeout on create')
+        },
+      })
+
+      const parent = opts?.withParentForNarrow
+        ? await h.sessions.create({ agentId: 'codex', projectPath: h.repoDir }, 'win-1')
+        : null
+      if (parent) {
+        await vi.waitFor(() => expect(h.sessions.summary(parent.id).status).toBe('ready'))
+      }
+
+      const created = await h.sessions.create(
+        {
+          agentId: 'codex',
+          projectPath: h.repoDir,
+          ...(parent ? { startedBy: parent.id } : {}),
+          provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+          prompt: [{ type: 'text', text: 'Switch-retry turn 1 on Codex' }],
+        },
+        'win-1',
+      )
+      await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+      await h.sessions.switchAgent(
+        {
+          sessionId: created.id,
+          agentId: 'claude-code',
+          content: [{ type: 'text', text: 'Switch-retry turn 2 on Claude' }],
+        },
+        'win-1',
+      )
+      await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+      await h.sessions.close(created.id)
+      failClaude = true
+      await h.sessions.open(created.id)
+      expect(h.sessions.summary(created.id).status).toBe('failed')
+
+      failCodex = true
+      await h.sessions.retry(created.id, 'win-1', {
+        agentId: 'codex',
+        provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+      })
+      expect(h.sessions.summary(created.id).status).toBe('failed')
+      return { h, sessionId: created.id, parentId: parent?.id ?? null }
+    }
+
+    // 1) Retry with switchAgent onto a fresh Pi agent naming opus + default mode:
+    // must apply opus + default (not Pi's defaults sonnet + full-access) while keeping prior turns.
+    const r1 = await setupFailedCodexRetry()
+    await r1.h.sessions.retry(r1.sessionId, 'win-1', {
+      agentId: 'pi',
+      options: { model: 'example/opus', mode: 'default' },
+    })
+    expect(r1.h.sessions.summary(r1.sessionId).status).toBe('ready')
+    expect(r1.h.piNewCalls).toHaveLength(1)
+    const snap1 = await r1.h.sessions.snapshot(r1.sessionId)
+    expect(snap1.session.config.find((o) => o.id === 'model')?.value).toBe('example/opus')
+    expect(snap1.session.config.find((o) => o.id === 'mode')?.value).toBe('default')
+    expect(userTextsOf(snap1.entries)).toEqual([
+      'Switch-retry turn 1 on Codex',
+      'Switch-retry turn 2 on Claude',
+    ])
+
+    await r1.h.sessions.prompt(r1.sessionId, [{ type: 'text', text: 'Switch-retry turn 3 on Pi' }])
+    await vi.waitFor(() => expect(r1.h.piPrompts).toHaveLength(1))
+    await vi.waitFor(() => expect(r1.h.sessions.summary(r1.sessionId).status).toBe('ready'))
+    expect(r1.h.piPrompts[0]!.model).toBe('example/opus')
+    expect(r1.h.piPrompts[0]!.mode).toBe('default')
+    expect(r1.h.piPrompts[0]!.text).toContain('Switch-retry turn 1 on Codex')
+    expect(r1.h.piPrompts[0]!.text).toContain('Switch-retry turn 2 on Claude')
+
+    // 2) When the pending carry has maxRank = 1 (narrowed after parent routine access revoked)
+    // and retry names full-access, the new Pi session must still be clamped to rank 1 ('default').
+    const r2 = await setupFailedCodexRetry({
+      withParentForNarrow: true,
+      defaultMode: () => 'read-only',
+    })
+    await r2.h.sessions.delete(r2.parentId!, true)
+    await r2.h.sessions.retry(r2.sessionId, 'win-1', {
+      agentId: 'pi',
+      options: { model: 'example/opus', mode: 'full-access' },
+    })
+    expect(r2.h.sessions.summary(r2.sessionId).status).toBe('ready')
+    expect(r2.h.piNewCalls).toHaveLength(1)
+    const snap2 = await r2.h.sessions.snapshot(r2.sessionId)
+    expect(snap2.session.config.find((o) => o.id === 'model')?.value).toBe('example/opus')
+    expect(snap2.session.config.find((o) => o.id === 'mode')?.value).toBe('default')
+
+    await r2.h.sessions.prompt(r2.sessionId, [
+      { type: 'text', text: 'Switch-retry clamped turn 3 on Pi' },
+    ])
+    await vi.waitFor(() => expect(r2.h.piPrompts).toHaveLength(1))
+    await vi.waitFor(() => expect(r2.h.sessions.summary(r2.sessionId).status).toBe('ready'))
+    expect(r2.h.piPrompts[0]!.model).toBe('example/opus')
+    expect(r2.h.piPrompts[0]!.mode).toBe('default')
+  })
+
+  it('does not resume an unprompted newly opened Codex session on a later switch back and injects all three prior turns', async () => {
+    let failClaude = false
+    let holdFirstCodex = false
+    const h = await createSwitchBackHarness({
+      withMemoryThreads: true,
+      outside: {
+        lastRequest: async () => null,
+        holder: async () => null,
+        tail: async (agentId) =>
+          agentId === 'claude-code' && failClaude
+            ? { uuid: 'ext-claude-trigger', outside: true }
+            : null,
+      },
+      onEnsureReady: async (agentId) => {
+        if (agentId === 'claude-code' && failClaude) {
+          throw new Error('Claude unavailable')
+        }
+      },
+      onCodexResume: async () => {
+        if (holdFirstCodex) {
+          throw new AgentRequestError('agent_error', t('codex.heldElsewhere'))
+        }
+      },
+    })
+
+    // Turn 1 on Codex, Turn 2 on Claude.
+    const created = await h.sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+        prompt: [{ type: 'text', text: 'Unprompted case turn 1 on Codex' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'claude-code',
+        content: [{ type: 'text', text: 'Unprompted case turn 2 on Claude' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    // Retry switching back to Codex when the original thread is held elsewhere ->
+    // renews a brand-new empty Codex session (codex-2) without sending any prompt to it yet.
+    await h.sessions.close(created.id)
+    failClaude = true
+    await h.sessions.open(created.id)
+    expect(h.sessions.summary(created.id).status).toBe('failed')
+
+    holdFirstCodex = true
+    await h.sessions.retry(created.id, 'win-1', {
+      agentId: 'codex',
+      provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+    })
+    expect(h.sessions.summary(created.id).status).toBe('ready')
+    expect(h.codexNewCalls).toHaveLength(2)
+    const emptyCodexId = h.codexNewCalls[1]!.sessionId
+    expect(h.sessions.summary(created.id).acpSessionId).toBe(emptyCodexId)
+
+    // Switch away to Pi for Turn 3 before codex-2 ever received carried history.
+    holdFirstCodex = false
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'pi',
+        content: [{ type: 'text', text: 'Unprompted case turn 3 on Pi' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.piPrompts).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    // Capture persisted earlier before switching back to verify cleanup id retention after behavior checks.
+    await h.sessions.flush()
+    const savedBeforeBack = (await h.store.load()).sessions.find((s) => s.id === created.id)
+
+    // Switch back to Codex for Turn 4 -> must NOT resume emptyCodexId; must open codex-3 and inject all 3 turns.
+    const resumesBeforeBack = h.codexResumeCalls.length
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'codex',
+        provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+        content: [{ type: 'text', text: 'Unprompted case turn 4 on Codex' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(h.codexNewCalls).toHaveLength(3)
+    expect(h.codexResumeCalls).toHaveLength(resumesBeforeBack)
+    const carried = h.codexInjected
+      .at(-1)!
+      .messages.map((m) => m.text)
+      .join('\n')
+    expect(carried).toContain('Unprompted case turn 1 on Codex')
+    expect(carried).toContain('Unprompted case turn 2 on Claude')
+    expect(carried).toContain('Unprompted case turn 3 on Pi')
+
+    // emptyCodexId stays recorded in earlier (marked unresumable) so session deletion can still clean it up.
+    expect(
+      savedBeforeBack?.earlier?.find(
+        (item) => item.agentId === 'codex' && item.acpSessionId === emptyCodexId,
+      ),
+    ).toMatchObject({ unresumable: true })
+  })
+
+  it('keeps ZCode earlier model instead of default when switching back without naming a model, and starts fresh when naming another', async () => {
+    const h = await createSwitchBackHarness({
+      zcodeConfig: {
+        bindings: [{ providerId: 'prov-a', mainModel: 'gpt-5-a' }],
+        defaultSelection: { kind: 'provider', providerId: 'prov-a', model: 'gpt-5-a' },
+      },
+    })
+
+    // Turn 1 on ZCode using non-default model gpt-5-a2 (default is gpt-5-a).
+    const created = await h.sessions.create(
+      {
+        agentId: 'zcode',
+        projectPath: h.repoDir,
+        provider: { providerId: 'prov-a', model: 'gpt-5-a2', protocol: 'responses' },
+        prompt: [{ type: 'text', text: 'ZCode non-default turn 1' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    const originalZCodeId = h.zcodeNewCalls[0]!.sessionId
+
+    // Turn 2 on Claude.
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'claude-code',
+        content: [{ type: 'text', text: 'ZCode non-default turn 2 on Claude' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    // 1a) Implicit switch back to ZCode without naming a model -> must resume originalZCodeId with gpt-5-a2.
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'zcode',
+        content: [{ type: 'text', text: 'ZCode non-default turn 3 implicit back' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.zcodeResumeCalls).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(h.zcodeNewCalls).toHaveLength(1)
+    expect(h.zcodeResumeCalls[0]!.sessionId).toBe(originalZCodeId)
+    expect(h.zcodeResumeCalls[0]!.options.providerLaunch?.zcodeProvider?.model).toBe('gpt-5-a2')
+    expect(h.sessions.summary(created.id).provider?.model).toBe('gpt-5-a2')
+    expect(h.zcodePrompts.at(-1)!.model).toBe('gpt-5-a2')
+    expect(h.zcodePrompts.at(-1)!.text).not.toContain('ZCode non-default turn 1')
+    expect(h.zcodePrompts.at(-1)!.text).toContain('ZCode non-default turn 2 on Claude')
+
+    // 1b) Explicit switch back with empty model -> still resumes originalZCodeId with gpt-5-a2 in launch & record.
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'claude-code',
+        content: [{ type: 'text', text: 'ZCode non-default turn 4 on Claude' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'zcode',
+        provider: { providerId: 'prov-a', model: '' },
+        content: [{ type: 'text', text: 'ZCode non-default turn 5 explicit empty model' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.zcodeResumeCalls).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(h.zcodeNewCalls).toHaveLength(1)
+    expect(h.zcodeResumeCalls[1]!.sessionId).toBe(originalZCodeId)
+    expect(h.zcodeResumeCalls[1]!.options.providerLaunch?.zcodeProvider?.model).toBe('gpt-5-a2')
+    expect(h.sessions.summary(created.id).provider?.model).toBe('gpt-5-a2')
+    await h.sessions.flush()
+    expect((await h.store.load()).sessions.find((s) => s.id === created.id)?.provider?.model).toBe(
+      'gpt-5-a2',
+    )
+
+    // 2) Explicitly naming a different model (gpt-5-a) -> starts a fresh ZCode session with full history.
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'claude-code',
+        content: [{ type: 'text', text: 'ZCode non-default turn 6 on Claude' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'zcode',
+        provider: { providerId: 'prov-a', model: 'gpt-5-a' },
+        content: [{ type: 'text', text: 'ZCode non-default turn 7 explicit gpt-5-a' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.zcodeNewCalls).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(h.zcodeResumeCalls).toHaveLength(2)
+    expect(h.zcodeNewCalls[1]!.options.providerLaunch?.zcodeProvider?.model).toBe('gpt-5-a')
+    expect(h.sessions.summary(created.id).provider?.model).toBe('gpt-5-a')
+    expect(h.zcodePrompts.at(-1)!.text).toContain('ZCode non-default turn 1')
+    expect(h.zcodePrompts.at(-1)!.text).toContain('ZCode non-default turn 6 on Claude')
+  })
+
+  it('keeps carry.fromTurn intact when freshAttachForRenew throws after a resume timeout so retrying resumes without duplicating prior turns', async () => {
+    let failClaude = false
+    let failCodexResume = false
+    let failKeyOnRenew = false
+    let keyCallsDuringSwitchBack = 0
+    const h = await createSwitchBackHarness({
+      withMemoryThreads: true,
+      outside: {
+        lastRequest: async () => null,
+        holder: async () => null,
+        tail: async (agentId) =>
+          agentId === 'claude-code' && failClaude
+            ? { uuid: 'ext-claude-trigger', outside: true }
+            : null,
+      },
+      onEnsureReady: async (agentId) => {
+        if (agentId === 'claude-code' && failClaude) {
+          throw new Error('Claude unavailable')
+        }
+      },
+      onCodexResume: async () => {
+        if (failCodexResume) {
+          throw new AgentRequestError('agent_error', 'Codex resume timed out')
+        }
+      },
+      onReadProviderKey: async () => {
+        if (!failKeyOnRenew) return
+        keyCallsDuringSwitchBack++
+        // 1st prepareSessionLaunch is for the resume attempt; 2nd is inside freshAttachForRenew.
+        if (keyCallsDuringSwitchBack === 2) {
+          throw new Error('Provider key read failed during renew preparation')
+        }
+      },
+    })
+
+    const created = await h.sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+        prompt: [{ type: 'text', text: 'Renew-prep turn 1 on Codex' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    const originalCodexId = h.codexNewCalls[0]!.sessionId
+
+    await h.sessions.switchAgent(
+      {
+        sessionId: created.id,
+        agentId: 'claude-code',
+        content: [{ type: 'text', text: 'Renew-prep turn 2 on Claude' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    await h.sessions.close(created.id)
+    failClaude = true
+    await h.sessions.open(created.id)
+    expect(h.sessions.summary(created.id).status).toBe('failed')
+
+    // Resume times out, then freshAttachForRenew throws while preparing provider launch ->
+    // original acpSessionId stays intact and carry.fromTurn must remain 2 (not 1).
+    failCodexResume = true
+    failKeyOnRenew = true
+    await h.sessions.retry(created.id, 'win-1', {
+      agentId: 'codex',
+      provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+    })
+    expect(h.sessions.summary(created.id).status).toBe('failed')
+    expect(h.sessions.summary(created.id).acpSessionId).toBe(originalCodexId)
+    expect(keyCallsDuringSwitchBack).toBe(2)
+
+    // Once recovered, plain retry resumes originalCodexId and injects only Claude's turn 2 (not turn 1 again).
+    failCodexResume = false
+    failKeyOnRenew = false
+    await h.sessions.retry(created.id, 'win-1')
+    expect(h.sessions.summary(created.id).status).toBe('ready')
+    expect(h.codexNewCalls).toHaveLength(1)
+    expect(h.codexResumeCalls.at(-1)!.sessionId).toBe(originalCodexId)
+
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'Renew-prep turn 3 on Codex' }])
+    await vi.waitFor(() => expect(h.codexPrompts).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    const carried = h.codexInjected[0]!.messages.map((m) => m.text).join('\n')
+    expect(carried).not.toContain('Renew-prep turn 1 on Codex')
+    expect(carried).toContain('Renew-prep turn 2 on Claude')
   })
 })

@@ -2,6 +2,7 @@
 // been touched outside Kettu, reattaching takeover threads without replaying away intervening
 // turns, and starting over from turn 1 when resuming a carried takeover fails.
 
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import {
   harnessOf,
   type AgentId,
@@ -34,6 +35,7 @@ export interface RenewedSetup {
 export interface SwitchBackHost {
   readonly deps: SessionManagerDeps
   readonly live: Map<string, Live>
+  readonly notingTail: Map<string, Promise<void>>
   connect(live: Live): Promise<unknown>
   update(live: Live, changes: Partial<SessionView>, keepUnseen?: boolean): void
   touch(sessionId: string): void
@@ -43,6 +45,7 @@ export interface SwitchBackHost {
   save(live: Live): void
   sharedOutside(record: SessionRecord): boolean
   heldBy(record: SessionRecord): Promise<boolean>
+  writtenOutside(record: SessionRecord): Promise<boolean>
   usesTailBaseline(harness: HarnessId): boolean
   freshAttachForRenew(
     live: Live,
@@ -71,6 +74,7 @@ export interface FindEarlierCandidateParams {
   provider: SessionProviderView | null | undefined
   defaultProvider: SessionProviderView | null
   nextProvider: SessionProviderView | null
+  explicitModel: string
   open: { has(sessionId: string): boolean } | undefined
   agentProviders: SessionManagerDeps['agentProviders']
 }
@@ -90,14 +94,53 @@ export function clearEarlierEntries(
 }
 
 /**
+ * Returns the model explicitly named by a switch (`provider.model` or a model option in
+ * `values`), or `''` when the switch left the model up to defaults.
+ */
+export function explicitModelFromChoice(
+  provider: SessionProviderView | null | undefined,
+  values: Readonly<Record<string, string | boolean>>,
+  modelOptionIds: Iterable<string>,
+): string {
+  const fromProvider = provider?.model?.trim()
+  if (fromProvider) return fromProvider
+  for (const id of modelOptionIds) {
+    const raw = values[id]
+    if (typeof raw !== 'string') continue
+    const decoded = decodeProviderModelChoice(raw)
+    const candidate = (decoded ? decoded.modelId : raw).trim()
+    if (candidate) return candidate
+  }
+  return ''
+}
+
+/**
+ * When ZCode resumes an earlier provider-backed thread without an explicitly chosen model,
+ * keeps the earlier thread's model so defaults do not rewrite ZCode's provider configuration.
+ */
+export function resumedProviderForBack(
+  agentId: AgentId,
+  explicitModel: string,
+  nextProvider: SessionProviderView | null,
+  back: EarlierAgent | undefined,
+): SessionProviderView | null {
+  if (!back || !nextProvider || harnessOf(agentId) !== 'zcode' || explicitModel.trim() !== '') {
+    return nextProvider
+  }
+  const earlierModel = back.provider?.model?.trim()
+  return earlierModel ? { ...nextProvider, model: earlierModel } : nextProvider
+}
+
+/**
  * Picks the latest earlier native session for `agentId` that may still be resumed.
  *
  * Same-agent provider handoffs and role handoffs always start a fresh native session.
  * An earlier native session may only resume when it ran under the same provider and protocol;
  * legacy entries without a recorded provider resume only for an implicit switch when both
  * default and target are official sign-in. ZCode locks a thread to its initial model, so naming
- * a different model starts fresh. One its process still has open would go on there with MCP
- * servers that ended as it was left.
+ * a different model starts fresh, while leaving the model unspecified resumes with the earlier
+ * model. Entries marked unresumable (opened fresh and left before any prompt ran) are skipped.
+ * One its process still has open would go on there with MCP servers that ended as it was left.
  */
 export function findEarlierCandidate({
   earlier,
@@ -106,24 +149,34 @@ export function findEarlierCandidate({
   provider,
   defaultProvider,
   nextProvider,
+  explicitModel,
   open,
   agentProviders,
 }: FindEarlierCandidateParams): EarlierAgent | undefined {
   const legacyOfficialMatch =
     provider === undefined && defaultProvider === null && nextProvider === null
-  const nextZcodeModel = harnessOf(agentId) === 'zcode' ? nextProvider?.model?.trim() || '' : ''
+  const isZcode = harnessOf(agentId) === 'zcode'
+  const explicitZcodeModel = isZcode ? explicitModel.trim() : ''
   return skipEarlier
     ? undefined
-    : earlier.findLast(
-        (item) =>
-          item.agentId === agentId &&
-          item.acpSessionId !== '' &&
-          !open?.has(item.acpSessionId) &&
-          !(nextZcodeModel !== '' && (item.provider?.model?.trim() || '') !== nextZcodeModel) &&
-          (item.provider === undefined
-            ? legacyOfficialMatch
-            : sameEarlierProvider(agentProviders, agentId, item.provider, nextProvider)),
-      )
+    : earlier.findLast((item) => {
+        if (item.agentId !== agentId || item.acpSessionId === '' || item.unresumable) {
+          return false
+        }
+        if (open?.has(item.acpSessionId)) return false
+        if (
+          explicitZcodeModel !== '' &&
+          (item.provider?.model?.trim() || '') !== explicitZcodeModel
+        ) {
+          return false
+        }
+        if (item.provider === undefined) return legacyOfficialMatch
+        const targetForProtocol =
+          isZcode && explicitZcodeModel === '' && nextProvider && item.provider?.model?.trim()
+            ? { ...nextProvider, model: item.provider.model }
+            : nextProvider
+        return sameEarlierProvider(agentProviders, agentId, item.provider, targetForProtocol)
+      })
 }
 
 export class SwitchBack {
@@ -163,6 +216,78 @@ export class SwitchBack {
     this.host.update(live, { status: 'ready', error: null })
     this.host.touch(live.id)
     this.host.checkpoint(live)
+  }
+
+  /**
+   * Picks and verifies the latest resumable earlier session for `agentId`, clearing any stale
+   * entry that fails `canResumeEarlier` and keeping ZCode's earlier model when none was named.
+   */
+  async resolveEarlier(params: {
+    live: Live
+    earlier: EarlierAgent[]
+    agentId: AgentId
+    skipEarlier: boolean
+    provider: SessionProviderView | null | undefined
+    values: Readonly<Record<string, string | boolean>>
+    modelOptionIds: Iterable<string>
+    defaultProvider: SessionProviderView | null
+    nextProvider: SessionProviderView | null
+    assertOwned: () => void
+  }): Promise<{
+    back: EarlierAgent | undefined
+    earlier: EarlierAgent[]
+    nextProvider: SessionProviderView | null
+  }> {
+    const { live, agentId, skipEarlier, provider, values, modelOptionIds, defaultProvider } = params
+    const explicitModel = explicitModelFromChoice(provider, values, modelOptionIds)
+    let earlier = params.earlier
+    let back = findEarlierCandidate({
+      earlier,
+      agentId,
+      skipEarlier,
+      provider,
+      defaultProvider,
+      nextProvider: params.nextProvider,
+      explicitModel,
+      open: this.host.deps.agents.runtime(agentId)?.connection.keptOpen,
+      agentProviders: this.host.deps.agentProviders,
+    })
+    if (back) {
+      const usable = await this.canResumeEarlier(live, back)
+      params.assertOwned()
+      if (!usable) {
+        earlier = clearEarlierEntries(earlier, agentId, back.acpSessionId)
+        back = undefined
+      }
+    }
+    const nextProvider = resumedProviderForBack(agentId, explicitModel, params.nextProvider, back)
+    return { back, earlier, nextProvider }
+  }
+
+  /**
+   * Waits for any pending outside-tail write and backfills a missing baseline before leaving a
+   * tail-baselined agent so later switch-back checks can tell whether an outside program wrote.
+   */
+  async syncTailBeforeLeave(
+    record: SessionRecord,
+    from: AgentId,
+    skipBaseline: boolean,
+    assertOwned: () => void,
+  ): Promise<void> {
+    const pendingNote = this.host.notingTail.get(record.id)
+    if (pendingNote) {
+      await pendingNote.catch(() => {})
+      assertOwned()
+    }
+    if (
+      !skipBaseline &&
+      record.acpSessionId !== '' &&
+      record.outsideTail === undefined &&
+      this.host.usesTailBaseline(harnessOf(from))
+    ) {
+      await this.host.writtenOutside(record)
+      assertOwned()
+    }
   }
 
   clearEarlierSessionId(record: SessionRecord, agentId: AgentId, acpSessionId: string): void {
@@ -225,11 +350,11 @@ export class SwitchBack {
     const { record } = live
     const failedAcpSessionId = record.acpSessionId
     const prevFromTurn = carry.fromTurn
-    carry.fromTurn = 1
     const freshAttach = await this.host.freshAttachForRenew(live, runtime, attach)
     let setup: RenewedSetup
     let nextOwn = own
     try {
+      carry.fromTurn = 1
       setup = await this.host.renew(live, connection, freshAttach, runtime, resolvedCwd)
       this.host.adoptBridgeLease(live, freshAttach.providerLaunch)
       if (missingOmpModel) {

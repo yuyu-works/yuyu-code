@@ -1079,6 +1079,8 @@ export interface EarlierAgent {
    * provider, and omitted on legacy records written before this field existed.
    */
   provider?: SessionProviderView | null
+  /** True when opened fresh for a takeover or fork and left before any prompt ran. */
+  unresumable?: true
   /** The takeover entry that ended its turns, so it has seen every entry before it. */
   endedAt: string
 }
@@ -1906,6 +1908,7 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
               ? { outsideTail: item.outsideTail }
               : {}),
             ...earlierProviderOf(item.provider),
+            ...(item.unresumable === true ? { unresumable: true as const } : {}),
             endedAt: item.endedAt,
           },
         ]

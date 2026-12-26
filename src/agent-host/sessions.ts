@@ -1188,7 +1188,7 @@ import {
   providerName,
   type SwitchTarget,
 } from './sessions/provider-line'
-import { clearEarlierEntries, findEarlierCandidate, SwitchBack } from './sessions/switch-back'
+import { SwitchBack } from './sessions/switch-back'
 import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
 import { WorkViews } from './sessions/work-views'
 
@@ -2233,6 +2233,7 @@ export class SessionManager {
     this.switchBack = new SwitchBack({
       deps: this.deps,
       live: this.live,
+      notingTail: this.notingTail,
       connect: (live) => this.connect(live),
       update: (live, changes, keepUnseen) => this.update(live, changes, keepUnseen),
       touch: (sessionId) => this.touch(sessionId),
@@ -2242,6 +2243,7 @@ export class SessionManager {
       save: (live) => this.save(live),
       sharedOutside: (record) => this.sharedOutside(record),
       heldBy: (record) => this.heldBy(record),
+      writtenOutside: (record) => this.writtenOutside(record),
       usesTailBaseline: (harness) => this.usesTailBaseline(harness),
       freshAttachForRenew: (live, runtime, attach) =>
         this.freshAttachForRenew(live, runtime, attach),
@@ -23190,6 +23192,7 @@ export class SessionManager {
           switchAgent.provider,
           activeHandoff,
           roleTransition,
+          live.record.carry?.maxRank,
         )
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
         this.applyBotChatLevelToTakeover(live)
@@ -23278,7 +23281,7 @@ export class SessionManager {
       }
 
       delete live.record.cancelledLimit
-      if (!live.record.acpSessionId) {
+      if (!live.record.acpSessionId && !this.switchBack.shouldAttachTakeoverWithoutReplay(live)) {
         this.update(live, { status: 'starting', error: null })
         this.touch(live.id)
         await this.startNew(live).catch(() => {})
@@ -28655,20 +28658,13 @@ export class SessionManager {
       if (live.connection !== null) {
         throw busyError(live.thread.session.status)
       }
-      const pendingNote = this.notingTail.get(record.id)
-      if (pendingNote) {
-        await pendingNote.catch(() => {})
-        assertOwned()
-      }
-      if (
-        !isRoleHandoff &&
-        record.acpSessionId !== '' &&
-        record.outsideTail === undefined &&
-        this.usesTailBaseline(harnessOf(from))
-      ) {
-        await this.writtenOutside(record)
-        assertOwned()
-      }
+      const unprompted = this.isUnpromptedCarry(record)
+      await this.switchBack.syncTailBeforeLeave(
+        record,
+        from,
+        isRoleHandoff || unprompted,
+        assertOwned,
+      )
       // Ensure any prior agent's MCP grant is revoked even when the session was already released,
       // and re-arm the Antigravity MCP-blocked warning for the incoming agent.
       this.deps.mcp?.detached(live.id)
@@ -28702,8 +28698,11 @@ export class SessionManager {
           // Role changes invalidate every prior native session's system prompt, so none may resume.
           acpSessionId: isRoleHandoff ? '' : record.acpSessionId,
           ...(record.configDir && !isRoleHandoff ? { configDir: record.configDir } : {}),
-          ...(record.outsideTail && !isRoleHandoff ? { outsideTail: record.outsideTail } : {}),
+          ...(record.outsideTail && !isRoleHandoff && !unprompted
+            ? { outsideTail: record.outsideTail }
+            : {}),
           provider: record.provider ? { ...record.provider } : null,
+          ...(!isRoleHandoff && unprompted ? { unresumable: true as const } : {}),
           endedAt: entryId,
         })
       }
@@ -28740,27 +28739,23 @@ export class SessionManager {
         nextExplicitOfficial = record.explicitOfficial === true
       }
       const skipEarlier = isSameAgentProviderHandoff || isRoleHandoff
-      const defaultProvider = skipEarlier
-        ? null
-        : this.resolveInitialProvider(agentId, undefined).provider
-      let back = findEarlierCandidate({
+      const resolvedEarlier = await this.switchBack.resolveEarlier({
+        live,
         earlier,
         agentId,
         skipEarlier,
         provider,
-        defaultProvider,
+        values,
+        modelOptionIds: this.modelOptionIdsOf(agentId),
+        defaultProvider: skipEarlier
+          ? null
+          : this.resolveInitialProvider(agentId, undefined).provider,
         nextProvider,
-        open: this.deps.agents.runtime(agentId)?.connection.keptOpen,
-        agentProviders: this.deps.agentProviders,
+        assertOwned,
       })
-      if (back) {
-        const usable = await this.switchBack.canResumeEarlier(live, back)
-        assertOwned()
-        if (!usable) {
-          earlier = clearEarlierEntries(earlier, agentId, back.acpSessionId)
-          back = undefined
-        }
-      }
+      const back = resolvedEarlier.back
+      earlier = resolvedEarlier.earlier
+      nextProvider = resolvedEarlier.nextProvider
       let fromTurn = 1
       if (back) {
         fromTurn = turnsBefore(live.thread, back.endedAt) + 1
