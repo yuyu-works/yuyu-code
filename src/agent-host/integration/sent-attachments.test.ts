@@ -578,7 +578,7 @@ async function claudeAgent() {
     drivers: { 'claude-sdk': driver },
   }
 
-  return { sdk, transcripts, options }
+  return { sdk, transcripts, syncHistory, writeTranscript, options }
 }
 
 it('opens the file of an earlier removed session after a restart and deleting another that sent it', async () => {
@@ -666,4 +666,74 @@ it('opens the file of the replaced Claude session after editing a sent message a
     projectPath: host.project,
   })
   expect(await read(id)).toEqual(['edited'])
+})
+
+it('opens the file of the replaced session after retrying a failed first turn without models', async () => {
+  const claude = await claudeAgent()
+  const normalModels = claude.sdk.init.models
+  claude.sdk.init = { ...claude.sdk.init, models: [] }
+  const normalScript = claude.sdk.script
+  let attempts = 0
+  claude.sdk.script = (query, input) => {
+    attempts += 1
+    if (attempts === 1) {
+      const list = claude.transcripts.get(query.sessionId) ?? []
+      list.push({
+        type: 'user',
+        uuid: input.uuid,
+        parentUuid: null,
+        message: { role: 'user', content: input.message.content },
+      })
+      claude.transcripts.set(query.sessionId, list)
+      claude.syncHistory(query.sessionId, query.options.cwd)
+      query.running()
+      void claude.writeTranscript(query.sessionId).then(() => {
+        query.finish({
+          subtype: 'error_during_execution',
+          is_error: true,
+          errors: ['missing model'],
+        })
+      })
+      return
+    }
+    normalScript(query, input)
+  }
+
+  const { host, window, create, withFile, settled, read } = await start(claude.options)
+  await window.request('projects.add', { path: host.project })
+  const sessionId = await create(host.project, 'claude-code')
+  await window.open(sessionId)
+  await window.untilStatus(sessionId, 'ready')
+
+  await window.request('sessions.queue', { sessionId, content: await withFile('retried') })
+  await window.until(
+    () =>
+      window
+        .entries(sessionId)
+        .some((entry) => entry.kind === 'notice' && entry.severity === 'error') &&
+      window.summary(sessionId)?.status !== 'running',
+  )
+  const oldAcpId = window.thread(sessionId).session.acpSessionId!
+
+  claude.sdk.init = { ...claude.sdk.init, models: normalModels }
+  await window.request('sessions.retry', { sessionId })
+  await window.until(
+    () =>
+      window.entries(sessionId).some((entry) => entry.kind === 'agent') &&
+      window.summary(sessionId)?.status === 'ready',
+  )
+  const newAcpId = window.thread(sessionId).session.acpSessionId!
+  expect(newAcpId).not.toBe(oldAcpId)
+
+  await window.request('sessions.delete', { sessionId })
+  await settled()
+  expect(claude.transcripts.has(newAcpId)).toBe(false)
+  expect(claude.transcripts.has(oldAcpId)).toBe(true)
+
+  const { id } = await window.request('sessions.import', {
+    agentId: 'claude-code',
+    acpSessionId: oldAcpId,
+    projectPath: host.project,
+  })
+  expect(await read(id)).toEqual(['retried'])
 })

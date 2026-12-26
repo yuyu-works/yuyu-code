@@ -110,6 +110,7 @@ async function start(folder: Folder = {}) {
   }
   const files = {
     'sessions.json': JSON.stringify({ version: 1, sessions: folder.records ?? [] }),
+    'sent-kept.json': JSON.stringify({ version: 1, hashes: [] }),
     ...folder.state,
   }
   for (const [name, text] of Object.entries(files)) {
@@ -720,6 +721,90 @@ describe('deleting sessions', () => {
       records: [record('s1')],
       threads: { s1: [user(sent('a'))] },
       state: { 'threads.db.corrupt-2026-01-01T00-00-00-000Z': '' },
+    })
+    await host.copy('a', 1)
+    await host.sessions.delete('s1')
+    await settled(host)
+    expect(await host.copies()).toEqual(['a', 'b'])
+  })
+
+  it('keeps existing files on first start without sent-kept.json, then removes new ones after restart', async () => {
+    const host = await start({
+      records: [record('s1')],
+      threads: { s1: [user(sent('a'))] },
+      state: { 'sent-kept.json': null },
+    })
+    await host.copy('a', 1)
+    await host.sessions.delete('s1')
+    await settled(host)
+    expect(await host.copies()).toEqual(['a', 'b'])
+
+    await host.threads.write('s2', {
+      head: { agentId: 'codex', acpSessionId: 'acp-s2' },
+      entries: [{ pos: 0, entry: user(sent('c')) }],
+    })
+    await writeFile(
+      path.join(host.stateDir, 'sessions.json'),
+      JSON.stringify({ version: 1, sessions: [record('s2')] }),
+    )
+    await host.copy('c', 1)
+
+    const next = await load(host.root, host.threads)
+    await next.sessions.delete('s2')
+    await settled({ ...host, ...next })
+    expect(await next.copies()).toEqual(['a', 'b'])
+
+    // An empty sent folder on first start still writes an empty sent-kept.json so the next start
+    // treats newly sent files as tracked rather than pre-upgrade leftovers.
+    const emptyRoot = await tempFolder('yuyu-sent-empty-init-')
+    await mkdir(path.join(emptyRoot, 'state'), { recursive: true })
+    const initial = new Attachments({ userDataPath: emptyRoot, log })
+    await initial.load()
+    expect((await stat(path.join(emptyRoot, 'state', 'sent-kept.json'))).isFile()).toBe(true)
+  })
+
+  it('persists existing files across restarts after keepAllUntilSweep while new files still delete', async () => {
+    const host = await start({
+      records: [record('s1')],
+      threads: { s1: [user(sent('a'))] },
+    })
+    await host.copy('a', 1)
+    host.attachments.sent.keepAllUntilSweep()
+    await host.attachments.flush()
+
+    const next = await load(host.root, host.threads)
+    await next.sessions.delete('s1')
+    await settled({ ...host, ...next })
+    expect(await next.copies()).toEqual(['a', 'b'])
+
+    await host.copy('c', 1)
+    await next.attachments.sent.sessionsRemoved(['s2'], ['c'.repeat(64)])
+    expect(await next.copies()).toEqual(['a', 'b'])
+  })
+
+  it('persists existing files across a restart when a tracked keep lookup fails', async () => {
+    const host = await start({
+      records: [record('s1')],
+      threads: { s1: [user(sent('a'))] },
+    })
+    await host.copy('a', 1)
+    host.attachments.sent.trackKeep(Promise.reject(new Error('db unavailable')))
+    await host.attachments.flush()
+
+    const next = await load(host.root, host.threads)
+    await next.sessions.delete('s1')
+    await settled({ ...host, ...next })
+    expect(await next.copies()).toEqual(['a', 'b'])
+  })
+
+  it('does not fail startup and keeps files when sent-kept.json cannot be read', async () => {
+    const host = await start({
+      records: [record('s1')],
+      threads: { s1: [user(sent('a'))] },
+      state: { 'sent-kept.json': null },
+      before: async (_threads, root) => {
+        await mkdir(path.join(root, 'state', 'sent-kept.json'))
+      },
     })
     await host.copy('a', 1)
     await host.sessions.delete('s1')

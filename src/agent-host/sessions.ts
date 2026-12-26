@@ -23420,6 +23420,7 @@ export class SessionManager {
           }
           const oldAcpSessionId = live.record.acpSessionId
           const oldConnection = live.connection
+          if (oldAcpSessionId) this.keepReplacedUpstreamSent(live)
           if (oldAcpSessionId && oldConnection) {
             oldConnection.unregister(oldAcpSessionId, live.target)
           }

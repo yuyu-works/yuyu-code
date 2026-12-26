@@ -106,14 +106,26 @@ export class SentCopies {
 
   /** Reads the copies kept for importable sessions outside Kettu. */
   async load(): Promise<void> {
-    const data = await this.keptFile.load()
-    for (const hash of data.hashes) this.kept.add(hash)
+    try {
+      const data = await this.keptFile.load()
+      for (const hash of data.hashes) this.kept.add(hash)
+      if (this.keptFile.status === 'missing') {
+        await this.keepExistingOnDisk(true)
+        await this.keptFile.flush()
+      }
+    } catch (error) {
+      this.keepAll = true
+      this.options.log(
+        'warn',
+        `Sent files stay until a sweep, since ${KEPT_FILE} could not be read: ${(error as Error).message}`,
+      )
+    }
     this.keptLoaded = true
   }
 
   /** Waits for pending keep lookups and writes any updated kept-hash index to disk. */
   async flush(): Promise<void> {
-    if (this.pendingKeeps.size > 0) await Promise.allSettled([...this.pendingKeeps])
+    await this.drainPendingKeeps()
     await this.keptFile.flush()
   }
 
@@ -213,15 +225,53 @@ export class SentCopies {
   /** Leaves immediate deletions to a later start's sweep when kept hashes cannot be read. */
   keepAllUntilSweep(): void {
     this.keepAll = true
+    const tracked: Promise<void> = this.keepExistingOnDisk(false)
+      .catch(() => {
+        this.keepAll = true
+      })
+      .finally(() => {
+        this.pendingKeeps.delete(tracked)
+      })
+    this.pendingKeeps.add(tracked)
   }
 
   /** Registers an in-flight keep lookup so deletions and shutdown wait for its hashes. */
   trackKeep(pending: Promise<void>): void {
-    const settled = pending.catch(() => {
+    const tracked: Promise<void> = pending
+      .catch(() => {
+        this.keepAllUntilSweep()
+      })
+      .finally(() => {
+        this.pendingKeeps.delete(tracked)
+      })
+    this.pendingKeeps.add(tracked)
+  }
+
+  private async drainPendingKeeps(): Promise<void> {
+    while (this.pendingKeeps.size > 0) {
+      await Promise.allSettled([...this.pendingKeeps])
+    }
+  }
+
+  /**
+   * Records every sent copy currently in `attachments/sent/` into `kept` and saves the list. When
+   * the folder cannot be read (other than not existing), falls back to `keepAll` without writing.
+   */
+  private async keepExistingOnDisk(saveWhenEmpty: boolean): Promise<void> {
+    const names = await this.namesOrNull()
+    if (names === null) {
       this.keepAll = true
-    })
-    this.pendingKeeps.add(settled)
-    void settled.finally(() => this.pendingKeeps.delete(settled))
+      return
+    }
+    let changed = false
+    for (const name of names) {
+      const hash = hashOf(name)
+      if (hash !== null && !this.kept.has(hash)) {
+        this.kept.add(hash)
+        changed = true
+      }
+    }
+    if (changed || saveWhenEmpty) this.saveKept()
   }
 
   sweep(): Promise<void> {
@@ -248,7 +298,7 @@ export class SentCopies {
     const leaving = this.leaving
     if (leaving.size === 0) return
     this.leaving = new Set()
-    if (this.pendingKeeps.size > 0) await Promise.allSettled([...this.pendingKeeps])
+    await this.drainPendingKeeps()
     if (!(await this.canRemoveLeaving())) return
     const names = (await this.names()).filter((name) => {
       const hash = hashOf(name)
@@ -276,9 +326,10 @@ export class SentCopies {
 
   /** Drops kept hashes whose files are already gone from attachments/sent/. */
   private async pruneKept(): Promise<void> {
-    if (!this.keptLoaded || this.kept.size === 0 || this.keptFile.readOnly) return
+    if (!this.keptLoaded || this.keepAll || this.kept.size === 0 || this.keptFile.readOnly) return
     if (this.keptFile.status === 'corrupt' || this.keptFile.status === 'newer') return
-    if (this.pendingKeeps.size > 0) await Promise.allSettled([...this.pendingKeeps])
+    await this.drainPendingKeeps()
+    if (this.keepAll) return
     const names = await this.namesOrNull()
     if (names === null) return
     const present = new Set<string>()
