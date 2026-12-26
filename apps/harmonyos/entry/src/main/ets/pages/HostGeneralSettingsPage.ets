@@ -52,6 +52,7 @@ export struct HostGeneralSettingsPage {
 
   @State changing: boolean = false;
   @State fresh: boolean = false;
+  @State reading: boolean = false;
   private visit: number = 0;
   private stopWatching: () => void = () => {};
 
@@ -76,6 +77,7 @@ export struct HostGeneralSettingsPage {
     this.lightAgents = [];
     this.pinning = false;
     this.lightAgentId = '';
+    this.idleState = null;
     void this.load(true);
   }
 
@@ -83,18 +85,21 @@ export struct HostGeneralSettingsPage {
     const visit = ++this.visit;
     const id = this.hostId;
     this.fresh = false;
+    this.reading = this.store.hostOnline(id);
     const before = this.settings();
     if (before !== undefined) this.syncPaths(before);
-    if (initial) await this.store.loadHostAdminCore(id);
-    else await this.store.refreshHostSettings(id);
+    if (!this.reading) return;
+    if (initial || this.store.hostRichAgentsByHost[id] === undefined) void this.store.refreshHostAgents(id);
+    const read = await this.store.refreshHostSettings(id);
     if (visit !== this.visit || id !== this.hostId) return;
+    this.reading = false;
     const st = this.settings();
-    this.fresh = st !== undefined && st !== before;
+    this.fresh = read && st !== undefined && this.store.hostOnline(id);
     if (st !== undefined) this.syncPaths(st);
-    if (this.fresh) void this.loadLightChoices();
-    if (!initial) return;
-    void this.store.fetchIdleRelease(this.hostId).then((idle?: IdleReleaseState): void => {
-      if (idle !== undefined) this.idleState = idle;
+    if (!this.fresh) return;
+    void this.loadLightChoices();
+    void this.store.fetchIdleRelease(id).then((idle?: IdleReleaseState): void => {
+      if (visit === this.visit && id === this.hostId && idle !== undefined) this.idleState = idle;
     }).catch((): void => {});
   }
 
@@ -401,6 +406,21 @@ export struct HostGeneralSettingsPage {
     }.alignItems(HorizontalAlign.Start).width('100%');
   }
 
+  private readStatus(): string {
+    const zh = this.strings.language === 'zh-CN';
+    const cached = this.settings() !== undefined;
+    if (!this.store.hostOnline(this.hostId)) {
+      if (cached) return zh ? '电脑离线，显示上次读取的设置' : 'Offline. Showing cached settings.';
+      return hostAdminStrings(this.strings.language).offline;
+    }
+    if (this.reading) {
+      if (cached) return zh ? '正在刷新，显示上次读取的设置' : 'Refreshing. Showing cached settings.';
+      return hostAdminStrings(this.strings.language).loading;
+    }
+    if (cached) return zh ? '刷新失败，显示上次读取的设置' : 'Refresh failed. Showing cached settings.';
+    return zh ? '未能读取设置' : 'Could not load settings';
+  }
+
   build() {
     Column() {
       PageTitleBar({
@@ -414,6 +434,16 @@ export struct HostGeneralSettingsPage {
 
       Scroll() {
         Column({ space: 16 }) {
+          if (!this.fresh) {
+            Row({ space: 12 }) {
+              Text(this.readStatus()).fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2).layoutWeight(1);
+              if (this.store.hostOnline(this.hostId) && !this.reading) {
+                Button(hostAdminStrings(this.strings.language).retry)
+                  .onClick((): void => { if (!this.reading) void this.load(false); });
+              }
+            }.width('100%').padding(14).borderRadius(14).backgroundColor(this.palette.card);
+          }
           if (this.settings() !== undefined) {
             if (this.offered('strictPermissions') || this.offered('agentPasswords')) {
               Column() {

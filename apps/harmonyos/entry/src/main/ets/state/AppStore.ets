@@ -4602,9 +4602,9 @@ export class AppStore implements BotGrantLabelStore {
     this.syncSelection();
   }
 
-  async refreshHostSettings(hostId: string): Promise<void> {
+  async refreshHostSettings(hostId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return;
+    if (client === undefined || !this.hostOnline(hostId)) return false;
     try {
       const update = await this.readHostSwitch(hostId, 'settings', client, client.wire.getHostSettings());
       if (update.cloudEnabled !== undefined) this.setHostCloudEnabled(hostId, update.cloudEnabled);
@@ -4614,8 +4614,10 @@ export class AppStore implements BotGrantLabelStore {
       if (update.result !== undefined && update.result !== null) {
         this.applyRemoteSettingsRaw(hostId, update.result as Object);
       }
+      return update.hostSettings !== undefined;
     } catch {
       // Older hosts may not answer settings.get; keep defaults.
+      return false;
     }
   }
 

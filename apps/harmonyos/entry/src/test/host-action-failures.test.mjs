@@ -379,12 +379,61 @@ async function computerSettings(light) {
     client.receive({ type: 'response', id, result: structuredClone(settings) });
   }, change => store.receiveUpdate('h1', change));
   store.clients.set('h1', client);
-  store.loadHostAdminCore = id => store.refreshHostSettings(id);
+  store.refreshHostAgents = async () => {};
   store.fetchIdleRelease = async () => undefined;
   if (!light) store.fetchHostLightAgents = async () => [];
   mac.page = await show(HostGeneralSettingsPage, mac);
   return mac;
 }
+
+test('general settings read shows loading, a failed first read and a working retry', async t => {
+  const mac = await computerSettings();
+  const { store, page } = mac;
+  page.aboutToDisappear();
+  store.hostSettingsByHost = {};
+  const old = Promise.withResolvers();
+  mac.holdRead = old;
+  t.after(() => old.resolve());
+  const cold = await show(HostGeneralSettingsPage, mac);
+  assert.match(textOn(cold), /Loading/);
+  mac.failRead = true;
+  await cold.load(false);
+  assert.match(textOn(cold), /Could not load settings/);
+  assert.equal(cold.canChange(), false);
+  mac.holdRead = undefined;
+  mac.failRead = false;
+  mac.settings.git.worktreeRoot = '/new';
+  await press(cold, copy.retry);
+  assert.equal(cold.worktreeDirDraft, '/new');
+  assert.equal(cold.canChange(), true);
+  old.resolve();
+  await settled();
+  assert.equal(cold.worktreeDirDraft, '/new');
+  assert.doesNotMatch(textOn(cold), /Could not load settings|Retry/);
+});
+
+test('general settings read labels cached values, preserves drafts and separates offline from failure', async () => {
+  const mac = await computerSettings();
+  const { store, page } = mac;
+  all(page, 'TextInput')[0].onChange[0]('/draft');
+  mac.failRead = true;
+  await page.load(false);
+  assert.match(textOn(page), /cached settings/i);
+  assert.equal(page.worktreeDirDraft, '/trees');
+  assert.equal(page.canChange(), false);
+  mac.failRead = false;
+  mac.settings.git.worktreeRoot = '/fresh';
+  await press(page, copy.retry);
+  assert.equal(page.shellPathDraft, '/draft');
+  assert.equal(page.worktreeDirDraft, '/fresh');
+  assert.equal(page.canChange(), true);
+  store.hosts[0].signal = 'offline';
+  store.hostSettingsByHost = {};
+  store.notifyHostConnectionChanged('h1');
+  await settled();
+  assert.match(textOn(page), /Offline/);
+  assert.doesNotMatch(textOn(page), /Loading|Could not load|Retry/);
+});
 
 function lightChoices() {
   return {
