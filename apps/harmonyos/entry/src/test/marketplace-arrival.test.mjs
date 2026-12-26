@@ -203,3 +203,23 @@ test('moving to another page or tab drops a widget tap waiting for the computer'
     else assert.equal(page.currentTab, 2);
   }
 });
+
+test('overview widget links wait for unlock and cannot open a removed computer', async () => {
+  const { page, ability, restored, messages } = cardLaunch();
+  page.security.locked = true;
+  ability.onCreate({ parameters: { homeCard: 'usage/h' } });
+  page.aboutToAppear();
+  const picks = [];
+  page.store.pickComputer = id => picks.push(id);
+  restored.resolve();
+  await settle();
+  assert.deepEqual(picks, []);
+  page.security.locked = false;
+  page.onSecurityChange();
+  assert.deepEqual(picks, ['h']);
+  assert.equal(page.currentTab, 3);
+  ability.onNewWant({ parameters: { homeCard: 'usage/gone' } });
+  page.consumeDeepLink();
+  assert.deepEqual(picks, ['h']);
+  assert.match(messages.at(-1), /no longer available/);
+});
