@@ -472,6 +472,23 @@ test('resume preserves read requests, retransmits unread requests with fresh wir
   assert.equal(f.states.includes('reconnecting'), true);
 });
 
+test('resume never repeats a worktree retry or skip, even when the host did not read it', async t => {
+  // src/remote-host/server.ts:2285,2738 (resume cursor) and src/agent-host/host.ts:12427-12431 (list without since).
+  const f = await fixture(t, round => round > 1 ? { resumed: { request: 0 } } : {});
+  const actions = ['worktrees.retrySetup', 'worktrees.skipSetup'].map((method, i) =>
+    f.link.send(JSON.stringify({ type: 'request', id: 41 + i, method, params: { sessionId: 's' + i } }))
+      .then(() => 'answered', () => 'unconfirmed'));
+  await until(() => f.rounds[0].requests.length === 2);
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2);
+  const read = f.link.send(JSON.stringify({ type: 'request', id: 43, method: 'sessions.list', params: {} }));
+  await until(() => f.rounds[1].requests.some(r => r.method === 'sessions.list'));
+  await f.rounds[1].send({ type: 'response', id: f.rounds[1].requests.at(-1).id, result: [] });
+  await read;
+  assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['sessions.list']);
+  assert.deepEqual(await Promise.all(actions), ['unconfirmed', 'unconfirmed']);
+});
+
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {
   const f = await fixture(t);
   const pending = f.link.send(JSON.stringify({ type: 'request', id: 7, method: 'sessions.prompt', params: {} }));
