@@ -8050,6 +8050,7 @@ export class SessionManager {
         return wentOn ? keep('turn') : 'merged_kept'
       }
       if (error instanceof HiddenWorkError) {
+        if (why === 'discarded' && options.expected) throw error
         await keep(error.found.reason, error.found.path)
         return why === 'merged' ? 'merged_kept' : 'kept'
       }

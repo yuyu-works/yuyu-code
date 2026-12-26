@@ -185,6 +185,44 @@ function desk(
   return { signIns, asks, events }
 }
 
+it('retries a lost sign-in claim and hands the waiting round to another window', async () => {
+  const events: { ports: readonly string[]; event: HostEvent }[] = []
+  const signIns = new SshSignIns({
+    ports: () => ({ first: ['owner', 'other'], others: [] }),
+    attended: () => true,
+    send: (ports, event) => events.push({ ports, event }),
+  })
+  const flow = signIns.forSession('session')('server')
+  const ready = flow.prepare()
+  const { askId } = events[0]!.event as { askId: string }
+  expect(signIns.claim('owner', askId)).toBe(true)
+  await ready
+  const pending = flow.ask({
+    server: 'server',
+    address: 'server',
+    title: '',
+    instructions: '',
+    prompts: [{ prompt: 'Code' }],
+  })
+  await Promise.resolve()
+  expect(signIns.claim('owner', askId)).toBe(true)
+  expect(signIns.claim('other', askId)).toBe(false)
+  signIns.portClosed('owner')
+  expect(events.at(-1)).toMatchObject({
+    ports: ['other'],
+    event: { type: 'ssh.signInOffer', askId },
+  })
+  expect(signIns.claim('other', askId)).toBe(true)
+  expect(events.at(-1)).toMatchObject({
+    ports: ['other'],
+    event: { type: 'ssh.signInAsk', ask: { askId, round: 1 } },
+  })
+  expect(signIns.answer('owner', askId, 1, ['old'])).toBe(false)
+  expect(signIns.answer('other', askId, 1, ['new'])).toBe(true)
+  await expect(pending).resolves.toEqual(['new'])
+  flow.end('done')
+})
+
 const typed: Parameters<typeof desk>[0] = (ask, answer) =>
   setImmediate(() => answer(ask.prompts.map(() => CANARY)))
 

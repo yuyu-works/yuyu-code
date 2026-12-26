@@ -242,15 +242,44 @@ test('an Edit bot_work_request keeps rawInput with new_string as detail and bloc
     id: 'e-edit', kind: 'permission', createdAt: 1, permission: { ...entry.permission, risk: 'safe' },
   })), false);
 
-  // An edit request that already carries diffs does not duplicate rawInput into detail.
+  // The input names a different file from the one in the diff.
   const withDiff = permissionOf({
     toolKind: 'edit', title: 'Edit', rawInput: payload,
     locations: [{ path: '/repo/app/a.ts' }],
     content: [{ type: 'diff', path: '/repo/app/a.ts', oldText: 'a', newText: 'b' }],
   });
-  assert.equal(permissionTarget(withDiff, FOLDER).detail, '');
-  assert.equal(permissionFitsLine(withDiff, FOLDER), true);
-  assert.equal(permissionNotice(withDiff, FOLDER, false).allowOnce, true);
+  assert.equal(permissionTarget(withDiff, FOLDER).detail, payload);
+  assert.equal(permissionFitsLine(withDiff, FOLDER), false);
+  assert.equal(permissionNotice(withDiff, FOLDER, false).allowOnce, false);
+});
+
+test('diffs expose extra file paths at any depth without repeating ordinary edit input', () => {
+  const edit = (rawInput) => permissionOf({
+    toolKind: 'edit', title: 'Edit', rawInput,
+    content: [{ type: 'diff', path: '/repo/app/a.ts', oldText: 'a', newText: 'b' }],
+  });
+  for (const extra of [
+    { edits: [{ data: { files: [{ targetPath: 'b.ts' }] } }] },
+    { body: { changes: { 'b.ts': {} } } },
+    { changes: { 'a.ts': { fileName: 'b.ts' } } },
+    { nested: { 'src/b.ts': {} } },
+    { targets: ['a.ts', ['b.ts']] },
+    { paths: ['/repo/app/A.ts'] },
+    ['a.ts', 'b.ts'],
+  ]) {
+    const raw = JSON.stringify(extra);
+    const request = edit(raw);
+    assert.equal(permissionTarget(request, FOLDER).detail, raw, raw);
+    assert.equal(permissionFitsLine(request, FOLDER), false);
+    assert.equal(permissionNotice(request, FOLDER, false).allowOnce, false);
+  }
+  const normal = edit(JSON.stringify({
+    file_path: '/repo/app/a.ts', old_string: 'a', new_string: 'b',
+    edits: [{ targetFile: './a.ts' }], changes: { 'a.ts': {} },
+  }));
+  assert.equal(permissionTarget(normal, FOLDER).detail, '');
+  assert.equal(permissionFitsLine(normal, FOLDER), true);
+  assert.equal(permissionNotice(normal, FOLDER, false).allowOnce, true);
 });
 
 test('a Bot\'s work request carries the command as well', () => {
@@ -916,4 +945,57 @@ test('read permission keeps extra rawInput parameters in detail when paths are l
   assert.equal(pathsOnlyTarget.detail, '');
   assert.equal(permissionFitsLine(pathsOnly.permission, FOLDER), true);
   assert.equal(isBatchSafePermission(openRequestFromEntry(pathsOnly)), true);
+});
+
+test('pictographs keep emoji selectors while unrelated hidden characters stay visible', () => {
+  for (const symbol of ['ℹ️', '‼️', '↔️', '⌘️', '©️', '🏽️', '#️⃣']) {
+    assert.equal(visibleText(symbol), symbol);
+  }
+  assert.equal(visibleText('a\ufe0f\u20e3'), 'a[U+FE0F]\u20e3');
+  assert.equal(visibleText('a\ufe0f\u200d🔥'), 'a[U+FE0F][U+200D]🔥');
+  assert.equal(visibleText('ℹ️\ufe0f'), 'ℹ️[U+FE0F]');
+  assert.equal(visibleText('↔\ufe01'), '↔[U+FE01]');
+});
+
+function fileChange(input, toolKind = 'move') {
+  return entryOf({
+    toolKind, title: 'Change', rawInput: JSON.stringify(input),
+    content: [{ type: 'diff', path: 'a.ts', oldText: 'a', newText: 'b' }],
+  }, { risk: 'safe' });
+}
+
+for (const [name, input] of Object.entries({
+  'source and destination': { source: 'a.ts', destination: 'b.ts' },
+  'old and new paths': { old_path: 'a.ts', new_path: 'b.ts' },
+  'from and to': { from: 'a.ts', to: 'b.ts' },
+  'a nested move': { changes: { 'a.ts': { kind: { move_path: 'b.ts' } } } },
+  'file objects': { files: [{ file: 'b.ts' }] },
+  'a changes list': { changes: ['a.ts', 'b.ts'] },
+  'a filename with trailing whitespace': { source: 'a.ts', destination: 'a.ts ' },
+  'a filename with leading whitespace': { source: 'a.ts', destination: ' a.ts' },
+})) {
+  test('a diff missing the destination in ' + name + ' prevents quick and batch approval', () => {
+    const entry = fileChange(input);
+    const target = permissionTarget(entry.permission);
+    assert.deepEqual([target.detail, permissionNotice(entry.permission, '', false).allowOnce,
+      isBatchSafePermission(openRequestFromEntry(entry))], [JSON.stringify(input), false, false]);
+  });
+}
+
+test('host path fields reveal unlisted paths and keep matching write and edit diffs concise', () => {
+  for (const key of ['oldPath', 'newPath', 'movePath', 'dest', 'file', 'uri', 'file_paths', 'filePaths',
+    'source_path', 'sourcePath', 'dest_path', 'destPath', 'destination_path', 'destinationPath',
+    'directory', 'dir', 'SearchDirectory', 'SearchPath', 'DirectoryPath']) {
+    const entry = fileChange({ [key]: key.toLowerCase().endsWith('paths') ? ['a.ts', 'b.ts'] : 'b.ts' });
+    assert.equal(permissionTarget(entry.permission).detail, entry.permission.rawInput, key);
+  }
+  for (const input of [
+    { file_path: 'a.ts', content: 'new' }, { file: 'a.ts', old_string: 'a', new_string: 'b' },
+    { changes: ['a.ts'] }, { changes: { 'a.ts': {} } },
+  ]) {
+    const entry = fileChange(input, 'edit');
+    assert.equal(permissionTarget(entry.permission).detail, '');
+    assert.equal(permissionNotice(entry.permission, '', false).allowOnce, true);
+    assert.equal(isBatchSafePermission(openRequestFromEntry(entry)), true);
+  }
 });
