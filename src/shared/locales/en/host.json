@@ -376,6 +376,10 @@
       "title": "Automatic work reports are paused",
       "description": "{{count}} consecutive work reports woke this Bot since your last message. Send a message to resume automatic reports."
     },
+    "worktreeQueueWrite": {
+      "title": "The first message is still queued",
+      "description": "The queue couldn't be saved. Keep this session open and check disk space and write access. Once the worktree is ready, resume the queue."
+    },
     "diskFull": {
       "title": "Kettu can't save this session: the disk is full",
       "description": "Free up space on this computer. Until then the conversation stays in memory, and Kettu saves it once there is room."

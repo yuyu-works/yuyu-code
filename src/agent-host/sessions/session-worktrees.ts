@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import { lstat, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { SessionSummary } from '@shared/agent-host'
+import { template, type NoticeTemplates } from '@shared/message-templates'
 import {
   harnessOf,
   type AgentId,
+  type QueuedPrompt,
   type SessionView,
   type SessionProviderView,
   type UserContent,
@@ -66,7 +69,7 @@ export interface SessionWorktreesHost {
   readonly savedCommits: Map<string, WorktreeSavedCommits[]>
   notice(
     sessionId: string,
-    notice: { severity: 'info' | 'warning'; title: string; description: string },
+    notice: NoticeTemplates & { severity: 'info' | 'warning'; title: string; description: string },
     options?: { once?: true },
   ): Promise<void>
   recordOf(sessionId: string): SessionRecord
@@ -95,6 +98,11 @@ export interface SessionWorktreesHost {
   save(live: Live): void
   dropPrepared(live: Live, params?: { agentGone?: boolean }): Promise<void>
   holdPendingFirst(live: Live, first: NonNullable<Live['first']>): void
+  revive(id: string): Promise<Live>
+  removeQueuedItem(live: Live, id: string): void
+  discardHeldUnqueued(sessionId: string, itemId: string): void
+  keepWorktreeFirst(sessionId: string, item: QueuedPrompt): Promise<boolean>
+  canResume(id: string): boolean
   refreshRelease(from: Live): void
   clearPromptPrefix(record: SessionRecord, scheduleSweep?: boolean): boolean
   startFirst(live: Live, first: NonNullable<Live['first']>): void
@@ -132,6 +140,8 @@ export class SessionWorktrees {
     string,
     { naming: BranchNaming; values: { type?: string; issue?: string } }
   >()
+
+  private readonly startSignals = new WeakMap<QueuedPrompt, AbortSignal>()
 
   constructor(private readonly host: SessionWorktreesHost) {}
 
@@ -411,8 +421,9 @@ export class SessionWorktrees {
       for (const record of this.worktreeUsers(worktree.path)) {
         const live = this.host.live.get(record.id)
         if (live) {
-          // 工作树初始化失败后清理 heldFirst 占位并刷新空闲释放，避免内存高压下永久滞留。
+          const first = live.heldFirst
           live.heldFirst = null
+          if (first) this.queueFirst(live, first, 'setup-failed')
           this.host.refreshRelease(live)
         }
         this.host.touch(record.id)
@@ -630,11 +641,139 @@ export class SessionWorktrees {
     this.branchNames.delete(key)
   }
 
+  /** Only a close pauses the queue. Failed setup still gates delivery after idle release. */
+  queueFirst(
+    live: Live,
+    first: NonNullable<Live['first']>,
+    reason: 'closed' | 'setup-failed',
+  ): void {
+    if (reason === 'setup-failed' && live.startSignal?.aborted) return
+    const { content, from, device, kettu, source, portId, entryId } = first
+    const item: QueuedPrompt = {
+      id: randomUUID(),
+      content,
+      at: this.host.deps.now?.() ?? Date.now(),
+      ...(from ? { from } : {}),
+      ...(device ? { device } : {}),
+      ...(kettu ? { kettu } : {}),
+      ...(source ? { source } : {}),
+      unsentEntry: entryId,
+    }
+    const { queue, queuePaused } = live.thread.session
+    if (reason === 'setup-failed') {
+      if (!queuePaused) live.record.resumeWorktreeQueue = true
+      if (portId !== undefined) live.queuedBy.set(item.id, portId)
+      if (live.startSignal) {
+        this.startSignals.set(item, live.startSignal)
+        this.watchStart(live.id, item.id, live.startSignal)
+      }
+    }
+    this.host.update(live, {
+      queue: [item, ...queue],
+      ...(reason === 'closed' ? { queuePaused: true } : {}),
+    })
+    this.host.persist(live)
+    if (reason === 'setup-failed' && !queuePaused) {
+      void this.host.keepWorktreeFirst(live.id, item).then((written) => {
+        if (!written && live.record.queue?.some((queued) => queued.id === item.id)) {
+          this.warnUnwritten(live.id)
+        }
+      })
+    }
+  }
+
+  restoreUnsent(live: Live, item: QueuedPrompt): void {
+    this.host.update(live, { queue: [item, ...live.thread.session.queue], queuePaused: true })
+    this.host.persist(live)
+    void this.host.keepWorktreeFirst(live.id, item)
+    this.warnUnwritten(live.id)
+  }
+
+  private warnUnwritten(id: string): void {
+    if (!this.host.canResume(id)) return
+    void this.host
+      .notice(
+        id,
+        {
+          severity: 'warning',
+          title: t('notice.worktreeQueueWrite.title'),
+          titleTemplate: template('notice.worktreeQueueWrite.title'),
+          description: t('notice.worktreeQueueWrite.description'),
+          descriptionTemplate: template('notice.worktreeQueueWrite.description'),
+        },
+        { once: true },
+      )
+      .catch(() => {})
+  }
+
+  /** Cancellation can arrive after the agent and its Live have already been released. */
+  private watchStart(sessionId: string, id: string, signal: AbortSignal): void {
+    signal.addEventListener(
+      'abort',
+      () => {
+        const record = this.host.records.get(sessionId)
+        if (record?.origin !== 'routine') return
+        this.host.discardHeldUnqueued(sessionId, id)
+        const live = this.host.live.get(sessionId)
+        if (live) {
+          this.host.removeQueuedItem(live, id)
+        } else if (record.queue?.some((item) => item.id === id)) {
+          record.queue = record.queue.filter((item) => item.id !== id)
+          if (!record.queue.length) delete record.queue
+          delete record.resumeWorktreeQueue
+          this.host.saveIndex(record.id)
+          this.host.touch(record.id)
+        }
+      },
+      { once: true },
+    )
+  }
+
+  /** Reuse the entry shown at creation, unless replay has replaced the thread. */
+  startQueuedFirst(live: Live, item: QueuedPrompt, portId?: string): boolean {
+    const { unsentEntry, content, from, device, kettu, source } = item
+    const { record } = live
+    if (!record.worktree || !unsentEntry) return false
+    const signal = this.startSignals.get(item)
+    if (signal && record.origin === 'routine') live.startSignal = signal
+    if (live.thread.byId[unsentEntry]?.kind !== 'user') return false
+    const own = record.origin === 'user' && !record.startedBy && !record.remoteStartedBy
+    this.host.startFirst(live, {
+      content,
+      entryId: unsentEntry,
+      from,
+      device,
+      kettu,
+      source,
+      portId,
+      ...(own && !from && !kettu ? { user: true } : {}),
+    })
+    return true
+  }
+
+  private async resumeWorktreeQueue(record: SessionRecord): Promise<void> {
+    if (!record.resumeWorktreeQueue) return
+    try {
+      const live = await this.host.revive(record.id)
+      if (!record.resumeWorktreeQueue || !this.host.canResume(record.id)) return
+      this.host.drainQueue(live)
+    } catch (error) {
+      this.host.deps.diagnostics.log(
+        'warn',
+        `Could not resume the worktree queue of ${record.id}: ${String(error)}`,
+      )
+    }
+  }
+
   /** Sends what waited for the worktree: each session's first message, then its queue. */
   releaseWorktreeWaiters(path: string): void {
     for (const record of this.worktreeUsers(path)) {
+      if (!this.host.canResume(record.id)) continue
       const live = this.host.live.get(record.id)
-      if (!live) continue
+      if (!live || live.closing) {
+        void this.resumeWorktreeQueue(record)
+        continue
+      }
       const first = live.heldFirst
       live.heldFirst = null
       if (first && !live.startSignal?.aborted && canSend(live.thread.session.status)) {
