@@ -10,8 +10,8 @@
 // - Device-local input preferences (Return-to-send & RunningSendMode Queue vs Send now / steer)
 // - Used / Left plan-limit display mode & keyboard-aware tray folding
 
-import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
-import type { VoiceDraft } from '../state/VoiceInputController';
+import { VoiceButton, VoiceErrorBanner, VoiceRecordingBar } from './VoiceRecordingBar';
+import type { VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
 import { LengthMetrics } from '@kit.ArkUI';
 import {
   acceptedSuggestionText,
@@ -193,9 +193,12 @@ export struct ComposerBar {
   @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @State private voice: VoiceDraft | null = null;
+  @State private voiceIssue: VoiceIssue | null = null;
+  onOpenVoiceSettings?: () => void;
   editor: TextAreaController = new TextAreaController();
   currentSession: () => string = (): string => this.session.id;
   currentPrompt: () => string = (): string => this.draftText();
+  guardVoiceSend?: () => () => boolean;
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
@@ -353,8 +356,20 @@ export struct ComposerBar {
     return this.pending.isShowingSpinner('primary') || this.pending.isShowingSpinner('primary-stop');
   }
 
-  private voiceDraft(): VoiceDraft {
-    return { target: this.currentSession(), text: this.currentPrompt(), caret: this.caret };
+  private voiceDraft(systemOnce: boolean = false): VoiceDraft {
+    return { target: this.currentSession(), text: this.currentPrompt(), caret: this.caret, systemOnce };
+  }
+
+  private canSendVoice(): boolean {
+    return this.online && this.canSend && !this.isPrimaryBusy() && attachmentsReady(this.items) &&
+      !waitingPermission(this.thread.entries) && this.currentSession() === this.session.id;
+  }
+
+  private sendVoice(text: string): void {
+    if (!this.canSendVoice() || this.currentPrompt() !== text || this.draft.text !== text) return;
+    // Editing a recalled message clears history in the parent before its prop refreshes.
+    this.recalledText = '';
+    void this.submit();
   }
 
   private syncSessionReset(): void {
@@ -580,6 +595,7 @@ export struct ComposerBar {
 
   private bindReferences(): void {
     if (this.chipSession === this.session.id) return;
+    this.voiceIssue = null;
     this.stopRepository?.();
     this.chipSession = this.session.id;
     this.stopRepository = this.threadRefs?.github?.onRepository((): void => this.refreshChips());
@@ -1513,11 +1529,21 @@ export struct ComposerBar {
               original: this.voice, target: this.session.id,
               palette: this.palette, language: this.strings.language, editor: this.editor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              canSendDirectly: this.canSendVoice(), guardSend: this.guardVoiceSend,
+              onDirectSend: (text: string): void => this.sendVoice(text),
+              onFailure: (issue: VoiceIssue): void => { this.voiceIssue = issue; },
               insert: (text: string, caret: number): void => {
                 this.caret = caret;
                 this.updateDraft(text);
               },
               onClose: (): void => { this.voice = null; },
+            });
+          } else if (this.voiceIssue !== null) {
+            VoiceErrorBanner({
+              issue: this.voiceIssue, palette: this.palette, language: this.strings.language,
+              busy: this.isPrimaryBusy(), onSettings: this.onOpenVoiceSettings,
+              onDismiss: (): void => { this.voiceIssue = null; },
+              onRetry: (): void => { this.voice = this.voiceDraft(true); },
             });
           }
           Row({ space: 4 }) {
@@ -1531,7 +1557,7 @@ export struct ComposerBar {
             if (!this.isPrimaryBusy()) {
               VoiceButton({
                 palette: this.palette, language: this.strings.language,
-                onStart: (): void => { this.voice = this.voiceDraft(); },
+                onStart: (): void => { this.voiceIssue = null; this.voice = this.voiceDraft(); },
               });
             }
             if (this.controls().separateStop) {
