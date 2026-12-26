@@ -4716,6 +4716,41 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(requestsTo('/security-alarms')).toEqual([])
   })
 
+  it.each(['pending', 'approved'] as const)(
+    'rejects a different request returned as %s',
+    async (status) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const second = await askingComputer(teamId)
+      const other = await askingComputer(teamId, memberDir)
+      const { requests } = server.teams.get(teamId)!
+      const id = pendingOf(second, teamId)!.requestId
+      const replacement = requests.get(pendingOf(other, teamId)!.requestId)!
+      requests.set(id, { ...replacement, status })
+      expect(await owner.startSasChallenge(teamId, id)).toEqual({ ok: false, code: 'service' })
+      expect(requestsTo('/sas')).toEqual([])
+    },
+  )
+
+  it.each(['on read', 'on conflict'])(
+    'rejects an approval absent from the chain %s',
+    async (when) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const second = await askingComputer(teamId)
+      const { requestId } = pendingOf(second, teamId)!
+      const request = server.teams.get(teamId)!.requests.get(requestId)!
+      if (when === 'on read') request.status = 'approved'
+      else {
+        between = async (path, forward) => {
+          if (path.endsWith('/approve')) request.status = 'approved'
+          return forward()
+        }
+      }
+      expect(await readCode(owner, teamId, second)).toEqual({ ok: false, code: 'request_expired' })
+    },
+  )
+
   it('recognizes an approved request when the reply was lost', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)

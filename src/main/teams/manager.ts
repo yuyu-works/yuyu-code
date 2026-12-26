@@ -47,7 +47,6 @@ import {
   scanAnswer,
   scanCode,
   signEnrollment,
-  verifyEnrollment,
   verifyInvite,
 } from '@shared/team-crypto/identity'
 import {
@@ -161,6 +160,7 @@ import type { InstanceFetch } from '../instances/tls'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { reportAlarm, type RaisedAlarm } from './alarm'
+import { readEnrollment } from './enrollment'
 import {
   TeamHttpClient,
   type TeamHttpError,
@@ -776,6 +776,7 @@ type ApprovalFault =
 
 /** How the chain says a device was let in, and the device that signed for it. */
 interface Approval {
+  requestId?: string
   method: number
   approverDeviceId: string
   signer: Keys
@@ -787,7 +788,12 @@ function approvalOf(deviceId: string, replay: VerifiedReplay): Approval | null {
       if (op.code !== 6 || bytesToUuid(deviceID(op.keys)) !== deviceId) continue
       const signer = replay.statesBySeq.get(commit.seq)?.devices.get(bytesToHex(commit.signer))
       if (!signer) return null
-      return { method: op.method, approverDeviceId: bytesToUuid(commit.signer), signer }
+      return {
+        requestId: op.request && bytesToUuid(op.request),
+        method: op.method,
+        approverDeviceId: bytesToUuid(commit.signer),
+        signer,
+      }
     }
   }
   return null
@@ -847,22 +853,6 @@ function lockedChallenge(pe: StoredPendingEnrollment): TeamSasChallengeView | nu
     nonceBase64: lockedApproverNonceB64,
     expiresAt: lockedCheck.expiresAt,
   }
-}
-
-/** A request's own signed words. The server only passes them on, so what it adds must agree. */
-function readEnrollment(ctx: TeamTransportContext, teamId: string, wire: WireDeviceRequest) {
-  const request = verifyEnrollment({
-    body: fromBase64(wire.body),
-    signature: fromBase64(wire.signature),
-  })
-  const same =
-    bytesToUuid(request.instance) === ctx.instanceUuid &&
-    bytesToUuid(request.team) === teamId &&
-    bytesToUuid(request.request) === wire.requestId &&
-    bytesToUuid(request.account) === wire.accountId &&
-    bytesToUuid(deviceID(request)) === wire.deviceId
-  if (!same) throw new ProtocolError('invalid_object')
-  return request
 }
 
 /** Opens one recipient's key envelopes into `keys`. Returns the epochs that would not open. */
@@ -4946,12 +4936,27 @@ export class TeamManager {
     if (!res.ok) {
       return isServerRefusal(res) ? { ok: false, code: 'request_expired' } : mapHttpError(res)
     }
-    if (res.data.status === 'approved' && res.data.requestId === requestId) {
-      return { ok: false, code: 'already_approved' }
+    const wire = res.data
+    if (wire.requestId !== requestId) return { ok: false, code: 'service' }
+    if (wire.status !== 'pending' && wire.status !== 'approved') {
+      return { ok: false, code: 'request_expired' }
     }
-    if (res.data.status !== 'pending') return { ok: false, code: 'request_expired' }
     try {
-      return { ok: true, wire: res.data, request: readEnrollment(ctx, teamId, res.data) }
+      const request = readEnrollment(ctx, teamId, wire)
+      if (wire.status === 'pending') return { ok: true, wire, request }
+
+      // Only the signed addition of this device for this request can settle a lost reply.
+      const synced = await this.syncTeam(ctx.instanceId, teamId)
+      if (!synced.ok) return synced
+      const { localState } = await this.readLocal(ctx, teamId)
+      const replay = this.replayTeamChain(ctx, teamId, localState.teamChain)
+      const device = replay.state.devices.get(bytesToHex(deviceID(request)))
+      const approved =
+        device &&
+        !device.revoked &&
+        device.account === bytesToHex(request.account) &&
+        approvalOf(wire.deviceId, replay)?.requestId === requestId
+      return { ok: false, code: approved ? 'already_approved' : 'request_expired' }
     } catch {
       return { ok: false, code: 'service' }
     }
@@ -5361,7 +5366,7 @@ export class TeamManager {
         if (!res.ok) {
           if (res.fromServer && res.status === 409 && res.errorCode === 'team_conflict') {
             const current = await this.readRequest(ctx, http, params.teamId, params.requestId)
-            if (!current.ok && current.code === 'already_approved') return current
+            if (!current.ok) return current
           }
           return mapDeviceError(res)
         }
