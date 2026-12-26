@@ -711,6 +711,55 @@ private final class Flag: Sendable {
     #expect(!links.needsDeviceReview)
   }
 
+  @Test(arguments: ["new", "existing", "legacy", "unknown"])
+  func rollsBackAnOfficialRelayPairingWhenTheAccountChangesBeforeWelcome(_ approval: String) async throws {
+    let host = setup.host
+    let relay = HostRelay(id: Relay.hostId(publicKey: host.key.publicKey), urls: [mainRelay])
+    let code = PairingCode(hostKey: host.key.publicKey, secret: setup.secret, addresses: [], relay: relay)
+    let request = links.review(.code(code))
+    try #require(links.confirm(request) == .code(code))
+    let relays = FakeRelays()
+    relays.online(relay.id, host: host)
+    let reply = Latch()
+    relays.set(.held(reply), for: mainRelay)
+    let account = Mutex<String?>("account-a")
+    let channel = RemoteChannel(
+      pairing: code, device: device, client: ClientInfo(version: "1", platform: "ios"),
+      deviceKey: { [key = setup.deviceKey] in key }, store: setup.store, link: request,
+      relay: .init(main: mainRelay, token: { _ in "token-a" }, open: relays.open),
+      account: { account.withLock { $0 } }, timing: fastTiming, connect: { _ in throw TransportError.closed })
+    links.track(channel, for: request)
+    if approval == "existing" { await host.pair(setup.deviceKey.publicKey) }
+    if approval != "legacy" { await host.offer(features: [pairingRollbackFeature]) }
+    if approval == "unknown" { await host.failRollback(writeFailed: false) }
+    await host.open(code: code.secret, answer: .wait)
+    let pairing = Task { try await channel.pair() }
+    try await waitFor { await host.isAsking }
+    reply.shut()
+    defer { reply.open() }
+    try await host.confirm(true)
+    try await waitFor { reply.held == 1 }
+    #expect(await host.trustedDevices == 1)
+    account.withLock { $0 = "account-b" }
+    reply.open()
+
+    await #expect(throws: PairingError.wrongAccount) { try await pairing.value }
+    #expect(try links.accept(channel, for: request) == nil)
+    await links.discard(channel)
+    #expect(relays.opened.count == 1)
+    let requests = await host.requests
+    if approval == "legacy" {
+      #expect(requests.isEmpty)
+    } else {
+      #expect(requests.count == 1)
+      #expect(requests.first?["method"] == "pairing.rollback")
+      #expect(requests.first?["params"] == .object([:]))
+    }
+    #expect(await host.trustedDevices == (approval == "new" ? 0 : 1))
+    #expect(links.needsDeviceReview == (approval == "legacy" || approval == "unknown"))
+    #expect(setup.store.hosts.isEmpty)
+  }
+
   @Test func lateCleanupAfterNewApprovalCannotRemoveItsTrust() async throws {
     await setup.host.offer(features: ["pairing-rollback-v2"])
     let (_, stale) = try await welcome()
