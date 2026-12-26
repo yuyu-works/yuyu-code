@@ -1689,6 +1689,7 @@ export class BotManager {
 
   private async doDispose(): Promise<void> {
     this.disposed = true
+    this.webhookSessions.reserved.clear()
     const olderCalls = this.webhookCalls.forOlder()
     if (this.loaded) {
       this.lastRuntime = { ...this.runtimeSnapshot(), webhookDeliveries: olderCalls }
@@ -13864,17 +13865,23 @@ export class BotManager {
     this.scheduleDrainForBots(this.bots.keys())
   }
 
+  private limited(bot: Bot): boolean {
+    return bot.limits.maxConcurrent !== null || this.globalSettings().maxConcurrent !== null
+  }
+
   /** A keyed follow-up can be ready before the queue finishes looking up its targets. */
   private earlierWorkReady(bot: Bot, at: number): boolean {
-    if (bot.limits.maxConcurrent === null && this.globalSettings().maxConcurrent === null) {
-      return false
-    }
+    if (!this.limited(bot)) return false
     for (const work of this.requests.values()) {
       if (
         work.botId !== bot.id ||
         !isInLine(work) ||
         work.archivedAt !== null ||
         botQueueKey(work) > at ||
+        (work.targetHostId !== null &&
+          !this.targets.remoteTargetsCache.some(
+            (t) => t.hostId === work.targetHostId && hostReachable(t),
+          )) ||
         isQueuedResume(work) ||
         this.awaitedState(work).kind !== 'go' ||
         this.writerAhead(work)
@@ -13896,7 +13903,7 @@ export class BotManager {
     let globalRunning = 0
     for (const r of this.requests.values()) {
       if (excludeIds?.has(r.id) || r.archivedAt !== null || r.supersededBy) continue
-      if (holdsBotSlot(r)) {
+      if (holdsBotSlot(r) || this.launching.has(r.id) || this.webhookSessions.reserved.has(r.id)) {
         globalRunning++
         if (r.botId === bot.id) botRunning++
       }
@@ -17187,6 +17194,7 @@ export class BotManager {
             undefined,
           ),
       hasSlot: (bot) => this.hasConcurrencySlot(bot),
+      limited: (bot) => this.limited(bot),
       mustWait: (bot, request, level, at) =>
         !this.hasConcurrencySlot(bot) ||
         this.writerAhead({ ...request, level }) !== null ||
@@ -21714,6 +21722,10 @@ export class BotManager {
         if (!next.waitsFor && !(next.inPlace && this.writerAhead(next))) return
         continue
       }
+      if (this.limited(freshBot) && this.hasConcurrencySlot(freshBot)) {
+        await this.webhookSessions.giveEarlierKeysATurn(botId, botQueueKey(next))
+        if (this.disposed || !isInLine(next)) continue
+      }
       if (!this.hasConcurrencySlot(freshBot)) {
         // Its wait is over, so it now waits for a slot like any queued work.
         if (waited) await this.queueAgain(bot, next)
@@ -21832,7 +21844,7 @@ export class BotManager {
         await this.queueAgain(bot, next)
         continue
       }
-      await this.launchRequest(bot, next)
+      if (this.hasConcurrencySlot(freshBot)) await this.launchRequest(bot, next)
     }
   }
 

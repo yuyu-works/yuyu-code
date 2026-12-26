@@ -119,6 +119,7 @@ export interface WebhookSessionsHost {
   levelFits(request: BotRequest, allowed: BotGrantLevel): Promise<'yes' | 'no' | 'offline'>
   /** Whether the Bot currently has a free concurrency slot. */
   hasSlot(bot: Bot): boolean
+  limited(bot: Bot): boolean
   /** Whether work at `level` must wait for a free slot, or for other work in its folder. */
   mustWait(bot: Bot, request: BotRequest, level: BotGrantLevel, at: number): boolean
   assertQueueRoom(bot: Bot, except?: string): void
@@ -252,6 +253,16 @@ export class WebhookSessions {
   private readonly again = new Set<WebhookKeySession>()
   /** The call being handed to a session now, which no longer waits. */
   private readonly starting = new Set<WebhookWaitingCall>()
+  /** A follow-up owns its slot before the work is marked running. */
+  readonly reserved = new Set<string>()
+  private sequence = 0
+  private readonly order = new WeakMap<WebhookWaitingCall, number>()
+  /** Wait for one decision, never the entire pass (the next head can come after ours). */
+  private readonly decisions = new Map<
+    WebhookKeySession,
+    { promise: Promise<void>; finish(): void }
+  >()
+  private readonly blocked = new WeakSet<WebhookWaitingCall>()
   /** Callers still held for their answer. */
   private readonly callers = new Map<WebhookWaitingCall, Settle>()
   private readonly enforcing = new Map<string, Promise<void>>()
@@ -267,6 +278,7 @@ export class WebhookSessions {
       const sessions = kept.sessions.filter((session) => hooks.has(session.webhookId))
       this.bots.set(botId, { ...kept, sessions })
       for (const session of sessions) {
+        for (const call of session.waiting) this.order.set(call, ++this.sequence)
         if (session.requestId) this.byRequest.set(session.requestId, session)
       }
     }
@@ -412,6 +424,7 @@ export class WebhookSessions {
       state.sessions.push(session)
       if (earlier) this.lead(session, earlier.id)
     }
+    this.order.set(call, ++this.sequence)
     session.waiting.push(call)
     if (call.repeatId) session.seen = [...session.seen, call.repeatId].slice(-SEEN_KEPT)
     const settled = new Promise<WebhookCallOutcome>((resolve, reject) => {
@@ -533,6 +546,42 @@ export class WebhookSessions {
     return call.repeatId ? this.repeatKeyOf(session, call.repeatId) : null
   }
 
+  /** Older returning keys get the first chance at a slot, even when their probes take longer.
+   * Ledger work wins timestamp ties. Keys tied with each other keep their arrival order. */
+  async giveEarlierKeysATurn(
+    botId: string,
+    at: number,
+    current?: WebhookWaitingCall,
+  ): Promise<void> {
+    const waiting: Promise<void>[] = []
+    for (const session of this.bots.get(botId)?.sessions ?? []) {
+      const head = session.waiting[0]
+      if (!head || head.at > at || !session.requestId || this.starting.has(head)) continue
+      if (head.at === at && (!current || this.order.get(head)! >= this.order.get(current)!))
+        continue
+      const work = this.host.request(session.requestId)
+      if (!work || isOpen(work) || this.host.settling(work)) continue
+      if (!this.passes.has(session)) {
+        if (this.blocked.has(head)) continue
+        void this.run(botId, session)
+      }
+      let decision = this.decisions.get(session)
+      if (!decision) {
+        let finish!: () => void
+        const promise = new Promise<void>((resolve) => (finish = resolve))
+        decision = { promise, finish }
+        this.decisions.set(session, decision)
+      }
+      waiting.push(decision.promise)
+    }
+    await Promise.all(waiting)
+  }
+
+  private decided(session: WebhookKeySession): void {
+    this.decisions.get(session)?.finish()
+    this.decisions.delete(session)
+  }
+
   private run(botId: string, session: WebhookKeySession): Promise<void> {
     const running = this.passes.get(session)
     if (running) {
@@ -545,6 +594,7 @@ export class WebhookSessions {
         do {
           this.again.delete(session)
           await this.pass(botId, session)
+          this.decided(session)
         } while (this.again.has(session) && !this.host.disposed())
       } catch (error) {
         this.host.log(
@@ -552,6 +602,7 @@ export class WebhookSessions {
           `Webhook ${session.webhookId}: could not go on with a session: ${String(error)}`,
         )
       } finally {
+        this.decided(session)
         this.passes.delete(session)
         this.again.delete(session)
       }
@@ -607,6 +658,8 @@ export class WebhookSessions {
           }
         } else {
           const fit = await this.fit(bot, hook, allowed, session, request, call)
+          if (fit === 'wait') this.blocked.add(call)
+          else this.blocked.delete(call)
           if (this.host.disposed()) return
           // What was read may be from before a change of the settings or of the work.
           if (this.host.bot(botId) !== bot) continue
@@ -625,6 +678,8 @@ export class WebhookSessions {
               this.refuse(bot, session, call, error)
               continue
             }
+            if (this.host.limited(bot)) await this.giveEarlierKeysATurn(botId, call.at, call)
+            if (this.host.disposed()) return
             if (this.host.bot(botId) !== bot || isOpen(request)) continue
             // Other work may have taken the free slot, or the folder, while the quota was read.
             if (this.host.mustWait(bot, request, fit.level, call.at)) {
@@ -688,7 +743,11 @@ export class WebhookSessions {
     const idle = call.at - Math.max(session.lastUsedAt, request.endedAt ?? 0)
     if (hook.sessionIdleMinutes && idle > hook.sessionIdleMinutes * 60_000) return 'new'
     const probe = await this.host.probe(request)
-    if (probe.kind === 'offline') return 'wait'
+    if (
+      probe.kind === 'offline' ||
+      (request.targetHostId !== null && (probe.kind === 'failed' || probe.kind === 'unavailable'))
+    )
+      return 'wait'
     if (probe.kind !== 'found') return 'new'
     const { state } = probe
     if ((state.archivedAt ?? null) !== null || state.agentId !== request.agentId) return 'new'
@@ -721,6 +780,7 @@ export class WebhookSessions {
     level: BotGrantLevel,
   ): Promise<'yes' | 'no' | 'wait'> {
     this.starting.add(call)
+    if (this.host.limited(bot)) this.reserved.add(request.id)
     try {
       await this.host.follow(bot, hook, request, call, this.repeatIdOf(session, call), level)
     } catch (error) {
@@ -735,6 +795,7 @@ export class WebhookSessions {
       )
       return 'no'
     } finally {
+      this.reserved.delete(request.id)
       this.starting.delete(call)
     }
     if (this.isGone(bot.id, session)) {
@@ -798,6 +859,7 @@ export class WebhookSessions {
     call: WebhookWaitingCall,
     outcome: WebhookCallOutcome,
   ): void {
+    this.decided(session)
     session.waiting = session.waiting.filter((item) => item !== call)
     session.lastUsedAt = this.host.now()
     const caller = this.callers.get(call)
@@ -839,6 +901,7 @@ export class WebhookSessions {
 
   /** Takes a call out as if it had never come, so the sender may deliver it again. */
   private take(botId: string, session: WebhookKeySession, call: WebhookWaitingCall): void {
+    this.decided(session)
     session.waiting = session.waiting.filter((item) => item !== call)
     session.seen = session.seen.filter((id) => id !== call.repeatId)
     if (session.requestId === null && session.waiting.length === 0) this.forget(botId, session)
