@@ -1088,8 +1088,11 @@ struct Index {
     }
     const id = this.nextRouteId();
     const roleDraft: SessionRoleDraft = { owner: this.store.workflowOwner(), revision: this.store.newDraftRevision };
-    if (initialPrompt && !shareId) {
-      roleDraft.trial = { id, text: initialPrompt };
+    // A folder launch must not pick up a draft or attachments meant for another project.
+    const fromFolder = !!projectPath && this.topRoute()?.kind === 'host_files' && !shareId;
+    if (fromFolder) roleDraft.options = { hostId, projectPath: projectPath ?? undefined };
+    if ((initialPrompt || fromFolder) && !shareId) {
+      roleDraft.trial = { id, text: initialPrompt ?? '' };
       this.trialRoutes.set(id, roleDraft.trial);
     }
     this.pushRoute({
@@ -1629,7 +1632,8 @@ struct Index {
     this.sidebarOpenCompact = false;
     this.phoneWorkbenchOpen = false;
     void this.store.openSession(fullSessionId);
-    if (!entryId && this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
+    const source = this.topRoute()?.kind;
+    if (!entryId && this.isSplitLayout() && source !== 'subSessions' && source !== 'host_files') {
       this.showBesideList();
     } else {
       this.pushRoute({ id: this.nextRouteId(), kind: 'session', sessionId: fullSessionId, entryId });
@@ -3153,6 +3157,9 @@ struct Index {
       });
     } else if (route.kind === 'host_files') {
       HostFilesPage({
+        onNewSession: (hostId: string, path: string): void => {
+          if (this.topRoute()?.id === route.id) this.openNewSession(hostId, path);
+        },
         store: this.store,
         hostId: route.hostId ?? '',
         palette: this.palette(),
