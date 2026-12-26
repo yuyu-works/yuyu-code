@@ -85,8 +85,10 @@ public struct LiveActivityShown: Hashable, Sendable {
     case .running:
       kind = .running
       title = content.title
-      text = content.body
       facts = content.facts
+      // Older hosts send the raw tool title here. A command or file detail is already display text.
+      text = facts.activityKind == nil || facts.activityKind == "other"
+        ? content.body.map { SessionActivity.displayTitle($0) } : content.body
       sessionId = content.sessionId
     case .turnEnded:
       kind = content.facts.waitsOnBackground ? .background : .ended

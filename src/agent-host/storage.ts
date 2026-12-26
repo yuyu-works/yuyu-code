@@ -107,6 +107,7 @@ import {
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
 import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
+import { parseKeptSubscription, type KeptSubscription } from './agent-manager/kept-subscription'
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
@@ -1076,11 +1077,15 @@ export interface EarlierAgent {
   /** Its own session id; empty once it no longer resumes, as in a fork. */
   acpSessionId: string
   configDir?: string
+  /** Last observed outside-sync tail when this agent left the session, to detect external edits. */
+  outsideTail?: string
   /**
    * Model API provider the native session ran under; `null` for the agent's official/native
    * provider, and omitted on legacy records written before this field existed.
    */
   provider?: SessionProviderView | null
+  /** True when opened fresh for a takeover or fork and left before any prompt ran. */
+  unresumable?: true
   /** The takeover entry that ended its turns, so it has seen every entry before it. */
   endedAt: string
 }
@@ -1103,7 +1108,8 @@ export interface AgentsFile {
    * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
    * `limitsOwner`: hashes of the account the limits are for.
    * `usageRefusedAt`: when the harness's own usage command last refused the account for its
-   * region, which leaves `limits` to its sessions.
+   * region, which leaves `limits` to its sessions. `subscription`: when the account's ends, and
+   * whether it has stopped.
    */
   agents: Partial<
     Record<
@@ -1118,6 +1124,7 @@ export interface AgentsFile {
         acceptedEmail?: string
         limitsOwner?: LimitsOwner
         usageRefusedAt?: number
+        subscription?: KeptSubscription
       }
     >
   >
@@ -1915,7 +1922,11 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
             ...(isString(item.configDir) && item.configDir !== ''
               ? { configDir: item.configDir }
               : {}),
+            ...(isString(item.outsideTail) && item.outsideTail !== ''
+              ? { outsideTail: item.outsideTail }
+              : {}),
             ...earlierProviderOf(item.provider),
+            ...(item.unresumable === true ? { unresumable: true as const } : {}),
             endedAt: item.endedAt,
           },
         ]
@@ -2775,6 +2786,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ? entry.acceptedEmail
         : null
     const limitsOwner = limitsOwnerOf(entry.limitsOwner)
+    const subscription = parseKeptSubscription(entry.subscription, limitsOwnerOf)
     if (
       account ||
       limits.length > 0 ||
@@ -2782,7 +2794,8 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
       init ||
       apiKey ||
       signIn ||
-      acceptedEmail
+      acceptedEmail ||
+      subscription
     ) {
       agents[id] = {
         account,
@@ -2796,6 +2809,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(limits.length > 0 && isTime(entry.usageRefusedAt)
           ? { usageRefusedAt: entry.usageRefusedAt }
           : {}),
+        ...(subscription ? { subscription } : {}),
       }
     }
   }
