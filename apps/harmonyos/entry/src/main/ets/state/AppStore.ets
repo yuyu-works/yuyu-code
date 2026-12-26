@@ -15553,9 +15553,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async updateHostNotifications(
     hostId: string, patch: HostNotificationsPatch, valid?: () => boolean,
+    source: 'settings' | 'pairing' = 'settings',
   ): Promise<HostNotificationsState | undefined> {
     const client = this.requireHostClient(hostId);
     const current = this.hostWriteGuard(hostId);
+    const key = hostId + '/notifications';
+    if (source === 'pairing' && this.pendingHostSwitches[key] !== undefined) {
+      const answer = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications(), current);
+      const state = answer.notificationsState;
+      if (!current() || this.pendingHostSwitches[key] !== undefined || !state) return undefined;
+      if (notificationPatchMatches(state.choices, patch)) return state;
+    }
     const fields = Object.keys(patch);
     const check: PendingHostSwitch = {
       field: 'choices',
@@ -15570,7 +15578,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     };
     await this.writeHostSwitch(hostId, 'notifications', check, (): Promise<LiveSessionUpdate> =>
       client.call(client.wire.setNotifications(patch), undefined, valid ?? current));
-    if (this.pendingHostSwitches[hostId + '/notifications'] !== undefined) return undefined;
+    if (this.pendingHostSwitches[key] !== undefined) return undefined;
     const state = this.hostNotificationsByHost[hostId];
     if (state === undefined || !notificationPatchMatches(state.choices, patch)) {
       throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
