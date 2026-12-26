@@ -535,6 +535,7 @@ export const HOST_METHODS_CLOSED = {
     'mcp.rotateExternalToken',
     'market.keys',
     'market.heldKeys',
+    'market.confirmPluginKeys',
     'market.connect',
     'market.openConnect',
     'market.detectSignIn',

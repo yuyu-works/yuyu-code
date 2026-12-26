@@ -113,6 +113,7 @@ import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, T
 import { noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
 import type { NoticePress } from '../state/NotificationAnswers';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
+import { pairingText } from '../yuyu/YuyuPairingText';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
 import { YuyuStrings, stringsFor } from '../theme/Strings';
@@ -205,7 +206,10 @@ import { HostReportPage } from './HostReportPage';
 import { HostSharingSettingsPage } from './HostSharingSettingsPage';
 import { HostUpdatesPage } from './HostUpdatesPage';
 import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
+import { HostDevicesPage } from './HostDevicesPage';
+import { SurfacesPage } from './SurfacesPage';
 import { HostDevicesSettingsPage } from './HostDevicesSettingsPage';
+import { SurfacesPage } from './SurfacesPage';
 import { HostManageDestination, HostViewPage } from './HostViewPage';
 import { RemoteDesktopPage } from './RemoteDesktopPage';
 import { MarketplacePluginPage } from './MarketplacePluginPage';
@@ -257,6 +261,7 @@ type NavRouteKind =
   | 'project'
   | 'noProject'
   | 'project_panel'
+  | 'terminal'
   | 'artifact_viewer'
   | 'session'
   | 'subSessions'
@@ -301,6 +306,8 @@ type NavRouteKind =
   | 'host_plugins'
   | 'host_notifications'
   | 'host_artifacts_permissions'
+  | 'host_device_list'
+  | 'host_device_session'
   | 'host_devices'
   | 'host_providers'
   | 'host_ssh'
@@ -328,6 +335,7 @@ interface NavRoute {
   artifactBotId?: string;
   artifactInitialPlace?: string;
   artifactOpenLatest?: boolean;
+  deviceId?: string;
   sessionId?: string;
   entryId?: string;
   botId?: string;
@@ -1319,6 +1327,7 @@ struct Index {
     }
     let kind: NavRouteKind = 'host_general';
     if (dest === 'files') kind = 'host_files';
+    else if (dest === 'terminal') kind = 'terminal';
     else if (dest === 'load') kind = 'host_load';
     else if (dest === 'remoteDesktop') kind = 'host_desktop';
     else if (dest === 'diagnostics') kind = 'host_diagnostics';
@@ -1334,6 +1343,7 @@ struct Index {
     else if (dest === 'plugins') kind = 'host_plugins';
     else if (dest === 'notifications') kind = 'host_notifications';
     else if (dest === 'artifactsPermissions') kind = 'host_artifacts_permissions';
+    else if (dest === 'devices') kind = 'host_device_list';
     else if (dest === 'mobileDevices') kind = 'host_devices';
     else if (dest === 'providers') kind = 'host_providers';
     else if (dest === 'ssh') kind = 'host_ssh';
@@ -1531,7 +1541,7 @@ struct Index {
     this.sidebarOpenCompact = false;
     this.phoneWorkbenchOpen = false;
     void this.store.openSession(fullSessionId);
-    if (this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
+    if (!entryId && this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
       this.showBesideList();
     } else {
       this.pushRoute({ id: this.nextRouteId(), kind: 'session', sessionId: fullSessionId, entryId });
@@ -1665,7 +1675,11 @@ struct Index {
     }
   }
 
-  private openProjectPanel(hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts'): void {
+  private openProjectPanel(hostId: string, projectPath: string, panel: 'files' | 'terminal' | 'changes' | 'artifacts'): void {
+    if (panel === 'terminal') {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'terminal', hostId, projectPath });
+      return;
+    }
     const project = this.store.projectFor(hostId, projectPath);
     const projectName = project?.name ?? (projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? projectPath);
     this.pushRoute({
@@ -1902,7 +1916,8 @@ struct Index {
 
   syncHostNetwork(): void {
     this.store.setNetworkCost(this.hostNetworkCost);
-    this.store.networkChanged(this.hostNetwork.endsWith(':cellular'));
+    const known = this.hostNetwork.length > 0 && !this.hostNetwork.endsWith(':');
+    this.store.networkChanged(known ? this.hostNetwork.endsWith(':cellular') : null);
   }
 
   syncHostNetworkCost(): void {
@@ -2486,7 +2501,7 @@ struct Index {
         onBack: (): void => { this.popRoute(); },
         onSelectSession: (sid: string): void => this.openSessionInStack(sid),
         onNewSession: (hId: string, pPath: string | null): void => this.openNewSession(hId, pPath),
-        onOpenPanel: (hId: string, pPath: string, panel: 'files' | 'changes' | 'artifacts'): void =>
+        onOpenPanel: (hId: string, pPath: string, panel: 'files' | 'terminal' | 'changes' | 'artifacts'): void =>
           this.openProjectPanel(hId, pPath, panel),
         onOpenWorktreeSettings: (hId: string, pPath: string, pName: string): void => {
           this.pushRoute({
@@ -2501,6 +2516,19 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenNewSubSession: (parentId: string): void => this.openSubSessionPage(parentId, 'newSubSession'),
+      });
+    } else if (route.kind === 'terminal') {
+      SurfacesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        projectPath: route.projectPath ?? '',
+        terminalOnly: true,
+        initialFocus: 'terminal',
+        palette: this.palette(),
+        language: this.strings().language,
+        isDark: this.isDark(),
+        onClose: (): void => { this.popRoute(); },
+        onRemoteAccess: (): void => this.openHostManage(route.hostId ?? '', 'remoteAccess'),
       });
     } else if (route.kind === 'project_panel') {
       Column() {
@@ -2905,6 +2933,34 @@ struct Index {
         language: this.strings().language,
         onBack: (): void => { this.popRoute(); },
       });
+    } else if (route.kind === 'host_device_list') {
+      HostDevicesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+        onOpen: (sessionId: string, deviceId: string): void => {
+          const session = this.store.findSession(sessionId);
+          if (session && session.hostId === route.hostId) {
+            this.pushRoute({ id: this.nextRouteId(), kind: 'host_device_session',
+              hostId: session.hostId, sessionId, deviceId, projectPath: session.projectPath });
+          }
+        },
+      });
+    } else if (route.kind === 'host_device_session') {
+      SurfacesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        sessionId: route.sessionId ?? '',
+        projectPath: route.projectPath ?? '',
+        initialFocus: 'device',
+        initialDeviceId: route.deviceId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        isDark: this.isDark(),
+        onClose: (): void => { this.popRoute(); },
+      });
     } else if (route.kind === 'host_devices') {
       HostDevicesSettingsPage({
         store: this.store,
@@ -3251,7 +3307,7 @@ struct Index {
         isDark: this.isDark(),
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
-        onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+        onOpenSession: (fid: string, entryId?: string): void => this.openSessionInStack(fid, entryId),
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
         onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
@@ -3762,6 +3818,23 @@ struct Index {
             ? TransitionEffect.IDENTITY
             : TransitionEffect.move(TransitionEdge.END).animation({ duration: 240, curve: Curve.FastOutSlowIn }),
         );
+      }
+
+      if (!this.security.locked && !this.store.pairing.active && this.store.pairingReviews.length > 0) {
+        Column({ space: 12 }) {
+          Text(pairingText(this.strings().language).review.replace('%d', String(this.store.pairingReviews.length)))
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontColor(this.protectedPalette().ink);
+          Button(pairingText(this.strings().language).reviewed)
+            .fontColor(this.protectedPalette().primaryInk)
+            .backgroundColor(this.protectedPalette().primaryBg)
+            .onClick((): void => { void this.store.reviewedPairings(); });
+        }
+        .padding(18)
+        .width('90%')
+        .constraintSize({ maxWidth: 440 })
+        .backgroundColor(this.protectedPalette().subtle)
+        .borderRadius(18);
       }
 
       if (this.security.locked) {
@@ -4393,6 +4466,7 @@ struct Index {
           palette: this.palette(),
           lang: this.strings().language,
           isDark: this.isDark(),
+          onOpenSession: (fid: string, entryId: string): void => this.openSessionInStack(fid, entryId),
           onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
           onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
           onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),

@@ -36,6 +36,7 @@ struct WindowTests {
         reject(.stale) { $0.scale = 1 }
         reject(.stale) { $0.started = 998 }
 
+        testSystemShortcuts()
         try testInput(target)
 
         let output = try outputSize(for: target)
@@ -146,4 +147,43 @@ private func testInput(_ target: WindowIdentity) throws {
     let accent = NSRange(location: 0, length: 0)
     precondition(original != FieldSnapshot(text: sample, range: accent))
     precondition(FieldSnapshot(text: "\u{e9}", range: accent) != FieldSnapshot(text: "e\u{301}", range: accent))
+}
+
+private func testSystemShortcuts() {
+    let command = 0x100, shift = 0x200, option = 0x800, control = 0x1000, fn = 0x20000
+    func entry(_ code: Int, _ modifiers: Int, enabled: Bool = true) -> [String: Any] {
+        ["kHISymbolicHotKeyCode": code, "kHISymbolicHotKeyModifiers": modifiers,
+         "kHISymbolicHotKeyEnabled": enabled]
+    }
+    let keys = SystemShortcuts([
+        entry(48, command), entry(49, command), entry(124, control | fn),
+        entry(21, command | shift), entry(122, fn), entry(38, option | control),
+        entry(40, command, enabled: false), entry(0, 0), entry(1, shift),
+        entry(53, command | option), entry(53, command | option | shift),
+        entry(12, command | control), entry(65535, command), entry(52, command),
+    ])
+    precondition(keys.matches(48, command))
+    precondition(keys.matches(49, command))
+    precondition(keys.matches(124, control))
+    precondition(keys.matches(21, command | shift))
+    precondition(keys.matches(122, 0))
+    precondition(keys.matches(38, option | control))
+    precondition(!keys.matches(40, command))
+    precondition(!keys.matches(0, 0))
+    precondition(!keys.matches(1, shift))
+    precondition(!keys.matches(53, command | option))
+    precondition(!keys.matches(53, command | option | shift))
+    precondition(!keys.matches(12, command | control))
+    precondition(!keys.matches(65535, command))
+    precondition(!keys.matches(52, command))
+    precondition(!keys.matches(48, command | shift))
+    precondition(!keys.matches(125, control))
+
+    var held = Set<Int>()
+    precondition(!keys.take(48, command, down: false, repeated: false, held: &held))
+    precondition(!keys.take(48, command, down: true, repeated: true, held: &held))
+    precondition(keys.take(48, command, down: true, repeated: false, held: &held))
+    precondition(keys.take(48, command, down: true, repeated: true, held: &held))
+    precondition(keys.take(48, 0, down: false, repeated: false, held: &held))
+    precondition(held.isEmpty)
 }

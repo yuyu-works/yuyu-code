@@ -77,6 +77,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'market.search': AGENT_MS,
   'market.keys': HOST_MS,
   'market.heldKeys': HOST_MS,
+  'market.confirmPluginKeys': HOST_MS,
   'market.discoverMcp': AGENT_MS,
   'market.dismissMcpNotice': HOST_MS,
   'market.importMcp': AGENT_MS,

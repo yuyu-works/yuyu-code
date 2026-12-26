@@ -2,6 +2,7 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
+import type { MemoryAction } from './memory'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { SheetResults } from './artifact-sheet'
@@ -3321,6 +3322,13 @@ export interface BotMemoryProposal {
   entryId: string
   title: string
   description: string
+  /** The session draft, absent on older hosts and when it cannot be shown in full. */
+  body?: string
+  bodyIncomplete?: boolean
+  action?: MemoryAction
+  targetTitle?: string
+  /** The draft and target revision presented for this answer. */
+  digest?: string
   createdAt: number
 }
 

@@ -58,6 +58,7 @@ export interface AgentHostSyncBridgeDeps {
   >
   bots: Pick<BotManager, 'exportPersonasForSync' | 'syncUpsertPersona' | 'syncDeletePersona'> &
     Partial<Pick<BotManager, 'hasSyncableBot' | 'restoreSyncedBots'>>
+  damagedRoutines?: () => string[] | null
   routines: Pick<RoutinesManager, 'listRawForSync' | 'syncUpsertTemplate' | 'syncDeleteTemplate'>
   providers: Pick<
     ProviderLibrary,
@@ -351,6 +352,7 @@ export class AgentHostSyncBridge {
       customSkills: customSkills?.skills ?? [],
       botPersonas: botPersonas?.personas ?? [],
       routines: routines ?? [],
+      ...(this.deps.damagedRoutines ? { damagedRoutines: this.deps.damagedRoutines() } : {}),
       modelProviders: modelProviders ?? [],
       memories: memoryParts.flatMap((part) => part.memories),
       ...(memory?.deletions

@@ -64,11 +64,19 @@ struct VideoDecoder::State {
     int width = 1280;
     int height = 720;
     int failures = 0;
+    bool codecOpened = false;
     int64_t pts = 0;
     size_t outstanding = 0;
     Clock::time_point outputDeadline{};
 
-    explicit State(uint64_t id) : surfaceId(id) {}
+    const DecoderInput input;
+
+    State(uint64_t id, DecoderInput mode) : surfaceId(id), input(mode) {}
+
+    const char* Mime() const
+    {
+        return input == DecoderInput::DeviceHevc ? OH_AVCODEC_MIMETYPE_VIDEO_HEVC : OH_AVCODEC_MIMETYPE_VIDEO_AVC;
+    }
 
     bool AcquireWindow()
     {
@@ -95,7 +103,7 @@ struct VideoDecoder::State {
     bool Start(const char* name, bool lowLatency)
     {
         if (stopping) return false;
-        const char* mime = OH_AVCODEC_MIMETYPE_VIDEO_AVC;
+        const char* mime = Mime();
         auto* candidate = name ? OH_VideoDecoder_CreateByName(name) : OH_VideoDecoder_CreateByMime(mime);
         if (!candidate) return false;
 
@@ -110,12 +118,13 @@ struct VideoDecoder::State {
             return false;
         }
         codec = candidate;
+        codecOpened = true;
         return true;
     }
 
     bool Open()
     {
-        const char* mime = OH_AVCODEC_MIMETYPE_VIDEO_AVC;
+        const char* mime = Mime();
         if (failures < 2) {
             auto* hw = OH_AVCodec_GetCapabilityByCategory(mime, false, HARDWARE);
             const char* name = hw ? OH_AVCapability_GetName(hw) : nullptr;
@@ -146,7 +155,7 @@ struct VideoDecoder::State {
 
     bool Drain()
     {
-        uint32_t newest = 0;
+        uint32_t newest = 0, completed = 0;
         bool ready = false;
         while (!stopping) {
             uint32_t index = 0;
@@ -157,7 +166,10 @@ struct VideoDecoder::State {
                 continue;
             }
             if (rc != AV_ERR_OK) return false;
-            if (outstanding) --outstanding;
+            if (outstanding) {
+                --outstanding;
+                ++completed;
+            }
             if (ready && OH_VideoDecoder_FreeOutputBuffer(codec, newest) != AV_ERR_OK) return false;
             newest = index;
             ready = true;
@@ -169,6 +181,7 @@ struct VideoDecoder::State {
         failures = 0;
         std::lock_guard lock(mutex);
         ++status.rendered;
+        status.completed += completed;
         return true;
     }
 
@@ -188,7 +201,13 @@ struct VideoDecoder::State {
         if (capacity <= 0 || !dst) return false;
         OH_AVCodecBufferAttr attr{};
         if (frame) {
-            auto size = WriteAnnexB(frame->payload, config.lengthSize, dst, capacity);
+            size_t size = frame->payload.size();
+            if (input == DecoderInput::DesktopAvcc) {
+                size = WriteAnnexB(frame->payload, config.lengthSize, dst, capacity);
+            } else {
+                if (size > static_cast<size_t>(capacity)) return false;
+                std::memcpy(dst, frame->payload.data(), size);
+            }
             if (!size) return false;
             pts = NextPts(pts, frame->timestampUs);
             attr.pts = pts;
@@ -212,6 +231,11 @@ struct VideoDecoder::State {
             ResetCodec();
         }
         if (packet.kind == FrameKind::Config) {
+            if (input != DecoderInput::DesktopAvcc) {
+                // Device streams arrive validated and converted to Annex B, including the parameter sets.
+                config.annexB = packet.payload;
+                return true;
+            }
             AvcConfig next;
             if (!ParseAvcConfig(packet.payload, next)) {
                 config = {};
@@ -222,7 +246,7 @@ struct VideoDecoder::State {
             return true;
         }
         if (!codec) {
-            if (packet.kind != FrameKind::Key || !config.lengthSize || !Open() || !Send(nullptr)) return false;
+            if (packet.kind != FrameKind::Key || config.annexB.empty() || !Open() || !Send(nullptr)) return false;
             std::lock_guard lock(mutex);
             status.width = width;
             status.height = height;
@@ -270,6 +294,7 @@ struct VideoDecoder::State {
                     continue;
                 }
                 ResetCodec();
+                if (input != DecoderInput::DesktopAvcc && !codecOpened) break;
                 if (++failures >= 3) break;
                 std::lock_guard lock(mutex);
                 DropPictures();
@@ -287,7 +312,7 @@ struct VideoDecoder::State {
     }
 };
 
-VideoDecoder::VideoDecoder(uint64_t surfaceId) : state_(std::make_shared<State>(surfaceId))
+VideoDecoder::VideoDecoder(uint64_t surfaceId, DecoderInput input) : state_(std::make_shared<State>(surfaceId, input))
 {
     // A stalled driver must not block surface destruction indefinitely. The
     // worker retains the window and state until the last SDK call returns.

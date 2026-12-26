@@ -154,6 +154,7 @@
         "answered": "This problem report was already answered"
       },
       "memoryProposal": {
+        "review": "Please review the full proposal in the original conversation before answering.",
         "gone": "This memory proposal is no longer waiting for an answer",
         "answered": "This memory proposal was already answered",
         "noForget": "This proposal names no memory to forget",
@@ -281,6 +282,10 @@
     "historyUnavailable": {
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."
+    },
+    "botModeRetry": {
+      "title": "A Bot message is still queued",
+      "description": "The agent could not switch to the stricter mode this message needs. The message will be retried automatically. You can keep writing here."
     },
     "levelAfterTurn": {
       "title": "The stricter level starts after this turn",
@@ -443,6 +448,10 @@
     "fullAccessNotCarried": {
       "title": "Full access was not carried over",
       "description": "This session ran in full access outside Kettu. Kettu does not attach a session in it, so it is in {{mode}} here."
+    },
+    "claudeUncInstructionsSkipped": {
+      "title": "CLAUDE.md was not loaded on this network path",
+      "description": "Claude Code does not load CLAUDE.md when started from a UNC network path. Map the network share to a drive letter and reopen the project from that drive."
     },
     "updateResumed": {
       "title": "Resumed after update restart",

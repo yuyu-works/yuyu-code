@@ -1253,6 +1253,12 @@ export function bootstrap(): Promise<unknown> {
   const settingsReady = initSettings()
   const themesReady = initThemes()
   followUninstalledPluginThemes()
+  // The remote process may finish reading its lists after the agent host is ready.
+  useRemoteStore.subscribe(({ status }, previous) => {
+    if (status && (previous.status === null || status.state !== previous.status.state)) {
+      void tellDamagedRecords(null)
+    }
+  })
   void initRemote()
   // A host without them, as the daemon, is never asked.
   whenHostHas('sharing', () => void initSharing())
@@ -1353,6 +1359,7 @@ export function bootstrap(): Promise<unknown> {
         closeUnlistedPanes(waitingSessions)
       }
       if (state.status !== null) {
+        if (previous.status === null) void tellDamagedRecords(null)
         const selfNameChanged =
           previous.status === null || state.status.self.name !== previous.status.self.name
         const remoteNamesChanged =

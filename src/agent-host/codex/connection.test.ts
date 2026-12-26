@@ -32,6 +32,7 @@ import {
   type SessionTarget,
   type SideTurnSteerHandle,
 } from '../connection'
+import { MappedDriveResolver } from '../mapped-paths'
 import { libraryServers, type OwnServer } from '../marketplace/servers'
 import { TextRing } from '../ring'
 import { newTurnScope, type MapperEffect } from '../session-updates'
@@ -46,6 +47,7 @@ import { FakeCodexCli } from '../testing/fake-codex-cli'
 import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
 import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
+import { applyInitialRelaySpeed } from './configured-provider'
 import { codexBrowserCallback } from './callback'
 import type { Model } from './protocol'
 import {
@@ -983,6 +985,48 @@ describe('sessions', () => {
     const methods = server.requests.map((request) => request.method)
     expect(methods.indexOf('skills/extraRoots/set')).toBeLessThan(methods.indexOf('thread/start'))
   })
+
+  it.each([true, false])(
+    'rechecks the mapped drive on Codex skill reload (valid: %s)',
+    async (valid) => {
+      const { server, connection } = await connect()
+      server.on('skills/extraRoots/set', () => ({}))
+      server.on('thread/unsubscribe', () => ({}))
+      const cwd = 'Z:\\repo'
+      const canonicalCwd = '\\\\server\\share\\repo'
+      const { sessionId } = await connection.newSession(cwd, {
+        canonicalCwd,
+        projectTrusted: true,
+        skillRoots: ['/kettu/a'],
+      })
+      connection.register(sessionId, threadTarget().target)
+      let turns = 0
+      server.on('turn/start', () => {
+        const id = String(++turns)
+        queueMicrotask(() =>
+          server.notify('turn/completed', { threadId: sessionId, turn: turn(id, 'completed') }),
+        )
+        return { turn: turn(id, 'inProgress') }
+      })
+      await connection.prompt(sessionId, [{ type: 'text', text: 'one' }])
+      server.on('thread/start', () => threadResponse('other'))
+      await connection.newSession('/other', { skillRoots: ['/kettu/b'] })
+      const check = vi
+        .spyOn(MappedDriveResolver.prototype, 'verifyMapping')
+        .mockResolvedValue(valid)
+      try {
+        await connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
+        expect(server.sent('thread/resume')[0]).toMatchObject({
+          threadId: sessionId,
+          cwd: valid ? cwd : canonicalCwd,
+          config: { projects: { [canonicalCwd]: { trust_level: 'trusted' } } },
+        })
+        expect(check).toHaveBeenCalledWith(expect.anything(), cwd, canonicalCwd)
+      } finally {
+        check.mockRestore()
+      }
+    },
+  )
 
   it('loads an open thread again before its next turn once another got skills it must not see', async () => {
     const { server, connection } = await connect()
@@ -4393,6 +4437,45 @@ describe('hidden sessions', () => {
 })
 
 describe('side questions', () => {
+  it.each([true, false])(
+    'rechecks the mapped drive on Codex side fork (valid: %s)',
+    async (valid) => {
+      const { server, connection } = await connect()
+      const cwd = 'Z:\\repo'
+      const canonicalCwd = '\\\\server\\share\\repo'
+      const { sessionId } = await connection.newSession(cwd, { canonicalCwd })
+      const check = vi
+        .spyOn(MappedDriveResolver.prototype, 'verifyMapping')
+        .mockResolvedValue(valid)
+      try {
+        const asking = connection.sideQuestion!(
+          sessionId,
+          { question: 'Why?', history: [], options: { projectTrusted: true } },
+          { text: () => {}, step: () => {} },
+          new AbortController().signal,
+        )
+        await until(() => server.sent('turn/start').length === 1)
+        const { threadId } = server.sent('turn/start')[0] as { threadId: string }
+        server.notify('item/completed', {
+          threadId,
+          turnId: 'turn-1',
+          item: { type: 'agentMessage', id: 'm', text: 'Because.', phase: null },
+        })
+        server.notify('turn/completed', { threadId, turn: turn('turn-1', 'completed') })
+        await asking
+        expect(server.sent('thread/fork')[0]).toMatchObject({
+          threadId: sessionId,
+          cwd: valid ? cwd : canonicalCwd,
+          sandbox: 'read-only',
+          config: { projects: { [canonicalCwd]: { trust_level: 'trusted' } } },
+        })
+        expect(check).toHaveBeenCalledWith(expect.anything(), cwd, canonicalCwd)
+      } finally {
+        check.mockRestore()
+      }
+    },
+  )
+
   it('forks the thread as it stands, read only, with its tools but none auto-allowed', async () => {
     const { server, connection } = await connect()
     const opened = await connection.newSession('/project')
@@ -5064,6 +5147,171 @@ describe('side questions', () => {
       turn: turn('turn-4', 'completed'),
     })
     await parentTurn
+  })
+})
+
+describe('holding a running Codex turn to a lower level', () => {
+  const threadId = 'thread-1'
+  const turnId = 'turn-1'
+
+  async function running(mode: string) {
+    const { connection, server } = await connect()
+    await connection.newSession('/project')
+    await connection.setConfigOption(threadId, 'mode', mode)
+    connection.register(threadId, threadTarget().target)
+    const answer = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    const finish = async () => {
+      expect(server.sent('turn/interrupt')).toEqual([])
+      expect(server.sent('turn/start')).toHaveLength(1)
+      server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+      await answer
+    }
+    return { server, connection, finish }
+  }
+
+  it.each([
+    ['agent-full-access', 'read-only', false],
+    ['agent-full-access', 'workspace-write', false],
+    ['agent-full-access', 'agent', false],
+    ['workspace-write', 'read-only', false],
+    ['agent', 'read-only', false],
+    ['workspace-write', 'workspace-write', true],
+    ['workspace-write', 'agent', true],
+    ['read-only', 'agent-full-access', true],
+  ] as const)('compares the opening sandbox in %s with %s', async (before, after, held) => {
+    const { server, connection, finish } = await running(before)
+    await connection.setConfigOption(threadId, 'mode', after)
+    expect(await connection.holdTurn(threadId)).toBe(held)
+    expect(server.sent('turn/settings/update')).toEqual([])
+    await finish()
+  })
+
+  it.each([
+    ['shared directories', {}, true],
+    ['stricter temporary directories', { excludeTmpdirEnvVar: true, excludeSlashTmp: true }, true],
+    ['an unshared directory', { writableRoots: ['/other'] }, false],
+    ['an unknown TMPDIR policy', { excludeTmpdirEnvVar: undefined }, false],
+    ['an unknown /tmp policy', { excludeSlashTmp: undefined }, false],
+    ['an unknown network policy', { networkAccess: undefined }, false],
+  ] as const)('checks the actual turn request with %s', async (_, overrides, held) => {
+    const { connection, server } = await connect()
+    server.on('thread/start', () => ({
+      ...threadResponse(threadId),
+      approvalsReviewer: 'auto_review',
+      sandbox: {
+        type: 'workspaceWrite',
+        networkAccess: false,
+        writableRoots: [],
+        excludeTmpdirEnvVar: false,
+        excludeSlashTmp: false,
+        ...overrides,
+      },
+    }))
+    server.on('turn/settings/update', () => ({ status: 'applied' }))
+    await connection.newSession('/project', { additionalDirectories: ['/shared'] })
+    connection.register(threadId, threadTarget().target)
+    const answer = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(held)
+    expect(server.sent('turn/settings/update')).toHaveLength(held ? 1 : 0)
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+    await answer
+  })
+
+  it('uses the requested sandbox even when an earlier thread setting was constrained', async () => {
+    const { connection, server } = await connect()
+    server.on('thread/start', () => threadResponse(threadId, { approvalPolicy: 'never' }))
+    await connection.newSession('/project', { fullAccess: true })
+    connection.register(threadId, threadTarget().target)
+    const answer = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0].sandboxPolicy).toEqual({ type: 'dangerFullAccess' })
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(false)
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+    await answer
+  })
+
+  it('changes only the reviewer and remembers the answer for this turn', async () => {
+    const { server, connection, finish } = await running('agent')
+    server.on('turn/settings/update', () => ({ status: 'applied' }))
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(true)
+    expect(await connection.holdTurn(threadId)).toBe(true)
+    expect(server.sent('turn/settings/update')).toEqual([
+      { threadId, turnId, approvalsReviewer: 'user' },
+    ])
+    await finish()
+  })
+
+  it('reports an unsupported reviewer change', async () => {
+    const { server, connection, finish } = await running('agent')
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(false)
+    expect(server.sent('turn/settings/update')).toHaveLength(1)
+    await finish()
+  })
+
+  it.each([{ status: 'targetUnavailable' }, {}])(
+    'requires confirmation that the reviewer changed, got %j',
+    async (result) => {
+      const { server, connection, finish } = await running('agent')
+      server.on('turn/settings/update', () => result)
+      await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+      expect(await connection.holdTurn(threadId)).toBe(false)
+      await finish()
+    },
+  )
+
+  it('gives up on a reviewer change when its deadline expires', async () => {
+    const { server, connection, finish } = await running('agent')
+    server.on('turn/settings/update', () => new Promise(() => {}))
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    const deadline = new AbortController()
+    const held = connection.holdTurn(threadId, deadline.signal)
+    await until(() => server.sent('turn/settings/update').length === 1)
+    deadline.abort()
+    expect(await held).toBe(false)
+    await finish()
+  })
+
+  it('does not assume an autonomous turn took the new mode', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    connection.register(threadId, threadTarget().target)
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    await connection.setConfigOption(threadId, 'mode', 'read-only')
+    expect(await connection.holdTurn(threadId)).toBe(false)
+    expect(server.sent('turn/settings/update')).toEqual([])
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+  })
+
+  it('does not count a reviewer change for a child that is still running', async () => {
+    const { server, connection, finish } = await running('agent')
+    server.on('turn/settings/update', () => ({ status: 'applied' }))
+    server.notify('thread/started', {
+      thread: { ...threadResponse('sub-1').thread, parentThreadId: threadId },
+    })
+    server.notify('turn/started', { threadId: 'sub-1', turn: turn('child') })
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(false)
+    expect(server.sent('turn/settings/update').every((p) => p.threadId === threadId)).toBe(true)
+    await finish()
+  })
+
+  it("keeps an owner's mode selection a thread update alone", async () => {
+    const { server, connection, finish } = await running('agent')
+    const before = server.requests.length
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(server.requests.slice(before).map((request) => request.method)).toEqual([
+      'thread/settings/update',
+    ])
+    await finish()
   })
 })
 
@@ -6403,6 +6651,410 @@ describe('nested subagents', () => {
       .filter((e) => e.kind === 'subagent' && e.sessionId === 'child-early' && e.state)
       .map((e) => (e.kind === 'subagent' ? e.state?.kind : undefined))
     expect(states).toEqual(['running', 'idle'])
+  })
+})
+
+describe('managed Codex relay', () => {
+  const relay = 'https://relay.example/v1'
+  const launch = (model = 'gpt-6.1-sol', base_url = relay) => ({
+    env: {},
+    codexThreadConfig: {
+      modelProvider: 'managed',
+      model,
+      config: {
+        model_provider: 'managed',
+        model_providers: { managed: { base_url, wire_api: 'responses' } },
+        service_tier: 'default',
+      },
+    },
+  })
+  const native = (base_url = relay) => ({
+    model_provider: 'current',
+    model_providers: { current: { base_url }, other: { base_url: relay } },
+    service_tier: 'fast',
+  })
+
+  it('uses the active relay tier on start, in the speed switch and on the first turn', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({ config: native('HTTPS://RELAY.example:443/') }))
+    const providerLaunch = launch()
+    const opened = await connection.newSession('/project', { providerLaunch })
+    const start = server.sent('thread/start')[0]
+    expect.soft(start?.serviceTier).toBe('priority')
+    expect.soft(start?.config).toHaveProperty('service_tier', 'priority')
+    expect.soft(opened.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    const first = connection.prompt(opened.sessionId, [{ type: 'text', text: 'go' }])
+    await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+    expect.soft(server.sent('turn/start')[0]?.serviceTier).toBe('priority')
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await first
+    expect(server.sent('config/read')).toHaveLength(1)
+    expect(providerLaunch.codexThreadConfig.config.service_tier).toBe('default')
+
+    const side = connection.sideQuestion(
+      opened.sessionId,
+      { question: 'Next?', history: [], lightweight: true, options: { providerLaunch } },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+    expect(server.sent('thread/fork')[0]?.serviceTier).toBe('default')
+    const fork = server.sent('turn/start')[1]
+    expect(fork?.serviceTier).toBe('default')
+    server.notify('turn/completed', { threadId: fork?.threadId, turn: turn('turn-2', 'completed') })
+    await side
+  })
+
+  it('uses only the active relay WebSocket flag without changing the shared launch', async () => {
+    const { server, connection } = await connect()
+    const options = { providerLaunch: launch() }
+    const managed = options.providerLaunch.codexThreadConfig.config.model_providers.managed
+    const config = native('https://RELAY.example:443/')
+    Object.assign(config.model_providers.current, {
+      supports_websockets: true,
+      request_max_retries: 99,
+      query_params: { route: 'native' },
+    })
+    server.on('config/read', () => ({ config }))
+    const opened = await connection.newSession('/project', options)
+    const path = 'model_providers.managed.supports_websockets'
+    const start = server.sent('thread/start')[0]?.config
+    expect.soft(start).toHaveProperty(path, true)
+    expect(start).not.toHaveProperty('model_providers.managed.query_params')
+    expect(start).not.toHaveProperty('model_providers.managed.request_max_retries')
+    expect(managed).not.toHaveProperty('supports_websockets')
+    await connection.resumeSession(opened.sessionId, '/project', options)
+    expect.soft(server.sent('thread/resume')[0]?.config).toHaveProperty(path, true)
+    await connection.forkSession(opened.sessionId, '/project', options)
+    expect.soft(server.sent('thread/fork')[0]?.config).toHaveProperty(path, true)
+    server.on('config/read', () => ({ config: native() }))
+    await connection.newSession('/project', options)
+    expect(server.sent('thread/start')[1]?.config).not.toHaveProperty(path)
+  })
+
+  it.each([false, 'true', 1])('requires a literal WebSocket opt-in (%s)', async (value) => {
+    const { server, connection } = await connect()
+    const config = native()
+    Object.assign(config.model_providers.current, { supports_websockets: value })
+    Object.assign(config.model_providers.other, { supports_websockets: true })
+    server.on('config/read', () => ({ config }))
+    await connection.newSession('/project', { providerLaunch: launch() })
+    expect(server.sent('thread/start')[0]?.config).not.toHaveProperty(
+      'model_providers.managed.supports_websockets',
+    )
+  })
+
+  it.each([
+    'https://other.example/v1',
+    'https://relay.example:8443/v1',
+    'http://relay.example/v1',
+    'https://relay.example/another/v1',
+    'invalid',
+  ])('ignores a different or ambiguous active relay (%s)', async (address) => {
+    const { server, connection } = await connect()
+    const config = native(address)
+    Object.assign(config.model_providers.current, { supports_websockets: true })
+    server.on('config/read', () => ({ config }))
+    const opened = await connection.newSession('/project', { providerLaunch: launch() })
+    expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
+    expect(opened.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    expect(server.sent('thread/start')[0]?.config).not.toHaveProperty(
+      'model_providers.managed.supports_websockets',
+    )
+  })
+
+  it('uses only trusted tiers and reuses the MCP config read', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: native(),
+      layers: [{ name: { type: 'project' }, config: { service_tier: 'fast' } }],
+    }))
+    const options = { providerLaunch: launch(), disableNativeComputerUse: true }
+    await connection.newSession('/project', options)
+    await connection.newSession('/project', { ...options, projectTrusted: true })
+    expect(server.sent('thread/start').map((p) => p.serviceTier)).toEqual(['default', 'priority'])
+    expect(server.sent('config/read')).toHaveLength(2)
+  })
+
+  it('does not let an untrusted project switch the active relay', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: native(),
+      layers: [
+        { name: { type: 'project' }, config: { model_provider: 'current' } },
+        { name: { type: 'user' }, config: { service_tier: 'fast' } },
+      ],
+    }))
+    await connection.newSession('/project', { providerLaunch: launch() })
+    expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
+  })
+
+  it('ignores an untrusted WebSocket opt-in and a loopback protocol bridge', async () => {
+    const { server, connection } = await connect()
+    const config = native()
+    Object.assign(config.model_providers.current, { supports_websockets: true })
+    server.on('config/read', () => ({ config, layers: [{ name: { type: 'project' }, config }] }))
+    await connection.newSession('/project', { providerLaunch: launch() })
+    await connection.newSession('/project', {
+      providerLaunch: launch('gpt-6.1-sol', 'http://127.0.0.1:9876/v1'),
+      projectTrusted: true,
+    })
+    for (const start of server.sent('thread/start')) {
+      expect(start.serviceTier).toBe('default')
+      expect(start.config).not.toHaveProperty('model_providers.managed.supports_websockets')
+    }
+  })
+
+  it('keeps unsupported models and hidden work on standard', async () => {
+    const { server, connection, logs } = await connect()
+    server.on('config/read', () => ({ config: native() }))
+    const opened = await connection.newSession('/project', {
+      providerLaunch: launch('gpt-5.6-luna'),
+    })
+    expect(opened.config.find((o) => o.id === 'fast-mode')).toBeUndefined()
+    await connection.newSession('/project', { providerLaunch: launch(), hidden: 'titles' })
+    expect(server.sent('thread/start').map((p) => p.serviceTier)).toEqual(['default', 'default'])
+    expect(logs.some((line) => line.includes('service_tier'))).toBe(false)
+  })
+
+  it('keeps a user override on the next turn, resume and a new session', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({ config: native() }))
+    const options = { providerLaunch: launch() }
+    const opened = await connection.newSession('/project', options)
+    expect(opened.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    const off = await connection.setConfigOption(opened.sessionId, 'fast-mode', false)
+    const remembered = off.find((o) => o.id === 'fast-mode')
+    if (!remembered) throw new Error('Missing speed switch')
+    expect(remembered.value).toBe(false)
+    const prompt = async (threadId: string, index: number) => {
+      const pending = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(index))
+      expect(server.sent('turn/start').at(-1)?.serviceTier).toBe('default')
+      server.notify('turn/completed', { threadId, turn: turn(`turn-${index}`, 'completed') })
+      await pending
+    }
+    await prompt(opened.sessionId, 1)
+    const resumed = await connection.resumeSession(opened.sessionId, '/project', options)
+    expect(resumed.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    await prompt(opened.sessionId, 2)
+    const nextOptions = { ...options }
+    applyInitialRelaySpeed(nextOptions, { [remembered.id]: remembered.value })
+    const next = await connection.newSession('/project', nextOptions)
+    expect(server.sent('thread/start').at(-1)?.serviceTier).toBe('default')
+    expect(next.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    await prompt(next.sessionId, 3)
+  })
+
+  it('opens at standard speed after a failed config read', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32603, 'config unavailable')
+    })
+    await connection.newSession('/project', { providerLaunch: launch() })
+    expect(server.sent('config/read')).toHaveLength(1)
+    expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
+  })
+
+  it('bounds the optional relay config read', async () => {
+    const { server, connection } = await connect()
+    const read = Promise.withResolvers<void>()
+    server.on('config/read', () => {
+      read.resolve()
+      return new Promise(() => {})
+    })
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/project', {
+        providerLaunch: launch(),
+      })
+      await read.promise
+      await vi.advanceTimersByTimeAsync(5_000)
+      await opening
+      expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
+      expect(server.sent('config/read')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('protects config warnings before and after a late relay reply', async () => {
+    const { server, connection, value, logs } = await connect()
+    const read = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<unknown>()
+    const marker = 'synthetic-late-value'
+    let leaked = false
+    value.traffic = (_, message) => {
+      leaked ||= JSON.stringify(message).includes(marker)
+    }
+    server.on('config/read', () => {
+      read.resolve()
+      return reply.promise
+    })
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/project', { providerLaunch: launch() })
+      await read.promise
+      await vi.advanceTimersByTimeAsync(5_000)
+      const { sessionId: threadId } = await opening
+      const target = threadTarget()
+      connection.register(threadId, target.target)
+      server.notify('configWarning', { threadId, summary: 'Invalid configuration ' + marker })
+      const config = native()
+      Object.assign(config.model_providers.current, { http_headers: { custom: marker } })
+      reply.resolve({ config: {}, layers: [{ config }] })
+      await vi.advanceTimersByTimeAsync(1)
+      server.notify('warning', { threadId, message: 'Failed to parse config ' + marker })
+      server.notify('configWarning', { threadId, summary: 'Another safe warning' })
+      await vi.waitFor(() =>
+        expect(JSON.stringify(target.entries()).includes('Another safe warning')).toBe(true),
+      )
+      expect.soft(leaked).toBe(false)
+      expect(JSON.stringify([logs, target.thread()]).includes(marker)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits for mandatory tool isolation before opening a managed thread', async () => {
+    const { server, connection } = await connect()
+    const read = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<unknown>()
+    server.on('config/read', () => {
+      read.resolve()
+      return reply.promise
+    })
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/project', {
+        providerLaunch: launch(),
+        leaveOwnOut: true,
+      })
+      await read.promise
+      await vi.advanceTimersByTimeAsync(5_001)
+      expect.soft(server.sent('thread/start').length).toBe(0)
+      reply.resolve({
+        config: {
+          ...native(),
+          mcp_servers: { mine: { command: 'mine' } },
+          plugins: { 'notes@team': { enabled: true } },
+        },
+      })
+      await opening
+      expect(server.sent('thread/start')[0]?.config).toMatchObject({
+        mcp_servers: { mine: { enabled: false } },
+        plugins: { 'notes@team': { enabled: false } },
+      })
+      expect(server.sent('config/read')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails closed when a required isolation read fails', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32603, 'unavailable')
+    })
+    const opening = connection.newSession('/project', {
+      providerLaunch: launch(),
+      leaveOwnOut: true,
+    })
+    await expect(opening).rejects.toBeInstanceOf(AgentRequestError)
+    expect(server.sent('thread/start').length).toBe(0)
+  })
+
+  it('keeps /fast off local to the current relay session', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({ config: native() }))
+    const options = { providerLaunch: launch() }
+    const opened = await connection.newSession('/project', options)
+    const target = threadTarget()
+    connection.register(opened.sessionId, target.target)
+    await connection.prompt(opened.sessionId, [{ type: 'text', text: '/fast off' }])
+    const speed = target.thread().session.config.find((o) => o.id === 'fast-mode')
+    expect(speed?.value).toBe(false)
+    const pending = connection.prompt(opened.sessionId, [{ type: 'text', text: 'next' }])
+    await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+    expect(server.sent('turn/start')[0]?.serviceTier).toBe('default')
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await pending
+    const next = await connection.newSession('/project', options)
+    expect(next.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    expect(server.sent('thread/start')[1]?.serviceTier).toBe('priority')
+  })
+
+  it('keeps native and managed relay warnings out of diagnostics and notices', async () => {
+    const { server, connection, value, logs } = await connect()
+    const marker = 'synthetic-warning-value'
+    const providerLaunch = launch()
+    const config = native()
+    Object.assign(config.model_providers.current, { experimental_bearer_token: marker + 'a' })
+    Object.assign(providerLaunch.codexThreadConfig.config.model_providers.managed, {
+      http_headers: { custom: marker + 'b' },
+    })
+    let leaked = false
+    value.traffic = (_, message) => {
+      leaked ||= JSON.stringify(message).includes(marker)
+    }
+    server.on('config/read', () => {
+      server.notify('configWarning', {
+        summary: 'Invalid configuration; using defaults. ' + marker + 'a',
+        details: marker + 'b',
+        path: '/project/config.toml',
+      })
+      return { config }
+    })
+    const opened = await connection.newSession('/project', { providerLaunch })
+    const target = threadTarget()
+    connection.register(opened.sessionId, target.target)
+    const threadId = opened.sessionId
+    server.notify('warning', { threadId, message: 'Failed to parse config ' + marker + 'a' })
+    server.notify('configWarning', { threadId, summary: 'Invalid setting', details: marker + 'b' })
+    server.notify('configWarning', { threadId, summary: 'Safe warning' })
+    await vi.waitFor(() =>
+      expect(JSON.stringify(target.entries()).includes('Safe warning')).toBe(true),
+    )
+    expect.soft(leaked).toBe(false)
+    expect.soft(JSON.stringify(logs).includes(marker)).toBe(false)
+    expect(JSON.stringify(target.thread()).includes(marker)).toBe(false)
+  })
+
+  it('keeps relay credentials out of traffic, errors and session snapshots', async () => {
+    const { server, connection, value, logs } = await connect()
+    const marker = 'synthetic-private-value'
+    const credentials = { experimental_bearer_token: marker, http_headers: { custom: marker } }
+    const providerLaunch = launch()
+    Object.assign(providerLaunch.codexThreadConfig.config.model_providers.managed, credentials)
+    const config = native()
+    Object.assign(config.model_providers.current, { ...credentials, supports_websockets: true })
+    let exposed = false
+    value.traffic = (_, message) => {
+      exposed ||= JSON.stringify(message).includes(marker)
+    }
+    server.on('config/read', () => ({ config, layers: [{ config }] }))
+    const opened = await connection.newSession('/project', { providerLaunch })
+    expect(JSON.stringify([opened, logs]).includes(marker)).toBe(false)
+    expect.soft(exposed).toBe(false)
+    exposed = false
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32603, marker)
+    })
+    await connection.newSession('/project', { providerLaunch })
+    expect.soft(exposed).toBe(false)
+    server.on('thread/start', () => {
+      throw new FakeRpcError(-32603, marker)
+    })
+    const failed = connection.newSession('/project', { providerLaunch })
+    await expect(failed).rejects.toBeInstanceOf(AgentRequestError)
+    const message = await failed.catch((e: Error) => e.message)
+    expect(String(message).includes(marker)).toBe(false)
   })
 })
 
@@ -8163,6 +8815,38 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       modelProvider: 'openai',
       config: expect.objectContaining({ model_provider: 'openai' }),
     })
+  })
+
+  it('keeps Codex trust and sandbox roots on UNC for a mapped launch', async () => {
+    const { server, connection } = await connect()
+    const canonicalCwd = '\\\\server\\share\\repo'
+    const extra = '\\\\server\\share\\other'
+    const opened = await connection.newSession('Z:\\repo', {
+      canonicalCwd,
+      projectTrusted: true,
+      additionalDirectories: [extra],
+    })
+    const start = server.sent('thread/start')[0]!
+    expect(start).toMatchObject({
+      cwd: 'Z:\\repo',
+      config: {
+        projects: {
+          [canonicalCwd]: { trust_level: 'trusted' },
+          [extra]: { trust_level: 'trusted' },
+        },
+      },
+    })
+    expect(JSON.stringify(start.config)).not.toContain('Z:')
+    const prompt = connection.prompt(opened.sessionId, [{ type: 'text', text: 'edit' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: [extra] },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await prompt
   })
 
   it('passes additionalDirectories to writableRoots and trust while keeping read-only and full-access intact', async () => {
