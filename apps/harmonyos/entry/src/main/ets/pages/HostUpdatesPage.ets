@@ -122,17 +122,9 @@ export struct HostUpdatesPage {
     return notes[langKey] ?? notes['zh'] ?? notes['en'] ?? [];
   }
 
-  private start(action: 'download' | 'restart'): () => void {
+  private update(action: 'download' | 'restart' | UpdateConfirmationAction): () => void {
     const hostId = this.hostId;
-    const send = this.store.updateStart(hostId, action);
-    return (): void => {
-      if (hostId === this.hostId) toastFailure(send(), this.strings.language);
-    };
-  }
-
-  private answer(action: UpdateConfirmationAction): () => void {
-    const hostId = this.hostId;
-    const send = this.store.updateAnswer(hostId, action);
+    const send = this.store.updateAction(hostId, action);
     return (): void => {
       if (hostId === this.hostId) toastFailure(send(), this.strings.language);
     };
@@ -248,14 +240,14 @@ export struct HostUpdatesPage {
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
                           .fontColor('#FFFFFF').backgroundColor(this.palette.control)
                           .enabled(!this.store.hostUpdateBusy(this.hostId))
-                          .onClick(this.answer('whenIdle'));
+                          .onClick(this.update('whenIdle'));
                       }
                       if (this.status()!.confirmation!.choices.includes('now')) {
                         Button(hostAdminStrings(this.strings.language).updateRestartNow)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
                           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                           .enabled(!this.store.hostUpdateBusy(this.hostId))
-                          .onClick(this.answer('now'));
+                          .onClick(this.update('now'));
                       }
                     }.width('100%');
                   }.alignItems(HorizontalAlign.Start).width('100%');
@@ -276,7 +268,7 @@ export struct HostUpdatesPage {
                         .height(42).borderRadius(12).layoutWeight(1).fontSize(scaledFont(14, this.store.textSizeIndex))
                         .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
-                        .onClick(this.start('restart'));
+                        .onClick(this.update('restart'));
                       Button(hostAdminStrings(this.strings.language).updateDismiss)
                         .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
@@ -293,7 +285,7 @@ export struct HostUpdatesPage {
                         .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14.5, this.store.textSizeIndex))
                         .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
-                        .onClick(this.start('download'));
+                        .onClick(this.update('download'));
                     } else {
                       Text(hostAdminStrings(this.strings.language).updateLinkOnly)
                         .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
@@ -307,12 +299,13 @@ export struct HostUpdatesPage {
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 }
 
-                if (updateCanCancel(this.status()!, this.store.deviceIdForHost(this.hostId))) {
+                if (updateCanCancel(this.status()!, this.store.deviceIdForHost(this.hostId)) &&
+                  (this.status()!.confirmation === undefined || this.status()!.confirmation!.choices.includes('cancel'))) {
                   Button(hostAdminStrings(this.strings.language).updateCancel)
                     .width('100%').height(38).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
                     .enabled(!this.store.hostUpdateBusy(this.hostId))
-                    .onClick((): void => toastFailure(this.store.cancelHostUpdate(this.hostId), this.strings.language));
+                    .onClick(this.update('cancel'));
                 }
               }
 

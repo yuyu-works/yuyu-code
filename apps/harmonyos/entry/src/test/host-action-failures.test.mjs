@@ -554,6 +554,49 @@ test('update starts keep the offered version and phase through the first write',
   }
 });
 
+test('update cancellation stays with the displayed timing question', async () => {
+  const mac = await paired(prompt);
+  mac.store.hostDeviceIds.set('h1', 'me');
+  const page = await show(HostUpdatesPage, mac);
+  const old = controls(page).find(c => c.label === copy.updateCancel);
+  const release = holdUpdate(mac);
+  await press(page, copy.updateCancel);
+  statusEvent(mac, { ...prompt, requestId: 'r2', confirmation: { ...prompt.confirmation, requestId: 'r2' } });
+  await release();
+  old.press();
+  await settled();
+  assert.deepEqual(mac.asked, []);
+  await press(page, copy.updateCancel);
+  assert.deepEqual(mac.asked, ['updates.confirm']);
+  assert.deepEqual(mac.answered, [{ requestId: 'r2', action: 'cancel' }]);
+});
+
+test('update cancellation tracks a download or idle wait, allowing progress on the same request', async () => {
+  const waiting = { ...READY, phase: 'waiting_for_idle', requestId: 'r1', initiator: started.initiator,
+    restartWhenIdle: { sessions: 1, terminals: 0 } };
+  for (const type of [HostUpdatesPage, FleetUpdateSheet]) {
+    for (const next of [{ ...started, requestId: 'r2' }, waiting, { ...started, progress: 40 }]) {
+      const mac = await paired(started);
+      mac.store.hostDeviceIds.set('h1', 'me');
+      const page = await show(type, mac);
+      const release = holdUpdate(mac);
+      await press(page, copy.updateCancel);
+      statusEvent(mac, next);
+      await release();
+      assert.deepEqual(mac.asked, next.progress === 40 ? ['updates.cancel'] : []);
+      if (next === waiting) {
+        const old = controls(page).find(c => c.label === copy.updateCancel);
+        statusEvent(mac, { ...waiting, requestId: 'r2' });
+        old.press();
+        await settled();
+        assert.deepEqual(mac.asked, []);
+        await press(page, copy.updateCancel);
+        assert.deepEqual(mac.asked, ['updates.cancel']);
+      }
+    }
+  }
+});
+
 test('update actions share one pending call per computer across both pages', async () => {
   for (const [status, label, method] of [
     [READY, copy.updateRestartToInstall, 'restart'], [AVAILABLE, copy.updateDownloadNow, 'download'],

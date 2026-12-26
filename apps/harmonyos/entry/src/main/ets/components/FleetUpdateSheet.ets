@@ -123,13 +123,8 @@ export struct FleetUpdateSheet {
     });
   }
 
-  private start(id: string, action: 'download' | 'restart'): () => void {
-    const send = this.store.updateStart(id, action);
-    return (): void => { void send().catch((): void => {}); };
-  }
-
-  private answer(id: string, action: UpdateConfirmationAction): () => void {
-    const send = this.store.updateAnswer(id, action);
+  private update(id: string, action: 'download' | 'restart' | UpdateConfirmationAction): () => void {
+    const send = this.store.updateAction(id, action);
     return (): void => { void send().catch((): void => {}); };
   }
 
@@ -210,14 +205,14 @@ export struct FleetUpdateSheet {
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
             .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(14)
             .enabled(!this.store.hostUpdateBusy(item.id))
-            .onClick(this.start(item.id, 'restart'));
+            .onClick(this.update(item.id, 'restart'));
         } else if (item.phase === 'available' || item.phase === 'failed') {
           Button(hostAdminStrings(this.language).updateDownloadNow)
             .height(28).padding({ left: 10, right: 10 })
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(14)
             .enabled(!this.store.hostUpdateBusy(item.id))
-            .onClick(this.start(item.id, 'download'));
+            .onClick(this.update(item.id, 'download'));
         }
       }
       .width('100%');
@@ -243,21 +238,21 @@ export struct FleetUpdateSheet {
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(12)
                 .enabled(!this.store.hostUpdateBusy(item.id))
-                .onClick(this.answer(item.id, 'whenIdle'));
+                .onClick(this.update(item.id, 'whenIdle'));
             }
             if (item.confirmation.choices.includes('now')) {
               Button(hostAdminStrings(this.language).updateRestartNow)
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
                 .enabled(!this.store.hostUpdateBusy(item.id))
-                .onClick(this.answer(item.id, 'now'));
+                .onClick(this.update(item.id, 'now'));
             }
             if (item.confirmation.choices.includes('cancel')) {
               Button(hostAdminStrings(this.language).cancel)
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint).borderRadius(12)
                 .enabled(!this.store.hostUpdateBusy(item.id))
-                .onClick(this.answer(item.id, 'cancel'));
+                .onClick(this.update(item.id, 'cancel'));
             }
           }
         }
@@ -279,7 +274,7 @@ export struct FleetUpdateSheet {
             .fontSize(scaledFont(12, this.textSizeIndex))
             .fontColor(this.palette.dangerStrong)
             .enabled(!this.store.hostUpdateBusy(item.id))
-            .onClick((): void => { void this.store.cancelHostUpdate(item.id).catch((): void => {}); });
+            .onClick(this.update(item.id, 'cancel'));
         }
         .width('100%');
       }

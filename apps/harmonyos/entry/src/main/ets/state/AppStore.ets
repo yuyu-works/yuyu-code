@@ -217,6 +217,7 @@ import {
   directSubagents,
   ElicitationFormValue,
   emptyHostUpdateTracker,
+  updateCanCancel,
   updateTargetVersion,
   FleetHostInput,
   FleetUpdateStrategy,
@@ -15673,23 +15674,25 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (client: HostSessions): LiveSessionRequest => client.wire.updatesConfirm(requestId, action), current);
   }
 
-  async cancelHostUpdate(hostId: string): Promise<void> {
-    const active = this.beginHostUpdate(hostId);
-    if (!active) return;
-    this.fleetInBatchHosts.delete(hostId);
-    this.clearHostUpdateError(hostId);
-    try {
-      const client = this.requireHostClient(hostId);
-      const res = await client.call(client.wire.updatesCancel(), undefined, active, 'noReplay');
-      if (!active()) return;
-      if (res.updateStatus !== undefined) this.applyHostUpdateStatus(hostId, res.updateStatus);
-    } catch (err) {
-      if (!active()) return;
-      this.failHostUpdate(hostId, err as Error, 'request_failed');
-      throw err as Error;
-    } finally {
-      this.endHostUpdate(hostId, active);
-    }
+  updateAction(hostId: string, action: 'download' | 'restart' | UpdateConfirmationAction): () => Promise<void> {
+    if (action === 'download' || action === 'restart') return this.updateStart(hostId, action);
+    const shown = this.hostUpdateTrackersByHost[hostId]?.status;
+    if (action !== 'cancel' || shown?.confirmation) return this.updateAnswer(hostId, action);
+
+    // Download and idle cancellation have no request ID on the wire. Keep progress changes on the same request.
+    const owner = this.updateOwner(hostId);
+    const device = this.deviceIdForHost(hostId);
+    const current = (): boolean => {
+      const latest = this.hostUpdateTrackersByHost[hostId]?.status;
+      return owner() && device === this.deviceIdForHost(hostId) && latest !== undefined &&
+        !latest.confirmation && sameUpdateTarget(shown, latest) && updateCanCancel(latest, device);
+    };
+    return (): Promise<void> => this.runHostUpdate(hostId, { kind: 'cancelling' }, 'request_failed', false,
+      (client: HostSessions): LiveSessionRequest => client.wire.updatesCancel(), current);
+  }
+
+  cancelHostUpdate(hostId: string): Promise<void> {
+    return this.updateAction(hostId, 'cancel')();
   }
 
   async dismissHostUpdate(hostId: string): Promise<void> {
