@@ -1,5 +1,6 @@
 import type { HostSummary, InstalledYuyuPlugin, InspectedPluginPlan } from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostResponseError, isMarketplaceHostOnline } from '../../../../../yuyu_kit/src/main/ets/index';
+import { marketControls } from '../yuyu/YuyuMarketText';
 import { HostCallError } from './HostSessions';
 
 type RemoteSource = 'github' | 'kettu';
@@ -37,6 +38,15 @@ export function pendingTargets(targets: PluginTarget[]): boolean {
 
 export function needsInstallCheck(targets: PluginTarget[]): boolean {
   return targets.some((t: PluginTarget): boolean => t.status === 'unconfirmed');
+}
+
+export function pluginInstallLabel(targets: PluginTarget[], language: string, install: string, installed: string): string {
+  const copy = marketControls(language);
+  if (needsInstallCheck(targets)) return copy.installCheck;
+  if (!targets.length) return install;
+  if (!targets[0].selected) return copy.selectComputer;
+  if (targets[0].status === 'done' && !pendingTargets(targets)) return installed;
+  return targets.some((t: PluginTarget): boolean => t.selected && t.status.length > 0) ? copy.installRetry : install;
 }
 
 /** A single consent, scoped to the computer whose inspection the person saw. */

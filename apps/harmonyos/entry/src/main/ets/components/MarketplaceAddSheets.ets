@@ -34,7 +34,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore } from '../state/AppStore';
-import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets, replacementVersion } from '../state/PluginInstallBatch';
+import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets, pluginInstallLabel, replacementVersion } from '../state/PluginInstallBatch';
 import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -805,10 +805,8 @@ export struct MarketplaceAddGitHubSheet {
       Column({ space: 10 }) {
         if (this.pluginPlan !== null) {
           Button(this.busy ? this.ms().actionInstalling :
-            needsInstallCheck(this.pluginTargets) ? marketControls(this.strings.language).installCheck :
-            this.pluginTargets.some((t: PluginTarget): boolean => t.status.length > 0)
-              ? (pendingTargets(this.pluginTargets) ? marketControls(this.strings.language).installRetry : this.ms().actionInstalled)
-              : this.ms().installSheetPluginInstallCta)
+            pluginInstallLabel(this.pluginTargets, this.strings.language, this.ms().installSheetPluginInstallCta,
+              this.ms().actionInstalled))
             .type(ButtonType.Capsule)
             .width('100%')
             .height(40)

@@ -310,3 +310,28 @@ test('replacement shows the installed version on the chosen computer or omits it
     assert.equal(page.installedVersion, version || '');
   }
 });
+
+test('deselecting a failed replacement asks for a computer and keeps the retry available', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const copy = await import('../main/ets/yuyu/YuyuMarketText.ts');
+  const { MarketplaceInstallSheet } = load('components/MarketplaceInstallSheet.ets', {
+    ...market, ...copy, marketplaceStrings: () => ({ actionInstalled: 'Installed', installSheetPluginInstallCta: 'Install' }),
+  });
+  const { store, batch } = setup('A');
+  store.inspectPluginSource = async () => plan('a', { replaces: 'existing' });
+  const accepted = await batch.prepare();
+  const page = Object.assign(new MarketplaceInstallSheet.struct(), { mode: 'plugin_consent', pluginPlan: accepted, pluginTargets: batch.targets });
+  batch.toggle('A');
+  const install = store.installInspectedPlugin;
+  store.installInspectedPlugin = async () => { throw new Error('failed'); };
+  await batch.submit(accepted);
+  batch.toggle('A');
+  assert.equal(page.primaryButtonLabel(), 'Select a computer');
+  assert.equal(page.canSubmitForm(), false);
+  assert.equal(batch.targets[0].status, 'failed');
+  batch.toggle('A');
+  assert.equal(page.primaryButtonLabel(), copy.marketControls('en').installRetry);
+  store.installInspectedPlugin = install;
+  await batch.submit(accepted);
+  assert.equal(page.primaryButtonLabel(), 'Installed');
+});

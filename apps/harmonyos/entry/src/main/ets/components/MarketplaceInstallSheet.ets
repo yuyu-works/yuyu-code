@@ -43,7 +43,7 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent, LiveAgent } from '../state/LiveSessions';
 import { showAppAlert } from '../state/AppAlert';
 import { MarketWireEvent, McpInstallChange, parseMarketWireEvent } from '../state/McpProtocol';
-import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets } from '../state/PluginInstallBatch';
+import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets, pluginInstallLabel } from '../state/PluginInstallBatch';
 import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -1420,12 +1420,7 @@ export struct MarketplaceInstallSheet {
     if (this.restorePending) return this.ms().discoverRetry;
     if (this.submitting) return this.ms().actionInstalling;
     if (this.mode === 'plugin_consent') {
-      if (needsInstallCheck(this.pluginTargets)) return marketControls(this.lang).installCheck;
-      if (this.pluginTargets.some((t: PluginTarget): boolean => t.status.length > 0)) {
-        return this.pluginTargets.every((t: PluginTarget): boolean => !t.selected || t.status === 'done')
-          ? this.ms().actionInstalled : marketControls(this.lang).installRetry;
-      }
-      return this.ms().installSheetPluginInstallCta;
+      return pluginInstallLabel(this.pluginTargets, this.lang, this.ms().installSheetPluginInstallCta, this.ms().actionInstalled);
     }
     if (this.mode === 'mcp_bundle') {
       return this.ms().installSheetBundleInstallCta.replace('{host}', this.currentHostName());
