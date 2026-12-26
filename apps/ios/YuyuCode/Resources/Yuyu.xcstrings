@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Overview, %lld running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "总览，%lld 个在运行"
+          }
+        }
+      }
+    },
     "Update on your computer.": {
       "extractionState": "manual",
       "localizations": {

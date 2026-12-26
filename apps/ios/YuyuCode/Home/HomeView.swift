@@ -52,7 +52,8 @@ struct HomeView: View {
     .fadesInAfterSwitch()
     .tabTopBar(
       search: companyHome ? .hidden : .app,
-      home: companyHome || !app.hosts.isEmpty || (app.teamInstancesEnabled && !app.teams.all.isEmpty)
+      home: companyHome || !app.hosts.isEmpty || (app.teamInstancesEnabled && !app.teams.all.isEmpty),
+      running: companyHome || app.hosts.isEmpty ? nil : content.runningCount
     )
     .onChange(of: app.hostFilter) { dragging = nil }
     .onAppear {

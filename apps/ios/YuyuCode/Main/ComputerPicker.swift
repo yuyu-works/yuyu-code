@@ -81,6 +81,7 @@ struct ComputerDot: View {
 /// mark, name and state. A tap brings up the drawer with how busy each computer is; a long press
 /// opens a short menu of them.
 struct ComputerScope: View {
+  var compact = false
   @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var textSize
 
@@ -96,7 +97,13 @@ struct ComputerScope: View {
     let server = app.activeInstance.isPrivate ? app.activeInstance.displayTitle : nil
     PopButton(items: menu, primary: { app.pickingComputer = true }) {
       HStack(spacing: 7) {
-        if let team = app.teams.shown {
+        if compact {
+          if let host {
+            HostIcon(host.info, size: 18, relativeTo: .subheadline)
+          } else {
+            Image(icon: server == nil ? .layers : .serverStack).font(Typography.icon(18))
+          }
+        } else if let team = app.teams.shown {
           Image(icon: .users).font(Typography.icon(17)).fixedSize()
           Text(verbatim: team.title).font(nameFont).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
           // It gives way before the team's name does.
@@ -119,13 +126,15 @@ struct ComputerScope: View {
           Image(icon: .layers).font(Typography.icon(18)).fixedSize()
           Text("All").lineLimit(1).fixedSize()
         }
-        Image(icon: .unfoldMore).font(Typography.icon(14)).foregroundStyle(Palette.ink3).fixedSize()
+        if !compact {
+          Image(icon: .unfoldMore).font(Typography.icon(14)).foregroundStyle(Palette.ink3).fixedSize()
+        }
       }
       .font(Typography.scaled(16, .medium, relativeTo: .callout))
       .foregroundStyle(Palette.ink)
-      .padding(.leading, 13)
-      .padding(.trailing, 11)
-      .frame(height: 44)
+      .padding(.leading, compact ? 0 : 13)
+      .padding(.trailing, compact ? 0 : 11)
+      .frame(width: compact ? 44 : nil, height: 44)
       .contentShape(Capsule())
       .yuyuGlass(in: Capsule(), interactive: true)
     }
@@ -808,7 +817,7 @@ enum HomeViewMenu {
     let waiting = app.requests.items(in: app).count + app.teams.waiting.count
     items.append(
       .row(
-        String(localized: "Inbox"), icon: .overview,
+        String(localized: "Overview"), icon: .overview,
         value: waiting > 0 ? String(localized: "\(waiting) need you") : nil,
         warm: waiting > 0
       ) {
