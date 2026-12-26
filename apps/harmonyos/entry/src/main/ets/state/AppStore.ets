@@ -754,6 +754,7 @@ import type {
   ReadAheadClock, ReadAheadRequestHandle, ThreadReadAheadLimits, ThreadReadAheadNetwork, ThreadReadAheadSource,
 } from './ThreadReadAhead';
 import {
+  APPEARANCE_KEY_CACHE_DROP_NOTICE, APPEARANCE_KEY_CACHE_EXPIRY_NOTICE,
   APPEARANCE_KEY_DEVICE_NAME, APPEARANCE_KEY_HOME_BOT_ORDER, APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT,
   APPEARANCE_KEY_HOST_FILTER, APPEARANCE_KEY_LANGUAGE,
   APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, APPEARANCE_KEY_REDUCE_MOTION, APPEARANCE_KEY_RETURN_TO_SEND,
@@ -1073,6 +1074,10 @@ export class AppStore implements BotGrantLabelStore {
   reduceMotion: boolean = false;
   planLimitDisplayMode: PlanLimitDisplayMode = 'used';
   returnToSend: boolean = false;
+  cacheExpiryNotice: boolean = true;
+  cacheDropNotice: boolean = false;
+  savingCacheExpiry: boolean = false;
+  savingCacheDrop: boolean = false;
   runningSendMode: RunningSendMode = 'queue';
   relayUrl: string = RELAY_URL;
 
@@ -1947,6 +1952,7 @@ export class AppStore implements BotGrantLabelStore {
     this.reduceMotion = prefs.reduceMotion;
     this.planLimitDisplayMode = resolvePlanLimitDisplayMode(prefs.planLimitDisplayMode);
     this.returnToSend = prefs.returnToSend;
+    this.restoreCacheNotices(prefs.cacheExpiryNotice, prefs.cacheDropNotice);
     this.runningSendMode = resolveRunningSendMode(prefs.runningSendMode);
     this.chosenDeviceName = loadPersistedDeviceName(this.deviceNameStorage(), this.defaultDeviceName());
     this.loadStarRecord();
@@ -4167,6 +4173,33 @@ export class AppStore implements BotGrantLabelStore {
   setPlanLimitDisplayMode(mode: PlanLimitDisplayMode): void {
     this.planLimitDisplayMode = mode;
     writeAppearancePref(APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, mode);
+  }
+
+  // Publish only confirmed preferences to composers already open behind settings.
+  private restoreCacheNotices(expiry: boolean, drop: boolean): void {
+    this.cacheExpiryNotice = expiry;
+    this.cacheDropNotice = drop;
+    AppStorage.setOrCreate<boolean>(APPEARANCE_KEY_CACHE_EXPIRY_NOTICE, expiry);
+    AppStorage.setOrCreate<boolean>(APPEARANCE_KEY_CACHE_DROP_NOTICE, drop);
+  }
+
+  async setCacheNotice(kind: 'expiry' | 'drop', on: boolean): Promise<void> {
+    const expiry = kind === 'expiry';
+    if (expiry ? this.savingCacheExpiry : this.savingCacheDrop) return;
+    if ((expiry ? this.cacheExpiryNotice : this.cacheDropNotice) === on) return;
+    if (expiry) this.savingCacheExpiry = true;
+    else this.savingCacheDrop = true;
+    try {
+      const key = expiry ? APPEARANCE_KEY_CACHE_EXPIRY_NOTICE : APPEARANCE_KEY_CACHE_DROP_NOTICE;
+      if (!await saveAppearancePref(key, on)) {
+        throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
+          '未能保存缓存提醒设置。' : 'Could not save cache reminder settings.');
+      }
+      this.restoreCacheNotices(expiry ? on : this.cacheExpiryNotice, expiry ? this.cacheDropNotice : on);
+    } finally {
+      if (expiry) this.savingCacheExpiry = false;
+      else this.savingCacheDrop = false;
+    }
   }
 
   setReturnToSend(on: boolean): void {

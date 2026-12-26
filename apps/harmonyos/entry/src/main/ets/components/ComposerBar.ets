@@ -77,6 +77,7 @@ import {
   formatCacheCountdown,
   resolvePromptCacheSnapshot,
 } from '../state/PromptCacheModel';
+import { APPEARANCE_KEY_CACHE_DROP_NOTICE, APPEARANCE_KEY_CACHE_EXPIRY_NOTICE } from '../state/AppearancePrefs';
 import type { CacheExpiryPhase, PromptCacheSnapshot } from '../state/PromptCacheModel';
 import { formattedPlanPercent } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
@@ -231,8 +232,11 @@ export struct ComposerBar {
   @State submitting: boolean = false;
   @State editorFocused: boolean = false;
   @State suggestionRevision: number = 0;
+  @StorageProp(APPEARANCE_KEY_CACHE_EXPIRY_NOTICE) cacheExpiryNotice: boolean = true;
+  @StorageProp(APPEARANCE_KEY_CACHE_DROP_NOTICE) cacheDropNotice: boolean = false;
+  @State dismissedDrop: string = '';
   @State cacheNow: number = Date.now();
-  @State dismissedCacheExpiry: number = -1;
+  @State dismissedCacheExpiry: string = '';
   @State activeMentionQuery: MentionQuery | null = null;
   @State private pendingRev: number = 0;
 
@@ -338,7 +342,6 @@ export struct ComposerBar {
       this.suggestionState.reset();
       this.pending.reset();
       this.activeMentionQuery = null;
-      this.dismissedCacheExpiry = -1;
       this.summarizeBeforeColdSend = false;
     }
   }
@@ -598,7 +601,47 @@ export struct ComposerBar {
     const expiry = snap.expiry;
     if (expiry === null || expiry.expiresAt === null) return false;
     if (cachePhase(expiry, this.cacheNow) !== 'expired') return false;
-    return this.dismissedCacheExpiry !== expiry.expiresAt;
+    return this.cacheExpiryNotice && this.session.id === this.thread.sessionId &&
+      this.dismissedCacheExpiry !== this.session.id + ':' + expiry.lastRequestAt;
+  }
+
+  private cacheNotice(): 'ending' | 'expired' | 'drop' | null {
+    if ((!this.cacheExpiryNotice && !this.cacheDropNotice) || this.session.id !== this.thread.sessionId) return null;
+    const snap = this.cacheSnapshot();
+    const expiry = snap.expiry;
+    if (this.cacheExpiryNotice && expiry !== null &&
+      this.dismissedCacheExpiry !== this.session.id + ':' + expiry.lastRequestAt) {
+      const phase = cachePhase(expiry, this.cacheNow);
+      if (phase === 'expired' && this.shouldShowExpiredCachePop()) return 'expired';
+      if (phase === 'ending' && this.hasContent()) return 'ending';
+    }
+    if (this.cacheDropNotice && snap.drop !== null && snap.drop.at > 0 &&
+      this.dismissedDrop !== this.session.id + ':' + snap.drop.at) return 'drop';
+    return null;
+  }
+
+  private dismissCacheNotice(): void {
+    const notice = this.cacheNotice();
+    const snap = this.cacheSnapshot();
+    if (notice === 'drop' && snap.drop !== null) {
+      this.dismissedDrop = this.session.id + ':' + snap.drop.at;
+    } else if ((notice === 'ending' || notice === 'expired') && snap.expiry !== null) {
+      this.dismissedCacheExpiry = this.session.id + ':' + snap.expiry.lastRequestAt;
+      this.summarizeBeforeColdSend = false;
+    }
+  }
+
+  private cacheNoticeText(): string {
+    const zh = this.strings.language === 'zh-CN';
+    if (this.cacheNotice() === 'ending') {
+      const remaining = this.cacheCountdownText();
+      return zh ? `提示词缓存即将到期，剩余 ${remaining}` : `Prompt cache expires in ${remaining}`;
+    }
+    const drop = this.cacheSnapshot().drop;
+    if (drop === null) return '';
+    const before = Math.min(100, Math.max(0, Math.round(drop.baselineShare * 100)));
+    const after = Math.min(100, Math.max(0, Math.round(drop.currentShare * 100)));
+    return zh ? `缓存命中率从 ${before}% 降至 ${after}%` : `Cache hit rate dropped from ${before}% to ${after}%`;
   }
 
   // MARK: Paste & Submission
@@ -970,6 +1013,29 @@ export struct ComposerBar {
   }
 
   @Builder
+  private CloseCacheNotice() {
+    Stack() {
+      YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+    }
+    .width(32).height(32)
+    .accessibilityText(this.strings.language === 'zh-CN' ? '关闭本次提醒' : 'Dismiss this notice')
+    .onClick((): void => this.dismissCacheNotice());
+  }
+
+  @Builder
+  private CacheInfoPop() {
+    Row({ space: 10 }) {
+      YuyuIcon({ icon: this.cacheNotice() === 'ending' ? 'timer' : 'info', iconSize: 15, tint: this.palette.warning });
+      Text(this.cacheNoticeText())
+        .layoutWeight(1).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink);
+      this.CloseCacheNotice();
+    }
+    .width('100%').padding({ left: 12, right: 6, top: 4, bottom: 4 })
+    .borderRadius(14).backgroundColor(this.palette.warningTint)
+    .border({ width: 0.5, color: this.palette.line });
+  }
+
+  @Builder
   private CacheExpiredPop() {
     Column({ space: 7 }) {
       Row({ space: 10 }) {
@@ -989,16 +1055,7 @@ export struct ComposerBar {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
-        Stack() {
-          YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
-        }
-        .width(24)
-        .height(24)
-        .onClick((): void => {
-          const exp = this.cacheSnapshot().expiry?.expiresAt;
-          if (exp !== undefined && exp !== null) this.dismissedCacheExpiry = exp;
-          this.summarizeBeforeColdSend = false;
-        });
+        this.CloseCacheNotice();
       }
       .width('100%')
       .alignItems(VerticalAlign.Top);
@@ -1168,6 +1225,12 @@ export struct ComposerBar {
       if (this.shouldShowExpiredCachePop()) {
         Column() {
           this.CacheExpiredPop();
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, bottom: 6 });
+      } else if (this.cacheNotice() !== null) {
+        Column() {
+          this.CacheInfoPop();
         }
         .width('100%')
         .padding({ left: 10, right: 10, bottom: 6 });

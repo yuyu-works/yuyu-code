@@ -15,6 +15,8 @@ export const APPEARANCE_KEY_REDUCE_MOTION: string = 'reduceMotion';
 export const APPEARANCE_KEY_HOME_FOLDS: string = 'homeFolds';
 export const APPEARANCE_KEY_PLAN_LIMIT_DISPLAY: string = 'planLimitDisplayMode';
 export const APPEARANCE_KEY_RETURN_TO_SEND: string = 'returnToSend';
+export const APPEARANCE_KEY_CACHE_EXPIRY_NOTICE: string = 'cacheExpiryNotice';
+export const APPEARANCE_KEY_CACHE_DROP_NOTICE: string = 'cacheDropNotice';
 export const APPEARANCE_KEY_RUNNING_SEND_MODE: string = 'runningSendMode';
 export const APPEARANCE_KEY_STAR_RECORD: string = 'githubStar';
 export const APPEARANCE_KEY_HOST_FILTER: string = 'hostFilter';
@@ -46,6 +48,8 @@ export interface AppearancePreferences {
   reduceMotion: boolean;
   planLimitDisplayMode: string;
   returnToSend: boolean;
+  cacheExpiryNotice: boolean;
+  cacheDropNotice: boolean;
   runningSendMode: string;
 }
 
@@ -57,6 +61,8 @@ const DEFAULT_PREFS: AppearancePreferences = {
   reduceMotion: false,
   planLimitDisplayMode: 'used',
   returnToSend: false,
+  cacheExpiryNotice: true,
+  cacheDropNotice: false,
   runningSendMode: 'queue',
 };
 
@@ -82,6 +88,8 @@ export function loadAppearancePrefs(): AppearancePreferences {
     reduceMotion: readBoolean(APPEARANCE_KEY_REDUCE_MOTION, DEFAULT_PREFS.reduceMotion),
     planLimitDisplayMode: readString(APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, DEFAULT_PREFS.planLimitDisplayMode),
     returnToSend: readBoolean(APPEARANCE_KEY_RETURN_TO_SEND, DEFAULT_PREFS.returnToSend),
+    cacheExpiryNotice: readBoolean(APPEARANCE_KEY_CACHE_EXPIRY_NOTICE, DEFAULT_PREFS.cacheExpiryNotice),
+    cacheDropNotice: readBoolean(APPEARANCE_KEY_CACHE_DROP_NOTICE, DEFAULT_PREFS.cacheDropNotice),
     runningSendMode: readString(APPEARANCE_KEY_RUNNING_SEND_MODE, DEFAULT_PREFS.runningSendMode),
   };
 }
