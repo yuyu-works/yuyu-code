@@ -180,6 +180,26 @@ function valueOf(pick: StepPick | null): string | null {
   return JSON.stringify({ agentId, model, effort, fast, serviceTier })
 }
 
+function choiceNames(
+  pick: StepPick,
+  agents: WorkflowAgent[],
+  deps: WorkflowStepsDeps,
+  includeProvider = false,
+) {
+  const agent = agents.find((a) => a.id === pick.agentId)
+  const names = deps.choiceNames?.(pick, includeProvider)
+  const listed = agent?.models?.find((m) => m.value === pick.model)?.name
+  const model = names?.model && names.model !== pick.model ? names.model : listed
+  return {
+    agent: agent?.name || pick.agentId,
+    model:
+      (includeProvider ? model : model?.split('/').at(-1)) ||
+      pick.model ||
+      tSettings('agentSettings.workflow.defaultModel'),
+    effort: names?.effort,
+  }
+}
+
 // Use the workflow page's short model name and the user's translated effort levels.
 function choiceText(
   pick: StepPick | null,
@@ -189,13 +209,10 @@ function choiceText(
   includeProvider: boolean,
 ): string {
   if (!pick) return tSettings('agentSettings.workflow.auto')
-  const agent = agents.find((a) => a.id === pick.agentId)
-  const names = deps.choiceNames?.(pick, includeProvider)
-  const listed = agent?.models?.find((m) => m.value === pick.model)?.name
-  const model = names?.model && names.model !== pick.model ? names.model : listed
+  const names = choiceNames(pick, agents, deps, includeProvider)
   let effort = tSettings('agentSettings.workflow.defaultEffort')
   if (pick.effort !== null) {
-    const name = names?.effort?.replace(/^thinking\s*:\s*/i, '')
+    const name = names.effort?.replace(/^thinking\s*:\s*/i, '')
     const level = namedEffortLevel(pick.effort) ?? namedEffortLevel(name)
     const controls = (currentLocale() === 'zh-CN' ? zhComposer : enComposer).controls
     if (level && translated) effort = controls.effortLevels[level]
@@ -203,13 +220,7 @@ function choiceText(
     else if (/^default$/i.test(pick.effort)) effort = controls.effortDefault
     else effort = formatEffortLabel(pick.effort) ?? pick.effort
   }
-  return [
-    agent?.name || pick.agentId,
-    (includeProvider ? model : model?.split('/').at(-1)) ||
-      pick.model ||
-      tSettings('agentSettings.workflow.defaultModel'),
-    effort,
-  ].join(' · ')
+  return [names.agent, names.model, effort].join(' · ')
 }
 
 function writePin(entry: WorkflowEntry, id: string, pick: StepPick | null): void {
@@ -246,7 +257,8 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
   const entries = await Promise.all(ids.map(async (id) => (await library.read(id)).entry))
   const translated = currentLocale() !== 'en' && ((await deps.translateEffort?.()) ?? true)
   const agents = deps.agents()
-  const text = (pick: StepPick | null, includeProvider = false) =>
+  const shortModel = (pick: StepPick | null) => pick && choiceNames(pick, agents, deps).model
+  const text = (pick: StepPick | null, includeProvider: boolean) =>
     choiceText(pick, agents, deps, translated, includeProvider)
   const provider = (pick: StepPick | null) =>
     decodeProviderModelChoice(pick?.model ?? '')?.providerId
@@ -268,10 +280,10 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
         continue
       }
       const before = entry.pins[stepId] ?? null
-      const from = text(before)
-      const to = text(pick)
-      const expand = provider(before) !== provider(pick) || from === to
-      const choice = expand ? text(pick, true) : to
+      const expand =
+        provider(before) !== provider(pick) ||
+        (before?.model !== pick?.model && shortModel(before) === shortModel(pick))
+      const choice = text(pick, expand)
       changePin(entry, step, pick, agents, deps.selfHost(), choice)
       const after = entry.pins[stepId] ?? null
       const fromHash = pinHash(before)
@@ -287,7 +299,7 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
         workflowStep: { workflowId, stepId, hash: entry.hash, fromHash, toHash },
         place: workflowText(workflow, currentLocale()).name,
         name: duplicate ? stepPrefixOf(workflow, stepId, currentLocale()) : name,
-        from: { value: valueOf(before), text: expand ? text(before, true) : from },
+        from: { value: valueOf(before), text: text(before, expand) },
         to: { value: valueOf(after), text: choice },
         section: 'workflows',
         item: null,

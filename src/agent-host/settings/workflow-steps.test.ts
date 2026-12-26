@@ -321,6 +321,34 @@ it('shows both providers when switching between identically named models', async
   expect(row?.to.text).toContain('Provider B')
 })
 
+it('shows colliding model names in full even when effort changes, but keeps effort-only edits short', async () => {
+  const h = await setup()
+  const models = [{ id: 'alpha/Pro' }, { id: 'beta/Pro' }]
+  const providers = [{ id: 'a', name: 'Provider A', models }]
+  const model = (id: string) => encodeProviderModelChoice('a', id)
+  h.agent.models = models.map(({ id }) => ({
+    value: model(id),
+    name: id,
+    note: null,
+    efforts: ['low', 'high'],
+  }))
+  if (!h.deps.workflowSteps) throw new Error('Missing workflow library')
+  h.deps.workflowSteps.choiceNames = (pick, includeProvider) =>
+    formatModelAndEffortLabels({ ...pick, providers, includeProvider })
+  const original = { ...saved, model: model('alpha/Pro'), effort: 'low' }
+  await h.library.setPin('one', 'web', original)
+  await h.library.setPin('one', 'api', original)
+  await h.run(
+    { ...web, pin: { ...pin, model: model('beta/Pro') } },
+    { ...api, pin: { ...pin, model: model('alpha/Pro') } },
+  )
+  const [switched, effortOnly] = h.cards[0] ?? []
+  expect(effortOnly?.from.text).toBe('Codex · Pro · Low')
+  expect(effortOnly?.to.text).toBe('Codex · Pro · High')
+  expect(switched?.from.text).toBe('Codex · Provider A · alpha/Pro · Low')
+  expect(switched?.to.text).toBe('Codex · Provider A · beta/Pro · High')
+})
+
 it('distinguishes repeated workflow and step names across the entire card', async () => {
   const h = await setup(yaml.replace('name: Backend', 'name: Frontend'))
   await h.run(web, api, { ...web, workflow_id: 'two' }, { ...api, workflow_id: 'two' })
