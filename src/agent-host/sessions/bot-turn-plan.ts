@@ -9,7 +9,8 @@ import type { ModeRank } from '@shared/permission-modes'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
 import type { AgentId, ConfigOption, FromSession } from '@shared/thread'
 import { t } from '../i18n'
-import { ownModeOf } from './bot-levels'
+import { canSend } from './agent-tasks'
+import { nextModeOf, ownModeOf } from './bot-levels'
 import type { Live } from './live'
 
 /** As the session is, or in `mode` with Kettu answering inside `scope`. */
@@ -87,4 +88,96 @@ export function retryBotMode(live: Live, id: string, firstMs: number, retry: () 
     description: t('notice.botModeRetry.description'),
     descriptionTemplate: template('notice.botModeRetry.description'),
   }
+}
+
+export function cancelInterSessionTimer(live: Live): void {
+  delete live.botModeRetry
+  if (live.interSessionTimer) {
+    clearTimeout(live.interSessionTimer)
+    live.interSessionTimer = null
+  }
+}
+
+/** A Bot retry can reattach on demand. Its delay alone need not keep the agent alive. */
+export function holdsForInterSession(live: Live): boolean {
+  return (
+    live.deliveringInterSession || (live.interSessionTimer !== null && !waitingForBotMode(live))
+  )
+}
+
+export function resetBotModeRetry(live: Live, optionId?: string): boolean {
+  if (
+    optionId !== undefined &&
+    !live.thread.session.config.some((item) => item.id === optionId && item.category === 'mode')
+  ) {
+    return false
+  }
+  if (!live.botModeRetry) return false
+  cancelInterSessionTimer(live)
+  return true
+}
+
+interface BotTurnHost {
+  setMode(optionId: string, mode: string): Promise<void>
+  log(message: string): void
+  current(): boolean
+  changing(): boolean
+  busy(): boolean
+  requeue(): void
+  retry(): void
+  resume(): void
+  start(): void
+}
+
+/** Check the actual mode and start the turn in the same tick, before another setting can take over. */
+export async function prepareBotTurn(
+  live: Live,
+  plan: Extract<BotTurnPlan, { mode: string }>,
+  host: BotTurnHost,
+): Promise<void> {
+  const option = live.thread.session.config.find((candidate) => candidate.id === plan.optionId)
+  const userValue = ownModeOf(live)
+  const lent = live.record.botTurnRestore !== undefined || nextModeOf(live) !== null
+  live.deliveringInterSession = true
+  let ok = userValue !== null
+  try {
+    // A put-back still on its way is serialized before this, so it is set again after it.
+    if (ok && (option?.value !== plan.mode || lent)) {
+      await host.setMode(plan.optionId, plan.mode)
+    }
+  } catch (error) {
+    ok = false
+    host.log(`Could not lower session ${live.id} for a Bot's message: ${(error as Error).message}`)
+  } finally {
+    live.deliveringInterSession = false
+  }
+  if (!host.current() || live.closing || live.removing) return
+  const current = live.thread.session.config.find(({ id }) => id === plan.optionId)
+  const lowered =
+    ok && current?.value === plan.mode && (nextModeOf(live) ?? plan.mode) === plan.mode
+  if (lowered) {
+    delete live.botModeRetry
+    if (userValue !== null && userValue !== plan.mode) {
+      live.record.botTurnRestore = {
+        optionId: plan.optionId,
+        value: userValue,
+        applied: plan.mode,
+      }
+    }
+  }
+  // Replan after an overlapping choice, keeping the restore mark in case that choice fails.
+  const changing = host.changing()
+  if (!lowered || changing || !canSend(live.thread.session.status) || host.busy()) {
+    // Something else took the session first; the message waits for its next idle moment.
+    host.requeue()
+    if (!lowered && !changing) host.retry()
+    else host.resume()
+    return
+  }
+  live.routineScope = plan.scope
+  live.botTurn = true
+  live.used = true
+  live.userTurn = false
+  live.channelTurn = false
+  host.start()
 }

@@ -1150,10 +1150,14 @@ import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sess
 import { LibraryChanges } from './sessions/library-changes'
 import { botSessionAbove, missingToolsNote } from './sessions/session-tool-sets'
 import { SideQuestions } from './sessions/side-questions'
-import { BotLevels, nextModeOf, ownModeOf } from './sessions/bot-levels'
+import { BotLevels } from './sessions/bot-levels'
 import {
+  cancelInterSessionTimer,
   droppedNotice,
+  holdsForInterSession,
   planBotTurn,
+  prepareBotTurn,
+  resetBotModeRetry,
   retryBotMode,
   waitingForBotMode,
   type BotTurnPlan,
@@ -4217,14 +4221,6 @@ export class SessionManager {
     if (live?.deliveringInterSession) return false
     if (record.lastTurn?.reason === 'failed' || record.lastTurn?.reason === 'limit') return true
     return live?.thread.session.error != null
-  }
-
-  private cancelInterSessionTimer(live: Live): void {
-    delete live.botModeRetry
-    if (live.interSessionTimer) {
-      clearTimeout(live.interSessionTimer)
-      live.interSessionTimer = null
-    }
   }
 
   /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
@@ -14040,7 +14036,7 @@ export class SessionManager {
     if (live.contextTimer) clearTimeout(live.contextTimer)
     this.contextRuns.delete(live.id)
     if (live.listedTitleTimer) clearTimeout(live.listedTitleTimer)
-    this.cancelInterSessionTimer(live)
+    cancelInterSessionTimer(live)
     if (live.proactiveCompact) this.cancelProactiveCompact(live)
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
     if (live.turn) {
@@ -23543,12 +23539,7 @@ export class SessionManager {
     if (live.opening || live.attaching) return 'attach'
     if (live.detaching) return 'detach'
     if (live.restart) return 'restart'
-    // A Bot retry can reattach on demand. Its delay alone need not keep the agent alive.
-    if (
-      live.deliveringInterSession ||
-      (live.interSessionTimer !== null && !waitingForBotMode(live))
-    )
-      return 'inter-session'
+    if (holdsForInterSession(live)) return 'inter-session'
     if (live.rewinding || this.historyEdits.has(live.id)) return 'rewind'
     if (live.handoff) return 'handoff'
     if (live.switchingBranch || this.branchSwitches.has(live.id)) return 'branch'
@@ -36947,7 +36938,7 @@ export class SessionManager {
     }
     this.logCancelCompleted(live, turn, 'failed')
     this.pauseQueue(live)
-    this.cancelInterSessionTimer(live)
+    cancelInterSessionTimer(live)
     if (authRequired) {
       this.clearPendingConfig(live)
     } else {
@@ -37089,7 +37080,7 @@ export class SessionManager {
       })
       this.logCancelCompleted(live, turn, 'failed')
       this.pauseQueue(live)
-      this.cancelInterSessionTimer(live)
+      cancelInterSessionTimer(live)
       this.applyPendingSwitchAfterTurn(live)
       this.persist(live)
       this.touch(live.id)
@@ -37172,7 +37163,7 @@ export class SessionManager {
       ...(pendingRewound ? { rewound: pendingRewound } : {}),
     })
     this.pauseQueue(live)
-    this.cancelInterSessionTimer(live)
+    cancelInterSessionTimer(live)
     const failure = this.failStart(live, error, {
       action: 'prompt',
       content: turn.content,
@@ -41172,17 +41163,7 @@ export class SessionManager {
     )
     this.noteModeChosen(sessionId, optionId)
     const live = this.live.get(sessionId)
-    if (
-      live?.thread.session.config.some((item) => item.id === optionId && item.category === 'mode')
-    ) {
-      this.retryAfterModeChoice(live)
-    }
-  }
-
-  private retryAfterModeChoice(live: Live): void {
-    if (!live.botModeRetry) return
-    this.cancelInterSessionTimer(live)
-    this.maybeResumeInterSessionDelivery(live)
+    if (live && resetBotModeRetry(live, optionId)) this.maybeResumeInterSessionDelivery(live)
   }
 
   /** Remembers that the user picked an unranked session's mode, which its start policy yields to. */
@@ -44270,7 +44251,7 @@ export class SessionManager {
       this.syncPendingInterSessionView(target)
       const retry = target.botModeRetry
       if (!nextPending.length || (retry && !nextPending.some((item) => item.id === retry.id))) {
-        this.cancelInterSessionTimer(target)
+        cancelInterSessionTimer(target)
         if (nextPending.length) this.maybeResumeInterSessionDelivery(target)
       }
     }
@@ -45306,7 +45287,18 @@ export class SessionManager {
     if (plan && plan.mode !== null) {
       live.deliveringInterSession = true
       this.persist(live)
-      void this.startBotTurn(live, batch[0]!, plan)
+      const item = batch[0]!
+      void prepareBotTurn(live, plan, {
+        setMode: (id, mode) => this.setConfigOptionInternal(live.id, id, mode, { remember: false }),
+        log: (message) => this.deps.diagnostics.log('warn', message),
+        current: () => this.live.get(live.id) === live,
+        changing: () => this.changing(live) !== null,
+        busy: () => this.hasActiveTransition(live) || this.isTeardownPending(live.id),
+        requeue: () => this.enqueueInterSession(live, item, true),
+        retry: () => this.retryBotTurn(live, item),
+        resume: () => this.maybeResumeInterSessionDelivery(live),
+        start: () => this.startBotTurn(live, item),
+      })
       return true
     }
     live.used = true
@@ -46030,76 +46022,19 @@ export class SessionManager {
     return planBotTurn(live, level, outside, (id, config) => this.starterRankFromConfig(id, config))
   }
 
-  /** Starts a Bot's queued message once its narrower mode is set; puts it back on a failure. */
-  private async startBotTurn(
-    live: Live,
-    item: QueuedPrompt,
-    plan: { optionId: string; mode: string; scope: PermissionScope | null },
-  ): Promise<void> {
-    const option = live.thread.session.config.find((candidate) => candidate.id === plan.optionId)
-    const userValue = ownModeOf(live)
-    const lent = live.record.botTurnRestore !== undefined || nextModeOf(live) !== null
-    live.deliveringInterSession = true
-    let ok = userValue !== null
-    try {
-      // A put-back still on its way is serialized before this, so it is set again after it.
-      if (ok && (option?.value !== plan.mode || lent)) {
-        await this.setConfigOptionInternal(live.id, plan.optionId, plan.mode, { remember: false })
-      }
-    } catch (error) {
-      ok = false
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not lower session ${live.id} for a Bot's message: ${(error as Error).message}`,
-      )
-    } finally {
-      live.deliveringInterSession = false
-    }
-    if (this.live.get(live.id) !== live || live.closing || live.removing) return
-    const current = live.thread.session.config.find(({ id }) => id === plan.optionId)
-    const lowered =
-      ok && current?.value === plan.mode && (nextModeOf(live) ?? plan.mode) === plan.mode
-    if (lowered) {
-      delete live.botModeRetry
-      if (userValue !== null && userValue !== plan.mode) {
-        live.record.botTurnRestore = {
-          optionId: plan.optionId,
-          value: userValue,
-          applied: plan.mode,
-        }
-      }
-    }
-    // Replan after an overlapping choice, keeping the restore mark in case that choice fails.
-    const changing = this.changing(live) !== null
-    if (
-      !lowered ||
-      changing ||
-      !canSend(live.thread.session.status) ||
-      this.hasActiveTransition(live) ||
-      this.isTeardownPending(live.id)
-    ) {
-      // Something else took the session first; the message waits for its next idle moment.
-      this.enqueueInterSession(live, item, true)
-      if (!lowered && !changing) {
-        if (this.stopped) return
-        const notice = retryBotMode(live, item.id, this.timings.botModeRetryMs, () => {
-          void this.flushInterSession(live)
-        })
-        if (notice) void this.addBotNotice(live.id, notice)
-        void this.restoreBotMode(live)
-        // The user's own queue is not held up by a Bot's message that could not start.
-        if (canSend(live.thread.session.status)) this.drainQueue(live)
-        this.refreshRelease(live)
-        return
-      }
-      this.maybeResumeInterSessionDelivery(live)
-      return
-    }
-    live.routineScope = plan.scope
-    live.botTurn = true
-    live.used = true
-    live.userTurn = false
-    live.channelTurn = false
+  private retryBotTurn(live: Live, item: QueuedPrompt): void {
+    if (this.stopped) return
+    const notice = retryBotMode(live, item.id, this.timings.botModeRetryMs, () => {
+      void this.flushInterSession(live)
+    })
+    if (notice) void this.addBotNotice(live.id, notice)
+    void this.restoreBotMode(live)
+    // The user's own queue is not held up by a Bot's message that could not start.
+    if (canSend(live.thread.session.status)) this.drainQueue(live)
+    this.refreshRelease(live)
+  }
+
+  private startBotTurn(live: Live, item: QueuedPrompt): void {
     const prompt = { ...item, own: false }
     this.noteTurnOrigin(live, [prompt])
     const now = this.now()
@@ -46482,18 +46417,9 @@ export class SessionManager {
             await this.setConfigOptionInternal(sessionId, option.id, value, { remember: false })
             switched = true
           }
-          // A mode explicitly chosen for the session also counts when the Bot left it there.
-          if (option.category !== 'mode') continue
-          const current = live.thread.session.config.find(({ id }) => id === option.id)
-          if ((nextModeOf(live) ?? current?.value) !== value) continue
-          choseMode = true
-          if (restore && live.record.botTurnRestore === restore) {
-            delete live.record.botTurnRestore
-            this.showNextMode(live, option.id, null)
-            this.persist(live)
-          }
+          if (this.outsideTurns.confirmModeChoice(live, option, value, restore)) choseMode = true
         }
-        if (choseMode) this.retryAfterModeChoice(live)
+        if (choseMode && resetBotModeRetry(live)) this.maybeResumeInterSessionDelivery(live)
         if (switched) {
           live.errorSeen = true
           if (this.clearUnseenError(live.id, live.record)) this.touch(live.id)
@@ -46780,7 +46706,7 @@ export class SessionManager {
     live.sendNext = null
     live.sendNextInterSession = false
     live.heldFirst = null
-    this.cancelInterSessionTimer(live)
+    cancelInterSessionTimer(live)
     if (interCount > 0) {
       live.pendingInterSession = []
       this.syncPendingInterSessionView(live)
@@ -50442,7 +50368,7 @@ export class SessionManager {
         clearTimeout(live.listedTitleTimer)
         live.listedTitleTimer = null
       }
-      this.cancelInterSessionTimer(live)
+      cancelInterSessionTimer(live)
       if (live.prepared?.idleTimer) {
         clearTimeout(live.prepared.idleTimer)
         live.prepared.idleTimer = null

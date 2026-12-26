@@ -658,6 +658,24 @@ export class OutsideTurns {
     this.host.showNextMode(live, optionId, live.record.botTurnRestore?.value ?? null)
   }
 
+  /** A mode explicitly chosen for the session also counts when the Bot left it there. */
+  confirmModeChoice(
+    live: Live,
+    option: ConfigOption,
+    value: ConfigOption['value'],
+    restore: BotTurnRestore | undefined,
+  ): boolean {
+    if (option.category !== 'mode') return false
+    const current = live.thread.session.config.find(({ id }) => id === option.id)
+    if ((nextModeOf(live) ?? current?.value) !== value) return false
+    if (restore && live.record.botTurnRestore === restore) {
+      delete live.record.botTurnRestore
+      this.host.showNextMode(live, option.id, null)
+      this.host.persist(live)
+    }
+    return true
+  }
+
   /**
    * The owner picked `mode` while someone else's turn runs: it is for what they write themselves,
    * so neither the agent nor what that turn waits for hears of it before. True when it was kept.
