@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
@@ -15,7 +16,11 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import { harnessOf, type HarnessId } from '@shared/agents'
+import { hostKnownSince, SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
+import { scopeOfLevel } from '@shared/bot-grants'
 import { hostReachable, unreachableText } from '@shared/host-reach'
+import { writeFileAtomic } from '../storage'
 import { HostError, invalidParams, notFound } from '../errors'
 import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t, tYuyu } from '../i18n'
@@ -36,7 +41,44 @@ import { mebibytes } from './chat-text'
 import { blankMainChat, withReturnedChats } from './moved-chats'
 import type { BotGroups } from './bot-groups'
 import type { RequestLedger } from './request-ledger'
+import { OLDER_REQUESTS } from './request-store'
 import type { BotTargets } from './bot-targets'
+
+// Earlier versions leave out work of an agent whose id they cannot parse, even if the
+// Bot itself moves successfully. A disabled agent can still have readable history.
+const READS_AGENT_SINCE: Partial<Record<HarnessId, string>> = {
+  kiro: '0.2.1',
+  trae: '0.2.1',
+  deveco: '0.2.5',
+  openclaw: '0.2.5',
+  doubao: '0.2.7',
+  plugin: SINCE_KETTU_0_1_107,
+}
+
+/** The destination has no copy of the missing parents to check the origin against. */
+function restrictDescendants(requests: Map<string, BotRequest>, omitted: string[]): void {
+  const children = new Map<string, BotRequest[]>()
+  for (const request of requests.values()) {
+    const parent = request.parentRequestId
+    if (!parent) continue
+    const list = children.get(parent) ?? []
+    list.push(request)
+    children.set(parent, list)
+  }
+  const pending = new Set(omitted)
+  for (const parent of pending) {
+    for (const child of children.get(parent) ?? []) {
+      pending.add(child.id)
+      requests.set(child.id, {
+        ...child,
+        turnOrigin: 'outside',
+        turnCeiling: 'read',
+        level: 'read',
+        scope: scopeOfLevel('read'),
+      })
+    }
+  }
+}
 
 /** What it needs of the Bot manager. */
 export interface BotMovesHost {
@@ -52,6 +94,7 @@ export interface BotMovesHost {
   load(): Promise<void>
   writeBot(botId: string, write: () => Promise<void>): Promise<void>
   refreshRole(botId: string, options?: { forceRead?: boolean }): Promise<BotRoleSnapshot>
+  pendingWebhooks(botId: string): number
   openChatSessions(bot: Bot): string[]
   emitBotChanged(bot: Bot, options?: { refreshRole?: boolean }): Promise<BotView>
   persistRequests(): Promise<void>
@@ -69,6 +112,12 @@ export interface BotMovesHost {
 
 /** Exporting a Bot and moving it to another computer. */
 export class BotMoves {
+  private readonly moving = new Set<string>()
+
+  isMoving(botId: string): boolean {
+    return this.moving.has(botId)
+  }
+
   constructor(private readonly host: BotMovesHost) {}
 
   /**
@@ -135,10 +184,24 @@ export class BotMoves {
    * once no work of its own still runs. Its chats stay here, archived and read-only, and work
    * sessions stay owned by the Bot with their home host updated.
    */
-  async moveHome(botId: string, hostId: string): Promise<void> {
+  async moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void> {
     await this.host.load()
     const bot = this.host.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
+    const count = this.host.pendingWebhooks(botId)
+    if (count) throw new HostError('conflict', tYuyu('botMovePending', { name: bot.name, count }))
+    // Close admission before the first asynchronous step and reopen it on every failure.
+    this.moving.add(botId)
+    try {
+      await this.move(bot, hostId, skipUnread)
+    } finally {
+      this.moving.delete(botId)
+    }
+  }
+
+  private async move(bot: Bot, hostId: string, skipUnread?: string): Promise<void> {
+    const botId = bot.id
     // The other computer has it already, and only clearing this copy away failed.
     if (bot.relocatedTo?.leaving) return this.finishLeaving(bot)
     const unfinished = [...this.host.requests.values()].some(
@@ -176,12 +239,41 @@ export class BotMoves {
     const latestBot = this.host.bots.get(bot.id) ?? bot
     const older = await this.host.storage.records.allRequests(botId)
     if (!older) throw new HostError('unavailable', 'The work record could not be read. Try again.')
-    // Requests that do not read would stay behind, and their rows go once the Bot has left.
-    if (older.unread > 0 || this.host.storage.unreadable[0].namesField('botId', botId)) {
-      throw new HostError('conflict', tYuyu('botMoveUnread', { name: latestBot.name }))
-    }
     const requests = new Map(older.requests.map((request) => [request.id, request]))
     for (const r of this.host.requests.values()) if (r.botId === botId) requests.set(r.id, r)
+    const unsupported = [...requests.values()].filter(({ agentId }) => {
+      const since = READS_AGENT_SINCE[harnessOf(agentId)]
+      return (
+        since &&
+        !hostKnownSince(target.version, since) &&
+        !target.agents?.some((agent) => agent.id === agentId)
+      )
+    })
+    if (unsupported.length) {
+      throw new HostError(
+        'conflict',
+        tYuyu('botMoveUpdate', {
+          host: target.name,
+          ids: unsupported.map((r) => r.id).join(', '),
+        }),
+      )
+    }
+    const unread = tYuyu('botMoveUnread', { name: latestBot.name })
+    if (this.host.storage.unreadable[0].namesField('botId', botId, 'requests', true)) {
+      throw new HostError('conflict', unread)
+    }
+    if (older.unread.length) {
+      const unreadIds = older.unread.map((row) => row.id).sort()
+      const copy = JSON.stringify({ botId, rows: older.unread })
+      const token = createHash('sha256').update(hostId).update('\0').update(copy).digest('hex')
+      if (token !== skipUnread) {
+        throw new HostError('conflict', unread, { unreadIds, skipUnread: token })
+      }
+      // Keep the originals outside the Bot's directory even if an earlier backup was removed.
+      const file = path.join(path.dirname(this.host.storage.requestsFile), `bot-move-${token}.json`)
+      await writeFileAtomic(file, copy, 0o600)
+      restrictDescendants(requests, unreadIds)
+    }
     const groupName = await this.host.groups.nameFor(botId).catch(() => null)
     const bundle: BotMoveBundle = {
       toHostId: hostId,
@@ -198,6 +290,22 @@ export class BotMoves {
       workspace: await collectMoveFiles(this.host.storage.workspaceDir(bot.id), budget),
       requests: [...requests.values()],
       ...(groupName !== null ? { groupName } : {}),
+    }
+    if (requests.size && !hostKnownSince(target.version, SINCE_KETTU_0_1_107)) {
+      // Older computers keep one history for all their Bots. Check it just before sending.
+      const result =
+        requests.size <= OLDER_REQUESTS
+          ? await this.host.callRemote({ kind: 'count_bot_requests', hostId })
+          : null
+      const count = result?.ok ? result.data : null
+      if (
+        typeof count !== 'number' ||
+        !Number.isSafeInteger(count) ||
+        count < 0 ||
+        count + requests.size > OLDER_REQUESTS
+      ) {
+        throw new HostError('conflict', tYuyu('botMoveHistoryLimit', { host: target.name }))
+      }
     }
     const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
@@ -343,6 +451,10 @@ export class BotMoves {
       .map((raw) => parseMovedRequest(raw))
       .filter((r): r is BotRequest => r !== null && r.botId === bot.id)
       .map((r) => ({ ...r, targetHostId: hostOf(r.targetHostId) }))
+
+    if (requests.length !== bundle.requests.length) {
+      throw new HostError('conflict', tYuyu('botMoveUnread', { name: bot.name }))
+    }
 
     const movedRoleMarkdown = bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)
     const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }

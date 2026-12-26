@@ -9,6 +9,7 @@ import {
   BOT_QUEUE_MAX,
   BOT_TERMINAL_STATUSES,
   BOT_WEBHOOK_ID_RE,
+  holdsBotSlot,
   isBotPrivate,
   type Bot,
   type BotGrantLevel,
@@ -27,6 +28,9 @@ import { lacksOwnCopy } from './work-levels'
 
 /** The latest redelivery ids each key remembers, to take a repeated call once. */
 const SEEN_KEPT = 200
+
+/** All keys share one runtime file, rewritten on each acceptance. */
+const WAITING_BYTES = 4 * 1024 * 1024
 
 /** The key a call names its session with: `X-Kettu-Key`, then `kettu_key`, then its body's. */
 export function webhookKeyOf(call: Pick<WebhookCall, 'headers' | 'query' | 'body'>): WebhookKeyAsk {
@@ -116,16 +120,18 @@ export interface WebhookSessionsHost {
   levelFits(request: BotRequest, allowed: BotGrantLevel): Promise<'yes' | 'no' | 'offline'>
   /** Whether the Bot currently has a free concurrency slot. */
   hasSlot(bot: Bot): boolean
+  limited(bot: Bot): boolean
+  slotReleased(request: BotRequest): void
   /** Whether work at `level` must wait for a free slot, or for other work in its folder. */
-  mustWait(bot: Bot, request: BotRequest, level: BotGrantLevel): boolean
-  assertQueueRoom(bot: Bot): void
+  mustWait(bot: Bot, request: BotRequest, level: BotGrantLevel, at: number): boolean
+  assertQueueRoom(bot: Bot, except?: string): void
   assertQuota(bot: Bot, request: BotRequest): Promise<void>
   open(
     bot: Bot,
     hook: BotWebhook,
     call: WebhookWaitingCall,
     repeatId: string | null,
-    options?: { alreadyAccepted?: boolean },
+    options: { alreadyAccepted: () => boolean },
   ): Promise<BotRequest>
   /** Hands the call to the work's session, whose turn for it runs at `level`. */
   follow(
@@ -241,12 +247,25 @@ type Fit = 'wait' | 'new' | { level: BotGrantLevel }
 
 export class WebhookSessions {
   private readonly bots = new Map<string, WebhookSessionsState>()
+  private readonly routing = new Map<string, Set<string>>()
+  private readonly sizes = new WeakMap<WebhookWaitingCall, number>()
   private readonly byRequest = new Map<string, WebhookKeySession>()
   /** One pass at a time per key; a call or change during it runs another. */
   private readonly passes = new Map<WebhookKeySession, Promise<void>>()
   private readonly again = new Set<WebhookKeySession>()
   /** The call being handed to a session now, which no longer waits. */
   private readonly starting = new Set<WebhookWaitingCall>()
+  /** A follow-up owns its slot before the work is marked running. */
+  readonly reserved = new Set<string>()
+  private readonly waitingForSlot = new WeakSet<WebhookWaitingCall>()
+  private sequence = 0
+  private readonly order = new WeakMap<WebhookWaitingCall, number>()
+  /** Wait for one decision, never the entire pass (the next head can come after ours). */
+  private readonly decisions = new Map<
+    WebhookKeySession,
+    { promise: Promise<void>; finish(): void }
+  >()
+  private readonly blocked = new WeakSet<WebhookWaitingCall>()
   /** Callers still held for their answer. */
   private readonly callers = new Map<WebhookWaitingCall, Settle>()
   private readonly enforcing = new Map<string, Promise<void>>()
@@ -262,6 +281,7 @@ export class WebhookSessions {
       const sessions = kept.sessions.filter((session) => hooks.has(session.webhookId))
       this.bots.set(botId, { ...kept, sessions })
       for (const session of sessions) {
+        for (const call of session.waiting) this.order.set(call, ++this.sequence)
         if (session.requestId) this.byRequest.set(session.requestId, session)
       }
     }
@@ -284,18 +304,38 @@ export class WebhookSessions {
    * Keyed conversations waiting for a Bot slot: at most one per key, excluding keys whose own work
    * is still open (running or already counted in the ledger queue) or currently starting a call.
    */
-  waitingCount(botId: string): number {
+  waitingCount(botId: string, except?: string): number {
     const state = this.bots.get(botId)
     if (!state) return 0
     let count = 0
     for (const session of state.sessions) {
-      if (session.waiting.length === 0) continue
+      if (session.requestId === except || session.waiting.length === 0) continue
       if (session.waiting.some((call) => this.starting.has(call))) continue
       const request = session.requestId ? this.host.request(session.requestId) : undefined
       if (request && isOpen(request)) continue
       count++
     }
     return count
+  }
+
+  /** Includes unkeyed calls, which can still be opening work when the connector gets its answer. */
+  routingCall(botId: string, id: string): () => void {
+    const active = this.routing.get(botId) ?? new Set<string>()
+    active.add(id)
+    this.routing.set(botId, active)
+    return () => {
+      active.delete(id)
+      if (active.size === 0) this.routing.delete(botId)
+    }
+  }
+
+  /** Count a call just once while the router and the session both know of it. */
+  pendingCount(botId: string): number {
+    const pending = new Set(this.routing.get(botId))
+    for (const session of this.bots.get(botId)?.sessions ?? []) {
+      for (const call of session.waiting) pending.add(call.deliveryId)
+    }
+    return pending.size
   }
 
   /** Calls queued on one key, excluding any call currently starting or already running. */
@@ -343,6 +383,29 @@ export class WebhookSessions {
     return soonest
   }
 
+  /** Waiting calls are immutable. Count JSON escaping once, including on the first use after load. */
+  private savedBytes(call: WebhookWaitingCall): number {
+    let bytes = this.sizes.get(call)
+    if (bytes === undefined) {
+      bytes = Buffer.byteLength(JSON.stringify(call, null, 2))
+      this.sizes.set(call, bytes)
+    }
+    return bytes
+  }
+
+  private fitsStorage(call: WebhookWaitingCall): boolean {
+    let left = WAITING_BYTES - this.savedBytes(call)
+    for (const { sessions } of this.bots.values()) {
+      for (const { waiting } of sessions) {
+        for (const queued of waiting) {
+          left -= this.savedBytes(queued)
+          if (left < 0) return false
+        }
+      }
+    }
+    return left >= 0
+  }
+
   /**
    * Takes a call for a key and tells what came of it. It is in line, and saved, before anything is
    * awaited that another call could overtake; a call still in line then has no outcome yet.
@@ -360,11 +423,14 @@ export class WebhookSessions {
     if (session && this.isRepeat(session, call)) return { outcome: 'repeat' }
     if (!this.host.hasSlot(bot)) this.host.assertQueueRoom(bot)
     if (session && this.keyWaitingCount(session) >= BOT_QUEUE_MAX) {
-      throw new HostError(
-        'conflict',
-        t('bot.work.queueFull', { name: bot.name, max: BOT_QUEUE_MAX }),
-        { reason: 'queue_full' },
-      )
+      throw new HostError('conflict', t('bot.webhook.conversationFull'), {
+        reason: 'conversation_full',
+      })
+    }
+    if (!this.fitsStorage(call)) {
+      throw new HostError('restricted', t('bot.webhook.storageFull'), {
+        reason: 'queue_storage_full',
+      })
     }
     this.bots.set(bot.id, state)
     if (!session) {
@@ -381,6 +447,7 @@ export class WebhookSessions {
       state.sessions.push(session)
       if (earlier) this.lead(session, earlier.id)
     }
+    this.order.set(call, ++this.sequence)
     session.waiting.push(call)
     if (call.repeatId) session.seen = [...session.seen, call.repeatId].slice(-SEEN_KEPT)
     const settled = new Promise<WebhookCallOutcome>((resolve, reject) => {
@@ -398,6 +465,18 @@ export class WebhookSessions {
     }
   }
 
+  /** The connector got an early answer while the session was being checked. */
+  answered(deliveryId: string): boolean {
+    for (const [call, caller] of this.callers) {
+      if (call.deliveryId !== deliveryId) continue
+      // From here on the delivery log and callback own the outcome, just as for a queued call.
+      this.callers.delete(call)
+      caller.resolve({})
+      return true
+    }
+    return false
+  }
+
   /** Looks again at a request's key after its work, session or level changed. */
   wake(request: BotRequest): void {
     const session = this.sessionOf(request)
@@ -405,10 +484,12 @@ export class WebhookSessions {
   }
 
   /** Looks again at every key with calls waiting, as when a slot or a computer is free again. */
-  wakeWaiting(): void {
+  wakeWaiting(slotOnly = false): void {
     for (const [botId, state] of this.bots) {
       for (const session of state.sessions) {
-        if (session.waiting.length > 0) void this.run(botId, session)
+        const head = session.waiting[0]
+        if (!head || (slotOnly && !this.waitingForSlot.delete(head))) continue
+        void this.run(botId, session)
       }
     }
   }
@@ -495,6 +576,42 @@ export class WebhookSessions {
     return call.repeatId ? this.repeatKeyOf(session, call.repeatId) : null
   }
 
+  /** Older returning keys get the first chance at a slot, even when their probes take longer.
+   * Ledger work wins timestamp ties. Keys tied with each other keep their arrival order. */
+  async giveEarlierKeysATurn(
+    botId: string,
+    at: number,
+    current?: WebhookWaitingCall,
+  ): Promise<void> {
+    const waiting: Promise<void>[] = []
+    for (const session of this.bots.get(botId)?.sessions ?? []) {
+      const head = session.waiting[0]
+      if (!head || head.at > at || !session.requestId || this.starting.has(head)) continue
+      if (head.at === at && (!current || this.order.get(head)! >= this.order.get(current)!))
+        continue
+      const work = this.host.request(session.requestId)
+      if (!work || isOpen(work) || this.host.settling(work)) continue
+      if (!this.passes.has(session)) {
+        if (this.blocked.has(head)) continue
+        void this.run(botId, session)
+      }
+      let decision = this.decisions.get(session)
+      if (!decision) {
+        let finish!: () => void
+        const promise = new Promise<void>((resolve) => (finish = resolve))
+        decision = { promise, finish }
+        this.decisions.set(session, decision)
+      }
+      waiting.push(decision.promise)
+    }
+    await Promise.all(waiting)
+  }
+
+  private decided(session: WebhookKeySession): void {
+    this.decisions.get(session)?.finish()
+    this.decisions.delete(session)
+  }
+
   private run(botId: string, session: WebhookKeySession): Promise<void> {
     const running = this.passes.get(session)
     if (running) {
@@ -507,6 +624,7 @@ export class WebhookSessions {
         do {
           this.again.delete(session)
           await this.pass(botId, session)
+          this.decided(session)
         } while (this.again.has(session) && !this.host.disposed())
       } catch (error) {
         this.host.log(
@@ -514,6 +632,7 @@ export class WebhookSessions {
           `Webhook ${session.webhookId}: could not go on with a session: ${String(error)}`,
         )
       } finally {
+        this.decided(session)
         this.passes.delete(session)
         this.again.delete(session)
       }
@@ -528,6 +647,7 @@ export class WebhookSessions {
     while (!this.host.disposed()) {
       const call = session.waiting[0]
       if (!call) break
+      this.waitingForSlot.delete(call)
       const bot = this.host.bot(botId)
       const hook = bot?.webhooks?.find((item) => item.id === session.webhookId)
       if (!bot || !hook) return
@@ -569,23 +689,39 @@ export class WebhookSessions {
           }
         } else {
           const fit = await this.fit(bot, hook, allowed, session, request, call)
-          if (this.host.disposed() || fit === 'wait') return
+          if (fit === 'wait') this.blocked.add(call)
+          else this.blocked.delete(call)
+          if (this.host.disposed()) return
           // What was read may be from before a change of the settings or of the work.
           if (this.host.bot(botId) !== bot) continue
           if (isOpen(request) || this.host.settling(request)) return
+          if (
+            fit === 'wait' ||
+            (fit !== 'new' && this.host.mustWait(bot, request, fit.level, call.at))
+          ) {
+            if (this.leaveWaiting(bot, session, call)) return
+            continue
+          }
           if (fit !== 'new') {
-            if (this.host.mustWait(bot, request, fit.level)) return
             try {
               await this.host.assertQuota(bot, request)
             } catch (error) {
               this.refuse(bot, session, call, error)
               continue
             }
+            if (this.host.limited(bot)) await this.giveEarlierKeysATurn(botId, call.at, call)
+            if (this.host.disposed()) return
             if (this.host.bot(botId) !== bot || isOpen(request)) continue
             // Other work may have taken the free slot, or the folder, while the quota was read.
-            if (this.host.mustWait(bot, request, fit.level)) return
+            if (this.host.mustWait(bot, request, fit.level, call.at)) {
+              if (this.leaveWaiting(bot, session, call)) return
+              continue
+            }
             const taken = await this.follow(bot, hook, session, request, call, fit.level)
-            if (taken === 'wait') return
+            if (taken === 'wait') {
+              if (this.leaveWaiting(bot, session, call)) return
+              continue
+            }
             if (taken === 'yes') {
               await this.enforce(botId, session)
               continue
@@ -597,6 +733,20 @@ export class WebhookSessions {
       }
       await this.open(bot, hook, session, request, call)
       await this.enforce(botId, session)
+    }
+  }
+
+  /** Only a caller still awaiting its answer can be refused a place in the Bot's line. */
+  private leaveWaiting(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall): boolean {
+    if (this.reserved.size && !this.host.hasSlot(bot)) this.waitingForSlot.add(call)
+    const caller = this.callers.get(call)
+    if (!caller) return true
+    try {
+      this.host.assertQueueRoom(bot, session.requestId ?? undefined)
+      return true
+    } catch (error) {
+      this.refuse(bot, session, call, error)
+      return false
     }
   }
 
@@ -625,7 +775,11 @@ export class WebhookSessions {
     const idle = call.at - Math.max(session.lastUsedAt, request.endedAt ?? 0)
     if (hook.sessionIdleMinutes && idle > hook.sessionIdleMinutes * 60_000) return 'new'
     const probe = await this.host.probe(request)
-    if (probe.kind === 'offline') return 'wait'
+    if (
+      probe.kind === 'offline' ||
+      (request.targetHostId !== null && (probe.kind === 'failed' || probe.kind === 'unavailable'))
+    )
+      return 'wait'
     if (probe.kind !== 'found') return 'new'
     const { state } = probe
     if ((state.archivedAt ?? null) !== null || state.agentId !== request.agentId) return 'new'
@@ -658,6 +812,7 @@ export class WebhookSessions {
     level: BotGrantLevel,
   ): Promise<'yes' | 'no' | 'wait'> {
     this.starting.add(call)
+    if (this.host.limited(bot)) this.reserved.add(request.id)
     try {
       await this.host.follow(bot, hook, request, call, this.repeatIdOf(session, call), level)
     } catch (error) {
@@ -673,6 +828,12 @@ export class WebhookSessions {
       return 'no'
     } finally {
       this.starting.delete(call)
+      // A running turn takes over the slot. Otherwise give the other queues a chance,
+      // without waking this same key in the pass that just tried to send it.
+      if (this.reserved.delete(request.id) && !holdsBotSlot(request) && !this.host.disposed()) {
+        this.host.slotReleased(request)
+        this.wakeWaiting(true)
+      }
     }
     if (this.isGone(bot.id, session)) {
       this.callers.get(call)?.reject(webhookRemoved())
@@ -695,7 +856,6 @@ export class WebhookSessions {
     previous: BotRequest | undefined,
     call: WebhookWaitingCall,
   ): Promise<void> {
-    const alreadyAccepted = !this.callers.has(call)
     this.starting.add(call)
     let request: BotRequest
     try {
@@ -704,7 +864,8 @@ export class WebhookSessions {
         hook,
         call,
         this.repeatIdOf(session, call),
-        alreadyAccepted ? { alreadyAccepted: true } : undefined,
+        // The connector can get its early answer during dispatch, before the queue check.
+        { alreadyAccepted: () => !this.callers.has(call) },
       )
     } catch (error) {
       this.refuse(bot, session, call, error)
@@ -735,6 +896,7 @@ export class WebhookSessions {
     call: WebhookWaitingCall,
     outcome: WebhookCallOutcome,
   ): void {
+    this.decided(session)
     session.waiting = session.waiting.filter((item) => item !== call)
     session.lastUsedAt = this.host.now()
     const caller = this.callers.get(call)
@@ -776,6 +938,7 @@ export class WebhookSessions {
 
   /** Takes a call out as if it had never come, so the sender may deliver it again. */
   private take(botId: string, session: WebhookKeySession, call: WebhookWaitingCall): void {
+    this.decided(session)
     session.waiting = session.waiting.filter((item) => item !== call)
     session.seen = session.seen.filter((id) => id !== call.repeatId)
     if (session.requestId === null && session.waiting.length === 0) this.forget(botId, session)
