@@ -1898,7 +1898,9 @@ export class AgentHost {
       onResumed: () => this.idleArchiver.resume(),
       log,
     })
-    const inboxFile = agentInboxFile(options.userDataPath, log)
+    const inboxFile = agentInboxFile(options.userDataPath, log, (damage) =>
+      this.damaged.note('agent-inbox', damage),
+    )
     this.cardFiles.push(inboxFile)
     this.agentInbox = new AgentInboxStore({
       file: inboxFile,
@@ -5628,7 +5630,9 @@ export class AgentHost {
       log,
     })
     const taskGit = createTaskGit(this.execRunner.exec)
-    const cardsFile = suggestionsFile(options.userDataPath, log)
+    const cardsFile = suggestionsFile(options.userDataPath, log, (damage) =>
+      this.damaged.note('workflow-suggestions', damage),
+    )
     this.cardFiles.push(cardsFile)
     this.idleArchivePause.add(
       this.damaged,
@@ -6003,7 +6007,7 @@ export class AgentHost {
     await host.idleArchivePause.start()
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
-    await host.workflowSuggestions.sweep()
+    if (!host.damaged.has('workflow-suggestions')) await host.workflowSuggestions.sweep()
     host.agents.restore(remembered)
     host.agents.restoreRegistry(listing)
     host.agents.restoreManifest(manifest)
