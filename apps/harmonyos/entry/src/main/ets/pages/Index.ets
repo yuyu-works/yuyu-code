@@ -2354,7 +2354,17 @@ struct Index {
       this.store.dropArtifactLink();
       this.clearRoutes();
       this.switchToTab(0);
-      if (target.usage && target.hostId) this.switchToUsageForHost(target.hostId);
+      const retryHost = target.retryHostId;
+      if (retryHost) {
+        const owner = link.cardOwner;
+        const retry = (): void => {
+          if (sessionCardFeed.belongsTo(owner) && !this.security.locked && !securityLock.isLocked) {
+            this.store.retryCardList(retryHost);
+          }
+        };
+        if (target.notice) this.store.showToast(target.notice, sessionCardText(this.strings().language === 'zh-CN').retry, retry);
+        else retry();
+      } else if (target.usage && target.hostId) this.switchToUsageForHost(target.hostId);
       else if (target.usage) this.switchToTab(3);
       else if (target.overview) this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
       else if (target.projectPath && target.hostId) this.openProject(target.hostId, target.projectPath);

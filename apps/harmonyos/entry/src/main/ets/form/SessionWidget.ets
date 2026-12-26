@@ -5,14 +5,19 @@ import type { AccountViewState, Project } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { notificationController } from '../state/NotificationController';
 import { securityLock } from '../state/SecurityLockStore';
+import type { SessionSnapshot } from './SessionSnapshot';
 import type { CardChoice, HomeSnapshot } from './HomeSnapshot';
 import { cardKey } from './HomeItems';
 import { SessionCardFeed, SessionCardSink } from './SessionCardFeed';
-import { formData, cardUsesChinese, snapshotPath, storedHome, selection, removeSelection, writeSelection } from './SessionCardData';
+import { formData, cardUsesChinese, snapshotPath, storedHome, storedSessions, selection, removeSelection, writeSelection } from './SessionCardData';
 
 class Launcher implements SessionCardSink {
   filesDir: string = '';
   scale: number = 1;
+
+  restoreSessions(): SessionSnapshot | null {
+    return storedSessions(this.filesDir);
+  }
 
   restore(name: string): HomeSnapshot | null {
     return storedHome(this.filesDir, name);
@@ -90,7 +95,7 @@ function showCardDetails(): boolean {
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
   sessionCardFeed.update(store.sessionCardHosts(), store.sessions, showCardDetails(), freshHost, cardUsesChinese(), store.bots,
-    (id: string): Project[] => store.projectsForHost(id));
+    (id: string): Project[] => store.projectsForHost(id), store.failedListHosts);
 }
 
 export async function readCardUsage(store: AppStore): Promise<void> {

@@ -71,6 +71,10 @@ function storedText(filesDir: string, name: string): string {
   try { return fileIo.readTextSync(snapshotPath(filesDir, name)); } catch { return ''; }
 }
 
+export function storedSessions(filesDir: string): SessionSnapshot | null {
+  return readSnapshot(storedText(filesDir, 'Sessions'));
+}
+
 export function storedHome(filesDir: string, name: string): HomeSnapshot | null {
   const raw = storedText(filesDir, name);
   return raw ? readHome(raw) : null;
@@ -79,7 +83,7 @@ export function storedHome(filesDir: string, name: string): HomeSnapshot | null 
 export function storedSessionCard(filesDir: string, name: string = 'Sessions', dimension: number = 3,
   scale: number = 1, formId: string = ''): formBindingData.FormBindingData {
   if (name !== 'Sessions' && !homeForm(name)) return formBindingData.createFormBindingData({});
-  if (name === 'Sessions') return cardData(readSnapshot(storedText(filesDir, name)));
+  if (name === 'Sessions') return cardData(storedSessions(filesDir));
   return formBindingData.createFormBindingData(homeData(name, storedHome(filesDir, name), cardUsesChinese(), Date.now(),
     dimension, scale, selection(filesDir, formId)));
 }
@@ -112,8 +116,10 @@ export function cardData(snapshot: SessionSnapshot | null): formBindingData.Form
   }
   return formBindingData.createFormBindingData({
     heading: words.heading,
-    updated: snapshot === null ? '' : cardUpdated(snapshot.updatedAt, zh),
+    updated: snapshot === null ? '' : rows.length && snapshot.status !== 'sessions' ? cardHint(words, snapshot) :
+      snapshot.status === 'reading' || snapshot.status === 'failed' ? '' : cardUpdated(snapshot.updatedAt, zh),
     hint: cardHint(words, snapshot),
+    retry: snapshot?.status === 'failed',
     rows,
   });
 }

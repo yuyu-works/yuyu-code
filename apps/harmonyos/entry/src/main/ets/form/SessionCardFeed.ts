@@ -12,11 +12,13 @@ import type { UsageCall } from './HomeUsage';
 
 export interface SessionCardLink extends ExternalDeepLink {
   cardOwner?: number;
+  retrySessions?: boolean;
   projectKey?: string;
   editFormId?: string;
 }
 
 export interface CardDestination {
+  retryHostId?: string;
   sessionId?: string;
   notice?: string;
   usage?: boolean;
@@ -50,6 +52,7 @@ function hideDetails(view: HomeView): void {
 }
 
 export interface SessionCardSink {
+  restoreSessions?(): SessionSnapshot | null;
   restore?(name: string): HomeSnapshot | null;
   save(snapshot: Object | null, name: string): boolean;
   refresh(latest: (name?: string) => Object | null): Promise<void>;
@@ -78,6 +81,7 @@ export class SessionCardFeed {
   private scope?: string;
   private account?: string;
   private live: Set<string> = new Set();
+  private failed: Set<string> = new Set();
   private online: Set<string> = new Set();
   private botHosts: Set<string> = new Set();
   private candidates: Map<string, HomeSnapshot> = new Map();
@@ -115,6 +119,7 @@ export class SessionCardFeed {
   private clear(first: boolean): void {
     this.owner++;
     this.live.clear();
+    this.failed.clear();
     this.online.clear();
     this.botHosts.clear();
     this.botIds.clear();
@@ -128,6 +133,17 @@ export class SessionCardFeed {
     this.pending.clear();
     for (const name of forms) {
       // Same-owner rows are for display only. The picker and taps still require a live reply.
+      if (first && name === 'Sessions') {
+        const previous = this.sink.restoreSessions?.();
+        if (previous && previous.ownerId === this.ownerId && previous.rows.length) {
+          previous.status = 'reading';
+          if (!this.details) {
+            for (const row of previous.rows) row.title = '';
+          }
+          if (this.sink.save(previous, name)) this.pending.set(name, previous);
+          continue;
+        }
+      }
       const saved = first && listCard(name) ? this.sink.restore?.(name) : null;
       if (saved?.ready && saved.ownerId === this.ownerId && hasRows(saved)) {
         if (!this.details) {
@@ -162,6 +178,7 @@ export class SessionCardFeed {
       /^[^/]+\/[0-9a-f]{16}$/.test(action.slice(8))) {
       return { kind: 'overview', cardOwner, hostId: action.split('/')[1], projectKey: action.slice(8) };
     }
+    if (action === 'retrySessions') return { kind: 'overview', cardOwner, retrySessions: true };
     if (action === 'overview') return { kind: 'overview', cardOwner };
     if (action === 'usage') return { kind: 'usage', cardOwner };
     if (typeof action === 'string' && action.startsWith('usage/') && cardHost(action.slice(6))) {
@@ -183,6 +200,10 @@ export class SessionCardFeed {
       link.hostId ? link.hostId === item.id : id.startsWith(item.id + '/'));
     const words = sessionCardText(language === 'zh-CN');
     if (link.cardOwner !== this.owner) return { notice: words.unavailable };
+    if (link.retrySessions) {
+      const failed = hosts.find(item => this.failed.has(item.id) && item.connection !== 'offline');
+      return failed ? { retryHostId: failed.id } : { notice: words.unavailable };
+    }
     if (link.editFormId) return { editFormId: link.editFormId };
     if (link.kind === 'overview' && !link.projectKey) return { overview: true };
     if (link.kind === 'usage' && !link.hostId) return { usage: true };
@@ -202,6 +223,7 @@ export class SessionCardFeed {
         return this.botIds.has(host.id + '/' + link.botId) ?
           { hostId: host.id, botId: link.botId } : { notice: words.unavailable };
       }
+      if (this.failed.has(host.id)) return { notice: words.readFailed, retryHostId: host.id };
       if (!this.live.has(host.id)) return null;
       if (sessions.some((row: SessionSummary): boolean => row.id === id && row.hostId === host.id &&
         row.archivedAt === undefined)) return { sessionId: id };
@@ -340,7 +362,7 @@ export class SessionCardFeed {
   }
 
   update(hosts: HostSummary[], sessions: SessionSummary[], details: boolean, freshHost?: string, zh: boolean = false,
-    bots?: BotView[], folders?: (id: string) => Project[]): void {
+    bots?: BotView[], folders?: (id: string) => Project[], failedHosts: string[] = []): void {
     if (this.scope === undefined) return;
     const online: Set<string> = new Set();
     for (const host of hosts) {
@@ -356,6 +378,7 @@ export class SessionCardFeed {
     this.online = online;
     const connected = (id: string): boolean => online.has(id) &&
       hosts.some((host: HostSummary): boolean => host.id === id && host.signal !== 'connecting');
+    this.failed = new Set(failedHosts.filter(connected));
     for (const id of this.botHosts) {
       if (!connected(id)) this.botHosts.delete(id);
     }
@@ -380,13 +403,22 @@ export class SessionCardFeed {
         if (rows.length > CARD_ROWS) rows.pop();
       }
     }
-    const snapshot: SessionSnapshot = {
-      status: hosts.length === 0 ? 'noHosts' : online.size === 0 ? 'offline' : rows.length ? 'sessions' : 'empty',
-      rows, updatedAt: 0,
-    };
+    const last = this.pending.get('Sessions') as SessionSnapshot | undefined;
+    const reading = hosts.some(host => host.signal === 'connecting' ||
+      (online.has(host.id) && !this.live.has(host.id))) || (hosts.length === 0 && last?.status === 'reading');
+    const status = this.failed.size ? 'failed' : reading ? 'reading' : !hosts.length ? 'noHosts' :
+      !online.size ? 'offline' : rows.length ? 'sessions' : 'empty';
+    let previousTime = 0;
+    if ((status === 'reading' || status === 'failed' || status === 'offline') && last && !rows.length) {
+      previousTime = last.updatedAt;
+      for (const row of last.rows) {
+        rows.push({ id: row.id, status: row.status, title: details ? row.title : '', updatedAt: row.updatedAt });
+      }
+    }
+    const snapshot: SessionSnapshot = { ownerId: this.ownerId, status, rows, updatedAt: 0 };
     const key = (zh ? 'zh' : 'en') + JSON.stringify(snapshot);
     if (key === this.last) return;
-    snapshot.updatedAt = Date.now();
+    snapshot.updatedAt = previousTime || Date.now();
     this.last = this.publish('Sessions', snapshot) ? key : '';
   }
 

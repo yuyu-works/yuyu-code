@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { SessionCardFeed } from '../main/ets/form/SessionCardFeed.ts';
 import { homeData } from '../main/ets/form/HomeData.ts';
+import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
 import { readHome } from '../main/ets/form/HomeSnapshot.ts';
 
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -207,7 +208,7 @@ function launcher(files = new Map(), hide = false) {
     renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); },
   };
   const data = load('form/SessionCardData.ets', {
-    ...copy, fileIo, ...snapshot, homeData, utf8Encode, formBindingData: { createFormBindingData: v => v },
+    ...copy, fileIo, ...snapshot, readSnapshot, homeData, utf8Encode, formBindingData: { createFormBindingData: v => v },
     i18n: { System: { getAppPreferredLanguage: () => 'en' } },
   });
   const installed = new Map([['11', 'Bot'], ['12', 'Bot'], ['13', 'Project'], ['14', 'Overview'], ['15', 'Usage']]);
@@ -551,7 +552,7 @@ test('cold list snapshots never restore other accounts, hidden names or corrupt 
     const { files, account } = startLists();
     const { api, data, shown, store } = launcher(files, mode === 'lock');
     if (mode === 'corrupt') {
-      for (const name of listForms) files.set(data.snapshotPath('app', name), '{"title":"Private"}');
+      for (const name of [...listForms, 'Sessions']) files.set(data.snapshotPath('app', name), '{"title":"Private"}');
     }
     const next = mode === 'switch' ? { status: 'signedIn', reading: { account: { id: 'two' } } } : account;
     api.observeCardAccount('app', 'a', next);
