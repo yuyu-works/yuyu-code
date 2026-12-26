@@ -220,6 +220,7 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
     listTerminalsFull: async () => [], hostById: () => ({}), findSession: id => sessions.find(s => s.id === id),
     listAllowedDevices: async () => ['phone'], forgetAllowedDevice: async (...args) => calls.push(['forget',...args]),
     hostOnline: () => true, isHostConnected: () => true, desktopReachable: () => true,
+    refreshBrowserTabs: async () => [], browserTabsForSession: () => [],
     retainDeviceListWatch: (host, token) => calls.push(['retain',host,token]),
     releaseDeviceListWatch: (host, token) => calls.push(['release',host,token]),
     onHostEvent: fn => { store.event = fn; return () => { store.event = null; }; },
