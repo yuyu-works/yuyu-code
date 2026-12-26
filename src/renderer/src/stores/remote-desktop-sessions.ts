@@ -41,7 +41,10 @@ import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
-import { attachRemoteWheel, type WheelPlatforms } from '@renderer/features/remote-desktop/remote-wheel'
+import {
+  attachRemoteWheel,
+  type WheelPlatforms,
+} from '@renderer/features/remote-desktop/remote-wheel'
 import { FrameMetrics } from '@renderer/features/remote-desktop/frame-metrics'
 import { DesktopCursor, type WatchedCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import { errorMessage } from '@renderer/lib/host'
@@ -342,7 +345,10 @@ function commitSnapshot(
     entry.wheel?.stop()
     entry.moves.clear()
     if (patch.mode === 'view') entry.keyTracker.clear()
-  } else if (patch.activeDisplayIndex !== undefined && patch.activeDisplayIndex !== entry.snapshot.activeDisplayIndex) {
+  } else if (
+    patch.activeDisplayIndex !== undefined &&
+    patch.activeDisplayIndex !== entry.snapshot.activeDisplayIndex
+  ) {
     entry.wheel?.stop()
   }
   if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {

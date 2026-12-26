@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, type MouseEvent, type PointerEvent, type RefObject } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  type MouseEvent,
+  type PointerEvent,
+  type RefObject,
+} from 'react'
 import type { Platform } from '@shared/platform'
 import { platform } from '@renderer/lib/platform'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'

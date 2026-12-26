@@ -68,7 +68,12 @@ describe('MacInput', () => {
     await input.release()
     await input.release()
     expect(got.map(({ what }) => what)).toEqual([
-      'back down', 'forward down', 'zoom begin', 'zoom end', 'back up', 'forward up',
+      'back down',
+      'forward down',
+      'zoom begin',
+      'zoom end',
+      'back up',
+      'forward up',
     ])
   })
 

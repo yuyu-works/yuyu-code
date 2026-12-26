@@ -59,7 +59,13 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
     if (zooming()) {
       const amount = turn === 'pinch' ? Math.expm1(-dy / 100) : dy
       dy = 0
-      if (amount) send({ kind: 'zoom', phase: 'change', amount: Math.max(-0.9, Math.min(9, amount)), ...point })
+      if (amount)
+        send({
+          kind: 'zoom',
+          phase: 'change',
+          amount: Math.max(-0.9, Math.min(9, amount)),
+          ...point,
+        })
       return
     }
     const deltaX = Math.trunc(dx)
@@ -69,7 +75,12 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
     dy -= units * step
     if (!deltaX && !units) return
     pressModifier()
-    send({ kind: 'wheel', deltaX, deltaY: turn === 'steps' ? units * WINDOWS_STEP : units, ...point })
+    send({
+      kind: 'wheel',
+      deltaX,
+      deltaY: turn === 'steps' ? units * WINDOWS_STEP : units,
+      ...point,
+    })
   }
 
   function endTurn(): void {
@@ -113,7 +124,10 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
   function onWheel(event: WheelEvent): void {
     event.preventDefault()
     if (!event.ctrlKey) physicalCtrl = false
-    const { momentum, wheelDeltaY } = event as WheelEvent & { momentum?: boolean; wheelDeltaY?: number }
+    const { momentum, wheelDeltaY } = event as WheelEvent & {
+      momentum?: boolean
+      wheelDeltaY?: number
+    }
     let next = kind(event)
     // A glide belongs to the fingers that started it. A newly pressed key cannot turn
     // scrolling into zoom, and releasing a zoom modifier discards the remaining glide.
@@ -128,15 +142,20 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
       altKey: event.altKey,
       shiftKey: event.shiftKey,
     })
-    point = normalizeRemoteDesktopCoords(canvas.getBoundingClientRect(), event.clientX, event.clientY)
+    point = normalizeRemoteDesktopCoords(
+      canvas.getBoundingClientRect(),
+      event.clientX,
+      event.clientY,
+    )
     const first = turn === null
     turn = next
     if (first && zooming()) send({ kind: 'zoom', phase: 'begin', amount: 0, ...point })
-    const notches = local !== 'darwin' && (remote === 'win32' || turn === 'ctrlZoom')
-      ? wheelNotches(wheelDeltaY ?? 0, session.zoom())
-      : 0
+    const notches =
+      local !== 'darwin' && (remote === 'win32' || turn === 'ctrlZoom')
+        ? wheelNotches(wheelDeltaY ?? 0, session.zoom())
+        : 0
     if (turn === 'ctrlZoom') {
-      dy -= notches ? Math.sign(event.deltaY) * notches / 10 : event.deltaY / 1000
+      dy -= notches ? (Math.sign(event.deltaY) * notches) / 10 : event.deltaY / 1000
     } else if (turn === 'steps' || turn === 'pinch') {
       dy += event.deltaY
     } else {
@@ -151,7 +170,12 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
   function modifier(event: KeyboardEvent | PointerEvent): void {
     physicalCtrl = event.ctrlKey
     if ('repeat' in event && repeatedRemoteDesktopModifier(event)) return
-    if (event.type === 'keydown' || (turn === 'cmd' && !event.metaKey) || ((turn === 'ctrl' || turn === 'ctrlZoom') && !physicalCtrl)) finish()
+    if (
+      event.type === 'keydown' ||
+      (turn === 'cmd' && !event.metaKey) ||
+      ((turn === 'ctrl' || turn === 'ctrlZoom') && !physicalCtrl)
+    )
+      finish()
   }
   function blur(): void {
     physicalCtrl = false

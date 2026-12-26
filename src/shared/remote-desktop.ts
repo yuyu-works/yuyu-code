@@ -91,7 +91,8 @@ export type RemoteDesktopModifier = (typeof REMOTE_DESKTOP_MODIFIERS)[number]
 
 /** Buttons accepted without negotiation, also used by computer screen actions. */
 export const REMOTE_DESKTOP_MOUSE_BUTTONS = ['left', 'right', 'middle'] as const
-export type RemoteDesktopMouseButton = (typeof REMOTE_DESKTOP_MOUSE_BUTTONS)[number] | 'back' | 'forward'
+export type RemoteDesktopMouseButton =
+  (typeof REMOTE_DESKTOP_MOUSE_BUTTONS)[number] | 'back' | 'forward'
 
 export function isRemoteDesktopSideButton(button: unknown): button is 'back' | 'forward' {
   return button === 'back' || button === 'forward'
@@ -1016,7 +1017,9 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
         action: value.action as RemoteDesktopMouseAction,
         ...(hasX ? { x: clampUnit(value.x as number), y: clampUnit(value.y as number) } : {}),
         ...(modifiers !== undefined ? { modifiers } : {}),
-        ...(!isRemoteDesktopSideButton(value.button) && isClickCount(value.clicks) ? { clicks: value.clicks } : {}),
+        ...(!isRemoteDesktopSideButton(value.button) && isClickCount(value.clicks)
+          ? { clicks: value.clicks }
+          : {}),
       }
     }
     case 'zoom':

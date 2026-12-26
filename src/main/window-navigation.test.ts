@@ -41,12 +41,7 @@ describe('window-navigation (#5164)', () => {
     window.emit('app-command', {}, 'browser-forward')
     window.emit('app-command', {}, 'media-play-pause')
 
-    expect(seen).toEqual([
-      'swipe back',
-      'swipe forward',
-      'app-command back',
-      'app-command forward',
-    ])
+    expect(seen).toEqual(['swipe back', 'swipe forward', 'app-command back', 'app-command forward'])
 
     window.destroyed = true
     window.emit('swipe', {}, 'left')

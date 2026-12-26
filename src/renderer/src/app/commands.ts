@@ -321,7 +321,8 @@ export function useAppCommands(): void {
         case 'go-back':
         case 'go-forward':
           // Windows can send the side button separately, even before the page sees its mouseup.
-          if (command.appCommand && document.querySelector('canvas[data-remote-control]:hover')) break
+          if (command.appCommand && document.querySelector('canvas[data-remote-control]:hover'))
+            break
           if (!popupOpen()) {
             coordinator.cancel()
             navigateHistory(command.kind === 'go-back' ? 'back' : 'forward', 'command')
