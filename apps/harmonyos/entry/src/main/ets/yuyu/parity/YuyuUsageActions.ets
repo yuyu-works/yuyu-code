@@ -85,7 +85,10 @@ export async function spendConfirmedReset(store: AppStore, feed: UsageLimitsFeed
   } catch (error) {
     return isUnknownMethodError(error) ? 'unsupported' : 'not_sent';
   }
-  if (!valid() || !resetCard(target, plans, credit)) return 'no_credit';
+  const current = resetCard(target, plans, credit);
+  if (!valid() || !current) return 'no_credit';
+  // A failed reading can carry the last known credits alongside the error.
+  if (current.resets?.error) return 'not_sent';
   return store.spendUsageReset(id, target.agentId, credit, request, feed);
 }
 

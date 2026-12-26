@@ -346,7 +346,10 @@ export struct YuyuUsageRoute {
 
   private available(target: UsageTarget, choice?: string): boolean {
     if (!this.input) return false;
-    if (target.kind === 'reset') return resetCard(target, this.input.limits, choice) !== undefined;
+    if (target.kind === 'reset') {
+      const card = resetCard(target, this.input.limits, choice);
+      return card !== undefined && (choice === undefined || !card.resets?.error);
+    }
     const host = recordHost(target, this.input);
     return !!host && recordAvailable(target, host.status, choice);
   }

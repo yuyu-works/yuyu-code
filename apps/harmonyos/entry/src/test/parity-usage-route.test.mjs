@@ -832,3 +832,26 @@ test('a final read that never returns releases the confirmation without writing'
     assert.deepEqual(writes(f), []);
   }
 });
+
+test('a failed credit reading cannot authorize a reset with the previous list', async t => {
+  for (const change of ['failed', 'sign-in-expired', 'queued']) {
+    const plans = new Map([['a', plan()]]);
+    const f = route(t, 'a', plans);
+    await settle();
+    const sheet = f.openReset();
+    const next = plan();
+    if (change !== 'queued') next[0].resetsError = change;
+    plans.set('a', next);
+    let sent = false;
+    intercept(f, 'agents.spendReset', valid => {
+      if (change === 'queued') f.page.input.limits.cards[0].resets.error = 'failed';
+      sent = valid();
+      if (!sent) throw new HostRequestNotStarted('offline');
+      return { code: 'reset' };
+    });
+    await sheet.confirm();
+    assert.equal(sent, false, change);
+    assert.equal(writes(f).length, change === 'queued' ? 1 : 0, change);
+    assert.match(sheet.failure, /not sent/i);
+  }
+});
