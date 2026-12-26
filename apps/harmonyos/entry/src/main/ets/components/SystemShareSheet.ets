@@ -127,7 +127,7 @@ export struct SystemShareSheet {
     }
     this.projectStatus = 'loading';
     try {
-      const list = await this.store.listProjects(hostId);
+      const list = await this.store.listProjects(hostId, true);
       if (!this.active || this.projectRequest !== request) return;
       const active = list.filter((p: Project): boolean => !p.missing && p.archivedAt === undefined && !!p.path);
       const pinned = active.filter((p: Project): boolean => p.pinnedAt !== undefined);
@@ -139,8 +139,10 @@ export struct SystemShareSheet {
         this.pickProject('');
         this.submitError = this.copy().shareMissingProject;
       }
-    } catch {
-      if (request === this.projectRequest) this.projectStatus = 'error';
+    } catch (err) {
+      if (request === this.projectRequest) {
+        this.projectStatus = err instanceof Error && err.message === 'projects_unsupported' ? 'unsupported' : 'error';
+      }
     }
   }
 
@@ -156,6 +158,7 @@ export struct SystemShareSheet {
     if (!this.store.isHostConnected(this.selectedHostId) || this.projectStatus === 'offline') return this.copy().shareHostOffline;
     if (this.projectStatus === 'loading') return this.copy().shareLoadingItems;
     if (this.projectStatus === 'empty') return this.copy().shareNoProjects;
+    if (this.projectStatus === 'unsupported') return this.copy().shareProjectsUnsupported;
     if (this.projectStatus === 'error') return this.copy().shareProjectsFailed;
     return '';
   }
@@ -450,6 +453,10 @@ export struct SystemShareSheet {
         if (current()) this.onNewSession(host, path, p.id);
       } catch (error) {
         const reason = (error as Error).message;
+        if (current() && reason === 'projects_unsupported') {
+          this.projectStatus = 'unsupported';
+          return;
+        }
         if (current() && reason === 'project') {
           this.projectPath = '';
           this.projectStatus = 'error';

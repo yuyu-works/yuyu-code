@@ -8,6 +8,7 @@ import * as kit from '../main/ets/index.ts';
 import { load, open } from './ets-page.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
+import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 
 const { isForeignShareUri, sharedDraftState, ShareIntake } = kit;
@@ -468,6 +469,29 @@ test('a lock, account change or disconnect during upload keeps the original and 
     assert.equal(app.removed, undefined);
     assert.deepEqual(app.store.offlineBotShares, []);
   }
+});
+
+test('sharing to an older computer asks for an update instead of reporting an empty list', async () => {
+  const { store, sheet } = computers([{ content: 'hello' }]);
+  for (const error of [new HostCallError('unknown_method', 'Unsupported request'),
+    new HostCallError('method_not_found', 'Unsupported request'), new Error('unknown_method')]) {
+    store.clients.get('h2').call = async () => { throw error; };
+    await sheet.loadProjects('h2', '/p');
+    assert.match(sheet.projectNotice(), /update/i);
+    assert.equal(sheet.projectPath, '/p');
+    assert.equal(sheet.canSaveDraft(), false);
+    assert.deepEqual(await store.listProjects('h2'), []);
+  }
+  store.clients.get('h2').call = async () => ({ projects: [] });
+  await sheet.loadProjects('h2');
+  assert.equal(sheet.projectStatus, 'empty');
+  store.clients.get('h2').call = async () => ({ projects: [{ name: 'Same', path: '/p' }] });
+  await sheet.loadProjects('h2', '/p');
+  assert.equal(sheet.canSaveDraft(), true);
+  store.clients.get('h2').call = async () => { throw new Error('unknown_method'); };
+  await sheet.submitSaveDraft();
+  assert.match(sheet.projectNotice(), /update/i);
+  assert.equal(sheet.projectPath, '/p');
 });
 
 test('empty, missing, unavailable or failed project lists do not fall back, and text needs no upload', async () => {
