@@ -1837,6 +1837,15 @@ export class AppStore implements BotGrantLabelStore {
   }
   // Integration hooks registered by Index.ets (null in isolated unit tests).
   onHostConnected: ((hostId: string) => void) | null = null;
+  onSessionCardChange: ((freshHost?: string) => void) | null = null;
+
+  sessionCardHosts(): HostSummary[] {
+    return this.hosts.filter((host: HostSummary): boolean => {
+      const owner = this.savedHosts.get(host.id)?.account;
+      return !owner || owner === this.signedInAccount;
+    });
+  }
+
   onNotificationStateChanged: ((
     items: NeedItem[],
     pendingPairingCount: number,
@@ -2215,6 +2224,7 @@ export class AppStore implements BotGrantLabelStore {
   commitDeleteSession(fullSessionId: string): void {
     this.dustHeldSessionIds.delete(fullSessionId);
     this.sessions = this.sessions.filter((s: SessionSummary): boolean => s.id !== fullSessionId);
+    this.onSessionCardChange?.();
     this.subSessions = this.subSessions.filter((s: SessionSummary): boolean => s.id !== fullSessionId);
     this.archivedSessions = this.archivedSessions.filter((s: SessionSummary): boolean => s.id !== fullSessionId);
     this.syncDustHiddenLists();
@@ -4109,6 +4119,7 @@ export class AppStore implements BotGrantLabelStore {
     this.refreshRemoteStatusLabels();
     this.refreshLocalizedFallbackErrors();
     this.syncNotificationsNow();
+    this.onSessionCardChange?.();
     this.usageFeed?.tick();
   }
 
@@ -10904,6 +10915,7 @@ export class AppStore implements BotGrantLabelStore {
       const nextHostTop = update.sessions.map((s: SessionSummary) => this.qualifySession(hostId, s));
       this.sessions = prevTop.filter((s: SessionSummary) => s.hostId !== hostId).concat(nextHostTop);
       this.emitTurnCompletions(hostId, prevTop, nextHostTop);
+      this.onSessionCardChange?.(hostId);
       selectionDirty = true;
       listsDirty = true;
     }
@@ -13177,6 +13189,7 @@ export class AppStore implements BotGrantLabelStore {
     }
     this.syncSelection();
     this.updateUsageHosts();
+    this.onSessionCardChange?.();
   }
 
   private newLink(id: string): LiveHost {
@@ -13704,6 +13717,7 @@ export class AppStore implements BotGrantLabelStore {
       this.restoreCachedLists(host.id);
       void this.reconnect(host.id);
     }
+    this.onSessionCardChange?.();
     // Apply pending personal computer selection after switching back from a company server.
     if (currentHostStorageScope() === 'official') {
       this.personalHosts = this.hosts.slice();
@@ -14172,6 +14186,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostLoadWatchCounts.delete(hostId);
     this.importCopiesByHost.delete(hostId);
     this.syncSelection();
+    this.onSessionCardChange?.();
     if (this.selectedHostId === hostId) {
       this.selectedHostId = null;
       writeAppearancePref(APPEARANCE_KEY_HOST_FILTER, '');
@@ -14360,6 +14375,7 @@ export class AppStore implements BotGrantLabelStore {
     this.overviewResolvedRecords = [];
     this.onboardingFinished = false;
     this.onboardingStep = 'welcome';
+    this.onSessionCardChange?.();
   }
 
   hostDetails(hostId: string): HostDetails | undefined {
