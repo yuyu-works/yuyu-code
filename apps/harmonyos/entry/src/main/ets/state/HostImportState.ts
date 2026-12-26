@@ -208,23 +208,31 @@ export class HostImportState {
   }
 
   private readonly onLate = (results: ImportReceipt[]): void => {
-    this.applyResults(results, true);
+    this.applyResults(results);
     this.changed();
   };
 
-  private applyResults(results: ImportReceipt[], late: boolean): void {
+  private applyResults(results: ImportReceipt[]): void {
     for (const result of results) {
       const key = result.dedupeKey;
       this.selected.delete(key);
       if (result.ok) {
         this.completed.add(key);
         this.errors.delete(key);
-        if (!late) this.imported++;
       } else if (!this.completed.has(key)) {
         this.errors.set(key, result.errorCode ?? 'internal');
       }
     }
     this.rows = this.rows.filter((row: FoundSession): boolean => !this.completed.has(row.dedupeKey));
+  }
+
+  private updateProgress(chosen: FoundSession[], end: number): void {
+    // Include earlier attempts that succeeded while this run was in progress.
+    let done = 0;
+    for (let i = 0; i < end; i++) {
+      if (this.completed.has(chosen[i].dedupeKey)) done++;
+    }
+    this.imported = done;
   }
 
   async run(onlyFailures: boolean = false): Promise<void> {
@@ -244,6 +252,7 @@ export class HostImportState {
       const end = Math.min(start + (start < splitUntil ? 1 : BATCH_SIZE), chosen.length);
       const batch = chosen.slice(start, end).filter((row: FoundSession): boolean => !this.completed.has(row.dedupeKey));
       if (batch.length === 0) {
+        this.updateProgress(chosen, end);
         start = end;
         continue;
       }
@@ -278,7 +287,8 @@ export class HostImportState {
         }
         results = [{ dedupeKey: batch[0].dedupeKey, ok: false, errorCode: 'invalid_params' }];
       }
-      this.applyResults(results, false);
+      this.applyResults(results);
+      this.updateProgress(chosen, end);
       start = end;
     }
     this.sending = false;

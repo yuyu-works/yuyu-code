@@ -489,3 +489,40 @@ test('a late success skips the same copy queued behind the current batch', async
   assert.equal(writes.flat().filter(item => item.fork).length, 1, 'a queued copy was sent after success');
   assert.equal(page.rows.length, 0);
 });
+
+for (const split of [false, true]) {
+  test('progress counts a late success once ' + (split ? 'during a split' : 'in a skipped batch'), async () => {
+    const all = sessions(21);
+    const held = all[split ? 0 : 20];
+    held.held = true;
+    const earlier = Promise.withResolvers();
+    const batch = Promise.withResolvers();
+    const writes = [];
+    const host = { async requestHost(id, method, params) {
+      if (!params.items) return { sessions: all };
+      writes.push(params.items.length);
+      if (writes.length === 1) await earlier.promise;
+      else if (writes.length === 2) await batch.promise;
+      validateBatch(params.items);
+      return ok(params.items);
+    } };
+    const shared = new Map();
+    const old = new HostImportState(host, silent);
+    await old.sync('a', true, 1, shared);
+    old.toggle(held.dedupeKey);
+    const pending = old.run();
+    await old.sync('', false);
+    if (split) held.cwd = 'relative';
+    const current = new HostImportState(host, silent);
+    await current.sync('a', true, 1, shared);
+    current.selectAll('');
+    current.toggle(held.dedupeKey);
+    const sending = current.run();
+    earlier.resolve();
+    await pending;
+    batch.resolve();
+    await sending;
+    assert.deepEqual(writes.slice(1), split ? [20, ...Array(20).fill(1)] : [20]);
+    assert.deepEqual([current.imported, current.total], [21, 21], 'late success missing from progress');
+  });
+}
