@@ -13,7 +13,7 @@ import {
   type SessionUpdate,
   type ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { templateText } from '@shared/template-text'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
 import { agySwarmDir } from './agy-swarm'
@@ -36,6 +36,17 @@ import {
   type PermissionRequest,
   type SessionTarget,
 } from '../connection'
+import type { BotGrantLevel } from '@shared/bots'
+import type { AgentManager } from '../agents'
+import { Diagnostics } from '../diagnostics'
+import { FolderConnections } from '../folder-connections'
+import type { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from '../sessions/deps'
+import { returnedFile, sessionsFile } from '../storage'
+import { tempFolder } from '../testing/temp'
+import { DualAcpConnection } from './negotiate'
 import { isOutOfCredit } from '../out-of-credit'
 import { setLocale } from '../i18n'
 import { newTurnScope, type MapperEffect } from '../session-updates'
@@ -2139,6 +2150,208 @@ const MCP = [{ type: 'http' as const, name: 'kettu', url: 'http://127.0.0.1:1/mc
 
 const valueOf = (config: { id: string; value: unknown }[], id: string) =>
   config.find((option) => option.id === id)?.value
+
+describe('Antigravity mode changes between senders', () => {
+  const chat = 'chat'
+  const sessionId = 's-1'
+  const content = (text: string) => [{ type: 'text' as const, text }]
+
+  async function open(group: boolean, ceiling?: () => BotGrantLevel) {
+    const dir = await tempFolder('agy-turns-')
+    const file = sessionsFile(dir, () => {})
+    file.save({
+      version: 1,
+      sessions: [
+        {
+          id: chat,
+          agentId: 'antigravity',
+          acpSessionId: sessionId,
+          projectPath: dir,
+          title: 'Chat',
+          createdAt: 100,
+          updatedAt: 200,
+          lastViewedAt: null,
+          parentId: null,
+          description: null,
+          branch: null,
+          config: { mode: 'default' },
+          ...(group
+            ? {
+                origin: 'bot_main' as const,
+                botModeChosen: true as const,
+                bot: { botId: 'bot-1', role: 'main' as const, sourceKind: 'channel' as const },
+              }
+            : { origin: 'user' as const }),
+        },
+      ],
+    })
+    await file.flush()
+    const received: { text: string; full: boolean }[] = []
+    let full = false
+    let turn = Promise.resolve()
+    const resume = vi.fn(async () => {})
+    const config = () => ({ configOptions: [agyModes('default')] })
+    const app = agent({ name: 'agy-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.4' },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
+      }))
+      .onRequest(methods.agent.session.load, config)
+      .onRequest(methods.agent.session.resume, async ({ params }) => {
+        const meta = params._meta as Record<string, unknown> | undefined
+        full = meta?.['sh.kettu/session-flag'] === true
+        await resume()
+        return config()
+      })
+      .onRequest(methods.agent.session.prompt, async ({ params }) => {
+        const text = params.prompt
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('')
+        received.push({ text, full })
+        await turn
+        return { stopReason: 'end_turn' as const }
+      })
+    const connection = new FolderConnections({
+      shared: true,
+      make: () =>
+        DualAcpConnection.connect(inProcessTransport(app), {
+          traffic: () => {},
+          account: () => {},
+          ignored: () => {},
+          log: () => {},
+          agentId: 'antigravity',
+          name: 'Google Antigravity',
+        }),
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { init, connection }
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        offersFullAccess: () => true,
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: () => ({ capabilities: init.capabilities, limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () => 'Antigravity',
+        signedIn: () => {},
+        sessionActivityChanged: () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file,
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => ({ startModes: {}, startedSessions: { reports: null } }) as never,
+      botChatCeiling: () => 'full',
+      botChatLevel: () => 'full',
+      botTurnCeiling: ceiling,
+    })
+    onTestFinished(async () => {
+      sessions.shutdown()
+      await sessions.flush()
+      connection.close()
+    })
+    await sessions.load()
+    const hold = () => {
+      const pending = Promise.withResolvers<void>()
+      turn = pending.promise
+      onTestFinished(() => pending.resolve())
+      return pending.resolve
+    }
+    const flagFor = async (text: string) => {
+      const prompt = () => received.find((item) => item.text.includes(text))
+      await vi.waitFor(() => expect(prompt()).toBeDefined())
+      return prompt()!.full
+    }
+    const hear = (text: string, access: 'ask' | 'act') =>
+      sessions.queue(chat, content(text), undefined, undefined, undefined, {
+        channel: { channelKey: 'plugin:chat:main', title: 'Chat', access },
+      })
+    const idle = () => vi.waitFor(() => expect(sessions.summary(chat).status).toBe('ready'))
+    const pick = () => sessions.setConfigOption(chat, 'mode', FULL)
+    const type = (text: string) => sessions.queue(chat, content(text))
+    return { sessions, connection, hold, flagFor, hear, idle, pick, type, resume }
+  }
+
+  it.each(['group', 'relay', 'bot'])(
+    'keeps a queued read-only %s message in Default',
+    async (kind) => {
+      const h = await open(kind === 'group')
+      const finish = h.hold()
+      await h.type('Start work')
+      expect(await h.flagFor('Start work')).toBe(false)
+      await h.pick()
+      const from = { sessionId: 'work', title: 'Work', report: false } as const
+      const text = 'What changed?'
+      if (kind === 'group') await h.hear(text, 'ask')
+      if (kind === 'relay') {
+        await h.sessions.sendFromTool(chat, text, { ...from, outside: true, access: 'ask' }, false)
+      }
+      if (kind === 'bot') {
+        await h.sessions.sendFromBot(chat, text, {
+          ...from,
+          bot: { id: 'bot-1', name: 'Dev', level: 'read' },
+        })
+      }
+      // Let the next turn reach the connection while the server still holds the restart.
+      const restart = Promise.withResolvers<void>()
+      onTestFinished(() => restart.resolve())
+      h.resume.mockClear().mockImplementationOnce(() => restart.promise)
+      const prompt = vi.spyOn(h.connection, 'prompt')
+      const setting = vi.spyOn(h.connection, 'setConfigOption')
+      finish()
+      await vi.waitFor(() => {
+        expect(h.resume).toHaveBeenCalledOnce()
+        expect(prompt.mock.calls.length + setting.mock.calls.length).toBeGreaterThan(0)
+      })
+      restart.resolve()
+      expect(await h.flagFor(text)).toBe(false)
+      await h.idle()
+    },
+  )
+
+  it.each([0, 1, 2])(
+    'restores Full access after the owner picks it %i more times',
+    async (count) => {
+      let level: BotGrantLevel = 'full'
+      const h = await open(true, () => level)
+      await h.type('Start work')
+      expect(await h.flagFor('Start work')).toBe(false)
+      await h.idle()
+      await h.pick()
+      const finish = h.hold()
+      await h.hear('Ship it', 'act')
+      expect(await h.flagFor('Ship it')).toBe(true)
+      level = 'read'
+      await h.sessions.capBotChat(chat)
+      for (let i = 0; i < count; i++) await h.pick()
+      finish()
+      await h.idle()
+      await h.type('My next task')
+      expect(await h.flagFor('My next task')).toBe(true)
+      await h.idle()
+    },
+  )
+})
 
 describe("agy's full access", () => {
   it('skips edit approval only during an owner-delegated Full access turn', async () => {
