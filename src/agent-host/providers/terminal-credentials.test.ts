@@ -369,6 +369,43 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     expect(await terminal.read()).toEqual({ env: { ANTHROPIC_CUSTOM_HEADERS: 'x-user: edited' } })
   })
 
+  it('preserves user settings across short terminal sequences', async () => {
+    const steps = ['A', 'B', 'off', 'restore', 'interrupt', 'restart'] as const
+    type Step = (typeof steps)[number]
+    const own = { ...OWN, env: { ...OWN.env, ANTHROPIC_AUTH_TOKEN: 'sk-test-fixture-555555' } }
+
+    async function run(sequence: Step[]) {
+      const terminal = await terminalOf('claude-code', own)
+      const original = await terminal.text()
+      const a = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
+      const b = await terminal.add(LOCAL, { authKind: 'none' })
+      const off = async () => {
+        const { bindings } = terminal.manager().getConfig('claude-code')
+        const active = bindings.find((binding) => binding.terminal?.enabled)
+        if (active) await terminal.takeBack(active.providerId)
+      }
+      const actions = {
+        A: () => terminal.write(a),
+        B: () => terminal.write(b),
+        off,
+        restore: () => writeFile(terminal.file, original),
+        interrupt: () => terminal.interruptWrite(a),
+        restart: terminal.restart,
+      }
+      for (const step of sequence) await actions[step]()
+      await off()
+      expect.soft(await terminal.read(), sequence.join(' -> ')).toEqual(own)
+    }
+
+    let sequences: Step[][] = [[]]
+    for (let length = 1; length <= 3; length++) {
+      sequences = sequences.flatMap((prefix) => steps.map((step) => [...prefix, step]))
+      for (let i = 0; i < sequences.length; i += 4) {
+        await Promise.all(sequences.slice(i, i + 4).map(run))
+      }
+    }
+  })
+
   it('restores the original file after an interrupted provider switch', async () => {
     const terminal = await terminalOf('claude-code')
     const original = JSON.stringify({ env: { FOO: 'bar' } }, null, 2) + '\n'
