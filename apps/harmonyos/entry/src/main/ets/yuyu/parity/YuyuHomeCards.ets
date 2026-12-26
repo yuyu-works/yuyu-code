@@ -437,10 +437,12 @@ export struct YuyuHomeHeading {
       Row({ space: 5 }) {
         Text() {
           if (this.data.runningText) {
-            Span(this.data.runningText + ' · ').fontColor(this.palette.ink);
+            Span(this.data.runningText).fontColor(this.palette.ink);
+            Span(' · ').fontColor(this.palette.ink3);
           }
           if (this.data.waitingText) {
-            Span(this.data.waitingText + ' · ').fontColor(this.palette.att);
+            Span(this.data.waitingText).fontColor(this.palette.att);
+            Span(' · ').fontColor(this.palette.ink3);
           }
           Span(this.data.total ?? '').fontColor(this.palette.ink3);
         }.fontSize(scaledFont(14, this.textSizeIndex)).maxLines(this.textSizeIndex > 2 ? 3 : 1)
