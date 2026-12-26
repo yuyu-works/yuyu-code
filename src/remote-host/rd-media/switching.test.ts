@@ -533,3 +533,45 @@ it('does not borrow an old display config for a new resolution during fallback',
   advance(200)
   expect(alarms.size).toBe(0)
 })
+
+it('keeps pictures flowing when every twentieth datagram is refused', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  let refused = 0
+  for (const track of s.tracks) {
+    const send = track.sendMessageBinary.bind(track)
+    let attempts = 0
+    track.sendMessageBinary = (bytes) => {
+      if (++attempts % 20 !== 0) return send(bytes)
+      refused++
+      return false
+    }
+  }
+  for (let second = 0; second < 5; second++) {
+    const before = s.shown.length
+    s.run(30, 1000 / 30)
+    expect(s.reasons).toEqual([])
+    expect(s.shown.length - before).toBeGreaterThan(20)
+  }
+  expect(refused).toBeGreaterThan(0)
+  expect(s.video).toHaveLength(0)
+  expect(s.link.closed).toBe(0)
+  s.close()
+})
+
+it('falls back when the track throws on send', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(150)
+  s.tracks[1].sendMessageBinary = () => {
+    throw new Error('Track closed')
+  }
+  s.send()
+  s.advance(10)
+  expect(s.reasons).toEqual(['failed'])
+  expect(s.link.closed).toBe(2)
+  s.close()
+})

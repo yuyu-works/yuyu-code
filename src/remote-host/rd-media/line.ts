@@ -296,7 +296,8 @@ export class MediaLine {
     packet.writeUInt32BE(this.ssrc, 8)
     packet.set(bytes, RTP_HEADER)
     try {
-      if (!this.track?.sendMessageBinary(packet)) this.back('failed')
+      // A full socket queue can refuse one datagram without closing the track.
+      this.track?.sendMessageBinary(packet)
     } catch {
       this.back('failed')
     }
