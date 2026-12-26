@@ -13,6 +13,7 @@ import {
   formatTerminalNameList,
   isMcpServerAlsoInTerminal,
   isUnsupportedTerminalSettingError,
+  mcpCheckSteps,
   mcpToolChangesCount,
   mcpToolChangesHeld,
   shownMcpCheck,
@@ -24,6 +25,7 @@ import type {
   McpAgentCost,
   McpCallRecord,
   McpCheck,
+  McpCheckStep,
   McpConfigSource,
   McpInstanceInfo,
   McpLibraryServer,
@@ -57,7 +59,7 @@ import { mcpStrings, McpStrings } from '../theme/McpStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from '../components/BackStep';
 
@@ -172,6 +174,8 @@ function cloneServer(s: McpLibraryServer): McpLibraryServer {
 @Component
 export struct McpServerPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('visibilityChanged') foreground: boolean = true;
+  @Prop @Watch('visibilityChanged') locked: boolean = false;
   @ObjectLink store: AppStore;
   @Prop @Watch('targetChanged') hostId: string = '';
   @Prop @Watch('targetChanged') serverId: string = '';
@@ -247,12 +251,17 @@ export struct McpServerPage {
   @State private uninstallConfirmOpen: boolean = false;
 
   private unsubEvents: HostEventUnsubscribe | null = null;
+  private unsubConnection: HostEventUnsubscribe | null = null;
+  private runtimeConnection: number = -1;
+  private runtimeTimer: number = -1;
+  private insightRevision: number = 0;
+  private instanceRevision: number = 0;
   private alive: boolean = false;
 
   aboutToAppear(): void {
     this.alive = true;
     this.unsubEvents = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
-      if (!this.alive || hId !== this.hostId) return;
+      if (hId !== this.hostId || !this.runtimeCurrent(this.loadGeneration)) return;
       if (ev.type === 'market.terminalChanged' || ev.type === 'settings.changed') {
         void this.refreshTerminalRows();
       }
@@ -271,17 +280,73 @@ export struct McpServerPage {
         void this.refreshKeys();
       }
     });
+    this.unsubConnection = this.store.onHostConnectionChange((host: string): void => {
+      if (host && host !== this.hostId) return;
+      const active = this.store.hostOnline(this.hostId) ? this.store.hostConnectionGeneration(this.hostId) : -1;
+      if (active !== this.runtimeConnection) this.visibilityChanged();
+    });
     void this.loadAll();
   }
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.cancelRuntimeTimer();
+    this.unsubConnection?.();
+    this.unsubConnection = null;
     this.callsGeneration++;
     this.loadGeneration++;
     this.resetSignIn();
     if (this.unsubEvents !== null) {
       this.unsubEvents();
       this.unsubEvents = null;
+    }
+  }
+
+  private cancelRuntimeTimer(): void {
+    if (this.runtimeTimer >= 0) clearTimeout(this.runtimeTimer);
+    this.runtimeTimer = -1;
+  }
+
+  private visibilityChanged(): void {
+    if (!this.alive) return;
+    this.cancelRuntimeTimer();
+    this.loadGeneration++;
+    this.callsGeneration++;
+    this.runtimeConnection = -1;
+    this.instanceConnection = -1;
+    this.checking = false;
+    if (this.foreground && !this.locked) void this.loadAll();
+  }
+
+  private runtimeCurrent(generation: number): boolean {
+    return this.alive && this.foreground && !this.locked && generation === this.loadGeneration &&
+      this.runtimeConnection >= 0 && this.store.hostOnline(this.hostId) &&
+      this.store.hostConnectionGeneration(this.hostId) === this.runtimeConnection;
+  }
+
+  private scheduleRuntime(generation: number): void {
+    if (!this.unsubConnection || !this.runtimeCurrent(generation) || !this.server || this.loadFailed) return;
+    this.runtimeTimer = setTimeout((): void => {
+      this.runtimeTimer = -1;
+      if (!this.runtimeCurrent(generation) || !this.server) return;
+      // Start the next delay only when both reads are done, even on a slow link.
+      void Promise.all([this.refreshInsights(), this.refreshInstances()])
+        .then((): void => this.scheduleRuntime(generation));
+    }, 5000);
+  }
+
+  private async refreshInstances(): Promise<void> {
+    if (this.stopping || this.server?.spec.type !== 'stdio') return;
+    const generation = this.loadGeneration;
+    const revision = ++this.instanceRevision;
+    const current = (): boolean => this.runtimeCurrent(generation) && revision === this.instanceRevision;
+    try {
+      const list = await this.store.fetchMcpInstances(this.hostId, this.serverId);
+      if (!current()) return;
+      this.instances = list;
+      this.instanceConnection = this.runtimeConnection;
+    } catch {
+      if (current()) this.instanceConnection = -1;
     }
   }
 
@@ -356,6 +421,11 @@ export struct McpServerPage {
   }
 
   private targetChanged(): void {
+    this.cancelRuntimeTimer();
+    const generation = ++this.loadGeneration;
+    this.runtimeConnection = -1;
+    this.insight = null;
+    this.checking = false;
     this.scopeExpanded = false;
     this.instanceConnection = -1;
     this.instances = [];
@@ -371,7 +441,10 @@ export struct McpServerPage {
     this.check = undefined;
     this.connection = undefined;
     this.saving = false;
-    if (this.alive) void this.loadAll();
+    // Host and server props can arrive in separate callbacks during the same render.
+    void Promise.resolve().then((): void => {
+      if (this.alive && generation === this.loadGeneration) void this.loadAll();
+    });
   }
 
   private resetSignIn(): void {
@@ -388,6 +461,8 @@ export struct McpServerPage {
   }
 
   private async loadAll(): Promise<void> {
+    if (!this.alive || !this.foreground || this.locked) return;
+    this.cancelRuntimeTimer();
     const generation = ++this.loadGeneration;
     this.loadFailed = false;
     this.errorText = '';
@@ -398,7 +473,12 @@ export struct McpServerPage {
     }
     this.loading = true;
     const previous = this.server;
+    const previousCheck = this.check;
+    const previousConnection = this.connection;
+    const previousTools = this.toolChanges;
+    const insightRevision = ++this.insightRevision;
     const connection = this.store.hostConnectionGeneration(this.hostId);
+    this.runtimeConnection = connection;
     try {
       const results = await Promise.all([
         this.readLibrary(this.hostId),
@@ -413,7 +493,7 @@ export struct McpServerPage {
           .catch((): McpCallRecord[] => []),
         this.store.fetchMcpHeldKeys(this.hostId).catch((): Record<string, string[]> | null => null),
       ]);
-      if (!this.alive || generation !== this.loadGeneration) return;
+      if (!this.runtimeCurrent(generation)) return;
       if (previous !== this.server || this.saving) return;
       const servers = results[0];
       if (!servers) {
@@ -422,13 +502,21 @@ export struct McpServerPage {
       }
       const found = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
       this.displayServer(found);
-      if (found && !previous && this.tab === 'calls') void this.loadCalls();
-      this.check = results[1][this.serverId];
-      this.connection = results[2][this.serverId];
-      this.insight = results[3].find((i: McpServerInsight): boolean => i.serverId === this.serverId) ?? results[3][0] ?? null;
+      if (found && this.tab === 'calls') void this.loadCalls();
+      // A check or sign-in event can arrive while the initial reads are in flight.
+      if (this.check === previousCheck) {
+        this.check = results[1][this.serverId];
+        this.checking = this.check?.state === 'checking';
+      }
+      if (this.connection === previousConnection) this.connection = results[2][this.serverId];
+      if (insightRevision === this.insightRevision) {
+        this.insight = results[3].find(item => item.serverId === this.serverId) ?? null;
+      }
       this.instanceConnection = results[4] === null ? -1 : connection;
       this.instances = results[4] ?? [];
-      this.toolChanges = results[5].find((c: McpToolChangesFull): boolean => c.serverId === this.serverId) ?? null;
+      if (this.toolChanges === previousTools) {
+        this.toolChanges = results[5].find((c: McpToolChangesFull): boolean => c.serverId === this.serverId) ?? null;
+      }
       this.configuredKeys = results[6][this.serverId] ?? [];
       this.terminalRows = results[7];
       const recentCalls = results[8];
@@ -442,15 +530,20 @@ export struct McpServerPage {
     } catch {
       if (this.alive && generation === this.loadGeneration && previous === this.server) this.loadFailed = true;
     } finally {
-      if (this.alive && generation === this.loadGeneration) this.loading = false;
+      if (this.alive && generation === this.loadGeneration) {
+        this.loading = false;
+        this.scheduleRuntime(generation);
+      }
     }
   }
 
   private async refreshInsights(): Promise<void> {
+    const generation = this.loadGeneration;
+    const revision = ++this.insightRevision;
     try {
       const list = await this.store.fetchMcpInsights(this.hostId, this.serverId);
-      if (this.alive) {
-        this.insight = list.find((i: McpServerInsight): boolean => i.serverId === this.serverId) ?? list[0] ?? null;
+      if (this.runtimeCurrent(generation) && revision === this.insightRevision) {
+        this.insight = list.find(item => item.serverId === this.serverId) ?? null;
       }
     } catch {
       // Ignore transient refresh failure.
@@ -478,17 +571,20 @@ export struct McpServerPage {
   }
 
   private async runCheck(): Promise<void> {
-    if (this.checking) return;
+    const generation = this.loadGeneration;
+    if (this.checking || !this.runtimeCurrent(generation)) return;
+    const previous = this.check;
     this.checking = true;
     try {
+      // Newer hosts acknowledge immediately and publish progress and timings as events.
       const res = await this.store.checkMcp(this.hostId, this.serverId);
-      if (!this.alive) return;
+      if (!this.runtimeCurrent(generation) || this.check !== previous) return;
       if (res !== null) this.check = res;
       await this.refreshInsights();
     } catch (err) {
-      if (this.alive) this.errorText = err instanceof Error ? err.message : String(err);
+      if (this.runtimeCurrent(generation)) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
-      if (this.alive) this.checking = false;
+      if (this.runtimeCurrent(generation)) this.checking = this.check?.state === 'checking';
     }
   }
 
@@ -758,9 +854,13 @@ export struct McpServerPage {
       this.instances.some(item => item.id === instance.id && item.running && item.startedAt === instance.startedAt);
     if (this.stopping || this.loading || this.saving || this.loadFailed || !current()) return;
     this.stopping = true;
+    this.instanceRevision++;
     try {
+      const allowed = this.store.hostWriteGuard(this.hostId);
+      const canSend = (): boolean => current() && allowed();
+      if (!canSend()) return;
       await this.store.requestHost(this.hostId, 'market.mcpStop',
-        buildMcpStopInstanceParams(instance.id, this.serverId), undefined, current, 'noReplay');
+        buildMcpStopInstanceParams(instance.id, this.serverId), undefined, canSend, 'noReplay');
       if (!current()) return;
       const list = await this.store.fetchMcpInstances(this.hostId, this.serverId);
       if (current()) this.instances = list;
@@ -1184,6 +1284,7 @@ export struct McpServerPage {
   private summaryStatusLabel(srv: McpLibraryServer): string {
     const mks = this.mks();
     if (!srv.on) return mks.installedStatusOff;
+    if (this.checking) return this.ms().checking;
     if (this.waitsForKeys()) return yuyuUiCopy(this.strings.language).mcpKeysHeld;
     if (mcpToolChangesHeld(this.toolChanges)) return mks.installedStatusNeedsReview;
     const c = this.effectiveCheck();
@@ -1245,6 +1346,19 @@ export struct McpServerPage {
         .enabled(!this.saving)
         .onChange((isOn: boolean): void => this.toggleServerOn(isOn));
     }, (revision: number): string => String(revision));
+  }
+
+  private phaseName(step: McpCheckStep): string {
+    const words = marketControls(this.strings.language);
+    if (step.phase === 'start') return words.mcpStartPhase;
+    return step.phase === 'initialize' ? words.mcpInitializePhase : words.mcpToolsPhase;
+  }
+
+  private phaseDuration(step: McpCheckStep): string {
+    const words = marketControls(this.strings.language);
+    const time = step.ms < 100 ? `${Math.round(step.ms)} ms`
+      : words.mcpSeconds.replace('{n}', (step.ms / 1000).toFixed(1));
+    return step.tools === undefined ? time : time + ' · ' + words.mcpToolCount.replace('{n}', String(step.tools));
   }
 
   private sourceSession(id?: string): SessionSummary | undefined {
@@ -1627,6 +1741,16 @@ export struct McpServerPage {
           .layoutWeight(1);
         }
         .width('100%');
+
+        ForEach(mcpCheckSteps(this.checking ? undefined : this.effectiveCheck()), (step: McpCheckStep) => {
+          Row({ space: 8 }) {
+            Text(this.phaseName(step))
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+              .layoutWeight(1);
+            Text(this.phaseDuration(step))
+              .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+          }.width('100%');
+        }, (step: McpCheckStep): string => JSON.stringify([step, this.strings.language]));
 
         if (this.server!.on && this.waitsForKeys()) {
           Text(yuyuUiCopy(this.strings.language).mcpKeysHeldNote.replace('{computer}', this.hostName()))

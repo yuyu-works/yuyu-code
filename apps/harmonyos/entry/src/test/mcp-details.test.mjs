@@ -476,6 +476,8 @@ test('MCP instances stop only the displayed running process on the original conn
   const stopped = { id: 'p2', folder: 'Finished', running: false };
   let generation = 1;
   store.hostConnectionGeneration = () => generation;
+  let allowed = true;
+  store.hostWriteGuard = host => () => allowed && host === 'A';
   store.fetchMcpInstances = async () => [running, stopped];
   await page.loadAll();
   assert.match(textOn(page), /Working.*Started.*Last call.*Stops/);
@@ -490,11 +492,18 @@ test('MCP instances stop only the displayed running process on the original conn
   store.requestHost = (...args) => { writes.push(args); return pending.promise; };
   store.fetchMcpInstances = async () => [stopped];
   const stop = controls(page).find(c => c.label === 'Stop').press;
+  allowed = false;
+  stop();
+  assert.equal(writes.length, 0);
+  allowed = true;
   stop();
   stop();
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0].slice(0, 3), ['A', 'market.mcpStop', { serverId: 'test', instance: 'p1' }]);
   assert.equal(writes[0][5], 'noReplay');
+  allowed = false;
+  assert.equal(writes[0][4](), false);
+  allowed = true;
   pending.resolve({});
   await settle();
   assert.ok(!controls(page).some(c => c.label === 'Stop'));
