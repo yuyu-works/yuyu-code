@@ -434,6 +434,8 @@ export const HOST_MESSAGES: Map<string, HostMessageWords> = new Map<string, Host
   ["notice.worktreeKept.uncommitted", { en: "{{path}} has uncommitted changes, so Yuyu Code did not clean it up.", zh: "{{path}} 里有未提交的改动，鱼鱼 Code 没有清理它。" }],
   ["notice.worktreeKept.unknown", { en: "Yuyu Code could not check {{path}} for unsaved work, so it did not clean it up.", zh: "鱼鱼 Code 无法确认 {{path}} 里是否还有未保存的工作，没有清理它。" }],
   ["notice.worktreeKept.unpushed", { en: "{{path}} has commits that are neither pushed nor merged, so Yuyu Code did not clean it up.", zh: "{{path}} 里有既没推送也没合并的提交，鱼鱼 Code 没有清理它。" }],
+  ["notice.worktreeQueueWrite.description", { en: "The queue couldn't be saved. Keep this session open and check disk space and write access. Once the worktree is ready, resume the queue.", zh: "队列保存失败，消息尚未发送。请先别关闭会话，检查磁盘空间和写入权限，等工作树准备好后继续发送队列中的消息。" }],
+  ["notice.worktreeQueueWrite.title", { en: "The first message is still queued", zh: "第一条消息仍在队列中" }],
   ["omp.mode.auto.description", { en: "Allow safe commands; ask before risky or destructive actions", zh: "安全命令自动放行，风险命令与删除、移动操作先询问" }],
   ["omp.mode.auto.name", { en: "Auto", zh: "自动" }],
   ["omp.mode.default.description", { en: "Ask before shell commands and destructive file actions", zh: "运行命令及删除、移动文件前先询问" }],

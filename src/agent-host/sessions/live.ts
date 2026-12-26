@@ -199,6 +199,8 @@ export interface Turn {
   handover?: 'giving' | 'given'
   /** The queued items it took. */
   took?: string[]
+  /** A worktree prompt that the old on-disk queue could still send automatically. */
+  worktreeFirst?: QueuedPrompt
   /** The inter-session items it sends as one, each with its entry in the thread. */
   batch?: HeldItem[]
   /** Messages the agent took for its next step and has not read yet. */

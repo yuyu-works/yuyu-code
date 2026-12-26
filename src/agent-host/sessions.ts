@@ -1792,6 +1792,7 @@ export class SessionManager {
       revive: (id) => this.revive(id),
       removeQueuedItem: (live, id) => this.removeQueuedItem(live, id, false),
       discardHeldUnqueued: (id, itemId) => void this.discardHeldUnqueued(id, itemId),
+      keepWorktreeFirst: (id, item) => this.runningTurns.keepWorktreeFirst(id, item),
       canResume: (id) =>
         !this.stopped && !this.isSessionArchived(id) && !this.isTeardownPending(id),
       refreshRelease: (from) => this.refreshRelease(from),
@@ -2100,7 +2101,8 @@ export class SessionManager {
       heartbeatMs: this.timings.runningHeartbeatMs,
       now: () => this.now(),
       stopped: () => this.stopped,
-      unread: () => (this.previousRunning?.sessions.length ?? 0) > 0,
+      unread: () =>
+        !!(this.previousRunning?.sessions.length || this.previousRunning?.worktreeFirsts?.length),
       active: () => this.activeRunningSnapshots(),
       cutThread: (live, id) => this.cutThread(live, id),
       unlist: (live, item) => this.unlist(live, item),
@@ -27526,6 +27528,7 @@ export class SessionManager {
   }
 
   private sendQueued(live: Live, item: QueuedPrompt, portId?: string, language?: string): void {
+    const protect = this.runningTurns.needsDequeueWrite(live.record, item)
     const sent = this.withAnswerNote(live.id, item)
     const { device, approval, kettu, interSessionKind, channel } = item
     if (!this.worktrees.startQueuedFirst(live, item, portId)) {
@@ -27544,7 +27547,10 @@ export class SessionManager {
       )
     }
     this.mayLeaveToUser(live, item)
-    if (live.turn) live.turn.took = [item.id]
+    if (live.turn) {
+      live.turn.took = [item.id]
+      if (protect) live.turn.worktreeFirst = item
+    }
     this.syncRunningSnapshot()
   }
 
@@ -33068,8 +33074,14 @@ export class SessionManager {
         // The user may have let the session do more since that was let in.
         if (leaveIfWidened()) return
         if (turn.handover === undefined && !turn.byAgent) {
-          await this.runningTurns.give(live, turn)
+          const written = await this.runningTurns.give(live, turn)
           if (cancelledBeforePrompt()) return
+          if (written === false && turn.worktreeFirst) {
+            keepAhead()
+            this.worktrees.restoreUnsent(live, turn.worktreeFirst)
+            this.endTurn(live, turn, 'cancelled', null)
+            return
+          }
           if (leaveIfWidened()) {
             await this.runningTurns.kept()
             return

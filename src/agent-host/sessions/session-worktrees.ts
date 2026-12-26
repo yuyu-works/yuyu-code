@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { SessionSummary } from '@shared/agent-host'
+import { template, type NoticeTemplates } from '@shared/message-templates'
 import {
   harnessOf,
   type AgentId,
@@ -68,7 +69,7 @@ export interface SessionWorktreesHost {
   readonly savedCommits: Map<string, WorktreeSavedCommits[]>
   notice(
     sessionId: string,
-    notice: { severity: 'info' | 'warning'; title: string; description: string },
+    notice: NoticeTemplates & { severity: 'info' | 'warning'; title: string; description: string },
     options?: { once?: true },
   ): Promise<void>
   recordOf(sessionId: string): SessionRecord
@@ -100,6 +101,7 @@ export interface SessionWorktreesHost {
   revive(id: string): Promise<Live>
   removeQueuedItem(live: Live, id: string): void
   discardHeldUnqueued(sessionId: string, itemId: string): void
+  keepWorktreeFirst(sessionId: string, item: QueuedPrompt): Promise<boolean>
   canResume(id: string): boolean
   refreshRelease(from: Live): void
   clearPromptPrefix(record: SessionRecord, scheduleSweep?: boolean): boolean
@@ -671,6 +673,37 @@ export class SessionWorktrees {
       ...(reason === 'closed' ? { queuePaused: true } : {}),
     })
     this.host.persist(live)
+    if (reason === 'setup-failed' && !queuePaused) {
+      void this.host.keepWorktreeFirst(live.id, item).then((written) => {
+        if (!written && live.record.queue?.some((queued) => queued.id === item.id)) {
+          this.warnUnwritten(live.id)
+        }
+      })
+    }
+  }
+
+  restoreUnsent(live: Live, item: QueuedPrompt): void {
+    this.host.update(live, { queue: [item, ...live.thread.session.queue], queuePaused: true })
+    this.host.persist(live)
+    void this.host.keepWorktreeFirst(live.id, item)
+    this.warnUnwritten(live.id)
+  }
+
+  private warnUnwritten(id: string): void {
+    if (!this.host.canResume(id)) return
+    void this.host
+      .notice(
+        id,
+        {
+          severity: 'warning',
+          title: t('notice.worktreeQueueWrite.title'),
+          titleTemplate: template('notice.worktreeQueueWrite.title'),
+          description: t('notice.worktreeQueueWrite.description'),
+          descriptionTemplate: template('notice.worktreeQueueWrite.description'),
+        },
+        { once: true },
+      )
+      .catch(() => {})
   }
 
   /** Cancellation can arrive after the agent and its Live have already been released. */

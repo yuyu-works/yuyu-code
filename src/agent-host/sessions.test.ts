@@ -32267,8 +32267,10 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
       },
     }
     const createManager = (file?: SessionManagerDeps['file']) =>
-      manager({}, { ...extra, file, runningSessions: options.file && runningSessionsFile(dir, log) })
-        .sessions
+      manager(
+        {},
+        { ...extra, file, runningSessions: options.file && runningSessionsFile(dir, log) },
+      ).sessions
     const sessions = createManager(options.file)
     await sessions.load()
     await sessions.reconcileInterruptedOnStartup()
@@ -32388,7 +32390,7 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     return { ...fixture, id, file, block, restart, failedWrite }
   }
 
-  it.each(['skip', 'retry'])(
+  it.each(['skip', 'retry', 'skip with a read-only index'])(
     'does not repeat a first prompt after a failed dequeue write on %s',
     async (action) => {
       const { id, sessions, file, fail, ready, block, restart, failedWrite, prompts } =
@@ -32398,12 +32400,14 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
       const saved = (await sessionsFile(dir, log).load()).sessions.find((item) => item.id === id)
       expect(saved?.resumeWorktreeQueue).toBe(true)
       expect(saved?.queue).toHaveLength(1)
-      block()
+      if (action === 'skip with a read-only index') file.readOnly = true
+      else block()
       if (action === 'retry') {
         sessions.retryWorktreeSetup(id)
         ready()
       } else sessions.skipWorktreeSetup(id)
-      await vi.waitFor(() => expect(failedWrite).toHaveBeenCalled())
+      if (file.readOnly) expect(await file.flushWritten()).toBe(true)
+      else await vi.waitFor(() => expect(failedWrite).toHaveBeenCalled())
       await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
       const before = await sessions.open(id)
       const sentBeforeRestart = prompts.length
@@ -32417,7 +32421,8 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
       expect(
         before.entries.some(
           (entry) =>
-            entry.kind === 'notice' && entry.titleTemplate?.key === 'notice.worktreeQueueWrite.title',
+            entry.kind === 'notice' &&
+            entry.titleTemplate?.key === 'notice.worktreeQueueWrite.title',
         ),
       ).toBe(true)
     },
@@ -32431,10 +32436,12 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     const restored = await restart()
     const { session } = await restored.open(id)
     expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.queuePaused).toBe(true)
     expect(prompts).toEqual([])
     restored.skipWorktreeSetup(id)
     await restored.resumeQueue(id)
     await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(restored.summary(id).status).toBe('ready'))
   })
 
   it('keeps the fallback after both enqueue and dequeue writes fail', async () => {
