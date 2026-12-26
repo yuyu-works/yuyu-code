@@ -1,6 +1,8 @@
 // What a Bot may do and where, as text and as checks.
 
 import {
+  activeBotGrants,
+  BOT_DESCRIPTION_CHARS,
   botGrantHold,
   botProjectBasename,
   sameBotGrantRef,
@@ -8,10 +10,12 @@ import {
   isBotPlaceGrant,
   normalizeBotProjectPath,
   type Bot,
+  type BotCreatedBy,
   type BotGrant,
   type BotGrantLevel,
   type BotGrantRef,
   type BotHostTarget,
+  type BotProposerInfo,
   type BotTargetPolicy,
   type BotTemporaryGrant,
   type BotView,
@@ -21,9 +25,11 @@ import {
   highestGrantLevel,
   normalizeBotGrants,
   scopeOfLevel,
+  widerGrantIndices,
 } from '@shared/bot-grants'
 import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
+import { cutText } from '@shared/whole-text'
 
 /** Harnesses that gate each tool call, so a main chat's automatic allows stay in the Bot's folder. */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
@@ -273,4 +279,77 @@ export function sameBotGrantPermissions(
   const right = normalizeBotGrants(after).map(grantPermissionSignature).sort()
   if (left.length !== right.length) return false
   return left.every((sig, idx) => sig === right[idx])
+}
+
+export interface EnrichBotProposalParams {
+  sessionId: string
+  grants: readonly BotGrant[]
+  existingGrants?: readonly BotGrant[]
+  sessionTitle?: string | null
+  requestSnippet?: string | null
+  sshServerName?: (serverId: string) => string | undefined
+  targets: readonly BotHostTarget[]
+  localHostName: string
+  localPlatform: Platform
+  proposerBot: Pick<Bot, 'id' | 'name' | 'avatar' | 'grants' | 'grantHolds'> | undefined
+  now: number
+}
+
+/**
+ * Enriches proposed Bot grants (on create or update) with canonical display names, marks grants
+ * the proposing Bot does not itself hold, and records creation provenance (`createdBy`).
+ */
+export function enrichBotCreateProposal(params: EnrichBotProposalParams): {
+  grants: BotGrant[]
+  proposer: BotProposerInfo
+} {
+  const hostById = new Map(params.targets.map((t) => [t.hostId, t]))
+  const platformOf = (hostId: string | null): Platform =>
+    hostById.get(hostId)?.platform ?? (hostId === null ? params.localPlatform : 'linux')
+  const grants = resolveBotGrantDisplayNames(params.grants, {
+    targets: params.targets,
+    localHostName: params.localHostName,
+    localPlatform: params.localPlatform,
+    existingGrants: params.existingGrants,
+    sshServerName: params.sshServerName,
+  })
+
+  const request = cutText(params.requestSnippet?.trim() ?? '', BOT_DESCRIPTION_CHARS) || undefined
+  const proposerBot = params.proposerBot
+  if (proposerBot) {
+    const wider = widerGrantIndices(
+      grants,
+      activeBotGrants(proposerBot),
+      platformOf,
+      params.existingGrants,
+    )
+    const createdBy: BotCreatedBy = {
+      kind: 'bot',
+      at: params.now,
+      botId: proposerBot.id,
+      botName: proposerBot.name,
+      sessionId: params.sessionId,
+      ...(request ? { request } : {}),
+    }
+    return {
+      grants,
+      proposer: {
+        botId: proposerBot.id,
+        botName: proposerBot.name,
+        avatar: proposerBot.avatar,
+        ...(wider.length > 0 ? { widerGrantIndices: wider } : {}),
+        createdBy,
+      },
+    }
+  }
+
+  const sessionTitle = cutText(params.sessionTitle?.trim() ?? '', 160) || undefined
+  const createdBy: BotCreatedBy = {
+    kind: 'session',
+    at: params.now,
+    sessionId: params.sessionId,
+    ...(sessionTitle ? { sessionTitle } : {}),
+    ...(request ? { request } : {}),
+  }
+  return { grants, proposer: { createdBy } }
 }

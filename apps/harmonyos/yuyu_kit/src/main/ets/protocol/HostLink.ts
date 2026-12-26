@@ -118,10 +118,15 @@ function requireOrdinaryMessage(message: DesktopEvent): void {
   }
 }
 
+function isSetupAction(message: DesktopEvent): boolean {
+  return message.method === 'worktrees.retrySetup' || message.method === 'worktrees.skipSetup';
+}
+
 interface LinkRequest {
   message: Record<string, unknown>;
   upload?: Uint8Array;
   onRawResponse?: (bytes: Uint8Array) => void;
+  canSend?: () => boolean;
   wire: number;
   sentOn: HostConnection | null;
   resolve(): void;
@@ -708,6 +713,7 @@ export class HostLink {
     raw: string,
     upload?: Uint8Array,
     onRawResponse?: (bytes: Uint8Array) => void,
+    canSend?: () => boolean,
   ): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
     if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');
@@ -716,9 +722,10 @@ export class HostLink {
     if (message.type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
       this.requests.has(id)) throw new Error('Invalid host request');
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
+    if (isSetupAction(message) && (!this.welcomed || this.connection === null || this.moving)) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
-      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, wire: 0, sentOn: null, resolve, reject });
+      this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
   }
@@ -1282,7 +1289,15 @@ export class HostLink {
     return link;
   }
 
+  // A retry or skip applies to the failure the user saw. Never queue it for another connection.
+  private cancelSetupActions(): void {
+    for (const [id, request] of this.requests) {
+      if (isSetupAction(request.message)) this.cancelRequest(id);
+    }
+  }
+
   private connected(link: HostConnection, next: PairedHost): void {
+      this.cancelSetupActions();
       this.connection = link;
       if (link.pathKey !== this.drainingPath) this.drainingPath = undefined;
       clearTimeout(this.attemptTimer);
@@ -2065,6 +2080,16 @@ export class HostLink {
       for (const [id, request] of this.requests.entries()) {
         if (this.connection !== link || this.moving) break;
         if (request.sentOn === link) continue;
+        // An upload ahead of this request can outlive the failure the user acted on.
+        if (request.canSend !== undefined) {
+          let current = false;
+          try { current = request.canSend(); } catch { /* The owner is gone. */ }
+          request.canSend = undefined;
+          if (!current) {
+            this.cancelRequest(id);
+            continue;
+          }
+        }
         this.inFlight.delete(request.wire);
         request.wire = this.nextWire++;
         request.sentOn = link;
@@ -2093,6 +2118,7 @@ export class HostLink {
 
   private dropped(link: HostConnection, error: Error): void {
     if (this.connection !== link) return;
+    this.cancelSetupActions();
     if (!this.desktop?.route) {
       const refused = error instanceof HostClosedError && error.reason !== 'offline';
       this.retireDesktop(true, refused ? 'over' : 'cut');

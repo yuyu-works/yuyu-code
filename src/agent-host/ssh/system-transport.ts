@@ -8,7 +8,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmod, lstat, mkdir, readFile, rm, rmdir } from 'node:fs/promises'
+import { chmod, lstat, mkdir, rm, rmdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { Duplex } from 'node:stream'
@@ -37,8 +37,10 @@ import {
   evaluateKnownHostsTrust,
   formatKnownHostsHostPattern,
   formatUserKnownHostsOption,
+  KnownHostsReadError,
   matchKnownHostsPattern,
   parseKnownHostsText,
+  readKnownHostsFile,
   shortenHomePath,
   sshKnownHostsFile,
 } from '../../main/ssh-known-hosts'
@@ -488,13 +490,18 @@ export class SystemSshTransport implements SshTransport {
   async isHostKeyTrusted(server: ManagedSshServer): Promise<boolean> {
     if (server.lastCheck?.status === 'host_key_changed') return false
     const info = await this.resolveAliasInfo(server)
-    const decision = await evaluateKnownHostsTrust({
-      hostPattern: info.hostPattern,
-      userFiles: info.userFiles,
-      globalFiles: info.globalFiles,
-      kettuFile: this.knownHostsFile,
-    })
-    return decision.status === 'trusted'
+    try {
+      const decision = await evaluateKnownHostsTrust({
+        hostPattern: info.hostPattern,
+        userFiles: info.userFiles,
+        globalFiles: info.globalFiles,
+        kettuFile: this.knownHostsFile,
+      })
+      return decision.status === 'trusted'
+    } catch (error) {
+      if (error instanceof KnownHostsReadError) return false
+      throw error
+    }
   }
 
   async exec(options: SshExecRequest): Promise<SshExecOutput> {
@@ -1096,15 +1103,9 @@ export class SystemSshTransport implements SshTransport {
     }
 
     const runtimeDir = await this.ensureControlDir()
-    const kh = await buildEffectiveKnownHostsFiles({
-      hostPattern: info.hostPattern,
-      userFiles: info.userFiles,
-      globalFiles: info.globalFiles,
-      kettuFile: this.knownHostsFile,
-      runtimeDir,
-    })
-
+    let kh: Awaited<ReturnType<typeof buildEffectiveKnownHostsFiles>> | undefined
     try {
+      kh = await this.prepareKnownHosts(info, runtimeDir)
       const args = [
         ...this.program.args,
         ...this.configArgs(),
@@ -1327,8 +1328,16 @@ export class SystemSshTransport implements SshTransport {
         errorCode: classified,
         error: sanitizeSshRawError(lastLines(run.stderr, 4) || 'Could not reach server.'),
       }
+    } catch (error) {
+      if (!(error instanceof KnownHostsReadError)) throw error
+      return {
+        ...base,
+        status: 'new_fingerprint',
+        errorCode: 'known_hosts_unreadable',
+        error: sanitizeSshRawError(error.detail),
+      }
     } finally {
-      await kh.cleanup?.()
+      await kh?.cleanup?.()
     }
   }
 
@@ -1363,12 +1372,7 @@ export class SystemSshTransport implements SshTransport {
         // target's stale entry so `accept-new` captures the target's newly presented key.
         const keptLines: string[] = []
         for (const file of [...info.userFiles, this.knownHostsFile]) {
-          let text = ''
-          try {
-            text = await readFile(file, 'utf8')
-          } catch {
-            continue
-          }
+          const text = await readKnownHostsFile(file)
           for (const line of text.replace(/\r/g, '').split('\n')) {
             const trimmed = line.trim()
             if (!trimmed || trimmed.startsWith('#')) continue
@@ -1431,21 +1435,16 @@ export class SystemSshTransport implements SshTransport {
         maxStderrBytes: 16 * 1024,
       })
 
-      let captured = ''
-      try {
-        captured = await readFile(tmpCapture, 'utf8')
-      } catch {
-        return null
-      }
-      const parsed = parseKnownHostsText(captured, tmpCapture)
-      if (parsed.length === 0) return null
-      // Take the last entry written (the final target after any jump hops).
-      const last = parsed[parsed.length - 1]!
+      const captured = await readKnownHostsFile(tmpCapture)
+      const target = parseKnownHostsText(captured, tmpCapture).findLast(
+        (entry) => !entry.marker && matchKnownHostsPattern(entry.hostPatterns, info.hostPattern),
+      )
+      if (!target) return null
       return {
         hostPattern: info.hostPattern,
-        algorithm: last.algorithm,
-        publicKeyBase64: last.publicKeyBase64,
-        fingerprint: last.fingerprint,
+        algorithm: target.algorithm,
+        publicKeyBase64: target.publicKeyBase64,
+        fingerprint: target.fingerprint,
       }
     } finally {
       await rm(tmpCapture, { force: true }).catch(() => {})

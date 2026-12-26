@@ -54,6 +54,7 @@ const mockState = vi.hoisted(() => ({
 
 vi.mock('./peers', () => ({
   loadPeers: async () => null,
+  loadMediaPeers: async () => null,
 }))
 
 vi.mock('./file-transfer', async (importOriginal) => {
