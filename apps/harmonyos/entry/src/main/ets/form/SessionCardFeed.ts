@@ -420,7 +420,9 @@ export class SessionCardFeed {
       }
     }
     const snapshot: SessionSnapshot = { ownerId: this.ownerId, status, rows, updatedAt: 0 };
-    const key = (zh ? 'zh' : 'en') + JSON.stringify(snapshot);
+    // Timestamps rank the rows but do not appear on the card.
+    const visible = rows.map((row: SessionRow): string[] => [row.id, row.title, row.status]);
+    const key = (zh ? 'zh' : 'en') + snapshot.status + JSON.stringify(visible);
     if (key === this.last) return;
     snapshot.updatedAt = previousTime || Date.now();
     this.last = this.publish('Sessions', snapshot) ? key : '';

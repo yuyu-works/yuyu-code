@@ -200,7 +200,20 @@ function createHarness(options: HarnessOptions = {}) {
     return [...byId.values()]
   }
 
+  // Closing the session drains pending work before flushing the final patch batch.
+  const stoppedWithExit = (sessionId: string) =>
+    vi.waitFor(() => {
+      const notices = noticesInPatches(sessionId).filter((n) => n.cause === 'agent_stopped')
+      expect(notices).toHaveLength(1)
+      expect(notices[0]!.noticeCopy).toMatchObject({
+        kind: 'agent_stopped',
+        exit: expect.anything(),
+      })
+      return notices[0]!
+    })
+
   return {
+    stoppedWithExit,
     sessions,
     sessionsJson,
     diagnostics,
@@ -235,14 +248,14 @@ describe('stoppedNotice exit diagnostics', () => {
     )
     h.triggerExit({ code: 1, signal: null })
 
-    const stopped = h.noticesInPatches(sessionId).find((n) => n.cause === 'agent_stopped')
+    const stopped = await h.stoppedWithExit(sessionId)
     expect(stopped).toBeDefined()
-    expect(stopped?.title).toBe('Google Antigravity exited before finishing this turn')
-    expect(stopped?.description).toBe(
+    expect(stopped.title).toBe('Google Antigravity exited before finishing this turn')
+    expect(stopped.description).toBe(
       'Exited with code 1: Error: upstream auth failed for token=<redacted>',
     )
-    expect(stopped?.description).not.toContain('secret_token_value_12345')
-    expect(stopped?.description).not.toContain('at Client.run')
+    expect(stopped.description).not.toContain('secret_token_value_12345')
+    expect(stopped.description).not.toContain('at Client.run')
   })
 
   it('includes signal name when agent is terminated by a signal', async () => {
@@ -250,9 +263,9 @@ describe('stoppedNotice exit diagnostics', () => {
     const sessionId = await h.startRunningTurn()
     h.triggerExit({ code: null, signal: 'SIGKILL' })
 
-    const stopped = h.noticesInPatches(sessionId).find((n) => n.cause === 'agent_stopped')
-    expect(stopped?.title).toBe('Google Antigravity exited before finishing this turn')
-    expect(stopped?.description).toBe('Stopped by signal SIGKILL.')
+    const stopped = await h.stoppedWithExit(sessionId)
+    expect(stopped.title).toBe('Google Antigravity exited before finishing this turn')
+    expect(stopped.description).toBe('Stopped by signal SIGKILL.')
   })
 
   it('gives targeted disk-full guidance when stderr contains no space left on device (en & zh-CN)', async () => {
@@ -261,10 +274,10 @@ describe('stoppedNotice exit diagnostics', () => {
     h.setStderr('Fatal: ENOSPC: no space left on device, write\n')
     h.triggerExit({ code: 1, signal: null })
 
-    const stopped = h.noticesInPatches(sessionId).find((n) => n.cause === 'agent_stopped')
-    expect(stopped?.description).toContain('The disk is full.')
-    expect(stopped?.description).toContain('Exited with code 1')
-    expect(stopped?.description).toContain('no space left on device')
+    const stopped = await h.stoppedWithExit(sessionId)
+    expect(stopped.description).toContain('The disk is full.')
+    expect(stopped.description).toContain('Exited with code 1')
+    expect(stopped.description).toContain('no space left on device')
 
     setLocale('zh-CN')
     const hZh = createHarness()
@@ -272,10 +285,10 @@ describe('stoppedNotice exit diagnostics', () => {
     hZh.setStderr('Error: no space left on device\n')
     hZh.triggerExit({ code: 1, signal: null })
 
-    const stoppedZh = hZh.noticesInPatches(sessionIdZh).find((n) => n.cause === 'agent_stopped')
-    expect(stoppedZh?.title).toBe('Google Antigravity 在本轮对话完成前退出了')
-    expect(stoppedZh?.description).toContain('磁盘空间不足')
-    expect(stoppedZh?.description).toContain('退出码 1')
+    const stoppedZh = await hZh.stoppedWithExit(sessionIdZh)
+    expect(stoppedZh.title).toBe('Google Antigravity 在本轮对话完成前退出了')
+    expect(stoppedZh.description).toContain('磁盘空间不足')
+    expect(stoppedZh.description).toContain('退出码 1')
   })
 
   it('enriches the stopped notice if failTurn wins the race against agentExited', async () => {
@@ -283,17 +296,21 @@ describe('stoppedNotice exit diagnostics', () => {
     const sessionId = await h.startRunningTurn()
     // Prompt rejects with closed before the OS exit event arrives.
     h.rejectTurnClosed()
-    await vi.waitFor(() =>
-      expect(h.noticesInPatches(sessionId).some((n) => n.cause === 'agent_stopped')).toBe(true),
-    )
+    const first = await vi.waitFor(() => {
+      const notice = h.noticesInPatches(sessionId).find((n) => n.cause === 'agent_stopped')
+      expect(notice).toBeDefined()
+      return notice!
+    })
 
     // Exit event arrives shortly after with the exit code and stderr.
     h.setStderr('Error: ENOSPC: no space left on device, write\n')
     h.triggerExit({ code: 1, signal: null })
 
-    const stopped = h.noticesInPatches(sessionId).find((n) => n.cause === 'agent_stopped')
-    expect(stopped?.description).toContain('The disk is full.')
-    expect(stopped?.description).toContain('Exited with code 1')
+    const stopped = await h.stoppedWithExit(sessionId)
+    expect(stopped.id).toBe(first.id)
+    expect(stopped.noticeCopy).toMatchObject({ exit: { kind: 'code', code: 1, diskFull: true } })
+    expect(stopped.description).toContain('The disk is full.')
+    expect(stopped.description).toContain('Exited with code 1')
   })
 })
 

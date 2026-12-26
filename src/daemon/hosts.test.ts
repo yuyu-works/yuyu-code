@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BotMoveBundle, BotRemoteCall } from '@shared/bots'
+import { REMOTE_BOT_CALLS } from '../main/testing/bot-remote-calls'
 import {
   DEVICE_CALL_TIMEOUT_MS,
   type DeviceCall,
@@ -447,11 +448,13 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(22)
+    expect([...kinds].sort()).toEqual(REMOTE_BOT_CALLS)
+    for (const kind of kinds) expect(allCalls[kind].kind).toBe(kind)
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])
       expect(answer.ok, `Daemon runBotRemoteCall(${kind}) 应成功`).toBe(true)
+      if (kind === 'confirm_full_access') expect(answer).toEqual({ ok: true, data: null })
       if (kind === 'check_send') {
         expect(answer).toEqual({ ok: true, data: { arrived: false } })
       }
@@ -490,15 +493,21 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       data: { id: 'work-copy-1', title: 'User Copy' },
     })
 
-    expect(await hosts.runBotRemoteCall(allCalls.confirm_full_access)).toEqual({
-      ok: true,
-      data: null,
-    })
-    expect(received.find((r) => r.method === 'sessions.botWorkFullAccess')?.params).toEqual({
-      sessionId: 'work-1',
-      id: 'check-1',
-      holds: true,
-    })
+    expect(
+      await hosts.runBotRemoteCall({
+        kind: 'confirm_full_access',
+        hostId: HOST_OFFLINE,
+        sessionId: 'work-1',
+        id: 'check-1',
+        holds: true,
+      }),
+    ).toMatchObject({ ok: false, code: 'offline' })
+    expect(received.filter((r) => r.method === 'sessions.botWorkFullAccess')).toEqual([
+      {
+        method: 'sessions.botWorkFullAccess',
+        params: { sessionId: 'work-1', id: 'check-1', holds: true },
+      },
+    ])
 
     const deliveryRes = await hosts.runBotRemoteCall(allCalls.work_delivery)
     expect(deliveryRes).toEqual({

@@ -76,6 +76,28 @@ test('the widget saves only three display rows, waiting before running, newest f
   assert.deepEqual(card.add().rows.map(row => row.title), ['answer', 'review', '新会话']);
 });
 
+test('session timestamps trigger a save only when they change the displayed order', () => {
+  const saves = [];
+  const feed = new SessionCardFeed({
+    save(snapshot, name) {
+      if (name === 'Sessions' && snapshot) saves.push(snapshot);
+      return true;
+    },
+    async refresh() {},
+  });
+  feed.observe('official', account('user'));
+  const first = session('first', 'running', 3);
+  const second = session('second', 'running', 1);
+  feed.update([computer], [first, second], true, 'h');
+  second.updatedAt = 2;
+  feed.update([computer], [first, second], true);
+  assert.equal(saves.length, 1);
+  second.updatedAt = 4;
+  feed.update([computer], [first, second], true);
+  assert.equal(saves.length, 2);
+  assert.deepEqual(saves[1].rows.map(row => row.id), ['h/second', 'h/first']);
+});
+
 test('hidden details replace titles on disk and on the launcher without losing the destination', async () => {
   const card = widget();
   card.owner('user');
