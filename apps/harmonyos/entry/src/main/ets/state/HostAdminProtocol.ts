@@ -186,8 +186,7 @@ export function parseHostDetails(raw: unknown): HostDetails | undefined {
 // settings.get / settings.update / settings.changed
 // ---------------------------------------------------------------------------
 
-function lightModel(raw: unknown): HostLightModelConfig | undefined {
-  const value = obj(raw);
+function lightModel(value: WireObject | undefined): HostLightModelConfig | undefined {
   if (value?.mode === 'small' || value?.mode === 'session') return { mode: value.mode };
   if (value?.mode !== 'pinned') return undefined;
   const agentId = str(value.agentId);
@@ -242,7 +241,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       defaultAgent: str(gen.defaultAgent),
       sessionSort: str(gen.sessionSort),
       showAgentInList: bool(gen.showAgentInList, true),
-      lightModel: lightModel(gen.lightModel),
+      lightModel: lightModel(obj(gen.lightModel)),
       strictPermissions: optBool(gen.strictPermissions),
       agentPasswords: optBool(gen.agentPasswords),
       promptSuggestions: optBool(gen.promptSuggestions),
@@ -377,7 +376,10 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.proxy.url !== undefined) p.url = patch.proxy.url;
     out.proxy = p;
   }
-  if (patch.terminal?.shellPath === null) out.terminal = { shellPath: null };
+  if (patch.terminal?.shellPath === null) {
+    const terminal: WireObject = { shellPath: null };
+    out.terminal = terminal;
+  }
   if (patch.git !== undefined) {
     const g: WireObject = {};
     if (patch.git.commitStyle !== undefined) g.commitStyle = patch.git.commitStyle;
