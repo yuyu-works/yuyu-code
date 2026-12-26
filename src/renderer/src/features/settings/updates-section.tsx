@@ -3,6 +3,7 @@
 // single-computer update controls. Always runs in global/local scope regardless of the Settings
 // host picker.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { useContext, useEffect, useState } from 'react'
 import { ArrowRight01Icon, ComputerTerminal01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
@@ -45,6 +46,7 @@ import {
   deriveFleetViewModel,
   fleetErrorCause,
   fleetWaitingText,
+  FLEET_TASK_BADGE,
   type FleetTaskItem,
 } from '@renderer/features/updates/fleet-view-model'
 import {
@@ -563,8 +565,9 @@ function BrowserExtensionUpdatesGroup() {
             <div className="ui-sg-row">
               <div className="ui-sg-label">
                 <b className="k-row-title">
-                  <span className="k-dot" data-tone="new" aria-hidden="true" />
-                  <span>{t('browserExtension.newVersionAvailable')}</span>
+                  <Badge variant="info" className="h-auto whitespace-normal">
+                    {t('browserExtension.newVersionAvailable')}
+                  </Badge>
                   <span className="k-fleet-ver">{offer.versionsText}</span>
                 </b>
                 <small>{sub}</small>
@@ -643,7 +646,7 @@ function MarketplaceExtensionsGroup() {
     names.shown.length === 0 ? null : `${names.shown.join(', ')}${names.hidden > 0 ? '…' : ''}`
 
   let title: string
-  let dotTone: 'warn' | 'new' | null = null
+  let titleTone: 'warn' | 'new' | null = null
   let allUpToDate = false
 
   if (attentionCount > 0 && updateCount > 0) {
@@ -651,13 +654,13 @@ function MarketplaceExtensionsGroup() {
       review: t('extensions.reviewCount', { count: attentionCount }),
       updates: t('extensions.updateCount', { count: updateCount }),
     })
-    dotTone = 'warn'
+    titleTone = 'warn'
   } else if (attentionCount > 0) {
     title = t('extensions.reviewOnly', { count: attentionCount })
-    dotTone = 'warn'
+    titleTone = 'warn'
   } else if (updateCount > 0) {
     title = t('extensions.updatesOnly', { count: updateCount })
-    dotTone = 'new'
+    titleTone = 'new'
   } else if (deferredUpdateCount > 0) {
     title = t('extensions.deferredOnly', { count: deferredUpdateCount })
   } else {
@@ -682,10 +685,14 @@ function MarketplaceExtensionsGroup() {
                   <span className="k-ok">
                     <Icon icon={Tick02Icon} size={14} />
                   </span>
-                ) : dotTone ? (
-                  <span className="k-dot" data-tone={dotTone} aria-hidden="true" />
                 ) : null}
-                <span>{title}</span>
+                {titleTone ? (
+                  <Badge className="h-auto whitespace-normal" variant={FLEET_TASK_BADGE[titleTone]}>
+                    {title}
+                  </Badge>
+                ) : (
+                  <span>{title}</span>
+                )}
               </b>
               {namesList ? (
                 <small>{namesList}</small>
@@ -1141,8 +1148,12 @@ export function UpdatesOverview() {
                   <div className="ui-sg-row k-fleet-task">
                     <div className="ui-sg-label">
                       <b>
-                        <span className="k-dot" data-tone={task.tone} aria-hidden="true" />
-                        <span>{task.title}</span>
+                        <Badge
+                          className="h-auto whitespace-normal"
+                          variant={FLEET_TASK_BADGE[task.tone]}
+                        >
+                          {task.title}
+                        </Badge>
                       </b>
                       <small>{task.sub}</small>
                     </div>

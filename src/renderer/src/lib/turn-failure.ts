@@ -94,6 +94,7 @@ const LEGACY_STATIC_TITLES: readonly StaticNoticeMatcher[] = [
   staticMatcher((lng) => ty(lng)('threadNotice.lostValues.start.title')),
   staticMatcher((lng) => ty(lng)('threadNotice.computerStopped.title')),
   staticMatcher((lng) => ty(lng)('threadNotice.fullAccessNotCarried.title')),
+  staticMatcher((lng) => ty(lng)('threadNotice.claudeUncInstructionsSkipped.title')),
   staticMatcher((lng) => ty(lng)('threadNotice.updateResumed.title')),
   staticMatcher((lng) => ty(lng)('threadNotice.updateResumeBlocked.title')),
   staticMatcher((lng) => ty(lng)('threadNotice.continueColdCachePaused.title')),
@@ -463,6 +464,11 @@ function renderStructuredNotice(
       return {
         title: t('threadNotice.fullAccessNotCarried.title'),
         description: t('threadNotice.fullAccessNotCarried.description', { mode: copy.mode }),
+      }
+    case 'claude_unc_instructions_skipped':
+      return {
+        title: t('threadNotice.claudeUncInstructionsSkipped.title'),
+        description: t('threadNotice.claudeUncInstructionsSkipped.description'),
       }
     case 'history_unavailable':
       return {

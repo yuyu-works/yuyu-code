@@ -86,6 +86,7 @@ import type {
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import type { PluginRecallList } from '@shared/plugin-recalls'
+import { isMappedDriveRoot, type MappedDriveRoot } from '@shared/mapped-drive'
 import type { Platform } from '@shared/platform'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
@@ -284,7 +285,7 @@ export interface AgentHostDeps {
   onSeen?(sessionId: string): void
   onBadge(count: number): void
   onBusy(counts: BusyCounts): void
-  onProjects(paths: string[]): void
+  onProjects(paths: string[], mappedRoots?: MappedDriveRoot[]): void
   /** An artifact was made, changed, deleted or restored. */
   onArtifactsChanged?(): void
   onSessionsEnded(sessionIds: string[]): void
@@ -2018,7 +2019,12 @@ export class AgentHost {
         this.syncedChanges.answered(message.requestId)
         break
       case 'host:projects':
-        if (isStringList(message.paths)) this.deps.onProjects(message.paths)
+        if (isStringList(message.paths)) {
+          const mappedRoots = Array.isArray(message.mappedRoots)
+            ? message.mappedRoots.filter(isMappedDriveRoot)
+            : undefined
+          this.deps.onProjects(message.paths, mappedRoots)
+        }
         break
       case 'host:market-oauth':
         this.deps.onMarketOAuth?.(message.serverId, message.state)

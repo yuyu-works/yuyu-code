@@ -3657,6 +3657,17 @@
         }
       }
     },
+    "Device limit reached (%lld of %lld devices used). Remove an unused device to add this computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备数量已达上限（已使用 %1$lld/%2$lld 台）。请先移除一台不用的设备，再添加这台电脑。"
+          }
+        }
+      }
+    },
     "Device limit reached. Remove an unused device to add this computer.": {
       "extractionState": "manual",
       "localizations": {
