@@ -3,6 +3,7 @@
 
 import {
   allBotChats,
+  approvalDisplayTool,
   asksForAccess,
   botChatForSessionId,
   botDeliveryAwaitsAction,
@@ -159,6 +160,7 @@ interface AskWords {
 /** The title and what is said of it. A command has a place of its own, so a title that repeats it goes. */
 function askWords(perm: PermissionRequest): AskWords {
   const target = permissionTarget(perm);
+  if (approvalDisplayTool(perm) !== undefined) return { headline: permissionTargetLine(target, false, 'raw') };
   const command = target.kind === 'command' && !target.missing ? target.text : undefined;
   const title = perm.title.trim() === command ? '' : perm.title;
   const notes = permissionNotes(perm, target);

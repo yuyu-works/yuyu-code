@@ -4,7 +4,7 @@
 // whose command, file or address did not arrive says so.
 
 import type { DiffFile, McpToolRef, PermissionRequest, ThreadEntry, ToolInputDigest, ToolKind } from './DomainModels';
-import { yuyuApprovalLabel } from '../yuyu/YuyuBrand';
+import { approvalDisplayTool, yuyuApprovalLabel } from '../yuyu/YuyuBrand';
 import type { ApprovalToolLabel } from './SessionMenuModel';
 
 export type PermissionTargetKind = 'command' | 'path' | 'url' | 'tool';
@@ -411,11 +411,12 @@ function targetOf(
 
 export function permissionTarget(permission: PermissionRequest, folder?: string): PermissionTarget {
   const raw = permission.rawInput ?? '';
-  const mcp = permission.mcpTool ?? mcpToolOfTitle(permission.title);
+  const ref = approvalDisplayTool(permission);
+  const mcp = ref ?? mcpToolOfTitle(permission.title);
   if (mcp !== undefined) {
     const target = targetOf(permission, 'tool', `${mcp.server}: ${mcp.tool}`, raw);
     // The legacy parser also accepts paths and flat names. Keep that spelling visible.
-    if (permission.mcpTool === undefined && mcp.server === 'kettu' && target.toolLabel === undefined) {
+    if (ref === undefined && mcp.server === 'kettu' && target.toolLabel === undefined) {
       target.toolLabel = { en: permission.title, zh: permission.title };
     }
     target.inputMissing = raw.trim().length === 0 && permission.rawInputDigest !== undefined;
@@ -799,7 +800,8 @@ export function permissionToVerify(permission: PermissionRequest | undefined, op
   return JSON.stringify([
     permission.sessionId, permission.requestId, permission.actionKind, permission.toolKind, permission.title,
     permission.titleMessage, permission.summary, permission.command, permission.filePath, permission.locationPaths,
-    permission.mcpTool, permission.rawInput, permission.rawInputDigest, permission.description, permission.questionText,
+    permission.mcpTool, permission.displayMcpTool, permission.rawInput, permission.rawInputDigest,
+    permission.description, permission.questionText,
     permission.risk, permission.risky, permission.reason, permission.texts, permission.diff, permission.diffs,
     permission.plan, permission.planVersion, permission.elicitation, permission.askedElicitation,
     permission.options.map((item): string[] => [item.optionId, item.kind ?? '']),

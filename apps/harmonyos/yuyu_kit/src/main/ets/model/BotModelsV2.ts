@@ -7,7 +7,7 @@
 
 import { wordedText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
-import { yuyuApprovalLabel } from '../yuyu/YuyuBrand';
+import { approvalToolTitle } from '../yuyu/YuyuBrand';
 import type { ConfigChoice, PermissionRequest, SessionConfig, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
@@ -1258,8 +1258,8 @@ export function botWorkRequestWaits(entry: BotWorkRequestEntry): boolean {
 }
 
 export function botWorkRequestTitle(entry: BotWorkRequestEntry, shown: string): string {
-  const label = entry.permission !== undefined ? yuyuApprovalLabel(entry.permission) : undefined;
-  if (label !== undefined) return shown.startsWith('zh') ? label.zh : label.en;
+  const title = entry.permission !== undefined ? approvalToolTitle(entry.permission, shown) : undefined;
+  if (title !== undefined) return title;
   return entry.toolTitle.length > 0 ? wordedText(entry.toolTitleMessage, entry.toolTitle, shown) : entry.workSessionTitle;
 }
 

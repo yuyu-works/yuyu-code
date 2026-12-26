@@ -502,6 +502,8 @@ export interface PermissionRequest {
   /** Every path of the call. */
   locationPaths?: string[];
   mcpTool?: McpToolRef;
+  /** Host-resolved display identity only. It cannot identify a lasting grant. */
+  displayMcpTool?: McpToolRef;
   rawInput?: string;
   /** Stands for an input the computer left out as too long. */
   rawInputDigest?: ToolInputDigest;

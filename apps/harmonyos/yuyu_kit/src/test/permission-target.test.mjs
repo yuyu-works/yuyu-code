@@ -225,6 +225,64 @@ const terminal = { server: 'kettu', tool: 'terminal_run' };
 const terminalTitle = 'mcp__kettu__terminal_run';
 const terminalMessage = { key: 'codex.approval.mcpToolTitle', params: terminal };
 
+test('host display identity wins over the call title without granting lasting access', () => {
+  const displayMcpTool = { server: 'ops', tool: 'list' };
+  for (const rawInput of [undefined, '{"repo":"demo"}']) {
+    const entry = entryOf({ title: terminalTitle, toolKind: 'execute', rawInput }, { displayMcpTool, risky: true });
+    const perm = entry.permission;
+    const bot = parseBotWorkRequestEntry({
+      id: 'b1', workSessionId: 's1', toolTitle: terminalTitle, toolKind: 'execute', rawInput,
+      permission: { requestId: 'r1', options: OPTIONS, displayMcpTool, risky: true },
+    });
+    const [approval] = extractSwarmPendingApprovals([{
+      memberName: 'A', sessionId: 's', summary: { pendingRequestCount: 1, updatedAt: 1 },
+      requests: [{ id: 'e1', entryId: 'e1', kind: 'permission', entry }],
+    }], 'Approval', 'zh-CN');
+    const detail = rawInput ? `ops: list\n${rawInput}` : 'ops: list';
+    assert.equal(approval.title, 'ops: list');
+    assert.equal(approval.shownAsk ?? approval.ask, detail);
+    const response = new LiveSessions('host-1', 'Desk').respond('s', approval.requestId, approval.approveOptionId);
+    assert.deepEqual(response.params, { sessionId: 's', requestId: 'r1', optionId: 'allow' });
+    assert.equal(botWorkRequestTitle(bot, 'en'), 'ops: list');
+    for (const request of [perm, bot.permission]) {
+      assert.deepEqual(request.displayMcpTool, displayMcpTool);
+      assert.equal(request.mcpTool, undefined);
+      assert.equal(request.title, terminalTitle);
+      assert.equal(permissionTitle(request, 'zh-CN'), 'ops: list');
+      assert.equal(permissionSubject(request, FOLDER, 'en'), 'ops: list');
+      assert.equal(permissionTargetText(permissionTarget(request), true, 'display'), detail);
+      assert.equal(permissionNotice(request, '', true).expanded, detail);
+      assert.equal(permissionHeadline(request, '', false), rawInput ? `ops: list · ${rawInput}` : 'ops: list');
+      assert.notEqual(permissionToVerify(request, 'allow'),
+        permissionToVerify({ ...request, displayMcpTool: terminal }, 'allow'));
+    }
+    for (const item of [entry, { kind: 'bot_work_request', botWorkRequest: bot }]) {
+      const ask = extractPendingAsk('h', 's', { entries: [item] });
+      assert.equal(ask.headline, rawInput ? `ops: list · ${rawInput}` : 'ops: list');
+      assert.equal(ask.botMcpOptionId, undefined);
+    }
+  }
+});
+
+test('approval identity uses the grant first, then the display pair, then the title', () => {
+  const ops = { server: 'ops', tool: 'terminal_run' };
+  for (const [identity, expected] of [
+    [{ mcpTool: ops, displayMcpTool: terminal }, 'ops: terminal_run'],
+    [{ mcpTool: terminal, displayMcpTool: ops }, 'Run in terminal'],
+    [{ displayMcpTool: terminal }, 'Run in terminal'],
+    [{ displayMcpTool: { server: 'kettu', tool: 'terminal_read' } }, 'kettu: terminal_read'],
+    [{ displayMcpTool: ops }, 'ops: terminal_run'],
+  ]) {
+    const perm = permissionOf({ title: terminalTitle, titleTemplate: terminalMessage, toolKind: 'other' }, identity);
+    assert.equal(permissionTitle(perm, 'en'), expected);
+    assert.equal(permissionTargetLine(permissionTarget(perm), false), expected);
+  }
+  const command = permissionOf({ title: 'Run', rawInput: '{"command":"pwd"}' }, { displayMcpTool: ops });
+  assert.equal(command.command, undefined);
+  assert.equal(permissionNotice(command, '', false).allowOnce, false);
+  assert.equal(permissionHeadline(command, '', false), 'ops: terminal_run · {"command":"pwd"}');
+});
+
 test('approval titles, batch rows and notifications name only identified built-ins in the current language', () => {
   for (const [title, titleTemplate, mcpTool] of [
     ['kettu: terminal_run'], ['kettu：terminal_run'], [terminalTitle],

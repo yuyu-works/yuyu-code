@@ -3,7 +3,7 @@
 // constants take their values from here, keeping each file a line or two away from upstream on
 // sync, as src/shared/yuyu/brand.ts does for the desktop and YuyuBrand does for iOS and Android.
 
-import type { PermissionRequest, SessionActivity } from '../model/DomainModels';
+import type { McpToolRef, PermissionRequest, SessionActivity } from '../model/DomainModels';
 import { approvalToolLabel } from '../model/SessionMenuModel';
 import type { ApprovalToolLabel } from '../model/SessionMenuModel';
 
@@ -132,6 +132,10 @@ const JOINED_KETTU_RE: RegExp = /^kettu([_./])([a-z0-9_]+)$/;
 const WRAPPED_KETTU_RE: RegExp = /^mcp__?kettu_/;
 const APPROVAL_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/;
 
+export function approvalDisplayTool(permission: PermissionRequest): McpToolRef | undefined {
+  return permission.mcpTool ?? permission.displayMcpTool;
+}
+
 /** Only an unambiguous server/tool pair may replace an approval title. A flat name alone
  * can belong to another server, and the title of a thinking step is a task description. */
 export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLabel | undefined {
@@ -139,8 +143,8 @@ export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLa
   const title = permission.title.replace(/^[ \t]+|[ \t]+$/g, '');
   const explicit = APPROVAL_TOOL_RE.exec(title);
   const message = permission.titleMessage;
-  const ref = permission.mcpTool;
-  const tool = message?.params.tool ?? ref?.tool ?? explicit?.[1];
+  const ref = approvalDisplayTool(permission);
+  const tool = ref?.tool ?? message?.params.tool ?? explicit?.[1];
   if (typeof tool !== 'string') return undefined;
   if (message !== undefined && (message.key !== 'codex.approval.mcpToolTitle' ||
     message.params.server !== KETTU_SERVER || message.params.tool !== tool)) return undefined;
@@ -153,14 +157,20 @@ export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLa
   return approvalToolLabel(tool);
 }
 
-/** Swarm names external MCP calls by both parts, preferring the server the host resolved. */
+/** When the title disagrees, show the host's pair verbatim, even for a known tool. */
+export function approvalToolTitle(permission: PermissionRequest, shown: string): string | undefined {
+  const label = yuyuApprovalLabel(permission);
+  if (label !== undefined) return shown.startsWith('zh') ? label.zh : label.en;
+  const ref = approvalDisplayTool(permission);
+  return ref !== undefined ? `${ref.server}: ${ref.tool}` : undefined;
+}
+
+/** Swarm also names external MCP calls from older hosts that sent only the title. */
 export function externalApprovalTitle(permission: PermissionRequest): string | undefined {
-  if (permission.toolKind !== 'other') return undefined;
+  if (permission.toolKind !== 'other' || approvalDisplayTool(permission) !== undefined) return undefined;
   const match = CLAUDE_MCP_RE.exec(permission.title);
-  if (match === null) return undefined;
-  const server = permission.mcpTool?.server ?? match[1];
-  const tool = permission.mcpTool?.tool ?? match[2];
-  return server === KETTU_SERVER ? undefined : `${server}: ${tool}`;
+  if (match === null || match[1] === KETTU_SERVER) return undefined;
+  return `${match[1]}: ${match[2]}`;
 }
 
 /** An activity can describe a script with several calls. Only this read-only summary
