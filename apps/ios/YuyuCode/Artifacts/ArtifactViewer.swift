@@ -324,15 +324,20 @@ final class ArtifactViewerModel {
     guard viewing, !Task.isCancelled else { return }
     readNumber += 1
     let number = readNumber
+    let requested = picked ?? deliverable?.version ?? head
     let scope = deliverableScope
     do {
       let content = try await host.client.readArtifact(
         id,
-        version: picked ?? deliverable?.version ?? head,
+        version: requested,
         hostId: scope.hostId,
         sessionId: scope.sessionId
       )
       guard number == readNumber, !Task.isCancelled else { return }
+      guard requested == nil || requested == content.version else {
+        failure = .failed(String(localized: "Could not open this artifact"))
+        return
+      }
       let kind = try await kind(of: content)
       guard number == readNumber, !Task.isCancelled else { return }
       if shown?.version != content.version { stopped = false }

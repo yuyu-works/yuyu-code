@@ -208,7 +208,8 @@ enum ArtifactWeb {
   }
 
   static func webView(_ configuration: WKWebViewConfiguration, guard: ArtifactWebGuard) -> WKWebView {
-    let view = WKWebView(frame: .zero, configuration: configuration)
+    let view = ArtifactWebView(frame: .zero, configuration: configuration)
+    view.guardian = `guard`
     view.navigationDelegate = `guard`
     view.uiDelegate = `guard`
     view.allowsLinkPreview = false
@@ -217,6 +218,11 @@ enum ArtifactWeb {
     view.isFindInteractionEnabled = false
     return view
   }
+}
+
+/// WebKit holds its delegates weakly. Keep the request owner alive for offscreen renders too.
+private final class ArtifactWebView: WKWebView {
+  var guardian: ArtifactWebGuard?
 }
 
 /// Serves one artifact on its own origin, `kettu-artifact://<random>/`, as the desktop serves it:
@@ -232,6 +238,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   let sessionId: String?
   private let supportsPersonalAgent: () -> Bool
   private typealias Load = ArtifactPageRequests.Load
+  private let views = NSHashTable<WKWebView>.weakObjects()
   /// Lays its pages out this wide instead of at the screen's width, for Desktop view.
   var desktopWidth: Int?
   /// The mark each HTML file was last served with, which its elements carry with their offsets.
@@ -322,6 +329,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     guard let page = webView.navigationDelegate as? ArtifactWebGuard, let load = page.requests.start(task) else {
       return
     }
+    views.add(webView)
     let request = task.request
     guard let url = request.url, url.scheme == ArtifactWeb.scheme, url.host == origin,
       let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -359,10 +367,22 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
 
   /// Closes the frame on the computer once the viewer leaves.
   func closeFrame() {
+    // SwiftUI may dismantle the views after the host frame has gone. Stop their requests
+    // immediately and send stream cancellations before giving up that frame's path.
+    let pending = streams.mapValues { Self.cancellation($0.message) }
+    streams.removeAll()
+    let current = views.allObjects
+    views.removeAllObjects()
+    for view in current { (view.navigationDelegate as? ArtifactWebGuard)?.retire(view) }
     guard let frame else { return }
     self.frame = nil
-    let client = client
-    Task { if let path = try? await frame.value { try? await client.closeFrame(path) } }
+    Task { [client] in
+      guard let path = try? await frame.value else { return }
+      for (name, message) in pending {
+        _ = try? await client.frameRuntime(path: path, message: message, stream: name)
+      }
+      try? await client.closeFrame(path)
+    }
   }
 
   private func framePath() async throws -> String {
@@ -472,11 +492,15 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     write(last, to: name, last: true)
   }
 
+  private static func cancellation(_ message: JSONValue) -> JSONValue {
+    let (v, id) = ArtifactRuntime.header(message)
+    return ["v": .int(v), "id": .string(id), "kind": "cancel"]
+  }
+
   private func cancelStream(_ name: String) {
     // A late stop must never open another frame after the viewer has closed.
     guard let open = streams.removeValue(forKey: name), let frame else { return }
-    let (v, id) = ArtifactRuntime.header(open.message)
-    let cancel: JSONValue = ["v": .int(v), "id": .string(id), "kind": "cancel"]
+    let cancel = Self.cancellation(open.message)
     Task { [client] in
       if let path = try? await frame.value {
         _ = try? await client.frameRuntime(path: path, message: cancel, stream: name)
@@ -546,9 +570,9 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       return .missing
     }
     let content = try await content(served.version)
-    try Task.checkCancellation()
     // A typed version's page is its viewer, which this app draws itself.
-    guard content.type == nil, content.has(served.path) else { return .missing }
+    guard content.version == served.version, content.type == nil, content.has(served.path) else { return .missing }
+    try Task.checkCancellation()
     guard ArtifactPaths.isHTML(served.path) else {
       return .file(try await file(served.version, path: served.path), type: ArtifactPaths.contentType(served.path))
     }
@@ -574,6 +598,8 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   /// them, a canvas document's first canvas.
   private func thumbnail(_ version: Int) async throws -> Answer {
     let content = try await content(version)
+    try Task.checkCancellation()
+    guard content.version == version else { return .missing }
     let pages: [PlacedPage]
     if content.isCanvasDocument {
       let doc = try CanvasDocument.parse(try await file(version, path: ArtifactPaths.canvas))
