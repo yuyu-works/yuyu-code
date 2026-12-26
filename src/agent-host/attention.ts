@@ -203,13 +203,33 @@ export function requestParts(
   return questions?.[0]?.question ? null : clippedParts(askedOf(tool, projectPath).parts)
 }
 
-const EDIT_PATH_FIELDS = new Set(TOOL_PATH_INPUT_KEYS.map((key) => key.toLowerCase()))
+const EDIT_PATH_FIELDS = new Set([
+  ...TOOL_PATH_INPUT_KEYS.map((key) => key.toLowerCase()),
+  'old_path',
+  'oldpath',
+  'new_path',
+  'newpath',
+  'paths',
+  'files',
+])
 
 /** Non-content metadata/description keys that do not carry actual edit changes. */
 const EDIT_NON_CONTENT_FIELDS = new Set([
   'description',
   'explanation',
   'instruction',
+  'instructions',
+  'toolsummary',
+  'tool_summary',
+  'kind',
+  'command',
+  'replace_all',
+  'replaceall',
+  'overwrite',
+  'start_line',
+  'startline',
+  'end_line',
+  'endline',
   'summary',
   'reason',
   'message',
@@ -245,8 +265,8 @@ const EDIT_NON_CONTENT_FIELDS = new Set([
 
 function hasSubstantiveEditValue(value: unknown): boolean {
   if (value === undefined || value === null) return false
-  if (typeof value === 'boolean' || typeof value === 'number') return false
-  if (typeof value === 'string') return value.trim() !== ''
+  if (typeof value === 'boolean' || typeof value === 'number') return true
+  if (typeof value === 'string') return value !== ''
   if (Array.isArray(value)) return value.some(hasSubstantiveEditValue)
   if (typeof value === 'object') return hasObjectEditChanges(value as Record<string, unknown>)
   return false
@@ -255,13 +275,10 @@ function hasSubstantiveEditValue(value: unknown): boolean {
 function hasObjectEditChanges(obj: Record<string, unknown>): boolean {
   return Object.entries(obj).some(([key, value]) => {
     const lower = key.toLowerCase()
-    if (EDIT_PATH_FIELDS.has(lower) || EDIT_NON_CONTENT_FIELDS.has(lower)) return false
-    if (
-      (lower === 'paths' || lower === 'files') &&
-      Array.isArray(value) &&
-      value.every((entry) => typeof entry === 'string')
-    ) {
-      return false
+    if (EDIT_NON_CONTENT_FIELDS.has(lower)) return false
+    if (EDIT_PATH_FIELDS.has(lower) && typeof value === 'string') return false
+    if ((lower === 'paths' || lower === 'files') && Array.isArray(value)) {
+      return value.some((entry) => typeof entry !== 'string' && hasSubstantiveEditValue(entry))
     }
     return hasSubstantiveEditValue(value)
   })
@@ -269,10 +286,10 @@ function hasObjectEditChanges(obj: Record<string, unknown>): boolean {
 
 /**
  * Whether an `edit` request carries actual change content (structured diff items or non-path,
- * non-metadata change data in `rawInput`) rather than only paths, empty strings, boolean flags,
+ * non-metadata change data in `rawInput`) rather than only paths, empty strings, edit options,
  * or descriptive text.
  */
-function hasEditChanges(tool: ToolEntry, projectPath: string): boolean {
+export function hasEditChanges(tool: ToolEntry, projectPath: string): boolean {
   if (tool.content.some((item) => item.type === 'diff')) return true
   const raw = tool.rawInput?.trim()
   if (!raw || raw === '{}' || raw === '[]') return false
@@ -300,9 +317,8 @@ function hasEditChanges(tool: ToolEntry, projectPath: string): boolean {
  * The option a notification's Allow once gives: a request's one-time allowing, only where the
  * notification's line (`requestText`) says all it allows. A question, a command of several steps,
  * too long for the line, with hidden characters, in need of more access or not known, several
- * files, and a plan, mode or other request want the session's card. When
- * `rules.requireEditChanges` is true (used by Bot work requests), a file edit without change
- * contents also withholds Allow once so the user opens the session to inspect it.
+ * files, and a plan, mode or other request want the session's card. Even when a Bot work
+ * request includes the changes, the notification cannot show them and must not allow them.
  */
 export function allowOnceOption(
   tool: ToolEntry | undefined,

@@ -1629,6 +1629,34 @@ describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
+  it('replaces placeholder grant host names in client views and the next config write', async () => {
+    const manager = h.makeManager({
+      remote: async (call) => ({
+        ok: true,
+        data:
+          call.kind === 'list_targets'
+            ? [{ hostId: 'remote-dev', name: 'Remote Dev', projects: [], platform: 'linux' }]
+            : null,
+      }),
+    })
+    const bot = await manager.create({
+      name: 'Reader',
+      handle: 'reader',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'computer', hostId: 'remote-dev', hostName: 'remote-dev', level: 'read' },
+        { kind: 'computer', hostId: 'other', hostName: 'other', level: 'read' },
+      ],
+    })
+    const file = path.join(tmpDir, 'bots', bot.id, 'bot.json')
+    expect(bot.grants[0]).toMatchObject({ hostName: 'remote-dev' })
+    await manager.resolveGrantNames({ grants: bot.grants })
+    const expected = [{ ...bot.grants[0], hostName: 'Remote Dev' }, bot.grants[1]]
+    expect.soft((await manager.list()).bots.find((b) => b.id === bot.id)?.grants).toEqual(expected)
+    expect.soft((await manager.update(bot.id, { name: 'Editor' })).grants).toEqual(expected)
+    expect(JSON.parse(await readFile(file, 'utf8')).grants).toEqual(expected)
+  })
+
   it('coalesces concurrent persistRequests and persistHandoffs writes into one in-flight + one trailing write', async () => {
     const manager = h.makeManager()
     await manager.load()
