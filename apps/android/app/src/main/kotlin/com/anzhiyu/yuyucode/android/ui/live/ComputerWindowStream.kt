@@ -17,6 +17,7 @@ import com.anzhiyu.yuyucode.kit.model.ComputerLiveFrame
 import com.anzhiyu.yuyucode.kit.model.ComputerLiveResult
 import com.anzhiyu.yuyucode.kit.model.ComputerLiveStatus
 import com.anzhiyu.yuyucode.kit.model.ComputerLiveViewer
+import com.anzhiyu.yuyucode.kit.model.windowNodeApproval
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.DataLaneRouteKind
 import com.anzhiyu.yuyucode.kit.remote.MuxStream
@@ -57,7 +58,7 @@ internal class WindowState(
 )
 
 /** Page lifetime only. The UI thread owns the viewer, including its input grant. */
-internal class ComputerWindowStream(
+internal open class ComputerWindowStream(
     private val host: HostModel,
     private val sessionId: String,
     private val scope: CoroutineScope,
@@ -66,12 +67,22 @@ internal class ComputerWindowStream(
     var state by mutableStateOf(WindowState())
         private set
     private var current: Subscription? = null
+    private var nodeApproval = windowNodeApproval(approve)
+
+    fun reconnect() {
+        nodeApproval = windowNodeApproval(approve)
+        start()
+    }
 
     fun start() {
         stop()
+        subscribe(nodeApproval())
+    }
+
+    protected open fun subscribe(approveNode: (suspend (String) -> Boolean)?) {
         val remote = host.remote ?: return stop("update_host")
         if (!host.isOnline || remote.computerLiveConnection.value == null) return stop("host_offline")
-        val next = Subscription(remote)
+        val next = Subscription(remote, approveNode)
         current = next
         next.start()
     }
@@ -97,7 +108,10 @@ internal class ComputerWindowStream(
     fun click(picture: WindowPicture, u: Double, v: Double) = current?.input(picture) { click(u, v) }
     fun type(picture: WindowPicture, text: String) = current?.input(picture) { type(text) } == true
 
-    private inner class Subscription(val remote: RemoteChannel) {
+    private inner class Subscription(
+        val remote: RemoteChannel,
+        val approveNode: (suspend (String) -> Boolean)?,
+    ) {
         val generation = remote.computerLiveConnection.value
         val viewer = ComputerLiveViewer(UUID.randomUUID().toString())
         val jobs = CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext[Job]))
@@ -189,7 +203,8 @@ internal class ComputerWindowStream(
             jobs.launch {
                 try {
                     val (connection, reader) = ClientDataLane.openComputerLive(
-                        via = remote, viewerId = viewerId, approveNode = approve,
+                        via = remote, viewerId = viewerId,
+                        approveNode = approveNode,
                         onStage = { step -> jobs.launch { stage = step; publish() } },
                         onClose = { error -> jobs.launch { closed(error) } },
                     )
