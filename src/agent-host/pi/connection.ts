@@ -52,6 +52,7 @@ import {
   type SessionTarget,
   steersInEveryWay,
 } from '../connection'
+import { recheckLaunchCwd } from '../mapped-paths'
 import type { HostedContext } from '../driver'
 import { named, t } from '../i18n'
 import { pathKey, samePath } from '../paths'
@@ -243,6 +244,7 @@ interface Turn {
 }
 
 interface Proc {
+  cwd: string
   child: ChildProcess
   rpc: PiRpc
   /** Stops the process as a stop of the agent does: EOF, then its whole tree. */
@@ -388,6 +390,7 @@ function hasStructuredContent(content: readonly UserContent[]): boolean {
 interface Session {
   id: string
   cwd: string
+  launchCwd: string
   options: SessionOptions
   mapper: SessionMapper
   proc: Proc | null
@@ -836,7 +839,8 @@ export class PiConnection implements AgentConnection {
       mode === 'default' || mode === 'accept-edits' || mode === 'auto' ? mode : 'auto'
     const session: Session = {
       id: '',
-      cwd,
+      cwd: options.canonicalCwd ?? cwd,
+      launchCwd: cwd,
       options,
       mapper: null as unknown as SessionMapper,
       proc: null,
@@ -1020,7 +1024,7 @@ export class PiConnection implements AgentConnection {
       this.sessions.delete(sessionId)
       await this.stop(existing)
     }
-    const file = await this.fileOf(sessionId, cwd)
+    const file = await this.fileOf(sessionId, options.canonicalCwd ?? cwd)
     const session = this.blank(cwd, options, this.sessionModes.get(sessionId))
     session.id = sessionId
     await this.open(session, { kind: 'resume', file }, options.signal)
@@ -1292,7 +1296,10 @@ export class PiConnection implements AgentConnection {
   ): Promise<OpenedSession> {
     this.assertOpen()
     options.signal?.throwIfAborted()
-    const source = await this.fileOf(sessionId, this.sessions.get(sessionId)?.cwd ?? cwd)
+    const source = await this.fileOf(
+      sessionId,
+      this.sessions.get(sessionId)?.cwd ?? options.canonicalCwd ?? cwd,
+    )
     const session = this.blank(cwd, options)
     // A session pi wrote no file for holds nothing, so its fork is a new session.
     await this.open(
@@ -1989,13 +1996,19 @@ export class PiConnection implements AgentConnection {
           }),
         )
       }
+      // The session manager checked the first launch. A replacement process needs a fresh
+      // check, and its permission gate must resolve relative paths from the cwd it actually got.
+      const cwd =
+        session.ownerProc && session.options.canonicalCwd
+          ? await recheckLaunchCwd(session.launchCwd, session.cwd)
+          : session.launchCwd
       session.options.signal?.throwIfAborted()
       const launchedAt = performance.now()
       const stop = new AbortController()
       const child = this.context.spawn({
         command: resolvedLaunch.command,
         args: resolvedLaunch.args,
-        cwd: session.cwd,
+        cwd,
         env: launchEnv,
         signal: stop.signal,
       })
@@ -2007,6 +2020,7 @@ export class PiConnection implements AgentConnection {
           : {}),
       })
       const proc: Proc = {
+        cwd,
         child,
         rpc: null as unknown as PiRpc,
         stop,
@@ -3464,9 +3478,10 @@ export class PiConnection implements AgentConnection {
     const dialog = { abort, proc, answered: false }
     session.dialogs.set(request.id, dialog)
     try {
-      const permission = await buildPiPermission(payload, session.cwd, {
+      const permission = await buildPiPermission(payload, proc.cwd, {
         homeDir: this.homeDir(),
         platform: this.platform,
+        canonicalCwd: session.options.canonicalCwd,
       })
       const answer = await target.beforeTool(
         this.buildPiPermissionRequest(target, request.id, payload, permission, permission.options),
@@ -3546,9 +3561,10 @@ export class PiConnection implements AgentConnection {
     let withdrawn = false
     try {
       const homeDir = this.homeDir()
-      const permission = await buildPiPermission(payload, session.cwd, {
+      const permission = await buildPiPermission(payload, proc.cwd, {
         homeDir,
         platform: this.platform,
+        canonicalCwd: session.options.canonicalCwd,
       })
       if (abort.signal.aborted || session.proc !== proc || proc.stopping) {
         withdrawn = true

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { devicePreviewText } from '../main/ets/yuyu/YuyuDeviceText.ts';
+import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as sessionInfo from '../main/ets/state/SessionInfoModel.ts';
 import * as promptCache from '../main/ets/state/PromptCacheModel.ts';
@@ -69,7 +71,7 @@ function makeParts(extra = {}) {
     usageLimitsWindows: () => [],
     ...botHelpers,
     botWorkAskedInChats,
-    yuyuUiCopy,
+    devicePreviewText, hostFilesCopy, yuyuUiCopy,
     ...teamText,
     usageLimitsText,
     $r: (name) => name,
@@ -312,6 +314,7 @@ test('OverviewPage tier headers, HostViewPage/HostsView route status, and FileEd
     hostSettingsLoadFailedTitle: () => '',
   }));
   const hvStore = {
+    probeHostFiles: async () => true,
     textSizeIndex: 2,
     reduceMotion: true,
     hosts: [{ id: 'mac', name: 'MacBook', platform: 'darwin', version: '0.2.0', connection: 'direct', signal: 'connected', latencyMs: 12, relayUrl: '', ownRelays: [] }],

@@ -1,5 +1,6 @@
 {
   "YuyuCode/Resources/Localizable.xcstrings": {
+    "Subscription plan": "账号额度",
     "%@\nAccess code: %@": "%1$@\n访问密码：%2$@",
     "Access code": "访问密码",
     "Access code %@": "访问密码 %@",

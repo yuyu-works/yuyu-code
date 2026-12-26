@@ -7188,7 +7188,11 @@ export class AgentManager {
       runtime.connection.removeHidden(sessionId, (message) =>
         log(`could not remove the session its options were read in: ${message}`),
       )
-    const dir = folder ?? this.deps.reportsDir
+    const dir = folder
+      ? this.deps.resolveLaunchPath
+        ? await this.deps.resolveLaunchPath(folder)
+        : folder
+      : this.deps.reportsDir
     if (!folder) await mkdir(dir, { recursive: true })
 
     const limitsBefore = options?.limitsSnapshot ?? [...slot.limits.values()]
@@ -7209,7 +7213,10 @@ export class AgentManager {
     if (isAgy) slot.agyProbingOptions = true
     try {
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const opening = runtime.connection.newSession(dir, { hidden: 'options' })
+        const opening = runtime.connection.newSession(dir, {
+          hidden: 'options',
+          ...(folder && folder !== dir ? { canonicalCwd: folder } : {}),
+        })
         let timer: ReturnType<typeof setTimeout> | null = null
         const setup = await Promise.race([
           opening,
