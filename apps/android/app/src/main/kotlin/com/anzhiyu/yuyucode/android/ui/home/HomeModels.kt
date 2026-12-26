@@ -334,6 +334,26 @@ internal data class HomeProject(
     }
 
     companion object {
+        internal fun orderPinnedProjects(projects: List<Project>, pinnedOrder: List<String>): List<Project> {
+            val pinnedRaw = projects.filter { it.pinnedAt != null }
+            val pinnedRank = HashMap<String, Int>(pinnedOrder.size * 2)
+            pinnedOrder.forEachIndexed { idx, p -> pinnedRank.putIfAbsent(p, idx) }
+            return pinnedRaw.sortedWith { a, b ->
+                val ra = pinnedRank[a.path]
+                val rb = pinnedRank[b.path]
+                when {
+                    ra != null && rb != null -> if (ra != rb) ra.compareTo(rb) else a.path.compareTo(b.path)
+                    ra != null -> -1
+                    rb != null -> 1
+                    else -> {
+                        val ax = a.pinnedAt ?: 0.0
+                        val bx = b.pinnedAt ?: 0.0
+                        if (ax != bx) ax.compareTo(bx) else a.path.compareTo(b.path)
+                    }
+                }
+            }
+        }
+
         /**
          * 生成单台主机的项目行（共享 [HostHomeDerivedCache]，同一状态快照下零重复建树与排序）。
          */
@@ -365,25 +385,8 @@ internal data class HomeProject(
             val activeProjects = LazyListKeyUtils.deduplicateByKey(
                 state.projects.filter { it.archivedAt == null },
             ) { it.path }
-            val pinnedRaw = activeProjects.filter { it.pinnedAt != null }
+            val pinned = orderPinnedProjects(activeProjects, state.noProject?.pinnedProjectOrder.orEmpty())
             val unpinned = activeProjects.filter { it.pinnedAt == null }
-            val pinnedOrder = state.noProject?.pinnedProjectOrder.orEmpty()
-            val pinnedRank = HashMap<String, Int>(pinnedOrder.size * 2)
-            pinnedOrder.forEachIndexed { idx, p -> pinnedRank.putIfAbsent(p, idx) }
-            val pinned = pinnedRaw.sortedWith { a, b ->
-                val ra = pinnedRank[a.path]
-                val rb = pinnedRank[b.path]
-                when {
-                    ra != null && rb != null -> if (ra != rb) ra.compareTo(rb) else a.path.compareTo(b.path)
-                    ra != null -> -1
-                    rb != null -> 1
-                    else -> {
-                        val ax = a.pinnedAt ?: 0.0
-                        val bx = b.pinnedAt ?: 0.0
-                        if (ax != bx) ax.compareTo(bx) else a.path.compareTo(b.path)
-                    }
-                }
-            }
             for (project in pinned + unpinned) {
                 val list = byPath[project.path].orEmpty().sortedWith(latestFirst)
                 out.add(HomeProject(host = host, hostState = state, project = project, nodes = list))

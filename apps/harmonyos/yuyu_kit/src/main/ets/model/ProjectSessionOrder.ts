@@ -363,7 +363,7 @@ interface IndexedProject {
   project: Project;
 }
 
-function orderPinnedProjects(
+export function orderPinnedProjects(
   pinned: ReadonlyArray<Project>,
   pinnedOrder: ReadonlyArray<string> | undefined,
 ): Project[] {

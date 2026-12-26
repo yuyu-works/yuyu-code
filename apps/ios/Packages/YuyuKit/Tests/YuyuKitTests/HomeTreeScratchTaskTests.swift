@@ -125,6 +125,17 @@ private func makeProject(
 }
 
 @Suite struct HomeTreeScratchTaskTests {
+  @Test func newSessionProjectsPutHostPinsBeforeRecents() {
+    let first = makeProject(path: "/first", name: "First", pinnedAt: 2)
+    let second = makeProject(path: "/second", name: "Second", pinnedAt: 1)
+    let older = makeProject(path: "/older", name: "Older")
+    var recent = makeProject(path: "/recent", name: "Recent")
+    recent.lastOpenedAt = 2_000
+    let rows = HomeProjectGrouping.newSessionProjects(
+      [second, older, first, recent], noProject: NoProject(pinnedProjectOrder: [first.path, second.path]))
+    #expect(rows.map(\.path) == [first.path, second.path, recent.path, older.path])
+  }
+
   @Test func completedUnarchivedTaskFromPinnedScratchSessionStaysVisibleSearchableAndPinnedUnderNoProject() throws {
     let scratchDir = "/Users/me/Library/Application Support/Kettu/scratch/scratch-2026-12-14-a1b2c3"
     let registered = makeProject(path: "/Users/me/habit-tracker", name: "Habit Tracker")
