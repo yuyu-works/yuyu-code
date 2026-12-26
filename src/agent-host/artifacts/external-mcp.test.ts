@@ -253,6 +253,7 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
     expect(names.has('browser_ask_user')).toBe(false)
     expect(names.has('browser_upload_file')).toBe(false)
     expect(names.has('change_settings')).toBe(false)
+    expect(names.has('assign_workflow_steps')).toBe(false)
     expect(names.has('add_mcp_server')).toBe(false)
     expect(names.has('install_extension')).toBe(false)
     expect(names.has('switch_extension')).toBe(false)

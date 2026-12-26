@@ -5368,6 +5368,22 @@
     }
   },
   "agentSettings": {
+    "workflow": {
+      "defaultModel": "Default model",
+      "defaultEffort": "Default effort",
+      "auto": "Auto",
+      "owner": "Enable workflows and ask in your own session or a direct chat with your Bot.",
+      "running": "Steps that have not started in running tasks will use the new choices. Completed steps stay as they are.",
+      "invalid": "Cannot assign {{label}}. Check that the workflow is approved and enabled and the step exists.",
+      "unavailable": "{{label}} cannot use {{agent}}. Choose an installed and enabled agent.",
+      "model": "Cannot assign {{choice}} to {{label}}. The agent does not list this model.",
+      "effort": "Cannot assign {{choice}} to {{label}}. The model does not support this reasoning effort.",
+      "review": "{{label}} cannot review {{step}} with the same agent and model.",
+      "reviewModels": "{{label}} and {{step}} use the same agent. Specify different models for both steps.",
+      "remote": "{{label}} runs on another computer. Change it on the workflow page.",
+      "override": "Switching {{label}} to Auto would clear its permission, computer or project override. Review it on the workflow page.",
+      "stale": "The workflow or selection for {{label}} has changed. Nothing was saved."
+    },
     "on": "On",
     "off": "Off",
     "system": "System",

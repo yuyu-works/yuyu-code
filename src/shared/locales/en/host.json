@@ -2028,6 +2028,7 @@
     "heldUnapproved": "{{name}} is not as its source wrote it, so it waits for the user to approve it",
     "editedChoose": "You may have edited {{name}}, so the Marketplace version was not put in its place. Open the workflow to choose which one to use.",
     "invalid": "The workflow has problems to fix first",
+    "pinsWriteFailed": "Could not save step assignments. Check that the workflow library is readable and writable.",
     "noSuchStep": "The workflow has no such step for an agent",
     "notGithub": "Give the address of a file on GitHub",
     "notFromGithub": "Only a workflow added from GitHub can be updated",
