@@ -203,21 +203,28 @@ public struct BotHandoffSections: Equatable, Sendable {
 
 /// A snapshot of the jobs and actionable sessions on one Bot's Tasks page.
 public struct BotTaskBoard: Sendable {
+  public struct GroupAsk: Identifiable, Sendable {
+    public let channelKey: String
+    public let group: BotChannelGroupView
+    public var id: [String] { [channelKey, group.chatId] }
+  }
+
   public let current: BotTaskSections
   public let handed: BotHandoffSections
   public let grantAsks: [BotGrantAsk]
   public let replies: [BotChannelReplyWait]
+  public let groupAsks: [GroupAsk]
   public let waitingChats: [BotChat]
   public let waitingWork: [BotRequest]
 
   public var runningCount: Int { current.running.count + handed.running.count }
   public var waitingCount: Int {
     grantAsks.count + replies.count + current.needsYou.count + handed.needsYou.count
-      + waitingChats.count + waitingWork.count
+      + waitingChats.count + waitingWork.count + groupAsks.count
   }
 
   public init(
-    bot: BotView, requests: [BotRequest], handed: BotHandoffSections, bots: [BotView],
+    bot: BotView, requests: [BotRequest], handed: BotHandoffSections, bots: [BotView], channels: [BotChannelView] = [],
     summary: (_ targetHostId: String?, _ sessionId: String) -> SessionSummary?
   ) {
     // A reconnect can deliver the superseded attempt before its replacement.
@@ -226,6 +233,10 @@ public struct BotTaskBoard: Sendable {
     self.handed = handed
     grantAsks = Self.looseAsks(bot, waiting: current.needsYou, bots: bots)
     replies = bot.channelReplies ?? []
+    groupAsks = channels.flatMap { channel in
+      let groups = channel.connection(for: bot.id)?.groups ?? []
+      return groups.filter { $0.state == .asking }.map { GroupAsk(channelKey: channel.channelKey, group: $0) }
+    }
 
     // A chat can carry both a listed work card and a separate question. Channel replies
     // are tracked outside the session's permission count.
@@ -238,9 +249,12 @@ public struct BotTaskBoard: Sendable {
         covered[id, default: 0] += 1
       }
     }
+    // A timeout releases the work slot but can leave a specific approval open before summaries arrive.
+    let openApprovals = Set(current.notDone.filter(\.isAwaitingApproval).compactMap(\.escalatedSessionId))
     waitingChats = bot.allChats.filter { chat in
-      guard !chat.archived, let id = chat.sessionId, !id.isEmpty, let item = summary(nil, id),
-        item.isBotMain, item.archivedAt == nil, item.waits, item.bot == nil || item.bot?.botId == bot.id
+      guard !chat.archived, let id = chat.sessionId, !id.isEmpty else { return false }
+      guard let item = summary(nil, id) else { return openApprovals.contains(id) }
+      guard item.isBotMain, item.archivedAt == nil, item.waits, item.bot == nil || item.bot?.botId == bot.id
       else { return false }
       return max(1, item.permissionCount) > covered[id, default: 0]
     }

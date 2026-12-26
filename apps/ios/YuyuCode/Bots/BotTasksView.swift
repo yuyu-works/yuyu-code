@@ -14,6 +14,7 @@ struct BotTasksView: View {
   @Environment(AppModel.self) private var app
   @State private var asks = PendingAsks()
   @State private var moving: BotRequest?
+  @State private var reviewingChannel: String?
   @State private var showNotDone = false
   @State private var busyArchive = false
   @State private var actionFailure: String?
@@ -48,6 +49,11 @@ struct BotTasksView: View {
         ForEach(board.replies) { replyCard($0) }
         ForEach(current.needsYou) { waitingCard($0) }
         ForEach(handed.needsYou) { handoffRow($0) }
+        ForEach(board.groupAsks) { ask in
+          sessionCard(String(localized: "\(ask.group.title) wants \(bot.name)")) {
+            reviewingChannel = ask.channelKey
+          }
+        }
         ForEach(board.waitingChats) { chat in
           sessionCard(BotDisplay.chatTitle(chat, bot: bot, on: host)) {
             app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chat.id)))
@@ -108,6 +114,9 @@ struct BotTasksView: View {
       }
     }
     .botList()
+    .navigationDestination(item: $reviewingChannel) { key in
+      BotChannelPage(host: host, botId: bot.id, channelKey: key)
+    }
     .yuyuAnchoredBottomBar {
       if !current.notDone.isEmpty { notDoneBar(current.notDone) }
     }

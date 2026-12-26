@@ -23,7 +23,8 @@ struct BotWorkPage: View {
   var body: some View {
     if let bot = host.bot(botId) {
       let board = BotTaskBoard(
-        bot: bot, requests: host.requests(forBot: bot.id), handed: host.handedOut(by: bot), bots: host.bots
+        bot: bot, requests: host.requests(forBot: bot.id), handed: host.handedOut(by: bot), bots: host.bots,
+        channels: host.botChannels
       ) { target, id in
         if let target { return app.host(target)?.summary(id) }
         return host.summary(id)

@@ -1001,6 +1001,33 @@ struct BotTypesV2Tests {
     #expect(board().waitingCount == 1)
   }
 
+  @Test func taskBoardLinksOpenGroupAndApprovalRequests() {
+    let bot = BotView(id: "b", name: "Dev", handle: "dev", chats: [BotChat(id: "chat", kind: .main, sessionId: "s")])
+    let group = BotChannelGroupView(chatId: "g", title: "Team", state: .asking)
+    let channel = BotChannelView(
+      channelKey: "key", pluginId: "plugin", channelId: "channel",
+      connections: [
+        BotChannelConnectionView(id: "other", botId: "other", groups: [group]),
+        BotChannelConnectionView(
+          id: "own", botId: bot.id,
+          groups: [group, BotChannelGroupView(chatId: "joined", title: "Joined", state: .joined)]),
+      ])
+    var request = BotRequest(
+      id: "late", botId: bot.id, title: "Review", status: .approvalTimeout,
+      escalatedEntryId: "open", escalatedSessionId: "s")
+    func board() -> BotTaskBoard {
+      BotTaskBoard(bot: bot, requests: [request], handed: .init(), bots: [bot], channels: [channel]) { _, _ in nil }
+    }
+    #expect(board().runningCount == 0)
+    #expect(board().waitingCount == 2)
+    #expect(board().groupAsks.map(\.channelKey) == ["key"])
+    #expect(board().groupAsks.map(\.group.chatId) == ["g"])
+    #expect(board().waitingChats.map(\.id) == ["chat"])
+    request.escalatedEntryId = nil
+    #expect(board().waitingCount == 1)
+    #expect(board().waitingChats.isEmpty)
+  }
+
   @Test func botTodayCountLeavesCancelledAndRepeatedWorkOut() {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(secondsFromGMT: 0)!
