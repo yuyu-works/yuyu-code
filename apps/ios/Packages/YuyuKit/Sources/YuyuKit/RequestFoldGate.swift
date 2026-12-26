@@ -166,6 +166,8 @@ public struct DockScrollReview: Hashable, Sendable {
     else {
       return
     }
+    // Reflow can move unseen text above the old high-water mark.
+    if contentHeight < self.contentHeight, !isReviewedToBottom { maxSeenBottom = 0 }
     self.contentHeight = contentHeight
     self.viewportHeight = viewportHeight
     let clampedBottom: Double

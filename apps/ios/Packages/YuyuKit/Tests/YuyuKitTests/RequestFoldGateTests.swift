@@ -325,6 +325,21 @@ import Testing
     #expect(sshCards.contains("foldGate.hasUnscrolledOverflow"))
   }
 
+  @Test func shorterDockDiscardsPartialReviewOnly() {
+    var review = DockScrollReview(key: "card")
+    review.update(key: "card", contentHeight: 850, viewportHeight: 300, visibleBottom: 600)
+    var completed = review
+    completed.update(key: "card", contentHeight: 850, viewportHeight: 300, visibleBottom: 850)
+    review.update(key: "card", contentHeight: 850, viewportHeight: 300, visibleBottom: 300)
+    review.update(key: "card", contentHeight: 372, viewportHeight: 300, visibleBottom: 300)
+    #expect(!review.isReviewedToBottom)
+    review.update(key: "card", contentHeight: 372, viewportHeight: 300, visibleBottom: 372)
+    #expect(review.isReviewedToBottom)
+
+    completed.update(key: "card", contentHeight: 372, viewportHeight: 300, visibleBottom: 300)
+    #expect(completed.isReviewedToBottom)
+  }
+
   @Test func dockScrollIgnoresOversizedFirstFrameViewport() {
     var review = DockScrollReview(key: "bc:oversized")
     // First layout pass reports full-screen viewport height (638pt on iPhone) before settling to 300pt.

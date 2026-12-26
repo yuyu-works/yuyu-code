@@ -364,10 +364,9 @@ private struct DockScrollBody<Content: View>: View {
           height = nextHeight
           let measured = Double(nextHeight)
           let viewport = min(measured, Double(maxHeight))
-          let visibleBottom =
-            measured <= Double(maxHeight) + DockScrollReview.overflowThreshold
-            ? measured
-            : max(viewport, review.key == scrollKey ? review.visibleBottom : viewport)
+          // A height sample alone cannot tell where the user is after reflow.
+          let reuseBottom = review.key == scrollKey && measured >= review.contentHeight
+          let visibleBottom = reuseBottom ? max(viewport, review.visibleBottom) : viewport
           review.update(
             key: scrollKey,
             contentHeight: measured,
