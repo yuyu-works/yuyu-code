@@ -9,6 +9,7 @@ final class HostModel: Identifiable {
   /// The host as the lists show it, its name, system and version as it last said.
   private(set) var info: HostInfo
   let client: HostClient
+  let sharedUploads = SharedUploadQueue()
   /// How far this device's clock is from the host's, for the times that run since one it sent.
   var clock: HostClock { client.clock }
   /// The sessions the host's clock was asked of since it connected.
