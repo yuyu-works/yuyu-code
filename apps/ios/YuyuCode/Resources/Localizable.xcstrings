@@ -66702,13 +66702,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Plan"
+            "value": "Account limits"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "套餐"
+            "value": "账号额度"
           }
         }
       }
@@ -80817,34 +80817,18 @@
         }
       }
     },
-    "Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your Yuyu Code account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "你的鱼鱼 Code 账号已达到设备数量上限。请先移除不用的设备或升级套餐后再添加这台主机。"
-          }
-        }
-      }
-    },
     "Your Kettu account, its plan and where it is signed in": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your Yuyu Code account, its plan and where it is signed in"
+            "value": "Your Yuyu Code account, limits and signed-in devices"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的鱼鱼 Code 账号、套餐和登录的设备"
+            "value": "你的鱼鱼 Code 账号、额度和登录的设备"
           }
         }
       }
@@ -81273,28 +81257,18 @@
         }
       }
     },
-    "Your plan allows up to %lld signed-in devices (%lld used). Sign out an unused device or upgrade your plan to add this host.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前套餐最多支持 %1$lld 台已登录设备（已使用 %2$lld 台）。请先移除不用的设备或升级套餐后再添加这台主机。"
-          }
-        }
-      }
-    },
     "Your plan's devices are all signed in. Sign one out on kettu.sh, then sign in again.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your plan's devices are all signed in. Sign one out on code.anzhiyu.com, then sign in again."
+            "value": "Your account has reached its signed-in device limit. Sign out a device you no longer use on code.anzhiyu.com, then sign in again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的档位能登录的设备都在用。在 code.anzhiyu.com 上登出一台，再重新登录。"
+            "value": "你的鱼鱼 Code 账号登录的设备已满。请先在 code.anzhiyu.com 移除一台不用的设备，再重新登录。"
           }
         }
       }
@@ -81304,13 +81278,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your plan's devices are all signed in. Sign one out on code.anzhiyu.com, then try again."
+            "value": "Your account has reached its signed-in device limit. Sign out a device you no longer use on code.anzhiyu.com, then try again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你套餐里的设备都登录着。在 code.anzhiyu.com 上退出一台，再试一次。"
+            "value": "你的鱼鱼 Code 账号登录的设备已满。请先在 code.anzhiyu.com 移除一台不用的设备，然后重试。"
           }
         }
       }
@@ -89848,7 +89822,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要鱼鱼 Code Pro 订阅，支持远程桌面视频流。"
+            "value": "需要鱼鱼 Code Pro，支持远程桌面视频流。"
           }
         }
       }
