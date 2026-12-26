@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A project on Home: its folder, its name, what goes on in it while it is folded, and the
 /// chevron. A tap unfolds its sessions; one without any opens its page.
@@ -31,15 +31,15 @@ struct HomeProjectRow: View {
         if let place {
           Text(verbatim: place).font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.faint)
         }
-        Spacer(minLength: 8)
-        if !open { HomeRowEndView(end) }
         Image(icon: .chevronRight)
           .font(Typography.icon(13)).foregroundStyle(Palette.faint)
           .rotationEffect(.degrees(open ? 90 : 0))
-          .frame(width: 18)
+          .padding(.leading, -5)
+        Spacer(minLength: 8)
+        if !open { HomeRowEndView(end) }
       }
       .lineLimit(1)
-      .homeRow(dim: host.isOffline)
+      .homeRow(trailing: HomeSize.beforeAdd, dim: host.isOffline)
       .opacity(dragging ? 0.6 : 1)
     }
     .buttonStyle(RowPressStyle())
@@ -49,6 +49,12 @@ struct HomeProjectRow: View {
       HomeProjectContextMenu(
         item: item, includeOpenProject: true, onEditProject: { editing = true },
         onRequestArchive: { archiving = true }, onRequestRemove: { removing = true })
+    }
+    .homeRowAdd(
+      Text("Start a new session in \(item.project?.name ?? String(localized: "No project"))", tableName: "Yuyu"),
+      enabled: item.canStartSession
+    ) {
+      item.startNewSession(in: app)
     }
     .swipeActions(edge: .leading) {
       if item.hasUnread {
@@ -78,8 +84,9 @@ struct HomeProjectRow: View {
 
   /// The most pressing thing under it while it is folded.
   private var end: HomeRowEnd {
-    if item.treeWaitingCount > 0 { return .waits }
-    if item.treeRunningCount > 0 { return .runs(live: host.state.isConnected, step: nil) }
+    let waiting = item.treeWaitingCount > 0
+    let running = item.treeRunningCount
+    if waiting || running > 0 { return .counts(waiting: waiting, running: running, live: host.state.isConnected) }
     if item.hasUnread { return .unread }
     return item.nodes.isEmpty || item.updatedAt == 0 ? .none : .time(RelativeTime.brief(item.updatedAt))
   }

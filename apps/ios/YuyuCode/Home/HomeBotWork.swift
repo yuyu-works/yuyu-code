@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // The work sessions a Bot has in a project, folded into a row of the Bot.
 
@@ -103,7 +103,15 @@ struct HomeBotWorkRow: View {
           }
           .lineLimit(1)
           Spacer(minLength: 8)
-          if !open { HomeRowEndView(row.end) }
+          if !open {
+            let waiting = row.nodes.contains(where: \.needsYou)
+            let running = row.nodes.count { HomeGroup($0) == .running }
+            if waiting || running > 0 {
+              HomeRowEndView(.counts(waiting: waiting, running: running, live: host.state.isConnected))
+            } else {
+              HomeRowEndView(row.end)
+            }
+          }
           Image(icon: .chevronRight)
             .font(Typography.icon(13)).foregroundStyle(Palette.faint)
             .rotationEffect(.degrees(open ? 90 : 0))

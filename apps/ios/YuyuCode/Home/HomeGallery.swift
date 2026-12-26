@@ -17,7 +17,8 @@
   /// Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline", "overview", "inbox", "inbox-sheet",
+      "home", "home-new", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline", "overview", "inbox",
+      "inbox-sheet",
       "inbox-pick",
       "inbox-handoff", "remote-desktop",
     ]
@@ -48,6 +49,16 @@
         app.open(.host(hostId))
       }
       switch page {
+      case "home-new":
+        app.folds.setMany([
+          (homeHostFoldKey("home-mac"), true), (homeHostFoldKey("home-studio"), true),
+          ("bot:home-mac/release", true), ("bot:home-studio/assistant", false),
+          (homeProjectFoldKey(hostId: "home-mac", projectPath: "/官网"), true),
+          (homeProjectFoldKey(hostId: "home-mac", projectPath: "/小程序"), false),
+          (homeProjectFoldKey(hostId: "home-mac", projectPath: "/数据看板"), false),
+          (homeProjectFoldKey(hostId: "home-studio", projectPath: "/客服知识库"), false),
+          (homeProjectFoldKey(hostId: "home-studio", projectPath: "/产品文档"), false),
+        ])
       case "inbox":
         app.open(.overview)
         seedDoneRecords(in: app)
@@ -91,6 +102,7 @@
       if NewSessionGallery.isOn { return NewSessionGallery.hosts() }
       if page == "home-offline" { return awayHosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
+      if page == "home-new" { return [homeHost(mac: true, now: now), homeHost(mac: false, now: now)] }
       let base = ComputersGallery.answers()
       var mac = base
       var box = base
@@ -159,6 +171,95 @@
           info: HostInfo(id: "gallery-box", name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
           channel: gaps ? BrokenListChannel(boxChannel, breaks: "agents.list") : boxChannel),
       ]
+    }
+
+    /// -KettuGallery home-new: two running chats, three running projects and two requests.
+    private static func homeHost(mac: Bool, now: Double) -> HostModel {
+      let info = HostInfo(
+        id: mac ? "home-mac" : "home-studio", name: mac ? "MacBook Pro" : "工作室",
+        kind: mac ? .laptop : .desktop, system: "macOS", version: "0.2.4")
+      let botId = mac ? "release" : "assistant"
+      let agent = mac ? "codex" : "claude-code"
+      let titles =
+        mac
+        ? [
+          "合并今天的修复", "修复导出乱码", "登录页改版方案", "每周进展汇总", "支付回调偶尔重单", "图片压缩后发灰",
+          "整理客服常见问题", "安卓推送收不到", "首页加载慢的原因", "发票抬头校验规则", "夜间模式配色", "老用户迁移脚本",
+          "活动页倒计时", "整理发布清单", "搜索结果排序", "注册页文案", "备份恢复演练", "本周反馈",
+        ] : ["把会议记录整理成了文档", "本周安排", "整理需求"]
+      var sessions: [Session] = []
+      var chats: [BotChat] = []
+      for (index, title) in titles.enumerated() {
+        let id = "\(botId)-\(index)"
+        let minutes =
+          mac ? Double([1, 2, 12, 120, 180][min(index, 4)] + max(0, index - 4) * 120) : Double(index + 1) * 60
+        let at = now - minutes * 60_000
+        chats.append(
+          BotChat(id: id, kind: index == 0 ? .main : .user, sessionId: id, title: title, createdAt: at, updatedAt: at))
+        sessions.append(
+          Session(
+            id: id, title: title, agent: agent, project: nil, minutes: minutes, running: mac && index < 2,
+            seen: !mac || index != 2, bot: ["botId": .string(botId), "role": "main", "homeHostId": .string(info.id)]))
+      }
+      let bot = BotView(
+        id: botId, name: mac ? "发版协调" : "我的助理", handle: botId, description: titles[0],
+        avatar: .preset(preset: mac ? .fox : .owl, palette: .fox), agentId: agent,
+        mainSessionId: chats.first?.sessionId, defaultChatId: chats.first?.id, chats: chats,
+        createdAt: now - 7 * 86_400_000, updatedAt: now, status: mac ? .running : .idle,
+        activeCount: mac ? 2 : 0, lastActivityAt: chats.first?.updatedAt)
+      let paths = mac ? ["/官网", "/小程序", "/数据看板"] : ["/客服知识库", "/产品文档"]
+      if mac {
+        sessions += [
+          Session(
+            id: "a-site", title: "首页首屏换图", project: paths[0], minutes: 4, running: true,
+            plan: ["done": 2, "total": 5, "current": ["index": 2, "text": "替换首屏图片"]]),
+          Session(id: "a-menu", title: "手机上菜单点不开", agent: "codex", project: paths[0], minutes: 120, seen: true),
+          Session(id: "b-login", title: "登录后白屏", agent: "codex", project: paths[1], minutes: 6, running: true),
+          Session(id: "chart", title: "数据看板的周报", project: paths[2], minutes: 4_320, seen: true),
+        ]
+      } else {
+        sessions += [
+          Session(id: "c-refund", title: "补齐退款问答", project: paths[0], minutes: 7, running: true),
+          Session(id: "notes", title: "会议记录整理好了", project: paths[1], minutes: 60),
+        ]
+        sessions += macSessions.filter { $0.id == "g-command" || $0.id == "g-question" }
+      }
+      var answers = ComputersGallery.answers()
+      answers["projects.list"] = projects(paths.map { ($0, .null) })
+      answers["projects.noProject"] = ["pinnedAt": nil, "sessionSort": "activity", "sessionOrder": []]
+      answers["sessions.list"] = .array(sessions.map { $0.summary(now) })
+      answers["bots.list"] = ["bots": (try? JSONValue(encoding: [bot])) ?? [], "requests": [], "channels": []]
+      var withNewChat = bot
+      withNewChat.chats = chats + [BotChat(id: "new", kind: .user, createdAt: now, updatedAt: now)]
+      answers["bots.newChat"] = try? JSONValue(encoding: BotNewChatResult(chatId: "new", bot: withNewChat))
+      answers["tasks.list"] = []
+      answers["routines.list"] = ["routines": [], "problem": nil]
+      for method in answerMethods { answers[method] = .null }
+      for session in sessions {
+        answers["sessions.requests#\(session.id)"] = session.requests(now)
+        answers["sessions.outputs#\(session.id)"] = session.outputs(now)
+      }
+      let reach: HostReach =
+        mac
+        ? .direct(DirectAddress(host: "192.0.2.1", port: 51760)) : .relay(origin: "https://relay.example")
+      return HostModel(
+        info: info, channel: HomeChannel(fixture: FixtureChannel(answers: answers, offline: false), reach: reach))
+    }
+
+    private struct HomeChannel: HostChannel {
+      let fixture: FixtureChannel
+      let reach: HostReach
+
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        try await fixture.request(method, params)
+      }
+
+      func messages() -> AsyncStream<ChannelMessage> {
+        AsyncStream { events in
+          events.yield(.reach(reach))
+          events.yield(.state(.connected))
+        }
+      }
     }
 
     /// Real channels to addresses where nothing answers, so each try and Retry takes its rounds.
@@ -231,7 +332,7 @@
       var seen = false
       /// The running turn's plan, as the summary carries it.
       var plan: JSONValue = .null
-      /// The Bot it works for, as a Bot's work session.
+      /// The Bot it works for, or the Bot whose chat it is.
       var bot: JSONValue?
       var entry: JSONValue?
       var outputs: JSONValue?
@@ -279,13 +380,14 @@
               ]
             ]
           } ?? [])
+        let origin = bot?["role"]?.stringValue == "main" ? "bot_main" : (bot == nil ? "user" : "bot_work")
         return [
           "id": .string(id), "agentId": .string(agent),
           "projectPath": .string(project ?? "/Users/me/.kettu/scratch/\(id)"),
           "scratch": .bool(project == nil), "title": .string(title),
           "status": status, "attention": attention, "permissionCount": waits ? 1 : 0,
           "createdAt": .double(at - 600_000), "updatedAt": .double(at),
-          "parentId": parent.map(JSONValue.string) ?? .null, "origin": .string(bot == nil ? "user" : "bot_work"),
+          "parentId": parent.map(JSONValue.string) ?? .null, "origin": .string(origin),
           "bot": bot ?? .null, "routine": nil, "task": nil,
           "description": nil, "missing": false, "branch": branch.map(JSONValue.string) ?? .null, "pr": pullRequest,
           "prs": pulls, "cache": nil, "model": nil, "pinnedAt": pinned ? .double(at - 86_400_000) : .null,
