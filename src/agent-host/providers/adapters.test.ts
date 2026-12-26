@@ -787,7 +787,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
     })
-    expect(written.env.ANTHROPIC_API_KEY).toBeUndefined()
+    expect(written.env.ANTHROPIC_API_KEY).toBe('')
 
     const cleared = await clearTerminalProviderConfig({
       agentId: 'claude-code',

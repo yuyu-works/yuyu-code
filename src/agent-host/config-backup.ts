@@ -181,6 +181,8 @@ export interface SealedConfigBackupRecord {
   reason: ConfigBackupReason
   /** True for the first snapshot recorded before Kettu ever modified this agent's terminal config. */
   first: boolean
+  /** Whether it is the user's own text, with no edit of Kettu's in it; left out when not noted. */
+  own?: boolean
   files: SealedBackupFile[]
 }
 
@@ -190,6 +192,12 @@ export interface SealedConfigBackupSummary {
   reason: ConfigBackupReason
   first: boolean
   files: string[]
+}
+
+/** What a file held before an edit, and whether that is the user's own text, when it is known. */
+export interface EarlierConfigText {
+  own?: boolean
+  text: string
 }
 
 interface AgentBackupBucket {
@@ -312,20 +320,78 @@ export class SealedConfigBackups {
   }
 
   /**
-   * Computes `nextText(before)`, seals the current file contents before writing, atomically
-   * replaces the file, and records the encrypted backup under `agentId`.
+   * What `file` held before each edit that stands in it, the newest first and the user's own text
+   * last. Nothing when one of them cannot be read.
+   */
+  private async earlierTexts(agentId: string, file: string): Promise<EarlierConfigText[]> {
+    const records = (await this.load()).agents[agentId]?.backups ?? []
+    const texts: EarlierConfigText[] = []
+    let whole = records.length <= this.maxBackups
+    for (const { reason, own, files } of records.toReversed()) {
+      const entry = files.find((item) => item.path === file)
+      if (!entry) continue
+      if (reason === 'clear' || reason === 'restore') {
+        whole = true
+        break
+      }
+      try {
+        texts.push({ own, text: entry.blob ? await this.blobs.unsealText(entry.blob) : '' })
+      } catch (error) {
+        this.deps.log('warn', `Could not read a config backup: ${(error as Error).message}`)
+        return []
+      }
+      if (own) break
+    }
+    // Older versions did not note whose text it was. They edited the user's own first, but once
+    // others were dropped, the oldest may be from before the file was last cleared.
+    const oldest = texts.at(-1)
+    if (oldest && oldest.own === undefined) {
+      if (whole) oldest.own = true
+      else texts.pop()
+    }
+    return texts
+  }
+
+  /**
+   * Beside the first backup and the newest ones, the last with the user's own text of a file stays,
+   * however many edits have followed it: taking them back needs it.
+   */
+  private prune(backups: readonly SealedConfigBackupRecord[]): {
+    kept: SealedConfigBackupRecord[]
+    dropped: SealedConfigBackupRecord[]
+  } {
+    const own = new Map(
+      backups.filter((backup) => backup.own).map((backup) => [backup.files[0]?.path, backup]),
+    )
+    const keep = new Set([...pruneSealedBackups(backups, this.maxBackups).kept, ...own.values()])
+    return {
+      kept: backups.filter((backup) => keep.has(backup)),
+      dropped: backups.filter((backup) => !keep.has(backup)),
+    }
+  }
+
+  /**
+   * Computes `nextText(before, earlier)`, seals the current file contents before writing,
+   * atomically replaces the file, and records the encrypted backup under `agentId`. `own` says
+   * whether what the edit replaces is the user's own text, and `earlier` reads back to that.
    */
   writeFile(params: {
     agentId: string
     file: string
     reason: Exclude<ConfigBackupReason, 'restore'>
+    own?: boolean
     claudeLock?: boolean
-    nextText: (before: string | null) => string | null | Promise<string | null>
+    nextText: (
+      before: string | null,
+      earlier: () => Promise<EarlierConfigText[]>,
+    ) => string | null | Promise<string | null>
   }): Promise<{ written: boolean; backupId: string | null }> {
     return this.run(async () => {
       await this.requireKey()
       const before = await readTextIfExists(params.file)
-      const after = await params.nextText(before)
+      const after = await params.nextText(before, () =>
+        this.earlierTexts(params.agentId, params.file),
+      )
       if (after === null || after === before) {
         return { written: false, backupId: null }
       }
@@ -346,9 +412,10 @@ export class SealedConfigBackups {
         at: Date.now(),
         reason: params.reason,
         first: !existing.some((item) => item.first),
+        ...(params.own === undefined ? {} : { own: params.own }),
         files: [{ path: params.file, blob }],
       }
-      const { kept, dropped } = pruneSealedBackups([...existing, record], this.maxBackups)
+      const { kept, dropped } = this.prune([...existing, record])
       for (const old of dropped) {
         for (const entry of old.files) await this.blobs.drop(entry.blob)
       }
@@ -429,7 +496,7 @@ export class SealedConfigBackups {
         first: false,
         files: preRestoreFiles,
       }
-      const { kept, dropped } = pruneSealedBackups([...existing, record], this.maxBackups)
+      const { kept, dropped } = this.prune([...existing, record])
       for (const old of dropped) {
         for (const entry of old.files) await this.blobs.drop(entry.blob)
       }

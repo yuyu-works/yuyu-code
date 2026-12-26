@@ -2193,6 +2193,7 @@ export class AgentProviderManager {
       baseUrl: endpoint,
       token: directKey,
       backups: this.deps.backups,
+      rewrite: previous?.enabled === true,
     })
     if (written) {
       await this.deps.onTerminalConfigChanged?.(ctx.agentId, false)
