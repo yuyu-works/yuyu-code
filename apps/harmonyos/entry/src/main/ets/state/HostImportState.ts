@@ -4,21 +4,35 @@ import type { FoundSession, ImportReceipt, StorageHost } from './HostStorageProt
 
 const BATCH_SIZE = 20;
 
-// Per computer, in memory only. A late receipt must not clear a newer attempt.
+// Per computer, in memory only. Each unanswered fork needs its own receipt.
 export class ImportCopies {
-  readonly uncertain: Map<string, number> = new Map<string, number>();
+  readonly uncertain: Map<string, Set<number>> = new Map<string, Set<number>>();
   lastAttempt: number = 0;
-  changed?: () => void;
+  readonly nextVisit: Set<string> = new Set<string>();
+  onLate?: (results: ImportReceipt[]) => void;
 
-  confirm(rows: FoundSession[], attempt: number): void {
-    let cleared = false;
+  remember(key: string, attempt: number): void {
+    const pending = this.uncertain.get(key) ?? new Set<number>();
+    pending.add(attempt);
+    this.uncertain.set(key, pending);
+  }
+
+  confirm(rows: FoundSession[], attempt: number, results?: ImportReceipt[]): void {
+    const cleared = new Set<string>();
     for (const row of rows) {
-      if (this.uncertain.get(row.dedupeKey) === attempt) {
-        this.uncertain.delete(row.dedupeKey);
-        cleared = true;
-      }
+      const pending = this.uncertain.get(row.dedupeKey);
+      if (!pending || !pending.delete(attempt)) continue;
+      if (pending.size === 0) this.uncertain.delete(row.dedupeKey);
+      cleared.add(row.dedupeKey);
     }
-    if (cleared) this.changed?.();
+    if (!cleared.size) return;
+    // A late refusal only settles its attempt. Refresh the warning even if no copy succeeded.
+    const successes = (results ?? []).filter((item: ImportReceipt): boolean => item.ok && cleared.has(item.dedupeKey));
+    if (this.onLate) {
+      this.onLate(successes);
+    } else {
+      for (const item of successes) this.nextVisit.add(item.dedupeKey);
+    }
   }
 }
 
@@ -50,7 +64,7 @@ export class HostImportState {
     this.changed = changed;
   }
 
-  get uncertain(): Map<string, number> {
+  get uncertain(): Map<string, Set<number>> {
     return this.copies.uncertain;
   }
 
@@ -60,16 +74,17 @@ export class HostImportState {
     this.epoch++;
     if (this.inFlight.length > 0) this.lostReply();
     if (hostId !== this.hostId) {
-      if (this.copies.changed === this.changed) this.copies.changed = undefined;
+      if (this.copies.onLate === this.onLate) this.copies.onLate = undefined;
       this.copies = byHost?.get(hostId) ?? new ImportCopies();
+      this.completed = new Set<string>(this.copies.nextVisit);
+      this.copies.nextVisit.clear();
       if (hostId) {
-        this.copies.changed = this.changed;
+        this.copies.onLate = this.onLate;
         byHost?.set(hostId, this.copies);
       }
       this.rows = [];
       this.selected.clear();
       this.errors.clear();
-      this.completed.clear();
       this.interrupted = false;
       this.incomplete = false;
       this.imported = 0;
@@ -93,7 +108,7 @@ export class HostImportState {
     for (const row of this.inFlight) {
       this.errors.delete(row.dedupeKey);
       if (row.held) {
-        this.uncertain.set(row.dedupeKey, this.attempt);
+        this.copies.remember(row.dedupeKey, this.attempt);
         this.selected.delete(row.dedupeKey);
       } else {
         this.selected.add(row.dedupeKey);
@@ -119,7 +134,7 @@ export class HostImportState {
         for (const warning of page.warnings ?? []) missingTools.add(warning.harnessId);
         for (const unreadable of page.unreadable ?? []) missingTools.add(unreadable.harnessId);
         for (const row of page.sessions) {
-          if (!this.completed.has(row.dedupeKey)) found.set(row.dedupeKey, row);
+          found.set(row.dedupeKey, row);
         }
         cursor = page.nextCursor ?? undefined;
         if (cursor !== undefined) {
@@ -138,7 +153,9 @@ export class HostImportState {
           this.errors.delete(old.dedupeKey);
         }
       }
-      this.rows = Array.from(found.values()).filter((row: FoundSession): boolean => !row.imported);
+      // A late receipt may have arrived while we were reading another page.
+      this.rows = Array.from(found.values()).filter((row: FoundSession): boolean =>
+        !row.imported && !this.completed.has(row.dedupeKey));
     } catch {
       if (epoch !== this.epoch) return;
       this.loadFailed = true;
@@ -190,6 +207,34 @@ export class HostImportState {
     this.changed();
   }
 
+  private readonly onLate = (results: ImportReceipt[]): void => {
+    this.applyResults(results);
+    this.changed();
+  };
+
+  private applyResults(results: ImportReceipt[]): void {
+    for (const result of results) {
+      const key = result.dedupeKey;
+      this.selected.delete(key);
+      if (result.ok) {
+        this.completed.add(key);
+        this.errors.delete(key);
+      } else if (!this.completed.has(key)) {
+        this.errors.set(key, result.errorCode ?? 'internal');
+      }
+    }
+    this.rows = this.rows.filter((row: FoundSession): boolean => !this.completed.has(row.dedupeKey));
+  }
+
+  private updateProgress(chosen: FoundSession[], end: number): void {
+    // Include earlier attempts that succeeded while this run was in progress.
+    let done = 0;
+    for (let i = 0; i < end; i++) {
+      if (this.completed.has(chosen[i].dedupeKey)) done++;
+    }
+    this.imported = done;
+  }
+
   async run(onlyFailures: boolean = false): Promise<void> {
     if (!this.ready()) return;
     const chosen = this.rows.filter((row: FoundSession): boolean => !row.tooLarge && (onlyFailures
@@ -205,7 +250,12 @@ export class HostImportState {
     let splitUntil = 0;
     for (let start = 0; start < chosen.length && !this.stopping;) {
       const end = Math.min(start + (start < splitUntil ? 1 : BATCH_SIZE), chosen.length);
-      const batch = chosen.slice(start, end);
+      const batch = chosen.slice(start, end).filter((row: FoundSession): boolean => !this.completed.has(row.dedupeKey));
+      if (batch.length === 0) {
+        this.updateProgress(chosen, end);
+        start = end;
+        continue;
+      }
       const copies = this.copies;
       const attempt = ++copies.lastAttempt;
       this.attempt = attempt;
@@ -226,7 +276,7 @@ export class HostImportState {
         }
       }
       if (epoch !== this.epoch) {
-        copies.confirm(batch, attempt);
+        copies.confirm(batch, attempt, results);
         return;
       }
       this.inFlight = [];
@@ -237,19 +287,8 @@ export class HostImportState {
         }
         results = [{ dedupeKey: batch[0].dedupeKey, ok: false, errorCode: 'invalid_params' }];
       }
-      for (const result of results) {
-        const key = result.dedupeKey;
-        this.selected.delete(key);
-        this.uncertain.delete(key);
-        if (result.ok) {
-          this.completed.add(key);
-          this.errors.delete(key);
-          this.imported++;
-        } else {
-          this.errors.set(key, result.errorCode ?? 'internal');
-        }
-      }
-      this.rows = this.rows.filter((row: FoundSession): boolean => !this.completed.has(row.dedupeKey));
+      this.applyResults(results);
+      this.updateProgress(chosen, end);
       start = end;
     }
     this.sending = false;

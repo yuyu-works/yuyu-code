@@ -179,13 +179,18 @@ for (const leavePending of [false, true]) {
     button(page, 'Import 1').press();
     await setImmediate();
     assert.equal(writes.at(-1)[0].fork, true);
+    assert.deepEqual(page.model.rows, [], 'manual success did not finish this visit');
     page.aboutToDisappear();
     const next = open(HostImportSessionsPage, props);
     await setImmediate();
-    assert.doesNotMatch(textOn(next), /A copy may already exist/, 'confirmed fork still marked');
+    assert.match(textOn(next), /A copy may already exist/, 'manual success erased the unanswered first attempt');
+    if (leavePending) {
+      reply.resolve({ results: writes[0].map(({ clientKey }) => ({ clientKey, ok: true })) });
+      await setImmediate();
+      assert.doesNotMatch(textOn(next), /A copy may already exist/, 'confirmed fork still marked');
+      assert.deepEqual(next.model.rows.map(row => row.dedupeKey), ['ordinary']);
+    }
     next.aboutToDisappear();
-    if (leavePending) reply.reject(new Error('timeout'));
-    await setImmediate();
   });
 }
 
@@ -222,6 +227,8 @@ test('a late receipt clears only its own pending copy after leaving', async () =
   replies[1].resolve({ results: [{ clientKey: writes[1][0].clientKey, ok: false, error: { code: 'busy' } }] });
   await setImmediate();
   assert.doesNotMatch(textOn(third), /A copy may already exist/, 'late rejection kept a warning');
+  assert.deepEqual(third.model.rows, [], 'the older success did not complete both copies');
+  assert.equal(third.model.errors.size, 0, 'a late rejection undid an earlier success');
   third.aboutToDisappear();
 });
 
@@ -297,5 +304,155 @@ test('a failed reconnect scan still shows the uncertain cleanup result', async (
   page.strings = { language: 'zh-CN' };
   assert.match(textOn(page), /扫描存储空间失败/);
   assert.match(textOn(page), /未收到完整的清理结果/);
+  page.aboutToDisappear();
+});
+
+function copyImport() {
+  const { HostImportSessionsPage } = load('pages/HostImportSessionsPage.ets', parts());
+  const sessions = ['held', 'ordinary'].map(key => ({
+    dedupeKey: key, title: key, harnessId: 'codex', acpSessionId: key, held: key === 'held',
+  }));
+  const writes = [];
+  const replies = [];
+  const props = computer(async (id, method, params) => {
+    if (!params.items) return { sessions };
+    writes.push(params.items);
+    const reply = Promise.withResolvers();
+    replies.push(reply);
+    return reply.promise;
+  });
+  return {
+    async enter() {
+      const page = open(HostImportSessionsPage, props);
+      await setImmediate();
+      return page;
+    },
+    async answer(index, code) {
+      replies[index].resolve({ results: writes[index].map(({ clientKey }) => code
+        ? { clientKey, ok: false, error: { code } } : { clientKey, ok: true }) });
+      await setImmediate();
+    },
+    forks: () => writes.flat().filter(item => item.fork === true).length,
+    writes,
+  };
+}
+
+for (const active of [true, false]) {
+  test('late fork success ' + (active ? 'after reopening' : 'between visits') + ' prevents another copy', async () => {
+    const host = copyImport();
+    const first = await host.enter();
+    button(first, 'held').press();
+    button(first, 'Import 1').press();
+    first.aboutToDisappear();
+    if (!active) await host.answer(0);
+    const page = await host.enter();
+    if (active) await host.answer(0);
+    const visible = page.model.rows.map(row => row.dedupeKey);
+    button(page, 'Refresh').press();
+    await setImmediate();
+    button(page, 'Select all').press();
+    button(page, 'Import ').press();
+    assert.equal(host.forks(), 1, 'late success allowed another fork');
+    assert.deepEqual(visible, ['ordinary']);
+    assert.deepEqual(host.writes[1].map(item => item.acpSessionId), ['ordinary']);
+    await host.answer(1);
+    page.aboutToDisappear();
+    const next = await host.enter();
+    assert.ok(button(next, 'held'), 'late success suppressed a later visit');
+    next.aboutToDisappear();
+  });
+}
+
+test('retrying failures skips a copy whose first attempt still has no receipt', async () => {
+  const host = copyImport();
+  const first = await host.enter();
+  button(first, 'held').press();
+  button(first, 'Import 1').press();
+  first.aboutToDisappear();
+  const page = await host.enter();
+  button(page, 'held').press();
+  button(page, 'Import 1').press();
+  await host.answer(1, 'agent_unavailable');
+  button(page, 'Retry failed only').press();
+  assert.equal(host.forks(), 2, 'retry sent a third fork while the first was unresolved');
+  assert.match(textOn(page), /A copy may already exist/);
+  button(page, 'Select all').press();
+  assert.deepEqual([...page.model.selected], ['ordinary']);
+  button(page, 'held').press();
+  await host.answer(0);
+  assert.deepEqual(page.model.rows.map(row => row.dedupeKey), ['ordinary']);
+  assert.deepEqual([...page.model.selected], ['ordinary']);
+  assert.equal(page.model.errors.size, 0, 'late success left a retryable failure');
+  page.aboutToDisappear();
+});
+
+for (const earlier of [0, 1]) {
+  test('two unresolved copies can settle independently, first reply from attempt ' + (earlier + 1), async () => {
+    const host = copyImport();
+    for (let i = 0; i < 2; i++) {
+      const page = await host.enter();
+      button(page, 'held').press();
+      button(page, 'Import 1').press();
+      page.aboutToDisappear();
+    }
+    const current = await host.enter();
+    await host.answer(earlier, 'busy');
+    button(current, 'Select all').press();
+    button(current, 'Import ').press();
+    assert.equal(host.forks(), 2, 'one refusal made another attempt selectable');
+    await host.answer(2);
+    const revision = current.revision;
+    await host.answer(1 - earlier, 'agent_unavailable');
+    assert.equal(current.model.uncertain.size, 0, 'both attempts have now reported');
+    assert.ok(current.revision > revision, 'the last refusal did not refresh the warning');
+    assert.equal(current.model.errors.size, 0, 'late refusals became current failures');
+    assert.ok(!controls(current).some(c => c.label.includes('Retry failed only')));
+    button(current, earlier === 0 ? 'Select all' : 'held').press();
+    button(current, 'Import 1').press();
+    assert.equal(host.forks(), 3, 'a settled copy could not be selected again');
+    await host.answer(3);
+    assert.equal(current.model.rows.length, 0);
+    current.aboutToDisappear();
+  });
+}
+
+test('a late refusal cannot retry an already successful copy on a new visit', async () => {
+  const host = copyImport();
+  const first = await host.enter();
+  button(first, 'held').press();
+  button(first, 'Import 1').press();
+  first.aboutToDisappear();
+  const second = await host.enter();
+  button(second, 'held').press();
+  button(second, 'Import 1').press();
+  await host.answer(1);
+  second.aboutToDisappear();
+  const page = await host.enter();
+  button(page, 'ordinary').press();
+  button(page, 'Import 1').press();
+  await host.answer(2, 'busy');
+  await host.answer(0, 'agent_unavailable');
+  button(page, 'Retry failed only').press();
+  assert.equal(host.forks(), 2, 'late refusal caused a third fork');
+  assert.deepEqual(host.writes[3].map(item => item.acpSessionId), ['ordinary']);
+  await host.answer(3);
+  page.aboutToDisappear();
+});
+
+test('a late refusal preserves both current picks until import', async () => {
+  const host = copyImport();
+  const first = await host.enter();
+  button(first, 'held').press();
+  button(first, 'Import 1').press();
+  first.aboutToDisappear();
+  const page = await host.enter();
+  button(page, 'held').press();
+  button(page, 'ordinary').press();
+  await host.answer(0, 'agent_unavailable');
+  button(page, 'Import ').press();
+  assert.deepEqual(host.writes[1].map(item => item.acpSessionId), ['held', 'ordinary'],
+    'late refusal dropped the selected copy');
+  assert.equal(host.forks(), 2);
+  await host.answer(1);
   page.aboutToDisappear();
 });

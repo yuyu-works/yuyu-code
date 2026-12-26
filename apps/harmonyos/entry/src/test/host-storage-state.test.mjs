@@ -441,3 +441,107 @@ test('partial discovery keeps picks and errors only for tools missing on any pag
   assert.deepEqual([...state.errors], [['k1', 'busy']]);
   assert.equal(state.incomplete, false);
 });
+
+test('late success during pagination clears the pick and cannot reappear on the last page', async () => {
+  const reply = Promise.withResolvers();
+  const lastPage = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  const held = { ...session(0), held: true };
+  let reads = 0;
+  const host = { async requestHost(id, method, params) {
+    if (params.items) {
+      await reply.promise;
+      return ok(params.items);
+    }
+    if (params.cursor) {
+      waiting.resolve();
+      return lastPage.promise;
+    }
+    return { sessions: [held], nextCursor: ++reads === 3 ? 'next' : null };
+  } };
+  const shared = new Map();
+  const initial = new HostImportState(host, silent);
+  await initial.sync('a', true, 1, shared);
+  initial.selectAll('');
+  const send = initial.run();
+  await initial.sync('', false);
+  const current = new HostImportState(host, silent);
+  await current.sync('a', true, 1, shared);
+  current.toggle('k0');
+  const refresh = current.refresh();
+  await waiting.promise;
+  reply.resolve();
+  await send;
+  assert.equal(current.selected.size, 0, 'successful copy stayed selected');
+  lastPage.resolve({ sessions: [session(1)] });
+  await refresh;
+  assert.deepEqual(current.rows.map(row => row.dedupeKey), ['k1'], 'discovery restored a completed copy');
+});
+
+test('a late success skips the same copy queued behind the current batch', async () => {
+  const all = sessions(21);
+  all[20].held = true;
+  const oldReply = Promise.withResolvers();
+  const firstBatch = Promise.withResolvers();
+  const writes = [];
+  const host = { async requestHost(id, method, params) {
+    if (!params.items) return { sessions: all };
+    writes.push(params.items);
+    if (writes.length === 1) await oldReply.promise;
+    else if (writes.length === 2) await firstBatch.promise;
+    return ok(params.items);
+  } };
+  const shared = new Map();
+  const page = new HostImportState(host, silent);
+  await page.sync('a', true, 1, shared);
+  page.toggle('k20');
+  const oldSend = page.run();
+  await page.sync('', false);
+  await page.sync('a', true, 1, shared);
+  page.selectAll('');
+  page.toggle('k20');
+  const newSend = page.run();
+  oldReply.resolve();
+  await oldSend;
+  firstBatch.resolve();
+  await newSend;
+  assert.equal(writes.flat().filter(item => item.fork).length, 1, 'a queued copy was sent after success');
+  assert.equal(page.rows.length, 0);
+});
+
+for (const split of [false, true]) {
+  test('progress counts a late success once ' + (split ? 'during a split' : 'in a skipped batch'), async () => {
+    const all = sessions(21);
+    const held = all[split ? 0 : 20];
+    held.held = true;
+    const earlier = Promise.withResolvers();
+    const batch = Promise.withResolvers();
+    const writes = [];
+    const host = { async requestHost(id, method, params) {
+      if (!params.items) return { sessions: all };
+      writes.push(params.items.length);
+      if (writes.length === 1) await earlier.promise;
+      else if (writes.length === 2) await batch.promise;
+      validateBatch(params.items);
+      return ok(params.items);
+    } };
+    const shared = new Map();
+    const old = new HostImportState(host, silent);
+    await old.sync('a', true, 1, shared);
+    old.toggle(held.dedupeKey);
+    const pending = old.run();
+    await old.sync('', false);
+    if (split) held.cwd = 'relative';
+    const current = new HostImportState(host, silent);
+    await current.sync('a', true, 1, shared);
+    current.selectAll('');
+    current.toggle(held.dedupeKey);
+    const sending = current.run();
+    earlier.resolve();
+    await pending;
+    batch.resolve();
+    await sending;
+    assert.deepEqual(writes.slice(1), split ? [20, ...Array(20).fill(1)] : [20]);
+    assert.deepEqual([current.imported, current.total], [21, 21], 'late success missing from progress');
+  });
+}
