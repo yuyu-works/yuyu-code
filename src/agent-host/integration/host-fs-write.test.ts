@@ -326,4 +326,77 @@ describe('Host file saves', () => {
       expect(await fs.readFile(alias, 'utf8')).toBe(outcome === 'write failed' ? 'cut' : 'original')
     },
   )
+
+  it.each([false, true])(
+    'waits for hard-link rollback before saving another name (versioned: %s)',
+    async (versioned) => {
+      const { service, file, alias } = await setup()
+      const { version } = await service.write(file, 'original', null)
+      await fs.link(file, alias)
+      const writing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const lookedUpAlias = Promise.withResolvers<void>()
+      const events: string[] = []
+      vi.mocked(stat).mockImplementation(async (at) => {
+        const info = await fs.stat(at)
+        if (at === alias) lookedUpAlias.resolve()
+        return info
+      })
+      vi.mocked(open).mockImplementation(async (at, flags, mode) => {
+        if (at === alias) events.push('opened alias')
+        const handle = await fs.open(at, flags, mode)
+        if (at === file && flags === 'r+') {
+          const sync = handle.sync.bind(handle)
+          vi.spyOn(handle, 'sync')
+            .mockImplementationOnce(async () => {
+              writing.resolve()
+              await release.promise
+              throw errno('ENOSPC')
+            })
+            .mockImplementationOnce(async () => {
+              await sync()
+              events.push('restored')
+            })
+        }
+        return handle
+      })
+      const first = expect(service.write(file, 'cut', null)).rejects.toMatchObject({
+        code: 'internal',
+      })
+      await writing.promise
+      const second = service.write(alias, 'second', versioned ? version : null)
+      await lookedUpAlias.promise
+      release.resolve()
+      await Promise.all([first, second])
+      expect(events).toEqual(['restored', 'opened alias'])
+      expect(await fs.readFile(file, 'utf8')).toBe('second')
+      expect(await fs.readFile(alias, 'utf8')).toBe('second')
+    },
+  )
+
+  it('rejects a different inode opened under a hard-link name', async () => {
+    const { service, file, alias } = await setup()
+    await fs.writeFile(file, 'original')
+    await fs.link(file, alias)
+    vi.mocked(open).mockImplementationOnce(async (at, flags) => {
+      await fs.unlink(file)
+      await fs.writeFile(file, 'replacement')
+      return fs.open(at, flags)
+    })
+    await expect(service.write(file, 'edit', null)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await fs.readFile(file, 'utf8')).toBe('replacement')
+    expect(await fs.readFile(alias, 'utf8')).toBe('original')
+  })
+
+  it('checks the version on the hard-link handle that will be written', async () => {
+    const { service, file, alias } = await setup()
+    const { version } = await service.write(file, 'original', null)
+    await fs.link(file, alias)
+    vi.mocked(open).mockImplementation(async (at, flags) => {
+      if (flags === 'r+') await fs.writeFile(alias, 'external')
+      return fs.open(at, flags)
+    })
+    await expect(service.write(file, 'edit', version)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await fs.readFile(alias, 'utf8')).toBe('external')
+  })
 })

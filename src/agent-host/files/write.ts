@@ -214,6 +214,8 @@ export interface InPlaceHandle {
 }
 
 interface InPlaceOptions {
+  /** Revalidate the file opened after waiting for another name of the same inode. */
+  checkHandle?: (handle: FileHandle) => Promise<void>
   /** Refuse to modify a file unless all its bytes can be restored. */
   backupTooLarge?: () => Error
   /** Report a failed restore separately from the error that triggered it. */
@@ -519,6 +521,7 @@ export async function writeInPlace(
     : rawHandle
   let written: FileWritten
   try {
+    if (options.checkHandle) await options.checkHandle(rawHandle)
     written = await writeHandleInPlace(handle, bytes, maxBackupBytes, options)
   } catch (error) {
     await rawHandle.close().catch(() => {})
