@@ -1,5 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
+import { yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   AGENT_INBOX_DEFAULT_LATER_MS,
@@ -249,6 +250,7 @@ import {
   IdleReleaseState,
   ImportableSessions,
   InstalledYuyuPlugin,
+  pluginUpdateNeedsComputer,
   isOwnRelayDiscoveredHost,
   keepDeviceLocalState,
   KnownHostRef,
@@ -13974,6 +13976,10 @@ export class AppStore implements BotGrantLabelStore {
 
   async applyHostPluginUpdate(hostId: string, pluginId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
+    const plugin = this.hostPlugins(hostId).find((item: InstalledYuyuPlugin): boolean => item.id === pluginId);
+    if (plugin !== undefined && pluginUpdateNeedsComputer(plugin)) {
+      throw new Error(yuyuPluginUpdateOnComputer(this.effectiveAppLanguage()));
+    }
     await client.call(client.wire.applyPluginUpdate(pluginId));
     await this.refreshHostPlugins(hostId).catch((): void => {});
   }

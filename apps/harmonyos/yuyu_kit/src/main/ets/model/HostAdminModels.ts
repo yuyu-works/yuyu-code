@@ -1135,6 +1135,8 @@ export function groupPluginAllowances(
 }
 
 export interface PluginHeldUpdate {
+  updateToken?: string;
+  hasServerChanges?: boolean;
   version?: string;
   revision: string;
   script: boolean;
@@ -1163,6 +1165,16 @@ export interface InstalledYuyuPlugin {
   secretsSet: string[];
   scriptState?: string;
   activeMemoryLayers?: MemoryLayer[];
+}
+
+/** Updates that need the full desktop review cannot be applied by id alone. */
+export function pluginUpdateNeedsComputer(plugin: InstalledYuyuPlugin): boolean {
+  const held = plugin.held;
+  if (held === undefined) return false;
+  if (plugin.source.kind === 'github' || held.updateToken !== undefined ||
+    held.native === true || held.hasServerChanges === true || (held.allows?.length ?? 0) > 0) return true;
+  const permissions = plugin.contents.permissions.concat(held.permissions, held.declared ?? []);
+  return permissions.some((name: string): boolean => parsePluginPermission(name).risk === 'high');
 }
 
 export type PluginRisk = 'normal' | 'caution' | 'high';

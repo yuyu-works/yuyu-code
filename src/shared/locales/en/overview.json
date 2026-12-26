@@ -91,6 +91,7 @@
       "quietFooter": "View panorama & recent deliveries",
       "batchSelected_one": "{{count}} safe permission selected",
       "batchSelected_other": "{{count}} safe permissions selected",
+      "batchReview": "Review",
       "emptyFiltered": "No review items match this filter",
       "backToQueue": "Needs review"
     },
@@ -100,6 +101,7 @@
       "openTask": "Open task",
       "destructiveTitle": "Destructive action",
       "destructiveBody": "This action cannot be undone and cannot be batch-allowed. Review the command and target carefully before approving.",
+      "truncatedInput": "Content is too long; only the beginning is shown",
       "botDeliveryTag": "Bot delivery",
       "botDeliveryTitle": "{{project}} worktree ready to deliver",
       "botDeliveryStuck": "{{project}} delivery stopped short",
@@ -130,6 +132,7 @@
       "allowOnce": "Allow once",
       "allowAlways": "Always allow",
       "allowSession": "Allow for session",
+      "allowSessionFullAccess": "Allow for session (switches to Full access)",
       "deny": "Deny",
       "approvePlan": "Approve plan",
       "requestChanges": "Request changes",

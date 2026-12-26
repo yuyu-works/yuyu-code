@@ -880,7 +880,10 @@ const NUMBERED = 9
 
 const isEditable = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
-  (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"], .xterm'))
+  (target.isContentEditable ||
+    target.closest(
+      'input:not([type="checkbox"]):not([type="radio"]), textarea, select, [role="textbox"], .xterm',
+    ))
 
 // What answers Enter itself, so it never also answers a request.
 const handlesEnter = (target: EventTarget | null) =>
@@ -910,9 +913,10 @@ function usePermissionKeys(
       const n = Number(event.key)
       if (!enter && !confirm && (!Number.isInteger(n) || n < 1 || n > NUMBERED)) return
       if (event.defaultPrevented || event.isComposing) return
-      if (enter && handlesEnter(event.target)) return
+      const target = event.composedPath?.()[0] ?? event.target
+      if (enter && handlesEnter(target)) return
       if (
-        isEditable(event.target) ||
+        isEditable(target) ||
         isSessionOverlayOpen(containerRef.current) ||
         readDraft(sessionId).trim()
       ) {
@@ -962,7 +966,7 @@ function useEscapeToCancel({
       // 处于视频等 HTML 全屏态时，首次按 Esc 仅用于退出全屏，不取消会话或拒绝审批卡。
       if (document.fullscreenElement) return
       if (isSessionOverlayOpen(containerRef.current)) return
-      const target = event.target
+      const target = event.composedPath?.()[0] ?? event.target
       // The composer handles its own Esc; other fields keep theirs.
       if (isEditable(target)) return
       if (firstWaiting(sessionId)) {
