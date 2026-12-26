@@ -149,6 +149,49 @@ function sharing(mac, payload) {
 
 const { sharePrimaryHandToIt: HAND, shareSecondaryDraft: DRAFT, shareCancel: CANCEL } = copy;
 
+test('discard names the edited share and only removes the version the user confirmed', async () => {
+  for (const change of ['none', 'note', 'text', 'files', 'newer', 'owner']) {
+    const { store } = paired();
+    const payload = shared([note, ...pdfs(1)]);
+    const { page, ends } = sharing({ store }, payload);
+    let item = { payload, owner: 'one', note: '', newSession: true, hostId: 'h1', projectPath: '/p' };
+    page.saved = () => item;
+    page.newSession = true;
+    if (change === 'note') page.noteText = 'New instructions';
+    const key = store.newDraftKey(payload.id);
+    store.drafts.replace(key, {
+      held: [], sharedFileIds: ['a'], text: change === 'text' ? 'Edited quote' : note.content,
+      attachments: change === 'files' ? [] : [{ id: 'a', name: 'f-0.pdf', type: 'application/pdf' }],
+    });
+    if (change === 'owner' || change === 'newer') store.setDraft(key, 'Edited quote');
+    const prompts = [];
+    let answer = Promise.withResolvers();
+    page.getUIContext = () => ({ getPromptAction: () => ({
+      showDialog: (options) => { prompts.push(options); return answer.promise; },
+    }) });
+    await press(page, copy.shareDiscard);
+    if (change === 'none') {
+      assert.deepEqual(ends, ['discarded']);
+      assert.deepEqual(prompts, []);
+      continue;
+    }
+    assert.deepEqual(ends, []);
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].message.includes(change === 'files' ? 'f-0.pdf' :
+      change === 'note' ? 'New instructions' : 'Edited quote'));
+    answer.resolve({ index: 0 });
+    await settled();
+    assert.deepEqual(ends, []);
+    answer = Promise.withResolvers();
+    await press(page, copy.shareDiscard);
+    if (change === 'newer') store.setDraft(key, 'A later edit');
+    if (change === 'owner') item = { ...item, owner: 'two' };
+    answer.resolve({ index: 1 });
+    await settled();
+    assert.deepEqual(ends, ['newer', 'owner'].includes(change) ? [] : ['discarded']);
+  }
+});
+
 test('a failed draft write keeps the share open and retries without repeating text or uploads', async () => {
   for (const bots of [[], [ASSISTANT], [WRITER]]) {
     const mac = paired({ bots, personal: bots[0]?.id ?? null });

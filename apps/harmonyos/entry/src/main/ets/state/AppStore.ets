@@ -5775,6 +5775,11 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  /** Replaced on each edit, so an old discard prompt cannot approve a newer draft. */
+  sharedDraftForDiscard(id: string): SessionDraft {
+    return this.loadDraft(this.newDraftKey(id));
+  }
+
   discardSharedDraft(id: string): void {
     const key = this.newDraftKey(id);
     this.attachmentDrafts.delete(key);
