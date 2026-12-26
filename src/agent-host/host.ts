@@ -2486,10 +2486,8 @@ export class AgentHost {
       headers: (server) => {
         const env = this.env.agentEnv()
         const headers = serverHeaders(server, this.marketKeys, { env, platform })
-        if (typeof headers === 'string') {
-          throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpKeysHeld') : headers)
-        }
-        return headers
+        if (typeof headers !== 'string') return headers
+        throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpLoginHeld') : headers)
       },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>

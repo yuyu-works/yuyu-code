@@ -2595,6 +2595,7 @@
     "fileAccessHere": "macOS 文件访问权限只能在那台 Mac 上授予。",
     "confirmKeyHere": "已保存的 key 只能在那台电脑上确认用于新地址。在这里请重新填写 key。",
     "mcpKeysHeld": "密钥待确认：还没确认能用于它现在的地址、请求头或命令",
+    "mcpLoginHeld": "请先到「市场」打开这台 MCP 服务器，核对地址和请求头，确认已保存的密钥后再登录。",
     "sessionReadTimeout": "读取会话超时，请重试。",
     "tooManyRequests": "这台设备等待处理的请求太多了",
     "agentStopping": "智能体正在停止",

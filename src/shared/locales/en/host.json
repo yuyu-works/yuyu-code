@@ -2616,6 +2616,7 @@
     "fileAccessHere": "macOS file access can only be granted on this Mac.",
     "confirmKeyHere": "A saved key can only be confirmed for a new address on that computer. From here, enter the key again.",
     "mcpKeysHeld": "Keys not confirmed for the address, headers or command it has now",
+    "mcpLoginHeld": "Before signing in, open this MCP server in the Marketplace and confirm the saved keys for its current address and headers.",
     "sessionReadTimeout": "Reading the session took too long. Try again.",
     "tooManyRequests": "This device has too many requests waiting",
     "agentStopping": "The agent is stopping",
