@@ -33,6 +33,7 @@ async function account() {
     return {
       modes: () => own.settings.get().startModes,
       set: (startModes: Modes) => own.settings.update({ startModes }),
+      syncResult: () => engine.sync(),
       sync: async () => {
         const { status, pushed, conflicts } = await engine.sync()
         expect(status).toBe('ok')
@@ -265,6 +266,52 @@ describe('a start mode two computers changed', () => {
 })
 
 describe('a start mode a computer joins with', () => {
+  async function narrowDuringPull() {
+    const { gateway, computer, a, b } = await pair({ codex: CODEX })
+    a.set({ codex: null })
+    await settle(a, b)
+    const c = await computer('dev-c', { codex: WIDE })
+    const version = gateway.item('acc', 'agent-defaults').etag
+    gateway.before = ({ step }) => {
+      if (step !== 'get') return
+      gateway.before = null
+      c.set({ codex: STRICT })
+    }
+    const { status, conflicts, pushed } = await c.syncResult()
+    expect(gateway.before).toBeNull()
+    expect(status).toBe('ok')
+    expect(pushed).toBe(0)
+    expect(gateway.item('acc', 'agent-defaults').etag).toBe(version)
+    expect(modesOf([a, b, c])).toEqual([{}, {}, { codex: STRICT }])
+    return { a, b, c, conflicts }
+  }
+
+  it.each(['local', 'remote'] as const)(
+    'shows the mode narrowed during the first pull before choosing %s immediately',
+    async (side) => {
+      const { a, b, c, conflicts } = await narrowDuringPull()
+      const shown = await c.asked()
+      await c.choose(side)
+      const chosen = side === 'local' ? { codex: STRICT } : {}
+      expect(await c.asked()).toEqual([])
+      expect(modesOf([a, b, c])).toEqual([{}, {}, chosen])
+      expect(await c.sync()).toEqual({ asked: 0, pushed: side === 'local' ? 1 : 0 })
+      await settle(a, b, c)
+      expect(modesOf([a, b, c])).toEqual(Array(3).fill(chosen))
+      expect(shown).toEqual([[STRICT, null]])
+      expect(conflicts).toMatchObject([{ localValue: STRICT, remoteValue: null }])
+    },
+  )
+
+  it('persists the mode narrowed during the first pull before another sync', async () => {
+    const { a, b, c } = await narrowDuringPull()
+    await c.restart()
+    expect(await c.asked()).toEqual([[STRICT, null]])
+    await settle(a, b, c)
+    expect(await c.asked()).toEqual([[STRICT, null]])
+    expect(modesOf([a, b, c])).toEqual([{}, {}, { codex: STRICT }])
+  })
+
   it.each([STRICT, WIDE])('keeps %s here until chosen over a cleared cloud', async (codex) => {
     const { computer, a, b } = await pair({ codex: CODEX })
     a.set({ codex: null })
