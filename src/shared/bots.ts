@@ -3314,6 +3314,9 @@ export interface BotMemoryProposal {
   entryId: string
   title: string
   description: string
+  /** The session draft, absent on older hosts and when it cannot be shown in full. */
+  body?: string
+  bodyIncomplete?: boolean
   createdAt: number
 }
 

@@ -200,6 +200,7 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
+import { botProposalBody } from '@shared/bot-memory-draft'
 import { BotOwnTools } from './own-tools'
 import { parseRemoteRequestMatch } from './remote-request-match'
 import {
@@ -4275,22 +4276,17 @@ export class BotManager {
   noteMemoryProposal(
     sessionId: string,
     entryId: string,
-    proposal: { title: string; description: string },
+    proposal: Pick<BotMemoryProposal, 'title' | 'description' | 'body'>,
   ): void {
     if (!this.loaded || this.disposed) return
     const botId = this.deps.sessions.botRefOf?.(sessionId)?.botId ?? this.botIdOfChat(sessionId)
     if (!botId || !this.bots.has(botId)) return
     const list = this.memoryProposals.get(botId) ?? []
     if (list.some((item) => item.sessionId === sessionId && item.entryId === entryId)) return
+    const { title, description, body } = proposal
     this.memoryProposals.set(botId, [
       ...list,
-      {
-        sessionId,
-        entryId,
-        title: proposal.title,
-        description: proposal.description,
-        createdAt: this.now(),
-      },
+      { sessionId, entryId, title, description, ...botProposalBody(body), createdAt: this.now() },
     ])
     this.emitMemoryProposals(botId)
   }

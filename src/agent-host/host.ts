@@ -3170,10 +3170,11 @@ export class AgentHost {
         proposed: (sessionId, proposal) =>
           this.sessions.memoryProposed(sessionId, proposal, (entryId) => {
             if (proposal.layer !== 'bot') return
-            this.bots.noteMemoryProposal(sessionId, entryId, {
-              title: proposal.draft?.title ?? proposal.title,
-              description: proposal.draft?.description ?? '',
-            })
+            this.bots.noteMemoryProposal(
+              sessionId,
+              entryId,
+              proposal.draft ?? { title: proposal.title, description: '' },
+            )
           }),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
       },

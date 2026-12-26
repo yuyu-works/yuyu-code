@@ -104,6 +104,7 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
+import { botProposalBody } from '@shared/bot-memory-draft'
 import { storedBotTools } from '@shared/bot-tools'
 import { isRequestCause } from '@shared/bot-webhook-answers'
 import { botChatCursor, botPageOf } from '@shared/bot-paging'
@@ -564,6 +565,7 @@ function parseMemoryProposal(raw: unknown): BotMemoryProposal | null {
     entryId: raw.entryId,
     title: raw.title,
     description: typeof raw.description === 'string' ? raw.description : '',
+    ...botProposalBody(raw.body, raw.bodyIncomplete),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
   }
 }
