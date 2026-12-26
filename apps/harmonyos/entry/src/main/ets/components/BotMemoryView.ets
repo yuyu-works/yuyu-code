@@ -567,7 +567,7 @@ export struct BotMemoryView {
         Row({ space: 8 }) {
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink });
-            BackStep({ over: false, onBack: (): void => { this.readingEntry = null; } });
+            BackStep({ over: false, covers: false, onBack: (): void => { this.readingEntry = null; } });
           }
           .width(34)
           .height(34)
