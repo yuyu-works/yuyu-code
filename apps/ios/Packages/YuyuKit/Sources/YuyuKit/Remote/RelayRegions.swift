@@ -422,16 +422,19 @@ public enum RelayRegions {
   /// relay and a manual selection. Never leave the main relay as the sole fallback.
   static func available<T>(
     _ candidates: [T], origin: KeyPath<T, String>, history: RelayHistory, main: String,
-    manual: String?, at now: Int64
+    manual: String?, at now: Int64, retrying: (String) -> Bool = { _ in false }
   ) -> [T] {
+    func resting(_ url: String) -> Bool {
+      (history.nodes[url]?.until ?? 0) > now || retrying(url)
+    }
     let usable = candidates.contains {
       let url = $0[keyPath: origin]
-      return url != main && (history.nodes[url]?.until ?? 0) <= now
+      return url != main && !resting(url)
     }
     guard usable else { return candidates }
     return candidates.filter {
       let url = $0[keyPath: origin]
-      return url == main || url == manual || (history.nodes[url]?.until ?? 0) <= now
+      return url == main || url == manual || !resting(url)
     }
   }
 

@@ -1295,7 +1295,12 @@ public actor RelayRegionService {
       manual = nil
     }
     return RelayRegions.available(
-      candidates, origin: origin, history: history, main: main, manual: manual, at: RelayHistory.milliseconds(now()))
+      candidates, origin: origin, history: history, main: main, manual: manual, at: RelayHistory.milliseconds(now())
+    ) { url in
+      // A positive deadline is cleared only when the retry answers or a new dial joins.
+      // Do not race the reachability check with an automatic dial on the same network.
+      (history.nodes[url]?.until ?? 0) > 0 && retryEndpoint(url) != nil
+    }
   }
 
   private func rankedRegions(_ hostId: String) -> [ListedRegion]? {

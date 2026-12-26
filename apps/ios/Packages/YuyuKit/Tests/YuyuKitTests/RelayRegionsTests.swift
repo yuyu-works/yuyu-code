@@ -1528,6 +1528,31 @@ private final class TokenAsk: Sendable {
     await service.setActive(false)
   }
 
+  @Test func automaticRoutesWaitForTheRetryButAManualJoinSupersedesIt() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    let sh = relays.origin("sh-1")
+    for _ in 0..<3 { await service.failed(origin: sh) }
+    relays.state.withLock { $0.pings[sh] = nil }
+    relays.main.shut()
+    defer { relays.main.open() }
+    await service.networkChanged()
+    try await waitFor { relays.main.held > 0 }
+    #expect(await !service.discoveryEndpoints().map(\.origin).contains(sh))
+    #expect(await service.preferMessage()?["regions"] == ["main", "hk-1"])
+    await service.setPreference(.official(id: "sh-1"))
+    #expect(await service.discoveryEndpoints().map(\.origin).contains(sh))
+    await service.dialed(sh, .joined)
+    await service.setPreference(.automatic)
+    #expect(await service.history.nodes[sh]?.until == 0)
+    #expect(await service.discoveryEndpoints().map(\.origin).contains(sh))
+    relays.main.open()
+    try await waitFor { relays.state.withLock { $0.retries[sh] == 1 } }
+    await service.setActive(false)
+    #expect(await service.history.nodes[sh]?.rests == 1)
+  }
+
   @Test func onlyADueRetryExtendsARest() async throws {
     let file = try #require(RegionVectors.file)
     let relays = FakeRegionRelays(file)
