@@ -1,0 +1,147 @@
+import SwiftUI
+import YuyuKit
+
+struct HomeBotChats: View {
+  let item: HostBot
+  let list: BotChatList?
+  let actions: BotChatActions
+  let showAll: () -> Void
+  let selected: (BotChat) -> Bool
+
+  var body: some View {
+    if let list, list.chats.count > 1 {
+      ForEach(list.home) { chat in
+        HomeBotChatRow(
+          item: item, chat: chat, main: chat.id == list.mainId, selected: selected(chat), actions: actions
+        )
+        .plainRow()
+      }
+      if list.home.count < list.chats.count {
+        HomeMoreRow(count: list.chats.count, dim: item.host.isOffline, open: showAll)
+          .padding(.leading, HomeSize.chat - HomeSize.session + 2)
+          .plainRow()
+      }
+    }
+  }
+}
+
+/// One of a Bot's chats, under it.
+struct HomeBotChatRow: View {
+  let item: HostBot
+  let chat: BotChat
+  let main: Bool
+  let selected: Bool
+  let actions: BotChatActions
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let target = BotChatTarget(item: item, chat: chat)
+    Button {
+      if main {
+        app.open(BotRef(hostId: item.host.id, botId: item.bot.id))
+      } else {
+        app.open(.botChat(BotChatRoute(hostId: item.host.id, botId: item.bot.id, chatId: chat.id)))
+      }
+    } label: {
+      BotChatRowLabel(target: target, main: main)
+        .homeRow(leading: HomeSize.chat, dim: item.host.isOffline, selected: selected)
+    }
+    .buttonStyle(RowPressStyle())
+    .accessibilityElement(children: .combine)
+    .modifier(BotChatRowActions(target: target, actions: actions))
+  }
+}
+
+/// Home and the full list use the same title, channel and status.
+struct BotChatRowLabel: View {
+  let target: BotChatTarget
+  let main: Bool
+  var showsIcon = true
+  var spacing: CGFloat = 9
+
+  var body: some View {
+    let chat = target.chat
+    let host = target.host
+    let summary = chat.sessionId.flatMap { host.summary($0) }
+    HStack(spacing: spacing) {
+      if showsIcon {
+        Image(icon: main ? .home : chat.icon)
+          .font(Typography.icon(17)).foregroundStyle(Palette.ink2).frame(width: 20)
+      }
+      Group {
+        if main { Text("Main chat") } else { Text(verbatim: chat.shownTitle(in: target.bot, on: host)) }
+      }
+      .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink).lineLimit(1)
+      Spacer(minLength: 0)
+      HomeRowEndView(end(summary))
+    }
+  }
+
+  private func end(_ summary: SessionSummary?) -> HomeRowEnd {
+    if let summary {
+      if OverviewRunningNowLogic.sessionWaits(summary) { return .waits }
+      if OverviewRunningNowLogic.sessionWorks(summary) {
+        return .runs(live: target.host.state.isConnected, step: nil)
+      }
+      if summary.attention == .unread { return .unread }
+    }
+    let at = summary?.updatedAt ?? target.chat.updatedAt
+    return at > 0 ? .time(RelativeTime.brief(at)) : .none
+  }
+}
+
+struct BotChatRowActions: ViewModifier {
+  let target: BotChatTarget
+  let actions: BotChatActions
+  @Environment(AppModel.self) private var app
+
+  func body(content: Content) -> some View {
+    content
+      .contextMenu { commands }
+      .accessibilityActions { commands }
+      .swipeActions(edge: .trailing) {
+        if target.canRemove && target.host.state.isConnected && !actions.busy {
+          SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) { actions.deleting = target }
+          SwipeButton(title: Text("Archive"), icon: .archive, color: Palette.violet) {
+            actions.remove(target, permanently: false, in: app)
+          }
+        }
+      }
+  }
+
+  @ViewBuilder private var commands: some View {
+    let items = actions.items(for: target, in: app)
+    ForEach(items.indices, id: \.self) { index in
+      let item = items[index]
+      if let icon = item.icon {
+        Button(role: item.danger ? .destructive : nil) {
+          item.action()
+        } label: {
+          Label {
+            Text(verbatim: item.name)
+          } icon: {
+            Image(icon: icon)
+          }
+        }
+        .disabled(item.disabled)
+      } else {
+        Divider()
+      }
+    }
+  }
+}
+
+extension BotChat {
+  var icon: ImageResource {
+    guard kind == .channel, let key = channel?.channelKey else { return .chat }
+    return BotChannelBrand(key: key)?.icon ?? .message
+  }
+
+  func shownTitle(in bot: BotView, on host: HostModel) -> String {
+    let title = BotDisplay.chatTitle(self, bot: bot, on: host)
+    guard let key = channel?.channelKey, let channel = host.botChannels.first(where: { $0.channelKey == key })
+    else { return title }
+    let place = channel.shownTitle(locale: WorkflowLocale.code)
+    return title.localizedCaseInsensitiveContains(place) ? title : "\(place) · \(title)"
+  }
+}

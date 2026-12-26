@@ -164,64 +164,6 @@ struct HomeBotRow: View {
   }
 }
 
-/// One of a Bot's chats, under it.
-struct HomeBotChatRow: View {
-  let item: HostBot
-  let chat: BotChat
-  let main: Bool
-  var selected = false
-  @Environment(AppModel.self) private var app
-
-  var body: some View {
-    let summary = chat.sessionId.flatMap { item.host.summary($0) }
-    Button {
-      if main {
-        app.open(BotRef(hostId: item.host.id, botId: item.bot.id))
-      } else {
-        app.open(.botChat(BotChatRoute(hostId: item.host.id, botId: item.bot.id, chatId: chat.id)))
-      }
-    } label: {
-      HStack(spacing: 9) {
-        Image(icon: main ? .home : chat.icon)
-          .font(Typography.icon(17)).foregroundStyle(Palette.ink2).frame(width: 20)
-        Group {
-          if main { Text("Main chat") } else { Text(verbatim: chat.shownTitle(summary)) }
-        }
-        .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink).lineLimit(1)
-        Spacer(minLength: 8)
-        HomeRowEndView(end(summary))
-      }
-      .homeRow(leading: HomeSize.chat, dim: item.host.isOffline, selected: selected)
-    }
-    .buttonStyle(RowPressStyle())
-    .accessibilityElement(children: .combine)
-  }
-
-  private func end(_ summary: SessionSummary?) -> HomeRowEnd {
-    if summary?.waits == true { return .waits }
-    if summary?.working == true { return .runs(live: item.host.state.isConnected, step: nil) }
-    if summary?.attention == .unread { return .unread }
-    let at = summary?.updatedAt ?? chat.updatedAt
-    return at > 0 ? .time(RelativeTime.brief(at)) : .none
-  }
-}
-
-extension BotChat {
-  /// The channel it comes from, or a chat.
-  var icon: ImageResource {
-    guard kind == .channel, let key = channel?.channelKey.lowercased() else { return .chat }
-    let known: [(String, ImageResource)] = [
-      ("telegram", .telegram), ("discord", .discord), ("slack", .slack), ("wechat", .wechat), ("weixin", .wechat),
-    ]
-    return known.first { key.contains($0.0) }?.1 ?? .message
-  }
-
-  func shownTitle(_ summary: SessionSummary?) -> String {
-    if !title.isEmpty { return title }
-    return summary?.title ?? String(localized: "New chat")
-  }
-}
-
 /// A Bot's long press: start something, look at it, then what changes it.
 struct HomeBotMenu: View {
   let item: HostBot

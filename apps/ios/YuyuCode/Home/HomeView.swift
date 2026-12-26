@@ -9,6 +9,8 @@ struct HomeView: View {
   @Environment(\.inSplitLayout) private var inSplitLayout
   @AppStorage(HomeBotOrder.key) private var botOrder = ""
   @State private var runs = RunLines()
+  @State private var chatActions = BotChatActions()
+  @State private var showingChats: HostBot?
   /// Home's reads of running sessions stop while another page covers it, so they do not hold up
   /// the session opened from it.
   @State private var onScreen = false
@@ -50,6 +52,12 @@ struct HomeView: View {
       }
     }
     .fadesInAfterSwitch()
+    .modifier(BotChatAlerts(actions: chatActions))
+    .drawer(item: $showingChats) { item in
+      BotChatsDrawer(host: item.host, botId: item.bot.id) { id in
+        app.open(.botChat(BotChatRoute(hostId: item.host.id, botId: item.bot.id, chatId: id)))
+      }
+    }
     .tabTopBar(
       search: companyHome ? .hidden : .app,
       home: companyHome || !app.hosts.isEmpty || (app.teamInstancesEnabled && !app.teams.all.isEmpty)
@@ -319,11 +327,8 @@ struct HomeView: View {
         HomeBotOrder.send(next, shown: shown)
       }
       .plainRow()
-      if let list = chats[item.id], list.chats.count > 1 {
-        ForEach(list.chats) { chat in
-          HomeBotChatRow(item: item, chat: chat, main: chat.id == list.mainId, selected: isOpen(chat, of: item))
-            .plainRow()
-        }
+      HomeBotChats(item: item, list: chats[item.id], actions: chatActions, showAll: { showingChats = item }) {
+        isOpen($0, of: item)
       }
     }
   }

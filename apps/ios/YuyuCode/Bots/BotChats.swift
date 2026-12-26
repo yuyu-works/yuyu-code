@@ -1,31 +1,9 @@
 import SwiftUI
 import YuyuKit
 
-/// Home keeps the host's order within each group. The menu starts with the most recently used.
-struct BotChatList: Equatable {
-  let mainId: String?
-  let chats: [BotChat]
-
-  init(_ bot: BotView, on host: HostModel, recentFirst: Bool = false) {
-    let mainId = bot.defaultChat?.id
-    var main: [BotChat] = []
-    var active: [BotChat] = []
-    var other: [BotChat] = []
-    for chat in bot.allChats where !chat.archived {
-      if chat.id == mainId {
-        main.append(chat)
-      } else if let summary = chat.sessionId.flatMap({ host.summary($0) }), summary.working || summary.waits {
-        active.append(chat)
-      } else {
-        other.append(chat)
-      }
-    }
-    if recentFirst {
-      active.sort { $0.updatedAt > $1.updatedAt }
-      other.sort { $0.updatedAt > $1.updatedAt }
-    }
-    self.mainId = mainId
-    chats = main + active + other
+extension BotChatList {
+  @MainActor init(_ bot: BotView, on host: HostModel) {
+    self.init(bot) { host.summary($0) }
   }
 }
 
@@ -58,16 +36,16 @@ struct BotChatList: Equatable {
     let id = chat.id
     let summary = chat.sessionId.flatMap { host.summary($0) }
     let on = id == current
-    let name = isMain ? String(localized: "Main chat") : name(chat, bot: bot, on: host)
-    let warm = summary?.waits == true
+    let name = isMain ? String(localized: "Main chat") : chat.shownTitle(in: bot, on: host)
+    let warm = summary.map(OverviewRunningNowLogic.sessionWaits) == true
     let unread = summary?.attention == .unread && !on
-    let working = summary?.working == true
+    let working = summary.map(OverviewRunningNowLogic.sessionWorks) == true
     // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
     let time: String? =
       isMain || warm || working || unread || on
       ? nil : BotV2Labels.shortRowTime(chat.updatedAt)
     let item = PopItem.row(
-      name, icon: isMain ? .home : icon(chat), value: warm ? String(localized: "Needs you") : time,
+      name, icon: isMain ? .home : chat.icon, value: warm ? String(localized: "Needs you") : time,
       warm: warm, on: on
     ) {
       if !on { pick(id) }
@@ -76,20 +54,6 @@ struct BotChatList: Equatable {
     if working { return item.tail(DotMatrix(phase: .chase, size: 15, tint: Palette.fox)) }
     if unread { return item.tail(Circle().fill(Palette.control).frame(width: 8, height: 8).padding(.trailing, 4)) }
     return item
-  }
-
-  /// "Telegram · Amigoer" for a channel's chat, else its own name.
-  private static func name(_ chat: BotChat, bot: BotView, on host: HostModel) -> String {
-    let title = BotDisplay.chatTitle(chat, bot: bot, on: host)
-    guard let key = chat.channel?.channelKey, let channel = host.botChannels.first(where: { $0.channelKey == key })
-    else { return title }
-    let place = channel.shownTitle(locale: WorkflowLocale.code)
-    return title.localizedCaseInsensitiveContains(place) ? title : "\(place) · \(title)"
-  }
-
-  private static func icon(_ chat: BotChat) -> ImageResource {
-    guard let key = chat.channel?.channelKey else { return .chat }
-    return BotChannelBrand(key: key)?.icon ?? .chat
   }
 }
 

@@ -345,7 +345,7 @@ struct BotNavTrailingActions: View {
 
   var body: some View {
     PopButton(itemsOnOpen: {
-      let list = BotChatList(context.bot, on: context.host, recentFirst: true)
+      let list = BotChatList(context.bot, on: context.host)
       return { context.chats(list) }
     }) {
       Image(icon: .chat)
