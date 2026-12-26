@@ -4,7 +4,11 @@ import type { StartNotice } from '@shared/agent-host'
 import { canonicalClaudeModel, type HarnessId } from '@shared/agents'
 import { workflowPermissionOfGrantLevel } from '@shared/bot-grants'
 import { readStartValues } from '@shared/bot-read-agents'
-import { workflowPermissionRank } from '@shared/permission-modes'
+import {
+  workflowPermissionForRank,
+  workflowPermissionRank,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import { askingModeForScope } from '@shared/routines'
 import { harnessOf, type AgentId, type ConfigOption, type PermissionOption } from '@shared/thread'
 import { MODE_OPTION as AGY_MODE_OPTION } from '../acp/agy-plan'
@@ -369,6 +373,18 @@ export function savedConfigMode(
   const cachedMode = cached.find((option) => option.category === 'mode')
   const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
   return typeof cachedValue === 'string' ? cachedValue : undefined
+}
+
+/** A reopened session no longer has the in-memory hold. Its saved choice may only narrow it. */
+export function pendingStartPermission(
+  record: SessionRecord,
+  ceiling: WorkflowPermissionMode,
+): WorkflowPermissionMode {
+  const harness = harnessOf(record.agentId)
+  const mode = savedConfigMode(record, [], undefined)
+  const rank = mode && isRanked(harness) ? modeRank(harness, mode) : null
+  if (rank === null) return 'ask'
+  return rank < workflowPermissionRank(ceiling) ? workflowPermissionForRank(rank) : ceiling
 }
 
 /** Recover the requested options even when the stored thread has no config to compare. */

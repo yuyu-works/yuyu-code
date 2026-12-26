@@ -1036,6 +1036,7 @@ import {
   modeOptionId,
   resetFirstStart,
   finishFirstStart,
+  pendingStartPermission,
   savedConfigMode,
   restoredOptions,
   agentValues,
@@ -12879,6 +12880,7 @@ export class SessionManager {
       return this.enforcedModeFromStartedHold(record, live.startedMode)
     }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    if (record.pendingFirstStart) return pendingStartPermission(record, policy?.level ?? 'ask')
     if (policy?.level) return policy.level
     const legacy = this.resolveLegacyPiStartedHold(record)
     if (legacy) return this.enforcedModeFromStartedHold(record, legacy.hold)
@@ -18576,6 +18578,7 @@ export class SessionManager {
    * start fails with `not_found`.
    */
   private startNew(live: Live): Promise<void> {
+    if (live.record.pendingFirstStart && !live.first) return this.runOpening(live)
     const opening = this.openNew(live).catch(async (error: unknown) => {
       if (!live.record.pendingFirstStart || live.thread.session.status !== 'starting') throw error
       if (!this.isLiveCurrent(live.id, live)) throw error
@@ -24759,7 +24762,7 @@ export class SessionManager {
           live.connectionAgentId === null ||
           live.connectionAgentId === live.record.agentId) &&
         (runtimeConnection === undefined || runtimeConnection === live.connection)
-      if (agentMatches && live.record.acpSessionId !== '') {
+      if (agentMatches && live.record.acpSessionId !== '' && !live.record.pendingFirstStart) {
         return Promise.resolve(live.connection)
       }
       if (live.record.acpSessionId !== '') {
@@ -24826,6 +24829,7 @@ export class SessionManager {
     },
   ): Promise<AgentConnection> {
     const { record } = live
+    if (record.pendingFirstStart) targetMode = undefined
     const expectedAgentId = record.agentId
     const expectedGeneration = live.handoffGeneration ?? 0
     let own = live.thread.session.config

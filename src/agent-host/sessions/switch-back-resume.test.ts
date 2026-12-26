@@ -960,6 +960,33 @@ describe('retrying a pending first message', () => {
     expect(saved?.carry).toBeUndefined()
   })
 
+  it('reopens a pending Pi plan without restoring the remote full-access tier', async () => {
+    const h = await createSwitchBackHarness({
+      onEnsureReady: async () => {
+        throw new AgentRequestError('auth_required', 'Sign in first')
+      },
+    })
+    const { id } = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: h.repoDir,
+      prompt: message('pending'),
+      remoteStartedBy,
+      from,
+      permissionMode: 'full-access',
+      options: { mode: 'agent-full-access' },
+    })
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode: 'plan' } })
+    await h.sessions.close(id)
+    await h.sessions.flush()
+    const reopened = await createSwitchBackHarness({ reopenDir: h.dir, piPermissionModes: true })
+    await reopened.sessions.open(id)
+    await reopened.sessions.resumeQueue(id)
+    await vi.waitFor(() => expect(reopened.piPrompts).toHaveLength(1))
+    expect(reopened.piNewCalls[0]?.options.fullAccess).not.toBe(true)
+    expect(reopened.piNewCalls[0]?.options.enforcedPermissionMode).toBe('ask')
+    expect(reopened.piPrompts[0]?.mode).toBe('plan')
+  })
+
   it('keeps the first prompt retryable when a capped agent refuses plan', async () => {
     let refuse = true
     const { h, id } = await blockedStart(
