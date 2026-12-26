@@ -114,13 +114,15 @@ export interface StepPick {
   effort: string | null;
 }
 
-/** Kept out of the picker and detail routes. Only the read RPC may use this id. */
+/** Kept out of the picker and detail routes. A damaged list record only permits a retry. */
 export interface UnreadableWorkflow {
   hostId: string;
   index: number;
   name: string;
   source: WorkflowSource;
   id?: string;
+  fileProblems?: WorkflowProblem[];
+  removable?: boolean;
 }
 
 export interface WorkflowEntry {

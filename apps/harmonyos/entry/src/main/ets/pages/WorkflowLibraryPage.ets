@@ -28,6 +28,8 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
+import { WorkflowRunSettings } from './WorkflowRunSettings';
+import { WorkflowFileProblem } from './WorkflowFileProblem';
 
 const GROUP_ORDER: WorkflowGroupKind[] = ['official', 'community', 'added', 'yours'];
 
@@ -222,6 +224,10 @@ export struct WorkflowLibraryPage {
           .width('100%');
         }
 
+        WorkflowRunSettings({
+          store: this.store, hostId: this.hostId, refreshing: this.refreshing, lang: this.lang, palette: this.palette,
+        });
+
         // Search box
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.faint });
@@ -350,6 +356,17 @@ export struct WorkflowLibraryPage {
 
   @Builder
   private UnreadableTile(row: UnreadableWorkflow) {
+    if (row.fileProblems !== undefined) {
+      WorkflowFileProblem({
+        store: this.store, hostId: row.hostId, rowIndex: row.index, lang: this.lang, palette: this.palette,
+      });
+    } else {
+      this.RetryTile(row);
+    }
+  }
+
+  @Builder
+  private RetryTile(row: UnreadableWorkflow) {
     Row({ space: 12 }) {
       Column({ space: 3 }) {
         if (row.name.length > 0) {
