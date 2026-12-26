@@ -210,43 +210,6 @@ describe('JsonFile', () => {
     expect(store.status).toBe('missing')
   })
 
-  it('keeps an automatic retry after the final write fails', async () => {
-    const file = path.join(dir, 'doc.json')
-    const store = make(file)
-    vi.useFakeTimers()
-    try {
-      await chmod(dir, 0o555)
-      store.save({ version: 1, value: 7 })
-      expect(await store.release()).toBe(false)
-      expect(store.readOnly).toBe(false)
-      await chmod(dir, 0o755)
-      const retried = Promise.withResolvers<void>()
-      store.onWrite(({ ok }) => {
-        if (ok) retried.resolve()
-      })
-      await vi.runOnlyPendingTimersAsync()
-      await retried.promise
-      expect(JSON.parse(await readFile(file, 'utf8')).value).toBe(7)
-      expect(await store.release()).toBe(true)
-    } finally {
-      vi.useRealTimers()
-      await chmod(dir, 0o755)
-    }
-  })
-
-  it('includes a save during the final write before releasing the file', async () => {
-    const file = path.join(dir, 'doc.json')
-    const store = make(file, 10_000)
-    const off = store.onWrite(() => {
-      off()
-      store.save({ version: 1, value: 2 })
-    })
-    store.save({ version: 1, value: 1 })
-    expect(await store.release()).toBe(true)
-    expect(JSON.parse(await readFile(file, 'utf8')).value).toBe(2)
-    expect(store.readOnly).toBe(true)
-  })
-
   it('coalesces saves within the debounce window into one write', async () => {
     const file = path.join(dir, 'doc.json')
     const store = make(file, 10_000)

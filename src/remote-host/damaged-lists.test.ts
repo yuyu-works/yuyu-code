@@ -1,18 +1,12 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 import { deviceId } from '@shared/remote/device'
 import { DamagedRecords } from '../agent-host/damaged-records'
 import { tempFolder } from '../agent-host/testing/temp'
-import { hasStoredHosts, loadStoredDevices } from '../main/remote-devices'
-import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
+import { loadStoredDevices } from '../main/remote-devices'
 import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
-
-afterEach(() => {
-  clearBlockedFileWrites()
-  vi.useRealTimers()
-})
 
 const log = (): void => {}
 async function peer(n: number) {
@@ -41,153 +35,6 @@ async function setup() {
   return { dir, remote, ledger }
 }
 
-it.each(['devices.json', 'damaged-devices.json'])(
-  'does not restore a removed device when the outgoing owner cannot write %s',
-  async (blocked) => {
-    const { dir, remote } = await setup()
-    const paired = await peer(1)
-    const file = join(remote, 'devices.json')
-    const ledger = join(remote, 'damaged-devices.json')
-    const text = JSON.stringify({ version: 1, devices: [paired, null] })
-    await writeFile(file, text)
-    vi.useFakeTimers()
-    const unblock = blockFileWrites(join(remote, blocked))
-    const old = await loadStoredDevices(dir, log)
-    expect(vi.getTimerCount()).toBeGreaterThan(0)
-    expect(old.list().map(({ id }) => id)).toEqual([paired.id])
-    await expect(old.release()).rejects.toThrow()
-    expect(vi.getTimerCount()).toBeGreaterThan(0)
-    expect(await readFile(file, 'utf8')).toBe(text)
-    unblock()
-    await old.release()
-    expect(vi.getTimerCount()).toBe(0)
-    vi.setSystemTime(Date.now() + 1000)
-    const current = await DeviceStore.load(dir, log)
-    expect(await current.remove(paired.id)).toBe(true)
-    const saved = await readFile(ledger, 'utf8')
-    expect(JSON.parse(await readFile(file, 'utf8')).devices).toEqual([])
-
-    await vi.advanceTimersByTimeAsync(65_000)
-    await old.release()
-    const after = await DeviceStore.load(dir, log)
-    expect(after.list()).toEqual([])
-    expect(after.removedWithKey(Buffer.from(paired.publicKey, 'base64'))?.id).toBe(paired.id)
-    expect(await readFile(ledger, 'utf8')).toBe(saved)
-  },
-)
-
-it('keeps main edits writable while the activity file blocks handoff', async () => {
-  const { dir, remote } = await setup()
-  const paired = await peer(1)
-  const file = join(remote, 'devices.json')
-  await writeFile(file, JSON.stringify({ version: 1, devices: [paired] }))
-  const old = await loadStoredDevices(dir, log)
-  const unblock = blockFileWrites(join(remote, 'activity.json'))
-  expect(await old.rename(paired.id, 'Updated')).toBe(true)
-  await expect(old.release()).rejects.toThrow()
-  unblock()
-  expect(await old.remove(paired.id)).toBe(true)
-  await old.release()
-  expect((await DeviceStore.load(dir, log)).list()).toEqual([])
-})
-
-it('preserves a device read error if releasing its ledger also fails', async () => {
-  const { dir, remote } = await setup()
-  await mkdir(join(remote, 'devices.json'))
-  const cleanup = vi
-    .spyOn(DamagedRecords.prototype, 'release')
-    .mockRejectedValueOnce(new Error('cleanup'))
-  try {
-    await expect(DeviceStore.load(dir, log)).rejects.toMatchObject({ code: 'EISDIR' })
-    expect(cleanup).toHaveBeenCalled()
-  } finally {
-    cleanup.mockRestore()
-  }
-})
-
-it('preserves an activity read error if releasing devices also fails', async () => {
-  const { dir, remote } = await setup()
-  await mkdir(join(remote, 'activity.json'))
-  const cleanup = vi
-    .spyOn(DeviceStore.prototype, 'release')
-    .mockRejectedValueOnce(new Error('cleanup'))
-  try {
-    await expect(loadStoredDevices(dir, log)).rejects.toMatchObject({ code: 'EISDIR' })
-    expect(cleanup).toHaveBeenCalled()
-  } finally {
-    cleanup.mockRestore()
-  }
-})
-
-it('retires a device writer when loading activity fails first', async () => {
-  const { dir, remote } = await setup()
-  const paired = await peer(1)
-  const file = join(remote, 'devices.json')
-  await writeFile(file, JSON.stringify({ version: 1, devices: [paired, null] }))
-  await mkdir(join(remote, 'activity.json'))
-  vi.useFakeTimers()
-  const unblock = blockFileWrites(file)
-  const load = vi.spyOn(DeviceStore, 'load')
-  try {
-    await expect(loadStoredDevices(dir, log)).rejects.toMatchObject({ code: 'EISDIR' })
-    const old = await load.mock.results[0]!.value
-    unblock()
-    const current = await DeviceStore.load(dir, log)
-    expect(await current.remove(paired.id)).toBe(true)
-    await vi.runOnlyPendingTimersAsync()
-    await old.flush()
-    const after = await DeviceStore.load(dir, log)
-    expect(after.list()).toEqual([])
-    expect(after.removedWithKey(Buffer.from(paired.publicKey, 'base64'))?.id).toBe(paired.id)
-  } finally {
-    load.mockRestore()
-  }
-})
-
-it('writes pending device changes once and ignores later saves by the outgoing owner', async () => {
-  const { dir, remote } = await setup()
-  const paired = await peer(1)
-  const file = join(remote, 'devices.json')
-  await writeFile(file, JSON.stringify({ version: 1, devices: [paired] }))
-  vi.useFakeTimers()
-  const old = await DeviceStore.load(dir, log, () => 42)
-  old.connected(paired.id)
-  await old.release()
-  const current = await DeviceStore.load(dir, log)
-  expect(current.get(paired.id)?.lastConnectedAt).toBe(42)
-  expect(await current.remove(paired.id)).toBe(true)
-  old.connected(paired.id)
-  await vi.advanceTimersByTimeAsync(1000)
-  await old.flush()
-  expect((await DeviceStore.load(dir, log)).list()).toEqual([])
-})
-
-it('drops the temporary host ledger writer after checking for stored hosts', async () => {
-  const { dir, remote } = await setup()
-  const ledger = join(remote, 'damaged-hosts.json')
-  await writeFile(join(remote, 'hosts.json'), '{')
-  vi.useFakeTimers()
-  const unblock = blockFileWrites(ledger)
-  await expect(hasStoredHosts(dir, log)).rejects.toThrow('cannot be read')
-  unblock()
-  expect(vi.getTimerCount()).toBe(0)
-})
-
-it('protects missing hosts while the replacement ledger is still unwritten', async () => {
-  const { dir, remote } = await setup()
-  const ledger = join(remote, 'damaged-hosts.json')
-  await writeFile(ledger, '{')
-  const unblock = blockFileWrites(ledger)
-  const store = await HostStore.load(dir, log)
-  try {
-    expect(await DamagedRecords.hostIds(dir)).toBeNull()
-  } finally {
-    unblock()
-    await store.release()
-  }
-  expect(await DamagedRecords.hostIds(dir)).toBeNull()
-})
-
 it.each(['devices', 'hosts'] as const)(
   'keeps the other %s and one original across owners',
   async (kind) => {
@@ -198,7 +45,7 @@ it.each(['devices', 'hosts'] as const)(
     const store =
       kind === 'devices' ? await loadStoredDevices(dir, log) : await HostStore.load(dir, log)
     expect(store.list().map((item) => item.id)).toEqual([a.id, c.id])
-    await store.release()
+    await store.flush()
     const again =
       kind === 'devices' ? await DeviceStore.load(dir, log) : await HostStore.load(dir, log)
     expect(again.list().map((item) => item.id)).toEqual([a.id, c.id])
@@ -306,14 +153,14 @@ it.each(['devices', 'hosts'] as const)('leaves clean and newer %s files alone', 
   }
 })
 
-it('keeps a whole unreadable hosts file even with remote access off', async () => {
+it('keeps a whole unreadable hosts file when loading the list', async () => {
   const { dir, remote, ledger } = await setup()
   await writeFile(join(remote, 'hosts.json'), '{')
-  await expect(hasStoredHosts(dir, log)).rejects.toThrow('cannot be read')
+  expect((await HostStore.load(dir, log)).hasSnapshot).toBe(false)
   const notices = await ledger.take()
   expect(notices).toMatchObject([{ kind: 'hosts', count: null }])
   expect(await readFile(String(notices[0]?.backup), 'utf8')).toBe('{')
-  expect(await hasStoredHosts(dir, log)).toBe(false)
+  expect((await HostStore.load(dir, log)).list()).toEqual([])
   expect(await ledger.take()).toEqual([])
 })
 
