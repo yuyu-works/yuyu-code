@@ -76,6 +76,14 @@ export function matchesBotMode(live: Live, plan: BotTurnPlan, changing: boolean)
   )
 }
 
+export function queuedNextTurnNotice() {
+  return {
+    severity: 'info' as const,
+    title: t('notice.queuedNextTurn.title'),
+    titleTemplate: template('notice.queuedNextTurn.title'),
+  }
+}
+
 /** What the owner is told of dropped messages; null when only webhook calls were, which say so. */
 export function droppedNotice(batch: readonly { from?: FromSession }[], agent: string) {
   if (batch.every((item) => item.from?.webhookCall)) return null

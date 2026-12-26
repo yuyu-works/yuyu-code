@@ -381,6 +381,7 @@
   "notice.providerChanged.own": {"en":"Now runs on {{agent}}’s own sign-in","zh":"从这里起使用 {{agent}} 自己的登录"},
   "notice.providerChanged.provider": {"en":"Now runs on {{provider}}","zh":"从这里起使用 {{provider}}"},
   "notice.providerKey": {"en":"The model provider refused the request. Check its API key.","zh":"模型服务商拒绝了请求，请检查它的 API key"},
+  "notice.queuedNextTurn.title": {"en":"This turn ended before the permission check finished. Queued messages moved to the next turn.","zh":"权限检查完成前本轮已结束，排队的消息已转到下一轮。"},
   "notice.reportsPaused.description": {"en":"{{count}} reports woke this session since your last message. Send a message to let them through again.","zh":"自你上一条消息以来，回报已唤醒这个会话 {{count}} 次。发一条消息即可恢复。"},
   "notice.reportsPaused.title": {"en":"Reports from started sessions are paused","zh":"子会话的回报已暂停"},
   "notice.restartFailed.description": {"en":"{{reason}} Your conversation is safe: send a message to open the session again.","zh":"{{reason}} 对话内容不受影响，发送消息即可重新打开会话。"},

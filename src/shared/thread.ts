@@ -693,6 +693,8 @@ export interface QueuedPrompt {
   source?: TurnSource
   /** Sent with `now`, so it may stop what the agent does. */
   now?: true
+  /** A steer held back by the running turn's permission check. */
+  nextTurn?: true
   /** The entry it had in a turn that was cut off before the agent read it. */
   steeredEntry?: string
   /**

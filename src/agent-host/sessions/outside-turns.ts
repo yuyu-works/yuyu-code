@@ -137,6 +137,7 @@ export interface OutsideTurnsHost {
   showNextMode(live: Live, optionId: string, mode: string | null): void
   /** Tells the owner that the open turn goes on in a mode wider than its level. */
   tellUnheld(live: Live): void
+  tellQueued(live: Live): void
   /** Sends what waits in the session next, once it is free. */
   drain(live: Live): void
   resumeAfterWait(live: Live): void
@@ -279,7 +280,7 @@ export class OutsideTurns {
    * one that only waits keeps that of its helpers, and of messages on their way, until then.
    */
   mayJoin(live: Live, prompt: LevelPrompt): boolean {
-    if (live.turn && (this.checking.has(live.turn) || this.unheld.has(live.turn))) return false
+    if (this.blocksSteer(live)) return false
     if (this.waitsForRestore(live)) return false
     const level = this.levelFor(live, prompt)
     const waiting = live.thread.session.waitingBackground === true
@@ -652,6 +653,17 @@ export class OutsideTurns {
     this.beforeDispatch.delete(turn)
   }
 
+  private blocksSteer({ turn }: Live): boolean {
+    return !!turn && (this.checking.has(turn) || this.unheld.has(turn))
+  }
+
+  /** Keep the original item for undoing the join. Only the queued copy carries the hint. */
+  afterMissedSteer(live: Live, item: QueuedPrompt): QueuedPrompt[] {
+    const first = this.blocksSteer(live) ? { ...item, nextTurn: true as const } : item
+    this.unjoin(live, item)
+    return [first, ...live.thread.session.queue.filter((other) => other.id !== item.id)]
+  }
+
   /** A retry reuses the host turn, but the answer belonged to its previous dispatch. */
   private finishCheck(turn: Turn): void {
     this.checking.get(turn)?.abort()
@@ -661,7 +673,15 @@ export class OutsideTurns {
 
   /** The turn ended; its level stays while background work it left can still wake the agent. */
   ended(live: Live, turn: Turn): void {
+    const pending = this.checking.has(turn) && !this.unheld.has(turn)
     this.finishCheck(turn)
+    if (
+      pending &&
+      (live.thread.session.queue.length ||
+        live.pendingInterSession.some((item) => !live.heldInterSession.has(item.id)))
+    ) {
+      this.host.tellQueued(live)
+    }
     if (this.onTheirWay.get(live)?.restoring) this.onTheirWay.delete(live)
     const prior = this.beforeDispatch.get(turn)
     if (prior) {

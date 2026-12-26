@@ -1846,6 +1846,40 @@ describe('a stricter mode the agent stays out of', () => {
       expect(h.agent.mode).toBe('read-only')
     })
 
+    it.each(['pending', 'refused'])(
+      'marks an owner steer for the next turn when a mode check is %s',
+      async (when) => {
+        let level: BotGrantLevel = 'commands'
+        const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)
+        const answer = Promise.withResolvers<boolean>()
+        const holdTurn = vi.fn(() => answer.promise)
+        Object.assign(h.connection, { holdTurn })
+        await h.hear('Start work', 'act')
+        await h.reached('Start work')
+        level = 'write'
+        const lowered = h.sessions.capBotChat(CHAT)
+        await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledOnce())
+        if (when === 'refused') {
+          answer.resolve(false)
+          await lowered
+        }
+        const { itemId } = await h.type('Owner message')
+        await h.sessions.steer(CHAT, itemId!)
+        expect((await h.sessions.snapshot(CHAT)).session.queue[0]).toMatchObject({
+          id: itemId,
+          nextTurn: true,
+        })
+        expect(h.agent.steered).toEqual([])
+        h.finish()
+        await h.reached('Owner message')
+        answer.resolve(false)
+        await lowered
+        expect(await noticesOf(h)).toEqual([
+          when === 'pending' ? 'notice.queuedNextTurn.title' : warning,
+        ])
+      },
+    )
+
     it.each(['ends', 'retries'])('ignores a late failure after the prompt %s', async (when) => {
       let level: BotGrantLevel = 'commands'
       const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)

@@ -1161,6 +1161,7 @@ import {
   mayGoFirst,
   planBotTurn,
   prepareBotTurn,
+  queuedNextTurnNotice,
   resetBotModeRetry,
   retryBotMode,
   waitingForBotMode,
@@ -2154,6 +2155,7 @@ export class SessionManager {
       helpersOf: (live) => this.workingSubagents(live).map(({ child }) => child.id),
       showNextMode: (live, optionId, mode) => this.showNextMode(live, optionId, mode),
       tellUnheld: (live) => this.tellUnheld(live),
+      tellQueued: (live) => void this.addBotNotice(live.id, queuedNextTurnNotice()),
       drain: (live) => queueMicrotask(() => this.drainAfterRestore(live)),
       resumeAfterWait: (live) => this.resumeAfterWait(live),
       persist: (live) => this.persist(live),
@@ -30758,10 +30760,7 @@ export class SessionManager {
 
   /** Puts `item`, which is not in the open turn, first in the queue, and sends it once free. */
   private queueFirst(live: Live, item: QueuedPrompt): void {
-    // Whom that turn answered decides whether it waits for helpers that are still at work.
-    this.outsideTurns.unjoin(live, item)
-    const { queue } = live.thread.session
-    this.update(live, { queue: [item, ...queue.filter((i) => i.id !== item.id)] })
+    this.update(live, { queue: this.outsideTurns.afterMissedSteer(live, item) })
     this.persist(live)
     if (canSend(live.thread.session.status)) this.drainQueue(live)
   }

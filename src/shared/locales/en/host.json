@@ -286,6 +286,9 @@
       "title": "A Bot message is still queued",
       "description": "The agent could not switch to the stricter mode this message needs. The message will be retried automatically. You can keep writing here."
     },
+    "queuedNextTurn": {
+      "title": "This turn ended before the permission check finished. Queued messages moved to the next turn."
+    },
     "levelAfterTurn": {
       "title": "The stricter level starts after this turn",
       "description": "{{agent}} did not change its mode while it works. Stop the turn if it should not go on as before."
