@@ -962,6 +962,7 @@ export struct SurfacesPage {
       compact: compact,
       active: (): boolean => this.isOnScreen && this.foreground && this.browserSession() && !this.appLocked(),
       onReference: this.onReferenceInConversation,
+      onLinkConfirmation: this.onClose,
     });
   }
 

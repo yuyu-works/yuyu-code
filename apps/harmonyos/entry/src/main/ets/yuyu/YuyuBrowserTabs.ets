@@ -24,6 +24,7 @@ export struct YuyuBrowserTabs {
   @Prop compact: boolean = false;
   active: () => boolean = () => false;
   onReference?: (text: string) => void;
+  onLinkConfirmation?: () => void;
   @State private expanded: boolean = false;
   private visible: boolean = false;
 
@@ -87,7 +88,8 @@ export struct YuyuBrowserTabs {
     const url = tab.url ?? '';
     if (formatBrowserTabAddress(url)) {
       actions.push({ value: words.openInBrowser, action: (): void => {
-        if (this.current(tab, key)) askLinkConfirmation(url);
+        // A native session sheet sits above the app's link confirmation.
+        if (this.current(tab, key) && askLinkConfirmation(url)) this.onLinkConfirmation?.();
       } });
       actions.push({ value: words.copyLink, action: (): void => {
         if (this.current(tab, key)) void this.copyLink(url);

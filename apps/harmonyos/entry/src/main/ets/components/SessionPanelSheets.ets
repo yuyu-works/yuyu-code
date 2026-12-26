@@ -840,6 +840,7 @@ export struct SessionPanelSheet {
       language: this.strings.language,
       isDark: this.isDark,
       embedded: true,
+      onClose: (): void => { if (!this.embedded) this.onClose(); },
       onReferenceInConversation: (snippet: string): void => {
         if (this.onHandoffToComposer !== undefined) {
           this.onHandoffToComposer(snippet);
