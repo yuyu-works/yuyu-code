@@ -4121,6 +4121,23 @@ describe('forks', () => {
 })
 
 describe('a replay', () => {
+  it('reads the stored history without resuming the thread or taking its writer lock', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/read', () => ({ thread: threadResponse('thread-old').thread }))
+    server.history.set('thread-old', [
+      {
+        turnId: 't1',
+        item: { type: 'agentMessage', id: 'a1', text: 'Seen', phase: 'final_answer' },
+      },
+    ])
+    const t = threadTarget()
+    t.state.replaying = true
+    await connection.replayHistory('thread-old', '/project', t.target)
+    expect(t.entries()).toMatchObject([{ kind: 'agent', markdown: 'Seen' }])
+    expect(server.sent('thread/resume')).toHaveLength(0)
+    expect(server.sent('thread/start')).toHaveLength(0)
+  })
+
   it('replays the history with attachments back as Kettu sent them', async () => {
     const { server, connection } = await connect()
     const png = 'iVBORw0KGgo='
