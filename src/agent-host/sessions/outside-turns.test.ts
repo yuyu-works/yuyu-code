@@ -285,6 +285,7 @@ async function setup(
   }
   const idle = () => vi.waitFor(() => expect(sessions.summary(CHAT).status).toBe('ready'))
   const inside = sessions as unknown as {
+    pauseQueue(live: unknown): void
     timings: { botModeRetryMs: number }
     runningTurns: { give(live: unknown, turn: unknown): Promise<void> }
     holdReason(live: unknown): string | null
@@ -1845,6 +1846,38 @@ describe('a stricter mode the agent stays out of', () => {
       await h.sessions.setConfigOption(CHAT, 'mode', 'read-only')
       expect(h.agent.mode).toBe('read-only')
     })
+
+    it.each(['paused', 'cancelled', 'failed'])(
+      'does not promise a next turn for a paused queue (%s)',
+      async (when) => {
+        let level: BotGrantLevel = 'commands'
+        const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)
+        const answer = Promise.withResolvers<boolean>()
+        const holdTurn = vi.fn(() => answer.promise)
+        Object.assign(h.connection, { holdTurn })
+        await h.hear('Start work', 'act')
+        await h.reached('Start work')
+        const { itemId } = await h.type('Owner message')
+        if (when === 'paused') h.inside.pauseQueue(h.inside.live.get(CHAT))
+        level = 'write'
+        const lowered = h.sessions.capBotChat(CHAT)
+        await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledOnce())
+        if (when === 'failed') {
+          h.agent.fail!()
+          await failed(h)
+        } else {
+          h.agent.end!(when === 'paused' ? 'end_turn' : 'cancelled')
+          await h.idle()
+        }
+        answer.resolve(false)
+        await lowered
+        const { session } = await h.sessions.snapshot(CHAT)
+        expect(session.queuePaused).toBe(true)
+        expect(session.queue.map((item) => item.id)).toEqual([itemId])
+        expect(h.modeFor('Owner message')).toBeUndefined()
+        expect(await noticesOf(h)).not.toContain('notice.queuedNextTurn.title')
+      },
+    )
 
     it.each(['pending', 'refused'])(
       'marks an owner steer for the next turn when a mode check is %s',

@@ -35878,7 +35878,7 @@ export class SessionManager {
         const next = () => this.drainQueue(live, true)
         if (!this.applyPendingSwitchAfterTurn(live, next)) next()
       } else {
-        const next = () => this.drainNextAfterTurn(live)
+        const next = () => this.drainNextAfterTurn(live, turn)
         if (!this.applyPendingSwitchAfterTurn(live, next)) next()
       }
     } else if (contextFull && (stopReason === 'end_turn' || stopReason === 'max_tokens')) {
@@ -35919,7 +35919,7 @@ export class SessionManager {
       stopReason === 'end_turn' ||
       (stopReason === 'cancelled' && turn.resumeQueueAfterCancel && live.connection !== null)
     ) {
-      const next = () => this.drainNextAfterTurn(live)
+      const next = () => this.drainNextAfterTurn(live, turn)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else {
       this.pauseQueue(live)
@@ -44936,10 +44936,7 @@ export class SessionManager {
     )
   }
 
-  /**
-   * User-initiated queued prompts take priority over automatic completion reports buffered in
-   * `pendingInterSession`, while explicit caller `send_message` tasks keep FIFO priority.
-   */
+  /** User prompts precede automatic reports. Explicit `send_message` tasks keep FIFO priority. */
   private shouldPrioritizeUserQueueOverInterSession(live: Live): boolean {
     return (
       this.hasRunnableUserQueue(live) && this.isAutoReportItem(this.unsentInterSession(live)[0])
@@ -44947,11 +44944,12 @@ export class SessionManager {
   }
 
   /** Drains the next waiting turn after a normal turn end, prioritizing user prompts over auto-reports. */
-  private drainNextAfterTurn(live: Live): void {
+  private drainNextAfterTurn(live: Live, after?: Turn): void {
     if (live.queueMoveWrite) {
-      void live.queueMoveWrite.then(() => this.drainNextAfterTurn(live))
+      void live.queueMoveWrite.then(() => this.drainNextAfterTurn(live, after))
       return
     }
+    if (after) this.outsideTurns.advancing(live, after)
     if (this.shouldPrioritizeUserQueueOverInterSession(live)) {
       this.drainQueue(live, false)
       if (canSend(live.thread.session.status)) this.drainInterSessionSync(live)

@@ -229,6 +229,7 @@ export class OutsideTurns {
   /** A thread mode can be in effect before the agent confirms it for the running turn. */
   private readonly checking = new WeakMap<Turn, AbortController>()
   private readonly unheld = new WeakSet<Turn>()
+  private readonly endedWhileChecking = new WeakSet<Turn>()
 
   constructor(private readonly host: OutsideTurnsHost) {}
 
@@ -671,17 +672,23 @@ export class OutsideTurns {
     this.unheld.delete(turn)
   }
 
-  /** The turn ended; its level stays while background work it left can still wake the agent. */
-  ended(live: Live, turn: Turn): void {
-    const pending = this.checking.has(turn) && !this.unheld.has(turn)
-    this.finishCheck(turn)
+  /** Only the branch that actually continues the queue can promise another turn. */
+  advancing(live: Live, turn: Turn): void {
+    const { queue, queuePaused } = live.thread.session
     if (
-      pending &&
-      (live.thread.session.queue.length ||
+      this.endedWhileChecking.delete(turn) &&
+      !queuePaused &&
+      (queue.length > 0 ||
         live.pendingInterSession.some((item) => !live.heldInterSession.has(item.id)))
     ) {
       this.host.tellQueued(live)
     }
+  }
+
+  /** The turn ended; its level stays while background work it left can still wake the agent. */
+  ended(live: Live, turn: Turn): void {
+    if (this.checking.has(turn) && !this.unheld.has(turn)) this.endedWhileChecking.add(turn)
+    this.finishCheck(turn)
     if (this.onTheirWay.get(live)?.restoring) this.onTheirWay.delete(live)
     const prior = this.beforeDispatch.get(turn)
     if (prior) {
