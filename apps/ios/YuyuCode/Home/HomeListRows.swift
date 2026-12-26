@@ -93,38 +93,19 @@ struct HomeNodeRow: View {
     Group {
       switch node.kind {
       case .session(let summary):
-        HomeSessionRow(host: host, summary: summary, hasKids: !node.children.isEmpty) { label }
+        HomeSessionRow(host: host, summary: summary, hasKids: !node.children.isEmpty, ownsButtons: true) { label }
           .dustAnchor(key: DustKey.session(hostId: host.id, sessionId: summary.id), background: Palette.app)
       case .task(let task):
-        HomeTaskRow(host: host, task: task) { label }
+        HomeTaskRow(host: host, task: task, ownsButtons: true) { label }
           .dustAnchor(key: DustKey.task(hostId: host.id, taskId: task.id), background: Palette.app)
       }
     }
     .homeCardInsets()
     .plainRow()
-    if let summary = node.session {
-      ForEach(host.swarmSidebarMembers(for: summary)) { member in
-        SwarmSessionMemberRow(
-          member: member,
-          selected: member.sessionId.map { app.selection == SessionRef(hostId: host.id, sessionId: $0) } ?? false,
-          offline: host.isOffline
-        ) {
-          app.openSwarmSidebarMember(host: host, coordinator: summary, member: member)
-        }
-        .plainRow()
-      }
-    }
   }
 
   private var label: some View {
-    let status = HomeCardStatus(node: node, run: run)
-    let title = Text(verbatim: node.title)
-    let muted =
-      node.session.map { NotificationsModel.shared.states[host.id]?.choices.muted.contains($0.id) == true } ?? false
-    return HomeCard(
-      mark: node.cardMark(in: app), title: muted ? Text("\(title) \(Image(icon: .bellOff))") : title,
-      detail: HomeCardStatus.joined([status.detail, computer.map { Text(verbatim: $0) }]),
-      end: status.end, unread: status.unread, selected: selected, dim: host.isOffline)
+    HomeFamilyCard(node: node, run: run, pinned: place == .top, computer: computer, selected: selected)
   }
 }
 

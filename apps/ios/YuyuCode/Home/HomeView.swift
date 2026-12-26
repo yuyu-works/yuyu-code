@@ -13,6 +13,7 @@ struct HomeView: View {
   @State private var runs = RunLines()
   @State private var chatActions = BotChatActions()
   @State private var showingChats: HostBot?
+  @State private var workID: String?
   /// Home's reads of running sessions stop while another page covers it, so they do not hold up
   /// the session opened from it.
   @State private var onScreen = false
@@ -58,6 +59,15 @@ struct HomeView: View {
     #if DEBUG
       .modifier(BotsGalleryStage(showing: $showingChats))
     #endif
+    .navigationDestination(item: $workID) { id in
+      if let row = content.allProjects.lazy.compactMap({ $0.preview?.rows[id] }).first {
+        List(row.nodes) { node in
+          HomeNodeRow(node: node, run: nil, place: .underBot, selected: isOpen(node))
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden).background(Palette.desk)
+        .navigationTitle(row.botName(in: app))
+      }
+    }
     .modifier(BotChatAlerts(actions: chatActions))
     .drawer(item: $showingChats) { item in
       BotChatsDrawer(host: item.host, botId: item.bot.id) { id in
@@ -296,7 +306,12 @@ struct HomeView: View {
         bots(shownBots)
       } header: {
         header {
-          HomePartHeader(title: Text("Bots"), hosts: online) { host in
+          HomePartHeader(
+            title: Text("Bots"),
+            counts: HomeTitleCounts(
+              waiting: shownBots.reduce(0) { $0 + $1.waiting },
+              running: shownBots.reduce(0) { $0 + $1.running.total }, live: !online.isEmpty), hosts: online
+          ) { host in
             app.open(.newBot(NewBotRoute(hostId: host.id)))
           }
         }
@@ -309,7 +324,12 @@ struct HomeView: View {
         if content.projects.isEmpty, let projectless { HomeFirstProjectRow(host: projectless).plainRow() }
       } header: {
         header {
-          HomePartHeader(title: Text("Projects"), hosts: online) { host in
+          HomePartHeader(
+            title: Text("Projects"),
+            counts: HomeTitleCounts(
+              waiting: content.projects.reduce(0) { $0 + $1.treeWaitingCount },
+              running: content.projects.reduce(0) { $0 + $1.treeRunningCount }, live: !online.isEmpty), hosts: online
+          ) { host in
             app.addingProject = AddProjectTarget(hostId: host.id)
           }
         }
@@ -390,7 +410,7 @@ struct HomeView: View {
               HomeNodeRow(node: node, run: node.session.flatMap { runs.line(item.host, $0) }, selected: isOpen(node))
             }
           } else {
-            botWork(row)
+            HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) { workID = row.id }.plainRow()
           }
         }
         if let preview = item.preview {
@@ -404,21 +424,6 @@ struct HomeView: View {
             toggle: { fold(item.foldKey, open: true, shortened: !shortened) },
             open: { item.openProjectPage(in: app) })
         }
-      }
-    }
-  }
-
-  /// A Bot's work sessions in a project, folded until the user opens them.
-  @ViewBuilder private func botWork(_ row: HomeRow) -> some View {
-    let unfolded = app.folds.isOpen(key: row.id, defaultOpen: false)
-    HomeBotWorkRow(row: row, open: unfolded, selected: !unfolded && row.nodes.contains(where: isOpen)) {
-      withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: row.id, open: !unfolded) }
-    }
-    .plainRow()
-    if unfolded {
-      ForEach(row.nodes) { node in
-        HomeNodeRow(
-          node: node, run: node.session.flatMap { runs.line(node.host, $0) }, place: .underBot, selected: isOpen(node))
       }
     }
   }
@@ -537,7 +542,7 @@ struct HomeView: View {
   /// The running sessions in view, whose plans their rows show.
   private func followed(_ content: HomeContent, open: [String: Bool]) -> [HomeSession] {
     let rows = content.allProjects.filter { open[$0.foldKey] == true }.flatMap { $0.visibleRows(app.folds) }
-      .filter { $0.botId == nil || app.folds.isOpen(key: $0.id, defaultOpen: false) }
+      .filter { $0.botId == nil }
     let nodes = content.pinned + rows.flatMap(\.nodes)
     return nodes.compactMap { node in
       guard let summary = node.session, node.overviewRunning == true else { return nil }

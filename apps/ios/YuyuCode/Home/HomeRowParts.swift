@@ -238,6 +238,7 @@ struct HomeComputerHeader: View {
 /// to it on the computer shown, or on one of several.
 struct HomePartHeader: View {
   let title: Text
+  var counts: HomeTitleCounts?
   var hosts: [HostModel] = []
   var add: (HostModel) -> Void = { _ in }
 
@@ -246,6 +247,7 @@ struct HomePartHeader: View {
       title.font(Typography.scaled(22, .bold, relativeTo: .title2)).foregroundStyle(Palette.ink)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 8)
+      counts
       if !hosts.isEmpty {
         PopButton(
           items: {
