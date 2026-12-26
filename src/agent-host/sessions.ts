@@ -5611,8 +5611,9 @@ export class SessionManager {
     event: FromYuyuEvent,
     portId?: string,
     device?: FromDevice,
+    madeAt?: number,
   ): Promise<boolean> {
-    return this.decisions.deliverInboxAnswer(sessionId, prompt, event, portId, device)
+    return this.decisions.deliverInboxAnswer(sessionId, prompt, event, portId, device, madeAt)
   }
 
   /**
@@ -10378,6 +10379,7 @@ export class SessionManager {
       kind: 'file_access',
       id: this.nextId(live),
       source: 'tool',
+      at: this.now(),
       requestId,
       paths: info.paths,
       access: info.access,
@@ -10589,7 +10591,7 @@ export class SessionManager {
       options.portId,
       undefined,
       undefined,
-      { kettu: true, from: fileAccessAllowedFrom(label), source: 'answer' },
+      { kettu: true, from: fileAccessAllowedFrom(label), source: 'answer', madeAt: entry.at },
     )
     if (queued.itemId !== null && options.runningSend === 'steer') {
       await this.steer(sessionId, queued.itemId).catch(() => {})
@@ -10632,7 +10634,12 @@ export class SessionManager {
           undefined,
           undefined,
           undefined,
-          { kettu: true, from: fileAccessReopenedFrom(), source: 'answer' },
+          {
+            kettu: true,
+            from: fileAccessReopenedFrom(),
+            source: 'answer',
+            madeAt: existing?.kind === 'file_access' ? existing.at : undefined,
+          },
         )
         resumed.push(item.sessionId)
       } catch (error) {
@@ -10676,6 +10683,7 @@ export class SessionManager {
           kind: 'file_access',
           id: this.nextId(live),
           source: 'fallback',
+          at: this.now(),
           requestId: 0,
           paths: detected.paths,
           access: detected.access,

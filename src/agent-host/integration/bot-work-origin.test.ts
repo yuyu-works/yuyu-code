@@ -1260,6 +1260,17 @@ it.each([false, true])('continues a command and a card without asking (remote: %
   expect(await askedFor(h, await startWork(h, chat, 'after', { there }))).toEqual([])
 })
 
+it('continues a local inbox answer on a paired computer', async () => {
+  const h = await setUp()
+  const chat = await h.say('Check')
+  await turnsEnded(h.home, chat, 1)
+  const { id } = await callTool(h.home, chat, 'post_inbox', { kind: 'hand_off', title: 'Go on?' })
+  await h.window.request('agentInbox.answer', { id: id as string, answer: { text: 'Yes' } })
+  await turnsEnded(h.home, chat, 2)
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+  expect(await askedFor(h, await startWork(h, chat, 'next', { there: true }))).toEqual([])
+})
+
 it('keeps queued card times and sources on the host', async () => {
   const h = await setUp()
   const chat = await h.say('/cancel')

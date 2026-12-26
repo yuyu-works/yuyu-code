@@ -316,7 +316,7 @@ describe('what carries on the current work', () => {
 
   it('keeps the start across own turns and dates a new span from the next user turn', async () => {
     let now = 300
-    const h = await setup([record('own')], { now: () => now })
+    const h = await setup([record('own', { ownSince: undefined })], { now: () => now })
     for (const source of ['routine', 'user'] as const) {
       await h.turn('own', () => h.say('own', source))
       now += 10
@@ -332,6 +332,31 @@ describe('what carries on the current work', () => {
     expect(onDisk('own').ownSince).toBe(350)
     await h.turn('own', () => answer(h, 310))
     expect(h.sessions.workOrigin('own')).toBe('unattended')
+  })
+
+  it.each(['spec', 'html'] as const)('checks a %s card against its original time', async (mode) => {
+    const h = await setup([record('own')])
+    await h.turn('own', () => h.say('own', 'user'))
+    const { entryId } = h.sessions.genuiCreated('own', {
+      mode, interaction: 'passive', title: 'Choice', state: {}, fallbackMarkdown: 'Choose',
+      ...(mode === 'html' ? { html: '<p>Choose</p>' } : {}),
+    }, 0)!
+    await h.turn('own', () => h.sessions.submitGenUi({ sessionId: 'own', entryId, action: 'yes', state: {} }))
+    expect(h.sessions.workOrigin('own')).toBe(mode === 'spec' ? 'continued' : 'unattended')
+  })
+
+  it.each([301, 299, undefined])('checks file access on reopen for a card dated %s', async (at) => {
+    const h = await setup([record('own', { ownSince: 300 })])
+    await h.turn('own', () => h.say('own', 'user'))
+    const item = { sessionId: 'own', entryId: 'file', paths: ['/notes'], access: 'read', source: 'fallback' } as const
+    if (at !== undefined) h.patch('own', { op: 'entry.add', entry: {
+      id: item.entryId, kind: 'file_access', at, requestId: 0, paths: [...item.paths], access: 'read',
+      source: 'fallback', reason: '', after: null, hasDirectory: false, outcome: null,
+    } })
+    await h.turn('own', () => h.sessions.reconcileFileAccessReopenOnStartup({
+      version: 1, createdAt: 400, items: [{ ...item, paths: [...item.paths] }],
+    }, true))
+    expect(h.sessions.workOrigin('own')).toBe(at === 301 ? 'continued' : 'unattended')
   })
 
   it.each(['outside', 'plugin', 'channel', 'missing'] as const)(

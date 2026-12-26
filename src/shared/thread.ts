@@ -1975,6 +1975,8 @@ export interface ComputerSetupEntry {
 export interface FileAccessEntry {
   kind: 'file_access'
   id: string
+  /** Local creation time; absent on older cards. */
+  at?: number
   source: 'tool' | 'fallback'
   /** Host wait id for blocking tool calls; 0 for non-blocking fallback cards. */
   requestId: number

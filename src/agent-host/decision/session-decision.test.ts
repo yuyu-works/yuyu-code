@@ -522,6 +522,28 @@ describe('SessionManager decision waiting & queue settlement', () => {
     await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
   })
 
+  it.each([true, false])('dates both the answer and undo from the first version (current: %s)', async (current) => {
+    const h = createHarness({ decisionUndoGraceMs: 0 })
+    const { sessions } = h
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    const ask = async (source: 'user' | 'plugin') => {
+      await sessions.queue(id, [{ type: 'text', text: 'Compare' }], undefined, undefined, undefined, { source })
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    }
+    await ask(current ? 'user' : 'plugin')
+    const { entryId } = sessions.decisionCreated(id, sampleDecisionRequest())!
+    if (!current) await ask('user')
+    sessions.decisionUpdated(id, entryId, sampleDecisionRequest(false, 'Second version'))
+    await sessions.answerDecision({ sessionId: id, entryId, kind: 'none' })
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(current ? 2 : 3))
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    expect(sessions.workOrigin(id)).toBe(current ? 'continued' : 'unattended')
+    await sessions.undoDecision(id, entryId)
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(current ? 3 : 4))
+    expect(sessions.workOrigin(id)).toBe(current ? 'continued' : 'unattended')
+  })
+
   it('drops a queued decision_undo prompt when the user manually steers past the reopened card', async () => {
     const h = createHarness({ decisionUndoGraceMs: 15, steering: true })
     await h.sessions.load()

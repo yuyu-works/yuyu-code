@@ -286,6 +286,8 @@ export class GenUiCards {
       undefined,
       {
         source: 'answer',
+        // An HTML frame can submit by script, without a user action.
+        madeAt: entry.mode === 'spec' && !entry.html ? entry.at : undefined,
       },
     )
   }
