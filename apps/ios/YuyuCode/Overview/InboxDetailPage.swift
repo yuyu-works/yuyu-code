@@ -1115,6 +1115,7 @@ struct InboxDetailPage: View {
   private func readingHeader(
     agentId: String?,
     bot: BotView?,
+    botHost: HostModel? = nil,
     agentName: String,
     host: HostModel?,
     tagLabel: String,
@@ -1131,7 +1132,7 @@ struct InboxDetailPage: View {
           agentId: agentId,
           bot: bot,
           botFallbackName: agentName,
-          host: host,
+          host: botHost ?? host,
           size: 26
         )
         Text(verbatim: agentName)

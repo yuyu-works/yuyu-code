@@ -563,6 +563,7 @@ export interface IpcInvokeContract
   'keyring:locked': { args: []; result: boolean }
   // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
+  'avatars:draw': { args: [source: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
   'dialog:choose-folder': { args: []; result: string | null }
   'dialog:choose-scratch-root': { args: [defaultPath: string | null]; result: string | null }
@@ -2222,10 +2223,12 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     locked(): Promise<boolean>
     onChanged(listener: (locked: boolean) => void): () => void
   }
-  /** Pull request authors' avatars, which main fetches from GitHub's avatar host. */
+  /** Avatars main gets ready: pull request authors' from GitHub's avatar host, and Bots' SVGs. */
   avatars: {
     /** The picture as a data: URL, or null when it is none or did not load. */
     load(url: string): Promise<string | null>
+    /** A Bot avatar's SVG `data:` URL as a PNG one, or null when it is not drawn in time. */
+    draw(source: string): Promise<string | null>
   }
   loginItem: {
     getStatus(): Promise<LoginItemStatus>

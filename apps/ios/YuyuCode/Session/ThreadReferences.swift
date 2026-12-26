@@ -260,9 +260,14 @@ final class ThreadRefDirectory {
     let computer = computer(record.hostId)
     let session = record.session
     let request = record.request
-    let bot = (request?.botId ?? session?.bot?.botId).flatMap { id in
-      computer?.bot(id)?.name ?? self.computer(record.homeId)?.bot(id)?.name ?? session?.bot?.botName
-    }
+    let bot: String? =
+      if let request, let homeId = record.homeId {
+        host.app?.pairedBotHomeHost(homeId)?.bot(request.botId)?.name ?? session?.bot?.botName
+      } else if let botRef = session?.bot, let computer {
+        host.app?.resolveBot(for: botRef, fallbackHost: computer)?.bot.name ?? botRef.botName
+      } else {
+        session?.bot?.botName
+      }
     let project: String? =
       if let session {
         session.scratch ? String(localized: "No project") : computer?.projectName(session.projectPath)

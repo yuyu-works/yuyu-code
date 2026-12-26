@@ -3,11 +3,16 @@
 
 import {
   allBotChats,
+  buildBotHomeHostSnapshots,
   buildHomeGroups,
+  isPairedBotHomeHost,
   rawSessionIdOf,
+  resolveBotHomeHost,
   routineRowStatus,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
+  BotHomeHostSnapshot,
+  BotHomeHostSnapshotProvider,
   BotRequest,
   BotView,
   HostSummary,
@@ -73,6 +78,7 @@ export interface BuildNeedItemsInput {
   routines?: Routine[];
   pendingAsks: Record<string, PendingSessionAskState>;
   hostIds?: string[];
+  botHomeHostSnapshots?: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider;
 }
 
 export function pendingAskReadKey(session: SessionSummary): string {
@@ -276,7 +282,29 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
   }
 
   // 2. Waiting bot work items (and any waiting bot_main sessions).
-  const waitingBotItems = collectWaitingBotWork(input.bots, input.botRequests, input.botSessions, input.hosts);
+  let builtHomeHostSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
+  const homeHostSnapshots: ReadonlyArray<BotHomeHostSnapshot> | BotHomeHostSnapshotProvider =
+    input.botHomeHostSnapshots !== undefined
+      ? input.botHomeHostSnapshots
+      : (): ReadonlyArray<BotHomeHostSnapshot> => {
+          if (builtHomeHostSnapshots === undefined) {
+            builtHomeHostSnapshots = buildBotHomeHostSnapshots(
+              input.hosts,
+              input.bots,
+              input.botRequests,
+              input.botSessions,
+            );
+          }
+          return builtHomeHostSnapshots;
+        };
+  const waitingBotItems = collectWaitingBotWork(
+    input.bots,
+    input.botRequests,
+    input.botSessions,
+    input.hosts,
+    input.bots,
+    homeHostSnapshots,
+  );
   for (let i = 0; i < waitingBotItems.length; i++) {
     const bw = waitingBotItems[i];
     if (!allowHost(bw.targetHostId)) continue;
@@ -312,15 +340,16 @@ export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
     const bs = input.botSessions[i];
     if (!allowHost(bs.hostId) || !isSessionPending(bs)) continue;
     if (seenSessionIds.has(bs.id)) continue;
-    const matchedBot = bs.bot !== undefined
-      ? input.bots.find((b: BotView): boolean => b.id === bs.bot?.botId)
+    const resolvedHomeHostId = resolveBotHomeHost(bs.hostId, bs.bot, homeHostSnapshots);
+    const matchedBot = bs.bot !== undefined && isPairedBotHomeHost(hostMap.get(resolvedHomeHostId))
+      ? input.bots.find((b: BotView): boolean => b.hostId === resolvedHomeHostId && b.id === bs.bot?.botId)
       : undefined;
     pushSessionItem(
       bs,
       undefined,
       bs.bot?.botId ?? matchedBot?.id,
-      matchedBot?.hostId ?? bs.hostId,
-      bs.bot?.botName ?? matchedBot?.name,
+      resolvedHomeHostId,
+      matchedBot?.name ?? bs.bot?.botName,
     );
   }
 

@@ -31,6 +31,7 @@ import {
   visibleInlineText,
   visibleText,
   botWorkEditMissing,
+  botWorkSessionEditContentMissing,
   botWorkRequestTitle,
   canSubmitExtensionChangeAnswer,
   classifyExtensionChangeError,
@@ -223,6 +224,7 @@ export struct RequestDock {
   @Prop hideReplyInstead: boolean = false;
   @Prop inSheet: boolean = false;
   @Prop isBotWork: boolean = false;
+  @Prop inBotWorkSession: boolean = false;
   onReplyInstead: () => void = () => {};
   /** Shows a request where it can be answered: its card in the thread, or its session from a panel. */
   onOpenRequest: (entryId: string) => void = () => {};
@@ -1680,6 +1682,13 @@ export struct RequestDock {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
+
+      if (botWorkSessionEditContentMissing(this.current(), this.inBotWorkSession)) {
+        Text(approvalCardCopy(this.lang).workEditContentMissingInSession)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.approvalPalette().ink2)
+          .width('100%');
+      }
 
       if (this.showsPermissionLine() && this.targetOpen()) {
         Scroll() {

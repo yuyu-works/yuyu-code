@@ -861,3 +861,59 @@ test('TargetSight viewport height is owned per page so an old page disappearing 
   assert.ok(pageSrc.includes('setTargetSightViewportHeight(Number(next.height), this.sightViewportOwner)'));
   assert.ok(pageSrc.includes('setTargetSightViewportHeight(0, this.sightViewportOwner)'));
 });
+
+
+test('read permission keeps extra rawInput parameters in detail when paths are listed in rawInput', () => {
+  const cases = [
+    {
+      name: 'paths array with offset and limit, no locations',
+      rawInput: JSON.stringify({ paths: ['/repo/app/src/a.ts', '/repo/app/src/b.ts'], offset: 120, limit: 40 }),
+      locations: [],
+      expectedText: 'src/a.ts\nsrc/b.ts',
+    },
+    {
+      name: 'files array with encoding, no locations',
+      rawInput: JSON.stringify({ files: ['/repo/app/src/a.ts'], encoding: 'base64' }),
+      locations: [],
+      expectedText: 'src/a.ts',
+    },
+    {
+      name: 'file_path with offset and limit alongside locations',
+      rawInput: JSON.stringify({ file_path: '/repo/app/src/a.ts', offset: 10, limit: 20 }),
+      locations: [{ path: '/repo/app/src/a.ts' }],
+      expectedText: 'src/a.ts',
+    },
+    {
+      name: 'plain text rawInput with locations',
+      rawInput: 'read --raw /repo/app/src/a.ts',
+      locations: [{ path: '/repo/app/src/a.ts' }],
+      expectedText: 'src/a.ts',
+    },
+  ];
+
+  for (const tc of cases) {
+    const entry = entryOf(
+      { toolKind: 'read', title: 'Read', rawInput: tc.rawInput, locations: tc.locations },
+      { risk: 'safe' },
+    );
+    const perm = entry.permission;
+    const target = permissionTarget(perm, FOLDER);
+    assert.equal(target.kind, 'path', tc.name);
+    assert.equal(target.text, tc.expectedText, tc.name);
+    assert.equal(target.detail, tc.rawInput, `${tc.name}: extra parameters must be preserved in detail`);
+    assert.ok(permissionTargetText(target, false).includes(tc.rawInput), `${tc.name}: full text must show extra params`);
+    assert.equal(permissionFitsLine(perm, FOLDER), false, `${tc.name}: must not allow on one line when extra params exist`);
+    assert.equal(isBatchSafePermission(openRequestFromEntry(entry)), false, `${tc.name}: must not batch-allow unread extra params`);
+  }
+
+  // A read request whose rawInput contains ONLY path fields keeps empty detail and remains one-line readable.
+  const pathsOnly = entryOf(
+    { toolKind: 'read', title: 'Read', rawInput: JSON.stringify({ paths: ['/repo/app/src/a.ts'] }), locations: [] },
+    { risk: 'safe' },
+  );
+  const pathsOnlyTarget = permissionTarget(pathsOnly.permission, FOLDER);
+  assert.equal(pathsOnlyTarget.text, 'src/a.ts');
+  assert.equal(pathsOnlyTarget.detail, '');
+  assert.equal(permissionFitsLine(pathsOnly.permission, FOLDER), true);
+  assert.equal(isBatchSafePermission(openRequestFromEntry(pathsOnly)), true);
+});

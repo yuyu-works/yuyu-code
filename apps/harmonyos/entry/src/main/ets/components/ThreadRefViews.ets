@@ -229,8 +229,16 @@ export struct ThreadRefDetailsSheet {
       project = this.store.projectFor(record.hostId, path)?.name ?? session?.projectName ?? request?.projectName ?? '';
     }
     const botId = request?.botId ?? session?.bot?.botId ?? '';
-    const botHost = request?.hostId ?? session?.bot?.homeHostId ?? record.hostId;
-    const bot = botId.length > 0 ? (this.store.botById(botHost, botId)?.name ?? session?.bot?.botName ?? '') : '';
+    let botHost = '';
+    if (request !== undefined) {
+      botHost = this.store.hasPairedHost(request.hostId) ? request.hostId : '';
+    } else if (session?.bot !== undefined) {
+      const resolved = this.store.resolveBotHomeHost(record.hostId, session.bot);
+      botHost = this.store.hasPairedHost(resolved) ? resolved : '';
+    }
+    const bot = botId.length > 0
+      ? ((botHost.length > 0 ? this.store.botById(botHost, botId)?.name : undefined) ?? session?.bot?.botName ?? '')
+      : '';
     return [project, bot, this.directory.hostNameOf(record)]
       .filter((part: string): boolean => part.length > 0).join(' · ');
   }

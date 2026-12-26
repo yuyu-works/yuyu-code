@@ -618,12 +618,13 @@ export struct FileEditorPage {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
           if (this.isDirty()) {
-            Row({ space: 5 }) {
-              Column().width(6).height(6).borderRadius(3).backgroundColor(this.palette.warning);
-              Text(this.copy().unsavedChanges)
-                .fontSize(11)
-                .fontColor(this.palette.warning);
-            }.alignItems(VerticalAlign.Center);
+            Text(this.copy().unsavedChanges)
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.warning)
+              .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+              .backgroundColor(this.palette.warningTint)
+              .borderRadius(999);
           } else if (fileDirname(this.relativePath).length > 0) {
             Text(fileDirname(this.relativePath))
               .fontSize(11)

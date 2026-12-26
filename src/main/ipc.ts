@@ -164,6 +164,7 @@ import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
 import type { Artifacts } from './artifacts'
 import type { GenUiFrames } from './genui/frames'
+import { AVATAR_SOURCE_MAX_CHARS, type AvatarDrawings } from './avatar-drawings'
 import type { Avatars } from './avatars'
 import { ReportError, type Reports } from './report'
 import type { ResultFiles } from './result-files'
@@ -315,6 +316,7 @@ export interface IpcDeps {
   /** Whether Linux's keyring refused a secret in this run. */
   keyringLocked(): boolean
   avatars: Avatars
+  avatarDrawings: AvatarDrawings
   agentHost: AgentHost
   terminalHost: TerminalHost
   deviceHost: DeviceHost
@@ -1115,6 +1117,7 @@ export function registerIpcHandlers({
   powerState,
   keyringLocked,
   avatars,
+  avatarDrawings,
   agentHost,
   terminalHost,
   deviceHost,
@@ -1318,6 +1321,12 @@ export function registerIpcHandlers({
       throw new Error(`An avatar URL must be a string of at most ${URL_MAX_CHARS} characters`)
     }
     return avatars.load(url)
+  })
+  handle('avatars:draw', 1, (_, source) => {
+    if (typeof source !== 'string' || source.length > AVATAR_SOURCE_MAX_CHARS) {
+      throw new Error(`An avatar must be a string of at most ${AVATAR_SOURCE_MAX_CHARS} characters`)
+    }
+    return avatarDrawings.draw(source)
   })
 
   handle('dialog:open-project', 0, async ({ window }) => {

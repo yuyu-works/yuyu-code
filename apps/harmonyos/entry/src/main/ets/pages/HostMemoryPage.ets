@@ -60,6 +60,7 @@ import {
   MemoryReadOnlyPill,
   MemorySemanticBadge,
   MemorySourcePill,
+  memoryPickerStateLabel,
   memoryStateSuffix,
   memoryStatusInk,
   memoryStatusTint,
@@ -618,9 +619,7 @@ export struct HostMemoryPage {
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1);
                   if (opt.state !== null) {
-                    Text(opt.state === 'ready'
-                      ? hostAdminStrings(this.strings.language).enabled
-                      : memoryStateSuffix(opt.state, hostAdminStrings(this.strings.language)))
+                    Text(memoryPickerStateLabel(opt.state, this.strings.language))
                       .fontSize(scaledFont(11, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(memoryStatusInk(opt.state, this.palette))

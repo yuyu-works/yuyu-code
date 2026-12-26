@@ -172,7 +172,7 @@ import kotlin.math.ceil
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 
 // ============================================================================
-// 全部 15 种 ThreadRequest 底部回答停靠区（RequestDock）与 Home 卡片（InlinePendingRequestCard）
+// 全部 15 种 ThreadRequest 底部回答停靠区（RequestDock）
 // 1:1 复刻 iOS RequestDock.swift / RequestCard.swift / WaitingCards.swift
 // ============================================================================
 
@@ -444,90 +444,6 @@ internal fun RequestDock(
             }
         }
     }
-}
-
-/**
- * A waiting request on Home's Needs you card, answered with the session dock's own bodies and the
- * request's real options. What needs the whole session to read or answer opens it instead.
- */
-@Composable
-fun InlinePendingRequestCard(
-    request: ThreadRequest,
-    failure: String?,
-    onAnswer: (decision: String, payload: Map<String, Any?>) -> Unit,
-    onOpenSession: () -> Unit,
-    modifier: Modifier = Modifier,
-    hostState: HostUiState? = null,
-    onOpenRoutine: ((String) -> Unit)? = null,
-    onEditBotChange: ((com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill) -> Unit)? = null,
-    sessionId: String? = null,
-    host: HostModel? = null,
-    selectedDecisionOptionId: ((String) -> String?)? = null,
-    onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
-    onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
-) {
-    val colors = Palette.colors
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            YuyuIconView(
-                icon = requestIcon(request),
-                size = 15.dp,
-                tint = colors.attDot,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            val inlineAgentName = resolveSessionAgentName(hostState, sessionId)
-            Text(
-                text = formatRequestHeaderHeadline(requestHeader(request, hostState?.name, inlineAgentName)),
-                style = YuyuType.buttonSmall,
-                color = colors.ink,
-                maxLines = REQUEST_HEADER_MAX_LINES,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = true,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        if (answersOnCard(request)) {
-            RequestInteractiveContent(
-                request = request,
-                compact = true,
-                onAnswer = onAnswer,
-                onOpenSession = onOpenSession,
-                hostState = hostState,
-                host = host,
-                onOpenRoutine = onOpenRoutine,
-                sessionId = sessionId,
-            )
-        } else {
-            YuyuButton(
-                text = YuyuStrings.t("Open session"),
-                icon = YuyuIcon.External,
-                style = YuyuButtonStyle.Primary,
-                compact = true,
-                onClick = onOpenSession,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (failure != null) HostBanner(text = failure)
-    }
-}
-
-/** An MCP server's form or page, a publish, a problem report and a workflow suggestion are answered in their session. */
-private fun answersOnCard(request: ThreadRequest): Boolean = when (request) {
-    is ThreadRequest.Elicitation,
-    is ThreadRequest.MarketPublish,
-    is ThreadRequest.ProblemReport,
-    is ThreadRequest.WorkflowProposal,
-    is ThreadRequest.GenUi,
-    is ThreadRequest.Decision,
-    -> false
-    is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation == null
-    else -> true
 }
 
 // ============================================================================

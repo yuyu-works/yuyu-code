@@ -2315,6 +2315,7 @@ export class SessionManager {
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
+      attachedSessions: (agentId) => this.attachedCount(agentId),
       busySessions: (agentId) => this.busyCount(agentId),
       activeTurnSessions: (agentId) => this.activeTurnCount(agentId),
       agentExited: (agentId, info) => this.agentExited(agentId, info),
@@ -2875,6 +2876,17 @@ export class SessionManager {
     for (const live of this.live.values()) {
       if (!includePrepared && live.prepared) continue
       if (live.record.agentId === agentId && CONNECTED.has(live.thread.session.status)) count++
+    }
+    return count
+  }
+
+  /** The connected sessions, but for those that wait for a sign-in and hold no process. */
+  private attachedCount(agentId: AgentId): number {
+    let count = this.connectedCount(agentId)
+    for (const live of this.live.values()) {
+      if (live.record.agentId !== agentId || live.thread.session.status !== 'auth_required')
+        continue
+      if (!live.connection && !live.opening && !live.attaching) count--
     }
     return count
   }

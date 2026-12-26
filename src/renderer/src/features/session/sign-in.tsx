@@ -148,7 +148,7 @@ export function SignIn({
     setClearedTarget(null)
     setError(null)
     try {
-      if (await signInAgent(hostId, agentId, method.id)) onRetry()
+      await signInAgent(hostId, agentId, method.id, onRetry)
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -200,7 +200,9 @@ export function SignIn({
                 : modelProviders
                   ? 'signIn.providerDescription'
                   : codex
-                    ? 'signIn.codex.accountHint'
+                    ? agentStatus?.signInWaits
+                      ? 'signIn.codex.waits'
+                      : 'signIn.codex.accountHint'
                     : methods.some((method) => method.type === 'env')
                       ? 'signIn.descriptionWithKey'
                       : 'signIn.description',

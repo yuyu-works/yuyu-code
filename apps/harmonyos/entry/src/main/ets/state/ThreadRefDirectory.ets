@@ -1,7 +1,7 @@
 // The sessions and Bot requests the replies of one thread can name: what the app already lists of
 // every paired computer. It never asks a computer about an id.
 
-import { ownHostIdOf, threadRefMark, ThreadRefIndex } from '@yuyu/kit';
+import { botChatForSessionId, ownHostIdOf, rawSessionIdOf, threadRefMark, ThreadRefIndex } from '@yuyu/kit';
 import type {
   BotRequest,
   HostSummary,
@@ -177,4 +177,28 @@ export class ThreadRefDirectory implements ThreadRefLookup {
   private host(id: string): HostSummary | undefined {
     return this.hosts.find((h: HostSummary): boolean => h.id === id);
   }
+}
+
+export interface ThreadRefBotChatTarget {
+  hostId: string;
+  botId: string;
+  chatId: string;
+}
+
+/**
+ * Resolves the paired Bot chat route for a referenced `bot_main` session without ever falling back
+ * to a same-ID Bot on the session's computer or an unpaired host.
+ */
+export function resolveThreadRefBotChat(
+  store: AppStore,
+  session: SessionSummary,
+): ThreadRefBotChatTarget | undefined {
+  const bot = session.bot;
+  if (bot === undefined || bot.role !== 'main') return undefined;
+  const homeId = store.resolveBotHomeHost(session.hostId, bot);
+  if (!store.hasPairedHost(homeId)) return undefined;
+  const owner = store.botById(homeId, bot.botId);
+  const chat = owner === undefined ? undefined : botChatForSessionId(owner, rawSessionIdOf(session.id));
+  if (chat === undefined) return undefined;
+  return { hostId: homeId, botId: bot.botId, chatId: chat.id };
 }

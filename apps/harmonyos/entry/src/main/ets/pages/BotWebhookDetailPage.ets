@@ -950,17 +950,17 @@ export struct BotWebhookDetailPage {
                     .width('100%');
                   ForEach(this.deliveries().slice(0, 12), (del: BotWebhookDelivery) => {
                     Row({ space: 8 }) {
-                      Column()
-                        .width(7)
-                        .height(7)
-                        .borderRadius(3.5)
-                        .backgroundColor(del.status === 'accepted' ? this.palette.ok : this.palette.dangerStrong);
-                      Column({ space: 1 }) {
+                      Column({ space: 3 }) {
                         Text(del.status === 'accepted'
                           ? (del.outcome ?? 'accepted')
                           : webhookCauseText(del.cause, del.reason, this.lang()))
-                          .fontSize(scaledFont(13, this.store.textSizeIndex))
-                          .fontColor(this.palette.ink);
+                          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(del.status === 'accepted' ? this.palette.success : this.palette.dangerStrong)
+                          .padding({ left: 7, right: 7, top: 1.5, bottom: 1.5 })
+                          .backgroundColor(del.status === 'accepted' ? this.palette.successTint : this.palette.dangerTint)
+                          .borderRadius(999)
+                          .maxLines(1);
                         if (del.reason !== undefined && del.reason.length > 0) {
                           Text(del.reason)
                             .fontSize(scaledFont(11.5, this.store.textSizeIndex))

@@ -363,7 +363,7 @@ export function permissionTarget(permission: PermissionRequest, folder?: string)
       const onlyPathInput = input !== null &&
         Object.keys(input).every((key: string): boolean => isPathOnlyEntry(key, input[key]));
       const paths = pathsOf(permission, input, folder, onlyPathInput && permissionDiffs(permission).length === 0);
-      const more = permission.toolKind !== 'read' && permissionDiffs(permission).length === 0 && (
+      const more = permissionDiffs(permission).length === 0 && (
         (input !== null && !onlyPathInput) ||
         (input === null && raw.trim().length > 0)
       );
