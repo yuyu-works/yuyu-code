@@ -527,6 +527,7 @@ import {
 import { isCodexLimitRejectionError } from './codex/account'
 import { cursorTurnOutcome } from './vendor-usage/cursor'
 import { peerSpeedOptionId } from './codex/config'
+import { applyInitialRelaySpeed } from './codex/configured-provider'
 import { isReservedCodexTitle } from './codex/mapper'
 import {
   carryMode,
@@ -17271,6 +17272,7 @@ export class SessionManager {
     const openPrepareOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
       const startsFullAccess = this.startsInFullAccess(live, live.startValues)
+      applyInitialRelaySpeed(nextAttach, live.startValues)
       if (live.prepared) live.prepared.fullAccess = startsFullAccess
       if (startsFullAccess) {
         nextAttach = { ...nextAttach, fullAccess: true }
@@ -17814,6 +17816,7 @@ export class SessionManager {
         ignoreRememberedMode,
       })
       const startsFullAccess = this.startsInFullAccess(live, initialWanted)
+      applyInitialRelaySpeed(nextAttach, initialWanted)
       const explicitMode = await this.explicitInitialMode(live, initialWanted, cwd, {
         ignoreRememberedMode,
       })
@@ -18652,6 +18655,7 @@ export class SessionManager {
                 Object.entries(live.startValues).filter(([k]) => !live.rememberedModeKeys?.has(k)),
               )
             : live.startValues
+        applyInitialRelaySpeed(nextAttach, effectiveStartValues)
         if (this.startsInFullAccess(live, effectiveStartValues)) {
           nextAttach = { ...nextAttach, fullAccess: true }
         }

@@ -1,0 +1,48 @@
+import type { SessionOptions } from '../connection'
+import { FAST_ID, SERVICE_TIER_ID } from './config'
+import { isRecord } from './configured-mcp'
+import type { ConfigReadResponse } from './protocol'
+
+export function applyInitialRelaySpeed(
+  options: SessionOptions,
+  values: Readonly<Record<string, string | boolean>>,
+): void {
+  if (!options.providerLaunch?.codexThreadConfig) return
+  const speed = values[SERVICE_TIER_ID] ?? values[FAST_ID]
+  if (speed !== undefined) options.initialServiceTier = speed
+}
+
+function relayAddress(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^https?:\/\/[^/]/i.test(value.trim())) return null
+  const url = URL.parse(value)
+  if (!url || url.username || url.password || url.search || url.hash) return null
+  // A host can serve several tenants. Only the optional API suffix is interchangeable.
+  return url.origin + url.pathname.replace(/\/+$/, '').replace(/\/v1$/i, '')
+}
+
+function entry(config: unknown, name: string) {
+  if (!isRecord(config) || !isRecord(config.model_providers)) return null
+  const provider = config.model_providers[name]
+  return isRecord(provider) ? provider : null
+}
+
+/** Only the active relay can opt a managed thread into a more expensive tier. */
+export function matchesConfiguredRelay(
+  response: ConfigReadResponse,
+  projectTrusted: boolean,
+  provider: { modelProvider: string; config: Record<string, unknown> },
+): boolean {
+  const config: unknown = response.config
+  if (!isRecord(config) || typeof config.model_provider !== 'string') return false
+  const name = config.model_provider
+  const address = relayAddress(entry(config, name)?.base_url)
+  const managed = entry(provider.config, provider.modelProvider)
+  if (!address || address !== relayAddress(managed?.base_url)) return false
+  // The merged config can include a project Codex trusts but the session does not.
+  for (const layer of response.layers ?? []) {
+    if (projectTrusted || layer.name?.type !== 'project') continue
+    const source: unknown = layer.config
+    if (isRecord(source) && ('model_provider' in source || entry(source, name))) return false
+  }
+  return true
+}

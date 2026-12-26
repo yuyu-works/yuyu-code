@@ -3,6 +3,8 @@
 
 import type { AgentTransport } from '../driver'
 import { t } from '../i18n'
+import { providerErrorRedactor } from '../providers/headers'
+import { isRecord } from './configured-mcp'
 import type { RequestId } from './protocol'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
@@ -55,9 +57,27 @@ const LF = 0x0a
 const CR = 0x0d
 
 interface Pending {
+  privateConfig?: (message: string) => string
   resolve(value: unknown): void
   reject(error: Error): void
   cleanup?(): void
+}
+
+/** Config reads include every native relay. Thread overrides can also contain credentials. */
+function privateConfig(method: string, params: unknown): Pending['privateConfig'] {
+  if (method === 'config/read') return () => t('codex.unknownError')
+  if (!isRecord(params) || !isRecord(params.config)) return
+  const providers = params.config.model_providers
+  if (!isRecord(providers)) return
+  const secrets: string[] = []
+  for (const provider of Object.values(providers)) {
+    if (!isRecord(provider)) continue
+    const headers = isRecord(provider.http_headers) ? Object.values(provider.http_headers) : []
+    for (const value of [provider.experimental_bearer_token, ...headers]) {
+      if (typeof value === 'string') secrets.push(value)
+    }
+  }
+  return providerErrorRedactor(null, {}, true, secrets)
 }
 
 function abortError(signal: AbortSignal): Error {
@@ -448,13 +468,18 @@ export class RpcPeer {
         }
         signal.addEventListener('abort', onAbort, { once: true })
       }
+      const redact = privateConfig(method, params)
       this.pending.set(id, {
+        privateConfig: redact,
         resolve: resolve as (value: unknown) => void,
         reject,
         cleanup,
       })
       try {
-        this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })
+        this.send(
+          { jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) },
+          redact ? { id, method } : undefined,
+        )
       } catch (error) {
         this.pending.delete(id)
         cleanup()
@@ -481,9 +506,9 @@ export class RpcPeer {
     this.finish()
   }
 
-  private send(message: unknown): void {
+  private send(message: unknown, traffic = message): void {
     if (this.ended) return
-    this.handlers.traffic('out', message)
+    this.handlers.traffic('out', traffic)
     try {
       const pending = this.channel.write(message)
       void Promise.resolve(pending).catch(() => this.finish())
@@ -505,7 +530,6 @@ export class RpcPeer {
   }
 
   private receive(message: unknown): void {
-    this.handlers.traffic('in', message)
     if (typeof message !== 'object' || message === null || Array.isArray(message)) return
     const { id, method, params, result, error } = message as {
       id?: RequestId
@@ -515,6 +539,7 @@ export class RpcPeer {
       error?: { code?: unknown; message?: unknown; data?: unknown }
     }
     if (typeof method === 'string') {
+      this.handlers.traffic('in', message)
       if (id === undefined || id === null) this.handlers.notification(method, params)
       else void this.serve(id, method, params)
       return
@@ -522,14 +547,16 @@ export class RpcPeer {
     if (id === undefined || id === null) return
     const pending = this.pending.get(id)
     if (!pending) return
+    this.handlers.traffic('in', pending.privateConfig ? { id } : message)
     this.pending.delete(id)
     pending.cleanup?.()
     if (error) {
+      const detail = typeof error.message === 'string' ? error.message : t('codex.unknownError')
       pending.reject(
         new RpcError(
           typeof error.code === 'number' ? error.code : INTERNAL_ERROR,
-          typeof error.message === 'string' ? error.message : t('codex.unknownError'),
-          error.data,
+          pending.privateConfig ? pending.privateConfig(detail) : detail,
+          pending.privateConfig ? undefined : error.data,
         ),
       )
     } else {

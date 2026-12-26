@@ -46,6 +46,7 @@ import { FakeCodexCli } from '../testing/fake-codex-cli'
 import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
 import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
+import { applyInitialRelaySpeed } from './configured-provider'
 import { codexBrowserCallback } from './callback'
 import type { Model } from './protocol'
 import {
@@ -6403,6 +6404,206 @@ describe('nested subagents', () => {
       .filter((e) => e.kind === 'subagent' && e.sessionId === 'child-early' && e.state)
       .map((e) => (e.kind === 'subagent' ? e.state?.kind : undefined))
     expect(states).toEqual(['running', 'idle'])
+  })
+})
+
+describe('managed Codex relay', () => {
+  const relay = 'https://relay.example/v1'
+  const launch = (model = 'gpt-6.1-sol', base_url = relay) => ({
+    env: {},
+    codexThreadConfig: {
+      modelProvider: 'managed',
+      model,
+      config: {
+        model_provider: 'managed',
+        model_providers: { managed: { base_url, wire_api: 'responses' } },
+        service_tier: 'default',
+      },
+    },
+  })
+  const native = (base_url = relay) => ({
+    model_provider: 'current',
+    model_providers: { current: { base_url }, other: { base_url: relay } },
+    service_tier: 'fast',
+  })
+
+  it('uses the active relay tier on start, in the speed switch and on the first turn', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({ config: native('HTTPS://RELAY.example:443/') }))
+    const providerLaunch = launch()
+    const opened = await connection.newSession('/project', { providerLaunch })
+    const start = server.sent('thread/start')[0]
+    expect.soft(start?.serviceTier).toBe('priority')
+    expect.soft(start?.config).toHaveProperty('service_tier', 'priority')
+    expect.soft(opened.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    const first = connection.prompt(opened.sessionId, [{ type: 'text', text: 'go' }])
+    await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+    expect.soft(server.sent('turn/start')[0]?.serviceTier).toBe('priority')
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await first
+    expect(server.sent('config/read')).toHaveLength(1)
+    expect(providerLaunch.codexThreadConfig.config.service_tier).toBe('default')
+
+    const side = connection.sideQuestion(
+      opened.sessionId,
+      { question: 'Next?', history: [], lightweight: true, options: { providerLaunch } },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+    expect(server.sent('thread/fork')[0]?.serviceTier).toBe('default')
+    const fork = server.sent('turn/start')[1]
+    expect(fork?.serviceTier).toBe('default')
+    server.notify('turn/completed', { threadId: fork?.threadId, turn: turn('turn-2', 'completed') })
+    await side
+  })
+
+  it.each([
+    'https://other.example/v1',
+    'https://relay.example:8443/v1',
+    'http://relay.example/v1',
+    'https://relay.example/another/v1',
+    'invalid',
+  ])('ignores a different or ambiguous active relay (%s)', async (address) => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({ config: native(address) }))
+    const opened = await connection.newSession('/project', { providerLaunch: launch() })
+    expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
+    expect(opened.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+  })
+
+  it('uses only trusted tiers and reuses the MCP config read', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: native(),
+      layers: [{ name: { type: 'project' }, config: { service_tier: 'fast' } }],
+    }))
+    const options = { providerLaunch: launch(), disableNativeComputerUse: true }
+    await connection.newSession('/project', options)
+    await connection.newSession('/project', { ...options, projectTrusted: true })
+    expect(server.sent('thread/start').map((p) => p.serviceTier)).toEqual(['default', 'priority'])
+    expect(server.sent('config/read')).toHaveLength(2)
+  })
+
+  it('does not let an untrusted project switch the active relay', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: native(),
+      layers: [
+        { name: { type: 'project' }, config: { model_provider: 'current' } },
+        { name: { type: 'user' }, config: { service_tier: 'fast' } },
+      ],
+    }))
+    await connection.newSession('/project', { providerLaunch: launch() })
+    expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
+  })
+
+  it('keeps unsupported models and hidden work on standard', async () => {
+    const { server, connection, logs } = await connect()
+    server.on('config/read', () => ({ config: native() }))
+    const opened = await connection.newSession('/project', {
+      providerLaunch: launch('gpt-5.6-luna'),
+    })
+    expect(opened.config.find((o) => o.id === 'fast-mode')).toBeUndefined()
+    await connection.newSession('/project', { providerLaunch: launch(), hidden: 'titles' })
+    expect(server.sent('thread/start').map((p) => p.serviceTier)).toEqual(['default', 'default'])
+    expect(logs.some((line) => line.includes('service_tier'))).toBe(false)
+  })
+
+  it('keeps a user override on the next turn, resume and a new session', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({ config: native() }))
+    const options = { providerLaunch: launch() }
+    const opened = await connection.newSession('/project', options)
+    expect(opened.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    const off = await connection.setConfigOption(opened.sessionId, 'fast-mode', false)
+    const remembered = off.find((o) => o.id === 'fast-mode')
+    if (!remembered) throw new Error('Missing speed switch')
+    expect(remembered.value).toBe(false)
+    const prompt = async (threadId: string, index: number) => {
+      const pending = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(index))
+      expect(server.sent('turn/start').at(-1)?.serviceTier).toBe('default')
+      server.notify('turn/completed', { threadId, turn: turn(`turn-${index}`, 'completed') })
+      await pending
+    }
+    await prompt(opened.sessionId, 1)
+    const resumed = await connection.resumeSession(opened.sessionId, '/project', options)
+    expect(resumed.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    await prompt(opened.sessionId, 2)
+    const nextOptions = { ...options }
+    applyInitialRelaySpeed(nextOptions, { [remembered.id]: remembered.value })
+    const next = await connection.newSession('/project', nextOptions)
+    expect(server.sent('thread/start').at(-1)?.serviceTier).toBe('default')
+    expect(next.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    await prompt(next.sessionId, 3)
+  })
+
+  it('opens at standard speed after a failed config read', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32603, 'config unavailable')
+    })
+    await connection.newSession('/project', { providerLaunch: launch() })
+    expect(server.sent('config/read')).toHaveLength(1)
+    expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
+  })
+
+  it('bounds the relay config read even when MCP also needs it', async () => {
+    const { server, connection } = await connect()
+    const read = Promise.withResolvers<void>()
+    server.on('config/read', () => {
+      read.resolve()
+      return new Promise(() => {})
+    })
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/project', {
+        providerLaunch: launch(),
+        disableNativeComputerUse: true,
+      })
+      await read.promise
+      await vi.advanceTimersByTimeAsync(5_000)
+      await opening
+      expect(server.sent('thread/start')[0]?.serviceTier).toBe('default')
+      expect(server.sent('config/read')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps relay credentials out of traffic, errors and session snapshots', async () => {
+    const { server, connection, value, logs } = await connect()
+    const marker = 'synthetic-private-value'
+    const credentials = { experimental_bearer_token: marker, http_headers: { custom: marker } }
+    const providerLaunch = launch()
+    Object.assign(providerLaunch.codexThreadConfig.config.model_providers.managed, credentials)
+    const config = native()
+    Object.assign(config.model_providers.current, credentials)
+    let exposed = false
+    value.traffic = (_, message) => {
+      exposed ||= JSON.stringify(message).includes(marker)
+    }
+    server.on('config/read', () => ({ config, layers: [{ config }] }))
+    const opened = await connection.newSession('/project', { providerLaunch })
+    expect(JSON.stringify([opened, logs]).includes(marker)).toBe(false)
+    expect.soft(exposed).toBe(false)
+    exposed = false
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32603, marker)
+    })
+    await connection.newSession('/project', { providerLaunch })
+    expect.soft(exposed).toBe(false)
+    server.on('thread/start', () => {
+      throw new FakeRpcError(-32603, marker)
+    })
+    const failed = connection.newSession('/project', { providerLaunch })
+    await expect(failed).rejects.toBeInstanceOf(AgentRequestError)
+    const message = await failed.catch((e: Error) => e.message)
+    expect(String(message).includes(marker)).toBe(false)
   })
 })
 
