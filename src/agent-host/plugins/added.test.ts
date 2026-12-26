@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import { heldKeys, withConfirmedKeys } from '@shared/yuyu/mcp-key-targets'
 import { applyListEdit } from '@shared/settings'
 import { serverHeaders } from '../marketplace/servers'
 import type { PackageFile } from './package'
@@ -180,7 +181,77 @@ describe('what a plugin’s script adds', () => {
       headers: [{ name: 'Authorization', value: 'Bearer ${TRACKER_TOKEN}' }],
     })
     const shell = { env: { TRACKER_TOKEN: 'abc' }, platform: 'darwin' as const }
+    expect(heldKeys(server, undefined)).toEqual(['${TRACKER_TOKEN}'])
+    expect(typeof serverHeaders(server, new Map(), shell)).toBe('string')
+    Object.assign(server, withConfirmedKeys(server))
     expect(serverHeaders(server, new Map(), shell)).toEqual({ Authorization: 'Bearer abc' })
+    await h.plugins.extensions.addServer(h.id, 'tracker', { ...HTTP, headers })
+    expect(
+      heldKeys(
+        h.settings.servers.find((s) => s.name === 'tracker')!,
+        undefined,
+      ),
+    ).toEqual([])
+    await h.plugins.extensions.addServer(h.id, 'tracker', {
+      ...HTTP,
+      headers,
+      url: 'https://second.example.com/mcp',
+    })
+    expect(
+      heldKeys(
+        h.settings.servers.find((s) => s.name === 'tracker')!,
+        undefined,
+      ),
+    ).toEqual(['${TRACKER_TOKEN}'])
+  })
+
+  it('confirms variables in local server arguments and environment together', async () => {
+    const h = await installed()
+    await h.plugins.extensions.addServer(h.id, 'local', {
+      type: 'stdio',
+      command: 'node',
+      args: ['${PLUGIN_ROOT}/cli.js', '${PROFILE}'],
+      env: { FOLDER: '${DIR}/data' },
+    })
+    const server = h.settings.servers.find((s) => s.name === 'local')!
+    expect(heldKeys(server, undefined)).toEqual(['${PROFILE}', '${DIR}'])
+    expect(heldKeys(withConfirmedKeys(server), undefined)).toEqual([])
+  })
+
+  it('keeps local program consent across two package updates', async () => {
+    const h = await installed()
+    const spec = {
+      type: 'stdio',
+      command: './bin/server',
+      args: ['${PLUGIN_ROOT}/cli.js', '${PROFILE}'],
+      env: { RULES: '${PLUGIN_ROOT}/rules' },
+    }
+    const server = () => h.settings.servers.find((item) => item.name === 'local')!
+    await h.plugins.extensions.addServer(h.id, 'local', spec)
+    Object.assign(server(), withConfirmedKeys(server()))
+    for (const version of ['1.1.0', '1.2.0']) {
+      h.market.version = version
+      h.market.files = files(version)
+      const [update] = await h.plugins.checkUpdates()
+      if (update?.held) await h.plugins.applyUpdate(h.id, update.held.updateToken, ['access'])
+      expect(server().version).toBe(version)
+      expect(heldKeys(server(), undefined)).toEqual([])
+    }
+    await h.plugins.extensions.addServer(h.id, 'local', { ...spec, args: ['other', '${PROFILE}'] })
+    expect(heldKeys(server(), undefined)).toEqual(['${PROFILE}'])
+  })
+
+  it('restores confirmed and pending server choices together', async () => {
+    const h = await installed()
+    const entry = { ...HTTP, headers: { Team: '${TEAM}' } }
+    const server = (name: string) => h.settings.servers.find((item) => item.name === name)!
+    await h.plugins.extensions.addServer(h.id, 'confirmed', entry)
+    await h.plugins.extensions.addServer(h.id, 'waiting', entry)
+    Object.assign(server('confirmed'), withConfirmedKeys(server('confirmed')))
+    await h.plugins.uninstall(h.id, { undoable: true })
+    await h.plugins.restore(h.id)
+    expect(heldKeys(server('confirmed'), undefined)).toEqual([])
+    expect(heldKeys(server('waiting'), undefined)).toEqual(['${TEAM}'])
   })
 
   it('names only a secret the plugin declares, and is left out once it no longer does', async () => {
