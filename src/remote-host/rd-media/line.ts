@@ -329,15 +329,25 @@ export class MediaLine {
       /* Already closed. */
     }
     const stream = this.stream
-    if (stream && !stream.closed) {
-      const cancel = () => void stream.cancel().catch(() => {})
-      // Cancelling the mux stream immediately would discard a queued fallback message.
-      if (notify)
-        void stream
-          .write(encodeRemoteDesktopControlMessage({ type: 'media.back', reason }))
-          .then(cancel, cancel)
-      else cancel()
-    }
+    if (stream && !stream.closed) void this.finishStream(stream, notify ? reason : undefined)
     if (reason) this.events.back(reason)
+  }
+
+  private async finishStream(stream: MediaStream, reason?: BackReason): Promise<void> {
+    const cancel = () => {
+      if (!stream.closed) void stream.cancel().catch(() => {})
+    }
+    if (reason) {
+      // Give the fallback message time to flush, but never wait indefinitely for credit.
+      const stop = this.clock.after(1000, cancel)
+      try {
+        await stream.write(encodeRemoteDesktopControlMessage({ type: 'media.back', reason }))
+      } catch {
+        // Cancelling a stream also rejects its pending writes.
+      } finally {
+        stop()
+      }
+    }
+    cancel()
   }
 }

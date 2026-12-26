@@ -591,7 +591,7 @@ it('keeps the legacy path going when the track never gets its first report', () 
   s.close()
 })
 
-it('does not borrow an old display config for a new resolution during fallback', () => {
+it('does not borrow an old display config for a new resolution during fallback', async () => {
   const written: Uint8Array[] = []
   const { timer, advance, alarms } = clock()
   const stream = signals()
@@ -620,6 +620,7 @@ it('does not borrow an old display config for a new resolution during fallback',
   expect(written).toHaveLength(2)
   host.close()
   viewer.close()
+  await Promise.resolve()
   advance(200)
   expect(alarms.size).toBe(0)
 })
