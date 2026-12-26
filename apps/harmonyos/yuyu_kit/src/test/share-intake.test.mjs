@@ -246,6 +246,22 @@ test('a late project list cannot redirect a photo, and only Send creates a sessi
   assert.deepEqual(store.offlineBotShares, []);
 });
 
+test('a shared draft stays in session mode when a remembered workflow loads', async () => {
+  const app = computers([{ content: 'hello' }]);
+  app.store.workflowsLoadedByHost = { h2: true };
+  app.store.workflowsErrorByHost = {};
+  app.store.workflowFor = () => ({ id: 'wrong', approval: 'approved', problems: [], workflow: {} });
+  await choose(app);
+  const page = app.editor();
+  await tick();
+  assert.equal(page.modeTab, 'session');
+  app.store.workflowOwner = () => 'refreshed';
+  page.workflowListChanged();
+  assert.equal(page.modeTab, 'session');
+  await page.start();
+  assert.deepEqual(app.writes.map(([, method]) => method), ['sessions.create']);
+});
+
 test('a lock, account change or disconnect during upload keeps the original and cannot open a draft', async () => {
   for (const stop of ['account', 'lock', 'disconnect']) {
     const app = computers([photo, { uri: 'file:///staged/b.jpg' }]);

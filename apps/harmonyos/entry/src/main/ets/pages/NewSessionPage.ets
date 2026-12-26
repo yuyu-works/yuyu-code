@@ -908,7 +908,7 @@ export struct NewSessionPage {
   }
 
   workflowListChanged(): void {
-    if (!this.optionsReady) return;
+    if (!this.optionsReady || this.shareId) return;
     if (this.syncWorkflowOwner()) {
       this.restoreWorkflow();
       this.keepOptions();
