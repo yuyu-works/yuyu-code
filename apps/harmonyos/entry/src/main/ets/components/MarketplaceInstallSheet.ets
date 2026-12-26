@@ -668,6 +668,9 @@ export struct MarketplaceInstallSheet {
     this.submitting = true;
     this.errorText = '';
     const gen = this.mode === 'mcp_sheet' ? ++this.prepareGen : this.prepareGen;
+    let pendingLogin: McpInstallChange | null = null;
+    const retired = (): boolean => pendingLogin !== null && (this.change !== pendingLogin ||
+      pendingLogin.restorePending || !this.store.hasMcpInstall(pendingLogin));
     try {
       if (this.mode === 'plugin_consent' && this.pluginPlan !== null) {
         const batch = this.batch;
@@ -741,9 +744,17 @@ export struct MarketplaceInstallSheet {
         this.hostOpenUnavailable = false;
         this.copiedSignInLink = false;
         this.earlyResults.clear();
+        const sameOwner = this.store.mcpLoginOwner(host);
+        pendingLogin = change;
         const connect = await this.store.marketConnect(host, serverId, oauthFlow !== 'device',
-          (): boolean => current() && this.change === change && this.store.hasMcpInstall(change));
-        if (!this.store.hasMcpInstall(change)) return;
+          (): boolean => current() && this.change === change && !change.restorePending && this.store.hasMcpInstall(change));
+        if (retired()) {
+          if (connect?.loginId && sameOwner()) {
+            await this.store.cancelConnectMcp(host, connect.loginId).catch((): void => {});
+          }
+          return;
+        }
+        pendingLogin = null;
         this.connectInfo = connect;
         if (!connect || !current()) {
           this.errorText = marketControls(this.lang).serverChanged;
@@ -768,6 +779,7 @@ export struct MarketplaceInstallSheet {
       }
       await this.finishServerInstall();
     } catch (err) {
+      if (retired()) return;
       if (this.mode === 'mcp_sheet') {
         if (!this.change && gen !== this.prepareGen) return;
         if (this.change && !this.store.hasMcpInstall(this.change)) {
@@ -778,7 +790,8 @@ export struct MarketplaceInstallSheet {
       this.errorText = err instanceof Error ? err.message : String(err);
       if (this.change) await this.rollbackInstall();
     } finally {
-      this.endSubmission();
+      // Restoration or a newer installation now owns the sheet.
+      if (!retired()) this.endSubmission();
     }
   }
 
