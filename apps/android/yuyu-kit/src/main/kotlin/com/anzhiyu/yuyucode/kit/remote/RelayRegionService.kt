@@ -3143,7 +3143,7 @@ class RelayRegionService(
             if (!active || !foreground || cellularOnly) return
             val now = nowMs()
             val due = regions.distinctBy { it.origin }.filter {
-                (proRelay || it.effectiveGroup != RelayGroup.OFFICIAL) && it.origin !in measuring &&
+                (proRelay || it.effectiveGroup != RelayGroup.OFFICIAL) && !isBarred(it.origin) && it.origin !in measuring &&
                     times[it.origin]?.rtt != null && (waitsDue[it.origin] ?: Long.MIN_VALUE) <= now
             }
             for (region in due) waitsDue[region.origin] = Long.MAX_VALUE
@@ -3158,7 +3158,7 @@ class RelayRegionService(
     }
 
     private suspend fun timeWaits(region: ListedRegion, generation: Long): Boolean {
-        fun allowed() = active && foreground && !cellularOnly && generation == waitGeneration
+        fun allowed() = active && foreground && !cellularOnly && generation == waitGeneration && !isBarred(region.origin)
         val took = ArrayList<Double>(PathTimes.WAITS_LEAST)
         val origin = region.origin
         try {

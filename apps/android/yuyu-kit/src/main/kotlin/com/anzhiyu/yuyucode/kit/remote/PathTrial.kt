@@ -50,6 +50,9 @@ internal fun behindOf(pong: JsonElement): Long? {
 internal fun isPadded(pong: JsonElement): Boolean =
     ((pong as? JsonObject)?.get("pad") as? JsonPrimitive)?.isString == true
 
+internal fun RelayRegionService.bars(reach: HostReach?): Boolean =
+    reach is HostReach.Relay && reach.own != true && isBarred(reach.origin)
+
 /** A standby keeps this queue across trials. Late answers still belong to the abandoned one. */
 internal class PaddedPings(private val send: (JsonObject) -> Boolean) {
     private val asked = ArrayDeque<() -> Unit>()
@@ -141,6 +144,17 @@ internal class PathTrial(
     val finished = CompletableDeferred<Unit>()
     private val relays = mutableMapOf<Transport, HostReach.Relay>()
     private val discarded = mutableSetOf<String>()
+    private val dialing = mutableSetOf<String>()
+
+    fun willDial(endpoints: List<RelayEndpoint>) {
+        for (endpoint in endpoints) if (endpoint.sendsToken) dialing.add(endpoint.origin)
+    }
+
+    /** Null if unaffected. A barred dial may not have a transport to close yet. */
+    fun barredBy(regions: RelayRegionService): List<Transport>? {
+        val barred = relays.filterValues { regions.bars(it) }.keys.toList()
+        return barred.takeIf { it.isNotEmpty() || (opening?.isActive == true && dialing.any(regions::isBarred)) }
+    }
 
     /** Match the socket first: a probe beside the session may use the very same relay. */
     fun track(transport: Transport, reach: HostReach) {

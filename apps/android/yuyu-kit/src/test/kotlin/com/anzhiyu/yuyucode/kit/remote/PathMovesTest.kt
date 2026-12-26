@@ -226,6 +226,40 @@ class PathMovesTest {
     }
 
     @Test
+    fun `turning off sponsor nodes closes the trial before hello`() {
+        val nodes = YuyuNodesTest()
+        nodes.withProNodes { catalog, _ ->
+            trials = true
+            val main = Line(catalog.main, 300)
+            val sponsors = listOf(Line(catalog.ordinary, 30), Line(catalog.secondOrdinary, 40))
+            relays = listOf(main) + sponsors
+            val relay = HostRelay(id = relayId, urls = listOf(main.name))
+            nodes.tellDistances(catalog, peer.testHost(hostKey, emptyList(), relay).id)
+            onTestClock {
+                sponsors.forEach { it.joinMs = 5_000 }
+                connect(
+                    by = main, relay = relay, staggerMs = 1,
+                    access = RemoteChannel.RelayAccess(
+                        main = main.name, token = { catalog.service.token(it) }, regions = catalog.service,
+                    ),
+                )
+                sponsors.forEach { it.joinMs = 0 }
+                until { sponsors.any { it.pads.isNotEmpty() } }
+                val candidate = sponsors.first { it.pads.isNotEmpty() }
+                val probe = candidate.end
+                val sent = candidate.pads.size
+                catalog.service.setOfficialOnly(true)
+                runCurrent()
+                assertTrue(probe.isClosed)
+                delay(10_000)
+                assertEquals(sent, candidate.pads.size)
+                assertTrue(sponsors.all { it.hellos == 0 })
+                assertEquals(main.name, path())
+            }
+        }
+    }
+
+    @Test
     fun `keeps a manual pick when a network change cuts its handshake short`() = onTestClock {
         trials = true
         val own = Line("https://own.example.com", 30)
