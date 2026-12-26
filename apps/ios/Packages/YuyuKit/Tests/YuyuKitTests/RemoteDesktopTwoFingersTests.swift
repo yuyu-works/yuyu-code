@@ -311,3 +311,604 @@ import Testing
     }
   }
 }
+
+@Suite struct RemoteDesktopCanvasTouchTests {
+  typealias Point = RemoteDesktopCanvasTouch.Point
+  typealias Finger = RemoteDesktopCanvasTouch.Finger
+  typealias Action = RemoteDesktopCanvasTouch.Action
+  typealias Context = RemoteDesktopCanvasTouch.Context
+
+  /// Test harness mirroring a 400x400 canvas displaying a 16:9 stream (picture rect 400x225 at y=87.5).
+  struct Harness {
+    var engine: RemoteDesktopCanvasTouch
+    var context: Context
+    var time: TimeInterval = 10.0
+    var actions: [Action] = []
+    private var active: [Finger] = []
+
+    init(
+      isTrackpad: Bool = true,
+      canControl: Bool = true,
+      countsClicks: Bool = false,
+      isMac: Bool = true,
+      screenWidth: Double = 1600
+    ) {
+      self.engine = RemoteDesktopCanvasTouch(countsClicks: countsClicks)
+      self.context = Context(
+        isTrackpad: isTrackpad,
+        canControl: canControl,
+        countsClicks: countsClicks,
+        holdsMouseKey: false,
+        isMac: isMac,
+        screenWidth: screenWidth,
+        viewport: RemoteDesktopViewport(),
+        videoSize: .init(width: 1920, height: 1080),
+        containerSize: .init(width: 400, height: 400),
+        lift: 0
+      )
+    }
+
+    mutating func zoom(to scale: Double, anchor: Point = Point(x: 200, y: 200)) {
+      context.viewport.zoom(
+        to: scale, anchor: anchor, videoSize: context.videoSize, containerSize: context.containerSize
+      )
+    }
+
+    private mutating func apply(_ emitted: [Action]) {
+      for action in emitted {
+        actions.append(action)
+        switch action {
+        case .pinch(let anchor, let factor, let dx, let dy):
+          var next = context.viewport
+          let stageAnchor = Point(x: anchor.x, y: anchor.y + context.lift)
+          next.zoom(
+            to: next.scale * factor, anchor: stageAnchor,
+            videoSize: context.videoSize, containerSize: context.containerSize
+          )
+          next.pan(dx: dx, dy: dy, videoSize: context.videoSize, containerSize: context.containerSize)
+          context.viewport = next
+        case .panViewport(let dx, let dy):
+          var next = context.viewport
+          next.pan(dx: dx, dy: dy, videoSize: context.videoSize, containerSize: context.containerSize)
+          context.viewport = next
+        default:
+          break
+        }
+      }
+    }
+
+    mutating func down(_ added: [Finger]) {
+      let existing = active
+      for finger in added where !active.contains(where: { $0.id == finger.id }) {
+        active.append(finger)
+      }
+      apply(engine.touchesBegan(added, existing: existing, at: time, in: context))
+    }
+
+    mutating func move(_ moved: [Finger]) {
+      for finger in moved {
+        if let idx = active.firstIndex(where: { $0.id == finger.id }) {
+          active[idx].point = finger.point
+        }
+      }
+      apply(engine.touchesMoved(moved, at: time, in: context))
+    }
+
+    mutating func slide(to targets: [Finger], duration: TimeInterval, step: TimeInterval = 0.01) {
+      let start = active
+      let count = max(1, Int((duration / step).rounded()))
+      let dt = duration / Double(count)
+      for i in 1...count {
+        let frac = Double(i) / Double(count)
+        wait(dt)
+        var next: [Finger] = []
+        for target in targets {
+          let origin = start.first(where: { $0.id == target.id })?.point ?? target.point
+          next.append(
+            Finger(
+              id: target.id,
+              point: Point(
+                x: origin.x + (target.point.x - origin.x) * frac,
+                y: origin.y + (target.point.y - origin.y) * frac
+              )
+            )
+          )
+        }
+        move(next)
+      }
+    }
+
+    mutating func up(_ ids: [Int]? = nil) {
+      let removeIds = Set(ids ?? active.map(\.id))
+      let ended = active.filter { removeIds.contains($0.id) }
+      active.removeAll { removeIds.contains($0.id) }
+      apply(engine.touchesEnded(ended, remaining: active, at: time, in: context))
+    }
+
+    mutating func wait(_ seconds: TimeInterval, frameStep: TimeInterval = 0.016) {
+      let end = time + seconds
+      while time + frameStep < end {
+        time += frameStep
+        apply(engine.tick(at: time, in: context))
+      }
+      time = end
+      apply(engine.tick(at: time, in: context))
+    }
+
+    mutating func flick(yStart: Double = 300, yEnd: Double = 200, duration: TimeInterval = 0.1) {
+      down(Self.pair(y: yStart))
+      slide(to: Self.pair(y: yEnd), duration: duration)
+      up()
+    }
+
+    static func pair(x: Double = 200, y: Double = 200, span: Double = 60) -> [Finger] {
+      [Finger(id: 1, point: Point(x: x - span / 2, y: y)), Finger(id: 2, point: Point(x: x + span / 2, y: y))]
+    }
+
+    var wheels: [(dx: Double, dy: Double, anchor: Point?)] {
+      actions.compactMap {
+        switch $0 {
+        case .trackpadWheel(let dx, let dy): (dx, dy, nil)
+        case .directWheel(let dx, let dy, let at): (dx, dy, at)
+        default: nil
+        }
+      }
+    }
+
+    var scrolledY: Double {
+      wheels.reduce(0) { $0 + $1.dy }
+    }
+
+    var pinches: [Action] {
+      actions.filter { if case .pinch = $0 { true } else { false } }
+    }
+  }
+
+  // MARK: - Core #1293 Verification Scenarios
+
+  @Test(arguments: [true, false])
+  func twoFingersSlidingWithDriftingSpanOnlyScrollAndKeepZoom(isTrackpad: Bool) {
+    for endSpan in [40.0, 80.0] {
+      var h = Harness(isTrackpad: isTrackpad)
+      h.down(Harness.pair(y: 300, span: 60))
+      h.slide(to: Harness.pair(y: 100, span: endSpan), duration: 1.0)
+      h.up()
+
+      #expect(!h.wheels.isEmpty)
+      #expect(h.pinches.isEmpty)
+      #expect(h.context.viewport.scale == 1.0)
+      #expect(h.wheels.allSatisfy { $0.dy > 0 && $0.dx == 0 && $0.dy.rounded() == $0.dy })
+      #expect(abs(h.scrolledY - 190.0 * 4.0) <= 1.0)
+    }
+  }
+
+  @Test func directTouchZoomedTwoFingerSlideOnlyScrollsAtLandingMidpointAndLeavesPictureStill() {
+    var h = Harness(isTrackpad: false)
+    h.zoom(to: 2.0)
+    let before = h.context.viewport
+
+    h.down(Harness.pair(x: 300, y: 250, span: 60))
+    h.slide(to: Harness.pair(x: 240, y: 150, span: 60), duration: 0.4)
+    h.up()
+    h.wait(2.0)
+
+    #expect(!h.wheels.isEmpty)
+    #expect(h.pinches.isEmpty)
+    #expect(h.context.viewport == before)
+    // With 2x zoom around (200, 200), rect is (-200, -25, 800, 450), so (300, 250) -> (0.625, 275/450).
+    let expectedX = 0.625
+    let expectedY = 275.0 / 450.0
+    for wheel in h.wheels {
+      #expect(wheel.anchor != nil)
+      #expect(abs((wheel.anchor?.x ?? -1) - expectedX) < 1e-6)
+      #expect(abs((wheel.anchor?.y ?? -1) - expectedY) < 1e-6)
+    }
+
+    // Two fingers landing outside the picture in direct touch emit no wheel events.
+    var outside = Harness(isTrackpad: false)
+    outside.down(Harness.pair(x: 200, y: 20, span: 60))
+    outside.slide(to: Harness.pair(x: 200, y: 60, span: 60), duration: 0.3)
+    outside.up()
+    outside.wait(1.0)
+    #expect(outside.wheels.isEmpty)
+  }
+
+  @Test func slowSlideThreeSecondsAtTenPointsPerSecondEmitsIntegersMatchingTravel() {
+    for (isMac, scale) in [(true, 4.0), (false, 1.6)] {
+      var h = Harness(isTrackpad: true, isMac: isMac)
+      h.down(Harness.pair(y: 300))
+      h.slide(to: Harness.pair(y: 270), duration: 3.0, step: 0.016)
+      h.up()
+      h.wait(1.0)
+
+      #expect(!h.wheels.isEmpty)
+      #expect(h.wheels.allSatisfy { $0.dy.rounded() == $0.dy && $0.dy > 0 })
+      #expect(abs(h.scrolledY - 20.0 * scale) <= 1.0, "mac=\(isMac) scrolled=\(h.scrolledY)")
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func twoFingerPinchZoomsAndPansWithoutEmittingWheel(isTrackpad: Bool) {
+    var h = Harness(isTrackpad: isTrackpad)
+    h.down(Harness.pair(x: 200, y: 200, span: 60))
+    h.slide(to: Harness.pair(x: 200, y: 200, span: 130), duration: 0.3)
+    #expect(abs(h.context.viewport.scale - 130.0 / 70.0) < 1e-6)
+    let panBefore = (h.context.viewport.panX, h.context.viewport.panY)
+
+    h.slide(to: Harness.pair(x: 160, y: 205, span: 130), duration: 0.3)
+    h.up()
+    h.wait(0.5)
+
+    #expect(h.wheels.isEmpty)
+    #expect(abs((h.context.viewport.panX - panBefore.0) - (-40.0)) < 1e-5)
+    #expect(abs((h.context.viewport.panY - panBefore.1) - 5.0) < 1e-5)
+
+    // Unzoomed pinch inward + pan does not shift the unzoomed picture.
+    var unzoomed = Harness(isTrackpad: isTrackpad)
+    unzoomed.down(Harness.pair(x: 200, y: 200, span: 100))
+    unzoomed.slide(to: Harness.pair(x: 230, y: 200, span: 60), duration: 0.2)
+    unzoomed.up()
+    #expect(unzoomed.wheels.isEmpty)
+    #expect(unzoomed.context.viewport.scale == 1.0)
+    #expect(unzoomed.context.viewport.panX == 0 && unzoomed.context.viewport.panY == 0)
+  }
+
+  @Test(arguments: [true, false])
+  func secondFingerArrivingWithinPointZeroEightSecondsScrollsWithoutDragOrPointerMove(isTrackpad: Bool) {
+    for counts in [false, true] {
+      var h = Harness(isTrackpad: isTrackpad, countsClicks: counts)
+      h.down([Finger(id: 1, point: Point(x: 180, y: 300))])
+      // First finger slides 40 pt during the first 0.08 s.
+      h.slide(to: [Finger(id: 1, point: Point(x: 180, y: 260))], duration: 0.08)
+      // Second finger lands at 0.08 s.
+      h.down([Finger(id: 2, point: Point(x: 230, y: 260))])
+      h.slide(
+        to: [Finger(id: 1, point: Point(x: 180, y: 160)), Finger(id: 2, point: Point(x: 230, y: 160))],
+        duration: 0.5
+      )
+      h.up()
+
+      #expect(!h.wheels.isEmpty)
+      #expect(abs(h.scrolledY - 90.0 * 4.0) <= 1.0)
+      // Direct touch never pressed left; trackpad never moved pointer.
+      let hasPressOrMove = h.actions.contains {
+        switch $0 {
+        case .directDragDown, .directDragMove, .directDragUp: true
+        case .trackpad(let steps):
+          steps.contains {
+            if case .move = $0 { return true }
+            if case .press = $0 { return true }
+            return false
+          }
+        default: false
+        }
+      }
+      #expect(!hasPressOrMove, "trackpad=\(isTrackpad) counts=\(counts) actions=\(h.actions)")
+    }
+  }
+
+  @Test func singleFingerFastSwipeWithoutSecondFingerPreservesFullTravel() {
+    // 1. Direct touch: fast swipe lifted at 0.06 s (< 0.1 s) flushes full drag from down point to up point.
+    var directQuick = Harness(isTrackpad: false)
+    directQuick.down([Finger(id: 1, point: Point(x: 200, y: 250))])
+    directQuick.slide(to: [Finger(id: 1, point: Point(x: 200, y: 190))], duration: 0.06)
+    #expect(directQuick.actions.isEmpty)
+    directQuick.up()
+    let directKinds = directQuick.actions.map { action -> String in
+      switch action {
+      case .directDragDown: "down"
+      case .directDragMove: "move"
+      case .directDragUp: "up"
+      default: "other"
+      }
+    }
+    #expect(directKinds == ["down", "move", "up"])
+
+    // 2. Direct touch: swipe held past 0.1 s flushes at 0.1 s from down point.
+    var directHeld = Harness(isTrackpad: false)
+    directHeld.down([Finger(id: 1, point: Point(x: 200, y: 250))])
+    directHeld.slide(to: [Finger(id: 1, point: Point(x: 200, y: 210))], duration: 0.05)
+    #expect(directHeld.actions.isEmpty)
+    directHeld.wait(0.06)
+    #expect(directHeld.actions.contains { if case .directDragDown = $0 { true } else { false } })
+    directHeld.up()
+    #expect(directHeld.actions.last.map { if case .directDragUp = $0 { true } else { false } } == true)
+
+    // 3. Trackpad: fast swipe lifted at 0.06 s preserves exact total dx/dy.
+    var padQuick = Harness(isTrackpad: true)
+    padQuick.down([Finger(id: 1, point: Point(x: 200, y: 250))])
+    padQuick.slide(to: [Finger(id: 1, point: Point(x: 250, y: 250))], duration: 0.06)
+    #expect(padQuick.actions.isEmpty)
+    padQuick.up()
+    let movedX = padQuick.actions.reduce(0.0) { sum, action in
+      guard case .trackpad(let steps) = action else { return sum }
+      return sum + steps.reduce(0.0) { s, step in
+        if case .move(let dx, _, _) = step { s + dx } else { s }
+      }
+    }
+    #expect(abs(movedX - 50.0) < 1e-6)
+  }
+
+  // MARK: - Glide & Every Stop Condition
+
+  @Test(arguments: [true, false])
+  func flickGlidesSlowerAndSlowerAndStopsCleanlyOnCanvasTouchWithoutClick(isTrackpad: Bool) {
+    let expectedGlide = 4.0 * (1.0 - RemoteDesktopScroll.slowest) / RemoteDesktopScroll.friction
+    var full = Harness(isTrackpad: isTrackpad)
+    full.flick()
+    let slid = full.scrolledY
+    let wheelCountBefore = full.wheels.count
+    full.wait(5.0)
+    let glideWheels = Array(full.wheels.dropFirst(wheelCountBefore))
+    #expect(!glideWheels.isEmpty)
+    #expect(glideWheels.allSatisfy { $0.dy > 0 && $0.dy.rounded() == $0.dy })
+    for i in 8..<glideWheels.count {
+      #expect(glideWheels[i].dy <= glideWheels[i - 8].dy)
+    }
+    #expect(abs((full.scrolledY - slid) - expectedGlide) <= 3.0)
+
+    // Touching canvas during glide (tap, long press, two-finger tap) stops glide and emits NO click.
+    for counts in [false, true] {
+      for kind in ["tap", "longPress", "twoFingerTap"] {
+        var h = Harness(isTrackpad: isTrackpad, countsClicks: counts)
+        h.flick()
+        h.wait(0.1)
+        #expect(h.engine.isGliding)
+        let beforeCatch = h.actions.count
+        switch kind {
+        case "tap":
+          h.down([Finger(id: 10, point: Point(x: 200, y: 200))])
+          h.wait(0.05)
+          h.up()
+        case "longPress":
+          h.down([Finger(id: 10, point: Point(x: 200, y: 200))])
+          h.wait(0.6)
+          h.up()
+        default:
+          h.down([Finger(id: 10, point: Point(x: 170, y: 200)), Finger(id: 11, point: Point(x: 230, y: 200))])
+          h.wait(0.05)
+          h.up()
+        }
+        h.wait(3.0)
+        #expect(!h.engine.isGliding)
+        #expect(Array(h.actions.dropFirst(beforeCatch)).isEmpty, "kind=\(kind) trackpad=\(isTrackpad) counts=\(counts)")
+
+        // Next ordinary tap clicks normally as a single click, NOT a double click.
+        h.down([Finger(id: 20, point: Point(x: 200, y: 200))])
+        h.wait(0.05)
+        h.up()
+        h.wait(0.5)
+        let after = Array(h.actions.dropFirst(beforeCatch))
+        if isTrackpad {
+          #expect(after == [.trackpad([.click])], "kind=\(kind) counts=\(counts)")
+        } else {
+          #expect(after == [.directClick(point: Point(x: 200, y: 200), order: .first)], "kind=\(kind) counts=\(counts)")
+        }
+      }
+
+      // Catching a glide and continuing into a two-finger slide still scrolls.
+      var resume = Harness(isTrackpad: isTrackpad, countsClicks: counts)
+      resume.flick()
+      resume.wait(0.1)
+      let beforeResume = resume.actions.count
+      resume.down(Harness.pair(y: 300))
+      #expect(!resume.engine.isGliding)
+      resume.slide(to: Harness.pair(y: 220), duration: 0.3)
+      resume.up()
+      let resumedWheels = resume.actions.dropFirst(beforeResume).filter {
+        switch $0 {
+        case .trackpadWheel, .directWheel: true
+        default: false
+        }
+      }
+      #expect(!resumedWheels.isEmpty)
+    }
+  }
+
+  @Test func glideStartsOnFirstFingerLiftAndSecondFingerDoesNotInterruptIt() {
+    var h = Harness(isTrackpad: true)
+    h.down(Harness.pair(y: 300))
+    h.slide(to: Harness.pair(y: 200), duration: 0.1)
+    let slid = h.scrolledY
+    h.up([2])
+    #expect(h.engine.isGliding)
+    h.wait(0.04)
+    h.move([Finger(id: 1, point: Point(x: 171, y: 200))])
+    h.wait(0.02)
+    h.up([1])
+    #expect(h.scrolledY > slid)
+    h.wait(5.0)
+    let expected = 4.0 * (1.0 - RemoteDesktopScroll.slowest) / RemoteDesktopScroll.friction
+    #expect(abs((h.scrolledY - slid) - expected) <= 3.0)
+  }
+
+  @Test func glideStopsImmediatelyOnEveryInterruptAndEmitsNoFurtherWheels() {
+    let cases: [(String, (inout Harness) -> Void)] = [
+      ("explicitStopButtonOrBackgroundOrDisappear", { _ = $0.engine.stopGlide() }),
+      (
+        "lostControlOrDisconnectOrViewOnly",
+        {
+          $0.context.canControl = false
+          _ = $0.engine.handleEnvironmentChange(
+            modeChanged: false, countsChanged: false, controlLost: true, displayChanged: false,
+            countsClicks: $0.context.countsClicks
+          )
+        }
+      ),
+      (
+        "switchedTouchMode",
+        {
+          $0.context.isTrackpad.toggle()
+          _ = $0.engine.handleEnvironmentChange(
+            modeChanged: true, countsChanged: false, controlLost: false, displayChanged: false,
+            countsClicks: $0.context.countsClicks
+          )
+        }
+      ),
+      (
+        "switchedDisplay",
+        {
+          _ = $0.engine.handleEnvironmentChange(
+            modeChanged: false, countsChanged: false, controlLost: false, displayChanged: true,
+            countsClicks: $0.context.countsClicks
+          )
+        }
+      ),
+      (
+        "canvasTouch",
+        {
+          $0.down([Finger(id: 99, point: Point(x: 200, y: 200))])
+          $0.up()
+        }
+      ),
+    ]
+
+    for (name, interrupt) in cases {
+      var h = Harness(isTrackpad: true)
+      h.flick()
+      h.wait(0.1)
+      #expect(h.engine.isGliding, "\(name)")
+      interrupt(&h)
+      #expect(!h.engine.isGliding, "\(name)")
+      let countAfterStop = h.actions.count
+      h.wait(5.0)
+      #expect(h.actions.count == countAfterStop, "\(name) emitted events after stop: \(h.actions.dropFirst(countAfterStop))")
+    }
+  }
+
+  @Test func displayWidthFallbackDisplayChangeAndVideoResizeAdaptation() {
+    // 1. Unreported / 0 display width falls back to 1920 (4.8 units/pt on 400pt canvas), not pictureSize.
+    var fallback = Harness(isTrackpad: true, screenWidth: 0)
+    fallback.down(Harness.pair(y: 300))
+    fallback.slide(to: Harness.pair(y: 200), duration: 0.5)
+    fallback.wait(0.1)
+    fallback.up()
+    #expect(abs(fallback.scrolledY - 90.0 * 4.8) <= 1.0)
+
+    // 2. Changing screen width updates scroll scaling immediately.
+    var switching = Harness(isTrackpad: true, screenWidth: 1600)
+    switching.down(Harness.pair(y: 300))
+    switching.slide(to: Harness.pair(y: 250), duration: 0.5)
+    let firstHalf = switching.scrolledY
+    switching.context.screenWidth = 800
+    switching.slide(to: Harness.pair(y: 200), duration: 0.5)
+    switching.wait(0.1)
+    switching.up()
+    #expect(abs(firstHalf - 40.0 * 4.0) <= 1.0)
+    #expect(abs((switching.scrolledY - firstHalf) - 50.0 * 2.0) <= 1.0)
+
+    // 3. Adaptive bitrate video size change does not interrupt fingers or glide.
+    var adaptive = Harness(isTrackpad: true, screenWidth: 1600)
+    adaptive.down(Harness.pair(y: 300))
+    adaptive.slide(to: Harness.pair(y: 250), duration: 0.2)
+    adaptive.context.videoSize = .init(width: 1280, height: 720)
+    adaptive.slide(to: Harness.pair(y: 150), duration: 0.1)
+    adaptive.context.videoSize = .init(width: 854, height: 480)
+    adaptive.up()
+    adaptive.wait(0.1)
+    adaptive.context.videoSize = .init(width: 1920, height: 1080)
+    adaptive.wait(5.0)
+    let expected = 4.0 * (140.0 + (1.0 - RemoteDesktopScroll.slowest) / RemoteDesktopScroll.friction)
+    #expect(abs(adaptive.scrolledY - expected) <= 4.0)
+  }
+
+  // MARK: - View-Only Mode & Two-Finger Tap Guards
+
+  @Test(arguments: [true, false])
+  func viewOnlyTwoFingerSlidePansZoomedPictureWithoutEmittingWheel(isTrackpad: Bool) {
+    var h = Harness(isTrackpad: isTrackpad, canControl: false)
+    h.zoom(to: 2.0)
+    let startPanX = h.context.viewport.panX
+
+    h.down(Harness.pair(x: 200, y: 200))
+    h.slide(to: Harness.pair(x: 140, y: 200), duration: 0.2)
+    h.up()
+    h.wait(1.0)
+
+    #expect(h.wheels.isEmpty)
+    #expect(!h.engine.isGliding)
+    #expect(abs((h.context.viewport.panX - startPanX) - (-50.0)) < 1e-6)
+  }
+
+  @Test func twoFingerTapRightClicksAndNeverFiresAfterDragOrLongPress() {
+    // 1. Direct touch two-finger tap inside picture right-clicks at midpoint.
+    var direct = Harness(isTrackpad: false)
+    direct.down(Harness.pair(x: 220, y: 200))
+    direct.wait(0.05)
+    direct.up()
+    #expect(direct.actions == [.directRightClick(point: Point(x: 220, y: 200), isLongPress: false)])
+
+    // 2. Direct touch two-finger tap outside picture does nothing.
+    var outside = Harness(isTrackpad: false)
+    outside.down(Harness.pair(x: 200, y: 20))
+    outside.wait(0.05)
+    outside.up()
+    #expect(outside.actions.isEmpty)
+
+    // 3. Trackpad two-finger tap right-clicks at pointer (even outside picture).
+    var pad = Harness(isTrackpad: true)
+    pad.down(Harness.pair(x: 200, y: 20))
+    pad.wait(0.05)
+    pad.up()
+    #expect(pad.actions == [.trackpadRightClick])
+
+    // 4. First finger drags (> 0.1 s), second finger taps: must NOT emit an extra right-click.
+    var afterDrag = Harness(isTrackpad: false)
+    afterDrag.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    afterDrag.slide(to: [Finger(id: 1, point: Point(x: 240, y: 200))], duration: 0.2)
+    afterDrag.down([Finger(id: 2, point: Point(x: 280, y: 200))])
+    afterDrag.wait(0.04)
+    afterDrag.up()
+    let dragRightClicks = afterDrag.actions.filter {
+      if case .directRightClick = $0 { true } else { false }
+    }
+    #expect(dragRightClicks.isEmpty)
+
+    // 5. First finger long-presses (> 0.42 s), second finger taps: must NOT emit a second right-click.
+    var afterHold = Harness(isTrackpad: false)
+    afterHold.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    afterHold.wait(0.45)
+    afterHold.down([Finger(id: 2, point: Point(x: 260, y: 200))])
+    afterHold.wait(0.04)
+    afterHold.up()
+    let holdRightClicks = afterHold.actions.filter {
+      if case .directRightClick = $0 { true } else { false }
+    }
+    #expect(holdRightClicks.count == 1)
+    #expect(holdRightClicks == [.directRightClick(point: Point(x: 200, y: 200), isLongPress: true)])
+  }
+
+  @Test func stopGlideIsWiredToAllInputLifecycleAndControlEntryPoints() throws {
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    let rdRoot = iosRoot.appendingPathComponent("YuyuCode/RemoteDesktop")
+
+    let stream = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopStream.swift"), encoding: .utf8)
+    #expect(stream.contains("var activeDisplayScrollWidth: Double"))
+    #expect(stream.contains("func stopScrollGlide()"))
+    #expect(stream.contains("onStopScrollGlide?()"))
+
+    let view = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopView.swift"), encoding: .utf8)
+    #expect(view.contains("if next != .active { stream.stopScrollGlide() }"))
+    #expect(view.contains("activeDisplayScrollWidth: stream.activeDisplayScrollWidth"))
+    #expect(view.contains("hostIsMacOS: stream.hostIsMacOS"))
+
+    let canvas = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopCanvasView.swift"), encoding: .utf8)
+    #expect(canvas.contains("UIApplication.willResignActiveNotification"))
+    #expect(canvas.contains("UIApplication.didEnterBackgroundNotification"))
+    #expect(canvas.contains("stream.onStopScrollGlide"))
+    #expect(canvas.contains("surfaceGesture.tearDown()"))
+    #expect(!canvas.contains("UIPinchGestureRecognizer"))
+    #expect(!canvas.contains("handleTwoFingerPan"))
+
+    let keys = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopMouseKeys.swift"), encoding: .utf8)
+    #expect(keys.contains("stream.stopScrollGlide()"))
+
+    let keyboard = try String(contentsOf: rdRoot.appendingPathComponent("RemoteDesktopKeyboard.swift"), encoding: .utf8)
+    #expect(keyboard.contains("stream.stopScrollGlide()"))
+  }
+}

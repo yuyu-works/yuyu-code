@@ -281,3 +281,818 @@ public struct RemoteDesktopScroll: Sendable {
     speed = hypot(next.x, next.y) > Self.slowest ? next : Point(x: 0, y: 0)
   }
 }
+
+/// Coordinates single-finger and two-finger touch gestures on the remote desktop canvas without
+/// UIKit or a wall clock. Feeds `RemoteDesktopTrackpadTouch`, `RemoteDesktopTapRow`,
+/// `RemoteDesktopTwoFingers`, and `RemoteDesktopScroll` with touch timestamps in seconds.
+public struct RemoteDesktopCanvasTouch: Sendable {
+  public typealias Point = RemoteDesktopViewport.Point
+
+  /// One active finger on the canvas, identified by an opaque per-touch token.
+  public struct Finger: Hashable, Sendable {
+    public var id: Int
+    public var point: Point
+
+    public init(id: Int, point: Point) {
+      self.id = id
+      self.point = point
+    }
+  }
+
+  /// Snapshot of canvas and stream state needed to interpret touches.
+  public struct Context: Equatable, Sendable {
+    public var isTrackpad: Bool
+    public var canControl: Bool
+    public var countsClicks: Bool
+    public var holdsMouseKey: Bool
+    public var isMac: Bool
+    /// Logical width reported by the active display (0 when unreported).
+    public var screenWidth: Double
+    /// Rendered picture geometry for hit-testing and coordinate mapping.
+    public var viewport: RemoteDesktopViewport
+    public var videoSize: RemoteDesktopViewport.Size
+    public var containerSize: RemoteDesktopViewport.Size
+    /// Vertical lift applied to `stage` while the on-screen keyboard is open.
+    public var lift: Double
+
+    public init(
+      isTrackpad: Bool = true,
+      canControl: Bool = false,
+      countsClicks: Bool = false,
+      holdsMouseKey: Bool = false,
+      isMac: Bool = true,
+      screenWidth: Double = 0,
+      viewport: RemoteDesktopViewport = RemoteDesktopViewport(),
+      videoSize: RemoteDesktopViewport.Size = .init(width: 1920, height: 1080),
+      containerSize: RemoteDesktopViewport.Size = .init(width: 400, height: 400),
+      lift: Double = 0
+    ) {
+      self.isTrackpad = isTrackpad
+      self.canControl = canControl
+      self.countsClicks = countsClicks
+      self.holdsMouseKey = holdsMouseKey
+      self.isMac = isMac
+      self.screenWidth = screenWidth
+      self.viewport = viewport
+      self.videoSize = videoSize
+      self.containerSize = containerSize
+      self.lift = lift
+    }
+  }
+
+  public enum Action: Hashable, Sendable {
+    case trackpad([RemoteDesktopTrackpadTouch.Action])
+    case directClick(point: Point, order: RemoteDesktopMouseButtons.Order)
+    case directDoubleClick(point: Point)
+    case directRightClick(point: Point, isLongPress: Bool)
+    case directDragDown(point: Point, order: RemoteDesktopMouseButtons.Order)
+    case directDragMove(point: Point)
+    case directDragUp(point: Point?)
+    case steerBegin
+    case steerMove(dx: Double, dy: Double, dt: Double)
+    case steerEnd
+    case trackpadRightClick
+    case trackpadWheel(dx: Double, dy: Double)
+    case directWheel(dx: Double, dy: Double, at: Point)
+    case pinch(anchor: Point, factor: Double, dx: Double, dy: Double)
+    case panViewport(dx: Double, dy: Double)
+  }
+
+  private struct FingerPair: Equatable, Sendable {
+    var first: Int
+    var second: Int
+  }
+
+  private struct PendingTap: Sendable {
+    var point: Point
+    var time: TimeInterval
+  }
+
+  /// How far beside the picture a finger still counts as on its edge.
+  public static let edgeSlack = 12.0
+  /// How long a single finger rests in direct touch before triggering a right click.
+  public static let longPressTime: TimeInterval = 0.42
+  /// Maximum duration for a two-finger tap right click.
+  public static let twoFingerTapTime: TimeInterval = 0.35
+  /// Maximum distance between two direct taps to count as a double tap when the host does not count clicks.
+  public static let directDoubleTapDistance = 50.0
+
+  private var trackpad = RemoteDesktopTrackpadTouch()
+  private var tapRow = RemoteDesktopTapRow()
+  private var twoFingers = RemoteDesktopTwoFingers()
+  private var scroll = RemoteDesktopScroll()
+  private var countsClicks = false
+
+  private var fingers: [Finger] = []
+  private var maxFingerCount = 0
+  private var firstDownPoint = Point(x: 0, y: 0)
+  private var firstDownTime: TimeInterval = 0
+  private var lastSinglePoint = Point(x: 0, y: 0)
+  private var lastSingleTime: TimeInterval = 0
+  private var caughtGlide = false
+  private var usesTrackpadForTouch = false
+
+  private var waitsForSecondFinger = false
+  private var earlyTrackpadActions: [RemoteDesktopTrackpadTouch.Action] = []
+  private var pendingDirectDrag = false
+
+  private var isDirectDragging = false
+  private var isDirectLongPressed = false
+  private var directSlid = false
+  private var isSteering = false
+  private var isViewOnlyPanning = false
+  private var longPressDeadline: TimeInterval?
+  private var pendingDirectTap: PendingTap?
+
+  private var enteredMultiTouch = false
+  private var singleFingerActed = false
+  private var activePair: FingerPair?
+  private var twoFingerStartTime: TimeInterval = 0
+  private var twoFingerOrigin = Point(x: 0, y: 0)
+  private var scrollAnchor: Point?
+
+  private var glideAnchor: Point?
+  private var glideIsTrackpad = true
+  private var glideCanScroll = false
+
+  public init(countsClicks: Bool = false) {
+    self.countsClicks = countsClicks
+    self.trackpad = RemoteDesktopTrackpadTouch(countsClicks: countsClicks)
+  }
+
+  public var isGliding: Bool { scroll.isGliding }
+  public var hasActiveFingers: Bool { !fingers.isEmpty }
+  public var isInMultiTouch: Bool { enteredMultiTouch }
+  public var isTrackpadFollowing: Bool { trackpad.isFollowing && earlyTrackpadActions.isEmpty }
+  public var isActivelyRecognizing: Bool {
+    !fingers.isEmpty
+      && (enteredMultiTouch || isTrackpadFollowing || isDirectDragging || isSteering || isViewOnlyPanning
+        || isDirectLongPressed)
+  }
+
+  /// Whether a display-link tick is currently needed for glide, join window, tap settle, or long press.
+  public var needsClock: Bool {
+    scroll.isGliding
+      || (waitsForSecondFinger && (!earlyTrackpadActions.isEmpty || pendingDirectDrag))
+      || trackpad.deadline != nil
+      || longPressDeadline != nil
+      || pendingDirectTap != nil
+  }
+
+  /// Immediately stops any active scroll glide and discards fractional wheel remainder.
+  /// Returns whether a glide was active.
+  @discardableResult
+  public mutating func stopGlide() -> Bool {
+    glideAnchor = nil
+    glideCanScroll = false
+    return scroll.stop()
+  }
+
+  /// Resets gesture state on mode, control, click-counting, or display changes.
+  public mutating func handleEnvironmentChange(
+    modeChanged: Bool,
+    countsChanged: Bool,
+    controlLost: Bool,
+    displayChanged: Bool,
+    countsClicks: Bool
+  ) -> [Action] {
+    if modeChanged || countsChanged || controlLost || displayChanged {
+      stopGlide()
+    }
+    guard modeChanged || countsChanged || controlLost || displayChanged else { return [] }
+
+    var out: [Action] = []
+    if modeChanged || countsChanged || controlLost {
+      self.countsClicks = countsClicks
+      tapRow.end()
+      pendingDirectTap = nil
+      longPressDeadline = nil
+      waitsForSecondFinger = false
+      earlyTrackpadActions = []
+      pendingDirectDrag = false
+      if isSteering {
+        isSteering = false
+        out.append(.steerEnd)
+      }
+      if isDirectDragging {
+        isDirectDragging = false
+        if !controlLost {
+          out.append(.directDragUp(point: nil))
+        }
+      }
+      if trackpad.isFollowing {
+        let cancelled = trackpad.cancel()
+        if !cancelled.isEmpty, !controlLost {
+          out.append(.trackpad(cancelled))
+        }
+      }
+      trackpad = RemoteDesktopTrackpadTouch(countsClicks: countsClicks)
+      resetActiveFingerSession()
+    } else if displayChanged {
+      twoFingers.reset()
+      activePair = nil
+      scrollAnchor = nil
+      if enteredMultiTouch {
+        resetActiveFingerSession()
+      }
+    }
+    return out
+  }
+
+  public mutating func touchesBegan(
+    _ added: [Finger],
+    existing: [Finger] = [],
+    at time: TimeInterval,
+    in context: Context
+  ) -> [Action] {
+    guard !added.isEmpty else { return [] }
+    syncCountsClicks(context.countsClicks)
+    updateFingerPositions(existing)
+
+    let previousCount = fingers.count
+    for finger in added where !fingers.contains(where: { $0.id == finger.id }) {
+      fingers.append(finger)
+    }
+    maxFingerCount = max(maxFingerCount, fingers.count)
+
+    if previousCount == 0 {
+      let stoppedGlide = stopGlide()
+      caughtGlide = stoppedGlide
+      enteredMultiTouch = false
+      singleFingerActed = false
+      activePair = nil
+      scrollAnchor = nil
+      isDirectDragging = false
+      isDirectLongPressed = false
+      directSlid = false
+      isSteering = false
+      isViewOnlyPanning = false
+      pendingDirectDrag = false
+      earlyTrackpadActions = []
+      longPressDeadline = nil
+      usesTrackpadForTouch = context.canControl && context.isTrackpad
+      firstDownTime = time
+
+      if caughtGlide {
+        tapRow.end()
+        pendingDirectTap = nil
+      }
+
+      if fingers.count == 1 {
+        let first = fingers[0]
+        firstDownPoint = first.point
+        lastSinglePoint = first.point
+        lastSingleTime = time
+        waitsForSecondFinger = context.canControl && !context.holdsMouseKey
+
+        if usesTrackpadForTouch {
+          let actions = trackpad.down(at: first.point, time: time, allowsTap: !caughtGlide)
+          return actions.isEmpty ? [] : [.trackpad(actions)]
+        }
+
+        var out: [Action] = []
+        if let pending = pendingDirectTap {
+          let expired = time - pending.time >= RemoteDesktopTrackpadTouch.doubleTapTime
+          let tooFar = Self.distance(first.point, pending.point) > Self.directDoubleTapDistance
+          if expired || tooFar {
+            pendingDirectTap = nil
+            if context.canControl, !context.holdsMouseKey {
+              out.append(.directClick(point: pending.point, order: .first))
+            }
+          }
+        }
+        if context.canControl, !context.holdsMouseKey, !caughtGlide {
+          longPressDeadline = time + Self.longPressTime
+        }
+        return out
+      }
+
+      // Two or more fingers landed together on the same frame.
+      return enterMultiTouch(at: time, in: context)
+    }
+
+    if fingers.count >= 2 {
+      if !enteredMultiTouch {
+        return enterMultiTouch(at: time, in: context)
+      }
+      stopGlide()
+      let pair = FingerPair(first: fingers[0].id, second: fingers[1].id)
+      if activePair != pair {
+        activePair = pair
+        twoFingers.land(fingers[0].point, fingers[1].point, at: time)
+      }
+    }
+    return []
+  }
+
+  public mutating func touchesMoved(
+    _ moved: [Finger],
+    at time: TimeInterval,
+    in context: Context
+  ) -> [Action] {
+    guard !moved.isEmpty else { return [] }
+    updateFingerPositions(moved)
+
+    if fingers.count >= 2 {
+      guard enteredMultiTouch else { return [] }
+      let a = fingers[0]
+      let b = fingers[1]
+      let pair = FingerPair(first: a.id, second: b.id)
+      if activePair != pair {
+        activePair = pair
+        twoFingers.land(a.point, b.point, at: time)
+        return []
+      }
+      guard let step = twoFingers.move(a.point, b.point, at: time) else { return [] }
+      switch twoFingers.kind {
+      case .pinch:
+        return [.pinch(anchor: step.from, factor: step.factor, dx: step.dx, dy: step.dy)]
+      case .slide:
+        if !context.canControl {
+          return [.panViewport(dx: step.dx, dy: step.dy)]
+        }
+        return scrollBy(dx: step.dx, dy: step.dy, isTrackpad: context.isTrackpad, anchor: scrollAnchor, in: context)
+      case nil:
+        return []
+      }
+    }
+
+    guard fingers.count == 1, !enteredMultiTouch else { return [] }
+    let current = fingers[0].point
+    var out: [Action] = []
+
+    if waitsForSecondFinger, time - firstDownTime >= RemoteDesktopTwoFingers.joinWindow {
+      out += flushEarly(in: context)
+    }
+
+    if usesTrackpadForTouch {
+      let actions = trackpad.move(to: current, time: time)
+      lastSinglePoint = current
+      lastSingleTime = time
+      if waitsForSecondFinger {
+        if !actions.isEmpty { earlyTrackpadActions += actions }
+      } else if !actions.isEmpty {
+        out.append(.trackpad(actions))
+      }
+      return out
+    }
+
+    if !context.canControl {
+      let dx = current.x - lastSinglePoint.x
+      let dy = current.y - lastSinglePoint.y
+      lastSinglePoint = current
+      lastSingleTime = time
+      if !isViewOnlyPanning {
+        if Self.distance(current, firstDownPoint) >= RemoteDesktopTrackpadTouch.slideDistance {
+          isViewOnlyPanning = true
+          if context.viewport.scale > 1.0 {
+            out.append(.panViewport(dx: current.x - firstDownPoint.x, dy: current.y - firstDownPoint.y))
+          }
+        }
+      } else if context.viewport.scale > 1.0, dx != 0 || dy != 0 {
+        out.append(.panViewport(dx: dx, dy: dy))
+      }
+      return out
+    }
+
+    if isDirectLongPressed {
+      lastSinglePoint = current
+      lastSingleTime = time
+      return out
+    }
+
+    if context.holdsMouseKey {
+      waitsForSecondFinger = false
+      longPressDeadline = nil
+      let dt = max(0.004, time - lastSingleTime)
+      if !isSteering {
+        if Self.distance(current, firstDownPoint) >= RemoteDesktopTrackpadTouch.slideDistance {
+          isSteering = true
+          out.append(.steerBegin)
+          out.append(
+            .steerMove(
+              dx: current.x - firstDownPoint.x,
+              dy: current.y - firstDownPoint.y,
+              dt: max(0.004, time - firstDownTime)
+            )
+          )
+        }
+      } else {
+        let dx = current.x - lastSinglePoint.x
+        let dy = current.y - lastSinglePoint.y
+        if dx != 0 || dy != 0 {
+          out.append(.steerMove(dx: dx, dy: dy, dt: dt))
+        }
+      }
+      lastSinglePoint = current
+      lastSingleTime = time
+      return out
+    }
+
+    lastSinglePoint = current
+    lastSingleTime = time
+    if !directSlid {
+      if Self.distance(current, firstDownPoint) >= RemoteDesktopTrackpadTouch.slideDistance {
+        directSlid = true
+        longPressDeadline = nil
+        if waitsForSecondFinger {
+          pendingDirectDrag = true
+        } else {
+          out += beginDirectDrag(to: current, in: context)
+        }
+      }
+      return out
+    }
+    if pendingDirectDrag {
+      return out
+    }
+    if isDirectDragging, let norm = normalizedPoint(for: current, in: context) {
+      out.append(.directDragMove(point: norm))
+    }
+    return out
+  }
+
+  public mutating func touchesEnded(
+    _ ended: [Finger],
+    remaining: [Finger] = [],
+    at time: TimeInterval,
+    in context: Context
+  ) -> [Action] {
+    guard !ended.isEmpty else { return [] }
+    let hadPair = activePair != nil
+    let wasSingle = fingers.count == 1 && !enteredMultiTouch
+
+    updateFingerPositions(ended)
+    updateFingerPositions(remaining)
+    let endedIds = Set(ended.map(\.id))
+    fingers.removeAll { endedIds.contains($0.id) }
+
+    // Glide starts as soon as the first of the two sliding fingers lifts.
+    if hadPair, fingers.count < 2 {
+      activePair = nil
+      if context.canControl, twoFingers.kind == .slide, context.isTrackpad || scrollAnchor != nil {
+        let speed = twoFingers.lift(at: time)
+        if speed.x != 0 || speed.y != 0 {
+          scroll.release(speed: speed, at: time)
+          glideAnchor = scrollAnchor
+          glideIsTrackpad = context.isTrackpad
+          glideCanScroll = true
+        }
+      }
+    }
+
+    if fingers.count >= 2 {
+      let pair = FingerPair(first: fingers[0].id, second: fingers[1].id)
+      if activePair != pair {
+        activePair = pair
+        twoFingers.land(fingers[0].point, fingers[1].point, at: time)
+      }
+      return []
+    }
+
+    if fingers.count == 1 {
+      // Wait for the remaining finger of a multi-touch gesture to lift cleanly.
+      return []
+    }
+
+    // All fingers lifted.
+    var out: [Action] = []
+    if enteredMultiTouch {
+      let quick = time - twoFingerStartTime <= Self.twoFingerTapTime
+      if context.canControl, !context.holdsMouseKey, !caughtGlide, !singleFingerActed,
+        maxFingerCount == 2, twoFingers.kind == nil, quick
+      {
+        if context.isTrackpad {
+          out.append(.trackpadRightClick)
+        } else if scrollAnchor != nil {
+          out.append(.directRightClick(point: twoFingerOrigin, isLongPress: false))
+        }
+      }
+      resetActiveFingerSession()
+      return out
+    }
+
+    guard wasSingle else {
+      resetActiveFingerSession()
+      return out
+    }
+
+    let liftPoint = ended.last?.point ?? lastSinglePoint
+    lastSinglePoint = liftPoint
+    longPressDeadline = nil
+
+    if usesTrackpadForTouch {
+      if waitsForSecondFinger { out += flushEarly(in: context) }
+      let actions = trackpad.up(at: liftPoint, time: time)
+      if !actions.isEmpty { out.append(.trackpad(actions)) }
+      resetActiveFingerSession()
+      return out
+    }
+
+    if pendingDirectDrag {
+      out += flushEarly(in: context)
+    } else if !directSlid, !isDirectLongPressed, !isSteering, !isViewOnlyPanning,
+      context.canControl, !context.holdsMouseKey,
+      Self.distance(liftPoint, firstDownPoint) >= RemoteDesktopTrackpadTouch.slideDistance
+    {
+      directSlid = true
+      waitsForSecondFinger = false
+      out += beginDirectDrag(to: liftPoint, in: context)
+    }
+    waitsForSecondFinger = false
+
+    if isSteering {
+      isSteering = false
+      out.append(.steerEnd)
+    } else if isDirectDragging {
+      isDirectDragging = false
+      out.append(.directDragUp(point: normalizedPoint(for: liftPoint, in: context)))
+    } else if isViewOnlyPanning {
+      isViewOnlyPanning = false
+    } else if !isDirectLongPressed, !directSlid, !caughtGlide, context.canControl, !context.holdsMouseKey,
+      time - firstDownTime <= RemoteDesktopTrackpadTouch.tapTime
+    {
+      if countsClicks {
+        let follows = tapRow.tap(down: firstDownPoint, at: firstDownTime, up: liftPoint, at: time)
+        out.append(.directClick(point: liftPoint, order: follows ? .next : .first))
+      } else if let pending = pendingDirectTap,
+        time - pending.time < RemoteDesktopTrackpadTouch.doubleTapTime,
+        Self.distance(liftPoint, pending.point) <= Self.directDoubleTapDistance
+      {
+        pendingDirectTap = nil
+        out.append(.directDoubleClick(point: liftPoint))
+      } else {
+        if let pending = pendingDirectTap {
+          out.append(.directClick(point: pending.point, order: .first))
+        }
+        pendingDirectTap = PendingTap(point: liftPoint, time: time)
+      }
+    }
+
+    resetActiveFingerSession()
+    return out
+  }
+
+  public mutating func touchesCancelled(
+    _ cancelled: [Finger],
+    at time: TimeInterval,
+    in context: Context
+  ) -> [Action] {
+    guard !cancelled.isEmpty else { return [] }
+    let cancelledIds = Set(cancelled.map(\.id))
+    fingers.removeAll { cancelledIds.contains($0.id) }
+    guard fingers.isEmpty else { return [] }
+
+    var out: [Action] = []
+    waitsForSecondFinger = false
+    earlyTrackpadActions = []
+    pendingDirectDrag = false
+    longPressDeadline = nil
+    if usesTrackpadForTouch {
+      let actions = trackpad.cancel()
+      if !actions.isEmpty { out.append(.trackpad(actions)) }
+    }
+    if isSteering {
+      isSteering = false
+      out.append(.steerEnd)
+    }
+    if isDirectDragging {
+      isDirectDragging = false
+      out.append(.directDragUp(point: nil))
+    }
+    resetActiveFingerSession()
+    return out
+  }
+
+  /// Advances time-driven actions (join window expiry, trackpad timers, direct long press,
+  /// direct single-tap settle, and inertial scroll glide).
+  public mutating func tick(at time: TimeInterval, in context: Context) -> [Action] {
+    guard time.isFinite else { return [] }
+    var out: [Action] = []
+
+    if waitsForSecondFinger, time - firstDownTime >= RemoteDesktopTwoFingers.joinWindow {
+      out += flushEarly(in: context)
+    }
+
+    if let deadline = trackpad.deadline, time >= deadline {
+      let actions = trackpad.wait(until: time)
+      if !actions.isEmpty { out.append(.trackpad(actions)) }
+    }
+
+    if let deadline = longPressDeadline, time >= deadline {
+      longPressDeadline = nil
+      if !enteredMultiTouch, !directSlid, !caughtGlide, context.canControl, !context.holdsMouseKey,
+        fingers.count == 1
+      {
+        if let pending = pendingDirectTap {
+          pendingDirectTap = nil
+          out.append(.directClick(point: pending.point, order: .first))
+        }
+        isDirectLongPressed = true
+        out.append(.directRightClick(point: firstDownPoint, isLongPress: true))
+      }
+    }
+
+    if let pending = pendingDirectTap, time >= pending.time + RemoteDesktopTrackpadTouch.doubleTapTime {
+      pendingDirectTap = nil
+      if context.canControl, !context.holdsMouseKey {
+        out.append(.directClick(point: pending.point, order: .first))
+      }
+    }
+
+    if scroll.isGliding {
+      if !context.canControl || !glideCanScroll {
+        stopGlide()
+      } else {
+        let step = scroll.glide(at: time)
+        if step.x != 0 || step.y != 0 {
+          out += scrollBy(dx: step.x, dy: step.y, isTrackpad: glideIsTrackpad, anchor: glideAnchor, in: context)
+        }
+        if !scroll.isGliding {
+          glideAnchor = nil
+          glideCanScroll = false
+        }
+      }
+    }
+
+    return out
+  }
+
+  // MARK: - Private Helpers
+
+  private mutating func syncCountsClicks(_ next: Bool) {
+    guard countsClicks != next else { return }
+    countsClicks = next
+    trackpad = RemoteDesktopTrackpadTouch(countsClicks: next)
+    tapRow.end()
+    pendingDirectTap = nil
+  }
+
+  private mutating func updateFingerPositions(_ updates: [Finger]) {
+    for update in updates {
+      if let index = fingers.firstIndex(where: { $0.id == update.id }) {
+        fingers[index].point = update.point
+      }
+    }
+  }
+
+  private mutating func resetActiveFingerSession() {
+    fingers = []
+    maxFingerCount = 0
+    enteredMultiTouch = false
+    singleFingerActed = false
+    activePair = nil
+    scrollAnchor = nil
+    twoFingers.reset()
+    caughtGlide = false
+    waitsForSecondFinger = false
+    earlyTrackpadActions = []
+    pendingDirectDrag = false
+    isDirectDragging = false
+    isDirectLongPressed = false
+    directSlid = false
+    isSteering = false
+    isViewOnlyPanning = false
+    longPressDeadline = nil
+  }
+
+  private mutating func enterMultiTouch(at time: TimeInterval, in context: Context) -> [Action] {
+    var out: [Action] = []
+    singleFingerActed =
+      isDirectDragging || isDirectLongPressed || directSlid || trackpad.isFollowing
+      || !earlyTrackpadActions.isEmpty || pendingDirectDrag || isSteering || isViewOnlyPanning
+
+    waitsForSecondFinger = false
+    longPressDeadline = nil
+    pendingDirectDrag = false
+    directSlid = false
+    isViewOnlyPanning = false
+    tapRow.end()
+
+    if let pending = pendingDirectTap {
+      pendingDirectTap = nil
+      if context.canControl, !context.holdsMouseKey {
+        out.append(.directClick(point: pending.point, order: .first))
+      }
+    }
+
+    if !earlyTrackpadActions.isEmpty {
+      let nonMoves = earlyTrackpadActions.filter {
+        if case .move = $0 { false } else { true }
+      }
+      earlyTrackpadActions = []
+      if !nonMoves.isEmpty { out.append(.trackpad(nonMoves)) }
+    }
+
+    if usesTrackpadForTouch {
+      let cancelled = trackpad.cancel()
+      if !cancelled.isEmpty { out.append(.trackpad(cancelled)) }
+    }
+
+    if isSteering {
+      isSteering = false
+      out.append(.steerEnd)
+    }
+
+    if isDirectDragging {
+      isDirectDragging = false
+      out.append(.directDragUp(point: normalizedPoint(for: lastSinglePoint, in: context)))
+    }
+
+    enteredMultiTouch = true
+    twoFingerStartTime = time
+    let a = fingers[0]
+    let b = fingers[1]
+    twoFingerOrigin = Point(x: (a.point.x + b.point.x) / 2, y: (a.point.y + b.point.y) / 2)
+    scrollAnchor = context.isTrackpad ? nil : picturePoint(at: twoFingerOrigin, in: context)
+    activePair = FingerPair(first: a.id, second: b.id)
+    twoFingers.reset()
+    twoFingers.land(a.point, b.point, at: time)
+    return out
+  }
+
+  private mutating func flushEarly(in context: Context) -> [Action] {
+    guard waitsForSecondFinger else { return [] }
+    waitsForSecondFinger = false
+    var out: [Action] = []
+    if !earlyTrackpadActions.isEmpty {
+      let buffered = earlyTrackpadActions
+      earlyTrackpadActions = []
+      out.append(.trackpad(buffered))
+    }
+    if pendingDirectDrag {
+      pendingDirectDrag = false
+      out += beginDirectDrag(to: lastSinglePoint, in: context)
+    }
+    return out
+  }
+
+  private mutating func beginDirectDrag(to current: Point, in context: Context) -> [Action] {
+    var out: [Action] = []
+    if let pending = pendingDirectTap {
+      pendingDirectTap = nil
+      out.append(.directClick(point: pending.point, order: .first))
+    }
+    guard let start = picturePoint(at: firstDownPoint, in: context) else { return out }
+    isDirectDragging = true
+    let follows = countsClicks && tapRow.isFollowed(at: firstDownPoint, time: firstDownTime)
+    tapRow.end()
+    out.append(.directDragDown(point: start, order: follows ? .drag : .first))
+    if let now = normalizedPoint(for: current, in: context), now != start {
+      out.append(.directDragMove(point: now))
+    }
+    return out
+  }
+
+  private mutating func scrollBy(
+    dx: Double,
+    dy: Double,
+    isTrackpad: Bool,
+    anchor: Point?,
+    in context: Context
+  ) -> [Action] {
+    guard context.canControl else { return [] }
+    if !isTrackpad, anchor == nil { return [] }
+    let shownWidth = pictureRect(in: context).width
+    let scale = desktopScrollScale(screenWidth: context.screenWidth, shownWidth: shownWidth, isMac: context.isMac)
+    guard scale.isFinite, scale > 0 else { return [] }
+    let delta = scroll.by(x: -dx * scale, y: -dy * scale)
+    guard delta.x != 0 || delta.y != 0 else { return [] }
+    if isTrackpad {
+      return [.trackpadWheel(dx: delta.x, dy: delta.y)]
+    }
+    guard let anchor else { return [] }
+    return [.directWheel(dx: delta.x, dy: delta.y, at: anchor)]
+  }
+
+  private func stagePoint(_ point: Point, in context: Context) -> Point {
+    Point(x: point.x, y: point.y + context.lift)
+  }
+
+  private func pictureRect(in context: Context) -> RemoteDesktopViewport.Rect {
+    context.viewport.videoRect(videoSize: context.videoSize, containerSize: context.containerSize)
+  }
+
+  private func normalizedPoint(for point: Point, in context: Context) -> Point? {
+    context.viewport.normalizedPoint(
+      for: stagePoint(point, in: context),
+      videoSize: context.videoSize,
+      containerSize: context.containerSize,
+      clampToBounds: true
+    )
+  }
+
+  private func picturePoint(at point: Point, in context: Context) -> Point? {
+    let rect = pictureRect(in: context)
+    guard rect.width > 0, rect.height > 0 else { return nil }
+    let sp = stagePoint(point, in: context)
+    let inside =
+      sp.x >= rect.x - Self.edgeSlack && sp.x <= rect.x + rect.width + Self.edgeSlack
+      && sp.y >= rect.y - Self.edgeSlack && sp.y <= rect.y + rect.height + Self.edgeSlack
+    return inside ? normalizedPoint(for: point, in: context) : nil
+  }
+
+  private static func distance(_ a: Point, _ b: Point) -> Double {
+    hypot(a.x - b.x, a.y - b.y)
+  }
+}

@@ -52,6 +52,8 @@ public struct RemoteDesktopTrackpadTouch: Sendable {
   /// other, a click waits for what follows, which may make it a double click or a drag.
   public let countsClicks: Bool
   private var phase = Phase.up
+  /// False when this touch stopped a scroll glide, so lifting it never clicks.
+  private var allowsTap = true
   /// The last tap, as long as the next one can follow it.
   private var tap: Spot?
   private var landing = Spot(point: Point(x: 0, y: 0), time: 0)
@@ -76,10 +78,12 @@ public struct RemoteDesktopTrackpadTouch: Sendable {
     return (hasLeftPlace ? landing.time : still.time) + Self.holdTime
   }
 
-  public mutating func down(at point: Point, time: TimeInterval) -> [Action] {
+  /// Without `allowsTap`, landing stopped a scroll glide so this touch can slide but never taps or drags.
+  public mutating func down(at point: Point, time: TimeInterval, allowsTap: Bool = true) -> [Action] {
     var actions = wait(until: time)
-    if let tap, Self.distance(tap.point, point) > Self.doubleTapDistance { actions += click() }
+    if let tap, !allowsTap || Self.distance(tap.point, point) > Self.doubleTapDistance { actions += click() }
     phase = .resting
+    self.allowsTap = allowsTap
     landing = Spot(point: point, time: time)
     still = landing
     way = [landing]
@@ -118,6 +122,7 @@ public struct RemoteDesktopTrackpadTouch: Sendable {
       if Self.distance(landing.point, point) >= Self.slideDistance { return slide() }
       // A finger that only rested asks for nothing, but the tap before it still does.
       if time - landing.time > Self.tapTime { return click() }
+      guard allowsTap else { return [] }
       let follows = tap != nil
       tap = follows && !countsClicks ? nil : Spot(point: point, time: time)
       if countsClicks { return [follows ? .nextClick : .click] }
