@@ -240,7 +240,7 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "Send %lld open comments to" to "Send %lld open {comment|comments} to",
     "Show %lld unchanged lines" to "Show %lld unchanged {line|lines}",
     "Show all (%lld lines)" to "Show all (%lld {line|lines})",
-    "Skipped %lld times · Paused near plan limit" to "Skipped %lld {time|times} · Paused near plan limit",
+    "Skipped %lld times · Paused near plan limit" to "Skipped %lld {time|times} · On hold near the plan limit",
     "Skipped %lld times · The last run was still working" to "Skipped %lld {time|times} · The last run was still working",
     "SSH access (%lld servers)" to "SSH access (%lld {server|servers})",
     "Stops %lld background tasks" to "Stops %lld background {task|tasks}",

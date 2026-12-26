@@ -8,6 +8,7 @@ public enum BotNotDoneCategory: String, Hashable, Sendable, CaseIterable {
   case api
   case timeout
   case expired
+  case interrupted
   case failed
 }
 
@@ -288,8 +289,16 @@ extension BotRequest {
     return flat.isEmpty ? nil : flat
   }
 
+  public var interruptedRoutineId: String? {
+    guard status == .failed, source.kind == .routine, errorCode == "bot_routine_interrupted",
+      let id = source.routineId, !id.isEmpty
+    else { return nil }
+    return id
+  }
+
   /// Classifies a not-done request into a short failure reason bucket for dock summaries.
   public var notDoneCategory: BotNotDoneCategory {
+    if interruptedRoutineId != nil { return .interrupted }
     if status == .approvalTimeout { return .timeout }
     if status == .expired { return .expired }
     if let text = oneLineError {

@@ -554,7 +554,7 @@ export function acpModelRequests(store: AcpMessages): ModelRequestsReader {
         .reduce<RequestTokens | null>(addTokens, null)
       return {
         source: 'acp',
-        requests: turns.length,
+        requests: turns.length > 0 ? turns.length : null,
         costUsd: null,
         tokens,
         system: null,

@@ -18,6 +18,7 @@ struct PermissionCard: View {
 
   var body: some View {
     let request = OpenRequest.permission(tool)
+    let answerer = envAnswerer ?? model.answerer
     VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 8) {
         AgentMark(model.agentId ?? "", size: 18)
@@ -32,14 +33,14 @@ struct PermissionCard: View {
         onWholeChange: { askWhole = $0 })
       if !answersInDock {
         RequestAnswers(
-          answers: request.answers(envAnswerer ?? model.answerer), askedEveryTime: request.asksEveryTime,
+          answers: request.answers(answerer), askedEveryTime: request.asksEveryTime,
           given: { answered += 1 },
           showsFirst: {
             let subject = AskedSubject(tool, folder: model.folder)
             let diffs = tool.fileDiffs(folder: model.folder)
             guard subject.text != nil || !diffs.isEmpty, !askWhole else { return false }
             shownSubject = OpenedSubject(
-              requestKey: request.drawerKey, subject: subject, answered: true, fileDiffs: diffs)
+              requestKey: request.scrollKey, subject: subject, answered: true, fileDiffs: diffs)
             return true
           }
         )
@@ -53,21 +54,23 @@ struct PermissionCard: View {
     .environment(\.requestFoldGate, foldGate)
     .onChange(of: request.drawerKey) { _, currentKey in
       foldGate.reset(keeping: currentKey)
+    }
+    .onChange(of: request.scrollKey) { _, currentKey in
       if let shownSubject, !shownSubject.matches(currentRequestKey: currentKey) {
         self.shownSubject = nil
       }
     }
     .drawer(item: $shownSubject) { opened in
       let liveAnswers =
-        opened.matches(currentRequestKey: request.drawerKey)
-        ? request.answers(envAnswerer ?? model.answerer).guarded(
-          for: opened, currentKey: { request.drawerKey }, dismiss: { shownSubject = nil })
+        opened.matches(currentRequestKey: answerer.currentKey(for: request))
+        ? request.answers(answerer).guarded(
+          for: opened, currentKey: { answerer.currentKey(for: request) }, dismiss: { shownSubject = nil })
         : []
       SubjectDrawer(
         subject: opened.subject,
         fileDiffs: opened.fileDiffs,
         answers: liveAnswers,
-        stillCurrent: { opened.matches(currentRequestKey: request.drawerKey) },
+        stillCurrent: { opened.matches(currentRequestKey: answerer.currentKey(for: request)) },
         onStale: { shownSubject = nil }
       ) {
         shownSubject = nil

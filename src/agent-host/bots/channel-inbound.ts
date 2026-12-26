@@ -322,6 +322,7 @@ export class ChannelInbound {
   /** The open chat of what a message is about, opened on its first message or a Routine's result. */
   async chatFor(bot: Bot, message: ChatPlace): Promise<BotChat> {
     const { host } = this
+    const current = host.bots.get(bot.id) ?? bot
     const own = isOwnerChat(message)
     const key = own ? undefined : message.key
     const givenTitle = message.chatTitle?.trim() || null
@@ -343,7 +344,7 @@ export class ChannelInbound {
       channel: message.channelTitle,
     })
     const now = host.now()
-    const existing = botChannelChat(bot, {
+    const existing = botChannelChat(current, {
       channelKey: message.channelKey,
       chatId: message.chatId,
       direct: own,
@@ -366,8 +367,8 @@ export class ChannelInbound {
         ...(title && !named ? { title: cutText(title, BOT_CHAT_TITLE_CHARS) } : {}),
         updatedAt: now,
       }
-      host.bots.set(bot.id, host.withChat(bot, changed))
-      await host.persistBot(bot.id)
+      host.bots.set(current.id, host.withChat(current, changed))
+      await host.persistBot(current.id)
       return changed
     }
     const words = firstWords(message.text)
@@ -384,8 +385,8 @@ export class ChannelInbound {
       updatedAt: now,
       channel: place,
     }
-    host.bots.set(bot.id, { ...host.withChat(bot, chat), updatedAt: now })
-    await host.persistBot(bot.id)
+    host.bots.set(current.id, { ...host.withChat(current, chat), updatedAt: now })
+    await host.persistBot(current.id)
     return chat
   }
 

@@ -139,6 +139,8 @@ import com.anzhiyu.yuyucode.kit.client.uploadBotAvatar
 import com.anzhiyu.yuyucode.kit.client.deleteTask as rpcDeleteTask
 import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.kit.client.hostSettings
+import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent as rpcInstallAndRegisterAgent
+import com.anzhiyu.yuyucode.kit.client.retryFailed as rpcRetryFailed
 import com.anzhiyu.yuyucode.kit.client.issue
 import com.anzhiyu.yuyucode.kit.client.kettuCommands
 import com.anzhiyu.yuyucode.kit.client.moveProject as rpcMoveProject
@@ -157,6 +159,7 @@ import com.anzhiyu.yuyucode.kit.model.browserTabs
 import com.anzhiyu.yuyucode.kit.client.readBotAvatar
 import com.anzhiyu.yuyucode.kit.client.restartToUpdate
 import com.anzhiyu.yuyucode.kit.client.retryPendingBotRequest
+import com.anzhiyu.yuyucode.kit.client.runNow
 import com.anzhiyu.yuyucode.kit.client.sendBotMain
 import com.anzhiyu.yuyucode.kit.client.sessionOutputs
 import com.anzhiyu.yuyucode.kit.client.setBotOrder
@@ -213,6 +216,7 @@ import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
 import com.anzhiyu.yuyucode.kit.model.BotPairingCode
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.interruptedRoutineId
 import com.anzhiyu.yuyucode.kit.model.BotSendMainResult
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
@@ -1391,6 +1395,28 @@ class HostModel(
             remote?.computerRenamed(taken) ?: _state.update { it.copy(name = taken) }
         }
         return ComputerRename.Computer
+    }
+
+    /**
+     * Installs an agent and registers its default agent on [scope] so leaving the screen only
+     * cancels waiting for the outcome, not the post-install check, registration, or host refresh.
+     */
+    suspend fun installAndRegisterAgent(status: AgentStatus, method: String? = null) {
+        scope.async {
+            client.rpcInstallAndRegisterAgent(status, method)
+            refreshAll()
+        }.await()
+    }
+
+    /**
+     * Retries a failed agent install, update, or start on [scope] so leaving the screen does not
+     * drop post-install registration or the host refresh once the retry finishes.
+     */
+    suspend fun retryFailedAgent(status: AgentStatus) {
+        scope.async {
+            client.rpcRetryFailed(status)
+            refreshAll()
+        }.await()
     }
 
     /** Adopts a custom phone name into the device-local `chosenDeviceName` if still unset. */
@@ -4978,6 +5004,11 @@ class HostModel(
         if (!retryingBotRequests.add(requestId)) return
         scope.launch {
             runCatching {
+                val routineId = _state.value.botRequests.firstOrNull { it.id == requestId }?.interruptedRoutineId
+                if (routineId != null) {
+                    client.runNow(routineId)
+                    return@runCatching
+                }
                 val updated = client.retryPendingBotRequest(requestId)
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()

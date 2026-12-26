@@ -178,7 +178,7 @@ struct RoutinePage: View {
 
   private func next(_ routine: Routine, now: Date) -> Text {
     switch routine.state {
-    case .off: return Text("Off")
+    case .off: return Text("Off (routine)", tableName: "Yuyu")
     case .done: return Text("Done")
     case .paused:
       if let pause = routine.pause, pause.usedPercent != nil,
@@ -207,7 +207,7 @@ struct RoutinePage: View {
     var parts: [String] = []
     let count = { (tone: RunTone) in tones.count { $0 == tone } }
     if count(.finished) > 0 { parts.append(String(localized: "\(count(.finished)) succeeded")) }
-    if count(.failed) > 0 { parts.append(String(localized: "\(count(.failed)) failed")) }
+    if count(.failed) > 0 { parts.append(String(localized: "\(count(.failed)) failed (routine)", table: "Yuyu")) }
     if count(.skipped) > 0 { parts.append(String(localized: "\(count(.skipped)) skipped")) }
     if count(.waiting) > 0 { parts.append(String(localized: "\(count(.waiting)) waiting")) }
     return parts.joined(separator: " · ")
@@ -226,7 +226,8 @@ struct RoutinePage: View {
             ?? Text("Waiting for you"), tone: .fox)
       case .failed, .timedOut:
         DeskHeader(
-          run.time.map { Text("Failed \(RoutineFormat.pastLong($0, now: context.date))") } ?? Text("Failed"), tone: .bad
+          run.time.map { Text("Failed \(RoutineFormat.pastLong($0, now: context.date)) (routine)", tableName: "Yuyu") }
+            ?? Text("Failed (routine)", tableName: "Yuyu"), tone: .bad
         ) { took(run) }
       default:
         DeskHeader(Text(verbatim: run.time.map { RoutineFormat.rowWhen($0, now: context.date) } ?? "")) { took(run) }

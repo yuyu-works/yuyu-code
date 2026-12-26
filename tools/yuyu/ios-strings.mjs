@@ -208,6 +208,44 @@ export const MAC_PERMISSION_TEXT = [
 
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
+  ['Run now · %@', 'By hand · %@'],
+  ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
+  ['No runs yet. Run now tries it.', 'No runs yet. Tap “Run now” to try it.'],
+  ['When a turn or a Routine fails', 'When a turn or a routine fails'],
+  [
+    'A run finishes, or Routines pause near a plan limit',
+    'A run ended, or routines are on hold near a plan limit',
+  ],
+  [
+    'Routines run on your computers while Kettu is open there. A routine pauses when its agent is within 10% of a plan limit.',
+    'Routines run on your computers while Yuyu Code is open there. They go on hold when less than 10% of the agent’s plan limit remains and resume when it resets.',
+  ],
+  [
+    'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
+    'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+  ],
+  [
+    'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.',
+    'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+  ],
+  ['Paused · plan limit reached', 'On hold · Plan limit reached'],
+  ['Paused · near plan limit', 'On hold · Near the plan limit'],
+  ['Paused near plan limit', 'On hold near the plan limit'],
+  [
+    'Skipped %lld times · Paused near plan limit',
+    'Skipped %lld times · On hold near the plan limit',
+  ],
+  ['It is off, so nothing runs.', 'This routine is off and won’t run on schedule.'],
+  ['Routines paused', 'Routines on hold'],
+  ['Routines paused near a plan limit', 'Routines on hold near a plan limit'],
+  [
+    'Failed turns, paused routines, and reached plan limits',
+    'Failed turns, routines on hold, and reached plan limits',
+  ],
+  ['It hasn’t run yet. Run now tries it.', 'No runs yet. Tap “Run now” to try it.'],
+  ['Paused near the plan limit', 'On hold near the plan limit'],
+  ['Paused near the plan limit until %@', 'On hold until %@ · Near the plan limit'],
+  ['Run by you · %@', 'By hand · %@'],
   ['%lldh (compact)', '%lldh'],
   ['Official Relay (Pro)', 'Official Relay'],
   [
