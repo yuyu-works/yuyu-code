@@ -1229,6 +1229,35 @@ describe('what a session sends out', () => {
         expect(h.sessions.workOrigin('own')).toBe('unattended')
       })
 
+      it('trusts later reports only after retrying the same unsent user message', async () => {
+        const fresh = () => setup([record('own', { workOrigin: undefined, stillOwn: undefined })])
+        const h = await fresh()
+        const sessions = h.sessions as unknown as { connect(): Promise<unknown> }
+        vi.spyOn(sessions, 'connect').mockRejectedValueOnce(new Error('Lost the connection'))
+        await h.say('own', 'user', 'My first message')
+        await vi.waitFor(() => expect(h.sessions.summary('own').status).toBe('failed'), PATIENT)
+        await h.turn('own', () => h.sessions.retry('own'))
+        expect(h.got[0]!.text).toContain('My first message')
+        await h.turn('own', () => h.say('own', 'own_report'))
+        expect(h.sessions.workOrigin('own')).toBe('report')
+
+        const later = await failBeforeSending('sending')
+        await later.turn('own', () => later.tell('own', from('owner')))
+        await later.sessions.retry('own')
+        expect(later.sessions.summary('own').status).toBe('ready')
+        await later.turn('own', () => later.say('own', 'own_report'))
+        expect(later.sessions.workOrigin('own')).toBe('unattended')
+
+        const peer = await fresh()
+        vi.spyOn(peer.sessions.runningTurns, 'give').mockRejectedValueOnce(new Error('Offline'))
+        await peer.tell('own', from('owner'), 'From a peer')
+        await vi.waitFor(() => expect(peer.sessions.summary('own').status).toBe('ready'), PATIENT)
+        await peer.turn('own', () => peer.sessions.retry('own'))
+        expect(peer.got[0]!.text).toContain('From a peer')
+        await peer.turn('own', () => peer.say('own', 'own_report'))
+        expect(peer.sessions.workOrigin('own')).toBe('unattended')
+      })
+
       it("keeps the user's own origin on retry after a failure before dispatch", async () => {
         for (const when of ['connecting', 'sending'] as const) {
           const h = await failBeforeSending(when)

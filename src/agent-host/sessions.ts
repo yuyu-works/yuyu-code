@@ -12263,6 +12263,7 @@ export class SessionManager {
       originSaved: null,
       workOriginBefore: undefined,
       stillOwnBefore: false,
+      unsentOwnEntryId: null,
       workOriginAsked: null,
       askedBy: undefined,
       titlePrompt: null,
@@ -30980,7 +30981,9 @@ export class SessionManager {
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): Turn {
-    this.workOrigins.noteWorkOrigin(live, prompts)
+    const retriesOwn = entryId !== null && entryId === live.unsentOwnEntryId
+    live.unsentOwnEntryId = null
+    this.workOrigins.noteWorkOrigin(live, retriesOwn ? [{ own: true, source: 'user' }] : prompts)
     const account = this.deps.agents.has(live.record.agentId)
       ? (this.deps.agents.status(live.record.agentId).account ?? null)
       : null
@@ -36236,6 +36239,7 @@ export class SessionManager {
   /** A failed prompt is still the user's to retry, but cannot make earlier work theirs. */
   private noteFailedPrompt(live: Live, turn: Turn): void {
     if (turn.promptDispatched || live.stillOwnBefore || !live.record.stillOwn) return
+    live.unsentOwnEntryId = turn.entryId
     delete live.record.stillOwn
     this.workOrigins.saveOrigin(live, live.record, true, undefined)
   }
