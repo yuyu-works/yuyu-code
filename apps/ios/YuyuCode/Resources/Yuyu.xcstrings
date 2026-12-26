@@ -16553,6 +16553,346 @@
           }
         }
       }
+    },
+    "It’s unclear which sessions were imported. Check before continuing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It’s unclear which sessions were imported. Check before continuing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不知道哪些已导入，请先核对"
+          }
+        }
+      }
+    },
+    "Some sessions couldn’t be read. The list may be incomplete.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some sessions couldn’t be read. The list may be incomplete."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分会话没读出来，列表可能不全"
+          }
+        }
+      }
+    },
+    "This session wasn’t found. Refresh before importing it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This session wasn’t found. Refresh before importing it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次没找到此会话，请刷新列表后再导入。"
+          }
+        }
+      }
+    },
+    "Couldn’t read the session list.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t read the session list."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能读取会话列表，请刷新后重试。"
+          }
+        }
+      }
+    },
+    "Retry failed imports": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry failed imports"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只重试失败的会话"
+          }
+        }
+      }
+    },
+    "This session’s history is too large to import.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This session’s history is too large to import."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条会话的历史记录太大，无法导入。"
+          }
+        }
+      }
+    },
+    "Copy history is unavailable on this device. Refresh before importing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy history is unavailable on this device. Refresh before importing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备暂时无法读写副本记录，请刷新后再导入。"
+          }
+        }
+      }
+    },
+    "A copy was imported. Select this session individually to import it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A copy was imported. Select this session individually to import it again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入过副本。如需再次导入，请单独勾选此会话。"
+          }
+        }
+      }
+    },
+    "A copy may already exist. Check your session list first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A copy may already exist. Check your session list first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能已有副本，请先查看会话列表"
+          }
+        }
+      }
+    },
+    "Restore the missing working folder first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore the missing working folder first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作目录不存在，请先恢复原文件夹。"
+          }
+        }
+      }
+    },
+    "Close the session in the other tool and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close the session in the other tool and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话仍被其他工具占用，请关闭后重试。"
+          }
+        }
+      }
+    },
+    "Add an agent for this configuration folder on the computer first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add an agent for this configuration folder on the computer first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在电脑上为这个配置目录添加智能体。"
+          }
+        }
+      }
+    },
+    "The original session couldn’t be found. Refresh the list.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The original session couldn’t be found. Refresh the list."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到原会话，请刷新列表。"
+          }
+        }
+      }
+    },
+    "This session is busy. Try again later.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This session is busy. Try again later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话正忙，请稍后重试。"
+          }
+        }
+      }
+    },
+    "The agent is unavailable. Check its setup on the computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The agent is unavailable. Check its setup on the computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体不可用，请检查电脑上的安装和配置。"
+          }
+        }
+      }
+    },
+    "The session details are invalid. Refresh and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The session details are invalid. Refresh and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话信息无效，请刷新列表后重试。"
+          }
+        }
+      }
+    },
+    "The computer couldn’t import this session. Try again later.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The computer couldn’t import this session. Try again later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑导入会话时出错，请稍后重试。"
+          }
+        }
+      }
+    },
+    "%lld of %lld imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld imported"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入 %lld 条，共 %lld 条"
+          }
+        }
+      }
+    },
+    "Stopping after this batch…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stopping after this batch…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这批完成后会停止…"
+          }
+        }
+      }
+    },
+    "Stop after this batch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop after this batch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这批完成后停止"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

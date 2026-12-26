@@ -1042,6 +1042,29 @@ private var shortSessionTiming: RemoteChannel.Timing {
 }
 
 @Suite struct RemoteChannels {
+  @Test(arguments: ["sessions.importBatch", "sessions.discoverImportable"])
+  func expiresUnansweredImportRequestsWithoutDroppingTheConnection(method: String) async throws {
+    let setup = await Setup()
+    let channel = setup.channel(timing: shortSessionTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let completion = Mutex<String?>(nil)
+    let pending = Task {
+      do {
+        _ = try await channel.request(method, [:])
+        completion.withLock { $0 = "unexpected" }
+      } catch {
+        completion.withLock { $0 = (error as? HostRequestError)?.code ?? "other" }
+      }
+    }
+    try await waitFor { completion.withLock { $0 != nil } }
+    #expect(completion.withLock { $0 } == "timeout")
+    #expect(try await channel.request("echo", "live") == "live")
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+    await pending.value
+  }
+
   @Test func expiresAnUnansweredOpenWhileTheConnectionAndResyncStayLive() async throws {
     let setup = await Setup()
     await setup.host.speak(3)
