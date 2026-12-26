@@ -415,6 +415,16 @@ struct NewBotFormPolicyTests {
     await check(nil, nil, creates: 1, replies: 1)
   }
 
+  @Test func dismissedFormCannotNavigateAfterCreation() throws {
+    let source = try read("YuyuCode/Bots/NewBotPage.swift")
+    let open = try #require(source.range(of: "open: { id in"))
+    let navigate = try #require(source[open.upperBound...].range(of: "app.goBack()"))
+    let guardCode = source[open.upperBound..<navigate.lowerBound]
+    #expect(guardCode.contains("guard isVisible, app.stackPath.wrappedValue.last == .newBot("))
+    #expect(source.contains(".onDisappear { isVisible = false }"))
+    #expect(source.contains("isVisible = true"))
+  }
+
   @Test func expiredProposalAllowsCreationWithoutReply() {
     let expired = ThreadEntry(json: [
       "id": "expired", "kind": "bot_change", "action": "create",

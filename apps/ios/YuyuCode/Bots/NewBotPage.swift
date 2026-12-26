@@ -27,6 +27,7 @@ struct NewBotPage: View {
   @State private var full: NewBotFormPolicy.PendingFullGrantConfirmation?
   @State private var queuedFullGrants: [NewBotFormPolicy.PendingFullGrantConfirmation] = []
   @State private var verifiedFullGrantIds: Set<String> = []
+  @State private var isVisible = false
   @State private var creating = false
   @State private var failure: String?
   @FocusState private var naming: Bool
@@ -174,7 +175,9 @@ struct NewBotPage: View {
         }
       }
     }
+    .onDisappear { isVisible = false }
     .onAppear {
+      isVisible = true
       reconcileHome(initial: true)
       reconcileAgent()
     }
@@ -605,6 +608,8 @@ struct NewBotPage: View {
           action: action,
           create: { try await host.createBot(draft).id },
           open: { id in
+            guard isVisible, app.stackPath.wrappedValue.last == .newBot(NewBotRoute(hostId: hostId, prefill: prefill))
+            else { return }
             app.goBack()
             app.open(BotRef(hostId: host.id, botId: id))
           },
