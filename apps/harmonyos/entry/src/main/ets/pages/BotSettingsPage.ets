@@ -190,6 +190,7 @@ export struct BotSettingsPage {
   @State savingRole: boolean = false;
   @State specialtiesDraft: string = '';
   @State savingPersonal: boolean = false;
+  @State savingGrants: boolean = false;
   @State savingRouting: boolean = false;
 
   @State exporting: boolean = false;
@@ -431,7 +432,9 @@ export struct BotSettingsPage {
   }
 
   private async patchBot(changes: BotChanges): Promise<void> {
-    if (!this.online()) return;
+    const editsGrants = changes.grants !== undefined;
+    if (!this.online() || (editsGrants && this.savingGrants)) return;
+    let writingGrants = false;
     try {
       const bot = this.bot();
       if (bot === undefined) return;
@@ -498,9 +501,17 @@ export struct BotSettingsPage {
         }
         canSend = (): boolean => current() && sameTargets();
       }
+      // Grants replace the whole list. Recheck after any confirmation and wait for the saved list.
+      if (editsGrants) {
+        if (this.savingGrants) return;
+        this.savingGrants = true;
+        writingGrants = true;
+      }
       await this.store.updateBot(this.hostId, this.botId, changes, canSend);
     } catch (error) {
       this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      if (writingGrants) this.savingGrants = false;
     }
   }
 
@@ -1169,6 +1180,7 @@ export struct BotSettingsPage {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control);
         }
+        .enabled(!this.savingGrants)
         .onClick((): void => onAction());
       }
     }
@@ -2037,6 +2049,7 @@ export struct BotSettingsPage {
               .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
+              .enabled(!this.savingGrants)
               .onClick((): void => { this.addResourceOpen = true; });
           }
         }
@@ -2083,7 +2096,7 @@ export struct BotSettingsPage {
                 }
                 YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.faint });
               }
-              .enabled(this.online())
+              .enabled(this.online() && !this.savingGrants)
               .bindMenu(this.GrantLevelMenu(this.bot()!, grant));
             }
             .width('100%')
@@ -2150,7 +2163,7 @@ export struct BotSettingsPage {
                   .fontColor(this.palette.dangerStrong)
                   .backgroundColor(this.palette.dangerTint)
                   .borderRadius(8)
-                  .enabled(this.online())
+                  .enabled(this.online() && !this.savingGrants)
                   .onClick((): void => this.revokeMcpToolGrant(this.bot()!, grant.server, grant.tool));
               }
               .width('100%')
