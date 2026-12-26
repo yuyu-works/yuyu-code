@@ -175,6 +175,7 @@ import {
   type MarketSkill,
 } from '@shared/marketplace'
 import { listingIdOf } from '@shared/market-community'
+import { formatModelAndEffortLabels } from '@shared/model-choice-label'
 import {
   HANDLE,
   MARKET_WAIT_MS,
@@ -1849,6 +1850,15 @@ export class AgentHost {
         library: () => this.workflowLibrary,
         agents: () => this.workflowStepAgents(),
         selfHost: () => ({ id: os.hostname(), name: this.localHostName() }),
+        choiceNames: (pick) =>
+          formatModelAndEffortLabels({
+            ...pick,
+            options: this.agentOptions.get(pick.agentId),
+            providers: this.providers.list(),
+            includeProvider: false,
+          }),
+        translateEffort: async () =>
+          (await this.settingsCall({ kind: 'read' })).file.appearance.effortTranslated,
         owner: (id) =>
           this.artifactService.workflowAssignmentsEnabled() && this.sessions.ownerConfigTurn(id),
         recheck: () => this.tasks.recheck(),

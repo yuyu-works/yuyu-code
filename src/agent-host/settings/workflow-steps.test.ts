@@ -164,9 +164,9 @@ it('confirms a cross-workflow batch once, skips input, persists it and undoes ju
   const items = h.cards[0] ?? []
   expect(items).toHaveLength(4)
   expect(items[0]?.name).toContain('Frontend')
-  expect(items[0]?.from.text).toContain('b')
-  expect(items[0]?.to.text).toContain('high')
-  expect(items[0]?.warning).toMatch(/running/i)
+  expect(items[0]?.from.text).toContain('B')
+  expect(items[0]?.to.text).toContain('High')
+  expect(items.at(-1)?.warning).toMatch(/running/i)
   expect(items[3]?.to.text).toBe('Auto')
   expect(
     isThreadEntry({

@@ -1,4 +1,7 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
+import { formatEffortLabel, namedEffortLevel } from '@shared/effort'
+import enComposer from '@shared/locales/en/composer.json'
+import zhComposer from '@shared/locales/zh-CN/composer.json'
 import type { SettingChangeItem } from '@shared/thread'
 import {
   isStepPick,
@@ -82,6 +85,8 @@ export interface WorkflowStepsDeps {
   owner(sessionId: string): boolean
   agents(): WorkflowAgent[]
   selfHost(): { id: string; name: string }
+  choiceNames?(pick: StepPick): { model: string | null; effort: string | null }
+  translateEffort?(): Promise<boolean>
   recheck(): void
 }
 
@@ -115,19 +120,22 @@ export function assignments(input: unknown): Assignment[] {
   })
 }
 
-function checkPick(pick: StepPick, agents: WorkflowAgent[], label: string): void {
+function checkPick(pick: StepPick, agents: WorkflowAgent[], label: string, choice: string): void {
   const agent = agents.find((a) => a.id === pick.agentId)
   if (!agent || agent.missing || agent.disabled || !STEP_HARNESSES.has(agent.harness)) {
     throw new Refusal(
-      tSettings('agentSettings.workflow.unavailable', { label, agent: pick.agentId }),
+      tSettings('agentSettings.workflow.unavailable', {
+        label,
+        agent: agent?.name || pick.agentId,
+      }),
     )
   }
   if (pick.model !== null && !agent.models?.some((m) => m.value === pick.model)) {
-    throw new Refusal(tSettings('agentSettings.workflow.model', { label, model: pick.model }))
+    throw new Refusal(tSettings('agentSettings.workflow.model', { label, choice }))
   }
   const model = resolveConcretePick(pick, null, agent).model
   if (pick.effort !== null && !effortsOf(agent, model)?.includes(pick.effort)) {
-    throw new Refusal(tSettings('agentSettings.workflow.effort', { label, effort: pick.effort }))
+    throw new Refusal(tSettings('agentSettings.workflow.effort', { label, choice }))
   }
 }
 
@@ -164,17 +172,33 @@ function valueOf(pick: StepPick | null): string | null {
   return JSON.stringify({ agentId, model, effort, fast, serviceTier })
 }
 
-function cardValue(pick: StepPick | null) {
-  return {
-    value: valueOf(pick),
-    text: pick
-      ? [
-          pick.agentId,
-          pick.model ?? tSettings('agentSettings.workflow.defaultModel'),
-          pick.effort ?? tSettings('agentSettings.workflow.defaultEffort'),
-        ].join(' · ')
-      : tSettings('agentSettings.workflow.auto'),
+// Use the workflow page's short model name and the user's translated effort levels.
+function choiceText(
+  pick: StepPick | null,
+  agents: WorkflowAgent[],
+  deps: WorkflowStepsDeps,
+  translated: boolean,
+): string {
+  if (!pick) return tSettings('agentSettings.workflow.auto')
+  const agent = agents.find((a) => a.id === pick.agentId)
+  const names = deps.choiceNames?.(pick)
+  const listed = agent?.models?.find((m) => m.value === pick.model)?.name
+  const model = names?.model && names.model !== pick.model ? names.model : listed
+  let effort = tSettings('agentSettings.workflow.defaultEffort')
+  if (pick.effort !== null) {
+    const name = names?.effort?.replace(/^thinking\s*:\s*/i, '')
+    const level = namedEffortLevel(pick.effort) ?? namedEffortLevel(name)
+    const controls = (currentLocale() === 'zh-CN' ? zhComposer : enComposer).controls
+    if (level && translated) effort = controls.effortLevels[level]
+    else if (name && name !== pick.effort) effort = name
+    else if (/^default$/i.test(pick.effort)) effort = controls.effortDefault
+    else effort = formatEffortLabel(pick.effort) ?? pick.effort
   }
+  return [
+    agent?.name || pick.agentId,
+    model?.split('/').at(-1) || pick.model || tSettings('agentSettings.workflow.defaultModel'),
+    effort,
+  ].join(' · ')
 }
 
 function writePin(entry: WorkflowEntry, id: string, pick: StepPick | null): void {
@@ -188,6 +212,7 @@ function changePin(
   pick: StepPick | null,
   agents: WorkflowAgent[],
   self: { id: string; name: string },
+  choice: string,
 ) {
   const { id } = step
   const label = `${entry.id}/${id}`
@@ -197,7 +222,7 @@ function changePin(
   }
   const old = entry.pins[id]
   if (pick) {
-    checkPick(pick, agents, label)
+    checkPick(pick, agents, label, choice)
   } else if (old?.permissionMode || old?.host !== undefined || old?.project !== undefined) {
     throw new Refusal(tSettings('agentSettings.workflow.override', { label }))
   }
@@ -208,7 +233,9 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
   const library = deps.library()
   const ids = [...new Set(changes.map((c) => c.workflowId))]
   const entries = await Promise.all(ids.map(async (id) => (await library.read(id)).entry))
+  const translated = currentLocale() !== 'en' && ((await deps.translateEffort?.()) ?? true)
   const agents = deps.agents()
+  const text = (pick: StepPick | null) => choiceText(pick, agents, deps, translated)
   const items: SettingChangeItem[] = []
   const skipped: string[] = []
   for (const entry of entries) {
@@ -227,19 +254,24 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
         continue
       }
       const before = entry.pins[stepId] ?? null
-      changePin(entry, step, pick, agents, deps.selfHost())
+      const choice = text(pick)
+      changePin(entry, step, pick, agents, deps.selfHost(), choice)
       const after = entry.pins[stepId] ?? null
       const fromHash = pinHash(before)
       const toHash = pinHash(after)
       if (fromHash === toHash) continue
       changed.add(stepId)
+      const name = stepName(workflow, stepId, currentLocale())
+      const duplicate = workflow.steps.some(
+        (s) => s.id !== stepId && stepName(workflow, s.id, currentLocale()) === name,
+      )
       items.push({
         id: `workflow-step:${label}`,
         workflowStep: { workflowId, stepId, hash: entry.hash, fromHash, toHash },
         place: workflowText(workflow, currentLocale()).name,
-        name: `${stepName(workflow, stepId, currentLocale())} (${label})`,
-        from: cardValue(before),
-        to: cardValue(after),
+        name: duplicate ? `${name} (${label})` : name,
+        from: { value: valueOf(before), text: text(before) },
+        to: { value: valueOf(after), text: choice },
         section: 'workflows',
         item: null,
         row: 'workflow-auto',
@@ -247,7 +279,8 @@ export async function previewSteps(deps: WorkflowStepsDeps, changes: Assignment[
     }
     checkReviews(entry, changed)
   }
-  if (items[0]) items[0].warning = tSettings('agentSettings.workflow.running')
+  const last = items.at(-1)
+  if (last) last.warning = tSettings('agentSettings.workflow.running')
   return { items, skipped }
 }
 
@@ -267,7 +300,7 @@ export async function applySteps(
     if ((pick !== null && !isStepPick(pick)) || valueOf(pick) !== after.value) {
       throw new Refusal('Invalid workflow pin.')
     }
-    return { id, step, hash: meta.hash, beforeHash, pick }
+    return { id, step, hash: meta.hash, beforeHash, pick, choice: after.text }
   })
   await deps.library().editPins([...new Set(rows.map((row) => row.id))], (entries) => {
     if (authorize !== 'undo') authorize()
@@ -292,7 +325,7 @@ export async function applySteps(
         }
         if (!usableWorkflow(entry))
           throw new Refusal(tSettings('agentSettings.workflow.invalid', { label }))
-        changePin(entry, step, row.pick, agents, deps.selfHost())
+        changePin(entry, step, row.pick, agents, deps.selfHost(), row.choice)
         changed.add(row.step)
       }
       if (authorize !== 'undo') checkReviews(entry, changed)
