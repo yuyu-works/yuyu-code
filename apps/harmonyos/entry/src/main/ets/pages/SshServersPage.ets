@@ -52,6 +52,7 @@ import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import {
+  sshImportText,
   sshProbeErrorBadgeText,
   sshProbeFailedDetailText,
   sshProbeGitOnlyBadgeText,
@@ -64,6 +65,8 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
+import { SshConfigImportSheet } from '../components/SshConfigImportSheet';
+import { SshConfigImport } from '../state/SshConfigImport';
 import { Scrim } from '../components/Scrim';
 
 type SshTierFilter = 'all' | 'standard' | 'production';
@@ -78,7 +81,7 @@ export struct SshServersPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
 
   @ObjectLink @Watch('syncOnline') store: AppStore;
-  @Prop hostId: string;
+  @Prop @Watch('changeHost') hostId: string;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -96,6 +99,9 @@ export struct SshServersPage {
   @State leases: SshAccessLease[] = [];
   @State forwards: SshPortForward[] = [];
   @State tierFilter: SshTierFilter = 'all';
+
+  @State importer: SshConfigImport = new SshConfigImport();
+  @State importOpen: boolean = false;
 
   // Server editor state
   @State editingServerId: string = '';
@@ -145,6 +151,9 @@ export struct SshServersPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.wasOnline = false;
+    this.loadSeq++;
+    this.importer.disconnect();
     if (this.unsubConn !== null) {
       this.unsubConn();
       this.unsubConn = null;
@@ -164,14 +173,26 @@ export struct SshServersPage {
     return this.store.isHostConnected(this.hostId);
   }
 
+  private changeHost(): void {
+    this.importer.disconnect();
+    this.loadSeq++;
+    this.loading = false;
+    this.importer = new SshConfigImport();
+    this.importOpen = false;
+    this.vault = null;
+    this.wasOnline = false;
+    this.syncOnline();
+  }
+
   syncOnline(): void {
     if (!this.alive) return;
     const online = this.isOnline();
     if (online && !this.wasOnline) {
       this.wasOnline = true;
       void this.reloadAll();
-    } else if (!online) {
+    } else if (!online && this.wasOnline) {
       this.wasOnline = false;
+      this.importer.disconnect();
       if (this.loading) {
         this.loadSeq++;
         this.loading = false;
@@ -232,16 +253,34 @@ export struct SshServersPage {
         this.vault = snap;
         this.leases = ls;
         this.forwards = fwds;
+        void this.importer.load(r, snap).then((done: boolean) => {
+          if (seq === this.loadSeq && done) this.importOpen = false;
+        });
       }
     } catch (err) {
       if (seq === this.loadSeq) {
         this.loadFailure = classifyHostLoadFailure(err);
+        if (this.importOpen) this.importer.phase = 'refreshFailed';
       }
     } finally {
       if (seq === this.loadSeq) {
         this.loading = false;
       }
     }
+  }
+
+  @Builder
+  private ImportSheet() {
+    SshConfigImportSheet({
+      model: this.importer, rpc: this.rpc(), palette: this.palette,
+      lang: this.lang, textScaleIndex: this.textScaleIndex,
+      onVault: (snapshot: SshVaultFullSnapshot): void => {
+        this.vault = snapshot;
+        this.loadFailure = null;
+        this.tierFilter = 'all';
+      },
+      onClose: (): void => { this.importOpen = false; },
+    })
   }
 
   private openAddServer(): void {
@@ -950,6 +989,20 @@ export struct SshServersPage {
                   }, (f: string) => f)
               }
               .width('100%')
+
+              if (this.importer.available && this.loadFailure?.kind !== 'older') {
+                Button(sshImportText(this.lang).title)
+                  .width('100%').height(40).borderRadius(12)
+                  .fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.primaryInk)
+                  .backgroundColor(this.palette.primaryBg).enabled(!this.loading)
+                  .onClick(() => {
+                    this.importOpen = true;
+                    const phase = this.importer.phase;
+                    if (phase === 'idle' || phase === 'ready' || phase === 'failed') {
+                      void this.importer.load(this.rpc());
+                    }
+                  })
+              }
 
               // Servers list
               Column({ space: 6 }) {
@@ -1730,6 +1783,13 @@ export struct SshServersPage {
       .height('100%')
       .backgroundColor(this.palette.desk)
 
+      Column().width(0).height(0).bindSheet($$this.importOpen, this.ImportSheet, {
+        height: SheetSize.LARGE,
+        dragBar: true,
+        backgroundColor: this.palette.card,
+        onWillDisappear: (): void => { void this.importer.dismiss(); },
+        showClose: false,
+      })
       Column().width(0).height(0).bindSheet($$this.verifySheetOpen, this.VerifyHostKeysSheet, {
         height: SheetSize.LARGE,
         dragBar: true,

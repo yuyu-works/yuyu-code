@@ -509,6 +509,9 @@ function BotChangeCard({
             </span>
           ))}
           {gone.map((item) => {
+            const retained = after.ownTools?.some(
+              (other) => other.kind === item.kind && other.id === item.id,
+            )
             const kept =
               item.kind === 'skill'
                 ? findBotTool(item, library.skills)
@@ -516,7 +519,7 @@ function BotChangeCard({
             return (
               <span key={`-${botToolKey(item)}`}>
                 <del>{toolLine(item, added)}</del>
-                {mayUninstallBotTool(item, { kept }) && (
+                {!retained && mayUninstallBotTool(item, { kept }) && (
                   <span className="text-tertiary">{t('bots:tools.card.uninstallNote')}</span>
                 )}
               </span>

@@ -33,8 +33,13 @@ import type {
   RecordedSpan,
   RichAgentStatus,
 } from '@yuyu/kit';
+import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
+import { storageDestination } from '../state/HostStorageProtocol';
+import { hostStorageStrings } from '../yuyu/HostStorageStrings';
 import type { LiveProject } from '../state/LiveSessions';
+import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
+import { roleText } from '../yuyu/YuyuRoleText';
 import {
   emptyRelaySnapshot,
   RELAY_REGION_STATE_KEY,
@@ -70,10 +75,14 @@ import { RemoteAccessPage } from './RemoteAccessPage';
 
 export type HostManageDestination =
   | 'general'
+  | 'files'
   | 'agents'
   | 'harnesses'
+  | 'roles'
   | 'memory'
   | 'computerUse'
+  | 'storage'
+  | 'importSessions'
   | 'diagnostics'
   | 'report'
   | 'sharing'
@@ -96,7 +105,7 @@ export struct HostViewPage {
   @StorageLink(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('probeFiles') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -104,6 +113,9 @@ export struct HostViewPage {
   onNavigate: (dest: HostManageDestination, recordedSpan?: RecordedSpan) => void = () => {};
   onOpenAgent: (agentId: string) => void = () => {};
 
+  @Prop @Watch('probeRoles') roleConnection: number = -1;
+  @State rolesAvailable: boolean = false;
+  private roleProbe: number = 0;
   @State showRenameSheet: boolean = false;
   @State renameDraft: string = '';
   @State renameSaving: boolean = false;
@@ -115,7 +127,30 @@ export struct HostViewPage {
   @State projectQuery: string = '';
   @State activeSubPage: '' | 'providers' | 'ssh' | 'sync' | 'remoteAccess' = '';
 
+  @State showFiles: boolean = true;
+  private filesProbe: number = 0;
+
+  probeRoles(): void {
+    const probe = ++this.roleProbe;
+    if (this.roleConnection < 0) return;
+    void new RolesProtocol(this.store, this.hostId).editable().then((): void => {
+      if (probe === this.roleProbe) this.rolesAvailable = true;
+    }).catch((error: Error): void => {
+      if (probe === this.roleProbe) this.rolesAvailable = !rolesUnsupported(error);
+    });
+  }
+
+  private probeFiles(): void {
+    const probe = ++this.filesProbe;
+    this.showFiles = true;
+    void this.store.probeHostFiles(this.hostId).then((supported: boolean): void => {
+      if (probe === this.filesProbe) this.showFiles = supported;
+    });
+  }
+
   aboutToAppear(): void {
+    this.probeRoles();
+    this.probeFiles();
     void this.store.loadHostAdminCore(this.hostId);
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.startWatchingHostLoad(this.hostId);
@@ -123,6 +158,8 @@ export struct HostViewPage {
   }
 
   aboutToDisappear(): void {
+    this.roleProbe++;
+    this.filesProbe++;
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.stopWatchingHostLoad(this.hostId);
     }
@@ -298,11 +335,29 @@ export struct HostViewPage {
     .onClick((): void => { this.activeSubPage = sub; });
   }
 
+  private storageEntry(): HostManageDestination | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const details = this.store.hostDetailsByHost?.[this.hostId];
+    return details === undefined ? undefined : storageDestination(details);
+  }
+
   @Builder
-  private ManageRow(icon: string, label: string, dest: HostManageDestination, badge: string = '', tint: string = '') {
+  private StorageEntry() {
+    if (this.storageEntry() === 'storage') {
+      this.ManageRow('database', (): string => hostStorageStrings(this.strings.language).storage, 'storage');
+      Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+    } else if (this.storageEntry() === 'importSessions') {
+      this.ManageRow('download', (): string => hostStorageStrings(this.strings.language).imports, 'importSessions');
+      Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+    }
+  }
+
+  @Builder
+  private ManageRow(icon: string, label: string | (() => string), dest: HostManageDestination, badge: string = '', tint: string = '') {
     Row({ space: 12 }) {
       YuyuIcon({ icon, iconSize: 18, tint: tint.length > 0 ? tint : this.palette.ink2 });
-      Text(label)
+      Text(dest === 'roles' ? roleText(this.strings.language).roles : (typeof label === 'string' ? label : label()))
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .layoutWeight(1);
@@ -942,14 +997,23 @@ export struct HostViewPage {
                 .padding({ left: 4 });
 
               Column() {
+                if (this.showFiles) {
+                  this.ManageRow('folder', (): string => hostFilesCopy(this.strings.language).hostManageFiles, 'files');
+                  Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                }
                 this.ManageRow('sliders', hostAdminStrings(this.strings.language).hostManageGeneral, 'general');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('sparkles', hostAdminStrings(this.strings.language).hostManageAgents, 'agents');
+                if (this.rolesAvailable) {
+                  Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                  this.ManageRow('user', '', 'roles');
+                }
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('wrench', hostAdminStrings(this.strings.language).hostManageHarnesses, 'harnesses');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('computer', hostAdminStrings(this.strings.language).hostManageComputerUse, 'computerUse');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                this.StorageEntry();
                 this.ManageRow('bell', hostAdminStrings(this.strings.language).hostManageNotifications, 'notifications');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('globe', hostAdminStrings(this.strings.language).hostManageSharing, 'sharing');

@@ -926,7 +926,6 @@ function HotCachePill({ cache }: { cache: PromptCache }) {
   if (!minutes) return null
   return (
     <span className="kettu-imp__pill kettu-imp__pill--cache">
-      <span className="kettu-imp__cache-dot" aria-hidden />
       {t('import.hotCacheShort', { count: minutes })}
     </span>
   )
@@ -950,9 +949,8 @@ function PreviewCacheStatus({
   }
   if (minutes) {
     return (
-      <span className="kettu-imp__fact-mode">
-        <span className="kettu-imp__cache-dot" aria-hidden />
-        <span>{t('import.modeNativeHotCache', { count: minutes })}</span>
+      <span className="kettu-imp__pill kettu-imp__pill--cache">
+        {t('import.modeNativeHotCache', { count: minutes })}
       </span>
     )
   }
