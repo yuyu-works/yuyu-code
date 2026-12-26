@@ -126,7 +126,7 @@ export function parseMobileDeviceAllowed(raw: unknown): string[] {
 }
 
 export function parseMobileDeviceScreen(raw: unknown): MobileDeviceScreen | null {
-  const o = obj(raw);
+  const o = obj(obj(raw)?.screen ?? raw);
   if (o === undefined) return null;
   const width = Math.round(num(o.width));
   const height = Math.round(num(o.height));

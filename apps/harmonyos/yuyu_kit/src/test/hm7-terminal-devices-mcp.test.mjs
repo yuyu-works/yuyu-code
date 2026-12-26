@@ -603,3 +603,98 @@ test('an MCP server whose saved keys wait to be confirmed is told from one that 
   assert.equal(summary.attentionCounts.mcpKeys, 1);
   assert.equal(summary.attentionCounts.mcpError, 1);
 });
+
+const avcDescription = [1, 100, 0, 31, 255, 225, 0, 2, 103, 66, 1, 0, 2, 104, 206];
+const keyPicture = [0, 0, 0, 2, 101, 136];
+const deltaPicture = [0, 0, 0, 2, 65, 154];
+const portrait = { width: 540, height: 960, orientation: 'portrait', codec: 'avc1.64001f' };
+
+async function preview() {
+  const { MobileDevicePreview } = await import('../main/ets/index.ts');
+  const sent = [], done = [], shown = [], resets = [];
+  const port = {
+    configure(screen, codec, sets) { sent.push([codec, ...sets.slice(0, 5)]); return true; },
+    submit(key, data) { sent.push([key, ...data]); return true; },
+    reset() { resets.push('closed'); },
+    done(seq) { done.push(seq); },
+    shown(frame) { shown.push(frame.seq); },
+    lost(reason) { resets.push(reason); },
+  };
+  const stream = new MobileDevicePreview(port);
+  function frame(seq, kind, data) {
+    const event = parseMobileDeviceWireEvent('device.frame', {
+      deviceId: 'sim', seq, kind, data: Buffer.from(data).toString('base64'),
+    });
+    return stream.frame(event.seq, event.frameKind, new Uint8Array(Buffer.from(event.frameData, 'base64')));
+  }
+  return { stream, frame, sent, done, shown, resets };
+}
+
+test('device replay waits for screen and cumulatively acknowledges only completed pictures', async () => {
+  const { stream, frame, sent, done, shown } = await preview();
+  frame(1, 'description', avcDescription);
+  assert.equal(frame(2, 'seed', [255, 216, 255, 217]), true);
+  frame(3, 'delta', deltaPicture);
+  frame(4, 'key', keyPicture);
+  frame(5, 'delta', deltaPicture);
+  stream.screen(portrait);
+  frame(6, 'delta', deltaPicture);
+  frame(7, 'seed', [255, 216, 255, 217]);
+  assert.deepEqual(sent, [['avc',0,0,0,1,103], [true,0,0,0,1,101,136],
+    [false,0,0,0,1,65,154], [false,0,0,0,1,65,154]]);
+  assert.equal(done.at(-1), 3);
+  stream.completed(1);
+  assert.equal(done.at(-1), 4);
+  stream.completed(2);
+  assert.deepEqual(shown, [4,5,6]);
+  assert.equal(done.at(-1), 7);
+  assert.equal(frame(8, 'seed', [255, 216, 255, 217]), false);
+});
+
+test('rotation, invalid NALs and decoder loss all require a fresh key', async () => {
+  const { stream, frame, sent, shown, resets } = await preview();
+  stream.screen(portrait);
+  frame(1, 'description', avcDescription);
+  frame(2, 'key', keyPicture);
+  stream.screen({ ...portrait, width: 960, height: 540, orientation: 'landscape_left' });
+  stream.completed(1);
+  frame(3, 'delta', deltaPicture);
+  frame(4, 'key', [0,0,0,7,101]);
+  frame(5, 'delta', deltaPicture);
+  assert.deepEqual(shown, []);
+  assert.equal(sent.filter(([key]) => typeof key === 'boolean').length, 1);
+  frame(6, 'key', keyPicture);
+  stream.fail();
+  frame(7, 'delta', deltaPicture);
+  frame(8, 'key', keyPicture);
+  stream.completed(1);
+  assert.deepEqual(shown, [8]);
+  assert.ok(resets.includes('lost'));
+  stream.screen({ ...portrait, width: 9000 });
+  assert.equal(resets.at(-1), 'unsupported');
+});
+
+test('device HEVC uses VPS/SPS/PPS and rejects a mislabeled AVC picture', async () => {
+  const { stream, frame, sent } = await preview();
+  stream.screen({ ...portrait, codec: 'hvc1.1.6.L153.B0' });
+  frame(1, 'description', [1,...Array(20).fill(0),255,3,...[32,33,34].flatMap(n => [n,0,1,0,2,n*2,1])]);
+  frame(2, 'key', [0,0,0,3,38,1,12]);
+  frame(3, 'key', keyPicture);
+  assert.deepEqual(sent, [['hevc',0,0,0,1,64], [true,0,0,0,1,38,1,12]]);
+});
+
+test('watch returns the screen inside its response envelope', async () => {
+  const { parseMobileDeviceScreen } = await import('../../../entry/src/main/ets/state/MobileDeviceProtocol.ts');
+  assert.deepEqual(parseMobileDeviceScreen({ screen: portrait }), portrait);
+});
+
+test('device replay acknowledges delivered sequence numbers across gaps', async () => {
+  const { stream, frame, done } = await preview();
+  stream.screen(portrait);
+  frame(1, 'description', avcDescription);
+  frame(17, 'key', keyPicture);
+  frame(19, 'delta', deltaPicture);
+  assert.deepEqual(done, [1]);
+  stream.completed(1);
+  assert.deepEqual(done, [1, 17]);
+});
