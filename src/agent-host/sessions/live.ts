@@ -732,6 +732,8 @@ export interface Live {
   routineUserTakenOver: boolean
   /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
   botTurn: boolean
+  /** The ceiling for each attempt, independent of the mode the owner picks for later. */
+  botTurnMode?: { optionId: string; mode: string }
   /** Someone outside's turn, or the background work it left: what it runs at, and what to put back. */
   outsideTurn: OutsideTurn | null
   /** A session another session's agent or a workflow started: what its mode is held to. */
@@ -814,7 +816,15 @@ export interface Live {
   sendNextInterSession: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession: QueuedPrompt[]
-  /** Micro-batch timer coalescing simultaneous inter-session reports into one delivery. */
+  /** Consecutive refusals to take the mode of this queued message. */
+  botModeRetry?: { id: string; failures: number }
+  /** A user's prompt must let this choice settle before restoring its own mode. */
+  preparingBotMode?: {
+    item: QueuedPrompt
+    plan: { optionId: string; mode: string }
+    ready: Promise<void>
+  }
+  /** Coalesces simultaneous reports or retries a Bot message once its delay expires. */
   interSessionTimer: ReturnType<typeof setTimeout> | null
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */
   deliveringInterSession: boolean
