@@ -4546,14 +4546,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   /** Stars Kettu via a connected host's GitHub CLI when available; returns true if starred inline. */
-  async starViaHost(): Promise<boolean> {
-    const hostId = this.starHostId();
+  async starViaHost(target?: string, current?: () => boolean): Promise<boolean> {
+    const hostId = target ?? this.starHostId();
+    if (current && !current()) return false;
     if (hostId === null || this.starBusy) return false;
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return false;
     this.starBusy = true;
     try {
-      const update = await client.call(client.wire.starAdd());
+      const update = await client.call(client.wire.starAdd(), undefined, current, current ? 'noReplay' : undefined);
+      if (current && !current()) return false;
       if (update.starState !== undefined) {
         this.applyStarState(hostId, update.starState);
         if (update.starState.starred) {
@@ -4569,19 +4571,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  markStarOpened(): void {
+  markStarOpened(current?: () => boolean): void {
     this.starOpenedPersistent = true;
     this.saveStarRecord();
     for (let i = 0; i < this.hosts.length; i++) {
       const h = this.hosts[i];
       const client = this.clients.get(h.id);
       if (client !== undefined && this.hostOnline(h.id)) {
-        void client.call(client.wire.starOpened()).catch((): void => {});
+        void client.call(client.wire.starOpened(), undefined, current, current ? 'noReplay' : undefined).catch((): void => {});
       }
     }
   }
 
-  dismissStarPrompt(): void {
+  dismissStarPrompt(current?: () => boolean): void {
     this.starDismissed = true;
     this.starDismissedPersistent = true;
     this.saveStarRecord();
@@ -4589,7 +4591,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const h = this.hosts[i];
       const client = this.clients.get(h.id);
       if (client !== undefined && this.hostOnline(h.id)) {
-        void client.call(client.wire.starDismiss()).catch((): void => {});
+        void client.call(client.wire.starDismiss(), undefined, current, current ? 'noReplay' : undefined).catch((): void => {});
       }
     }
   }

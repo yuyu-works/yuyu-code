@@ -1,6 +1,7 @@
 import { notificationManager } from '@kit.NotificationKit';
 import { initialAccountState } from '@yuyu/kit';
 import type { AccountViewState } from '@yuyu/kit';
+import { DeviceNameDialog } from '../../components/DeviceNameDialog';
 import { ACCOUNT_STATE_KEY, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import {
@@ -10,9 +11,10 @@ import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from 
 import { emptyNotificationSnapshot, NOTIFICATION_STATE_KEY, NotificationSnapshot } from '../../state/NotificationController';
 import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
-import type { YouTarget } from './YuyuYouModel';
+import { YouActions } from './YuyuYouActions';
+import { canManageDevices, youConnections, youProfile, youStarAllowed } from './YuyuYouModel';
+import type { YouDestination, YouTarget } from './YuyuYouModel';
 import { YuyuYouPage } from './YuyuYouPage';
-import type { YouAccountAction } from './YuyuYouPage';
 
 @Component
 export struct YuyuYouRoute {
@@ -27,16 +29,15 @@ export struct YuyuYouRoute {
   @StorageProp(INSTANCE_STATE_KEY) @Watch('sync') instance: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageProp(NOTIFICATION_STATE_KEY) @Watch('permissionChanged') notifications: NotificationSnapshot = emptyNotificationSnapshot();
   onBack: () => void = () => {};
-  onOpen: (target: YouTarget) => void = () => {};
-  onAccount: (action: YouAccountAction) => void = () => {};
-  onStar: (hostId: string) => void = () => {};
-  onDismissStar: () => void = () => {};
+  onOpen: (target: YouDestination) => void = () => {};
 
+  @State private editingName: boolean = false;
+  private actions: YouActions = new YouActions();
   @State private storageBytes: number = -1;
   @State private storageFailed: boolean = false;
   @State private access: 'unknown' | 'on' | 'off' | 'failed' | 'unsupported' = 'unknown';
   private stopConnections?: () => void;
-  private targetKey: string = '';
+  @State private targetKey: string = '';
   private attempt: number = 0;
   private permissionRevision: number = 0;
 
@@ -48,6 +49,7 @@ export struct YuyuYouRoute {
   aboutToDisappear(): void {
     this.stopConnections?.();
     this.stopConnections = undefined;
+    this.editingName = false;
     this.attempt++;
     this.targetKey = '';
   }
@@ -64,7 +66,11 @@ export struct YuyuYouRoute {
 
   private refresh(): void {
     if (!this.stopConnections) return;
-    this.targetKey = this.target();
+    if (this.targetKey !== this.target()) {
+      this.editingName = false;
+      this.actions = new YouActions();
+      this.targetKey = this.target();
+    }
     const attempt = ++this.attempt;
     this.storageBytes = -1;
     this.storageFailed = false;
@@ -112,13 +118,64 @@ export struct YuyuYouRoute {
     }
   }
 
+  private active(): boolean {
+    return this.stopConnections !== undefined && this.targetKey === this.target();
+  }
+
+  private guard(): () => boolean {
+    const actions = this.actions;
+    return (): boolean => this.active() && this.actions === actions;
+  }
+
+  private open(target: YouTarget): void {
+    if (!this.active()) return;
+    if (target === 'name') this.editingName = true;
+    else this.onOpen(target);
+  }
+
+  private nameGuard(): () => boolean {
+    const active = this.guard();
+    return (): boolean => this.editingName && active();
+  }
+
+  private manage(): void {
+    const active = this.guard();
+    this.actions.manage(this.store, this.getUIContext().getHostContext(), this.strings.language, (): boolean =>
+      active() && canManageDevices(this.account, this.instance.activeId, this.instance.policy));
+  }
+
+  private star(hostId?: string): void {
+    const policy = this.instance.policy;
+    if (!youStarAllowed(policy, this.store.shouldShowStarPrompt()) ||
+      youProfile(this.account, this.instance.activeId, this.instance.activeInstance.name, policy,
+        this.strings.language).state === 'reading') return;
+    const active = this.guard();
+    if (hostId === undefined) {
+      this.actions.dismiss(this.store, this.strings.language, active);
+      return;
+    }
+    const via = youConnections(this.store.hosts, this.store.starStateByHost, this.store.selectedHostId);
+    if (via.via !== hostId) return;
+    const current = (): boolean => active() && youStarAllowed(this.instance.policy, true) &&
+      (!hostId || (this.store.hostOnline(hostId) && this.store.starStateByHost[hostId]?.ghAccount === via.account));
+    this.actions.star(this.store, this.getUIContext().getHostContext(), this.strings, hostId, current);
+  }
+
   build() {
-    YuyuYouPage({
-      store: this.store, palette: this.palette, strings: this.strings, isDark: this.isDark, selected: this.selected,
-      topInset: this.topInset, bottomInset: this.bottomInset, storageBytes: this.storageBytes,
-      storageFailed: this.storageFailed, notificationAccess: this.access,
-      onRefresh: (): void => this.refresh(), onBack: this.onBack, onOpen: this.onOpen, onAccount: this.onAccount,
-      onStar: this.onStar, onDismissStar: this.onDismissStar,
-    });
+    Stack() {
+      YuyuYouPage({
+        store: this.store, palette: this.palette, strings: this.strings, isDark: this.isDark, selected: this.selected,
+        topInset: this.topInset, bottomInset: this.bottomInset, storageBytes: this.storageBytes,
+        storageFailed: this.storageFailed, notificationAccess: this.access, actionKey: this.targetKey,
+        onRefresh: (): void => this.refresh(), onBack: this.onBack, onOpen: (target: YouTarget): void => this.open(target),
+        onAccount: (): void => this.open('account'), onManageDevices: (): void => this.manage(),
+        onStar: (id: string): void => this.star(id), onDismissStar: (): void => this.star(),
+      });
+      if (this.editingName) {
+        DeviceNameDialog({ store: this.store, palette: this.palette, strings: this.strings, current: this.nameGuard(),
+          onClose: (): void => { this.editingName = false; },
+          onSaved: (): void => this.store.showToast(this.strings.deviceNameUpdated) });
+      }
+    }.width('100%').height('100%');
   }
 }
