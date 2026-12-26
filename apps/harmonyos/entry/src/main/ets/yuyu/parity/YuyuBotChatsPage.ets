@@ -257,17 +257,24 @@ export struct YuyuBotChatsPage {
     if (this.view.tabs.length > 0) {
       Row() {
         ForEach(this.view.tabs, (item: BotTabCount) => {
-          Text(this.tabName(item.tab) + (item.count === undefined ? '' : ' ' + item.count))
-            .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.view.tab === item.tab ? this.palette.ink : this.palette.ink2)
-            .fontWeight(this.view.tab === item.tab ? FontWeight.Medium : FontWeight.Regular)
-            .textAlign(TextAlign.Center).layoutWeight(1).constraintSize({ minHeight: 32 })
-            .padding(4).borderRadius(10).backgroundColor(this.view.tab === item.tab ? this.palette.card : Color.Transparent)
+          Row({ space: 5 }) {
+            Text(this.tabName(item.tab)).fontSize(scaledFont(14, this.textSizeIndex))
+              .fontColor(this.view.tab === item.tab ? this.palette.ink : this.palette.ink2)
+              .fontWeight(this.view.tab === item.tab ? FontWeight.Medium : FontWeight.Regular)
+              .textAlign(TextAlign.Center).flexShrink(1);
+            if (item.count !== undefined) {
+              Text(String(item.count)).fontSize(scaledFont(14, this.textSizeIndex))
+                .fontColor(this.palette.ink3).fontWeight(FontWeight.Regular);
+            }
+          }.justifyContent(FlexAlign.Center).layoutWeight(1).constraintSize({ minHeight: 32 })
+            .padding(4).borderRadius(10).backgroundColor(this.view.tab === item.tab ? this.palette.raised : Color.Transparent)
+            .accessibilityText(this.tabName(item.tab) + (item.count === undefined ? '' : ' ' + item.count))
             .accessibilitySelected(this.view.tab === item.tab).accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => {
               if (this.view.tab !== item.tab) this.switchTab(item.tab);
             });
         }, (item: BotTabCount): string => JSON.stringify([item.tab, item.count]))
-      }.backgroundColor(this.palette.track).padding(2).width('100%').borderRadius(12).margin({ bottom: 10 });
+      }.backgroundColor(this.palette.selected).padding(2).width('100%').borderRadius(12).margin({ bottom: 10 });
     }
   }
 

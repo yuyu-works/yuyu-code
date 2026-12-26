@@ -304,6 +304,12 @@ test('chat list builds empty and full in both languages, opens, selects, archive
     press(page, 'Old');
     press(page, zh ? '对话 3' : 'Chats 3');
     assert.match(textOn(page), /Primary.*Other.*Ops/);
+    const tabs = textNodes(page);
+    const count = tabs[tabs.findIndex(node => node.text === (zh ? '对话' : 'Chats')) + 1];
+    assert.equal(count.text, '3');
+    assert.equal(count.set.fontColor[0], display.palette.ink3);
+    assert.equal(count.set.fontWeight[0], 'FontWeight.Regular');
+    assert.ok(all(page, 'Row').some(row => row.backgroundColor?.[0] === display.palette.selected));
     press(page, zh ? '选择' : 'Select');
     press(page, 'Other');
     press(page, 'Primary');
