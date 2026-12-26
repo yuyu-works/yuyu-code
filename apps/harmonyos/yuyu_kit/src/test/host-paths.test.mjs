@@ -2450,6 +2450,7 @@ test('only the negotiated trial answers precede hello on the prepared encrypted 
       return round.send({ type: 'pong', ...(ping.pad ? { pad: 'x'.repeat(ping.pad) } : {}) });
     },
   });
+  f.link.networkChanged(false);
   const current = f.link.connection;
   assert.equal(current.supportsPathTrial, true);
   const candidate = f.link.makeConnection();

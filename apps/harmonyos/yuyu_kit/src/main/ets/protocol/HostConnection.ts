@@ -5,7 +5,7 @@ import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
 import type { ResponseFailure } from './HostDownloads';
-import type { DaemonClientInfo } from './AccountClient';
+import type { DaemonClientInfo, RdCredential } from './AccountClient';
 import type { ChannelCompression, ChannelMessage } from './Channel';
 import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
@@ -33,6 +33,9 @@ import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, SponsorTarget, TransportDialer } from '../transport/Transport';
 
 export { HostClosedError } from './RelayDial';
+
+/** Local lookup failure, not a refusal by the computer or a relay. */
+export class AccountUnreachableError extends Error {}
 
 /** Idle keepalive quiet interval before sending a ping (10s). */
 export const IDLE_KEEPALIVE_QUIET_MS = 10000;
@@ -90,9 +93,7 @@ export interface ResolveRelayOptions {
 }
 
 /** A sponsor node this device may dial now. */
-export interface SponsorNode extends SponsorTarget {
-  token: string;
-}
+export interface SponsorNode extends SponsorTarget, RdCredential {}
 
 // The owner can finish while the account is still silent. A failure on either side
 // leaves the other in the race, and two simultaneous joins must not leak a socket.
@@ -201,7 +202,7 @@ export interface LiveHostOptions {
   /** Whether official Kettu relays may be dialed (signed in and relay enabled). */
   isOfficialRelayAllowed?: () => boolean;
   /** Reports each official relay dial attempt outcome (iOS RelayRegionService.dialed). */
-  onRelayAttempted?: (origin: string, attempt: RelayAttempt) => void;
+  onRelayAttempted?: (origin: string, attempt: RelayAttempt, sent?: SponsorNode) => void;
   /** Reports a relay drop, keepalive timeout, welcome/handshake timeout, or failed move/probe. */
   onRelayFailed?: (origin: string) => void;
   /** Server-reported load penalty in milliseconds for an official relay origin (0 for own/unknown). */
@@ -219,7 +220,7 @@ export interface LiveHostOptions {
   /** Optional keepalive timing overrides; omitted fields default to DEFAULT_HOST_KEEPALIVE_TIMINGS. */
   keepaliveTimings?: HostKeepaliveOverrides;
   /** A relay region reports it drains: the session should move off it. `official` is false for own relays. */
-  onRelayDrain?: (origin: string, official?: boolean) => void;
+  onRelayDrain?: (origin: string, official?: boolean, probe?: boolean) => void;
   /** Extra channel features this client implements, appended to the hello's feature list
    * (e.g. `relay-regions`). Declare only features whose messages are both parsed and used. */
   features?: string[];
@@ -539,6 +540,7 @@ export class HostConnection {
   private uploading: number = 0;
   private downloads: HostDownloads;
   private prepared: AuthenticatedRoute | null = null;
+  private probeOrigin: string | undefined;
   private endpoint: PairedHost | null = null;
   private held: boolean = false;
   private heldMessage: ChannelMessage | null = null;
@@ -1036,7 +1038,7 @@ export class HostConnection {
               const dialOpts = signal !== undefined || timeoutMs !== undefined ? { signal, timeoutMs } : undefined;
               try {
                 return await this.dialer.dialRelay(url, relay.id, token,
-                  (origin: string): void => this.options.onRelayDrain?.(origin, takes), pin, dialOpts);
+                  (origin: string): void => this.relayDrained(origin, takes), pin, dialOpts);
               } catch (error) {
                 // An official relay that refused the token as forbidden or unauthorized gets one retry with a fresh one.
                 if (!(error instanceof HostClosedError) ||
@@ -1049,7 +1051,7 @@ export class HostConnection {
                 if (this.ended !== null) throw this.ended;
                 if (signal?.aborted) throw new RelayDialCancelledError();
                 return this.dialer.dialRelay(url, relay.id, fresh,
-                  (origin: string): void => this.options.onRelayDrain?.(origin, takes), pin, dialOpts);
+                  (origin: string): void => this.relayDrained(origin, takes), pin, dialOpts);
               }
             },
           });
@@ -1088,6 +1090,7 @@ export class HostConnection {
     if (joined === null) {
       return false;
     }
+    this.probeOrigin = joined.route.origin;
     const selected = await this.authenticateRoute(joined.route, key, publicKey, undefined, joined.transport);
     this.prepared = selected;
     this.reader = selected.reader;
@@ -1099,6 +1102,13 @@ export class HostConnection {
     this.routeSendsToken = selected.sendsToken;
     this.roundTrip = selected.rtt;
     return true;
+  }
+
+  private relayDrained(origin: string, official: boolean): void {
+    // A comparison can dial the same relay as the live session. Only this socket is leaving.
+    const probe = this.probeOrigin === origin && !this.online;
+    if (probe) this.disconnect(new Error('Relay probe is draining'));
+    this.options.onRelayDrain?.(origin, official, probe);
   }
 
   /** Rank official endpoints only after their token arrives. Owner relays need no credential. */
@@ -1360,6 +1370,7 @@ export class HostConnection {
 
       const dialMode: RelayRoutingMode = options.preferredOnly === true ? 'auto' : effective.mode;
       const runDial = (list: RelayEndpoint[], currentToken: string | null): Promise<RelayDialResult> => {
+        const sent = new Map<RelayEndpoint, SponsorNode>();
         const check = currentToken === null ? undefined : this.options.relayCredentialCheck?.(currentToken);
         return dialRelays({
           endpoints: list,
@@ -1376,7 +1387,7 @@ export class HostConnection {
             // Strict zero-token-leakage invariant: own relays NEVER receive Kettu tokens.
             const sendsTok = target.own !== true && target.sendsToken;
             if (sendsTok && !allowed()) throw new RelayDialCancelledError();
-            if (target.node !== undefined) return this.dialSponsor(target, relay.id, timeout(), attemptSignal);
+            if (target.node !== undefined) return this.dialSponsor(target, relay.id, timeout(), attemptSignal, sent);
             const canSend = (): boolean => !sendsTok || (allowed() && currentToken !== null &&
               (target.origin === RELAY_URL || fetchToken !== this.options.getMainRelayToken) &&
               (!target.pin || this.options.getRelayPin?.(target.origin) === target.pin) &&
@@ -1386,7 +1397,7 @@ export class HostConnection {
               target.origin,
               relay.id,
               sendsTok ? currentToken : null,
-              (origin: string): void => this.options.onRelayDrain?.(origin, sendsTok),
+              (origin: string): void => this.relayDrained(origin, sendsTok),
               sendsTok ? undefined : (target.pin ?? undefined),
               {
                 timeoutMs: timeout(),
@@ -1397,12 +1408,20 @@ export class HostConnection {
             );
           },
           attempted: (origin: string, attempt: RelayAttempt, target: RelayEndpoint): void => {
-            this.relayAttempted(origin, attempt, target.own === true ? false : target.sendsToken);
+            this.relayAttempted(origin, attempt, target.own === true ? false : target.sendsToken,
+              attempt === 'refusedNodeToken' ? sent.get(target) : undefined);
           },
         });
       };
 
       const official = async (request: Promise<string | null>, split: boolean): Promise<RelayDialResult> => {
+        const missingCredential = (): RelayDialResult => {
+          const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
+          if (account && allowed() && !split && !race.signal.aborted && !this.pairing && !ranked(false).length) {
+            throw new AccountUnreachableError('Account service unreachable');
+          }
+          return { kind: 'unreachable' };
+        };
         const targets = (): RelayEndpoint[] => {
           const list = ranked(allowed());
           return split ? list.filter(ep => ep.sendsToken) : list;
@@ -1415,12 +1434,12 @@ export class HostConnection {
           if (this.options.getAccount && !this.options.getAccount()) {
             throw new Error('Signed out of Yuyu Code account');
           }
-          return { kind: 'unreachable' };
+          return missingCredential();
         }
         let result = await runDial(targets(), token);
         if ((result.kind === 'forbidden' || result.kind === 'unauthorized') && token && fetchToken && allowed()) {
           const fresh = await prepare(fetchToken(token));
-          if (fresh === null) return { kind: 'unreachable' };
+          if (fresh === null) return missingCredential();
           if (fresh !== token) {
             token = fresh;
             result = await runDial(targets(), token);
@@ -1500,13 +1519,14 @@ export class HostConnection {
 
   /** Dials a sponsor node with what it may have by now, if anything: the token that names it. */
   private async dialSponsor(target: RelayEndpoint, relayId: string, timeoutMs: number,
-    signal: CancelSignal): Promise<FrameTransport> {
+    signal: CancelSignal, sent: Map<RelayEndpoint, SponsorNode>): Promise<FrameTransport> {
     const node = this.options.getSponsorNode?.(target.origin) ?? null;
     if (node === null || node.id !== target.node || relayTokenNode(node.token) !== node.id) {
       throw new RelayDialCancelledError();
     }
+    sent.set(target, node);
     return this.dialer.dialRelay(target.origin, relayId, node.token,
-      (origin: string): void => this.options.onRelayDrain?.(origin, true), undefined,
+      (origin: string): void => this.relayDrained(origin, true), undefined,
       { timeoutMs, signal, sponsor: { id: node.id, pin: node.pin },
         canSend: (): boolean => this.options.isOfficialRelayAllowed?.() !== false &&
           this.options.getSponsorNode?.(target.origin)?.token === node.token });
@@ -1621,13 +1641,13 @@ export class HostConnection {
   }
 
   /** A relay's try ended. One that did not reach it is its failure, unless this device left meanwhile. */
-  private relayAttempted(origin: string, attempt: RelayAttempt, sendsToken: boolean): void {
+  private relayAttempted(origin: string, attempt: RelayAttempt, sendsToken: boolean, sent?: SponsorNode): void {
     if (attempt === 'unreachable') {
       if (this.callbacks.hasLeft?.(this.answeredAt) === true) return;
       this.callbacks.onRelayDialUnreachable?.(origin, sendsToken);
     }
     if (sendsToken) {
-      this.options.onRelayAttempted?.(origin, attempt);
+      this.options.onRelayAttempted?.(origin, attempt, sent);
     }
   }
 
@@ -1637,7 +1657,9 @@ export class HostConnection {
     this.nextStream = options.nextUploadStream ?? 1;
     this.holdAfterWelcome = options.holdMessages ?? false;
     this.aside = options.standby === 'join';
-    return this.greet(this.endpoint, this.prepared, options.standby);
+    const host = await this.greet(this.endpoint, this.prepared, options.standby);
+    this.probeOrigin = undefined;
+    return host;
   }
 
   private async open(endpoint: PairedHost, key: X25519KeyPair, secret?: Uint8Array,
@@ -1842,7 +1864,7 @@ export class HostConnection {
           })
           .then((result: AuthenticatedRoute): void => finishResolve(result))
           .catch((error: Error): void => {
-            if (error instanceof HostClosedError) {
+            if (error instanceof HostClosedError || error instanceof AccountUnreachableError) {
               relayFailure = error;
             } else if (error !== noRoute || directRoutes.length === 0) {
               lastFailure = error;

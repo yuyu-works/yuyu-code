@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type {
   BotChannelReplyEntry as BotChannelReplyEntryModel,
   BotChangeEntry as BotChangeEntryModel,
@@ -39,8 +39,11 @@ import { PlanCard } from '@renderer/features/session/entries/plan-card'
 import { ProjectMcpEntry } from '@renderer/features/session/entries/project-mcp-entry'
 import { SshExecEntry } from '@renderer/features/session/entries/ssh-exec-entry'
 import { SurfaceAccessEntry } from '@renderer/features/session/entries/surface-access-entry'
+import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { receiveSshVault, useSshVaultStore } from '@renderer/stores/ssh-vault'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
@@ -114,6 +117,32 @@ afterEach(() => {
 })
 
 describe('Hidden and bidi character markers on approval cards', () => {
+  it('marks the answering device on folder trust cards without changing its name', async () => {
+    const device = { id: 'phone', name: 'My\r\nPhone\u202E1' }
+    const entry: ProjectMcpEntryModel = {
+      kind: 'project_mcp',
+      id: 'folder-trust-device',
+      servers: [],
+      folderTrust: true,
+      decision: 'use',
+      device,
+      after: null,
+    }
+    seedEntry(entry)
+    const view = render(
+      <TooltipProvider>
+        <ProjectMcpEntry sessionId={SESSION} entryId={entry.id} agentName="Kiro" />
+      </TooltipProvider>,
+    )
+    await settle()
+    const note =
+      queryProtectedEntryControl(entry.id, '.ui-prc__result-note') ??
+      view.container.querySelector('.ui-prc__result-note')
+    expect(note?.textContent).toContain('My↵Phone[U+202E]1')
+    expect(note?.getAttribute('title')).toBe(note?.textContent)
+    expect(device.name).toBe('My\r\nPhone\u202E1')
+  })
+
   it('marks hidden characters in command, path, and params and shows a banner on PermissionEntry', async () => {
     const entry: ToolEntry = {
       kind: 'tool',
@@ -212,6 +241,17 @@ describe('Hidden and bidi character markers on approval cards', () => {
   })
 
   it('marks hidden characters on SshExecEntry display while copying the original command', async () => {
+    const id = 'a'.repeat(32)
+    const status = useHostsStore.getState().status!
+    const remote = { ...status.hosts![0]!, id, name: 'Desk\nTop\u202E1' }
+    const sessions = useSessionsStore.getState()
+    onTestFinished(() => {
+      useSessionsStore.setState(sessions, true)
+      useHostsStore.setState({ status })
+    })
+    useHostsStore.setState({ status: { ...status, hosts: [remote] } })
+    const summary = { ...sessions.byId.waiting!, id: SESSION, projectPath: onHost(id, '/app') }
+    sessions.setAll([summary], id)
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -251,6 +291,8 @@ describe('Hidden and bidi character markers on approval cards', () => {
 
     const section = queryProtectedEntryControl('ssh-hidden', 'section')!
     expect(section.querySelector('[data-hidden-text-notice]')).not.toBeNull()
+    expect(section.textContent).toContain('Desk↵Top[U+202E]1')
+    expect(section.textContent).not.toContain('\u202E')
     expect(section.textContent).toContain('[U+202E]')
     expect(section.textContent).toContain('[U+200B]')
 
