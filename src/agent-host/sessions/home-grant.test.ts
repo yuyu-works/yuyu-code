@@ -121,20 +121,30 @@ describe('remote work grant lifetime', () => {
   it('never lends another call permission or upgrades an expired call after a refusal', async () => {
     const { grant, time, sent } = setup()
     const checking = Promise.withResolvers<void>()
-    const first = grant.forTool('work', true, () => true, async () => {
-      expect(grant.forCurrentCall('work')).toBe(true)
-      await grant.forTool('work', false, () => true, async () => {
-        expect(grant.forCurrentCall('work')).toBe(false)
-      })
-      time(15_000)
-      const prepared = afterPreflight(Promise.resolve())
-      checking.resolve()
-      await prepared
-      const later = grant.ask('work')
-      grant.answer('work', sent[2]!, true)
-      await later
-      return grant.forCurrentCall('work')
-    })
+    const first = grant.forTool(
+      'work',
+      true,
+      () => true,
+      async () => {
+        expect(grant.forCurrentCall('work')).toBe(true)
+        await grant.forTool(
+          'work',
+          false,
+          () => true,
+          async () => {
+            expect(grant.forCurrentCall('work')).toBe(false)
+          },
+        )
+        time(15_000)
+        const prepared = afterPreflight(Promise.resolve())
+        checking.resolve()
+        await prepared
+        const later = grant.ask('work')
+        grant.answer('work', sent[2]!, true)
+        await later
+        return grant.forCurrentCall('work')
+      },
+    )
     grant.answer('work', sent[0]!, true)
     await Promise.race([checking.promise, first])
     expect(sent).toHaveLength(2)

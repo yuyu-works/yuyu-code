@@ -79,10 +79,13 @@ export function needsHomeGrant(name: string, input: unknown): boolean {
   switch (TOOL_GROUPS.get(name)) {
     case 'settings':
       if (name !== CHANGE_SETTINGS) return false
-      return !Array.isArray(args?.changes) || !args.changes.some((change) => {
-        const row = typeof change?.id === 'string' ? parseToolId(change.id) : null
-        return row && CATALOG[row.id].access === 'ask'
-      })
+      return (
+        !Array.isArray(args?.changes) ||
+        !args.changes.some((change) => {
+          const row = typeof change?.id === 'string' ? parseToolId(change.id) : null
+          return row && CATALOG[row.id].access === 'ask'
+        })
+      )
     case 'marketplace':
       return EXTENSION_ASKING_TOOLS.includes(name)
     case 'mcp':

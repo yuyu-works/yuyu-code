@@ -1371,27 +1371,30 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(asked).toEqual([HOST_ID])
   })
 
-  it.each([true, false])('returns the grant decision for the pending work check (%s)', async (holds) => {
-    const summary = {
-      id: 'work-1',
-      origin: 'bot_work',
-      botReceived: 'owner',
-      botGrantCheck: 'check-1',
-    } as SessionSummary
-    const event = botRemoteSessionUpdateEvent(HOST_ID, summary)
-    expect(event).toMatchObject({ received: 'owner', grantCheck: 'check-1' })
-    const callHost = vi.fn(async () => undefined)
-    const payload = { sessionId: event.sessionId, id: event.grantCheck!, holds }
-    const result = await handleBotRemoteCall({
-      call: { kind: 'confirm_full_access', hostId: HOST_ID, ...payload },
-      hosts: [makeHost([])],
-      openHostIds: new Set([HOST_ID]),
-      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
-      callHost,
-    })
-    expect(result.ok).toBe(true)
-    expect(callHost).toHaveBeenCalledWith(HOST_ID, 'sessions.botWorkFullAccess', payload)
-  })
+  it.each([true, false])(
+    'returns the grant decision for the pending work check (%s)',
+    async (holds) => {
+      const summary = {
+        id: 'work-1',
+        origin: 'bot_work',
+        botReceived: 'owner',
+        botGrantCheck: 'check-1',
+      } as SessionSummary
+      const event = botRemoteSessionUpdateEvent(HOST_ID, summary)
+      expect(event).toMatchObject({ received: 'owner', grantCheck: 'check-1' })
+      const callHost = vi.fn(async () => undefined)
+      const payload = { sessionId: event.sessionId, id: event.grantCheck!, holds }
+      const result = await handleBotRemoteCall({
+        call: { kind: 'confirm_full_access', hostId: HOST_ID, ...payload },
+        hosts: [makeHost([])],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost,
+      })
+      expect(result.ok).toBe(true)
+      expect(callHost).toHaveBeenCalledWith(HOST_ID, 'sessions.botWorkFullAccess', payload)
+    },
+  )
 
   it('does not treat missing remote work history as an empty list', async () => {
     const callHost = vi.fn(async () => ({ bots: [] }))

@@ -2131,7 +2131,9 @@ export class AgentHost {
       project: async (value) => {
         const found = this.projects.find(value)
         if (found) return found.path
-        const canonical = await afterPreflight(this.projects.resolveDirectory(value).catch(() => null))
+        const canonical = await afterPreflight(
+          this.projects.resolveDirectory(value).catch(() => null),
+        )
         return canonical === null ? null : (this.projects.find(canonical)?.path ?? null)
       },
       sessionFolder: (sessionId) =>
@@ -2300,7 +2302,8 @@ export class AgentHost {
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
       inspectRegisterProject: (params) => afterPreflight(this.bots.inspectRegisterProject(params)),
-      inspectUnregisterProjects: (params) => afterPreflight(this.bots.inspectUnregisterProjects(params)),
+      inspectUnregisterProjects: (params) =>
+        afterPreflight(this.bots.inspectUnregisterProjects(params)),
       applyUnregisterProjects: (params) => this.bots.applyUnregisterProjects(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>

@@ -1463,7 +1463,10 @@ describe('the grant for app confirmations on another computer', () => {
     const { sessions } = host
     const { settings } = host as unknown as { settings: { strictPermissions: boolean } }
     settings.strictPermissions = true
-    const id = await startWork(h, await h.say('Check'), 'remote', { there: true, prompt: '/cancel' })
+    const id = await startWork(h, await h.say('Check'), 'remote', {
+      there: true,
+      prompt: '/cancel',
+    })
     const answer = vi.spyOn(sessions, 'botWorkFullAccess')
     const entries = async () => (await sessions.snapshot(id)).entries
     const write = async (title: string) => {
@@ -1539,27 +1542,30 @@ describe('the grant for app confirmations on another computer', () => {
     )
   })
 
-  it.each(['lowered', 'revoked', 'paused'])('asks when the grant is %s before the reply', async (change) => {
-    const h = await remoteWork()
-    const { botId } = h
-    const send = h.home.host.botRemoteEvent.bind(h.home.host)
-    const check = Promise.withResolvers<Parameters<typeof send>[0]>()
-    vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation((event) => {
-      if (event.kind === 'session_update' && event.grantCheck) check.resolve(event)
-      else send(event)
-    })
-    const writing = h.write('One')
-    const event = await check.promise
-    if (change === 'paused') await h.window.request('bots.setPaused', { botId, paused: true })
-    else {
-      const grant = { kind: 'computer', hostId: FAR, level: 'commands' } as const
-      const changes = { grants: change === 'lowered' ? [grant] : [] }
-      await h.window.request('bots.update', { botId, changes })
-    }
-    send(event)
-    expect(await writing).toMatchObject({ status: 'proposed' })
-    expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), false, HOME)
-  })
+  it.each(['lowered', 'revoked', 'paused'])(
+    'asks when the grant is %s before the reply',
+    async (change) => {
+      const h = await remoteWork()
+      const { botId } = h
+      const send = h.home.host.botRemoteEvent.bind(h.home.host)
+      const check = Promise.withResolvers<Parameters<typeof send>[0]>()
+      vi.spyOn(h.home.host, 'botRemoteEvent').mockImplementation((event) => {
+        if (event.kind === 'session_update' && event.grantCheck) check.resolve(event)
+        else send(event)
+      })
+      const writing = h.write('One')
+      const event = await check.promise
+      if (change === 'paused') await h.window.request('bots.setPaused', { botId, paused: true })
+      else {
+        const grant = { kind: 'computer', hostId: FAR, level: 'commands' } as const
+        const changes = { grants: change === 'lowered' ? [grant] : [] }
+        await h.window.request('bots.update', { botId, changes })
+      }
+      send(event)
+      expect(await writing).toMatchObject({ status: 'proposed' })
+      expect(h.answer).toHaveBeenCalledExactlyOnceWith(h.id, expect.any(String), false, HOME)
+    },
+  )
 
   it('accepts only the paired home and its pending check id', async () => {
     const h = await remoteWork()
