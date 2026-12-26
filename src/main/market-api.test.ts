@@ -521,6 +521,31 @@ describe('MarketApi errors', () => {
     })
   })
 
+  it('says how long to wait after too many requests, and nothing without a valid wait', async () => {
+    const limited = (value?: string) =>
+      runMarketCall(
+        { kind: 'icon', url: ICON_PATH, avatar: true },
+        {
+          base: BASE,
+          fetch: () =>
+            Promise.resolve(
+              new Response('', { status: 429, headers: value ? { 'retry-after': value } : {} }),
+            ),
+          withToken: (call) => call('t1'),
+          signedOut: () => false,
+        },
+      )
+    expect(await limited('5')).toMatchObject({ error: { status: 429, retryAfterMs: 5_000 } })
+    expect(await limited('0')).toMatchObject({ error: { retryAfterMs: 0 } })
+    const at = new Date(Date.now() + 60_000).toUTCString()
+    const { error } = (await limited(at)) as { error: { retryAfterMs: number } }
+    expect(error.retryAfterMs).toBeGreaterThan(50_000)
+    expect(error.retryAfterMs).toBeLessThanOrEqual(60_000)
+    for (const value of [undefined, 'soon', '-3']) {
+      expect(await limited(value)).not.toHaveProperty('error.retryAfterMs')
+    }
+  })
+
   it('tells a refused token apart, and a network failure or an answer not understood', async () => {
     const refused = fake(() => json(401, { error: 'unauthorized', message: 'No' }))
     await expect(api(refused.fetch).mine()).rejects.toBeInstanceOf(MarketUnauthorized)

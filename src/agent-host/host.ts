@@ -13251,7 +13251,8 @@ export class AgentHost {
         return bundle ? { bundle } : null
       },
       'avatarPacks.previewAsset': async ({ asset }) => {
-        const dataUrl = await this.marketIcons.waitedAvatarAsset(asset)
+        // One that has to be asked for again takes longer than a list waits for its images.
+        const dataUrl = await this.marketIcons.avatarAssetDataUrl(asset)
         return dataUrl ? { dataUrl } : null
       },
       'bots.listTargets': async (params) => ({

@@ -1033,6 +1033,16 @@ function failureText(
  * The service localizes some failures in the requested language. Keep that text for
  * unreviewed versions and use the local catalog when no explanation was provided.
  */
+/** The wait `Retry-After` names, in seconds or as a date; null without a valid one. */
+function retryAfterMs(headers: Headers): number | null {
+  const value = headers.get('retry-after')?.trim()
+  if (!value) return null
+  if (/^\d+$/.test(value)) return Number(value) * 1000
+  // `Date.parse` alone also reads numbers that are no wait as years.
+  const at = value.endsWith('GMT') ? Date.parse(value) : NaN
+  return Number.isNaN(at) ? null : Math.max(0, at - Date.now())
+}
+
 function failureOf(status: number, body: Fields | null, sent: Sent = {}): MarketFailure {
   const code = text(body?.error) ?? (status === 404 ? 'not_found' : 'failed')
   const problems = parseProblems(body?.problems)
@@ -1551,7 +1561,8 @@ export class MarketApi {
     if (response.status === 401 || failure.code === 'unauthorized') {
       throw new MarketUnauthorized(failure.message)
     }
-    throw new MarketApiError(failure)
+    const wait = response.status === 429 ? retryAfterMs(response.headers) : null
+    throw new MarketApiError(wait === null ? failure : { ...failure, retryAfterMs: wait })
   }
 
   /** The answer's JSON, null for an empty one. */
