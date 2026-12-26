@@ -79,8 +79,8 @@ export interface DesktopStrings {
 
 const EN_DESKTOP: DesktopStrings = {
   rdAsk: 'Use %s for Remote Desktop?',
-  rdPrivacy: 'This sponsor node can see your network address, connection time and traffic volume. It cannot read your end-to-end encrypted desktop. Turn on “Official nodes only” in Connection settings to disable this route.',
-  rdAllow: 'Allow this time',
+  rdPrivacy: 'When neither a direct nor a P2P connection gets through, this sponsored node forwards your end-to-end encrypted video. Once allowed, every connection prepares this route as well. It sees connection addresses, times and traffic volume, but cannot see your screen.\n\nTo stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.',
+  rdAllow: 'Use node',
   rdDecline: 'Cancel',
   rdVia: 'Video via %s',
   rdBusy: '%s has no video bandwidth available. Try again later.',
@@ -158,8 +158,8 @@ const EN_DESKTOP: DesktopStrings = {
 
 const ZH_DESKTOP: DesktopStrings = {
   rdAsk: '经「%s」转发画面？',
-  rdPrivacy: '赞助节点能看到连接地址、时间和流量，看不到端到端加密的画面。可在连接设置中打开「只用官方节点」停用这条路线。',
-  rdAllow: '仅本次允许',
+  rdPrivacy: '直连和 P2P 没接通时，由这个赞助节点转发端到端加密的画面。允许后，每次连接都会同时准备好这条线路。节点能看到连接地址、时间和流量，看不到画面。\n\n如需停用赞助节点，请在「设置」的「连接」中打开「只用官方节点」。',
+  rdAllow: '使用节点',
   rdDecline: '取消',
   rdVia: '画面经 %s',
   rdBusy: '%s 的画面带宽已满，请稍后重试。',

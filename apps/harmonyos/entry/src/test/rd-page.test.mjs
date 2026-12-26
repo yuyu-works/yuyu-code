@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
@@ -201,4 +202,22 @@ test('latency opens controls, can stay hidden and uses the same words in both la
   next.stage.arrange();
   next.live({ rtt: 320, poor: true });
   assert.match(textOn(next.stage), /网络较差，\n320 毫秒/);
+});
+
+test('both node prompts explain that future connections prepare the route and how to turn it off', () => {
+  const { desktopStrings } = load('yuyu/RemoteDesktopStrings.ets');
+  for (const [language, promise, stop, button] of [
+    ['en', 'Once allowed, every connection prepares this route as well.',
+      'To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.', 'Use node'],
+    ['zh', '允许后，每次连接都会同时准备好这条线路。', '如需停用赞助节点，请在「设置」的「连接」中打开「只用官方节点」。', '使用节点'],
+  ]) {
+    const desktop = desktopStrings(language);
+    const live = computerLiveUiStrings(language);
+    assert.equal(desktop.rdAllow, button);
+    assert.equal(live.useNode, button);
+    assert.ok(live.approveNodePrivacy.includes(promise));
+    assert.doesNotMatch(live.approveNodePrivacy, /均不可用|are unavailable/);
+    assert.equal(live.approveNodeHint, stop);
+    assert.equal(desktop.rdPrivacy, live.approveNodePrivacy + '\n\n' + stop);
+  }
 });
