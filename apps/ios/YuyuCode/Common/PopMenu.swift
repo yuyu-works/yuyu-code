@@ -250,6 +250,20 @@ private struct PopOverlay: View {
     return expanded ? .easeOut(duration: 0.07) : .easeOut(duration: 0.09).delay(0.13)
   }
 
+  @ViewBuilder private func overlayIcon(_ plus: PlusLabel) -> some View {
+    switch plus {
+    case .memory, .toolbar:
+      let icon = plus.imageScale(.large)
+      if #available(iOS 26.0, *) {
+        icon.foregroundStyle(Palette.ink)
+      } else {
+        icon.foregroundStyle(.tint)
+      }
+    case .composer, .home:
+      plus.foregroundStyle(.tint)
+    }
+  }
+
   var body: some View {
     let button = pop.frame.offsetBy(dx: -window.minX, dy: -window.minY)
     let up = button.midY > window.height / 2
@@ -275,7 +289,7 @@ private struct PopOverlay: View {
       .animation(fade) { $0.opacity(expanded ? 1 : 0) }
       if let plus = pop.plus {
         // The dismissal surface handles the tap, including while the glass crosses the button.
-        plus.foregroundStyle(.tint)
+        overlayIcon(plus)
           .rotationEffect(.degrees((reduceMotion ? pop.open : expanded) ? 45 : 0))
           .position(x: button.midX, y: button.midY)
           .allowsHitTesting(false)
