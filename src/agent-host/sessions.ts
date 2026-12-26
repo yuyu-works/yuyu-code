@@ -525,7 +525,7 @@ import {
 } from './claude/config'
 import { isCodexLimitRejectionError } from './codex/account'
 import { cursorTurnOutcome } from './vendor-usage/cursor'
-import { peerSpeedOptionId } from './codex/config'
+import { FAST_ID, peerSpeedOptionId, SERVICE_TIER_ID } from './codex/config'
 import { applyInitialRelaySpeed } from './codex/configured-provider'
 import { isReservedCodexTitle } from './codex/mapper'
 import {
@@ -12699,6 +12699,7 @@ export class SessionManager {
         : record.stepAllowedPaths && record.stepAllowedPaths.length > 0
           ? [...record.stepAllowedPaths]
           : undefined
+    const keptSpeed = providerLaunch?.codexThreadConfig && record.keptChoices?.find(isSpeedOptionId)
     return {
       mcpServers: [...own, ...library],
       ...(opening && own[0]?.type === 'stdio'
@@ -12740,8 +12741,8 @@ export class SessionManager {
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
       ...(providerLaunch ? { providerLaunch } : {}),
-      ...(providerLaunch?.codexThreadConfig && record.keptChoices?.some(isSpeedOptionId)
-        ? { followRelayTier: false }
+      ...(keptSpeed
+        ? { followRelayTier: false, initialServiceTier: record.config?.[keptSpeed] }
         : providerLaunch?.codexThreadConfig &&
             opening?.thread.session.config.some((o) => o.inheritedServiceTier)
           ? { followRelayTier: true }
@@ -20319,12 +20320,12 @@ export class SessionManager {
     }
   }
 
-  private runOpening(live: Live): Promise<void> {
+  private runOpening(live: Live, relaySpeed?: string | boolean): Promise<void> {
     if (live.opening) return live.opening
     const opening =
       live.record.acpSessionId && isTakeoverCarry(live.record.carry) && live.thread.order.length > 0
         ? this.switchBack.attachTakeoverWithoutReplay(live)
-        : this.reconnect(live)
+        : this.reconnect(live, relaySpeed)
     const run = opening
       .catch((error: unknown) => {
         // reconnect() normally moves the session to failed or auth_required; guard any unhandled throw.
@@ -20403,7 +20404,7 @@ export class SessionManager {
   }
 
   /** `session/load`, replaying the history, or `session/resume` for an agent without it. */
-  private async reconnect(live: Live): Promise<void> {
+  private async reconnect(live: Live, relaySpeed?: string | boolean): Promise<void> {
     const own = live.thread.session.config
     const carry = live.record.carry
     const takeover = isTakeoverCarry(carry)
@@ -20485,6 +20486,9 @@ export class SessionManager {
         : undefined
     const attach: SessionOptions = {
       ...attachBase,
+      ...(attachBase.providerLaunch?.codexThreadConfig && relaySpeed !== undefined
+        ? { initialServiceTier: relaySpeed }
+        : {}),
       ...(resumeFullAccess ? { fullAccess: true } : {}),
       ...(reconnectInitialMode !== undefined ? { initialMode: reconnectInitialMode } : {}),
       ...(afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
@@ -24242,7 +24246,7 @@ export class SessionManager {
   // until a turn or a setting needs it.
 
   /** The live session, brought back from its stored thread when it is not live. */
-  private async revive(sessionId: string): Promise<Live> {
+  private async revive(sessionId: string, relaySpeed?: string | boolean): Promise<Live> {
     // A session being let go or closed comes back once teardown finishes.
     while (this.releasing.has(sessionId) || this.closing.has(sessionId)) {
       await this.releasing.get(sessionId)
@@ -24252,7 +24256,7 @@ export class SessionManager {
     if (live) return live
     let reviving = this.reviving.get(sessionId)
     if (!reviving) {
-      reviving = this.runRevive(sessionId)
+      reviving = this.runRevive(sessionId, relaySpeed)
         .then((revived) => {
           this.refreshRelease(revived)
           return revived
@@ -24267,7 +24271,7 @@ export class SessionManager {
    * Its subagents come back with it, so an update the agent sends about one adds to the thread it
    * has rather than starting it again.
    */
-  private async runRevive(sessionId: string): Promise<Live> {
+  private async runRevive(sessionId: string, relaySpeed?: string | boolean): Promise<Live> {
     const rootRecord = this.recordOf(sessionId)
     // One whose worktree is being deleted comes back to what that left, not to an attach that fails.
     const folder = rootRecord.worktree?.path
@@ -24328,7 +24332,7 @@ export class SessionManager {
           record,
         )
       }
-      await this.runOpening(live)
+      await this.runOpening(live, relaySpeed)
       this.replays.refuseStopped(live)
       return live
     }
@@ -24346,7 +24350,7 @@ export class SessionManager {
       this.update(live, { heldOutside: true })
     } else if (outside === 'written') {
       // The stored thread lacks what the outside program wrote: the agent's history replaces it.
-      await this.runOpening(live)
+      await this.runOpening(live, relaySpeed)
       this.replays.refuseStopped(live)
     }
     return live
@@ -41070,7 +41074,14 @@ export class SessionManager {
     }
     return this.serializeConfig(sessionId, async () => {
       this.assertRegistered(sessionId)
-      let live = await this.revive(sessionId)
+      // Without a stored thread, revive itself sends thread/resume before waitsForMessage runs.
+      const relaySpeed =
+        opts.byOwner &&
+        ((optionId === FAST_ID && typeof value === 'boolean') ||
+          (optionId === SERVICE_TIER_ID && typeof value === 'string'))
+          ? value
+          : undefined
+      let live = await this.revive(sessionId, relaySpeed)
       if (live.detaching) {
         await live.detaching.catch(() => {})
         if (live.closing || this.live.get(sessionId) !== live) return

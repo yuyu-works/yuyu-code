@@ -1,7 +1,22 @@
+import { isConfigValue } from '@shared/thread'
 import type { SessionOptions } from '../connection'
-import { FAST_ID, SERVICE_TIER_ID } from './config'
+import {
+  buildSpeedOption,
+  fastTier,
+  FAST_ID,
+  SERVICE_TIER_ID,
+  STANDARD_SERVICE_TIER,
+} from './config'
 import { isRecord } from './configured-mcp'
-import type { ConfigReadResponse } from './protocol'
+import type { ConfigReadResponse, Model } from './protocol'
+
+/** Replay can precede the session manager's normal option validation. */
+export function userTier(speed: string | boolean, model: Model | undefined): string {
+  const option = buildSpeedOption(model)
+  if (!option || !isConfigValue(option, speed)) return STANDARD_SERVICE_TIER
+  if (speed === true) return fastTier(model) ?? STANDARD_SERVICE_TIER
+  return speed || STANDARD_SERVICE_TIER
+}
 
 export function applyInitialRelaySpeed(
   options: SessionOptions,

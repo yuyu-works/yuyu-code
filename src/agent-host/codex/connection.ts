@@ -145,7 +145,7 @@ import {
   isRecord,
   type ConfiguredMcpServers,
 } from './configured-mcp'
-import { extractConfiguredServiceTier, matchingRelayConfig } from './configured-provider'
+import { extractConfiguredServiceTier, matchingRelayConfig, userTier } from './configured-provider'
 import { estimateMcpServers, estimateSkills } from './context'
 import { codexLoginOutput } from './login'
 import { codexBrowserCallback } from './callback'
@@ -2064,11 +2064,8 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
-    if (
-      codexProvider &&
-      serviceTier !== STANDARD_SERVICE_TIER &&
-      options.initialServiceTier === undefined
-    ) {
+    const automatic = options.initialServiceTier === undefined
+    if (codexProvider && automatic && serviceTier !== STANDARD_SERVICE_TIER) {
       record.settings.inheritedServiceTier = true
     }
     this.noteOpened(record, cwd, options, builtConfig, false)
@@ -2122,10 +2119,13 @@ export class CodexConnection implements AgentConnection {
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
     const projectCwd = options.canonicalCwd ?? cwd
     const builtConfig = await this.buildSessionConfig(projectCwd, options)
+    const speed = options.initialServiceTier
     const serviceTier =
-      (options.followRelayTier ?? known?.inheritedServiceTier)
-        ? await this.relayServiceTier(options, builtConfig)
-        : STANDARD_SERVICE_TIER
+      codexProvider && !hidden && speed !== undefined
+        ? userTier(speed, findModel(await this.listModels(), codexProvider.model))
+        : (options.followRelayTier ?? known?.inheritedServiceTier)
+          ? await this.relayServiceTier(options, builtConfig)
+          : STANDARD_SERVICE_TIER
     const resumeKnownModel =
       !codexProvider &&
       known?.model &&
@@ -2186,7 +2186,10 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
-    if (codexProvider) record.settings.inheritedServiceTier = serviceTier !== STANDARD_SERVICE_TIER
+    if (codexProvider) {
+      record.settings.inheritedServiceTier =
+        speed === undefined && serviceTier !== STANDARD_SERVICE_TIER
+    }
     this.noteOpened(record, cwd, options, builtConfig)
     if (
       !known &&

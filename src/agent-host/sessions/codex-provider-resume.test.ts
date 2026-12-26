@@ -840,7 +840,14 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
         })
       }
       await h.sessions.close(id)
-      if (pick === 'closed') await h.sessions.setConfigOption(id, 'fast-mode', false)
+      if (pick === 'closed') {
+        await h.sessions.setConfigOption(id, 'fast-mode', false)
+        // With no stored thread, setting the option itself replays the session.
+        expect(server.sent('thread/resume')[0]).toMatchObject({
+          serviceTier: 'default',
+          config: { service_tier: 'default' },
+        })
+      }
       if (pick === 'moved') address = 'https://other.example/v1'
       const disabled = pick === 'off' || pick === 'closed' || pick === 'command'
       expect(await prompt(id, 2)).toBe(disabled || pick === 'moved' ? 'default' : 'priority')
@@ -863,6 +870,15 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
         const expected = pick === 'command' ? 'priority' : 'default'
         expect(server.sent('thread/start').at(-1)?.serviceTier).toBe(expected)
         expect(await prompt(fresh.id, 5)).toBe(expected)
+        if (pick === 'closed') {
+          await h.sessions.close(fresh.id)
+          await h.sessions.setConfigOption(fresh.id, 'fast-mode', true)
+          expect(server.sent('thread/resume').at(-1)).toMatchObject({
+            serviceTier: 'priority',
+            config: { service_tier: 'priority' },
+          })
+          expect(await prompt(fresh.id, 6)).toBe('priority')
+        }
       }
     },
   )
