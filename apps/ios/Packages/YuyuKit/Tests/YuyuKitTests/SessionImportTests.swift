@@ -13,9 +13,9 @@ private func row(
 }
 
 private func page(
-  _ rows: [JSONValue], next: String? = nil, warning: Bool = false, unreadable: Bool = false
+  _ rows: [JSONValue], next: String? = nil, total: Int? = nil, warning: Bool = false, unreadable: Bool = false
 ) -> JSONValue {
-  var data: JSONObject = ["sessions": .array(rows), "total": .int(rows.count), "projects": []]
+  var data: JSONObject = ["sessions": .array(rows), "total": .int(total ?? rows.count), "projects": []]
   if let next { data["nextCursor"] = .string(next) }
   if warning { data["warnings"] = [["harnessId": "codex", "message": "Not available"]] }
   if unreadable { data["unreadable"] = [["harnessId": "codex", "count": 1]] }
@@ -76,7 +76,9 @@ private final class ImportHost: HostChannel {
 struct SessionImportTests {
   @Test(arguments: [false, true])
   func importsInOrderAndStopsAfterTheCurrentBatch(stop: Bool) async {
-    let host = ImportHost([page((1...200).map { row($0) }, next: "more"), page((200...250).map { row($0) })])
+    let host = ImportHost([
+      page((1...200).map { row($0) }, next: "more", total: 250), page((201...250).map { row($0) }, total: 250),
+    ])
     let state = await host.open()
     #expect(
       host.reads == [
@@ -129,6 +131,109 @@ struct SessionImportTests {
     #expect(host.batches.map(\.count) == [3, 1])
     #expect(host.batches.last?.first?["acpSessionId"] == "s3")
     #expect(state.rows.isEmpty)
+  }
+
+  @Test func lateSuccessSkipsTheCopyWhenTheNewBatchSplits() async {
+    let copy = row(1, held: true)
+    let host = ImportHost([page([copy]), page([copy, row(7)])])
+    let state = await host.open()
+    let started = AsyncStream.makeStream(of: Void.self)
+    let release = AsyncStream.makeStream(of: Void.self)
+    host.reply = { items, _ in
+      started.continuation.finish()
+      for await _ in release.stream {}
+      return receipts(items)
+    }
+    let earlier = Task { await state.run() }
+    for await _ in started.stream {}
+    state.leave()
+    host.generation = 2
+    await state.sync()
+    state.toggleAll(in: state.rows)
+    state.toggle("k1")
+    host.reply = { items, request in
+      if request == 2 {
+        release.continuation.finish()
+        await earlier.value
+      }
+      if items.contains(where: { $0["projectPath"] == "relative" }) {
+        throw HostRequestError(code: "invalid_params", message: "")
+      }
+      return receipts(items)
+    }
+    await state.run()
+    #expect(host.batches.map { $0.compactMap { $0["acpSessionId"]?.stringValue } } == [["s1"], ["s1", "s7"], ["s7"]])
+    #expect(state.imported == 1 && state.total == 2)
+    #expect(state.errors == ["k7": "invalid_params"])
+    #expect(!state.possibleCopy("k1"))
+  }
+
+  @Test func aFailedRegistrationMayAlreadyHaveMadeACopy() async {
+    let host = ImportHost([page([row(1, held: true, tool: "claude-code"), row(2)])])
+    let state = await host.open()
+    host.reply = { items, _ in receipts(items, failing: "s1") }
+    await state.run()
+    #expect(state.possibleCopy("k1"))
+    #expect(!state.canRetry)
+    await state.run(onlyFailures: true)
+    state.toggleAll(in: state.rows)
+    await state.run()
+    #expect(host.batches.map(\.count) == [2])
+    state.toggle("k1")
+    await state.run()
+    #expect(host.batches.map(\.count) == [2, 1])
+  }
+
+  @Test func anInterruptedRunKeepsAnEarlierCopyOffSelectAllAfterLeaving() async {
+    let copy = row(1, held: true)
+    let host = ImportHost([page([copy] + (2...21).map { row($0) }), page([copy]), page([copy])])
+    let state = await host.open()
+    host.reply = { items, request in
+      if request == 2 { throw HostRequestError(code: "timeout", message: "") }
+      return receipts(items)
+    }
+    await state.run()
+    state.leave()
+    await state.sync()
+    state.toggleAll(in: state.rows)
+    await state.run()
+    #expect(host.batches.map(\.count) == [20, 1])
+  }
+
+  @Test func aMissingRowKeepsItsSelectionButCannotBeSentOrRetried() async {
+    let host = ImportHost([
+      page([row(1), row(2)]), page([row(3)], warning: true), page([row(1), row(2)]),
+    ])
+    let state = await host.open()
+    host.reply = { items, _ in receipts(items, failing: "s1") }
+    state.toggle("k2")
+    await state.run()
+    state.toggle("k2")
+    await state.refresh()
+    #expect(state.selected == ["k2"])
+    #expect(!state.canRetry)
+    #expect(state.selectableKeys(in: state.rows) == ["k3"])
+    await state.run(onlyFailures: true)
+    await state.run()
+    #expect(host.batches.count == 1)
+    await state.refresh()
+    #expect(state.canRetry)
+    await state.run()
+    #expect(host.batches.last?.first?["acpSessionId"] == "s2")
+  }
+
+  @Test(arguments: [2, 3])
+  func inconsistentPageTotalsRequireARefresh(lastTotal: Int) async {
+    let host = ImportHost([
+      page([row(1), row(2)], next: "2", total: 3), page([row(2)], total: lastTotal), page([row(3)]),
+    ])
+    let state = await host.open()
+    #expect(state.incomplete)
+    await state.run()
+    #expect(state.incomplete)
+    await state.refresh()
+    #expect(!state.incomplete && state.ready)
+    #expect(state.rows.map(\.id) == ["k3"])
   }
 
   @Test func reconnectAndReopenRequireExplicitConsentToRepeatACopy() async {
