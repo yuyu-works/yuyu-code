@@ -412,9 +412,10 @@ test('legacy drafts use the restored account only when the saved owner matches',
 });
 
 // Keep the actual navigation entry across destruction and recreation of the ArkUI page.
-function newSessionRoute({ project, workflow, prompt } = {}) {
+function newSessionRoute({ project, workflow, prompt, shareId } = {}) {
   const disk = new Map();
   const { store, calls, answers } = openApp(disk, {
+    pendingShares: () => shareId ? [{ payload: { id: shareId }, newSession: true, hostId: 'h1', projectPath: project }] : [],
     loadStoredStringPref: (key, fallback) => disk.get(key) ?? fallback,
     writeAppearancePref: (key, value) => disk.set(key, value),
     pickAttachments: async () => ['file:///trial.txt'], isImageAttachment: () => false,
@@ -433,7 +434,7 @@ function newSessionRoute({ project, workflow, prompt } = {}) {
   const index = Object.assign(pageWithMethods('Index', ['openNewSession', 'pushRoute', 'newSessionRoutesChanged']), {
     store, navStack: [], nextRouteId: () => 1, cancelWaitingCard() {}, trialRoutes: new Map(),
   });
-  index.openNewSession('h1', project, workflow, prompt);
+  index.openNewSession('h1', project, workflow, prompt, shareId);
   const route = index.navStack[0];
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
     ...parts, attachmentsReady, ...load('theme/HomeNewSessionStrings.ets'),
@@ -445,7 +446,7 @@ function newSessionRoute({ project, workflow, prompt } = {}) {
   const show = async previous => {
     previous?.aboutToDisappear();
     const page = Object.assign(new NewSessionPage.struct(), {
-      store, hosts: store.hosts, strings, roleDraft: route.roleDraft,
+      store, hosts: store.hosts, strings, roleDraft: route.roleDraft, shareId: route.shareId ?? '',
       initialHostId: route.hostId, initialProjectPath: route.projectPath ?? '', initialNoProject: !!route.noProject,
       initialWorkflowId: route.workflowId ?? '', initialPrompt: route.initialPrompt ?? '',
       getUIContext: () => ({ getHostContext: () => ({}) }),
@@ -598,6 +599,97 @@ test('new session route hides the starter and rejects edits on lock or an accoun
     assert.equal(calls.length, 0);
     assert.equal(next.prompt, '');
   }
+});
+
+function notifyStore(page) {
+  const [, watch] = page.constructor.watches.find(([field]) => field === 'store');
+  page[watch]();
+}
+
+test('a locked rebuild protects the ordinary draft until its route is restored', async () => {
+  const { show, store, disk } = newSessionRoute({ project: '/a' });
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+  const page = await show();
+  await page.chooseHost('h2', true);
+  await page.chooseProject('/b');
+  page.editPrompt('unfinished');
+  page.keepOptions();
+  store.desktopLocked = true;
+  const next = await show(page);
+  assert.equal(next.prompt, '');
+  store.desktopLocked = false;
+  // Input and host changes can arrive before the store watcher sees the unlock.
+  next.editPrompt('too early');
+  next.hostsChanged();
+  assert.equal(store.newSessionText(), 'unfinished');
+  assert.equal(disk.get(store.newSessionDraftId).text, 'unfinished');
+  notifyStore(next);
+  await tick();
+  assert.equal(next.hostId, 'h2');
+  assert.equal(next.project()?.path, '/b');
+  assert.equal(next.prompt, 'unfinished');
+  next.editPrompt(next.prompt + '!');
+  notifyStore(next);
+  assert.equal(store.newSessionText(), 'unfinished!');
+  assert.equal(next.prompt, 'unfinished!');
+});
+
+test('a locked rebuild restores the edited trial and its file once, only for its owner', async () => {
+  for (const switchAccount of [false, true]) {
+    const { show, store, disk } = newSessionRoute({ project: '/a', prompt: 'Try' });
+    const ordinary = store.newSessionDraftId;
+    disk.set(ordinary, { text: 'ordinary', held: [] });
+    const page = await show();
+    await page.chooseProject('/b');
+    page.keepOptions();
+    page.editPrompt('longer trial');
+    await page.pickAttachment('files');
+    store.desktopLocked = true;
+    const next = await show(page);
+    notifyStore(next);
+    assert.equal(next.prompt, '');
+    assert.deepEqual(next.tiles(), []);
+    if (switchAccount) {
+      store.signedInAccount = 'another';
+      store.selectNewSessionDraft();
+    }
+    store.desktopLocked = false;
+    notifyStore(next);
+    await tick();
+    assert.equal(next.prompt, switchAccount ? '' : 'longer trial');
+    assert.equal(next.hostId, switchAccount ? '' : 'h1');
+    assert.equal(next.project()?.path, switchAccount ? undefined : '/b');
+    assert.deepEqual(next.tiles().map(tile => tile.name), switchAccount ? [] : ['trial.txt']);
+    next.editPrompt('later');
+    assert.equal(next.prompt, switchAccount ? '' : 'later');
+    assert.equal(disk.get(ordinary).text, 'ordinary');
+  }
+});
+
+test('a locked rebuild reopens the shared draft on unlock without touching the ordinary one', async () => {
+  const { show, store, disk } = newSessionRoute({ project: '/b', shareId: 'incoming' });
+  const shared = store.newDraftKey('incoming');
+  disk.set(store.newSessionDraftId, { text: 'ordinary', held: [] });
+  disk.set(shared, { text: 'shared', held: [], sharedFileIds: ['photo'], attachmentHost: 'h1',
+    attachments: [{ id: 'photo', name: 'photo.png', type: 'image' }] });
+  store.canUpload = () => false;
+  const page = await show();
+  page.editPrompt('edited share');
+  store.desktopLocked = true;
+  const next = await show(page);
+  assert.equal(next.prompt, '');
+  assert.deepEqual(next.tiles(), []);
+  store.desktopLocked = false;
+  next.editPrompt('too early');
+  notifyStore(next);
+  await tick();
+  assert.equal(next.hostId, 'h1');
+  assert.equal(next.project()?.path, '/b');
+  assert.equal(next.prompt, 'edited share');
+  assert.deepEqual(next.tiles().map(tile => tile.name), ['photo.png']);
+  next.editPrompt('after unlock');
+  assert.equal(store.draftText(shared), 'after unlock');
+  assert.equal(store.newSessionText(), 'ordinary');
 });
 
 test('new session route releases an unsent trial when going back, including after a failed send', async () => {

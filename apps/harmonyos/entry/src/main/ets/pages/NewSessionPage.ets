@@ -217,6 +217,8 @@ export struct NewSessionPage {
   private mentionGen: number = 0;
 
   private visible: boolean = false;
+  // A pane can be recreated under the lock screen. Ignore input until its own draft is back.
+  @State private draftPending: boolean = false;
   // False while a computer's agents and projects load: what the page shows then was not chosen.
   private optionsReady: boolean = false;
   private initialWorkflowApplied: boolean = false;
@@ -246,18 +248,27 @@ export struct NewSessionPage {
   };
 
   private shareCurrent(): boolean {
-    if (this.shareId) return !!this.store.shareTarget(this.shareId, this.initialHostId, this.initialProjectPath);
+    return !this.draftPending && this.routeCurrent();
+  }
+
+  private routeCurrent(): boolean {
     const draft = this.roleDraft;
     if (draft?.trial?.closed || (draft?.revision !== undefined &&
       !this.store.newSessionRouteCurrent(draft.owner, draft.revision))) return false;
+    if (this.shareId) return !!this.store.shareTarget(this.shareId, this.initialHostId, this.initialProjectPath);
     return this.ownerRevision === undefined || (this.ownerRevision === this.store.newDraftRevision &&
       this.ownerDraftId === this.store.newSessionDraftId);
   }
 
   aboutToAppear(): void {
     this.visible = true;
+    this.restoreDraft();
+  }
+
+  private restoreDraft(): void {
+    this.draftPending = !this.routeCurrent() || (!!this.shareId && !this.store.hasSharedDraft(this.shareId));
+    if (this.draftPending) return;
     if (this.shareId) {
-      if (!this.shareCurrent() || !this.store.hasSharedDraft(this.shareId)) return;
       this.prompt = this.store.draftText(this.draftId());
       this.shareUnconfirmed = this.store.sharedSendUnconfirmed(this.shareId);
       this.projectPath = this.initialProjectPath;
@@ -266,7 +277,6 @@ export struct NewSessionPage {
       void this.chooseHost(this.initialHostId, false);
       return;
     }
-    if (!this.shareCurrent()) return;
     this.ownerDraftId = this.store.newSessionDraftId;
     this.ownerRevision = this.store.newDraftRevision;
     const route = this.currentRoleDraft();
@@ -313,7 +323,7 @@ export struct NewSessionPage {
     const trial = this.roleDraft?.trial;
     if (trial) {
       if (trial.changed === this.trialChanged) trial.changed = undefined;
-    } else if (this.shareId) {
+    } else if (this.shareId && this.shareBox) {
       this.store.closeDraftBox(this.draftId(), this.tilesChanged);
     } else if (this.ownerDraftId !== undefined) {
       this.store.flushDraft(this.ownerDraftId);
@@ -1027,6 +1037,10 @@ export struct NewSessionPage {
   }
 
   workflowListChanged(): void {
+    if (this.draftPending) {
+      if (this.visible) this.restoreDraft();
+      return;
+    }
     if (!this.optionsReady || this.shareId || !this.shareCurrent()) return;
     if (this.syncWorkflowOwner()) {
       this.restoreWorkflow();
@@ -1763,7 +1777,7 @@ export struct NewSessionPage {
             this.showWorkflowSheet = true;
           },
           onGeometry: (geometry: ComposerGeometry): void => { this.geometry = geometry; },
-        });
+        }).enabled(!this.draftPending);
       }
       .width('100%')
       .height('100%')
