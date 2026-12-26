@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
@@ -191,6 +192,7 @@ fun NewBotScreen(
     )
     val selectedHostId = homeSelection.selectedHostId
     val latestHomeId by rememberUpdatedState(selectedHostId)
+    var creating by remember { mutableStateOf(false) }
     val verificationEnabled by app.lock.confirmFullAccess.collectAsState()
     val accessState = rememberNewBotFullAccessState(
         prefillKey = prefill,
@@ -198,8 +200,10 @@ fun NewBotScreen(
         initialGrants = prefill?.grants.orEmpty(),
         initialDefaultChatLevel = prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS,
         verificationEnabled = verificationEnabled,
+        creating = { creating },
     )
     accessSwitchRef[0] = { toHostId -> accessState.onHomeComputerSwitched(toHostId) }
+    val latestAccess by rememberUpdatedState(accessState)
     val grants = accessState.grants
     val defaultChatLevel = accessState.defaultChatLevel
     val host: HostModel? = remember(appState.hosts, selectedHostId) {
@@ -246,10 +250,10 @@ fun NewBotScreen(
     var levelMenuOpen by remember { mutableStateOf(false) }
     var avatarPickerOpen by remember { mutableStateOf(false) }
 
-    var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun applyExample(spec: BotExampleSpec) {
+        if (creating) return
         avatar = spec.avatar
         name = BotV2Labels.exampleTitle(spec)
         handle = spec.defaultHandle
@@ -298,7 +302,8 @@ fun NewBotScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .background(colors.subtle)
-                            .clickable { examplesMenuOpen = true }
+                            .alpha(if (creating) 0.4f else 1f)
+                            .clickable(enabled = !creating) { examplesMenuOpen = true }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -411,7 +416,7 @@ fun NewBotScreen(
 
             // Home computer selector (when 2+ hosts exist, current host is offline, or a fallback switch occurred)
             if ((appState.hosts.size > 1 || homeSelection.homeSwitchedNotice != null || host?.isOnline == false) && host != null) {
-                val canSwitchHost = onlineHostPairs.any { it.first.id != host.id }
+                val canSwitchHost = !creating && onlineHostPairs.any { it.first.id != host.id }
                 item(key = "newbot_host") {
                     BotFormSectionCard(title = YuyuStrings.t("Home computer")) {
                         Box {
@@ -463,6 +468,7 @@ fun NewBotScreen(
                                             { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                                         } else null,
                                         onClick = {
+                                            if (creating) return@DropdownMenuItem
                                             homeSelection.selectHost(
                                                 candidate.id,
                                                 st.name.ifBlank { candidate.knownHost.name.ifBlank { candidate.id } },
@@ -634,7 +640,8 @@ fun NewBotScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { levelMenuOpen = true }
+                                .alpha(if (creating) 0.4f else 1f)
+                                .clickable(enabled = !creating) { levelMenuOpen = true }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -695,7 +702,8 @@ fun NewBotScreen(
                                 color = colors.control,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .clickable { addResourceOpen = true }
+                                    .alpha(if (creating) 0.4f else 1f)
+                                    .clickable(enabled = !creating) { addResourceOpen = true }
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
@@ -705,7 +713,8 @@ fun NewBotScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = host?.isOnline == true) { addResourceOpen = true }
+                                .alpha(if (creating) 0.4f else 1f)
+                                .clickable(enabled = !creating && host?.isOnline == true) { addResourceOpen = true }
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -772,9 +781,9 @@ fun NewBotScreen(
                                     icon = YuyuIcon.Close,
                                     size = 15.dp,
                                     tint = colors.faint,
-                                    modifier = Modifier.clickable {
-                                        accessState.removeGrant(grant.id)
-                                    },
+                                    modifier = Modifier
+                                        .alpha(if (creating) 0.4f else 1f)
+                                        .clickable(enabled = !creating) { accessState.removeGrant(grant.id) },
                                 )
                             }
                             if (idx < grants.lastIndex) {
@@ -830,8 +839,9 @@ fun NewBotScreen(
                     enabled = host != null && host.isOnline && name.trim().isNotEmpty() && !creating,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        if (creating) return@YuyuButton
+                        if (creating || accessState.confirmFullChatLevel || accessState.pendingFullGrant != null) return@YuyuButton
                         val h = host ?: return@YuyuButton
+                        val verifyFull = verificationEnabled
                         creating = true
                         error = null
                         scope.launch {
@@ -870,7 +880,10 @@ fun NewBotScreen(
                                     }
                                 },
                                 create = {
-                                    if (latestHomeId == h.id && app.hostById(h.id) === h && h.isOnline) {
+                                    if (latestHomeId == h.id && app.hostById(h.id) === h && h.isOnline &&
+                                        latestAccess.grants == draft.grants && latestAccess.defaultChatLevel == draft.chatLevel &&
+                                        verifyFull == app.lock.confirmFullAccess.value
+                                    ) {
                                         h.createBot(draft).map { it.id }
                                     } else {
                                         Result.failure(IllegalStateException(YuyuStrings.t("Failed to create Bot")))
@@ -906,7 +919,7 @@ fun NewBotScreen(
         )
     }
 
-    if (addResourceOpen && host != null) {
+    if (addResourceOpen && host != null && !creating) {
         val sheetHostId = host.id
         BotAddResourceSheet(
             host = host,

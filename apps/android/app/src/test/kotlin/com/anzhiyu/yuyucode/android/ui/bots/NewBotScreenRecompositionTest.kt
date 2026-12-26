@@ -326,6 +326,53 @@ class NewBotScreenRecompositionTest {
     }
 
     @Test
+    fun creationLocksAccessUntilFailure() = runCompositionTest { setContent, recompose ->
+        val full = BotGrant.Computer(level = BotGrantLevel.FULL)
+        lateinit var access: NewBotFullAccessState
+        var creating by mutableStateOf(false)
+        setContent {
+            access = rememberNewBotFullAccessState(
+                "form", "home", listOf(full), BotGrantLevel.WRITE, creating = { creating },
+            )
+        }
+        val before = access
+        val reply = CompletableDeferred<Unit>()
+        val attempt = launch {
+            creating = true
+            val result = createAndOpenBot(
+                prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = "card"),
+                initialHostId = "home",
+                homeId = "home",
+                originEntries = { _, _ -> reply.await(); null },
+                create = { Result.failure(IllegalStateException("failed")) },
+                launchAction = { block -> launch { block() } },
+                answer = {},
+                onCreated = { _, _ -> error("unexpected creation") },
+            )
+            if (result.isFailure) creating = false
+        }
+        recompose()
+        assertTrue(creating)
+        before.removeGrant(full.id)
+        access.setChatLevel(BotGrantLevel.READ)
+        access.requestAddGrant(BotGrant.Ssh("one"))
+        access.confirmFullChatLevelPrompt()
+        recompose()
+        assertEquals(listOf(full), access.grants)
+        assertEquals(BotGrantLevel.WRITE, access.defaultChatLevel)
+        assertFalse(access.confirmFullChatLevel)
+        reply.complete(Unit)
+        attempt.join()
+        recompose()
+        assertFalse(creating)
+        access.removeGrant(full.id)
+        access.setChatLevel(BotGrantLevel.READ)
+        recompose()
+        assertTrue(access.grants.isEmpty())
+        assertEquals(BotGrantLevel.READ, access.defaultChatLevel)
+    }
+
+    @Test
     fun restoredHomeRequiresFreshFullAccess() = runCompositionTest { setContent, recompose ->
         val hosts = listOf(NewBotHostChoice("a", "A", true), NewBotHostChoice("b", "B", true))
         val full = BotGrant.Computer(level = BotGrantLevel.FULL)

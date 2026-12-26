@@ -98,6 +98,7 @@ internal class NewBotFullAccessState(
     val confirmFullChatLevelHostId: String?,
     val pendingFullGrantPrompt: PendingFullGrant?,
     val hasUnverifiedFullAccess: Boolean,
+    private val creating: () -> Boolean,
     private val onHomeSwitched: (String?) -> Unit,
     private val onAddGrant: (BotGrant, String?) -> Unit,
     private val onRemoveGrant: (String) -> Unit,
@@ -112,15 +113,20 @@ internal class NewBotFullAccessState(
         get() = pendingFullGrantPrompt?.grant
 
     fun onHomeComputerSwitched(toHostId: String?) = onHomeSwitched(toHostId)
-    fun requestAddGrant(grant: BotGrant, expectedHostId: String? = null) = onAddGrant(grant, expectedHostId)
-    fun removeGrant(grantId: String) = onRemoveGrant(grantId)
+
+    private inline fun edit(change: () -> Unit) {
+        if (!creating()) change()
+    }
+
+    fun requestAddGrant(grant: BotGrant, expectedHostId: String? = null) = edit { onAddGrant(grant, expectedHostId) }
+    fun removeGrant(grantId: String) = edit { onRemoveGrant(grantId) }
     fun confirmCurrentPendingGrant(expectedHostId: String?, expectedGrantId: String) =
-        onConfirmPendingGrant(expectedHostId, expectedGrantId)
-    fun dismissCurrentPendingGrant() = onDismissPendingGrant()
-    fun confirmFullChatLevelPrompt() = onRequestFullChatLevel()
-    fun confirmFullChatLevelAccess(expectedHostId: String?) = onConfirmFullChatLevel(expectedHostId)
-    fun dismissFullChatLevel() = onDismissFullChatLevel()
-    fun setChatLevel(level: BotGrantLevel) = onSetChatLevel(level)
+        edit { onConfirmPendingGrant(expectedHostId, expectedGrantId) }
+    fun dismissCurrentPendingGrant() = edit { onDismissPendingGrant() }
+    fun confirmFullChatLevelPrompt() = edit { onRequestFullChatLevel() }
+    fun confirmFullChatLevelAccess(expectedHostId: String?) = edit { onConfirmFullChatLevel(expectedHostId) }
+    fun dismissFullChatLevel() = edit { onDismissFullChatLevel() }
+    fun setChatLevel(level: BotGrantLevel) = edit { onSetChatLevel(level) }
 }
 
 /**
@@ -307,6 +313,7 @@ internal fun rememberNewBotFullAccessState(
     initialGrants: List<BotGrant>,
     initialDefaultChatLevel: BotGrantLevel,
     verificationEnabled: Boolean = false,
+    creating: () -> Boolean = { false },
 ): NewBotFullAccessState {
     val latestHostId by rememberUpdatedState(currentHostId)
     val draft = rememberSaveable(prefillKey, saver = botAccessSaver(currentHostId)) {
@@ -332,6 +339,7 @@ internal fun rememberNewBotFullAccessState(
         confirmFullChatLevelHostId = confirmFullChatLevelHostId,
         pendingFullGrantPrompt = if (confirmFullChatLevel) null else pendingFullGrants.firstOrNull(),
         hasUnverifiedFullAccess = hasUnverifiedFullAccess,
+        creating = creating,
         onHomeSwitched = { toHostId ->
             verifiedFullGrantIds = emptySet()
             verifiedFullChatLevel = false
