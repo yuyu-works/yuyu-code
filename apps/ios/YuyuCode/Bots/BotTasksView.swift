@@ -8,11 +8,13 @@ import YuyuKit
 struct BotTasksView: View {
   let host: HostModel
   let bot: BotView
+  let board: BotTaskBoard
   let onNavigate: (BotSidebarRoute) -> Void
 
   @Environment(AppModel.self) private var app
   @State private var asks = PendingAsks()
   @State private var moving: BotRequest?
+  @State private var reviewingChannel: String?
   @State private var showNotDone = false
   @State private var busyArchive = false
   @State private var actionFailure: String?
@@ -30,25 +32,39 @@ struct BotTasksView: View {
   }
 
   var body: some View {
-    let current = BotTaskSections.build(from: host.requests(forBot: bot.id))
-    let handed = host.handedOut(by: bot)
-    let replies = bot.channelReplies ?? []
-    let grantAsks = BotDisplay.looseAsks(bot, waiting: current.needsYou, bots: host.bots)
-    let waiting = grantAsks.count + replies.count + current.needsYou.count + handed.needsYou.count
-    let working = current.running.count + handed.running.count
+    let current = board.current
+    let handed = board.handed
+    let waiting = board.waitingCount
+    let working = board.runningCount
     let live =
       waiting + working + current.queued.count + handed.queued.count
       + current.waitingHost.count + handed.waitingHost.count
       + current.todayDone.count + handed.todayDone.count
-    let sources = sources(current.needsYou)
+    let sources = sources(board.waitingTasks)
 
     List {
       if waiting > 0 {
         BotListHeader(title: Text("Waiting for you (board)"), count: waiting, warm: true)
-        ForEach(grantAsks) { grantCard($0) }
-        ForEach(replies) { replyCard($0) }
-        ForEach(current.needsYou) { waitingCard($0) }
+        ForEach(board.grantAsks) { grantCard($0) }
+        ForEach(board.replies) { replyCard($0) }
+        ForEach(board.waitingTasks) { waitingCard($0) }
         ForEach(handed.needsYou) { handoffRow($0) }
+        ForEach(board.groupAsks) { ask in
+          sessionCard(String(localized: "\(ask.group.title) wants \(bot.name)")) {
+            reviewingChannel = ask.channelKey
+          }
+        }
+        ForEach(board.waitingChats) { chat in
+          sessionCard(BotDisplay.chatTitle(chat, bot: bot, on: host)) {
+            app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chat.id)))
+          }
+        }
+        ForEach(board.waitingWork) { request in
+          sessionCard(request.shownTitle) {
+            guard let id = request.sessionId else { return }
+            app.open(SessionRef(hostId: request.targetHostId ?? host.id, sessionId: id))
+          }
+        }
       }
       if working > 0 {
         BotListHeader(title: Text("Working"), count: working)
@@ -86,7 +102,7 @@ struct BotTasksView: View {
       }
       let today = current.todayCount() + handed.todayCount()
       BotListFooter(
-        text: Text("\(today) today · \(BotDisplay.workingCount(bot, on: host)) working")
+        text: Text("\(today) today · \(working) working")
       ) {
         Button {
           onNavigate(.workRecord)
@@ -98,6 +114,9 @@ struct BotTasksView: View {
       }
     }
     .botList()
+    .navigationDestination(item: $reviewingChannel) { key in
+      BotChannelPage(host: host, botId: bot.id, channelKey: key)
+    }
     .yuyuAnchoredBottomBar {
       if !current.notDone.isEmpty { notDoneBar(current.notDone) }
     }
@@ -144,6 +163,23 @@ struct BotTasksView: View {
   }
 
   // MARK: Waiting for the user
+
+  private func sessionCard(_ title: String, open: @escaping () -> Void) -> some View {
+    BotWaitCard {
+      BotRowTile(raised: true) { Image(icon: .chat).font(Typography.icon(17)) }
+    } content: {
+      Button(action: open) {
+        VStack(alignment: .leading, spacing: 5) {
+          waitTitle(title)
+          Text("Review").foregroundStyle(Palette.primaryInk)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    }
+    .yuyuFont(.scaled(13.5, relativeTo: .footnote))
+  }
 
   private func waitingCard(_ request: BotRequest) -> some View {
     let target = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: host.bots)
