@@ -572,7 +572,7 @@ export interface BotChanges {
   targets?: BotTargetRef[];
   scope?: PermissionScope;
   ownerPermissionMode?: string;
-  limits?: BotLimits;
+  limits?: Partial<BotLimits>;
   channels?: BotChannelsConfig;
   roleMarkdown?: string;
   paused?: boolean;

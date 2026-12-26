@@ -883,15 +883,12 @@ export struct BotSettingsPage {
   }
 
   private setLimit(bot: BotView, field: BotLimitField, value: number | null): void {
-    const live = this.menuBot(bot);
-    if (live === undefined) return;
-    const cur = live.limits;
-    const next: BotLimits = {
-      maxConcurrent: field === 'concurrent' ? value : cur.maxConcurrent,
-      maxDaily: field === 'daily' ? value : cur.maxDaily,
-      timeLimitMinutes: field === 'time' ? value : cur.timeLimitMinutes,
-      maxUnattendedRounds: field === 'rounds' ? value : cur.maxUnattendedRounds,
-    };
+    if (this.menuBot(bot) === undefined) return;
+    const next: Partial<BotLimits> = {};
+    if (field === 'concurrent') next.maxConcurrent = value;
+    else if (field === 'daily') next.maxDaily = value;
+    else if (field === 'time') next.timeLimitMinutes = value;
+    else next.maxUnattendedRounds = value;
     void this.patchBot({ limits: next });
   }
 
