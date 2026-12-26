@@ -1527,6 +1527,20 @@ extension RDRegionTests {
     await bench.control.stop()
   }
 
+  @Test func closesTheOldRelayAndPeerWhenADataLaneNamesTheNewAccountFirst() async throws {
+    let bench = try await NodeBench(p2p: .open)
+    let viewer = try await bench.watched()
+    let socket = try #require(bench.relays.sockets.first)
+    #expect(!socket.isClosed)
+    bench.phone.account.withLock { $0 = "account-2" }
+    let lane = try await ClientDataLane.dial(via: bench.control, policy: .noOfficial)
+    defer { lane.close() }
+    await bench.control.accountChanged()
+    #expect(socket.isClosed)
+    try await waitFor { viewer.ending != nil && lane.isClosed && !bench.desktop.isWatched }
+    await bench.control.stop()
+  }
+
   /// A redial may name the new account before the channel is told of the change.
   @Test func endsAPicturePeerToPeerOnceARedialNamesAnotherAccount() async throws {
     let bench = try await NodeBench(p2p: .open)
