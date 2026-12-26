@@ -6621,8 +6621,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const language = this.effectiveAppLanguage();
     const title = fullAccessVerifyPrompt(language);
     if (notificationController.snapshot().prefs.requireAuthBeforeAllow) {
-      const prompt = full ? title : yuyuSecurityText(language).promptAllow;
-      return await securityLock.verifySensitiveAction(prompt) === 'success' && !this.isAppLocked();
+      const copy = yuyuSecurityText(language);
+      const result = await securityLock.verifySensitiveAction(full ? title : copy.promptAllow);
+      if (this.isAppLocked()) return false;
+      if (creating && (result === 'notEnrolled' || result === 'unsupported')) {
+        this.showToast(copy.setupApprovalLock.replace('{setting}', copy.confirmApprovals), '', undefined, 'alert');
+      }
+      return result === 'success';
     }
     if (!full) return true;
     return creating ? securityLock.confirmRoutineFullAccess(title) : securityLock.mayChooseFullAccess(title);
