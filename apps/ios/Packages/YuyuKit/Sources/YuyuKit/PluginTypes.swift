@@ -814,14 +814,15 @@ public struct PluginHeldUpdate: Hashable, Sendable, Codable {
   public var declared: [String]?
   public var foundAt: Double
 
-  /// Newer hosts require the reviewed package token for GitHub and high-risk updates.
+  /// Echo the token for the exact update shown. A full package review stays on the desktop.
   public var updateToken: String?
+  public var contents: JSONValue?
   public var native: Bool?
   public var servers: [JSONValue]?
   public var allows: [JSONValue]?
 
   public var requiresDesktopUpdate: Bool {
-    if updateToken != nil || native == true || servers?.isEmpty == false || allows?.isEmpty == false {
+    if contents != nil || native == true || servers?.isEmpty == false || allows?.isEmpty == false {
       return true
     }
     // Hosts without package tokens still check the access details for newer permissions.

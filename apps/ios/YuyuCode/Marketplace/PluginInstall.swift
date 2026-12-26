@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // Installing a Kettu plugin: the one consent that lists what the package adds, where it connects
 // and what its script may do; the card of an update that asks for more; and the sheet that adds a
@@ -514,8 +514,7 @@ struct PluginUpdateSheet: View {
     guard await AppLock.mayAllow() else { return }
     guard let current = self.plugin, current.held == held else { return }
     do {
-      try await model.applyHeldUpdate(current, verified: true)
-      dismiss()
+      if try await model.applyHeldUpdate(current, verified: true) { dismiss() }
     } catch {
       failure = error.localizedDescription
     }

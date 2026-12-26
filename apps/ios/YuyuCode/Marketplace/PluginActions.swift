@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What the Marketplace does with a computer's Kettu plugins: installing what the user confirmed
 // and changing an installed one. Each says how it went in the page's toast.
@@ -154,7 +154,7 @@ extension MarketplaceModel {
     if !verified, !(await AppLock.mayAllow()) { return false }
     guard kettuPlugins.plugin(plugin.id)?.held == held else { return false }
     do {
-      let next = try await host.client.applyPluginUpdate(id: plugin.id)
+      let next = try await host.client.applyPluginUpdate(id: plugin.id, updateToken: held.updateToken)
       kettuPlugins.keep(next)
       await loadKept()
       await loadCommunityInstalled(refresh: true)
