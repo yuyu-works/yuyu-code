@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { memo, useEffect } from 'react'
 import { AiChat02Icon, AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -78,10 +79,7 @@ export const SessionStartedEntry = memo(function SessionStartedEntry({
       </span>
       <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
         {waiting ? (
-          <span className="inline-flex items-center gap-1.5 text-primary">
-            <span aria-hidden className="size-1.5 rounded-full bg-attention-dot" />
-            {t('status.needsApproval')}
-          </span>
+          <Badge variant="attention">{t('status.needsApproval')}</Badge>
         ) : failed ? (
           <span className="inline-flex items-center gap-1 text-danger">
             <HugeiconsIcon

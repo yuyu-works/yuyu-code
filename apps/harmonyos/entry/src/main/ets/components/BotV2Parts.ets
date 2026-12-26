@@ -270,6 +270,7 @@ export struct BotDetailEmptyStage {
 /** Reusable 3-state code delivery block shared by BotTaskDetailSheet and BotDeliveryCard. */
 @Component
 export struct BotDeliveryDetailBlock {
+  private closed: boolean = false;
   @Prop delivery: BotDelivery;
   @Prop branch: string = '';
   @Prop busy: boolean = false;
@@ -282,14 +283,20 @@ export struct BotDeliveryDetailBlock {
   @Prop confirmsDiscard: boolean = true;
   onAction: (action: BotDeliveryAction) => void = () => {};
 
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
+
   private requestDiscard(): void {
     if (!this.confirmsDiscard) {
       this.onAction('discard');
       return;
     }
+    const action = this.onAction;
+    const delivery = this.delivery;
     confirmBotDiscard(this.getUIContext(), this.palette, this.lang, (): void => {
-      this.onAction('discard');
-    });
+      action('discard');
+    }, (): boolean => !this.closed && this.delivery === delivery && this.onAction === action);
   }
 
   private s() {

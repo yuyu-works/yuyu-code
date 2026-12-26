@@ -2,6 +2,7 @@
 // battery while it runs on one, and the Load group at the top of a computer's page with its four
 // figures. New session's host menu has its own, in `host-menu-load.tsx`.
 
+import { Badge } from '@renderer/components/ui/badge'
 import type { ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
@@ -330,10 +331,7 @@ export function HostLoadGroup({ host }: { host: HostStatus }) {
             <span className="k-load-head">
               {power && <PowerItem power={power} />}
               {battery && <BatteryItem battery={battery} />}
-              <span className="k-load-live">
-                <span aria-hidden className="k-load-live__dot" />
-                {t('hosts.load.live')}
-              </span>
+              <Badge variant="success">{t('hosts.load.live')}</Badge>
             </span>
           ),
         }}
