@@ -496,30 +496,40 @@ describe('a release that stopped halfway', () => {
 })
 
 describe('Apple service outages', () => {
-  const timestamp = 'app: A timestamp was expected but was not found.'
-  const timeout =
-    'Command failed: xcrun notarytool history --keychain-profile private-profile\n' +
-    'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1001 "The request timed out.")'
+  const codesign = (file: string, diagnostic: string) =>
+    `Command failed: codesign --sign - --timestamp ${file}\n${file}: ${diagnostic}\n`
+  const notary = (diagnostic: string, command = 'info id') =>
+    `Command failed: xcrun notarytool ${command} --keychain-profile private-profile\nError: ${diagnostic}\n`
+  const missing = 'A timestamp was expected but was not found.'
+  const timestamp = codesign('app', missing)
+  const timedOut =
+    'HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1001 "The request timed out.")'
+  const timeout = notary(timedOut, 'history')
 
   it.each([
     [timestamp, 'timestamp'],
-    ['The timestamp service is not available.', 'timestamp'],
+    [codesign('app', 'The timestamp service is not available.'), 'timestamp'],
+    [codesign('/HTTP 401/app', 'The timestamp service is not available'), 'timestamp'],
+    [codesign('/tmp/' + missing, 'permission denied'), undefined],
+    [codesign('/tmp/The timestamp service is not available', 'permission denied'), undefined],
+    [notary('/HTTP 503/app.zip: permission denied'), undefined],
+    ['Apple answered In Progress for app (submission id):\n' + timeout, 'notary'],
     [timeout, 'notary'],
     ...[-1003, -1004, -1005, -1009].map((code): [string, string] => [
-      `xcrun notarytool info: Error Domain=NSURLErrorDomain Code=${code}`,
+      notary(`Error Domain=NSURLErrorDomain Code=${code}`),
       'notary',
     ]),
-    ['notarytool: HTTP 500', 'notary'],
-    ['notarytool: HTTPError(statusCode: Optional(503), error: nil)', 'notary'],
-    ['notarytool: HTTP status code: 599', 'notary'],
-    ['notarytool: HTTP 429', undefined],
-    ['notarytool: HTTP 600', undefined],
-    ['notarytool: NSURLErrorDomain Code=-10010', undefined],
-    ['notarytool: NSURLErrorDomain Code=-1200', undefined],
+    [notary('HTTP 500'), 'notary'],
+    [notary('HTTPError(statusCode: Optional(503), error: nil)'), 'notary'],
+    [notary('HTTP status code: 599'), 'notary'],
+    [notary('HTTP 429'), undefined],
+    [notary('HTTP 600'), undefined],
+    [notary('NSURLErrorDomain Code=-10010'), undefined],
+    [notary('NSURLErrorDomain Code=-1200'), undefined],
     ['gh: Bad Gateway (HTTP 502)', undefined],
     ['NSURLErrorDomain Code=-1001', undefined],
     ['codesign: invalid certificate', undefined],
-    ['notarytool: permission denied', undefined],
+    [notary('permission denied'), undefined],
     ['app: unexpected EOF', undefined],
     ['Apple answered Invalid for app (submission id):\n' + timeout, 'refused'],
     ['Apple answered Rejected for app (submission id):\n' + timestamp, 'refused'],
@@ -544,6 +554,22 @@ describe('Apple service outages', () => {
       },
     }
   }
+
+  it.each([codesign('Rejected.dylib', missing), notary(timedOut, 'submit /Users/Invalid/app.zip')])(
+    'retries despite the file name in %s',
+    async (message) => {
+      const timer = clock()
+      let attempts = 0
+      await retryAppleSign(
+        tempDir(),
+        async () => {
+          if (++attempts === 1) throw new Error(message)
+        },
+        timer,
+      )
+      expect(timer.waits).toEqual([1])
+    },
+  )
 
   it('keeps arm64 through two timestamp failures and a history timeout', async () => {
     const work = tempDir()
@@ -581,7 +607,7 @@ describe('Apple service outages', () => {
     const asked: string[] = []
     const apple = {
       submit: async () => {
-        if (++sent === 1 && lost) throw new Error('notarytool submit: HTTP 502')
+        if (++sent === 1 && lost) throw new Error(notary('HTTP 502', 'submit app.zip'))
         return `id-${sent}`
       },
       notarized: (id: string) =>
@@ -645,7 +671,7 @@ describe('Apple service outages', () => {
       if (attempts >= 8) throw new Error('too many attempts')
       mkdirSync(path.join(work, `step-${++attempts}.partial`))
       writeFileSync(path.join(work, `step-${attempts}.submission.json`), '{}')
-      last = new Error(`${attempts}: ${timeout}`)
+      last = new Error(`${timeout}Attempt ${attempts}`)
       throw last
     }
     const failure = await retryAppleSign(work, sign, {
@@ -662,8 +688,9 @@ describe('Apple service outages', () => {
 
   it.each([
     ['codesign: invalid certificate', 1],
-    ['notarytool: HTTP 401', 2],
-    ['notarytool: HTTP 403', 2],
+    [notary('permission denied', 'submit /HTTP 503/app.zip'), 1],
+    [notary('HTTP 401'), 2],
+    [notary('HTTP 403'), 2],
     ['Apple answered Invalid for app', 2],
     ['Apple answered Rejected for app', 2],
     ['disk image busy', 1],
@@ -700,11 +727,59 @@ describe('Apple service outages', () => {
     expect(timer.waits).toEqual([])
   })
 
+  it('retries history through the sign command and stops on a 401', () => {
+    const dir = tempDir()
+    const trace = path.join(dir, 'calls')
+    const preload = path.join(dir, 'timers.mjs')
+    const stub = (name: string, script: string) =>
+      writeFileSync(path.join(dir, name), `#!/bin/sh\n${script}\n`, { mode: 0o700 })
+    stub(
+      'security',
+      `printf '  1) %s "Developer ID Application: Offline Signer (FAKE)"\\n' "$CSC_NAME"`,
+    )
+    stub(
+      'xcrun',
+      `
+      [ "$1 $2" = "notarytool history" ] || exit 1
+      if [ -f "$TRACE" ]; then
+        echo 'Error: HTTP status code: 401' >&2
+      else
+        echo 'Error: ${timedOut}' >&2
+      fi
+      echo history >> "$TRACE"
+      exit 1
+    `,
+    )
+    writeFileSync(
+      preload,
+      `
+      import { appendFileSync } from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      import timers from 'node:timers/promises'
+      timers.setTimeout = async (ms) => appendFileSync(process.env.TRACE, ms + '\\n')
+      syncBuiltinESMExports()
+    `,
+    )
+    const result = spawnSync(
+      process.execPath,
+      ['--import', preload, 'tools/yuyu/release.mjs', 'sign', '1', path.join(dir, 'release')],
+      {
+        cwd: ROOT,
+        env: { PATH: dir, TRACE: trace, CSC_NAME: 'F'.repeat(40), APPLE_KEYCHAIN_PROFILE: 'test' },
+        timeout: 10_000,
+        encoding: 'utf8',
+      },
+    )
+    expect(result.status, result.stderr).toBe(2)
+    expect(readFileSync(trace, 'utf8')).toBe('history\n60000\nhistory\n')
+    expect(result.stdout + result.stderr).not.toContain('Offline Signer')
+  })
+
   it.each([false, true])('exits the signing process during an outage (cancel: %s)', (cancel) => {
     const script = `
       import { runSigning } from './tools/yuyu/commands.mjs'
       import { retryAppleSign } from './tools/yuyu/release.mjs'
-      const sign = async () => { throw new Error('${timestamp}') }
+      const sign = async () => { throw new Error(${JSON.stringify(timestamp)}) }
       runSigning((setExitCode) => retryAppleSign(process.argv[1], sign, {
         setExitCode,
         sleep: ${cancel} ? undefined : async () => {},

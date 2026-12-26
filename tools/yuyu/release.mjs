@@ -811,26 +811,24 @@ async function appleIdentity() {
 
 /** @param {string} message */
 export function appleFailure(message) {
-  const notary = /\bnotarytool\b/.test(message)
-  const timestamp =
-    /A timestamp was expected but was not found\.|The timestamp service is not available\b/i.test(
-      message,
-    )
-  if (/Apple answered (Invalid|Rejected)\b/.test(message)) return 'refused'
-  if (!notary && !timestamp) return
+  if (/^Apple answered (Invalid|Rejected)\b/.test(message)) return 'refused'
 
-  // An explicit answer takes precedence over a timeout while fetching the log.
+  // execFile includes the command and its arguments before stderr, even inside a wait error.
+  const diagnostic = message.replace(/^Command failed: .*$/gm, '').replace(/^Error: /gm, '')
+  const timestamp =
+    /^.+: (?:A timestamp was expected but was not found\.|The timestamp service is not available\.?)$/m
+  if (timestamp.test(diagnostic)) return 'timestamp'
+  if (!/^Command failed: xcrun notarytool(?: |$)/m.test(message)) return
+
   const codes = Array.from(
-    message.matchAll(
-      /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?: error)?|status\s*code)[:=\s]+(?:Optional\()?(\d{3})\b/gi,
+    diagnostic.matchAll(
+      /^(?:HTTP(?:\/\d(?:\.\d)?)?(?: error| status code)?|(?:HTTPError\()?status *code)[:= \t]+(?:Optional\()?(\d{3})(?=$|[ \t.,)])/gim,
     ),
     (match) => Number(match[1]),
   )
-  if (/\b(Invalid|Rejected)\b/.test(message) || codes.includes(401) || codes.includes(403))
-    return 'refused'
-  if (timestamp) return 'timestamp'
+  if (codes.includes(401) || codes.includes(403)) return 'refused'
   if (
-    /\bNSURLErrorDomain\s+Code=-100[13459]\b/.test(message) ||
+    /(?:^|Domain=)NSURLErrorDomain Code=-100[13459]\b/m.test(diagnostic) ||
     codes.some((code) => code >= 500 && code < 600)
   )
     return 'notary'
