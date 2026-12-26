@@ -5,6 +5,7 @@ import type { AccountViewState, Project } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { notificationController } from '../state/NotificationController';
 import { securityLock } from '../state/SecurityLockStore';
+import type { CardChoice } from './HomeSnapshot';
 import { cardKey } from './HomeItems';
 import { SessionCardFeed, SessionCardSink } from './SessionCardFeed';
 import { formData, cardUsesChinese, snapshotPath, selection, removeSelection, writeSelection } from './SessionCardData';
@@ -41,11 +42,23 @@ class Launcher implements SessionCardSink {
 
   async refresh(latest: (name?: string) => Object | null): Promise<void> {
     const forms = await formProvider.getPublishedRunningFormInfos();
+    const perForm: Map<string, CardChoice> = new Map();
+    const choices: Map<string, CardChoice[]> = new Map();
+    for (const form of forms) {
+      const name = form.formName;
+      if (name !== 'Bot' && name !== 'Project' && name !== 'Overview') continue;
+      const choice = selection(this.filesDir, form.formId);
+      if (!choice) continue;
+      perForm.set(form.formId, choice);
+      const list: CardChoice[] = choices.get(name) ?? [];
+      list.push(choice);
+      choices.set(name, list);
+    }
+    sessionCardFeed.setChoices(choices);
     const updates: Promise<void>[] = [];
     for (const form of forms) {
       const name = form.formName;
-      const choice = name === 'Bot' || name === 'Project' || name === 'Overview' ?
-        selection(this.filesDir, form.formId) : null;
+      const choice = perForm.get(form.formId) ?? null;
       const data = formData(name, latest(name), form.dimension, this.scale, choice);
       if (data !== null) updates.push(formProvider.updateForm(form.formId, data));
     }

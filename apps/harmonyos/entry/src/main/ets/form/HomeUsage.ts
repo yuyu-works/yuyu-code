@@ -1,13 +1,14 @@
 import { UsageCalendar } from '../state/UsageCalendar';
 import { reportedPlans } from '../state/UsageLimitsFeed';
-import { usageLimitsTightest } from '../state/UsageLimitsModel';
+import { usageLimitsWindows } from '../state/UsageLimitsModel';
 import { parseUsageSummary } from '../state/UsageProtocol';
 import { partsTotal } from '../state/UsageTypes';
-import type { CardLimit, CardSpend, HomeSnapshot } from './HomeSnapshot';
+import { tightest } from './HomeSnapshot';
+import type { CardLimit, CardSpend, CardWindow, HomeSnapshot } from './HomeSnapshot';
 
 export type UsageCall = (id: string, method: string, params: Object | null) => Promise<Object | null>;
 interface SummaryParams { dayStarts: number[]; from: number; to: number; scope: string; }
-interface Reading { at: number; spend?: CardSpend; limits?: CardLimit[]; }
+interface Reading { at?: number; pending: boolean; spend?: CardSpend; limits?: CardLimit[]; }
 
 function daily(params: SummaryParams, reply: Object | null): CardSpend {
   const starts = params.dayStarts;
@@ -23,10 +24,12 @@ function daily(params: SummaryParams, reply: Object | null): CardSpend {
 function plans(host: string, reply: Object | null, now: number): CardLimit[] {
   const limits: CardLimit[] = [];
   for (const card of reportedPlans(host, reply).cards) {
-    const best = usageLimitsTightest(card.limits.filter(item => !item.resetsAt || item.resetsAt > now), now);
-    if (!best) continue;
-    limits.push({ host, title: (card.plan || card.name).slice(0, 120),
-      percent: Math.max(0, Math.min(100, best.percent)), reset: best.limit.resetsAt ?? 0 });
+    const windows: CardWindow[] = [];
+    for (const item of usageLimitsWindows(card.limits, now).slice(0, 128)) {
+      windows.push({ percent: Math.max(0, Math.min(100, item.percent)), reset: item.limit.resetsAt ?? 0,
+        reached: item.reached });
+    }
+    if (windows.length) limits.push({ host, title: (card.plan || card.name).slice(0, 120), windows });
   }
   return limits;
 }
@@ -44,19 +47,23 @@ export class HomeUsage {
     ((reply: Object | null) => void) | undefined {
     if (method === 'usage.summary') {
       const query = params as SummaryParams;
-      if (query.scope !== 'computer' || query.dayStarts.length < 15 ||
+      if (!query || !Array.isArray(query.dayStarts) || query.scope !== 'computer' || query.dayStarts.length < 15 ||
         query.dayStarts[1] - query.dayStarts[0] < 72000000) return undefined;
+      const starts = query.dayStarts;
+      if (!(starts[starts.length - 2] <= now && now < starts[starts.length - 1])) return undefined;
     } else if (method !== 'agents.list') return undefined;
     const key = id + '/' + method;
     const last = this.readings.get(key);
-    if (quiet && last && now - last.at < 900000 && now >= last.at) return undefined;
-    const reading: Reading = { at: now, spend: last?.spend, limits: last?.limits };
+    if (quiet && last && (last.pending || (last.at !== undefined && now - last.at < 900000 && now >= last.at))) return undefined;
+    const reading: Reading = { pending: quiet, spend: last?.spend, limits: last?.limits };
     this.readings.set(key, reading);
     return (reply: Object | null): void => {
       if (this.readings.get(key) !== reading) return;
+      reading.pending = false;
       try {
         if (method === 'usage.summary') reading.spend = daily(params as SummaryParams, reply);
         else reading.limits = plans(id, reply, now);
+        reading.at = now;
       } catch { /* A malformed or unsupported reply cannot replace a good reading. */ }
     };
   }
@@ -79,7 +86,12 @@ export class HomeUsage {
 
   private async request(id: string, method: string, params: Object | null, call: UsageCall, now: number): Promise<void> {
     const accept = this.begin(id, method, params, now, true);
-    if (accept) accept(await call(id, method, params));
+    if (!accept) return;
+    try {
+      accept(await call(id, method, params));
+    } catch {
+      accept(null);
+    }
   }
 
   fill(data: HomeSnapshot, ids: Set<string>, details: boolean): void {
@@ -91,11 +103,13 @@ export class HomeUsage {
           for (let i = 0; i < 14; i++) data.spend.days[i] += spend.days[i];
         }
       }
-      for (const item of this.readings.get(id + '/agents.list')?.limits ?? []) {
-        data.limits.push({ host: id, title: details ? item.title : '', percent: item.percent, reset: item.reset });
+      const limits = this.readings.get(id + '/agents.list')?.limits;
+      if (limits !== undefined) data.ready = true;
+      for (const item of limits ?? []) {
+        data.limits.push({ host: id, title: details ? item.title : '', windows: item.windows });
       }
     }
-    data.limits.sort((a: CardLimit, b: CardLimit): number => b.percent - a.percent);
-    data.limits = data.limits.slice(0, 128);
+    const now = Date.now();
+    data.limits.sort((a: CardLimit, b: CardLimit): number => tightest(b, now).percent - tightest(a, now).percent);
   }
 }

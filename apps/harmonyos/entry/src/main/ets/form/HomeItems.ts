@@ -1,7 +1,8 @@
 import type { BotView, Project, SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { CardStatus } from './SessionSnapshot';
 import { validCardId } from './SessionSnapshot';
-import type { HomeRow, ProjectRow } from './HomeSnapshot';
+import { homeSnapshot, trimOverview, visibleRow } from './HomeSnapshot';
+import type { CardChoice, CardPick, HomeSnapshot, HomeView, ProjectRow, RankedRow, RankedProject } from './HomeSnapshot';
 
 // Projects have paths instead of IDs. Use a stable local lookup key, keeping paths in memory only.
 export function cardKey(value: string): string {
@@ -14,14 +15,14 @@ export function cardKey(value: string): string {
   return (first >>> 0).toString(16).padStart(8, '0') + (second >>> 0).toString(16).padStart(8, '0');
 }
 
-export function projectOrder(a: ProjectRow, b: ProjectRow): number {
+export function projectOrder(a: RankedProject, b: RankedProject): number {
   return Number(b.needs > 0) - Number(a.needs > 0) || b.working - a.working ||
     Number(b.unread > 0) - Number(a.unread > 0) || b.updatedAt - a.updatedAt;
 }
 
 export function projectItems(host: string, folders: Project[], sessions: SessionSummary[], details: boolean,
-  paths: Map<string, string>, statusOf: (session: SessionSummary) => CardStatus): ProjectRow[] {
-  const indexed: Map<string, ProjectRow> = new Map();
+  paths: Map<string, string>, statusOf: (session: SessionSummary) => CardStatus): RankedProject[] {
+  const indexed: Map<string, RankedProject> = new Map();
   for (const folder of folders) {
     if (folder.missing || folder.archivedAt !== undefined) continue;
     const id = host + '/' + cardKey(folder.path);
@@ -48,7 +49,7 @@ export function projectItems(host: string, folders: Project[], sessions: Session
       item.unread++;
     } else continue;
     item.rows.push({ id: session.id, title: details ? session.title.slice(0, 120) : '', state, updatedAt: session.updatedAt });
-    item.rows.sort((a: HomeRow, b: HomeRow): number =>
+    item.rows.sort((a: RankedRow, b: RankedRow): number =>
       order.indexOf(a.state) - order.indexOf(b.state) || b.updatedAt - a.updatedAt);
     if (item.rows.length > 6) item.rows.pop();
   }
@@ -56,8 +57,8 @@ export function projectItems(host: string, folders: Project[], sessions: Session
 }
 
 export function botItems(bots: BotView[], sessions: SessionSummary[], details: boolean,
-  statusOf: (session: SessionSummary) => CardStatus): HomeRow[] {
-  const result: HomeRow[] = [];
+  statusOf: (session: SessionSummary) => CardStatus): RankedRow[] {
+  const result: RankedRow[] = [];
   const jobs: Map<string, SessionSummary> = new Map();
   const failed: Set<string> = new Set();
   for (const session of sessions) {
@@ -81,6 +82,52 @@ export function botItems(bots: BotView[], sessions: SessionSummary[], details: b
       activity: details && job ? job.title.slice(0, 120) : '', updatedAt: Math.max(job?.updatedAt ?? 0, bot.lastActivityAt ?? bot.updatedAt) });
   }
   const order = ['waiting', 'error', 'done', 'running', 'idle', 'paused'];
-  return result.sort((a: HomeRow, b: HomeRow): number =>
+  return result.sort((a: RankedRow, b: RankedRow): number =>
     order.indexOf(a.state) - order.indexOf(b.state) || b.updatedAt - a.updatedAt);
+}
+
+// Keep all candidates for the unlocked picker in memory. Only the default view and the
+// distinct choices currently on the launcher need to survive a cold redraw.
+function displayRows(name: string, source: HomeSnapshot, view: HomeView, id: string): void {
+  if (name === 'Overview') {
+    const prefix = id + '/';
+    view.waiting = id ? source.waiting.filter(row => row.id.startsWith(prefix)) : source.waiting;
+    view.bots = id ? source.bots.filter(row => row.id.startsWith(prefix)) : source.bots;
+    view.limits = id ? source.limits.filter(row => row.host === id) : source.limits;
+    trimOverview(view);
+    return;
+  }
+  if (name === 'Bot') {
+    const bot = id ? source.bots.find(row => row.id === id) : source.bots[0];
+    if (bot) view.bots.push({ id: bot.id, title: bot.title, state: bot.state, activity: bot.activity });
+    return;
+  }
+  if (name === 'Bots') {
+    view.bots = source.bots.slice(0, 6).map(visibleRow);
+    return;
+  }
+  const folders = id ? source.projects.filter(row => row.id === id) : source.projects;
+  for (const folder of folders.slice(0, name === 'Project' ? 1 : 6)) {
+    const project: ProjectRow = { id: folder.id, title: folder.title, needs: folder.needs, working: folder.working,
+      unread: folder.unread, rows: name === 'Project' ? folder.rows.slice(0, 6).map(visibleRow) : [] };
+    view.projects.push(project);
+  }
+}
+
+export function widgetRows(name: string, source: HomeSnapshot, choices: CardChoice[]): HomeSnapshot {
+  const data = homeSnapshot();
+  data.ready = source.ready;
+  displayRows(name, source, data, '');
+  const seen: Set<string> = new Set();
+  const hosts: Set<string> = new Set();
+  for (const choice of choices) {
+    if (choice.ownerId !== source.ownerId || seen.has(choice.id)) continue;
+    seen.add(choice.id);
+    hosts.add(choice.id.split('/')[0]);
+    const pick: CardPick = { id: choice.id, waiting: [], bots: [], limits: [], projects: [] };
+    displayRows(name, source, pick, choice.id);
+    data.picks.push(pick);
+  }
+  data.hosts = source.hosts.filter(host => hosts.has(host.id));
+  return data;
 }

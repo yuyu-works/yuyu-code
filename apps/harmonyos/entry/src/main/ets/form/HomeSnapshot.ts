@@ -8,6 +8,11 @@ export interface CardSpend {
 export interface CardLimit {
   host: string;
   title: string;
+  windows: CardWindow[];
+}
+
+export interface CardWindow {
+  reached: boolean;
   percent: number;
   reset: number;
 }
@@ -17,6 +22,9 @@ export interface HomeRow {
   title: string;
   state: string;
   activity?: string;
+}
+
+export interface RankedRow extends HomeRow {
   updatedAt: number;
 }
 
@@ -37,23 +45,36 @@ export interface ProjectRow {
   needs: number;
   working: number;
   unread: number;
-  updatedAt: number;
   rows: HomeRow[];
 }
 
-export interface HomeSnapshot {
-  ownerId: string;
-  hosts: CardComputer[];
-  projects: ProjectRow[];
+export interface RankedProject extends ProjectRow {
   updatedAt: number;
-  spend?: CardSpend;
+  rows: RankedRow[];
+}
+
+export interface HomeView {
+  projects: ProjectRow[];
   limits: CardLimit[];
   waiting: HomeRow[];
   bots: HomeRow[];
 }
 
+export interface CardPick extends HomeView {
+  id: string;
+}
+
+export interface HomeSnapshot extends HomeView {
+  ready: boolean;
+  ownerId: string;
+  hosts: CardComputer[];
+  updatedAt: number;
+  spend?: CardSpend;
+  picks: CardPick[];
+}
+
 export function homeSnapshot(): HomeSnapshot {
-  return { ownerId: '', hosts: [], projects: [], updatedAt: 0, limits: [], waiting: [], bots: [] };
+  return { ready: false, ownerId: '', hosts: [], projects: [], updatedAt: 0, limits: [], waiting: [], bots: [], picks: [] };
 }
 
 export function cardHost(id: string): boolean {
@@ -64,15 +85,45 @@ function title(value: string): boolean {
   return typeof value === 'string' && value.length <= 120;
 }
 
+export function visibleRow(row: HomeRow): HomeRow {
+  return { id: row.id, title: row.title, state: row.state };
+}
+
+// Match the largest overview's round-robin layout before diffing or writing to disk.
+export function trimOverview(data: HomeView): void {
+  let remaining = 6;
+  let waiting = 0;
+  let bots = 0;
+  let limits = 0;
+  for (let i = 0; i < 6 && remaining > 0; i++) {
+    if (i < data.waiting.length) { waiting++; remaining--; }
+    if (remaining > 0 && i < data.bots.length) { bots++; remaining--; }
+    if (remaining > 0 && i < data.limits.length) { limits++; remaining--; }
+  }
+  data.waiting = data.waiting.slice(0, waiting).map(visibleRow);
+  data.bots = data.bots.slice(0, bots).map(visibleRow);
+  data.limits = data.limits.slice(0, limits);
+}
+
+export function tightest(plan: CardLimit, now: number): CardWindow {
+  let best: CardWindow = { percent: 0, reset: 0, reached: false };
+  for (const item of plan.windows) {
+    if (item.reset && item.reset <= now) continue;
+    if (item.reached !== best.reached ? item.reached :
+      item.percent > best.percent || (item.percent === best.percent && !best.reset)) best = item;
+  }
+  return best;
+}
+
 function rows(values: HomeRow[], states: string[]): HomeRow[] {
-  if (!Array.isArray(values) || values.length > 256) throw new Error('Invalid widget rows');
+  if (!Array.isArray(values) || values.length > 6) throw new Error('Invalid widget rows');
   const result: HomeRow[] = [];
   for (const row of values) {
-    if (!validCardId(row.id) || !title(row.title) || !states.includes(row.state) || !validTime(row.updatedAt)) {
+    if (!validCardId(row.id) || !title(row.title) || !states.includes(row.state)) {
       throw new Error('Invalid widget row');
     }
     if (row.activity !== undefined && !title(row.activity)) throw new Error('Invalid widget activity');
-    result.push({ id: row.id, title: row.title, state: row.state, updatedAt: row.updatedAt, activity: row.activity });
+    result.push({ id: row.id, title: row.title, state: row.state, activity: row.activity });
   }
   return result;
 }
@@ -96,34 +147,55 @@ export function readChoice(raw: string): CardChoice | null {
   }
 }
 
+function readView(value: HomeView, data: HomeView): boolean {
+  if (!Array.isArray(value.limits) || value.limits.length > 6 || !Array.isArray(value.projects) ||
+    value.projects.length > 6) return false;
+  for (const project of value.projects) {
+    if (!validCardId(project.id) || !validKey(project.id.split('/')[1]) || project.id.split('/').length !== 2 ||
+      !title(project.title) || !count(project.needs) || !count(project.working) || !count(project.unread) ||
+      project.rows.length > 6) return false;
+    data.projects.push({ id: project.id, title: project.title, needs: project.needs,
+      working: project.working, unread: project.unread, rows: rows(project.rows, ['waiting', 'running', 'done']) });
+  }
+  data.waiting = rows(value.waiting, ['waiting']);
+  data.bots = rows(value.bots, ['waiting', 'running', 'paused', 'idle', 'done', 'error']);
+  if (value.projects.length + data.waiting.length + data.bots.length + value.limits.length > 6) return false;
+  for (const row of value.limits) {
+    if (!cardHost(row.host) || !title(row.title) || !Array.isArray(row.windows) ||
+      row.windows.length === 0 || row.windows.length > 128) return false;
+    const windows: CardWindow[] = [];
+    for (const item of row.windows) {
+      if (!validTime(item.reset) || typeof item.reached !== 'boolean' || !Number.isInteger(item.percent) ||
+        item.percent < 0 || item.percent > 100) return false;
+      windows.push({ percent: item.percent, reset: item.reset, reached: item.reached });
+    }
+    data.limits.push({ host: row.host, title: row.title, windows });
+  }
+  return true;
+}
+
 // Reconstruct only the fields used by the launcher, including on a cold start of the extension.
 export function readHome(raw: string): HomeSnapshot | null {
   try {
     if (raw.length > 512000) return null;
     const value = JSON.parse(raw) as HomeSnapshot;
-    if (!validTime(value.updatedAt) || !Array.isArray(value.limits) || value.limits.length > 128) return null;
+    if (!validTime(value.updatedAt)) return null;
     const data = homeSnapshot();
+    if (typeof value.ready !== 'boolean') return null;
+    data.ready = value.ready;
     data.updatedAt = value.updatedAt;
-    if (!validKey(value.ownerId) || !Array.isArray(value.hosts) || value.hosts.length > 256 ||
-      !Array.isArray(value.projects) || value.projects.length > 256) return null;
+    if (!validKey(value.ownerId) || !Array.isArray(value.hosts) || value.hosts.length > 256) return null;
     data.ownerId = value.ownerId;
     for (const host of value.hosts) {
       if (!cardHost(host.id) || typeof host.offline !== 'boolean' || typeof host.loading !== 'boolean') return null;
       data.hosts.push({ id: host.id, offline: host.offline, loading: host.loading });
     }
-    for (const project of value.projects) {
-      if (!validCardId(project.id) || !validKey(project.id.split('/')[1]) || project.id.split('/').length !== 2 ||
-        !title(project.title) || !count(project.needs) || !count(project.working) || !count(project.unread) ||
-        !validTime(project.updatedAt) || project.rows.length > 6) return null;
-      data.projects.push({ id: project.id, title: project.title, updatedAt: project.updatedAt, needs: project.needs,
-        working: project.working, unread: project.unread, rows: rows(project.rows, ['waiting', 'running', 'done']) });
-    }
-    data.waiting = rows(value.waiting, ['waiting']);
-    data.bots = rows(value.bots, ['waiting', 'running', 'paused', 'idle', 'done', 'error']);
-    for (const row of value.limits) {
-      if (!cardHost(row.host) || !title(row.title) || !validTime(row.reset) ||
-        !Number.isInteger(row.percent) || row.percent < 0 || row.percent > 100) return null;
-      data.limits.push({ host: row.host, title: row.title, percent: row.percent, reset: row.reset });
+    if (!readView(value, data) || !Array.isArray(value.picks) || value.picks.length > 256) return null;
+    for (const item of value.picks) {
+      if (!cardHost(item.id) && !validCardId(item.id)) return null;
+      const pick: CardPick = { id: item.id, projects: [], waiting: [], bots: [], limits: [] };
+      if (!readView(item, pick)) return null;
+      data.picks.push(pick);
     }
     const spend = value.spend;
     if (spend !== undefined) {

@@ -53,7 +53,13 @@ function widget() {
   feed.receivedBots('other');
   feed.receivedProjects('h');
   update();
-  const choice = (name, id) => ({ id, ownerId: read(name).ownerId });
+  const selected = new Map();
+  const choice = (name, id) => {
+    const value = { id, ownerId: read(name).ownerId };
+    selected.set(name, [value]);
+    feed.setChoices(selected);
+    return value;
+  };
   return { files, feed, update, view, read, choice };
 }
 
@@ -325,4 +331,80 @@ test('late project and Bot list replies do not replace a newer owner on a retain
   await old;
   assert.equal(store.projectsForHost('h1')[0].name, 'New project');
   assert.equal(store.bots[0].id, 'new');
+});
+
+test('no reading is different from a live empty list on all four forms', () => {
+  const { feed, update, view } = widget();
+  const names = ['Bot', 'Bots', 'Project', 'Projects'];
+  feed.observe('new', { status: 'signedOut' });
+  for (const name of names) {
+    assert.equal(view(name).hint, '打开鱼鱼 Code 更新');
+    assert.equal(homeData(name, null, false, Date.now()).hint, 'Open Yuyu Code to update');
+  }
+  update([host], [], []);
+  for (const name of names) assert.equal(view(name).hint, '打开鱼鱼 Code 更新');
+  feed.receivedBots('h');
+  feed.receivedProjects('h');
+  update([host], [], []);
+  for (const name of names) assert.equal(view(name).hint, name.startsWith('Bot') ? '还没有 Bot' : '还没有项目');
+});
+
+test('single and list snapshots persist only visible rows, never sort times or unused detail', async () => {
+  const { feed, files, update, read } = widget();
+  const many = Array.from({ length: 30 }, (_, i) => ({ ...bot('many' + i, 'running'), updatedAt: 100 - i }));
+  const folders = Array.from({ length: 30 }, (_, i) => ({
+    name: 'Folder ' + i, path: '/folder/' + i, lastOpenedAt: 100 - i,
+  }));
+  const changed = [];
+  let refreshed = 0;
+  const save = feed.sink.save;
+  feed.sink.save = (value, name) => { changed.push(name); return save(value, name); };
+  feed.sink.refresh = async () => { refreshed++; };
+  update([host], many, folders);
+  await settle();
+  assert.equal(read('Bot').bots.length, 1);
+  assert.equal(read('Bots').bots.length, 6);
+  assert.equal(read('Project').projects.length, 1);
+  assert.equal(read('Projects').projects.length, 6);
+  for (const name of ['Bot', 'Bots', 'Project', 'Projects', 'Overview']) {
+    const raw = JSON.parse(files.get(name));
+    delete raw.updatedAt;
+    assert.doesNotMatch(JSON.stringify(raw), /updatedAt|lastOpenedAt|many25|Folder 25/);
+  }
+  const before = refreshed;
+  changed.length = 0;
+  many[0].updatedAt++;
+  folders[0].lastOpenedAt++;
+  many[25].name = 'off screen';
+  folders[25].name = 'off screen';
+  update([host], many, folders);
+  await settle();
+  assert.deepEqual(changed, []);
+  assert.equal(refreshed, before);
+  update();
+  assert.ok(read('Projects').projects.every(item => item.rows.length === 0));
+  assert.ok(read('Bots').bots.every(item => !item.activity));
+  assert.ok(read('Project').projects[0].rows.every(item => !('updatedAt' in item)));
+});
+
+test('selections outside the default rows survive a cold redraw without caching the entire picker', () => {
+  const { feed, read, files, update, view, choice } = widget();
+  const many = Array.from({ length: 30 }, (_, i) => ({ ...bot('many' + i, 'running'), updatedAt: 100 - i }));
+  const folders = Array.from({ length: 30 }, (_, i) => ({
+    name: 'Folder ' + i, path: '/folder/' + i, lastOpenedAt: 100 - i,
+  }));
+  update([host, other], many.concat([bot('extra', 'idle', 'other')]), folders);
+  const projectId = feed.current('Project').projects[24].id;
+  const single = choice('Bot', 'h/many24');
+  const project = choice('Project', projectId);
+  const scope = choice('Overview', 'other');
+  assert.equal(view('Bot', single).link, 'bot/h/many24');
+  assert.equal(view('Project', project).link, 'project/' + projectId);
+  assert.deepEqual(view('Overview', scope).rows.map(row => row.link), ['bot/other/extra']);
+  assert.ok(read('Bot').bots.length <= 2);
+  assert.ok(read('Project').projects.length <= 2);
+  assert.doesNotMatch(JSON.stringify([...files.values()]), /many23|Folder 23/);
+  feed.setChoices(new Map());
+  assert.doesNotMatch(files.get('Bot'), /many24/);
+  assert.doesNotMatch(files.get('Project'), /Folder 24/);
 });
