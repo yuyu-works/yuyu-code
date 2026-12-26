@@ -77,10 +77,20 @@ export class DesktopCursor {
     this.paint()
   }
 
-  watched(): WatchedCursor | undefined {
+  watched(previous?: WatchedCursor): WatchedCursor | undefined {
     const state = this.state
     if (!state) return
     const picture = state.image ? this.pictures.get(state.image)?.image : undefined
+    if (
+      previous &&
+      previous.x === state.x &&
+      previous.y === state.y &&
+      previous.visible === state.visible &&
+      previous.shape === state.shape &&
+      previous.image === state.image &&
+      previous.picture === picture
+    )
+      return previous
     const [x, y] = hotspots[state.shape]
     return {
       ...state,

@@ -39,6 +39,7 @@ import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
+import { FrameMetrics } from '@renderer/features/remote-desktop/frame-metrics'
 import { DesktopCursor, type WatchedCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -161,10 +162,7 @@ interface ManagedSession {
   hardwareDecodingFailed: boolean
   decodeStartByTs: Map<number, { seq: number; startedAt: number; wakes: DisplayAsleep | null }>
   deferredAcks: DeferredVideoAck[]
-  frameTimestamps: number[]
-  byteSamples: { at: number; bytes: number }[]
-  idrTimestamps: number[]
-  droppedFrames: number
+  metrics: FrameMetrics
   jpegBusy: boolean
   lastKeyframeReqAt: number
   asleep: DisplayAsleep | null
@@ -327,8 +325,8 @@ export function setRemoteDesktopCanvasInteractive(
 
 function showWatchedCursor(entry: ManagedSession): void {
   if (entry.snapshot.mode !== 'view') return
-  const cursor = entry.pointer.watched()
-  if (cursor) commitSnapshot(entry, { cursor })
+  const cursor = entry.pointer.watched(entry.snapshot.cursor)
+  if (cursor && cursor !== entry.snapshot.cursor) commitSnapshot(entry, { cursor })
 }
 
 function commitSnapshot(
@@ -657,30 +655,9 @@ function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void 
   ]
 }
 
-function recordPacketStats(entry: ManagedSession, bytes: number, isKey: boolean): void {
-  const now = transport.monotonicMs()
-  entry.byteSamples.push({ at: now, bytes })
-  const cutoff = now - 1_000
-  while (entry.byteSamples.length > 0 && entry.byteSamples[0]!.at < cutoff) {
-    entry.byteSamples.shift()
-  }
-  let sumBytes = 0
-  for (const s of entry.byteSamples) sumBytes += s.bytes
-  const bitrateKbps = Math.round((sumBytes * 8) / 1_000)
-
-  let idrPerMin = entry.snapshot.idrPerMin
-  if (isKey) {
-    entry.idrTimestamps.push(now)
-    const idrCutoff = now - 60_000
-    while (entry.idrTimestamps.length > 0 && entry.idrTimestamps[0]! < idrCutoff) {
-      entry.idrTimestamps.shift()
-    }
-    idrPerMin = entry.idrTimestamps.length
-  }
-
-  if (bitrateKbps !== entry.snapshot.bitrateKbps || idrPerMin !== entry.snapshot.idrPerMin) {
-    commitSnapshot(entry, { bitrateKbps, idrPerMin })
-  }
+function recordDrop(entry: ManagedSession): void {
+  const sample = entry.metrics.drop(transport.monotonicMs())
+  if (sample) commitSnapshot(entry, sample)
 }
 
 function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, message: string): void {
@@ -738,16 +715,7 @@ function recordFrameMetrics(
   height?: number,
 ): void {
   const now = transport.monotonicMs()
-  entry.frameTimestamps.push(now)
-  const cutoff = now - 1_000
-  while (entry.frameTimestamps.length > 0 && entry.frameTimestamps[0]! < cutoff) {
-    entry.frameTimestamps.shift()
-  }
-  const fps = entry.frameTimestamps.length
-  const decodeMs =
-    nextDecodeMs !== undefined && Number.isFinite(nextDecodeMs)
-      ? Math.max(1, Math.round(nextDecodeMs))
-      : entry.snapshot.decodeMs
+  const metrics = entry.metrics.frame(now, nextDecodeMs)
   const prevRes = entry.snapshot.resolution
   const resolution =
     width && height
@@ -756,28 +724,28 @@ function recordFrameMetrics(
         : { width, height }
       : prevRes
 
-  const idrCutoff = now - 60_000
-  while (entry.idrTimestamps.length > 0 && entry.idrTimestamps[0]! < idrCutoff) {
-    entry.idrTimestamps.shift()
-  }
-  const idrPerMin = entry.idrTimestamps.length
-
   const awake = wakes !== null && wakes === entry.asleep
+  const pictured =
+    entry.snapshot.locked === 'dark' && now - entry.lockedAt > LOCKED_STALE_PICTURE_MS
   if (awake) entry.asleep = null
-
-  clearWatchdogs(entry)
+  if (entry.watchdogTimers.length) clearWatchdogs(entry)
   entry.returning = false
+  if (
+    !metrics &&
+    entry.snapshot.hasFirstFrame &&
+    !entry.snapshot.heldFrame &&
+    !awake &&
+    !pictured &&
+    resolution === prevRes
+  )
+    return
   commitSnapshot(entry, {
     hasFirstFrame: true,
     heldFrame: false,
     ...(awake ? { notice: null } : {}),
-    ...(entry.snapshot.locked === 'dark' && now - entry.lockedAt > LOCKED_STALE_PICTURE_MS
-      ? { locked: 'pictured' as const }
-      : {}),
-    fps,
-    decodeMs,
+    ...(pictured ? { locked: 'pictured' as const } : {}),
     resolution,
-    idrPerMin,
+    ...metrics,
   })
 }
 
@@ -788,13 +756,12 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
   const bytes = packet.payload
   const packetBytes = bytes.byteLength + REMOTE_DESKTOP_VIDEO_HEADER_BYTES
   const recvAtUs = nowMonotonicUs()
-  recordPacketStats(entry, packetBytes, packet.kind === 'key')
+  entry.metrics.packet(transport.monotonicMs(), packetBytes, packet.kind === 'key')
   const wakes = packet.kind === 'config' ? null : sleepEndedBy(entry, packet.timestampUs, recvAtUs)
 
   if (packet.kind === 'jpeg') {
     if (entry.jpegBusy) {
-      entry.droppedFrames += 1
-      commitSnapshot(entry, { droppedFrames: entry.droppedFrames })
+      recordDrop(entry)
       sendAck(entry, { seq: packet.seq, recvAtUs, bytes: packetBytes })
       return
     }
@@ -855,8 +822,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
           const elapsed = meta ? transport.monotonicMs() - meta.startedAt : undefined
           if (entry.decoder === decoder && decoder.decodeQueueSize > 1) {
             frame.close()
-            entry.droppedFrames += 1
-            commitSnapshot(entry, { droppedFrames: entry.droppedFrames })
+            recordDrop(entry)
             if (meta && elapsed !== undefined) sendAck(entry, { seq: meta.seq, decodeMs: elapsed })
             flushDeferredAcks(entry)
             return
@@ -1068,10 +1034,7 @@ function startConnection(
     entry.returning = false
     entry.comeback = new RemoteDesktopComeback()
   }
-  entry.frameTimestamps = []
-  entry.byteSamples = []
-  entry.idrTimestamps = []
-  entry.droppedFrames = 0
+  entry.metrics = new FrameMetrics()
   entry.jpegBusy = false
   entry.lastKeyframeReqAt = 0
   entry.asleep = null
@@ -1177,7 +1140,8 @@ function startConnection(
           break
         case 'remoteDesktop.stats':
           if (event.viewerId !== entry.snapshot.viewerId) return
-          commitSnapshot(entry, { hostStats: event.stats })
+          if (entry.metrics.hostDue(transport.monotonicMs()))
+            commitSnapshot(entry, { hostStats: event.stats })
           break
         case 'remoteDesktop.closed':
           if (event.viewerId !== entry.snapshot.viewerId) return
@@ -1292,6 +1256,7 @@ function startConnection(
         applyNotice(entry, msg.code, msg.message)
         break
       case 'session.stats':
+        if (!entry.metrics.hostDue(transport.monotonicMs())) break
         commitSnapshot(entry, {
           hostStats: {
             fps: msg.fps,
@@ -1472,10 +1437,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     hardwareDecodingFailed: false,
     decodeStartByTs: new Map(),
     deferredAcks: [],
-    frameTimestamps: [],
-    byteSamples: [],
-    idrTimestamps: [],
-    droppedFrames: 0,
+    metrics: new FrameMetrics(),
     jpegBusy: false,
     lastKeyframeReqAt: 0,
     asleep: null,

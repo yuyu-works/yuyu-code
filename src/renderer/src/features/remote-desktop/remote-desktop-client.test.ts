@@ -1965,6 +1965,31 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     )
   })
 
+  it('renders at most ten times for 120 frames and repeated cursor reports in a second', async () => {
+    const t = cursorSession('view')
+    const window = mountHook(() =>
+      useRemoteDesktopSessionsStore((s) => s.byKey[remoteDesktopSessionKey('pointer')]),
+    )
+    const start = window.renderCount
+    let changes = 0
+    for (let i = 0; i < 120; i++) {
+      const before = t.snapshot()
+      t.frame(i)
+      t.control(t.state)
+      await vi.advanceTimersByTimeAsync(0)
+      if (before.fps !== t.snapshot().fps) changes++
+      fakeNow += 8.333
+    }
+    expect(window.renderCount - start).toBeLessThanOrEqual(10)
+    expect(changes).toBe(4)
+    expect(t.snapshot().fps).toBeGreaterThan(80)
+    expect(t.snapshot().droppedFrames).toBe(0)
+    const last = t.snapshot()
+    t.control(t.state)
+    expect(t.snapshot()).toBe(last)
+    window.unmount()
+  })
+
   it('sends a real double click as the presses 1 and 2 only to a host that takes clicks', () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({
