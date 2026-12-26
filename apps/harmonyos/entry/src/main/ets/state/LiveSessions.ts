@@ -3391,8 +3391,10 @@ export class LiveSessions {
     return this.request('fs.roots', {});
   }
 
-  fsListDir(path: string, includeHidden: boolean = false): LiveSessionRequest {
-    return this.request('fs.listDir', { path, includeHidden });
+  fsListDir(path: string, includeHidden: boolean = false, limit?: number): LiveSessionRequest {
+    const params: WireObject = { path, includeHidden };
+    if (limit !== undefined) params.limit = limit;
+    return this.request('fs.listDir', params);
   }
 
   fsRead(path: string, asText: boolean = false): LiveSessionRequest {

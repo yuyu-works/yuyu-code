@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HostFilesState, uploadDestination } from '../../../entry/src/main/ets/state/HostFilesState.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
-import { MAX_UPLOAD_BYTES } from '../main/ets/index.ts';
+import { hostFolderJoin, MAX_UPLOAD_BYTES } from '../main/ets/index.ts';
 
 const fail = code => Object.assign(new Error(code), { code });
 const file = (folder, name = '鱼 #1.txt') => ({
-  path: folder + '/' + name, name, kind: 'file', size: 5, mtimeMs: 12,
+  path: hostFolderJoin(folder, name), name, kind: 'file', size: 5, mtimeMs: 12,
   readable: true, writable: true, hidden: false,
 });
 const listing = path => ({ path, entries: [file(path)], parent: '/', truncated: false });
@@ -129,6 +129,7 @@ test('forbidden is distinct from empty and truncation keeps the actual count', a
   assert.equal(f.state.error, '');
   assert.equal(f.state.entries.length, 5000);
   assert.equal(f.state.truncated, true);
+  assert.equal(f.calls.at(-1).params.limit, 5000);
 });
 
 test('mkdir and rename never invent a free name or act on a previous folder', async () => {
@@ -335,4 +336,15 @@ test('a short chunk is discarded even when a later chunk could fill the gap', as
     write: async bytes => { writes++; return bytes.length; }, finish: async () => 5, discard: async () => {},
   }), false);
   assert.equal(writes, 0);
+});
+
+test('a mismatched listing or entry cannot redirect an operation away from the open folder', async () => {
+  const f = phone();
+  await f.state.start();
+  f.answer = () => listing('/other');
+  await f.state.list('/p');
+  assert.equal(f.state.listed, false);
+  f.answer = () => ({ ...listing('/p'), entries: [file('/other')] });
+  await f.state.list('/p');
+  assert.equal(f.state.listed, false);
 });

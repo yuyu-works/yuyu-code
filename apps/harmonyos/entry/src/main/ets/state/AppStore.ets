@@ -12995,6 +12995,16 @@ export class AppStore implements BotGrantLabelStore {
     return client;
   }
 
+  async probeHostFiles(hostId: string): Promise<boolean> {
+    try {
+      const client = this.requireHostClient(hostId);
+      await client.call(client.wire.fsRoots());
+      return true;
+    } catch (error) {
+      return !this.isMethodUnavailable(error as Error);
+    }
+  }
+
   isHostLoadSupported(hostId: string): boolean {
     return this.demoHosts.has(hostId) || this.connections.get(hostId)?.loadSupported === true;
   }

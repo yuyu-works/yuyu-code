@@ -1,6 +1,7 @@
 // ArkUI attributes that compile and do nothing, or not what they seem to, found on screen (#408).
 
 import test from 'node:test';
+import { hostFilesCopy } from '../../../entry/src/main/ets/yuyu/YuyuHostFilesText.ts';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { blankComments, closing } from './host-contract.mjs';
@@ -98,7 +99,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
   let pickerProps = null;
   const parts = {
     ...kit,
-    yuyuUiCopy,
+    hostFilesCopy, yuyuUiCopy,
     $r: (k) => k,
     MONO_FONT_FAMILY: 'mono',
     BOTTOM_INSET_KEY: 'bottom',
@@ -135,6 +136,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
     hostUpdateTrackersByHost: {},
     hostProvidersByHost: {},
     loadHostAdminCore: async () => {},
+    probeHostFiles: async () => true,
     isHostLoadSupported: () => false,
     startWatchingHostLoad: () => {},
     stopWatchingHostLoad: () => {},

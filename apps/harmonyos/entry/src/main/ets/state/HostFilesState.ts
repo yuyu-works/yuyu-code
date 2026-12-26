@@ -177,9 +177,14 @@ export class HostFilesState {
         this.platform = result.sep === '\\' ? 'windows' :
           detectHostFolderPlatform(this.store.hostById(this.host)?.platform, this.path);
       }
-      const update = await client.call(client.wire.fsListDir(this.path, hidden));
+      const update = await client.call(client.wire.fsListDir(this.path, hidden, 5000));
       if (!this.current(visit)) return;
       const listing = parseHostFsListDir(update.result);
+      const uncRoot = this.platform === 'windows' && this.path.startsWith('\\\\') && listing.path === this.path + '\\';
+      if ((listing.path !== this.path && !uncRoot) || listing.entries.some((entry: HostFsEntry): boolean =>
+        entry.name === '.' || entry.name === '..' || entry.name.includes('/') ||
+        (this.platform === 'windows' && entry.name.includes('\\')) ||
+        entry.path !== hostFolderJoin(listing.path, entry.name))) throw new Error('failed');
       this.path = listing.path;
       this.entries = listing.entries;
       this.truncated = listing.truncated;

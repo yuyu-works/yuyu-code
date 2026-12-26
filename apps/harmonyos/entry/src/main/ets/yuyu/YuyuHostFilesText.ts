@@ -1,0 +1,87 @@
+export interface HostFilesCopy {
+  hostManageFiles: string;
+  hostIncomplete: string;
+  hostUnconfirmed: string;
+  hostVersion: string;
+  hostReadOnly: string;
+  hostForbidden: string;
+  hostFailed: string;
+  hostEmpty: string;
+  hostTruncated: string;
+  hostUpload: string;
+  hostUploadLimit: string;
+  hostReplace: string;
+  hostReplaceHint: string;
+  hostCancel: string;
+  hostDeleteHint: string;
+  hostPreview: string;
+  hostDownload: string;
+  hostShare: string;
+  hostMore: string;
+  hostUp: string;
+  hostDesktop: string;
+  hostDownloads: string;
+  hostDocuments: string;
+  hostWorking: string;
+  hostConflict: string;
+}
+
+const EN: HostFilesCopy = {
+  hostManageFiles: 'Files',
+  hostIncomplete: 'Download incomplete. The partial file was discarded.',
+  hostUnconfirmed: 'It’s unclear whether the computer finished. Check the folder after reconnecting before trying again.',
+  hostVersion: 'Reload the file before saving again.',
+  hostReadOnly: 'Only editable UTF-8 text files can be changed here.',
+  hostForbidden: 'You don’t have permission to open this item.',
+  hostFailed: 'Couldn’t complete the file operation.',
+  hostEmpty: 'This folder is empty.',
+  hostTruncated: 'Only the first {count} items are shown.',
+  hostUpload: 'Upload',
+  hostUploadLimit: 'Choose a file up to 20 MiB.',
+  hostReplace: 'Overwrite',
+  hostReplaceHint: 'A file with this name already exists. Overwrite it?',
+  hostCancel: 'Cancel',
+  hostDeleteHint: 'This computer has no Trash. Permanently delete this item? You can’t get it back.',
+  hostPreview: 'Preview',
+  hostDownload: 'Save to device',
+  hostShare: 'Share',
+  hostMore: 'More actions',
+  hostUp: 'Up one level',
+  hostDesktop: 'Desktop',
+  hostDownloads: 'Downloads',
+  hostDocuments: 'Documents',
+  hostWorking: 'Working…',
+  hostConflict: 'The file changed on {host}. Reload discards your edits. Overwrite replaces the computer’s version with your text.',
+};
+
+const ZH: HostFilesCopy = {
+  hostManageFiles: '文件',
+  hostIncomplete: '文件没下完，已丢弃不完整的文件。',
+  hostUnconfirmed: '不知道电脑做没做完。重新连上后，请先检查这个文件夹，再决定是否重试。',
+  hostVersion: '请重新载入文件后再保存。',
+  hostReadOnly: '这里只能修改可编辑的 UTF-8 文本文件。',
+  hostForbidden: '没有权限打开此项。',
+  hostFailed: '文件操作未完成。',
+  hostEmpty: '这个文件夹是空的。',
+  hostTruncated: '只列了前 {count} 项。',
+  hostUpload: '上传',
+  hostUploadLimit: '请选择不超过 20 MiB 的文件。',
+  hostReplace: '盖掉',
+  hostReplaceHint: '已经有同名文件，要盖掉它吗？',
+  hostCancel: '算了',
+  hostDeleteHint: '这台电脑无法使用废纸篓。要彻底删除吗？删除后找不回来。',
+  hostPreview: '预览',
+  hostDownload: '保存到本机',
+  hostShare: '分享',
+  hostMore: '更多操作',
+  hostUp: '上一级',
+  hostDesktop: '桌面',
+  hostDownloads: '下载',
+  hostDocuments: '文稿',
+  hostWorking: '正在处理…',
+  hostConflict: '{host} 上的文件已经变了。「重新载入」会丢弃你的修改，「盖掉」会用你的内容替换电脑上的文件。',
+};
+
+export function hostFilesCopy(language: string): HostFilesCopy {
+  return language.toLowerCase().startsWith('zh') ? ZH : EN;
+}
