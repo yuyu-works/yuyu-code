@@ -13,6 +13,9 @@ type Outcome = Pending | 'empty' | 'results';
 
 export interface SearchRead {
   hostId: string;
+  revision?: number;
+  routineRows?: SearchRoutine[];
+  botRows?: BotView[];
   sessions?: SearchLoad;
   projects?: SearchLoad;
   bots?: SearchLoad;
@@ -94,6 +97,7 @@ export interface SearchGroup {
 }
 
 export interface SearchNotice {
+  hostId?: string;
   name: string;
   scope: SearchScope;
   state: Pending;
@@ -202,7 +206,7 @@ function notices(input: SearchInput, options: SearchOptions, scope: SearchScope)
     const read = input.reads.find(r => r.hostId === host.id);
     const add = (area: SearchScope, state?: SearchLoad | Pending): void => {
       if (!state || state === 'unsupported' || state === 'ready' || !applies(scope, area)) return;
-      out.push({ name: host.name, scope: area, state });
+      out.push({ hostId: host.id, name: host.name, scope: area, state });
     };
     const signal = host.signal ?? (host.connection === 'offline' ? 'offline' : 'connected');
     if (signal !== 'connected') {
