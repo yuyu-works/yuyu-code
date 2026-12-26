@@ -201,6 +201,7 @@ export struct NewSessionPage {
   // False while a computer's agents and projects load: what the page shows then was not chosen.
   private optionsReady: boolean = false;
   private initialWorkflowApplied: boolean = false;
+  private workflowOwner: string = '';
   private hostOnline: boolean = false;
   private generation: number = 0;
 
@@ -263,6 +264,7 @@ export struct NewSessionPage {
       worktree: {
         mode: this.worktreeChoice.mode, base: this.worktreeChoice.base, branch: this.worktreeChoice.branch,
       },
+      workflowOwner: this.workflowOwner,
       workflowId: this.modeTab === 'workflow' ? this.selectedWorkflowId : undefined,
       pace: this.taskPace,
       pins: this.taskPins,
@@ -634,10 +636,11 @@ export struct NewSessionPage {
       }
 
       const saved = !isRealSwitch && !this.initialPrompt ? this.store.draftOptions(NEW_SESSION_DRAFT) : undefined;
+      this.syncWorkflowOwner();
       const sameProject = saved !== undefined && saved.hostId === id && saved.projectPath === this.project()?.path;
       if (!this.initialWorkflowApplied && this.initialWorkflowId.length > 0 && !isRealSwitch) {
         this.applyWorkflow(this.initialWorkflowId);
-      } else if (sameProject && saved !== undefined) {
+      } else if (sameProject && saved !== undefined && saved.workflowOwner === this.workflowOwner) {
         this.applyWorkflow(saved.workflowId ?? '');
         this.taskPace = saved.pace ?? this.taskPace;
         this.taskPins = saved.pins ?? {};
@@ -838,8 +841,22 @@ export struct NewSessionPage {
     this.reconcileWorkflowChoice();
   }
 
+  private syncWorkflowOwner(): boolean {
+    const owner = this.store.workflowOwner();
+    if (owner === this.workflowOwner) return false;
+    this.workflowOwner = owner;
+    this.taskPace = 'balanced';
+    return true;
+  }
+
   workflowListChanged(): void {
-    if (this.optionsReady) this.reconcileWorkflowChoice();
+    if (!this.optionsReady) return;
+    if (this.syncWorkflowOwner()) {
+      this.restoreWorkflow();
+      this.keepOptions();
+      return;
+    }
+    this.reconcileWorkflowChoice();
   }
 
   private reconcileWorkflowChoice(): void {
@@ -866,6 +883,7 @@ export struct NewSessionPage {
   }
 
   private selectedWorkflow(): WorkflowEntry | undefined {
+    if (this.workflowOwner.length > 0 && this.workflowOwner !== this.store.workflowOwner()) return undefined;
     return this.usableWorkflow(this.selectedWorkflowId);
   }
 

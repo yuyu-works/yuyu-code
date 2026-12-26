@@ -602,6 +602,108 @@ test('only an old message without a thumbnail says that its picture is loading',
   assert.ok(textOn(row).includes('Loading image'));
 });
 
+function coldStart(root, id, { server = 'official', io = files, disk } = {}) {
+  const accountSession = { state: id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' } };
+  const { store } = openApp(disk, { accountSession, currentHostStorageScope: () => server, relayRegions: { accountChanged() {} } });
+  const pictures = new PictureStore(join(root, 'pictures'), io);
+  store.deviceCache = { pictures };
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.connections.get('h1').accountChanged = () => {};
+  store.closePairingSheet = store.refreshDevices = () => {};
+  store.accountChanged();
+  return { store, pictures, accountSession };
+}
+
+async function saveOriginal(root) {
+  const { pictures } = coldStart(root, 'first');
+  const cache = pictures.of('h1');
+  cache.keepAttached(picture(1), 'image/png', 'kept', cache.clearingRevision);
+  assert.equal(await cache.attached('kept'), urlOf(picture(1)));
+}
+
+test('two cold starts with the same owner keep offline session and draft pictures', async t => {
+  const root = await place(t);
+  await saveOriginal(root);
+  const { store, pictures } = coldStart(root, 'first');
+  store.clients.clear();
+  assert.equal(await store.fetchSessionBlobUrl('h1/s1', hashOf(picture(1))), urlOf(picture(1)));
+  assert.equal(await pictures.of('h1').attached('kept'), urlOf(picture(1)));
+});
+
+test('a changed sign-in, expired login or different server while closed clears pictures before reading', async t => {
+  for (const [id, server] of [['second', 'official'], [undefined, 'official'], ['first', 'other']]) {
+    const root = await place(t);
+    await saveOriginal(root);
+    const { pictures } = coldStart(root, id, { server });
+    assert.equal(await pictures.of('h1').attached('kept'), undefined);
+    assert.equal(await pictures.size(), 0);
+  }
+});
+
+test('an unmarked legacy cache belongs to the first owner and stores only its digest', async t => {
+  const root = await place(t);
+  const legacy = await start(root, { h1: computer() });
+  const record = await legacy.send('h1', 's1', picture(1));
+  await legacy.drain();
+  const { pictures } = coldStart(root, 'first');
+  assert.equal(await pictures.of('h1').attached(record.id), urlOf(picture(1)));
+  const digest = hashOf(Buffer.from(JSON.stringify(['official', 'first'])));
+  assert.equal(await readFile(join(root, 'pictures.owner'), 'utf8'), digest);
+  assert.equal(await coldStart(root, 'second').pictures.of('h1').attached(record.id), undefined);
+});
+
+test('a failed owner cleanup blocks old pictures and retries on the next cold start', async t => {
+  const root = await place(t);
+  await saveOriginal(root);
+  let attempts = 0;
+  const io = { ...files, remove: async () => { attempts++; throw new Error('busy'); } };
+  const failed = coldStart(root, 'second', { io });
+  assert.equal(await failed.pictures.of('h1').attached('kept'), undefined);
+  assert.ok(attempts > 0);
+  assert.ok(await failed.pictures.size() > 0);
+  const retry = coldStart(root, 'second');
+  assert.equal(await retry.pictures.of('h1').attached('kept'), undefined);
+  assert.equal(await retry.pictures.size(), 0);
+});
+
+test('signing out or switching accounts clears offline draft originals and rejects pending reads', async t => {
+  for (const next of [undefined, 'second']) {
+    const attachments = ['kept', 'pending'].map(id => ({ id, name: id, type: 'image', mimeType: 'image/png' }));
+    const draft = { text: 'still here', held: [], attachmentHost: 'h1', attachments };
+    const disk = new Map([['new-session', draft]]);
+    const root = await place(t);
+    const { store, pictures, accountSession } = coldStart(root, 'first', { disk });
+    store.attachmentBox('new-session', 'h1');
+    const read = id => store.readDraftImage('new-session', 'h1', id, () => true);
+    const reply = seed => ({ draftImage: { bytes: picture(seed), dataUrl: urlOf(picture(seed)), mimeType: 'image/png' } });
+    const pending = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    store.clients.get('h1').call = async request => {
+      if (request.params.id === 'kept') return reply(1);
+      started.resolve();
+      return pending.promise;
+    };
+    assert.equal(await read('kept'), urlOf(picture(1)));
+    store.accountChanged();
+    assert.equal(await pictures.of('h1').attached('kept'), urlOf(picture(1)));
+    const late = read('pending');
+    await started.promise;
+    accountSession.state = next ? { status: 'signedIn', reading: { account: { id: next } } } : { status: 'signedOut' };
+    store.accountChanged();
+    pending.resolve(reply(2));
+    assert.equal(await late, undefined);
+    store.clients.clear();
+    assert.equal(await read('kept'), undefined, 'previous original is still available offline');
+    assert.equal(await read('pending'), undefined);
+    assert.equal(await pictures.size(), 0);
+    assert.equal(store.newSessionText(), draft.text);
+    assert.deepEqual(store.loadDraft('new-session').attachments, attachments);
+    const cache = pictures.of('h1');
+    cache.keepAttached(picture(3), 'image/png', 'next', cache.clearingRevision);
+    assert.equal(await coldStart(root, next).pictures.of('h1').attached('next'), urlOf(picture(3)));
+  }
+});
+
 test('a restored draft opens the original this phone kept', async (t) => {
   const root = await place(t);
   const mac = computer();
