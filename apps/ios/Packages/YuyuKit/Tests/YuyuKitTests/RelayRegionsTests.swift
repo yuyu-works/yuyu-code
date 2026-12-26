@@ -713,6 +713,7 @@ private final class TokenAsk: Sendable {
     #expect(!ask.isAnswered)
     relays.account.open()
     try await waitFor { ask.token == "kr1.3" }
+    try await waitFor { relays.main.held == 1 && relays.exchanges == 3 }
     #expect(relays.main.held == 1 && relays.exchanges == 3)
     relays.main.open()
   }
