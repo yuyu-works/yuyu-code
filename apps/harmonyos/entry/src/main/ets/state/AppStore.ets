@@ -238,6 +238,9 @@ import {
   HostInboxStatus,
   HostLoad,
   enabledNotificationKinds,
+  isNotificationKindEnabled,
+  NotificationKindKey,
+  parseHostSoundScenario,
   HostNotificationChoices,
   notificationPatchMatches,
   notificationKindsPatch,
@@ -820,6 +823,10 @@ import type {
   SwarmSnapshot,
 } from './SwarmProtocol';
 import { i18n } from '@kit.LocalizationKit';
+
+interface AttentionSound {
+  kind?: string;
+}
 
 export type HostEventListener = (hostId: string, event: HostWireEvent) => void;
 export type HostEventUnsubscribe = () => void;
@@ -1762,7 +1769,8 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   pairingNotificationSummary(): PairingQueueNotificationSummary | null {
-    return this.pairingQueue.summaryForNotification(Date.now());
+    return this.pairingQueue.summaryForNotification(Date.now(), (hostId: string): boolean =>
+      this.allowsLocalNotification(hostId, 'device'));
   }
 
   syncNotificationsNow(): void {
@@ -1770,10 +1778,16 @@ export class AppStore implements BotGrantLabelStore {
     this.notifSyncTimer = -1;
     const hook = this.onNotificationStateChanged;
     if (hook === null) return;
+    const pairing = this.pairingNotificationSummary();
+    const waiting = this.globalNeedItems().filter((item: NeedItem): boolean => {
+      const kind: NotificationKindKey = item.request !== undefined ? 'permission' :
+        item.kind === 'task' ? 'tasks' : item.kind === 'routine_run' ? 'routines' : 'permission';
+      return this.allowsLocalNotification(item.hostId, kind);
+    });
     hook(
-      this.globalNeedItems(),
-      this.pendingPairingCount,
-      this.pairingQueue.summaryForNotification(Date.now()),
+      waiting,
+      pairing?.totalPendingCards ?? 0,
+      pairing,
       this.foreground,
       this.activeSessionId,
     );
@@ -4975,6 +4989,7 @@ export class AppStore implements BotGrantLabelStore {
   private maybeNotifyBotRequestDelivered(prev: BotRequest | undefined, req: BotRequest): void {
     const hook = this.onTurnCompleted;
     if (hook === null) return;
+    if (!this.allowsLocalNotification(req.hostId, 'turnEnded')) return;
     if (!this.hostSupportsPersonalAgent(req.hostId)) return;
     const becameDone = req.status === 'delivered' && prev !== undefined && prev.status !== 'delivered';
     if (!becameDone) return;
@@ -10173,6 +10188,7 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (update.notificationsState !== undefined) {
       this.hostNotificationsByHost = recordSet(this.hostNotificationsByHost, hostId, update.notificationsState);
+      this.scheduleNotificationSync();
       this.hostAdminRevision++;
     }
     if (update.hostEnvironment !== undefined) {
@@ -10362,6 +10378,9 @@ export class AppStore implements BotGrantLabelStore {
       const notice = turnNotice(prev, next);
       if (notice === null) continue;
       const isError = notice === 'failed';
+      const kind: NotificationKindKey = next.origin === 'routine' || next.routine !== undefined ? 'routines' :
+        next.origin === 'task' ? 'tasks' : isError ? 'errors' : 'turnEnded';
+      if (!this.allowsLocalNotification(hostId, kind)) continue;
       const supportsPersonal = this.hostSupportsPersonalAgent(hostId);
       if (shouldSuppressBotWorkCompletionNotification(next.origin, supportsPersonal, isError)) {
         continue;
@@ -10437,6 +10456,7 @@ export class AppStore implements BotGrantLabelStore {
   private emitRoutineRunCompletion(hostId: string, run: RoutineRun): void {
     const hook = this.onTurnCompleted;
     if (hook === null) return;
+    if (!this.allowsLocalNotification(hostId, 'routines')) return;
     const isSucceeded = run.status === 'succeeded';
     const isFailed = run.status === 'failed' || run.status === 'timed_out';
     if (!isSucceeded && !isFailed) return;
@@ -14176,6 +14196,27 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   // Per-host Notification Choices
+  private allowsLocalNotification(hostId: string, kind: NotificationKindKey): boolean {
+    const choices = this.hostNotificationsByHost[hostId]?.choices;
+    if (choices === undefined) return true;
+    // Older computers may not offer every category. Only a known all-off state silences those.
+    if (!offeredNotificationKinds(choices).includes(kind)) return this.hostNotificationsEnabled(hostId) !== false;
+    return isNotificationKindEnabled(choices, kind);
+  }
+
+  allowsHostSound(hostId: string, event: HostWireEvent): boolean {
+    const scenario = parseHostSoundScenario(event.type, event.raw);
+    if (scenario === null) return false;
+    if (event.type === 'host:attention') {
+      const kind = (event.raw as AttentionSound).kind;
+      if (kind === 'routine-ended' || kind === 'routine-paused') return this.allowsLocalNotification(hostId, 'routines');
+      if (kind === 'task-ended' || kind === 'task-needs-you') return this.allowsLocalNotification(hostId, 'tasks');
+      if (kind === 'plan-limit') return this.allowsLocalNotification(hostId, 'planLimits');
+    }
+    return this.allowsLocalNotification(hostId, scenario === 'approval' ? 'permission' :
+      scenario === 'error' ? 'errors' : 'turnEnded');
+  }
+
   hostNotificationsEnabled(hostId: string): boolean | undefined {
     const choices = this.hostNotificationsByHost[hostId]?.choices;
     if (choices === undefined || offeredNotificationKinds(choices).length === 0) return undefined;

@@ -1050,3 +1050,81 @@ test('the notification source tracks the detail page, offline state and reconnec
   source.aboutToDisappear();
   detail.aboutToDisappear();
 });
+
+test('local replies, errors and routine notices follow the sending computer, even when the active host differs', async () => {
+  const choices = { permission: true, turnEnded: false, errors: true, routines: false, tasks: false };
+  const { store, read } = notifications(new Map(), { h1: choices, h2: { ...choices, turnEnded: true, errors: false }, old: {} });
+  store.selectedHostId = 'h2';
+  const events = [];
+  store.onTurnCompleted = event => events.push([event.hostId, event.sessionOrigin, event.isError]);
+  function finish(hostId, phase = 'idle', origin = 'session') {
+    const s = { hostId, id: hostId + '/s', phase: 'running', status: 'running', origin, updatedAt: 10 };
+    store.emitTurnCompletions(hostId, [s], [{ ...s, phase, status: 'ready', updatedAt: 20 }]);
+  }
+  finish('h1');
+  await read();
+  finish('old');
+  finish('h1');
+  finish('h1', 'error');
+  finish('h2');
+  finish('h2', 'error');
+  finish('h2', 'idle', 'task');
+  store.emitRoutineRunCompletion('h2', { routineId: 'r', status: 'succeeded' });
+  await store.setHostNotificationsEnabled('h1', false);
+  finish('h1', 'error');
+  finish('h2');
+  assert.deepEqual(events, [
+    ['h1', 'session', false], ['old', 'session', false], ['h1', 'session', true],
+    ['h2', 'session', false], ['h2', 'session', false],
+  ]);
+});
+
+test('local waiting alerts resync on choices without removing approvals and questions from the inbox', async () => {
+  const choices = { permission: true, turnEnded: false, errors: false, routines: false, tasks: false };
+  const { store, read } = notifications(new Map(), { h1: choices, h2: { ...choices, permission: false, tasks: true } });
+  const inbox = [
+    { hostId: 'h1', kind: 'session', id: 'approve', request: { kind: 'permission' } },
+    { hostId: 'h1', kind: 'bot_work', id: 'ask', request: { kind: 'question' } },
+    { hostId: 'h2', kind: 'session', id: 'second' },
+    { hostId: 'h2', kind: 'task', id: 'task' },
+    { hostId: 'h1', kind: 'routine_run', id: 'routine' },
+  ];
+  store.globalNeedItems = () => inbox;
+  let alerts;
+  store.onNotificationStateChanged = items => { alerts = items.map(item => item.id); };
+  store.syncNotificationsNow();
+  assert.equal(alerts.length, 5);
+  await read();
+  store.syncNotificationsNow();
+  assert.deepEqual(alerts, ['approve', 'ask', 'task']);
+  await store.setHostNotificationsEnabled('h1', false);
+  assert.notEqual(store.notifSyncTimer, -1);
+  store.syncNotificationsNow();
+  assert.deepEqual(alerts, ['task']);
+  assert.equal(store.overviewBlockingBadgeCount(), 5);
+});
+
+test('only enabled computers contribute pairing alerts and live attention sounds', async () => {
+  const { store, read } = notifications(new Map(), {
+    h1: { permission: false, turnEnded: true, device: false, routines: false },
+    h2: { permission: true, turnEnded: false, device: true, routines: true },
+  });
+  const now = Date.now();
+  for (const [index, hostId] of ['h1', 'h2'].entries()) {
+    await store.pairingQueue.applyEvent({ hostId, hostName: hostId, platform: 'linux' }, {
+      requestId: 1, request: { state: 'confirm', startedAt: now + index, expiresAt: now + 60000,
+        device: { name: 'Phone', model: 'Phone', kind: 'harmonyos', known: false },
+        code: '123456', deviceConfirmed: false },
+    });
+  }
+  assert.equal(store.pairingNotificationSummary().totalPendingCards, 2);
+  await read();
+  const summary = store.pairingNotificationSummary();
+  assert.equal(summary.totalPendingCards, 1);
+  assert.equal(summary.primaryHostName, 'h2');
+  assert.equal(store.pairingQueue.size, 2);
+  assert.equal(store.allowsHostSound('h1', { type: 'host:attention', raw: { kind: 'permission' } }), false);
+  assert.equal(store.allowsHostSound('h1', { type: 'host:attention', raw: { kind: 'routine-ended' } }), false);
+  assert.equal(store.allowsHostSound('h2', { type: 'host:sound', raw: { scenario: 'turnEnded' } }), false);
+  assert.equal(store.allowsHostSound('h2', { type: 'host:attention', raw: { kind: 'permission' } }), true);
+});
