@@ -213,11 +213,13 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(route.kind == .subscriptionExpiry && route.agentId == "codex~work")
     #expect(route.sessionId == nil && route.category == nil)
     var seen = SubscriptionEvents()
-    #expect(seen.insert(route))
+    let first = seen.insert(route)
+    #expect(first)
     var replay = route
     replay.host = "another"
     replay.tag = "another-tag"
-    #expect(!seen.insert(replay))
+    let duplicate = seen.insert(replay)
+    #expect(!duplicate)
     data["redacted"] = true
     data["agentId"] = Optional<JSONValue>.none
     data["keys"] = ["one", "two"]
@@ -230,8 +232,10 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(hidden.subtitle == "Studio")
     #expect(hidden.body == ty("A subscription needs your attention"))
     #expect(hidden.interruptionLevel == .timeSensitive)
-    #expect(seen.insert(hidden.notice))
-    #expect(!seen.insert(hidden.notice))
+    let group = seen.insert(hidden.notice)
+    #expect(group)
+    let repeatGroup = seen.insert(hidden.notice)
+    #expect(!repeatGroup)
     data["redacted"] = false
     data["title"] = "one@example.com"
     let privateName = try #require(PushContent(json: .object(data), subscriptions: true))

@@ -151,6 +151,7 @@ final class NotificationsModel {
     }
     set {
       withMutation(keyPath: \.showDetails) { UserDefaults.standard.set(newValue, forKey: Self.detailsKey) }
+      if YuyuBrand.SUBSCRIPTION_DATES { keepPushHosts() }
       syncLiveActivitiesNow(force: true)
       syncAll()
     }
@@ -546,6 +547,14 @@ final class NotificationsModel {
     #endif
     guard let app, let folder = AppGroup.container else { return }
     let file = AppGroupFile.pushHosts(in: folder)
+    if YuyuBrand.SUBSCRIPTION_DATES {
+      let policy = SubscriptionPushPolicy(
+        details: showDetails, muted: Set(states.values.filter { $0.choices.subscriptionExpiry == false }.map(\.hostId)))
+      pushHostsQueue.async {
+        let preferences = SubscriptionPushPolicy.file(in: folder)
+        if preferences.read() != policy { try? preferences.write(policy) }
+      }
+    }
     if !allowsVendorPush {
       let empty = PushHosts(known: [], liveKeys: [:])
       let work: @Sendable () -> Void = {
@@ -647,6 +656,12 @@ final class NotificationsModel {
           stale.append(request.identifier)
           continue
         }
+        if notice.kind == .subscriptionExpiry {
+          if notice.subscriptionReplay == true || states[host.id]?.choices.subscriptionExpiry == false {
+            stale.append(request.identifier)
+          }
+          continue
+        }
         guard host.isLive, let sessionId = notice.sessionId else { continue }
         let summary = host.summaries[sessionId]
         let applies =
@@ -654,7 +669,7 @@ final class NotificationsModel {
           case .permission: (summary?.permissionCount ?? 0) > 0
           case .turnEnded: summary?.attention == .unread
           case .error: summary?.attention == .error
-          case .routineEnded, .routinePaused, .planLimit, .deviceRequest, .deviceJoined: true
+          case .routineEnded, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: true
           }
         if !applies { stale.append(request.identifier) }
       }
