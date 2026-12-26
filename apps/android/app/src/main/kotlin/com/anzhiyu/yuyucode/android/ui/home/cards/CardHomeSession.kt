@@ -3,30 +3,43 @@ package com.anzhiyu.yuyucode.android.ui.home.cards
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.anzhiyu.yuyucode.android.app.*
-import com.anzhiyu.yuyucode.android.theme.Palette
-import com.anzhiyu.yuyucode.android.theme.YuyuIcon
-import com.anzhiyu.yuyucode.android.theme.YuyuIconView
-import com.anzhiyu.yuyucode.android.ui.common.*
-import com.anzhiyu.yuyucode.android.ui.home.*
-import com.anzhiyu.yuyucode.kit.model.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.home.HomeChild
+import com.anzhiyu.yuyucode.android.ui.home.HomeNode
+import com.anzhiyu.yuyucode.android.ui.home.displayTitle
+import com.anzhiyu.yuyucode.android.ui.home.formatElapsedSince
+import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
+import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
+import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmMemberMark
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
+import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
+import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
 
 @Composable
 internal fun CardHomeSession(
@@ -45,7 +58,7 @@ internal fun CardHomeSession(
             node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
             onOpen = onOpen, onLongClick = onLongClick,
             onSession = { state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, it))) },
-            channel = row.channel, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
+            channel = row.channel, channelIcon = row.channelIcon, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
             batch = row.batch.isNotEmpty(), nowMs = state.nowMs,
         )
     }
@@ -68,6 +81,7 @@ internal fun CardSessionTree(
     dispatchedBy: BotView? = null,
     batch: Boolean = false,
     nowMs: Long = System.currentTimeMillis(),
+    channelIcon: String? = null,
 ) {
     val session = node.session
     val snapshot = session?.let { SwarmUiCoordinator.cachedSnapshot(node.host.id, it.id) }
@@ -114,7 +128,7 @@ internal fun CardSessionTree(
             if (batch && dispatchedBy != null) {
                 BotAvatarView(dispatchedBy.avatar, dispatchedBy.name, 40.dp)
             } else {
-                HomeMarkTile(agent, channel, dispatchedBy?.avatar, dispatchedBy?.name.orEmpty(), steps = ring)
+                HomeMarkTile(agent, channel, dispatchedBy?.avatar, dispatchedBy?.name.orEmpty(), steps = ring, channelIcon = channelIcon)
             }
         },
         tag = if (tagTitle == null && !hasAgents) null else ({

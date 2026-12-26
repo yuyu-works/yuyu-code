@@ -23,6 +23,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,7 +37,9 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
+import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 
 private val cardShape = RoundedCornerShape(18.dp)
 
@@ -92,7 +97,7 @@ internal fun HomeSessionCard(
                         fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    HomeCardSubtitle(subtitle, waiting > 0, failed, tag)
+                    HomeCardSubtitle(subtitle, waiting > 0, failed, tag, running)
                 }
                 Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
                     if (trailing != null) trailing() else HomeCardStatus(waiting, running, unread)
@@ -114,6 +119,7 @@ internal fun HomeMarkTile(
     botName: String = "",
     steps: List<Color> = emptyList(),
     agents: List<String> = emptyList(),
+    channelIcon: String? = null,
 ) {
     val colors = Palette.colors
     Box(Modifier.size(40.dp).background(colors.subtle, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
@@ -138,7 +144,17 @@ internal fun HomeMarkTile(
                         Modifier.fillMaxSize().background(colors.info).semantics { contentDescription = channel },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(channel.take(1).uppercase(), fontSize = 11.sp, color = colors.onFill, maxLines = 1)
+                        if (channelIcon != null && channelIcon.startsWith("data:image/")) {
+                            ProjectIconMark(
+                                ProjectIcon.Image(channel, dataUrl = channelIcon), size = 18.dp,
+                                fallbackIcon = YuyuIcon.Message, useTwoToneFolder = false,
+                            )
+                        } else if (channel.equals("tg", true) || channel.startsWith("tele", true)) {
+                            YuyuIconView(YuyuIcon.Send, size = 12.dp, tint = Color.White)
+                        } else {
+                            val first = channel.substring(0, channel.offsetByCodePoints(0, 1))
+                            Text(first.uppercase(), fontSize = 11.sp, color = Color.White, maxLines = 1)
+                        }
                     }
                 } else if (botAvatar != null) {
                     BotAvatarView(botAvatar, botName, 18.dp)
@@ -166,19 +182,30 @@ internal fun HomeCardSubtitle(
     waiting: Boolean = false,
     failed: Boolean = false,
     tag: (@Composable () -> Unit)? = null,
+    running: Boolean = false,
 ) {
     val colors = Palette.colors
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text, Modifier.weight(1f, fill = false), fontSize = 13.5.sp, lineHeight = 18.sp,
-            color = when {
-                waiting -> colors.att
-                failed -> colors.danger
-                else -> colors.ink3
-            },
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        tag?.invoke()
+    val line = buildAnnotatedString {
+        append(text)
+        val color = when {
+            waiting -> colors.att
+            failed -> colors.danger
+            running -> colors.ink
+            else -> colors.ink3
+        }
+        addStyle(SpanStyle(color), 0, text.substringBefore(" · ").length)
+    }
+    if (tag != null && LocalDensity.current.fontScale > 1.2f) {
+        Text(line, fontSize = 13.5.sp, lineHeight = 18.sp, color = colors.ink3, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        tag()
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                line, Modifier.weight(1f, fill = false), fontSize = 13.5.sp, lineHeight = 18.sp,
+                color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            tag?.invoke()
+        }
     }
 }
 

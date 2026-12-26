@@ -757,11 +757,15 @@ fun HomeScreen(
         }
         if (com.anzhiyu.yuyucode.android.ui.home.cards.homeCardsEnabled()) {
             com.anzhiyu.yuyucode.android.ui.home.cards.CardHome(
-                app = app, snapshot = snapshot, needs = homeNeedsYouList, nowMs = nowMs,
+                app = app, snapshot = snapshot, nowMs = nowMs,
+                needs = remember(allHosts, allHostStates, answersByHost, requestSnapshot) {
+                    app.requests.collectEntries(allHosts, allHostStates, answersByHost, requestSnapshot)
+                },
                 bots = visibleBots, showBots = showBotsInMenu, idleBots = idleBots,
                 grouped = !several || isGrouped, sort = appState.homeProjectSort,
                 showEmpty = appState.homeShowEmptyProjects, folds = appState.homeFolds,
                 region = regionSnapshot, shares = pendingShares, sidebar = hideGreeting,
+                transparentBackground = transparentBackground,
                 listState = listState, reorder = reorderState, top = topBarOverlayPad, bottom = bottomPad,
                 actions = com.anzhiyu.yuyucode.android.ui.home.cards.CardHomeActions(
                     navigate = onNavigate, openProject = onOpenProjectItem, newSession = onNewSessionForProject,

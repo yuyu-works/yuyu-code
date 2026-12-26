@@ -1,28 +1,22 @@
 package com.anzhiyu.yuyucode.android.ui.home.cards
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.anzhiyu.yuyucode.android.app.*
-import com.anzhiyu.yuyucode.android.theme.Palette
-import com.anzhiyu.yuyucode.android.theme.YuyuIcon
-import com.anzhiyu.yuyucode.android.theme.YuyuIconView
-import com.anzhiyu.yuyucode.android.ui.common.*
-import com.anzhiyu.yuyucode.android.ui.home.*
-import com.anzhiyu.yuyucode.kit.model.*
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
+import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
+import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
+import com.anzhiyu.yuyucode.android.ui.home.inPlaceHoldDragProject
+import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import kotlinx.coroutines.launch
 
 private fun CardHomeSection.bucket(): String = when {
@@ -123,7 +117,7 @@ private fun SectionHeading(
         val detail = listOfNotNull(
             if (section.running > 0) YuyuStrings.tf("%lld running", section.running) else null,
             if (section.waiting > 0) YuyuStrings.tf("%lld need you", section.waiting) else null,
-            YuyuStrings.tf("^[%lld chat](inflect: true) (Home)", section.rows.size),
+            YuyuStrings.tf("^[%lld chat](inflect: true) (Home)", section.count),
             hostName,
         ).joinToString(" · ")
         var creating by remember { mutableStateOf(false) }
