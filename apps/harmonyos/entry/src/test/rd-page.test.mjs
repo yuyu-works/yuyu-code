@@ -27,6 +27,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
   const draws = name => props => { drawn[name] = props; };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
     emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
+    relayRegions: { async refreshDesktopNodes() {} },
     ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
@@ -34,6 +35,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     RemoteDesktopViewer: class {
       constructor(to) { output = this.output = to; }
       start(binding, choices, retry) { starts.push(retry); }
+      allowsNodes() { return false; }
       close(issue) {
         if (!this.closed) this.output.update({ ...new DesktopViewState(), phase: 'stopped', issue });
         this.closed = true;
@@ -373,6 +375,7 @@ function switching(route = 'rdRelay') {
   const relayRegions = {
     nodes: [next, old],
     desktopNodes() { return this.nodes; },
+    async refreshDesktopNodes() {},
     preference: { kind: 'auto' },
     setPreference(choice) { saved.push(choice); this.preference = choice; },
     rttForOrigin(origin) { return origin === 'n' ? 52 : null; },
@@ -432,6 +435,57 @@ test('direct and P2P pictures keep running when choosing a preference', () => {
     assert.deepEqual(notices, ['Connected directly. No node is needed.']);
     assert.deepEqual(starts, []);
     assert.equal(stage.info.phase, 'live');
+  }
+});
+
+test('a direct picture refreshes node grants on opening controls and rejects a stale row', () => {
+  const { stage, relayRegions, panel, press, see, saved } = switching('direct');
+  let refreshes = 0;
+  relayRegions.refreshDesktopNodes = async () => { refreshes++; };
+  relayRegions.nodes = [];
+  press(panel, 'Switch node');
+  press(panel, 'South');
+  assert.deepEqual(saved, []);
+  assert.equal(stage.info.phase, 'live');
+  see().controls.onPanel();
+  assert.equal(refreshes, 1, 'a fast direct connection may never have requested a grant');
+  assert.deepEqual(see().panel.nodes, []);
+});
+
+test('foreground refreshes the previous node before offering a switch back', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const renewed of [true, false]) {
+    const { stage, relayRegions, output, old, next, starts, press, saved } = switching();
+    const requests = [];
+    const wait = Promise.withResolvers();
+    relayRegions.refreshDesktopNodes = async previous => {
+      requests.push(previous);
+      await wait.promise;
+      relayRegions.nodes = renewed ? [old, next] : [{ ...old, pin: 'changed' }, next];
+    };
+    stage.viewer.close = issue => output.update({
+      ...new DesktopViewState(), phase: 'stopped', issue, previousNode: old,
+    });
+    stage.foreground = false;
+    stage.checkVisibility();
+    relayRegions.nodes = [];
+    stage.foreground = true;
+    stage.checkVisibility();
+    assert.deepEqual(requests, [], 'wait for the store to return to the foreground');
+    t.mock.timers.tick(0);
+    assert.deepEqual(requests, [old], 'refresh the interrupted desktop without dialing');
+    assert.doesNotMatch(textOn(stage), /Return to/);
+    wait.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(starts, []);
+    if (renewed) {
+      press(stage, 'Return to North');
+      assert.deepEqual(starts, []);
+      press(stage, 'Use node');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(starts[0].target.node.id, old.id);
+      assert.deepEqual(saved, []);
+    } else assert.doesNotMatch(textOn(stage), /Return to/);
   }
 });
 

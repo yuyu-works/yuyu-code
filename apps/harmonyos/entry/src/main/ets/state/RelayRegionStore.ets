@@ -702,7 +702,14 @@ class RelayRegionStore {
   }
 
   desktopNodes(): RdNode[] {
-    return rankRdNodes(this.rd.visible(), (origin: string): number | null => this.rttForOrigin(origin));
+    // Settings can show the signed catalog before this account has any video grants.
+    const nodes = this.rd.visible().filter((node: RdNode): boolean => this.rd.switchTarget(node) !== undefined);
+    return rankRdNodes(nodes, (origin: string): number | null => this.rttForOrigin(origin));
+  }
+
+  async refreshDesktopNodes(previous?: RdNode): Promise<void> {
+    if (previous ? this.rd.switchTarget(previous) !== undefined : this.desktopNodes().length > 0) return;
+    await this.rdGrant(undefined, previous);
   }
 
   async confirmDesktopSwitch(node: RdNode, allowed: () => boolean,

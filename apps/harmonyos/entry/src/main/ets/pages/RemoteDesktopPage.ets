@@ -317,7 +317,7 @@ struct DesktopStage {
       if (!this.choices.allowed) this.choices.allowed = binding.allowed;
       this.unwatch?.();
       this.unwatch = binding.observe(network => {
-        if (this.paused) this.checkVisibility();
+        if (this.paused || this.info.previousNode) this.checkVisibility();
         else if (network) this.reconnect?.networkChanged();
         else this.reconnect?.sessionConnected();
       });
@@ -347,12 +347,18 @@ struct DesktopStage {
     if (this.security.locked || !this.foreground || this.inactive) this.answerSwitch?.(false);
     if (this.security.locked || !this.foreground) this.pause();
     else if (this.inactive) this.release();
-    else if (this.visible && this.paused && this.resumeTimer === -1) {
+    else if (this.visible && (this.paused || this.info.previousNode) && this.resumeTimer === -1) {
       // EntryAbility publishes foreground before the relay store and security state are ready.
       this.resumeTimer = setTimeout((): void => {
         this.resumeTimer = -1;
-        if (!this.visible || !this.paused || !this.foreground || this.inactive || this.security.locked ||
+        if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
           this.choices.allowed?.() === false) return;
+        if (this.info.previousNode) {
+          // The interrupted switch waits for a new decision, even after grants return.
+          void relayRegions.refreshDesktopNodes(this.info.previousNode).catch((): void => {});
+          return;
+        }
+        if (!this.paused) return;
         this.paused = false;
         this.video = new RemoteDesktopVideoController();
         if (this.streamed || this.choices.lastRoute !== undefined) this.reconnect?.resume();
@@ -447,6 +453,14 @@ struct DesktopStage {
     else this.touchButtons = shown;
     writeAppearancePref(
       this.trackpad ? APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS : APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, shown);
+  }
+
+  private openPanel(): void {
+    this.panel = true;
+    // A fast direct connection may have won before any node was considered.
+    if (this.info.phase === 'live' && this.viewer?.allowsNodes()) {
+      void relayRegions.refreshDesktopNodes().catch((): void => {});
+    }
   }
 
   private availableNodes(): RdNode[] {
@@ -786,7 +800,7 @@ struct DesktopStage {
       .onClick((): void => {
         this.ime = false;
         this.chrome = true;
-        this.panel = true;
+        this.openPanel();
       });
   }
 
@@ -898,7 +912,10 @@ struct DesktopStage {
           this.panel = false;
           this.ime = true;
         },
-        onPanel: (): void => { this.panel = !this.panel; },
+        onPanel: (): void => {
+          if (this.panel) this.panel = false;
+          else this.openPanel();
+        },
         onPress: (button: RemoteDesktopMouseButton, down: boolean): void => this.gestures?.press(button, down),
         onScroll: (deltaY: number): void => this.gestures?.scroll(deltaY),
       });
