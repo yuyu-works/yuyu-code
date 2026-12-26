@@ -544,8 +544,6 @@ export class RoutinesManager {
   async listRawForSync(): Promise<Routine[]> {
     if (!this.loaded) await this.load()
     if (this.problem?.reason === 'newer') throw new Error('routines.json is from a newer version')
-    if (this.deps.file.unread && (await this.deps.file.refreshUnread()))
-      throw new Error('routines.json could not be read in full')
     return [...this.routines.values()]
       .sort((a, b) => a.createdAt - b.createdAt)
       .map((routine) => structuredClone(asSynced(routine)))

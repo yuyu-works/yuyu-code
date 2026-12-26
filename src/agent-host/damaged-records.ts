@@ -4,6 +4,8 @@
 import { access, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DAMAGED_LISTS, type DamagedRecordsNotice } from '@shared/agent-host'
+import { DEVICE_ID } from '@shared/remote/device'
+import { ROUTINE_ID } from '@shared/routines'
 import { JsonFile, type DamagedFile, type LogFn } from './storage'
 
 export type DamagedKind = DamagedRecordsNotice['kind']
@@ -55,6 +57,37 @@ function isEntry(value: unknown): value is DamagedEntry {
     (value.ids === null || isNames(value.ids)) &&
     (value.uses === null || isNames(value.uses)) &&
     typeof value.told === 'boolean'
+  )
+}
+
+function listIds(entries: DamagedEntry[], kind: 'routines' | 'hosts'): string[] | null {
+  const valid = kind === 'routines' ? ROUTINE_ID : DEVICE_ID
+  const ids = new Set<string>()
+  for (const entry of entries) {
+    if (entry.kind !== kind) continue
+    if (!entry.ids || !entry.ids.every((id) => valid.test(id))) return null
+    for (const id of entry.ids) ids.add(id)
+  }
+  return [...ids]
+}
+
+/** The writer can be in a different process or stopped. Never recover or rewrite its ledger here. */
+async function remoteEntries(dir: string, kind: 'devices' | 'hosts'): Promise<DamagedEntry[]> {
+  const file = path.join(dir, 'remote', `damaged-${kind}.json`)
+  const data: unknown = JSON.parse(await readFile(file, 'utf8'))
+  if (
+    !isRecord(data) ||
+    data.version !== 1 ||
+    !Array.isArray(data.files) ||
+    !data.files.every(isEntry)
+  ) {
+    throw new Error('Unreadable damage ledger')
+  }
+  return data.files.filter(
+    ({ kind: owner, backup }) =>
+      owner === kind &&
+      path.basename(backup) === backup &&
+      backup.startsWith(kind + '.json.corrupt-'),
   )
 }
 
@@ -255,6 +288,33 @@ export class DamagedRecords {
     })
   }
 
+  /** Null means at least one missing routine cannot be identified. */
+  ids(kind: 'routines'): string[] | null {
+    return this.file.readOnly ? null : listIds(this.entries, kind)
+  }
+
+  static async hostIds(dir: string): Promise<string[] | null> {
+    try {
+      const entries = await remoteEntries(dir, 'hosts')
+      const kept = await Promise.all(
+        entries.map(async ({ backup }) => {
+          try {
+            await access(path.join(dir, 'remote', backup))
+            return true
+          } catch (error) {
+            return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+          }
+        }),
+      )
+      return listIds(
+        entries.filter((_, index) => kept[index]),
+        'hosts',
+      )
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null
+    }
+  }
+
   /** Whether records of the kind did not read. */
   has(kind: DamagedKind): boolean {
     return (
@@ -294,15 +354,10 @@ export class DamagedRecords {
 
   /** Only the store writes its notes. Only the agent host records which the windows have seen. */
   private async readRemote(kind: 'devices' | 'hosts'): Promise<void> {
-    const file = path.join(this.userDataPath, 'remote', `damaged-${kind}.json`)
     try {
-      const data: unknown = JSON.parse(await readFile(file, 'utf8'))
-      if (!isRecord(data) || data.version !== 1 || !Array.isArray(data.files)) return
-      for (const entry of data.files) {
-        if (!isEntry(entry) || entry.kind !== kind || entry.told) continue
+      for (const entry of await remoteEntries(this.userDataPath, kind)) {
+        if (entry.told) continue
         const { backup } = entry
-        if (path.basename(backup) !== backup || !backup.startsWith(kind + '.json.corrupt-'))
-          continue
         if (!this.entries.some((item) => item.kind === kind && item.backup === backup)) {
           this.entries.push(entry)
         }

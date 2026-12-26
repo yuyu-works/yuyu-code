@@ -5781,6 +5781,7 @@ export class AgentHost {
       marketSkills: this.marketSkills,
       bots: this.bots,
       routines: this.routines,
+      damagedRoutines: () => this.damaged.ids('routines'),
       providers: this.providerLibrary,
       workflows: this.workflowLibrary,
       memory: this.memory,

@@ -89,7 +89,7 @@ import {
   syncKeyId,
   type SyncKeyStore,
 } from './crypto'
-import { lostPlugins, mayStillExist } from './deletions'
+import { lostPlugins, mayStillExist, withUnreadLists } from './deletions'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -3286,7 +3286,7 @@ export class ConfigSyncManager {
     const free = withoutLocalChoices(settings, knownPrefs)
     const hidden = Object.keys(knownPrefs).filter((key) => !Object.hasOwn(free, key))
     this.keepKnownPrefs(state, exported, new Set([...unset, ...hidden]), knownPrefs)
-    const gaps = new SyncGaps(exported)
+    const gaps = new SyncGaps(withUnreadLists(raw, exported, state.items))
     const gapScopes: SyncUnavailableScope[] = [...(exported.unavailableScopes ?? [])]
     for (const scope of exported.missingScopes ?? []) {
       // A folder that held synced content and is gone as a whole was hardly emptied by hand.

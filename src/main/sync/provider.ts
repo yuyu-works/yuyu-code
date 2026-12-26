@@ -828,6 +828,9 @@ export interface LocalHostsNetworkInput {
 
 /** 本机待同步的原始输入集合（允许混入非白名单字段，提供器负责全部剥离）。 */
 export interface LocalSyncInput {
+  /** Missing IDs from the local ledgers. Null means at least one ID was unreadable. */
+  damagedRoutines?: string[] | null
+  damagedHostAliases?: string[] | null
   settings?: Partial<SettingsFile> | Record<string, unknown>
   /** The keys of `settings` whose value is a default that was never chosen or synced here. */
   unsetSettings?: readonly string[]

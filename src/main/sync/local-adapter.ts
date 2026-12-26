@@ -59,7 +59,7 @@ import {
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import type { MarketKeys, MarketKeyValues } from '../market-keys'
-import { hasDamagedCopy } from '../../agent-host/damaged-lists'
+import { DamagedRecords } from '../../agent-host/damaged-records'
 import { unreadFiles } from '../unread-files'
 import type { SettingsStore } from '../settings'
 import { mergeSettings, SettingsError, validateSettingsPatch } from '../settings-schema'
@@ -842,14 +842,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     const unavailableScopes: SyncUnavailableScope[] =
       hostSnapshot === null ? [...ALL_HOST_SYNC_SCOPES] : [...hostSnapshot.unavailableScopes]
-    // Neither a partial list nor the clean rewrite on a later start proves a deletion.
-    if (
-      hostSnapshot &&
-      !unavailableScopes.includes('optional.routines') &&
-      (await hasDamagedCopy(join(this.deps.userDataPath, 'state', 'routines.json')))
-    ) {
-      unavailableScopes.push('optional.routines')
-    }
     const missingScopes: SyncUnavailableScope[] = []
     for (const [scope, folder] of [
       ['commandsRoles.commands', commands],
@@ -939,6 +931,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     // 主机/网络/中继偏好输入（无私钥元数据）
     let hostAliases: LocalHostsNetworkInput['hostAliases']
+    let damagedHostAliases: string[] | null | undefined
     if (this.deps.hostAliases) {
       try {
         const listed = this.deps.hostAliases.list()
@@ -946,14 +939,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (written === false) {
           throw new SyncBackendError('write_failed', 'remote/hosts.json could not be written')
         }
-        if (
-          listed === null ||
-          written === null ||
-          (await hasDamagedCopy(join(this.deps.userDataPath, 'remote', 'hosts.json')))
-        ) {
+        if (listed === null || written === null) {
           unavailableScopes.push('hostsNetwork.hostAliases')
-        } else if (listed.length > 0) {
-          hostAliases = listed
+        } else {
+          damagedHostAliases = await DamagedRecords.hostIds(this.deps.userDataPath)
+          if (listed.length > 0) hostAliases = listed
         }
       } catch (error) {
         if (syncErrorKind(error) === 'write_failed') throw error
@@ -1049,6 +1039,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(hostSnapshot?.memoryProviders ? { memoryProviders: hostSnapshot.memoryProviders } : {}),
       ...(secretsVault ? { secretsVault } : {}),
       hostsNetwork,
+      damagedRoutines: hostSnapshot?.damagedRoutines,
+      damagedHostAliases,
       ...(hostSnapshot?.projectMetas ? { tasksBoard: hostSnapshot.projectMetas } : {}),
       ...(unavailableScopes.length > 0 ? { unavailableScopes } : {}),
       ...(folderIssues.length ? { folderIssues } : {}),

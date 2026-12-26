@@ -4,9 +4,13 @@
 // metadata never. A plugin only counts once it was uninstalled, as its record may be lost too.
 
 import { decodeSyncItemId, type SyncRemoteItemMeta } from '@shared/config-sync'
-import type { HostSyncDeletedMemory, HostSyncMemoryEntry } from '@shared/config-sync-bridge'
+import type {
+  HostSyncDeletedMemory,
+  HostSyncMemoryEntry,
+  SyncUnavailableItem,
+} from '@shared/config-sync-bridge'
 import { contentKey, sha256 } from '../../agent-host/memory/builtin-driver'
-import { memoryItemId, type ExportedSyncItems } from './provider'
+import { memoryItemId, type ExportedSyncItems, type LocalSyncInput } from './provider'
 
 /**
  * The checksum of the content a deletion in the cloud removed, or null when that is not certain.
@@ -22,6 +26,9 @@ export function deletedChecksum(
 }
 
 interface Tracked {
+  pendingApply?: string
+  pendingUpload?: boolean
+  gated?: boolean
   record: { domain: string; itemId: string; value: unknown; deleted?: boolean }
 }
 
@@ -40,6 +47,41 @@ function isSameMemory(deleted: HostSyncDeletedMemory, { itemId, value }: Tracked
     memory.repoId === deleted.repoId &&
     sha256(contentKey(memory)) === deleted.content
   )
+}
+
+/** A missing damaged item can neither be deleted here nor replaced by a cloud copy.
+ * If its ID is unknown, protect only missing items we had already synced. */
+export function withUnreadLists(
+  input: LocalSyncInput,
+  exported: ExportedSyncItems,
+  items: Readonly<Record<string, Tracked>>,
+): Pick<ExportedSyncItems, 'unavailableItems' | 'unavailableScopes'> {
+  const unread: SyncUnavailableItem[] = [...(exported.unavailableItems ?? [])]
+  for (const [domain, prefix, ids] of [
+    ['optional', 'routine:', input.damagedRoutines],
+    ['hosts-network', 'host-alias:', input.damagedHostAliases],
+  ] as const) {
+    if (ids === undefined) continue
+    const candidates =
+      ids === null
+        ? Object.values(items).flatMap(({ record, pendingApply, pendingUpload, gated }) =>
+            // The second local read already sees incoming items waiting for their first write.
+            !pendingApply &&
+            !gated &&
+            (!record.deleted || pendingUpload) &&
+            record.domain === domain &&
+            record.itemId.startsWith(prefix)
+              ? [record.itemId]
+              : [],
+          )
+        : ids.map((id) => prefix + id)
+    for (const itemId of candidates) {
+      if (!Object.hasOwn(exported[domain], itemId)) {
+        unread.push({ domain, itemId, reason: 'read_failed' })
+      }
+    }
+  }
+  return { unavailableScopes: exported.unavailableScopes, unavailableItems: unread }
 }
 
 /** Whether an item that is not found here may still exist, so its deletion must not be sent. */
