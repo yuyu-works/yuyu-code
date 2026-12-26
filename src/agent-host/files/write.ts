@@ -430,6 +430,11 @@ export function atomicWriteTempPathFor(
   return paths.join(paths.dirname(real), `.kettu-${randomBytes(8).toString('hex')}.kettu-tmp`)
 }
 
+// Watch events can give a slash-separated relative path instead of a basename.
+export function isAtomicWriteTempName(name: string): boolean {
+  return /(?:^|\/)\.kettu-[0-9a-f]{16}\.kettu-tmp$/.test(name)
+}
+
 function macosXattrs(deps: FileWriteDeps): MacosExtendedAttributesOps | null {
   if (deps.platform !== 'darwin') return null
   if (deps.macosExtendedAttributes) return deps.macosExtendedAttributes

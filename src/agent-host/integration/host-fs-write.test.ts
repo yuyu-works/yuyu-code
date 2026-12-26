@@ -437,4 +437,31 @@ describe('Host file saves', () => {
       expect(await fs.readlink(file)).toBe(alias)
     },
   )
+
+  it('hides only the atomic save temporary name when hidden files are shown', async () => {
+    const { service, file, dir } = await setup()
+    await fs.writeFile(file, 'old')
+    for (const name of [
+      '.kettu-1234.kettu-tmp',
+      '.kettu-0123456789abcdef.kettu-tmp.bak',
+      '.hidden',
+    ]) {
+      await fs.writeFile(path.join(dir, name), 'keep')
+    }
+    const names = (await fs.readdir(dir)).sort()
+    let onDisk: string[] = []
+    let visible: string[] = []
+    let truncated = false
+    duringTempWrite(async () => {
+      onDisk = await fs.readdir(dir)
+      const listing = await service.listDir({ path: dir, includeHidden: true, limit: names.length })
+      truncated = listing.truncated
+      visible = listing.entries.map((entry) => entry.name).sort()
+    })
+    await service.write(file, 'new', null)
+    expect(onDisk).toHaveLength(names.length + 1)
+    expect(truncated).toBe(false)
+    expect(visible).toEqual(names)
+    expect(await fs.readFile(file, 'utf8')).toBe('new')
+  })
 })

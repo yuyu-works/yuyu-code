@@ -35,7 +35,14 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
-import { readBytes, replaceFile, versionOf, writeInPlace, writeNew } from './files/write'
+import {
+  isAtomicWriteTempName,
+  readBytes,
+  replaceFile,
+  versionOf,
+  writeInPlace,
+  writeNew,
+} from './files/write'
 import { isAbsolutePath, pathKey } from './paths'
 import { decodeText, NO_CHOICE } from './text-encoding/decode'
 
@@ -301,7 +308,9 @@ export class HostFsService {
       throw toHostError(error, target)
     }
 
-    const filtered = includeHidden ? names : names.filter((name) => !name.startsWith('.'))
+    const filtered = names.filter((name) =>
+      includeHidden ? !isAtomicWriteTempName(name) : !name.startsWith('.'),
+    )
     const entries: HostFsEntry[] = []
     for (const name of filtered) {
       const entry = await this.buildEntry(this.paths.join(target, name), name)
