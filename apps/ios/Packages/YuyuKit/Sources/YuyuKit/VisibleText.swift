@@ -41,7 +41,7 @@ public enum VisibleText {
       let after = index + 1 < scalars.count ? scalars[index + 1] : nil
       let isMarked =
         strict
-        ? (isUnseen(scalar) || isLookalike(scalar)) && !isEmojiStyle(scalar, before)
+        ? (isUnseen(scalar) || isLookalike(scalar)) && !isEmojiStyle(scalar, before, after)
         : isUnseen(scalar) && !joins(scalar, before, after)
       if isMarked {
         let code = String(scalar.value, radix: 16, uppercase: true)
@@ -73,8 +73,11 @@ public enum VisibleText {
   }
 
   /// Asks for the colored form of the emoji before it.
-  private static func isEmojiStyle(_ scalar: Unicode.Scalar, _ before: Unicode.Scalar?) -> Bool {
-    scalar == "\u{FE0F}" && before.map(isPicture) == true
+  private static func isEmojiStyle(
+    _ scalar: Unicode.Scalar, _ before: Unicode.Scalar?, _ after: Unicode.Scalar?
+  ) -> Bool {
+    guard scalar.value == 0xFE0F, let before else { return false }
+    return isPicture(before) || (ProjectEmojiValidator.isKeycapBase(before.value) && after?.value == 0x20E3)
   }
 
   /// Part of how the characters beside it are drawn: within an emoji, after a character that has
@@ -82,8 +85,10 @@ public enum VisibleText {
   private static func joins(_ scalar: Unicode.Scalar, _ before: Unicode.Scalar?, _ after: Unicode.Scalar?) -> Bool {
     guard let before else { return false }
     switch scalar.value {
-    case 0xFE00...0xFE0F, 0xE0100...0xE01EF:
-      return before.properties.isEmoji || before.properties.isIdeographic
+    case 0xFE0F:
+      return isEmojiStyle(scalar, before, after)
+    case 0xFE00...0xFE0E, 0xE0100...0xE01EF:
+      return before.properties.isIdeographic || (scalar.value == 0xFE0E && before.properties.isEmoji)
     case 0x200C, 0x200D:
       guard let after else { return false }
       let letters: ClosedRange<UInt32> = 0x0620...0x0DFF
@@ -95,6 +100,8 @@ public enum VisibleText {
 
   /// An emoji rather than a digit, which has an emoji of its own.
   private static func isPicture(_ scalar: Unicode.Scalar) -> Bool {
-    scalar.properties.isEmoji && scalar.value > 0xFF
+    scalar.properties.generalCategory == .otherSymbol
+      || ProjectEmojiValidator.isExtendedPictographic(scalar.value)
+      || (0x1F3FB...0x1F3FF).contains(scalar.value)
   }
 }

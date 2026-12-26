@@ -361,7 +361,8 @@ describe.each(USES)('a faster relay beside $what', ({ begin }) => {
     expect(t.connection()).toMatchObject({ relay: MAIN })
 
     use.close()
-    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), 2_000)
+    // The relay is asked twenty times first what it holds up.
+    await until(() => expect(t.connection()).toMatchObject({ relay: HK }), 3_000)
     expect(t.tries()).toBe(before + 1)
     expect(t.states).toEqual(['online'])
   })

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from './agent-host'
 import type { BotRequest, BotView } from './bots'
 import {
+  interruptedRoutineId,
   matchesBotWorkRecordQuery,
   resolveBotRequestSource,
   type BotRequestSourceMessageKey,
@@ -97,6 +98,20 @@ function makeRequest(id: string, overrides: Partial<BotRequest>): BotRequest {
 }
 
 describe('bot-work-source (#7173, #7174)', () => {
+  it('only offers a fresh routine run for a coded interruption', () => {
+    const run = makeRequest('cut', {
+      source: { kind: 'routine', routineId: 'daily' },
+      status: 'failed',
+      errorCode: 'bot_routine_interrupted',
+    })
+    expect(interruptedRoutineId(run)).toBe('daily')
+    expect(interruptedRoutineId({ ...run, source: { kind: 'main' } })).toBeNull()
+    expect(interruptedRoutineId({ ...run, status: 'cancelled' })).toBeNull()
+    expect(interruptedRoutineId({ ...run, status: 'approval_timeout' })).toBeNull()
+    const failure = { ...run, errorCode: undefined, error: 'Routine interrupted' }
+    expect(interruptedRoutineId(failure)).toBeNull()
+  })
+
   it('preserves archived originating Bot chat label and searchability instead of falling back to default chat (#7173)', () => {
     const activeBot = makeBot()
     const archivedBot = makeBot({

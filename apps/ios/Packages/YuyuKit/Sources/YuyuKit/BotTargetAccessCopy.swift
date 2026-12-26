@@ -25,8 +25,13 @@ public enum BotTargetAccessCopy {
   }
 
   /// Single-line visible display name for a Bot SSH server target in approval titles and buttons.
-  public static func sshServerLabel(alias: String, endpoint: String) -> String {
-    VisibleText.singleLine(alias.isEmpty ? endpoint : alias)
+  public static func sshServerLabel(name: String? = nil, alias: String, endpoint: String) -> String {
+    guard let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return VisibleText.singleLine(alias.isEmpty ? endpoint : alias)
+    }
+    let address = VisibleText.singleLine(endpoint.isEmpty ? alias : endpoint)
+    let title = VisibleText.singleLine(name)
+    return address.isEmpty ? title : String(format: ty("ssh.serverLabel"), title, address)
   }
 
   /// Display name of the target Bot in a handoff request.

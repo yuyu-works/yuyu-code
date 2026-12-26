@@ -180,14 +180,16 @@ test('the devices that wait are named after whose they are', () => {
   assert.deepEqual(rows([
     waiting(TANG, { invite: 'web', askedAt: NOW - 2 * MINUTE }), waiting(LIN, { kind: 'computer' }),
     waiting(LIN, { invite: 'web' }), waiting(CHEN, { kind: 'computer', name: '', askedAt: NOW - 3 * HOUR }),
-    waiting(HE, { name: 'van Dyk', askedAt: NOW }), waiting(HE, { invite: 'app' }),
+    waiting(HE, { name: 'van Dyk', askedAt: NOW }), waiting(HE, { invite: 'app' }), waiting(HE, { invite: 'open' }),
   ]), [[
     ['唐棠的手机', '用网页链接加入 · 2 分钟前'], ['你的新电脑', '10 分钟前申请'], ['你的新手机', '10 分钟前申请'],
     ['新成员的电脑', '3 小时前申请'], ['van Dyk 的手机', '刚刚申请'], ['何佳的手机', '用应用里的邀请链接加入 · 10 分钟前'],
+    ['何佳的手机', '10 分钟前申请'],
   ], [
     ['唐棠’s phone', 'Joined with a web link · 2 min ago'], ['Your new computer', 'Requested 10 min ago'],
     ['Your new phone', 'Requested 10 min ago'], ['New member’s computer', 'Requested 3 hr ago'],
     ['van Dyk’s phone', 'Requested just now'], ['何佳’s phone', 'Joined with an in-app invite link · 10 min ago'],
+    ['何佳’s phone', 'Requested 10 min ago'],
   ]]);
   const [row] = teamWaitingRows(team({}, { waiting: [waiting(LIN)] }), LIN, NOW, ZH);
   assert.deepEqual([row.requestId, row.kind, row.isMine, row.person], ['request-account-lin', 'phone', true, '林晓']);
@@ -526,7 +528,8 @@ test('the overview has the devices that wait on the server in use', () => {
 
 test('the overview says what became of the devices that waited, and who was faster', () => {
   const done = (accountId, by, minutes, changes = {}) => ({
-    requestId: `request-${accountId}`, accountId, kind: 'phone', name: NAMES[accountId], by, at: NOW - minutes * MINUTE, ...changes,
+    requestId: `request-${accountId}`, accountId, kind: 'phone', name: NAMES[accountId], isApproved: true, by,
+    at: NOW - minutes * MINUTE, ...changes,
   });
   const payments = team({ pauses: paused() }, {
     handled: [done(LIN, LIN, 5, { kind: 'computer' }), done(TANG, LIN, 20), done(HE, '', 40)],
@@ -534,7 +537,14 @@ test('the overview says what became of the devices that waited, and who was fast
   const members = {
     ...team({}, { names: {}, handled: [done(TANG, HE, 10, { name: '' }), done(LIN, LIN, 30)] }), teamId: 'team-2', name: '会员组',
   };
-  const lin = { ...payments, content: content({ handled: [done(TANG, LIN, 1), done(LIN, CHEN, 2), done(LIN, 'account-gone', 3)] }) };
+  const lin = {
+    ...payments, content: content({
+      handled: [
+        done(TANG, LIN, 1), done(LIN, CHEN, 2), done(LIN, 'account-gone', 3), done(HE, '', 4, { isApproved: false }),
+        done(CHEN, '', 5, { kind: 'computer', isApproved: false }),
+      ],
+    }),
+  };
   const lost = [{ approval: 'none' }, { content: null }].map((changes) => ({ ...payments, ...changes }));
   const state = {
     openTeam: '', servers: [
@@ -554,9 +564,11 @@ test('the overview says what became of the devices that waited, and who was fast
   const chens = { openTeam: '', servers: [{ ...state.servers[0], accountId: CHEN, teams: [lin] }] };
   assert.deepEqual(both((language) => rows(chens, language)), [[
     ['林晓已经核准了', '支付组 · 唐棠的手机'], ['核准了林晓的手机', '支付组'], ['公司账号已经核准了', '支付组 · 林晓的手机'],
+    ['没有核准何佳的手机', '支付组'], ['没有核准你的新电脑', '支付组'],
   ], [
     ['林晓 already approved it', '支付组 · 唐棠’s phone'], ['Approved 林晓’s phone', '支付组'],
-    ['Company account already approved it', '支付组 · 林晓’s phone'],
+    ['Company account already approved it', '支付组 · 林晓’s phone'], ['Didn’t approve 何佳’s phone', '支付组'],
+    ['Didn’t approve your new computer', '支付组'],
   ]]);
   const [{ teamId, requestId, kind, person: who, isMine, at: when }] = teamHandledRows(state, ZH);
   assert.deepEqual([teamId, requestId, kind, who, isMine, when],

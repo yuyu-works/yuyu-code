@@ -9,6 +9,17 @@ import {
   type BotView,
 } from './bots'
 
+// A routine ends with the host. Running it again starts a new run, never a resumed Bot job.
+export function interruptedRoutineId(
+  request: Pick<BotRequest, 'source' | 'status' | 'errorCode'>,
+): string | null {
+  return request.status === 'failed' &&
+    request.source.kind === 'routine' &&
+    request.errorCode === 'bot_routine_interrupted'
+    ? request.source.routineId || null
+    : null
+}
+
 export type BotRequestSourceMessageKey =
   | 'chats.main'
   | 'chats.untitled'

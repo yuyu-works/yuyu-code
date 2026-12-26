@@ -4,12 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AccountError } from '../main/ets/index.ts';
-import { reply } from './company-server.mjs';
-import { Phone } from './team-phone.mjs';
+import { DAY, HOUR, MINUTE, reply } from './company-server.mjs';
+import { newcomer, newPhone, obstacleOf, Phone } from './team-phone.mjs';
 import { fields, paymentsTeam, person, PHONE } from './team-world.mjs';
-
-const MINUTE = 60 * 1000;
-const DAY = 24 * 60 * MINUTE;
 
 /** The phone of somebody in the team, which is approved and has read it. */
 async function approvedPhone(name = 'chen') {
@@ -153,6 +150,27 @@ test('an owner waits as well, and hears that the team is gone as soon as the res
   assert.deepEqual(stateOf(phone), [false, 'online', '', {}, 1]);
 });
 
+test('a team is not taken off while its server may get it back, nor once it is there again', async () => {
+  const { phone, world } = await approvedPhone('lin');
+  forgetEverybody(world);
+  await phone.sync.refresh();
+  assert.deepEqual(stateOf(phone), [false, 'online', '', { team: 'team_missing' }, 1]);
+  // The phone has heard of neither yet. The keys may be the last ones, so it asks before they go.
+  world.isRestoring = true;
+  await phone.sync.remove(world.teamId);
+  assert.deepEqual(stateOf(phone), [true, 'online', '', { team: 'team_missing' }, 1]);
+  world.isRestoring = false;
+  rememberEverybody(world);
+  await phone.sync.remove(world.teamId);
+  assert.deepEqual([stateOf(phone), phone.team.isChecking], [[false, 'online', '', {}, 1], false]);
+  // A server that cannot be reached holds nobody up.
+  forgetEverybody(world);
+  await phone.sync.refresh();
+  world.answer = () => { throw new AccountError('network'); };
+  await phone.sync.remove(world.teamId);
+  assert.deepEqual([phone.team, phone.files.all.size, phone.safe.keys.size], [undefined, 0, 0]);
+});
+
 test('a phone without an approval waits in the same way, and tells an owner what it tells there', async () => {
   for (const [name, end] of [['chen', ['removed', {}]], ['lin', ['', { team: 'team_missing' }]]]) {
     const { world, [name]: who } = await paymentsTeam();
@@ -165,7 +183,10 @@ test('a phone without an approval waits in the same way, and tells an owner what
     assert.deepEqual([stateOf(phone).slice(0, 4), phone.content, phone.team.approval],
       [[true, 'online', '', {}], before, 'none']);
     world.isRestoring = false;
-    phone.now += 7 * DAY;
+    phone.now += DAY;
+    // Whoever asks to be let in meanwhile hears why that has to wait.
+    assert.equal(await obstacleOf(phone.ask('HUAWEI Mate 70')), 'restoring');
+    phone.now += 6 * DAY;
     await phone.sync.refresh();
     assert.deepEqual([phone.team.isRestoring, phone.team.farewell?.reason ?? '', phone.pauses], [false, ...end]);
   }
@@ -252,4 +273,308 @@ test('a check from the start tells a record that ends earlier from another one, 
   bringBack();
   await phone.sync.resync(world.teamId);
   assert.deepEqual([phone.pauses, phone.content.projects[0].name], [{}, '结算 4']);
+});
+
+// From here on: phones that are still on their way into the team, and those that let them in.
+
+/**
+ * What the server has now is its last backup. The result takes it back to that, and returns what brings the record up
+ * to date again. Nothing brings back requests and invitations.
+ */
+function backUp(world) {
+  const { length } = world.team.rows;
+  const [requests, invites] = [world.requests, world.invites].map((rows) => rows.map((row) => ({ ...row })));
+  return () => {
+    const bringBack = world.goBack(world.team, world.team.rows.length - length);
+    world.requests.splice(0, Infinity, ...requests);
+    world.invites.splice(0, Infinity, ...invites);
+    world.isRestoring = true;
+    return bringBack;
+  };
+}
+
+/** The user of a phone has said that the digits are the same as on `computer`, which has let the phone in since. */
+async function letInUnseen(world, phone, computer, method) {
+  const { requestId } = phone.asking;
+  await world.check(requestId, computer);
+  await phone.check();
+  await phone.sync.pick(world.teamId, computer.id);
+  await phone.sync.answer(world.teamId, requestId, true);
+  await world.approve(requestId, computer, method);
+}
+
+/** What a phone asks for when its page looks how its request stands. */
+async function askedByLooking(world, phone) {
+  world.seen.length = 0;
+  await phone.check();
+  return world.seen.map(({ method, path }) => `${method} ${path.split('/').at(-1)}`);
+}
+
+/** Everything that finds out how a request stands, one after the other. */
+const looksOf = (phone) => [
+  () => phone.sync.refresh(), () => phone.check(), () => phone.restart(), () => phone.sync.refresh(),
+];
+
+/** Without the digits themselves, which each start puts into something new. */
+const shownOf = ({ asking }) => JSON.parse(JSON.stringify(asking));
+const endOf = ({ asking, team }) => [team.approval, asking?.step ?? '', asking?.end?.reason ?? '', team.isRestoring];
+
+for (const isBack of [true, false]) {
+  const end = isBack ? 'comes back' : 'is lost';
+
+  test(`a request waits for a restore to be over, and the approval ${end}`, async () => {
+    const { world, phone, computer } = await newPhone();
+    const restore = backUp(world);
+    await phone.ask('HUAWEI Mate 70');
+    await letInUnseen(world, phone, computer, 2);
+    const asking = shownOf(phone);
+    const bringBack = restore();
+    for (const look of looksOf(phone)) {
+      await look();
+      assert.deepEqual([shownOf(phone), world.alarms], [asking, []]);
+    }
+    assert.deepEqual([phone.team.isRestoring, phone.team.connection], [true, 'online']);
+    // The list of teams tells of the restore, so there is nothing to write down about it.
+    phone.files.log.length = 0;
+    await phone.sync.refresh();
+    assert.deepEqual(phone.files.log, []);
+    // A page looks every few seconds, so that stays little to ask for.
+    assert.deepEqual(await askedByLooking(world, phone), [`GET ${asking.requestId}`, 'POST teams']);
+    if (isBack) bringBack();
+    world.isRestoring = false;
+    await phone.check();
+    assert.deepEqual(endOf(phone), isBack ? ['approved', '', '', false] : ['none', 'over', 'expired', false]);
+  });
+
+  test(`a request whose time is up in a backup waits as well, and the approval ${end}`, async () => {
+    const { world, phone, computer } = await newPhone();
+    await phone.ask('HUAWEI Mate 70');
+    const restore = backUp(world);
+    await letInUnseen(world, phone, computer, 2);
+    const { requestId } = phone.asking;
+    const bringBack = restore();
+    world.time += 49 * HOUR;
+    await phone.sync.refresh();
+    assert.deepEqual([endOf(phone), phone.asking.requestId], [['none', 'comparing', '', true], requestId]);
+    assert.deepEqual(await askedByLooking(world, phone), [`GET ${requestId}`, 'POST teams']);
+    if (isBack) bringBack();
+    world.isRestoring = false;
+    await phone.check();
+    assert.deepEqual(endOf(phone), isBack ? ['approved', '', '', false] : ['none', 'over', 'expired', false]);
+  });
+}
+
+test('an approval by code waits as well until it is known who read the code', async () => {
+  const { world, phone, computer } = await newPhone();
+  const restore = backUp(world);
+  await phone.ask('HUAWEI Mate 70');
+  const { asking, code } = phone;
+  await world.readCode(code, computer);
+  await world.approve(asking.requestId, computer, 1);
+  const bringBack = restore();
+  await phone.sync.refresh();
+  bringBack();
+  await phone.sync.refresh();
+  assert.deepEqual([phone.asking, phone.code, world.alarms], [asking, code, []]);
+  world.isRestoring = false;
+  await phone.sync.refresh();
+  assert.deepEqual([endOf(phone), world.alarms], [['none', 'over', 'expired', false], []]);
+});
+
+test('without a clear answer about a restore no request ends', async () => {
+  const { world, phone } = await newPhone();
+  await phone.ask('HUAWEI Mate 70');
+  const { asking } = phone;
+  world.requests.length = 0;
+  for (const answer of [
+    () => { throw new AccountError('network'); }, () => reply(400, '<html>Bad request</html>'),
+    () => reply(404, { error: 'not_found' }), () => reply(503, { error: 'server_error' }),
+  ]) {
+    world.answer = ({ method, path }) => (method === 'POST' && path === '/api/v1/teams' ? answer() : null);
+    for (const look of [() => phone.check(), () => phone.sync.refresh()]) {
+      await look();
+      assert.deepEqual([phone.asking, phone.team.connection], [asking, 'offline'], String(answer));
+    }
+    assert.equal(await obstacleOf(phone.sync.withdraw(world.teamId)), 'unreached');
+    assert.deepEqual(phone.asking, asking);
+  }
+  world.answer = null;
+  await phone.check();
+  assert.equal(phone.asking.end.reason, 'expired');
+});
+
+test('what the user says while the server is asked about a restore counts', async () => {
+  const { world, phone, computer } = await newPhone();
+  await phone.ask('HUAWEI Mate 70');
+  const { requestId } = phone.asking;
+  await world.check(requestId, computer);
+  await phone.check();
+  await phone.sync.pick(world.teamId, computer.id);
+  world.requests.length = 0;
+  let said;
+  world.answer = ({ method, path }) => {
+    if (method === 'POST' && path === '/api/v1/teams') said ??= phone.sync.answer(world.teamId, requestId, false);
+    return null;
+  };
+  await phone.sync.refresh();
+  await said;
+  assert.equal(phone.asking.end.reason, 'mismatch');
+});
+
+test('a request that did not get there goes out when the restore is over', async () => {
+  const { world, phone } = await newPhone();
+  const isAsking = ({ method, path }) => method === 'POST' && path.endsWith('/devices/requests');
+  world.answer = (request) => { if (isAsking(request)) throw new AccountError('network'); return null; };
+  assert.equal(await obstacleOf(phone.ask('HUAWEI Mate 70')), 'unreached');
+  const { requestId } = phone.asking;
+  world.answer = null;
+  world.isRestoring = true;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.asking.requestId, phone.asking.expiresAt, world.requests], [requestId, 0, []]);
+  world.isRestoring = false;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.asking.expiresAt > 0, world.requests.map((row) => row.requestId)], [true, [requestId]]);
+});
+
+test('nobody asks to be let in or takes that back during a restore', async () => {
+  const { world, phone } = await newPhone();
+  world.isRestoring = true;
+  assert.equal(await obstacleOf(phone.ask('HUAWEI Mate 70')), 'restoring');
+  assert.deepEqual([phone.asking, phone.files.find('/marks.json')], [null, []]);
+  world.isRestoring = false;
+  const restore = backUp(world);
+  await phone.ask('HUAWEI Mate 70');
+  const { asking } = phone;
+  // The server knows the account in the team, and then not even that.
+  restore();
+  for (const forgets of [() => {}, () => forgetEverybody(world)]) {
+    forgets();
+    assert.equal(await obstacleOf(phone.sync.withdraw(world.teamId)), 'restoring');
+    assert.equal(await obstacleOf(phone.ask('HUAWEI Mate 70')), 'restoring');
+    assert.deepEqual(phone.asking, asking);
+  }
+  world.answer = ({ method, path }) =>
+    (method === 'POST' && path === '/api/v1/teams' ? reply(503, { error: 'server_error' }) : null);
+  assert.equal(await obstacleOf(phone.ask('HUAWEI Mate 70')), 'unreached');
+  world.answer = null;
+  // Somebody who came by an invitation that the server has forgotten hears the same.
+  rememberEverybody(world);
+  const guest = new Phone(world, person('何佳'));
+  world.isRestoring = false;
+  const again = backUp(world);
+  await guest.take(world.invitations.make().web);
+  await guest.sync.withdraw(world.teamId);
+  again();
+  assert.equal(await obstacleOf(guest.ask('HUAWEI Mate 70')), 'restoring');
+  assert.deepEqual([guest.team.isGuest, guest.team.isRestoring, guest.asking], [true, true, null]);
+});
+
+test('what was given up during a restore is taken back after it', async () => {
+  const { world, phone, computer } = await newPhone();
+  await phone.ask('HUAWEI Mate 70');
+  const { requestId } = phone.asking;
+  await world.check(requestId, computer);
+  await phone.check();
+  await phone.sync.pick(world.teamId, computer.id);
+  world.isRestoring = true;
+  await phone.sync.answer(world.teamId, requestId, false);
+  await phone.sync.refresh();
+  // A note about it is taken at any time.
+  assert.deepEqual([phone.asking.end.reason, world.request(requestId).status, world.alarms.length],
+    ['mismatch', undefined, 1]);
+  world.isRestoring = false;
+  await phone.sync.refresh();
+  assert.equal(world.request(requestId).status, 'withdrawn');
+});
+
+test('an open invitation that a restored server does not know counts until the restore is over', async () => {
+  for (const isKnownAgain of [true, false]) {
+    const { world, tang } = await paymentsTeam();
+    const phone = new Phone(world, tang);
+    const restore = backUp(world);
+    await phone.take(world.invitations.make().web);
+    const { asking } = phone;
+    const used = world.invites.at(-1);
+    restore();
+    for (const look of looksOf(phone)) {
+      await look();
+      assert.deepEqual([phone.asking, phone.team.isGuest, phone.team.isRestoring], [asking, true, true]);
+    }
+    assert.deepEqual(await askedByLooking(world, phone), [`GET ${asking.requestId}`, 'POST teams']);
+    if (isKnownAgain) {
+      // Another backup has it, and still not the request.
+      world.invites.push(used);
+      await phone.sync.refresh();
+      assert.deepEqual([phone.asking, phone.team.isRestoring], [asking, true]);
+      world.isRestoring = false;
+      await phone.sync.refresh();
+      assert.deepEqual(endOf(phone), ['none', 'over', 'expired', false]);
+      continue;
+    }
+    world.isRestoring = false;
+    await phone.sync.refresh();
+    // Nothing brings it back, so there is no week to wait for that, and another one is as good.
+    assert.deepEqual(endOf(phone), ['none', 'over', 'invite-gone', false]);
+    await phone.take(world.invitations.make().web);
+    assert.deepEqual([phone.asking.step, phone.team.isRestoring], ['waiting', false]);
+  }
+});
+
+test('a server that shows the record again to somebody with an open invitation is not waited for', async () => {
+  const { world, tang } = await paymentsTeam();
+  const phone = new Phone(world, tang);
+  await phone.take(world.invitations.make().web);
+  const used = world.invites.splice(0, Infinity);
+  world.isRestoring = true;
+  await phone.sync.refresh();
+  assert.equal(phone.team.isRestoring, true);
+  world.isRestoring = false;
+  world.invites.push(...used);
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.isGuest, phone.team.isRestoring, phone.asking.step], [true, false, 'waiting']);
+});
+
+test('an account that the record does not have yet is out as soon as the restore is over', async () => {
+  const { world, tang } = await paymentsTeam();
+  const phone = new Phone(world, tang);
+  await phone.take(world.invitations.make({ who: tang }).app);
+  world.invited.clear();
+  world.isRestoring = true;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.asking.step, phone.team.isRestoring], ['waiting', true]);
+  world.isRestoring = false;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.farewell.reason, phone.team.isRestoring], ['removed', false]);
+});
+
+test('nobody is let into a team that is being restored, or that the server does not know again yet', async () => {
+  const { phone, world, chen } = await approvedPhone();
+  const second = await newcomer(world, chen, 'HUAWEI Mate 70');
+  const { requestId } = second.asking;
+  await phone.sync.refresh();
+  const device = phone.waits(requestId);
+  const { code } = (await phone.readCode(second.code));
+  const isRefused = async () => {
+    world.seen.length = 0;
+    for (const run of [
+      () => phone.approve(device, code), () => phone.startCheck(device), () => phone.readCode(second.code),
+      () => phone.decline(device),
+    ]) {
+      assert.equal(await obstacleOf(run()), 'restoring');
+    }
+    // Nothing that this phone signed or made up has left it.
+    assert.deepEqual(world.seen.filter(({ method, path }) => method === 'POST' && !path.endsWith('/decline') &&
+      path !== '/api/v1/teams'), []);
+    assert.deepEqual([phone.waits(requestId), phone.step(requestId)], [device, '']);
+  };
+  world.isRestoring = true;
+  await isRefused();
+  forgetEverybody(world);
+  await isRefused();
+  world.isRestoring = false;
+  await isRefused();
+  rememberEverybody(world);
+  await phone.approve(device, code);
+  await second.sync.refresh();
+  assert.equal(second.team.approval, 'approved');
 });
