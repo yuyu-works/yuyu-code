@@ -693,7 +693,7 @@ extension SwarmPendingApproval {
   /// it would run, so a longer one is opened instead.
   public init?(
     entry: ThreadEntry, memberName: String, sessionId: String, requestedAt: Double,
-    fallbackTitle: String, folder: String? = nil
+    fallbackTitle: String, folder: String? = nil, builtinName: (String) -> String? = { _ in nil }
   ) {
     let tool: ToolEntry
     let lacksEditChanges: Bool
@@ -722,7 +722,10 @@ extension SwarmPendingApproval {
       && subject.isWholeInLine
     self.init(
       memberName: memberName, sessionId: sessionId, entryId: tool.id, requestId: permission.requestId,
-      title: tool.toolKind == .execute ? subject.line : subject.agentTitle ?? subject.preview ?? fallbackTitle,
+      title: tool.toolKind == .execute
+        ? subject.line
+        : subject.agentTitle.map { SessionActivity.displayTitle($0, builtinName: builtinName) }
+          ?? subject.preview ?? fallbackTitle,
       requestedAt: requestedAt,
       approveOptionId: canApprove ? permission.options.first(where: { $0.kind == .allowOnce })?.id : nil,
       rejectOptionId: option(.rejectOnce, .rejectAlways), subject: subject)

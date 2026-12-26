@@ -207,6 +207,7 @@ export interface UsageLimitsHost {
   chosenFolder(slot: Slot): string | null
   ownHome(slot: Slot): string | null
   configFolder(agentId: AgentId): string | null
+  limitsRead(slot: Slot, askedAt: number, limits: readonly PlanLimit[]): void
   emit(slot: Slot): void
 }
 
@@ -811,6 +812,7 @@ export class UsageLimits {
     }
     let limits: PlanLimit[]
     const epoch = slot.accountEpoch
+    const askedAt = Date.now()
     try {
       limits = await connection.readLimits()
     } catch (error) {
@@ -831,6 +833,7 @@ export class UsageLimits {
     slot.limits.clear()
     for (const limit of merged) slot.limits.set(limit.window, limit)
     this.host.syncCodexExhaustionReset(slot)
+    this.host.limitsRead(slot, askedAt, limits)
     this.host.emit(slot)
     // The windows do not wait for the reset credits, which arrive in a status of their own.
     // 当 app-server 未返回任何窗口与余额（例如旧版 Codex CLI 企业版账号）时，等待一次 wham/usage 兜底。
