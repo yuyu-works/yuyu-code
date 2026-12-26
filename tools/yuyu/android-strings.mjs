@@ -1137,6 +1137,23 @@ function brandTable(source) {
     if (chinese.delete(key)) changed++
   }
   for (const [key, en, zh] of [
+    ['Show fewer (Home)', 'Show fewer', '收短'],
+    ['Show more (Home)', 'Show more', '展开'],
+    ['All ^[%lld chat](inflect: true)', 'All ^[%lld chat](inflect: true)', '全部 %lld 个对话'],
+    [
+      'All ^[%lld session](inflect: true)',
+      'All ^[%lld session](inflect: true)',
+      '全部 %lld 个会话',
+    ],
+    ['^[%lld chat](inflect: true) (Home)', '^[%lld chat](inflect: true)', '共 %lld 个对话'],
+    ['^[%lld session](inflect: true) (Home)', '^[%lld session](inflect: true)', '共 %lld 个会话'],
+    [
+      '^[%lld dispatched session](inflect: true)',
+      '^[%lld dispatched session](inflect: true)',
+      '派出去的 %lld 个会话',
+    ],
+    ['%lld more running', '%lld more running', '另有 %lld 个运行中'],
+    ['%lld new (Home)', '%lld new', '%lld 个有新结果'],
     ...MOBILE_ACCOUNT_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,

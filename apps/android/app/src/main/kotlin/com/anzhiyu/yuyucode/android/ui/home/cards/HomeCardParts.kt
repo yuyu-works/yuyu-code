@@ -1,0 +1,434 @@
+package com.anzhiyu.yuyucode.android.ui.home.cards
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
+import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
+import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.kit.model.BotAvatar
+
+private val cardShape = RoundedCornerShape(18.dp)
+
+@Composable
+private fun Modifier.cardSurface(shape: RoundedCornerShape = cardShape): Modifier =
+    clip(shape).background(Palette.colors.card).border(0.5.dp, Palette.colors.lineSubtle, shape)
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.openRow(onClick: () -> Unit, onLongClick: (() -> Unit)?): Modifier =
+    combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
+
+/** The list supplies 12dp outer gutters and 8dp between cards. */
+@Composable
+internal fun HomeSessionCard(
+    title: String,
+    subtitle: String,
+    agentId: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    unread: Boolean = false,
+    waiting: Int = 0,
+    running: Boolean = false,
+    failed: Boolean = false,
+    stacked: Boolean = false,
+    mark: (@Composable () -> Unit)? = null,
+    tag: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    children: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val colors = Palette.colors
+    Box(modifier.fillMaxWidth()) {
+        if (stacked) {
+            for (layer in 2 downTo 1) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .padding(horizontal = (layer * 11).dp).padding(bottom = ((2 - layer) * 6).dp)
+                        .height(34.dp).cardSurface(),
+                )
+            }
+        }
+        Column(Modifier.padding(bottom = if (stacked) 12.dp else 0.dp).fillMaxWidth().cardSurface()) {
+            Row(
+                Modifier.fillMaxWidth().openRow(onClick, onLongClick)
+                    .heightIn(min = 66.dp).padding(start = 13.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    if (mark != null) mark() else HomeMarkTile(agentId)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        title, color = colors.ink, fontSize = 16.sp, lineHeight = 21.sp,
+                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    HomeCardSubtitle(subtitle, waiting > 0, failed, tag)
+                }
+                Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
+                    if (trailing != null) trailing() else HomeCardStatus(waiting, running, unread)
+                }
+            }
+            if (children != null) {
+                children()
+                Spacer(Modifier.height(9.dp))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HomeMarkTile(
+    agentId: String,
+    channel: String? = null,
+    botAvatar: BotAvatar? = null,
+    botName: String = "",
+    steps: List<Color> = emptyList(),
+    agents: List<String> = emptyList(),
+) {
+    val colors = Palette.colors
+    Box(Modifier.size(40.dp).background(colors.subtle, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+        when {
+            steps.isNotEmpty() -> HomeStepRing(steps)
+            agents.isNotEmpty() -> agents.take(4).forEachIndexed { i, id ->
+                AgentMark(
+                    id, size = 15.dp,
+                    modifier = Modifier.offset(if (i % 2 == 0) (-9.5).dp else 9.5.dp, if (i < 2) (-9.5).dp else 9.5.dp),
+                )
+            }
+            else -> AgentMark(agentId, size = 24.dp)
+        }
+        if (!channel.isNullOrBlank() || botAvatar != null) {
+            Box(
+                Modifier.align(Alignment.BottomEnd).offset(5.dp, 5.dp).size(21.dp)
+                    .background(colors.card, CircleShape).padding(1.5.dp).clip(CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!channel.isNullOrBlank()) {
+                    Box(
+                        Modifier.fillMaxSize().background(colors.info).semantics { contentDescription = channel },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(channel.take(1).uppercase(), fontSize = 11.sp, color = colors.onFill, maxLines = 1)
+                    }
+                } else if (botAvatar != null) {
+                    BotAvatarView(botAvatar, botName, 18.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeStepRing(steps: List<Color>) {
+    Canvas(Modifier.size(23.dp)) {
+        val segment = 360f / steps.size
+        val gap = minOf(segment / 3, 22f)
+        val stroke = Stroke(width = minOf(3.dp.toPx(), size.width * 0.85f / steps.size), cap = StrokeCap.Round)
+        steps.forEachIndexed { index, color ->
+            drawArc(color, index * segment - 90f + gap / 2, segment - gap, false, style = stroke)
+        }
+    }
+}
+
+@Composable
+internal fun HomeCardSubtitle(
+    text: String,
+    waiting: Boolean = false,
+    failed: Boolean = false,
+    tag: (@Composable () -> Unit)? = null,
+) {
+    val colors = Palette.colors
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text, Modifier.weight(1f, fill = false), fontSize = 13.5.sp, lineHeight = 18.sp,
+            color = when {
+                waiting -> colors.att
+                failed -> colors.danger
+                else -> colors.ink3
+            },
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        tag?.invoke()
+    }
+}
+
+@Composable
+internal fun HomeCardTag(label: String, expanded: Boolean, onClick: () -> Unit) {
+    val colors = Palette.colors
+    Row(
+        Modifier.heightIn(min = 20.dp).clip(CircleShape).background(colors.subtle)
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f, false), color = colors.ink2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Disclosure(expanded)
+    }
+}
+
+@Composable
+internal fun HomeCardStatus(waiting: Int, running: Boolean, unread: Boolean) {
+    val colors = Palette.colors
+    when {
+        waiting > 0 -> Box(
+            Modifier.sizeIn(minWidth = 20.dp, minHeight = 20.dp).background(colors.attDot, CircleShape)
+                .semantics { contentDescription = YuyuStrings.tf("%lld need you", waiting) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(waiting.toString(), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        }
+        running -> DotMatrix(Modifier.semantics { contentDescription = YuyuStrings.t("Running") })
+        unread -> Box(Modifier.size(9.dp).background(colors.info, CircleShape).semantics {
+            contentDescription = YuyuStrings.t("Unread")
+        })
+    }
+}
+
+@Composable
+internal fun HomeStackCard(
+    title: String,
+    subtitle: String,
+    agents: List<String>,
+    onClick: () -> Unit,
+    shortened: Boolean = false,
+    onToggle: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    HomeSessionCard(
+        title, subtitle, agents.firstOrNull().orEmpty(), onClick, modifier, stacked = true,
+        mark = { HomeMarkTile(agents.firstOrNull().orEmpty(), agents = agents) },
+        trailing = {
+            if (onToggle != null) {
+                val label = YuyuStrings.t(if (shortened) "Show more (Home)" else "Show fewer (Home)")
+                Box(
+                    Modifier.size(44.dp).clickable(role = Role.Button, onClick = onToggle)
+                        .semantics { contentDescription = label },
+                    contentAlignment = Alignment.Center,
+                ) { ShortenArrow(shortened) }
+            } else {
+                YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = Palette.colors.ink3)
+            }
+        },
+    )
+}
+
+@Composable
+private fun ShortenArrow(shortened: Boolean) {
+    Box(Modifier.size(30.dp).background(Palette.colors.subtle, CircleShape), contentAlignment = Alignment.Center) {
+        YuyuIconView(
+            if (shortened) YuyuIcon.ChevronDown else YuyuIcon.ChevronUp,
+            size = 15.dp, tint = Palette.colors.ink2,
+        )
+    }
+}
+
+@Composable
+internal fun HomeShortenRow(onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onClick).padding(end = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(YuyuStrings.t("Show fewer (Home)"), color = Palette.colors.ink3, fontSize = 14.sp)
+        ShortenArrow(false)
+    }
+}
+
+@Composable
+private fun Disclosure(expanded: Boolean) {
+    YuyuIconView(
+        if (expanded) YuyuIcon.ChevronDown else YuyuIcon.ChevronRight,
+        size = 12.dp, tint = Palette.colors.ink3,
+        contentDescription = YuyuStrings.t(if (expanded) "Collapse" else "Expand"),
+    )
+}
+
+@Composable
+private fun HeaderEnd(waiting: Int, running: Int, label: String, onAdd: (() -> Unit)?) {
+    val colors = Palette.colors
+    if (waiting > 0) HomeCardStatus(waiting, false, false)
+    if (running > 0) {
+        Spacer(Modifier.width(9.dp))
+        DotMatrix(size = 12.dp)
+        Spacer(Modifier.width(5.dp))
+        Text(
+            running.toString(), Modifier.semantics { contentDescription = YuyuStrings.tf("%lld running", running) },
+            color = colors.ink2, fontSize = 15.sp,
+        )
+    }
+    if (onAdd != null) {
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onAdd),
+            contentAlignment = Alignment.Center,
+        ) {
+            YuyuIconView(YuyuIcon.Plus, tint = colors.ink3, contentDescription = label)
+        }
+    } else {
+        Spacer(Modifier.width(12.dp))
+    }
+}
+
+@Composable
+internal fun HomeDeviceHeader(
+    name: String,
+    detail: String,
+    running: Int,
+    waiting: Int,
+    expanded: Boolean,
+    onClick: (() -> Unit)?,
+    onAdd: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    offline: Boolean = false,
+    reconnecting: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val colors = Palette.colors
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 50.dp).padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f).then(if (onClick != null) Modifier.openRow(onClick, onLongClick) else Modifier)
+                .heightIn(min = 48.dp).semantics { heading() },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Text(
+                name, Modifier.weight(1f, false), fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                color = if (offline) colors.ink3 else colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (detail.isNotBlank()) {
+                Text(
+                    detail, Modifier.widthIn(max = 138.dp), fontSize = 14.sp,
+                    color = if (reconnecting) colors.warning else colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onClick != null) Disclosure(expanded)
+        }
+        HeaderEnd(waiting, running, YuyuStrings.t("New session here"), if (offline) null else onAdd)
+    }
+}
+
+@Composable
+internal fun HomeBotHeader(
+    name: String,
+    agentId: String,
+    avatar: @Composable () -> Unit,
+    detail: String,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    onAdd: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val colors = Palette.colors
+    Row(
+        modifier.fillMaxWidth().then(if (expanded) Modifier else Modifier.cardSurface()).openRow(onClick, onLongClick)
+            .heightIn(min = if (expanded) 62.dp else 66.dp).padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { avatar() }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    name, Modifier.weight(1f, false).semantics { heading() },
+                    color = colors.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                AgentMark(agentId, size = 14.dp)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(detail, Modifier.weight(1f, false), fontSize = 14.sp, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Disclosure(expanded)
+            }
+        }
+        HeaderEnd(0, 0, YuyuStrings.t("New chat"), onAdd)
+    }
+}
+
+/** Keep each folder independently keyed and draggable even when adjacent closed rows share a surface. */
+@Composable
+internal fun HomeFolderHeader(
+    name: String,
+    count: Int,
+    icon: @Composable () -> Unit,
+    running: Int,
+    waiting: Int,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    onAdd: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    hostName: String? = null,
+    pinned: Boolean = false,
+    joinTop: Boolean = false,
+    joinBottom: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val colors = Palette.colors
+    val top = if (joinTop) 0.dp else 18.dp
+    val bottom = if (joinBottom) 0.dp else 18.dp
+    val shape = RoundedCornerShape(top, top, bottom, bottom)
+    Box(modifier.fillMaxWidth().then(if (expanded) Modifier else Modifier.clip(shape).background(colors.card))) {
+        if (!expanded && joinTop) {
+            HorizontalDivider(Modifier.padding(start = 65.dp), thickness = 0.5.dp, color = colors.line)
+        }
+        Row(
+            Modifier.fillMaxWidth().openRow(onClick, onLongClick)
+                .heightIn(min = if (expanded) 52.dp else 54.dp).padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) { icon() }
+            Spacer(Modifier.width(11.dp))
+            Row(
+                Modifier.weight(1f).semantics { heading() },
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    name, Modifier.weight(1f, false), fontSize = 17.sp, color = colors.ink,
+                    fontWeight = if (expanded) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (pinned) YuyuIconView(YuyuIcon.Pin, size = 13.dp, tint = colors.ink3, contentDescription = YuyuStrings.t("Pinned"))
+                Text(
+                    count.toString(), Modifier.semantics { stateDescription = YuyuStrings.tf("%lld sessions", count) },
+                    fontSize = 15.sp, color = colors.ink3,
+                )
+                if (hostName != null) {
+                    Text(hostName, Modifier.widthIn(max = 85.dp), color = colors.ink3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Disclosure(expanded)
+            }
+            HeaderEnd(waiting, running, YuyuStrings.tf("New session in %@", name), onAdd)
+        }
+    }
+}
