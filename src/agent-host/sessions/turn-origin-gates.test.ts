@@ -1,7 +1,5 @@
-// Kettu's own gates follow who set off the running turn, not the session as a whole: Full access
-// passes what it may in the owner's own turns alone (#9132), and only those apply an ordinary
-// change to Kettu's own setup directly (#8694). What Bots and Routines are takes more in every mode:
-// the user's own words alone, and nothing beside them that calls tools itself (#1087).
+// The app's gates follow the origin of the work. Full access may carry over to a delegated
+// turn, but changing Bots and Routines requires the user's own request.
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -29,6 +27,7 @@ import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
 import { SessionManager } from '../sessions'
 import type { SessionEvents, SessionManagerDeps } from './deps'
+import type { Live } from './live'
 import { runningSessionsFile } from './running-file'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { TurnOrigin, TurnSource } from '../turn-origin'
@@ -63,7 +62,7 @@ const ALWAYS_ASKED: GateAction[] = [
   'ssh.exec.risky',
   'device.erase',
 ]
-/** What Full access passes, in the owner's own turns alone. */
+/** What Full access passes without requiring a direct user request. */
 const FOR_THE_OWNER: GateAction[] = [
   'settings.change',
   'extension.install',
@@ -406,6 +405,99 @@ async function setup(
 }
 
 const from = (sessionId: string): FromSession => ({ sessionId, title: sessionId, report: false })
+
+describe('the Full access tier of delegated work', () => {
+  it('keeps the owner path for an old session without a work origin', async () => {
+    const { sessions } = await setup([record('mine', FULL)])
+    expect(sessions.workOrigin('mine')).toBeUndefined()
+    expect(sessions.accessTier('mine')).toBe('full')
+    const lookup = vi.spyOn(sessions, 'workOrigin')
+    expect(sessions.accessTier('missing')).toBe('ask')
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('checks the mode, channel, origin and session lifetime independently', async () => {
+    const child = { startedBy: 'mine', workOrigin: 'routine' } as const
+    const h = await setup([
+      record('mine', FULL, { workOrigin: 'owner' }),
+      record('part', FULL, child),
+      record('lower', AUTO, child),
+      record('unverified', FULL, { ...child, workOrigin: 'continued' }),
+      record('step', FULL, { origin: 'task', workOrigin: 'owner' }),
+      record('agent', FULL, { origin: 'subagent', parentId: 'mine' }),
+    ])
+    const tier = (id: string) => h.sessions.accessTier(id)
+    expect(tier('part')).toBe('full')
+    for (const id of ['lower', 'step', 'agent', 'unverified']) expect(tier(id), id).toBe('ask')
+    await h.say('part', { source: 'routine' })
+    await h.started('part')
+    const { live } = h.sessions as unknown as { live: Map<string, Live> }
+    const part = live.get('part')!
+    const { record: current } = part
+    expect(tier('part')).toBe('full')
+    for (const key of ['closing', 'removing', 'channelTurn'] as const) {
+      part[key] = true
+      expect(tier('part'), key).toBe('ask')
+      part[key] = false
+    }
+    part.routineScope = { level: 'read', web: false }
+    expect(tier('part')).toBe('ask')
+    part.routineScope = null
+    for (const origin of ['outside', 'owner_channel', 'unattended'] as const) {
+      current.workOrigin = origin
+      expect(tier('part'), origin).toBe('ask')
+    }
+    delete current.workOrigin
+    expect(tier('part')).toBe('ask')
+    await h.finish('part')
+  })
+
+  it('asks as soon as a switch away from Full access is pending', async () => {
+    const part = record('part', FULL, { startedBy: 'mine' })
+    const h = await setup([part], {}, { nextMode: AUTO })
+    await h.say('part', { source: 'routine' })
+    await h.started('part')
+    expect(h.sessions.surfaceAccessOf('part').fullAccess).toBe(true)
+    expect(h.sessions.workOrigin('part')).toBe('routine')
+    expect(h.sessions.accessTier('part')).toBe('ask')
+    await h.finish('part')
+  })
+
+  it('requires a local Bot grant, a full turn and trusted history on every call', async () => {
+    const bot = botRef('main')
+    const work = record('work', FULL, { origin: 'bot_work', bot, received: 'owner' })
+    const h = await setup([work], {}, { botWorkHasFullAccess: () => true })
+    await h.say('work')
+    await h.started('work')
+    const { live } = h.sessions as unknown as { live: Map<string, Live> }
+    const run = live.get('work')!
+    const { record: current } = run
+    const tier = () => h.sessions.accessTier('work')
+    expect(tier()).toBe('full')
+    run.botTurn = true
+    expect(tier()).toBe('ask')
+    run.botTurn = false
+    current.botTurnRestore = { optionId: 'mode', value: FULL, applied: AUTO }
+    expect(tier()).toBe('ask')
+    delete current.botTurnRestore
+    current.bot = { ...bot, homeHostId: 'other' }
+    expect(tier()).toBe('ask')
+    delete current.bot
+    expect(tier()).toBe('ask')
+    current.bot = bot
+    delete current.botFullAccessTurn
+    expect(tier()).toBe('ask')
+    current.botFullAccessTurn = true
+    expect(tier()).toBe('full')
+    for (const origin of ['outside', 'owner_channel', 'unattended'] as const) {
+      current.received = origin
+      expect(tier(), origin).toBe('ask')
+    }
+    delete current.received
+    expect(tier()).toBe('ask')
+    await h.finish('work')
+  })
+})
 
 describe('who a Full access session works for (#9132)', () => {
   it('follows each turn of one group chat, whoever wrote the one before', async () => {
