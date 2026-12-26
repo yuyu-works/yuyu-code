@@ -4,6 +4,7 @@ import type {
   FleetHostSnapshot,
   FleetUpdateStrategy,
   FleetUpdateSummary,
+  UpdateConfirmationAction,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -122,6 +123,11 @@ export struct FleetUpdateSheet {
     });
   }
 
+  private answer(id: string, action: UpdateConfirmationAction): () => void {
+    const send = this.store.updateAnswer(id, action);
+    return (): void => { void send().catch((): void => {}); };
+  }
+
   private phaseLabel(host: FleetHostSnapshot): string {
     const s = hostAdminStrings(this.language);
     switch (host.phase) {
@@ -224,25 +230,19 @@ export struct FleetUpdateSheet {
               Button(hostAdminStrings(this.language).updateRestartWhenIdle)
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(12)
-                .onClick((): void => {
-                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'whenIdle').catch((): void => {});
-                });
+                .onClick(this.answer(item.id, 'whenIdle'));
             }
             if (item.confirmation.choices.includes('now')) {
               Button(hostAdminStrings(this.language).updateRestartNow)
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
-                .onClick((): void => {
-                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'now').catch((): void => {});
-                });
+                .onClick(this.answer(item.id, 'now'));
             }
             if (item.confirmation.choices.includes('cancel')) {
               Button(hostAdminStrings(this.language).cancel)
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint).borderRadius(12)
-                .onClick((): void => {
-                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'cancel').catch((): void => {});
-                });
+                .onClick(this.answer(item.id, 'cancel'));
             }
           }
         }

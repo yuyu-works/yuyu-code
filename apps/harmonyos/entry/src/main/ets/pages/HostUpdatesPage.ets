@@ -13,6 +13,7 @@ import type {
   HostSettings,
   HostUpdateStatus,
   HostUpdateTrackerState,
+  UpdateConfirmationAction,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -71,6 +72,14 @@ export struct HostUpdatesPage {
     if (notes === undefined) return [];
     const langKey = this.strings.language === 'zh-CN' ? 'zh-CN' : 'en';
     return notes[langKey] ?? notes['zh'] ?? notes['en'] ?? [];
+  }
+
+  private answer(action: UpdateConfirmationAction): () => void {
+    const hostId = this.hostId;
+    const send = this.store.updateAnswer(hostId, action);
+    return (): void => {
+      if (hostId === this.hostId) toastFailure(send(), this.strings.language);
+    };
   }
 
   private async runCheck(): Promise<void> {
@@ -172,17 +181,13 @@ export struct HostUpdatesPage {
                         Button(hostAdminStrings(this.strings.language).updateRestartWhenIdle)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
                           .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                          .onClick((): void => toastFailure(
-                            this.store.confirmHostUpdate(this.hostId, this.status()!.confirmation!.requestId, 'whenIdle'),
-                            this.strings.language));
+                          .onClick(this.answer('whenIdle'));
                       }
                       if (this.status()!.confirmation!.choices.includes('now')) {
                         Button(hostAdminStrings(this.strings.language).updateRestartNow)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
                           .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-                          .onClick((): void => toastFailure(
-                            this.store.confirmHostUpdate(this.hostId, this.status()!.confirmation!.requestId, 'now'),
-                            this.strings.language));
+                          .onClick(this.answer('now'));
                       }
                     }.width('100%');
                   }.alignItems(HorizontalAlign.Start).width('100%');

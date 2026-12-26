@@ -15480,14 +15480,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     kind: AppStoreFallbackErrorKind,
     expectedRestart: boolean,
     request: (client: HostSessions) => LiveSessionRequest,
+    current?: () => boolean,
   ): Promise<void> {
+    if (current && !current()) return;
     this.clearHostUpdateError(hostId);
     try {
       const client = this.requireHostClient(hostId);
       const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerBeginAction(prev, pending));
       this.hostUpdatesRevision++;
-      const res = await client.call(request(client));
+      const res = await client.call(request(client), undefined, current, current ? 'noReplay' : undefined);
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId,
         trackerFinishAction(cur, res.updateStatus, expectedRestart, Date.now()));
@@ -15497,6 +15499,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const next = trackerFailAction(this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker());
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
       this.hostUpdatesRevision++;
+      if (current && !current()) return;
       // A computer that restarts as asked may drop the connection before it answers.
       if (expectedRestart && !(err instanceof HostCallError) && trackerIsRestarting(next)) return;
       this.failHostUpdate(hostId, err, kind);
@@ -15526,9 +15529,24 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart());
   }
 
-  async confirmHostUpdate(hostId: string, requestId: string, action: UpdateConfirmationAction): Promise<void> {
+  // An update can stop needing an answer, or gain unsaved work, even with the same request ID.
+  updateAnswer(hostId: string, action: UpdateConfirmationAction): () => Promise<void> {
+    const question = this.hostUpdateTrackersByHost[hostId]?.status?.confirmation;
+    if (!question?.choices.includes(action) || !this.hostOnline(hostId) || !this.clients.has(hostId)) {
+      return async (): Promise<void> => {};
+    }
+    const pairing = this.hostPairingKey(hostId);
+    const owner = this.hostWriteGuard(hostId);
+    const shown = JSON.stringify(question);
+    const current = (): boolean => owner() && pairing === this.hostPairingKey(hostId) &&
+      shown === JSON.stringify(this.hostUpdateTrackersByHost[hostId]?.status?.confirmation);
+    return (): Promise<void> => this.confirmHostUpdate(hostId, question.requestId, action, current);
+  }
+
+  async confirmHostUpdate(hostId: string, requestId: string, action: UpdateConfirmationAction,
+    current?: () => boolean): Promise<void> {
     await this.runHostUpdate(hostId, { kind: 'confirming', confirmAction: action }, 'request_failed', action === 'now',
-      (client: HostSessions): LiveSessionRequest => client.wire.updatesConfirm(requestId, action));
+      (client: HostSessions): LiveSessionRequest => client.wire.updatesConfirm(requestId, action), current);
   }
 
   async cancelHostUpdate(hostId: string): Promise<void> {

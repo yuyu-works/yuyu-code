@@ -70,8 +70,10 @@ const ASKING = update({ kind: 'ready', version: '1.1.0' }, {
 
 /** A phone paired with one computer, which refuses with an error, or with `refusal` as its answer. */
 async function paired(status = READY) {
-  const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText });
-  const mac = { store, asked: [], refuse: undefined, plugin, applied: [] };
+  const lock = { isLocked: false, lockCount: 0 };
+  const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText,
+    securityLock: lock, LiveHost: { pairingKey: id => id + '/' + mac.pairing } });
+  const mac = { store, lock, pairing: 1, answered: [], asked: [], refuse: undefined, plugin, applied: [] };
   const answers = {
     'plugins.list': () => [mac.plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
     'sharing.refresh': () => sharing, 'sharing.remove': () => ({ ...sharing, cloudflare: null }),
@@ -82,6 +84,7 @@ async function paired(status = READY) {
   const client = new HostSessions('h1', 'Mac', async (raw) => {
     const { id, method, params } = JSON.parse(raw);
     if (method === 'plugins.applyUpdate') mac.applied.push(params);
+    if (method === 'updates.confirm') mac.answered.push(params);
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
     if (mac.refuse === undefined || method === 'plugins.list') {
@@ -287,6 +290,60 @@ test('a page the computer could not take back stays listed, and goes once it is'
   await press(page, copy.sharingUnpublish);
   assert.deepEqual(told, []);
   assert.ok(!textOn(page).includes('art-1') && textOn(page).includes(copy.sharingNoPublished), textOn(page));
+});
+
+function statusEvent(mac, status) {
+  mac.store.clients.get('h1').receive({ type: 'event', event: { type: 'updates.changed', status } });
+}
+
+const changedQuestion = (patch) => ({ ...ASKING, confirmation: { ...ASKING.confirmation, ...patch } });
+
+test('update answers belong to the question and computer shown when the button was drawn', async () => {
+  for (const type of [HostUpdatesPage, FleetUpdateSheet]) {
+    for (const change of ['gone', 'request', 'choices', 'unsaved', 'connection', 'pairing', 'lock']) {
+      const mac = await paired(ASKING);
+      const page = await show(type, mac);
+      const old = controls(page).filter(c => c.label === copy.updateRestartNow).at(-1);
+      if (change === 'gone') statusEvent(mac, READY);
+      if (change === 'request') statusEvent(mac, changedQuestion({ requestId: 'r2' }));
+      if (change === 'choices') statusEvent(mac, changedQuestion({ choices: ['now', 'cancel'] }));
+      if (change === 'unsaved') statusEvent(mac, changedQuestion({ busy: { ...ASKING.confirmation.busy, unsavedFiles: 1 } }));
+      if (change === 'connection') mac.store.connections.get('h1').connectionGeneration = 2;
+      if (change === 'pairing') mac.pairing++;
+      if (change === 'lock') mac.lock.lockCount++;
+      old.press();
+      await settled();
+      assert.deepEqual(mac.asked, [], change);
+      if (change === 'unsaved') assert.ok(textOn(page).includes(copy.updateUnsavedWarning));
+      if (change === 'request') {
+        await press(page, copy.updateRestartNow, -1);
+        assert.deepEqual(mac.answered, [{ requestId: 'r2', action: 'now' }]);
+      }
+    }
+  }
+});
+
+test('update answers recheck the choices and unsaved work as the send queue drains', async () => {
+  const mac = await paired(ASKING);
+  const page = await show(HostUpdatesPage, mac);
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  const gate = Promise.withResolvers();
+  let queued = false;
+  client.send = async (raw, upload, timeout, current, mode) => {
+    queued = true;
+    await gate.promise;
+    if (!current()) throw new Error('cancelled');
+    return send(raw, upload, timeout, current, mode);
+  };
+  await press(page, copy.updateRestartNow);
+  assert.ok(queued);
+  statusEvent(mac, changedQuestion({ busy: { ...ASKING.confirmation.busy, unsavedFiles: 1 } }));
+  gate.resolve();
+  await settled();
+  assert.deepEqual(mac.asked, []);
+  assert.equal(mac.store.hostUpdateErrorByHost.h1, undefined);
+  assert.ok(textOn(page).includes(copy.updateUnsavedWarning));
 });
 
 const updates = [
