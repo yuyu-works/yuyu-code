@@ -138,7 +138,7 @@ export struct YuyuRoutinesRoute {
       const entry: RoutineReading = { hostId: id, missing: [] };
       this.support = this.support.concat(entry);
       // The store refreshes the full list on welcome and applies routine changes and removals.
-      if (!store.isHostConnected(id)) continue;
+      if (!store.isHostConnected(id) || store.routinesUnsupportedByHost?.[id]) continue;
       this.visible.get(id)?.forEach((_, routineId) => { void this.read(id, routineId); });
       if (store.routinesLoadedByHost[id] || store.routinesErrorByHost[id]) continue;
       void this.read(id);
