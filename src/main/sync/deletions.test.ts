@@ -9,6 +9,7 @@ import { SettingsStore } from '../settings'
 import { decryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
+import { computeSyncChecksum } from './merge'
 import { FakeVault } from './testing/fakes'
 
 const tempDirs: string[] = []
@@ -20,6 +21,7 @@ afterEach(async () => {
 interface Project {
   path: string
   name: string
+  pinnedAt?: number
   archivedAt?: number
 }
 
@@ -567,26 +569,130 @@ describe('deletions from an earlier version', () => {
     expect((await b.titles()).length).toBeLessThan(BOTH.length)
   })
 
+  /** An older peer deletes the same content again, but holds a changed copy for a choice. */
+  async function leftProject() {
+    const { a, b, vault, masterKey } = await pair()
+    const live = () =>
+      [...vault.store.values()]
+        .filter(
+          ({ domain, deleted }) => !deleted && (domain === 'tasks-board' || domain === 'memory'),
+        )
+        .map((item) => {
+          const from = { ...item, masterKey, accountId: 'acc' }
+          const { value } = decryptSyncJson<{ value: unknown }>(from)
+          return { domain: item.domain, itemId: item.itemId, value }
+        })
+    const removed = new Map(live().map((item) => [item.itemId, computeSyncChecksum(item.value)]))
+    const older = async () => {
+      for (const { domain, itemId, value } of live()) {
+        if (removed.get(itemId) === computeSyncChecksum(value)) {
+          await vault.delete({ domain, itemId, vaultGeneration: vault.generation })
+        }
+      }
+    }
+    await older()
+    const sync = async () => {
+      expect((await b.manager.sync()).status).toBe('ok')
+      await older()
+    }
+    return { a, b, vault, sync, cloud: () => live().map(({ value }) => value) }
+  }
+
+  it('keeps both memories here when only the project was pinned', async () => {
+    const { b, vault, sync, cloud } = await leftProject()
+    b.project.pinnedAt = 123
+    // A full listing still includes the first deletions after the metadata is live again.
+    const list = vault.list.bind(vault)
+    vault.list = () => list()
+    for (let round = 0; round < 4; round++) await sync()
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.listConflicts()).toEqual([])
+    expect(cloud()).toEqual([expect.objectContaining({ kind: 'project_meta', pinnedAt: 123 })])
+  })
+
+  it('stops exchanging unchanged content after the first round', async () => {
+    const { b, vault, sync } = await leftProject()
+    await sync()
+    const first = vault.revision
+    for (let round = 1; round < 7; round++) await sync()
+    expect(vault.revision).toBe(first)
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.pendingLocalChanges()).toBeNull()
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('uploads only the memory edited after the departure', async () => {
+    const { b, vault, sync, cloud } = await leftProject()
+    await sync()
+    const before = vault.revision
+    await b.edit('Note', 'edited')
+    for (let round = 0; round < 4; round++) await sync()
+    expect(vault.revision).toBe(before + 1)
+    expect(cloud()).toEqual([expect.objectContaining({ title: 'Note', body: 'edited' })])
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('keeps unchanged content local across restart and reopening an archived project', async () => {
+    const { b, vault, sync, cloud } = await leftProject()
+    await sync()
+    const first = vault.revision
+    await b.restart()
+    b.project.archivedAt = 1
+    await sync()
+    delete b.project.archivedAt
+    await sync()
+    expect(vault.revision).toBe(first)
+    expect(cloud()).toEqual([])
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('takes a new cloud copy and follows its later deletion', async () => {
+    const { a, b, sync } = await leftProject()
+    await sync()
+    await a.edit('Note', 'new')
+    expect((await a.manager.sync()).status).toBe('ok')
+    await sync()
+    expect(await b.text('Note')).toBe('new')
+    await a.remove('Note')
+    expect((await a.manager.sync()).status).toBe('ok')
+    await sync()
+    expect(await b.titles()).toEqual(['Other'])
+  })
+
+  it('can upload a memory again after deleting it here and undoing', async () => {
+    const { b, sync, cloud } = await leftProject()
+    await sync()
+    const { undo } = await b.remove('Note')
+    await sync()
+    if (!undo) throw new Error('Missing undo')
+    expect(await b.memory.undo(undo)).toBe('undone')
+    expect((await b.manager.sync()).status).toBe('ok')
+    expect(cloud()).toEqual([expect.objectContaining({ title: 'Note' })])
+  })
+
+  it('seeds a replacement vault with the content kept here', async () => {
+    const { b, vault, sync, cloud } = await leftProject()
+    await sync()
+    await vault.reset()
+    expect((await b.manager.sync({ acceptGenerationReset: true })).status).toBe('ok')
+    expect(cloud()).toHaveLength(3)
+  })
+
   it('accepts edits after an older device left the whole project', async () => {
-    const { b, vault, masterKey } = await pair()
-    await send(vault, (domain) => domain === 'tasks-board' || domain === 'memory')
+    const { b, cloud } = await leftProject()
     expect((await b.manager.sync()).status).toBe('ok')
     expect(await b.titles()).toEqual(BOTH)
     b.project.name = 'Renamed'
     await b.edit('Note', 'edited')
     for (let round = 0; round < 3; round++) {
       expect((await b.manager.sync()).status).toBe('ok')
-      const values = [...vault.store.values()]
-        .filter((item) => !item.deleted)
-        .map((item) => {
-          const from = { ...item, masterKey, accountId: 'acc' }
-          return decryptSyncJson<{ value: unknown }>(from).value
-        })
-      expect(values).toEqual(
+      expect(cloud()).toHaveLength(2)
+      expect(cloud()).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ kind: 'project_meta', name: 'Renamed' }),
           expect.objectContaining({ title: 'Note', body: 'edited' }),
-          expect.objectContaining({ title: 'Other' }),
         ]),
       )
       expect(await b.manager.listConflicts()).toEqual([])
