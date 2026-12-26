@@ -198,15 +198,51 @@ test('The lock screen covers every page (8)', async () => {
   assert.equal(overlays.size, 0);
 });
 
-test('The lock screen covers every page (9)', async () => {
+test('The lock screen covers every page (9)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const app = await application(true, async () => { throw new Error('load'); });
-  assert.equal(app.main.touchable, false);
+  assert.equal(app.main.touchable, true);
   assert.equal(app.overlays.size, 1);
   assert.equal(app.windows[0].destroyed, true);
   await app.lock.unlock('Unlock');
   await setImmediate();
   assert.ok(app.main.touchable && app.main.focusable);
   assert.equal(app.overlays.size, 0);
+});
+
+test('the lock backdrop accepts touches only while it replaces a failed modal', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let fail = true;
+  const app = await application(true, async () => { if (fail) throw new Error('load'); });
+  assert.equal(app.lock.isLocked, true);
+  assert.equal(app.overlays.size, 1);
+  assert.equal(app.main.focusable, false);
+  assert.equal(app.main.touchable, true);
+  fail = false;
+  t.mock.timers.tick(250);
+  await setImmediate();
+  assert.equal(app.windows.at(-1).visible, true);
+  assert.equal(app.main.touchable, false);
+  assert.equal(app.overlays.size, 1);
+  assert.equal(app.lock.isLocked, true);
+});
+
+test('unlock retries restoring input and closing the modal after a transient failure', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { lock, main, windows } = await application();
+  const child = windows[0];
+  for (const [target, method] of [[main, 'setWindowTouchable'], [main, 'setWindowFocusable'], [child, 'destroyWindow']]) {
+    const original = target[method];
+    target[method] = async (...args) => {
+      target[method] = original;
+      throw new Error('busy');
+    };
+  }
+  await lock.unlock('Unlock');
+  await setImmediate();
+  t.mock.timers.tick(250);
+  await setImmediate();
+  assert.deepEqual([main.touchable, main.focusable, child.destroyed], [true, true, true]);
 });
 
 test('The lock screen covers every page (29)', async () => {
