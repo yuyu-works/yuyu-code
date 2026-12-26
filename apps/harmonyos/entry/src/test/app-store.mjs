@@ -18,6 +18,7 @@ import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 
@@ -70,7 +71,7 @@ export function openApp(disk = new Map(), system = {}) {
         app.background--;
       }
     },
-    fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText,
+    fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText, tabComputers,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },
     ...system,
