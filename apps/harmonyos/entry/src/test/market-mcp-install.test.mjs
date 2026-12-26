@@ -965,3 +965,34 @@ test('an earlier login reply leaves the next sign-in in progress', async () => {
     assert.equal(s.page.stage, 'waiting');
   }
 });
+
+test('only the replacement login can complete the install, not a connection status update', async () => {
+  const spec = { type: 'http', url: 'https://example.org/new', oauth: { flow: 'browser' } };
+  const s = install([{ ...old, spec, on: true }]);
+  s.page.item.specRaw = spec;
+  s.page.item.oauthFlow = 'browser';
+  s.page.inputValues = { workspace: 'next' };
+  const saved = [];
+  s.page.store.marketConnect = async () => ({ kind: 'browser', loginId: 'active' });
+  s.page.store.setMcpKeys = async (host, id) => saved.push([host, id]);
+  const pending = s.page.submitInstall();
+  await settle();
+  s.dialog.secondaryButton.action();
+  await pending;
+  const result = (host, serverId, loginId, state) => s.event(host, {
+    type: 'market.connectionChanged', raw: { serverId, loginId, connection: { state } },
+  });
+  result('B', old.id, undefined, 'connected');
+  result('B', old.id, undefined, 'error');
+  result('B', old.id, 'previous', 'connected');
+  result('A', old.id, 'active', 'connected');
+  result('B', 'other', 'active', 'connected');
+  await settle();
+  assert.equal(s.page.stage, 'waiting');
+  assert.deepEqual(saved, []);
+  assert.deepEqual(s.done, []);
+  result('B', old.id, 'active', 'connected');
+  await settle();
+  assert.deepEqual(saved, [['B', old.id]]);
+  assert.deepEqual(s.done, ['B']);
+});

@@ -164,9 +164,11 @@ export struct MarketplaceInstallSheet {
       if (hId !== this.change?.hostId || this.restorePending || this.closing) return;
       const parsed = parseMarketWireEvent(ev.type, ev.raw);
       if (!parsed || parsed.kind !== 'market.connectionChanged' || parsed.serverId !== this.installedServerId) return;
-      if (this.submitting && !this.connectInfo && parsed.loginId) {
+      // A background renewal can also report a connection, without a login ID.
+      if (!parsed.loginId) return;
+      if (this.submitting && !this.connectInfo) {
         this.earlyResults.set(parsed.loginId, parsed);
-      } else if (!this.submitting && this.connectInfo && (!parsed.loginId || parsed.loginId === this.connectInfo.loginId)) {
+      } else if (!this.submitting && parsed.loginId === this.connectInfo?.loginId) {
         void this.applySignInResult(parsed);
       }
     });
