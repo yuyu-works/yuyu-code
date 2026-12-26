@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+function browser(listing, read, kept = {}) {
+  const calls = [];
+  const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
+    getSync: (key, fallback) => kept[key] ?? fallback,
+    putSync: (key, value) => { kept[key] = value; },
+    flush: async () => {},
+  }) } });
+  prefs.initializeAppearancePrefs({});
+  const { FilesPage } = load('components/FilesPage.ets', {
+    ...kit, ...prefs, projectFilesText, ...load('theme/GitFilesStrings.ets'), scaledFont: n => n,
+  });
+  const page = open(FilesPage, { hostId: 'h', projectPath: '/p', palette: {}, language: 'en', store: {
+    listProjectFiles: async (...args) => { calls.push(['files.list', ...args]); return listing(...args); },
+    gitChangesDetailed: async () => { calls.push(['changes']); return []; },
+    listProjectFolder: async (...args) => { calls.push(['files.listFolder', ...args]); return read(...args); },
+  } });
+  const menu = () => all(page, 'Row').find(row => row.bindMenu).bindMenu[0];
+  const choose = label => {
+    const item = menu().find(item => item.value.includes(label));
+    assert.ok(item, 'missing menu item: ' + label);
+    item.action();
+  };
+  return { page, menu, choose, calls, paths: () => page.visibleRows().map(row => row.path) };
+}
+
+test('large lists make just two requests by default and old hosts never offer ignored entries', async () => {
+  const paths = Array.from({ length: 30000 }, (_, i) => 'src/' + i);
+  const large = browser(() => ({ paths, ignoredFolders: ['node_modules'] }));
+  await tick();
+  assert.deepEqual(large.paths(), ['src']);
+  assert.deepEqual(large.calls, [['files.list', 'h', '/p'], ['changes']]);
+  assert.ok(large.menu().some(item => item.value === 'Show ignored'));
+  const old = browser(() => ({ paths: [] }));
+  await tick();
+  assert.ok(!old.menu().some(item => item.value.includes('ignored')));
+});
+
+test('ignored folders load one level per tap, refresh open children and drop obsolete reads', async () => {
+  let list = { paths: [], ignoredFolders: ['out', 'other'] };
+  const view = browser(() => list, (_host, _project, path) => path === 'out'
+    ? { folders: ['out/lib'], files: [], truncated: true }
+    : { folders: [], files: ['out/lib/a'], truncated: false });
+  await tick();
+  view.choose('Show ignored');
+  assert.deepEqual(view.paths(), ['other', 'out']);
+  assert.equal(view.calls.length, 2);
+  view.page.toggleFolder('out');
+  await tick();
+  assert.deepEqual(view.paths(), ['other', 'out', 'out/lib']);
+  assert.ok(textOn(view.page).includes('Only the first entries are shown.'));
+  assert.equal(view.calls.length, 3);
+  view.page.toggleFolder('out/lib');
+  await tick();
+  await view.page.reload();
+  await tick();
+  assert.deepEqual(view.paths(), ['other', 'out', 'out/lib', 'out/lib/a']);
+  assert.deepEqual(view.calls.filter(c => c[0] === 'files.listFolder').map(c => c.at(-1)),
+    ['out', 'out/lib', 'out', 'out/lib']);
+  list = { paths: ['out/main'], ignored: [] };
+  await view.page.reload();
+  await tick();
+  assert.deepEqual(view.paths(), ['out', 'out/main']);
+  assert.equal(view.calls.length, 10);
+});
+
+test('file visibility preferences survive a new page and reads arriving from another project are ignored', async () => {
+  const kept = {};
+  const wait = Promise.withResolvers();
+  const view = browser(() => ({ paths: ['.env'], ignoredFolders: ['out'] }), () => wait.promise, kept);
+  await tick();
+  view.choose('Show hidden');
+  view.choose('Show ignored');
+  view.page.toggleFolder('out');
+  await tick();
+  assert.equal(view.calls.length, 3);
+  view.page.projectPath = '/next';
+  textOn(view.page);
+  await tick();
+  wait.resolve({ folders: [], files: ['out/stale'], truncated: false });
+  await tick();
+  assert.deepEqual(view.paths(), ['out', '.env']);
+  assert.equal(view.calls.length, 5);
+  const other = browser(() => ({ paths: ['.dot'], ignored: ['ignored'] }), undefined, kept);
+  await tick();
+  assert.deepEqual(other.paths(), ['.dot', 'ignored']);
+});
+
+test('one failed folder reports a retry locally and repeated taps share the pending read', async () => {
+  let fail = true;
+  const view = browser(() => ({ paths: ['src'], ignoredFolders: ['out'] }), () => {
+    if (fail) throw new Error('access denied');
+    return { folders: [], files: ['out/a'], truncated: false };
+  });
+  await tick();
+  view.choose('Show ignored');
+  view.page.toggleFolder('out');
+  view.page.toggleFolder('out');
+  view.page.toggleFolder('out');
+  await tick();
+  assert.equal(view.calls.length, 3);
+  assert.ok(textOn(view.page).includes('access denied'));
+  assert.ok(textOn(view.page).includes('src'));
+  fail = false;
+  controls(view.page).find(item => item.label.includes('Retry')).press();
+  await tick();
+  assert.deepEqual(view.paths(), ['out', 'out/a', 'src']);
+  assert.ok(!textOn(view.page).includes('access denied'));
+});
+
+test('a tracked directory that becomes ignored must be opened again before a read', async () => {
+  let list = { paths: ['lib/normal'], ignoredFolders: [] };
+  const view = browser(() => list, () => ({ folders: [], files: ['lib/new'], truncated: false }));
+  await tick();
+  view.choose('Show ignored');
+  view.page.toggleFolder('lib');
+  list = { paths: [], ignoredFolders: ['lib'] };
+  await view.page.reload();
+  await tick();
+  assert.equal(view.calls.length, 4);
+  assert.deepEqual(view.paths(), ['lib']);
+  view.page.toggleFolder('lib');
+  await tick();
+  assert.deepEqual(view.paths(), ['lib', 'lib/new']);
+});
+
+test('a late root listing cannot replace the tree on another computer', async () => {
+  const late = Promise.withResolvers();
+  const view = browser(host => host === 'h' ? late.promise : { paths: ['current'] });
+  textOn(view.page);
+  view.page.hostId = 'new';
+  textOn(view.page);
+  await tick();
+  late.resolve({ paths: ['stale'] });
+  await tick();
+  assert.deepEqual(view.paths(), ['current']);
+});
