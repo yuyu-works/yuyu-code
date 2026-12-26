@@ -1,7 +1,7 @@
 import type { RdCredential, RdCredentialSet } from './AccountClient';
 import type { RegionList } from './RelayRegions';
 import { rankRdNodes, rdFamily, rdGrant, rdOriginKey, sameRdRoute } from './RdCatalog';
-import type { RdGrant, RdNode } from './RdCatalog';
+import type { RdGrant, RdNode, RdSwitch } from './RdCatalog';
 
 interface Catalog {
   serial: number;
@@ -36,7 +36,7 @@ interface CatalogHistory {
   origins: string[];
 }
 
-function matches(left: RdNode, right: RdNode): boolean {
+export function sameRdNode(left: RdNode, right: RdNode): boolean {
   return left.id === right.id && left.origin === right.origin && left.ordinary === right.ordinary &&
     left.generation === right.generation && left.pin === right.pin && left.maxStreams === right.maxStreams;
 }
@@ -124,6 +124,12 @@ export class RdGrantStore {
     }).map(node => ({ ...node, names: { ...node.names } }));
   }
 
+  switchTarget(node: RdNode): RdSwitch | undefined {
+    const grant = this.grants.get(node.id);
+    if (!grant || !this.current(grant) || !sameRdNode(grant.node, node)) return undefined;
+    return { node, authorization: grant.authorization };
+  }
+
   current(grant: RdGrant): boolean {
     const known = this.grants.get(grant.node.id);
     const now = this.source.now();
@@ -175,7 +181,7 @@ export class RdGrantStore {
     if (newer || known !== this.origins.size) {
       this.serial = Math.max(catalog.serial, this.serial);
       const record: CatalogHistory = { serial: this.serial, origins: Array.from(this.origins) };
-      if (newer) this.narrow(this.nodes.filter(node => catalog.nodes.some(other => matches(node, other))));
+      if (newer) this.narrow(this.nodes.filter(node => catalog.nodes.some(other => sameRdNode(node, other))));
       this.source.changed();
       this.writing = this.writing.then(() => this.source.persist(JSON.stringify(record))).catch(() => {
         this.durable = false;
@@ -203,7 +209,7 @@ export class RdGrantStore {
     const now = this.source.now();
     for (const node of this.nodes) {
       const previous = this.grants.get(node.id);
-      const old = previous && this.current(previous) && matches(previous.node, node) ? previous : undefined;
+      const old = previous && this.current(previous) && sameRdNode(previous.node, node) ? previous : undefined;
       if (read.batch) {
         const credential = read.batch.nodeTokens.get(node.id);
         const grant = credential && rdGrant(node, credential, now, old);
@@ -256,7 +262,7 @@ export class RdGrantStore {
       if (!await this.refresh(force, previous) || this.epoch !== epoch || !this.active()) return null;
       if (!previous) {
         const last = preferred && this.grants.get(preferred.id);
-        if (last && preferred && matches(last.node, preferred) && this.current(last)) return last;
+        if (last && preferred && sameRdNode(last.node, preferred) && this.current(last)) return last;
         const id = this.source.preferredId();
         const choice = id && this.grants.get(id);
         if (choice && this.current(choice)) return choice;

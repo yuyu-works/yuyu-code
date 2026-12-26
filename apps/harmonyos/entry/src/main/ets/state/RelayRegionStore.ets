@@ -25,7 +25,7 @@ import {
   ResolveRelayOptions, trustedRelay, RegionList, RegionListCache, REGION_TIMING, regionListRegionById,
   regionListRegionByOrigin, REGIONS_PATH, PING_PATH, RelayPreference, relayPreferenceRaw, RelayRegionsMessage,
   relayHostId, RELAY_URL, serializeRegionCache, SignedRegionList, verifySignedRegionList,
-  currentCryptoPrimitives, encodeHex, utf8Encode, RdApproval, RdGrant, RdGrantStore, RdNode, RdRead, SponsorNode, verifyRdSponsors,
+  currentCryptoPrimitives, encodeHex, utf8Encode, RdApproval, RdGrant, RdGrantStore, RdNode, RdRead, RdSwitch, SponsorNode, verifyRdSponsors,
 } from '@yuyu/kit';
 import { pinnedHttpGet, pinnedPing } from '@yuyu/kit';
 import { accountScopeKey, accountSession } from './AccountState';
@@ -686,6 +686,17 @@ class RelayRegionStore {
       },
     };
     return approval;
+  }
+
+  async confirmDesktopSwitch(node: RdNode, allowed: () => boolean,
+    ask: () => Promise<boolean>): Promise<RdSwitch | undefined> {
+    const target = this.rd.switchTarget(node);
+    if (!target || !allowed()) return undefined;
+    const approval = await this.rdApproval(this.rdAccount(), node);
+    const current = (): boolean => allowed() && this.rd.switchTarget(node)?.authorization === target.authorization;
+    if (!current() || !await ask() || !current()) return undefined;
+    approval.remember();
+    return approval.approved() ? target : undefined;
   }
 
   async rdGrant(previous?: RdGrant, preferred?: RdNode): Promise<RdGrant | null> {

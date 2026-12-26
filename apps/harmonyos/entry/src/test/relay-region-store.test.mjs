@@ -3017,6 +3017,29 @@ test('RD preference applies only to new pictures with usable grants', async () =
   assert.equal((await f.store.rdGrant()).node.id, rd.regionId, 'skip an unusable preference');
 });
 
+test('a desktop switch asks again and binds consent to the current account, policy and grant', async () => {
+  const { f } = await multiDesktop();
+  const { node, authorization } = await f.store.rdGrant();
+  const approval = await f.store.rdApproval('alice', node);
+  const confirm = (ask, allowed = () => true) => f.store.confirmDesktopSwitch(node, allowed, ask);
+  const answer = Promise.withResolvers();
+  const pending = confirm(() => answer.promise);
+  await turn();
+  assert.equal(approval.approved(), false);
+  answer.resolve(false);
+  assert.equal(await pending, undefined);
+  assert.equal(approval.approved(), false);
+  let current = true;
+  assert.equal(await confirm(async () => { current = false; return true; }, () => current), undefined);
+  assert.equal(approval.approved(), false);
+  assert.deepEqual(await confirm(async () => true), { node, authorization });
+  assert.equal(approval.approved(), true);
+  assert.equal(await confirm(async () => false), undefined, 'a remembered approval cannot skip a switch prompt');
+  assert.equal(await f.store.confirmDesktopSwitch({ ...node, pin: 'changed' }, () => true, assert.fail), undefined);
+  assert.equal(await confirm(async () => { f.store.setOfficialOnly(true); return true; }), undefined);
+  assert.equal(await confirm(assert.fail), undefined);
+});
+
 test('a returning desktop prefers its last node only while it still has a matching grant', async () => {
   const { f, nodes } = await multiDesktop();
   const first = await f.store.rdGrant();
