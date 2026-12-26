@@ -120,6 +120,7 @@ import { isTurnOrigin, isTurnSource, queuedSource, type TurnOrigin } from './tur
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
+import { launchCwdField, mappedPathField } from './mapped-paths'
 import { agentCopiesOf, type AgentDirCopy } from './worktrees/agent-copies'
 
 export type LogFn = (
@@ -658,6 +659,8 @@ export class JsonFile<T> {
 
 export interface ProjectRecord {
   path: string
+  /** Windows mapped drive path last used to open this project when `path` is its UNC target. */
+  mappedPath?: string
   name: string
   /** Set when `name` was chosen by the user rather than derived from the folder basename. */
   customName?: true
@@ -748,6 +751,8 @@ export interface SessionRecord {
   agentId: AgentId
   acpSessionId: string
   projectPath: string
+  /** Windows mapped drive directory used when this session was started; absent for legacy or UNC starts. */
+  launchCwd?: string
   /** 标记该会话属于无项目（Scratch）会话，便于自定义根目录变更或重启后持续兼容识别。 */
   scratch?: true
   /** Primary path of the owning project when `projectPath` is an additional source folder. */
@@ -1511,40 +1516,20 @@ export const parseProjectsFile: lists.SyncParser<ProjectsFile> = (data, damaged)
       damaged(item)
       continue
     }
-    const folders = Array.isArray(item.folders)
-      ? [
-          ...new Set(
-            item.folders.filter(
-              (folder): folder is string =>
-                isString(folder) && folder !== '' && folder !== item.path,
-            ),
-          ),
-        ]
-      : []
-    const ignoreRepositories = Array.isArray(item.ignoreRepositories)
-      ? [
-          ...new Set(
-            item.ignoreRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
-    const rememberedRepositories = Array.isArray(item.rememberedRepositories)
-      ? [
-          ...new Set(
-            item.rememberedRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
+    const uniqueStrings = (raw: unknown, exclude?: string): string[] =>
+      Array.isArray(raw)
+        ? [...new Set(raw.filter((v): v is string => isString(v) && v !== '' && v !== exclude))]
+        : []
+    const folders = uniqueStrings(item.folders, item.path)
+    const ignoreRepositories = uniqueStrings(item.ignoreRepositories)
+    const rememberedRepositories = uniqueStrings(item.rememberedRepositories)
     const icon = parseProjectIcon(item.icon)
     const scripts = parseProjectScripts(item.scripts)
     const sessionOrder = parseSessionOrder(item.sessionOrder)
     const groupId = sanitizeProjectGroupId(item.groupId, validGroupIds)
     projects.push({
       path: item.path,
+      ...mappedPathField(item.mappedPath, item.path),
       name: item.name,
       ...(item.customName === true ? { customName: true as const } : {}),
       ...(icon ? { icon } : {}),
@@ -2469,6 +2454,7 @@ export function parseSessionsFile(
       agentId: item.agentId as AgentId,
       acpSessionId: item.acpSessionId,
       projectPath: item.projectPath,
+      ...launchCwdField(item.launchCwd),
       ...(item.scratch === true ? { scratch: true as const } : {}),
       ...(isString(item.projectOwner) && item.projectOwner !== ''
         ? { projectOwner: item.projectOwner }

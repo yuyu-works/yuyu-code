@@ -36,6 +36,7 @@ import { isPlaceholderSessionCost } from '@shared/turn-usage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
+import { ambiguousMappedPath } from '../mapped-paths'
 import { extractMutationInputPaths } from '../patch-paths'
 import { normalizeLocalPath } from '../paths'
 import { parseAutoReview } from './agy-auto-review'
@@ -256,9 +257,21 @@ function blocksText(blocks: readonly acp.ContentBlock[]): string {
   return blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
 }
 
+// Preserve the reported path for permission checks when normalization would erase traversal.
+function toolPath(
+  raw: string,
+  platform: Platform,
+  mapping: MapperContext['launchMapping'],
+): string {
+  return platform === 'win32' && ambiguousMappedPath(raw, mapping)
+    ? raw
+    : normalizeLocalPath(raw, platform)
+}
+
 export function toolContent(
   item: acp.ToolCallContent,
   platform: Platform = process.platform as Platform,
+  mapping?: MapperContext['launchMapping'],
 ): ToolContent {
   switch (item.type) {
     case 'content':
@@ -271,7 +284,7 @@ export function toolContent(
       const newText = toLf(raw.newText)
       const plain: DiffContent = {
         type: 'diff',
-        path: normalizeLocalPath(raw.path, platform),
+        path: toolPath(raw.path, platform, mapping),
         oldText,
         newText,
       }
@@ -319,10 +332,11 @@ export function toolContent(
 
 function toolLocations(
   locations: readonly acp.ToolCallLocation[],
-  platform: Platform = process.platform as Platform,
+  platform: Platform,
+  mapping: MapperContext['launchMapping'],
 ): ToolEntry['locations'] {
   return locations.map((location) => {
-    const path = normalizeLocalPath(location.path, platform)
+    const path = toolPath(location.path, platform, mapping)
     return location.line == null ? { path } : { path, line: location.line }
   })
 }
@@ -609,7 +623,7 @@ function mapToolCall(
   const derivedDiffSeen = new Set<string>()
   if (update.content != null) {
     changes.content = update.content.map((item) => {
-      const mapped = toolContent(item, platform)
+      const mapped = toolContent(item, platform, ctx.launchMapping)
       if (mapped.type === 'diff' && mapped.path !== '' && !derivedDiffSeen.has(mapped.path)) {
         derivedDiffSeen.add(mapped.path)
         derivedDiffLocations.push({ path: mapped.path })
@@ -620,7 +634,9 @@ function mapToolCall(
     })
   }
   const explicitLocations =
-    update.locations != null ? toolLocations(update.locations, platform) : undefined
+    update.locations != null
+      ? toolLocations(update.locations, platform, ctx.launchMapping)
+      : undefined
   const isFileMutation =
     effectiveToolKind === 'edit' || effectiveToolKind === 'delete' || effectiveToolKind === 'move'
   if (explicitLocations !== undefined && (explicitLocations.length > 0 || !isFileMutation)) {
@@ -633,7 +649,7 @@ function mapToolCall(
       changes.locations = derivedDiffLocations
     } else if (update.rawInput != null) {
       const inferred = extractMutationInputPaths(effectiveToolKind, update.rawInput).map(
-        (target) => ({ path: normalizeLocalPath(target, platform) }),
+        (target) => ({ path: toolPath(target, platform, ctx.launchMapping) }),
       )
       if (inferred.length > 0) changes.locations = inferred
       else if (explicitLocations !== undefined) changes.locations = explicitLocations

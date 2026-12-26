@@ -17,7 +17,7 @@ import {
   ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, normalizeHostRelayRoute,
   officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
   parseRelayOwnMessage, parseRelaySponsorsMessage, PathTimes, PREFERRED_REGIONS, ProSponsorPool, REGION_SIGNING_KEYS,
-  RelayAttempt,
+  RelayAttempt, RelayCredentialCheck,
   RelayEndpoint, RelayGroup, RelayMeasureRecord, RelayMeasureScheduler, RelayMeasureTarget, RelayOwnEndpoint,
   RelayPolicy, parseRegionCache, parseRelayRegionsMessage, parseSignedRegionList, rankedEndpoints,
   RankedEndpointsInput, REGIONS_FEATURE,
@@ -250,6 +250,12 @@ class RelayRegionStore {
     }
     this.initialized = true;
     this.filesDir = filesDir;
+    accountSession.relayTokenAllowed = (): boolean => this.officialActive() && this.relayTokensFeature !== false;
+    accountSession.onRelayTokenChanged = (): void => {
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
+      this.publish();
+    };
     try {
       this.prefs = preferences.getPreferencesSync(context, { name: PREFS_NAME });
       this.relayOn = this.readBool(KEY_RELAY_ON, true);
@@ -1288,71 +1294,42 @@ class RelayRegionStore {
     if (!useScoped) {
       return null;
     }
-    const had = accountSession.hasRelayToken;
     const token = await accountSession.relayToken(refused);
-    if (generation !== accountSession.sessionGeneration || !this.officialActive()) {
-      return null;
-    }
-    if (had !== accountSession.hasRelayToken) {
-      this.etag = null;
-      this.needsSponsorPoolRefresh = true;
-      this.publish();
-    }
-    return token !== null ? token.token : null;
+    return generation === accountSession.sessionGeneration && this.officialActive() ? token?.token ?? null : null;
   }
 
-  /** A credential for the fixed main relay, using its current advertised capabilities. */
-  async mainCredential(refused: string = ''): Promise<string | null> {
+  /** A credential for the fixed main relay. Only a scoped token may also go to a region. */
+  async mainCredential(refused: string = '', loadCache: boolean = this.initialized): Promise<string | null> {
     const generation = accountSession.sessionGeneration;
-    if (!this.officialActive()) {
-      return null;
+    const current = (): boolean => generation === accountSession.sessionGeneration && this.officialActive();
+    if (!current()) return null;
+    const held = accountSession.usableRelayToken;
+    if (loadCache && !held && this.relayTokensFeature === null) {
+      await this.loading;
+      if (!current()) return null;
     }
-    await this.refreshRelayFeatures();
-    if (generation !== accountSession.sessionGeneration || !this.officialActive()) {
-      return null;
+    const reading = this.refreshRelayFeatures();
+    if (held && !refused && this.relayTokensFeature !== false) {
+      void accountSession.relayToken();
+      return held.token;
     }
-    const had = accountSession.hasRelayToken;
-    const credential = await accountSession.mainRelayCredential(refused, this.supportsRelayTokens === true);
-    if (generation !== accountSession.sessionGeneration || !this.officialActive()) {
-      return null;
+    if (!held && this.relayTokensFeature === null && this.list === null && this.forwardedLists.length === 0) {
+      await reading;
+      if (!current()) return null;
     }
-    if (had !== accountSession.hasRelayToken) {
-      this.etag = null;
-      this.needsSponsorPoolRefresh = true;
-      this.publish();
-    }
-    return credential;
-  }
-
-  /**
-   * Unified credential for official relays (mirrors iOS RelayRegionService.token(refused:)):
-   * reads `/v1` features, obtains a scoped relay token when supported (or when a verified region
-   * list is already cached while `/v1` is unreachable), and falls back to the access token for
-   * legacy/main-only relays. Called BEFORE resolving targets so regional & pinned nodes are ready.
-   */
-  async token(refused: string = ''): Promise<string | null> {
-    await this.loading;
-    const generation = accountSession.sessionGeneration;
-    if (!this.officialActive()) {
-      return null;
-    }
-    await this.refreshRelayFeatures();
-    if (generation !== accountSession.sessionGeneration || !this.officialActive()) {
-      return null;
-    }
-    const had = accountSession.hasRelayToken;
     const useScoped = this.relayTokensFeature === true ||
-      (this.relayTokensFeature === null && (this.list !== null || this.forwardedLists.length > 0));
+      (this.relayTokensFeature === null && (!!held || this.list !== null || this.forwardedLists.length > 0));
     const credential = await accountSession.mainRelayCredential(refused, useScoped);
-    if (generation !== accountSession.sessionGeneration || !this.officialActive()) {
-      return null;
-    }
-    if (had !== accountSession.hasRelayToken) {
-      this.etag = null;
-      this.needsSponsorPoolRefresh = true;
-      this.publish();
+    if (!current()) return null;
+    if (useScoped && this.supportsRelayTokens === false) {
+      const access = await accountSession.mainRelayCredential(refused, false);
+      return current() ? access : null;
     }
     return credential;
+  }
+
+  token(refused: string = ''): Promise<string | null> {
+    return this.mainCredential(refused, true);
   }
 
   private officialOriginForId(id: string): string | null {
@@ -1376,6 +1353,29 @@ class RelayRegionStore {
       }
     }
     return best !== null ? best.region.origin : null;
+  }
+
+  /** Bind a dial to its sign-in. Renewal alone does not revoke a token already on its way. */
+  relayCredentialCheck(token: string): RelayCredentialCheck {
+    const generation = accountSession.sessionGeneration;
+    const held = accountSession.usableRelayToken;
+    const scoped = held?.token === token ? held : null;
+    const groups = accountSession.relayGroups;
+    return {
+      canSend: (origin: string): boolean => {
+        if (generation !== accountSession.sessionGeneration || !this.officialActive()) return false;
+        if (scoped === null) return origin === RELAY_URL && accountSession.isCurrentAccess(token);
+        if (this.relayTokensFeature === false || !accountSession.relayTokenUsable(scoped)) return false;
+        if (origin === RELAY_URL) return true;
+        const group = this.cloudRelayGroup(origin);
+        return (trustedRelay(origin, RELAY_URL) || this.officialPinOf(origin) !== null) &&
+          group !== 'main' && isCloudRelayGroupAllowed(group) && groups.includes(group) &&
+          accountSession.relayGroups.includes(group);
+      },
+      refused: (): void => {
+        if (generation === accountSession.sessionGeneration) accountSession.refuseRelayCredential(token, scoped?.expiresAt);
+      },
+    };
   }
 
   /** The endpoints to dial, using the account's current scoped-token availability. */
@@ -2360,6 +2360,11 @@ class RelayRegionStore {
           const previous = this.relayTokensFeature;
           this.relayTokensFeature = info.features.includes(RELAY_TOKENS_FEATURE);
           this.regionsFeature = info.features.includes(REGIONS_FEATURE);
+          if (!this.relayTokensFeature && accountSession.hasRelayToken) {
+            accountSession.discardRelayToken();
+            this.etag = null;
+            this.needsSponsorPoolRefresh = true;
+          }
           this.rd.sync();
           if (previous !== this.relayTokensFeature) {
             this.publish();
