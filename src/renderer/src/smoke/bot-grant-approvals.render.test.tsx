@@ -781,8 +781,9 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
     expect(note?.textContent).toMatch(/Add as project.*Full access.*no separate project grant/i)
   })
 
-  it('shows matching effective level, danger state, and permanent/inherited notes across all 3 places for register-project', async () => {
+  it('shows matching effective level, danger state, and permanent/inherited notes across all 3 places for project grants', async () => {
     const seedRegisterCase = (opts: {
+      migration?: boolean
       level: BotGrantLevel
       existingFolderGrantLevel?: BotGrantLevel
       existingComputerGrantLevel?: BotGrantLevel
@@ -796,7 +797,7 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
         hostName: 'This Mac',
         level: opts.level,
         expiresAt: Date.now() + 300_000,
-        registerProjectOnly: true,
+        registerProjectOnly: !opts.migration,
         grantsChecked: true,
         ...(opts.existingFolderGrantLevel
           ? { existingFolderGrantLevel: opts.existingFolderGrantLevel }
@@ -834,8 +835,8 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
                   alreadyAuthorizedHost: false,
                   requestedProjectPath: path,
                   requestedProjectName: 'reg-target',
-                  requestedFolder: true,
-                  registerProjectOnly: true,
+                  requestedFolder: !opts.migration,
+                  registerProjectOnly: !opts.migration,
                   grantsChecked: true,
                   ...(opts.existingFolderGrantLevel
                     ? { existingFolderGrantLevel: opts.existingFolderGrantLevel }
@@ -894,6 +895,17 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
         expectDanger: true,
         expectNote: /already has a Full access grant.*no separate project grant/i,
       },
+      {
+        name: 'migration refreshed to inherit computer access',
+        opts: {
+          level: 'read' as const,
+          existingComputerGrantLevel: 'full' as const,
+          migration: true,
+        },
+        expectedLevel: 'Full access',
+        expectDanger: true,
+        expectNote: /already has a Full access grant.*no separate project grant/i,
+      },
     ]
 
     for (const c of cases) {
@@ -910,6 +922,10 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
         c.expectedLevel,
       )
       expect(protectedText(), `${c.name} settings note`).toMatch(c.expectNote)
+      if (c.opts.migration) {
+        expect(protectedText()).toMatch(/migrate/i)
+        expect(protectedText()).not.toContain('as a sidebar project')
+      }
       expect(
         queryInProtected('.kbs-ask-level--danger').length > 0,
         `${c.name} settings danger`,
@@ -925,6 +941,10 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
       await settle()
       expect(protectedText(), `${c.name} task row level`).toContain(c.expectedLevel)
       expect(protectedText(), `${c.name} task row note`).toMatch(c.expectNote)
+      if (c.opts.migration) {
+        expect(protectedText()).toMatch(/migrate/i)
+        expect(protectedText()).not.toContain('as a sidebar project')
+      }
       expect(queryInProtected('[data-danger]').length > 0, `${c.name} task row danger`).toBe(
         c.expectDanger,
       )
@@ -939,6 +959,10 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
       await settle()
       expect(protectedText(), `${c.name} session card level`).toContain(c.expectedLevel)
       expect(protectedText(), `${c.name} session card note`).toMatch(c.expectNote)
+      if (c.opts.migration) {
+        expect(protectedText()).toMatch(/migrate/i)
+        expect(protectedText()).not.toContain('as a sidebar project')
+      }
       const sessionDanger = queryInProtected('[data-danger="true"]')
       expect(sessionDanger.length > 0, `${c.name} session card danger`).toBe(c.expectDanger)
       if (c.expectDanger) {
