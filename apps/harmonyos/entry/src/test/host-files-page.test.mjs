@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileExportError, hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
+import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -400,6 +401,8 @@ function transfers() {
     requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => true,
     onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }), projectsForHost: () => [],
     hostWriteGuard: () => () => store.allowed, allowed: true, textSizeIndex: 2,
+    listProjectFiles: async () => ({ paths: ['sub/file.bin'], truncated: false }),
+    gitChangesDetailed: async () => [],
     readProjectFile: async (_, __, path) => ({ path, kind: 'media', mediaSize: 5 }),
     gitFileDiff: async () => null,
   };
@@ -423,9 +426,11 @@ function transfers() {
   };
   const { HostFilesPage } = load('pages/HostFilesPage.ets', parts);
   const { FilePreviewPage } = load('pages/FileEditorPage.ets', parts);
+  const { FilesPage } = load('components/FilesPage.ets', { ...parts, ...load('state/AppearancePrefs.ets'), projectFilesText });
   const props = { hostId: 'mac', store, palette: {}, strings: { language: 'en' }, language: 'en',
     getUIContext: () => ({ getHostContext: () => ({ tempDir: '/temp' }) }) };
   const host = () => open(HostFilesPage, props);
+  const rows = () => open(FilesPage, { ...props, projectPath: '/p' });
   const preview = () => open(FilePreviewPage, { ...props, projectPath: '/p', relativePath: 'sub/file.bin' });
   const reply = (result = {}) => {
     const { id, params } = pending.at(-1);
@@ -433,8 +438,81 @@ function transfers() {
     client.receive({ type: 'response', id, result: { kind: 'granted', size: 5, mtimeMs: 1,
       offset: params.offset, length, bytes: Buffer.alloc(length, 7).toString('base64url'), ...result } });
   };
-  return { host, preview, ops, writes, pending, client, cancelled, store, reply };
+  return { host, rows, preview, ops, writes, pending, client, cancelled, store, reply };
 }
+
+for (const action of ['share', 'save']) {
+  test('project row ' + action + ' streams the original without opening a preview', async () => {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    const words = hostFilesCopy('en');
+    const item = () => controls(page).find(b => b.label === (action === 'save' ? words.hostDownload : words.hostShare + '…'));
+    assert.equal(item(), undefined, 'no single-file export on a folder');
+    page.toggleFolder('sub');
+    const button = item();
+    button.press();
+    button.press();
+    await settle();
+    assert.equal(page.previewOpen, false);
+    assert.equal(f.pending.length, 1);
+    assert.equal(f.pending[0].params.projectPath, '/p');
+    assert.equal(f.pending[0].params.path, 'sub/file.bin');
+    f.reply();
+    await settle();
+    assert.match(textOn(page), /60%/);
+    f.reply();
+    await settle();
+    assert.ok(f.ops.includes(action + ':file.bin'));
+    page.aboutToDisappear();
+    await settle();
+    assert.deepEqual(f.ops.slice(-2), ['unlink', 'rmdir']);
+  });
+}
+
+test('only valid, present project files offer localized single-file exports', async () => {
+  const f = transfers();
+  const page = f.rows();
+  await settle();
+  page.language = 'zh-CN';
+  page.toggleFolder('sub');
+  const file = page.visibleRows().find(row => row.path === 'sub/file.bin');
+  const exports = row => page.rowMenu(row).map(item => item.value).filter(word => ['分享…', '保存到本机'].includes(word));
+  assert.deepEqual(exports(file), ['分享…', '保存到本机']);
+  assert.deepEqual(exports({ ...file, gitStatus: 'deleted' }), []);
+  for (const path of ['../secret', '/etc/file', '~/file', 'C:/file']) assert.deepEqual(exports({ ...file, path }), []);
+  page.aboutToDisappear();
+});
+
+test('project row exports stop on cancel, project switch or permission loss', async () => {
+  for (const end of ['cancel', 'switch', 'revoked']) {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    page.toggleFolder('sub');
+    const share = () => controls(page).find(b => b.label === hostFilesCopy('en').hostShare + '…');
+    const item = share();
+    item.press();
+    await settle();
+    if (end === 'cancel') controls(page).find(b => b.label === page.copy().cancel).press();
+    if (end === 'switch') {
+      page.projectPath = '/other';
+      page.projectChanged();
+      await settle();
+      item.press();
+    }
+    if (end === 'revoked') f.store.allowed = false;
+    f.reply();
+    await settle();
+    assert.equal(f.pending.length, 1);
+    assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+    if (end === 'revoked') assert.ok(textOn(page).includes(fileExportError('en', 'hostChanged')));
+    else assert.deepEqual(f.cancelled, [f.pending[0].id]);
+    f.store.hostOnline = () => false;
+    assert.equal(share(), undefined);
+    page.aboutToDisappear();
+  }
+});
 
 for (const action of ['share', 'save', 'preview']) {
   test('host file ' + action + ' shows progress and removes the temp file at the right time', async () => {

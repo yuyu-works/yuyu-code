@@ -5,6 +5,7 @@
 // - Mention in conversation, Copy path / Copy relative path, Open in terminal, and rich LocalFilePreviewSheet.
 
 import { backSteps } from '../state/BackSteps';
+import type { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   buildFileTreeRows,
@@ -21,17 +22,22 @@ import type { FileTreeRow, GitChangedFileItem, HighlightSpan, IgnoredFileTree, P
 import type { AppStore } from '../state/AppStore';
 import { isTrashUnavailableError } from '../state/GitFilesProtocol';
 import { HostCallError } from '../state/HostSessions';
+import { HostFileExport } from '../state/HostFileTransfer';
+import type { HostFileDownload, HostFileSink } from '../state/HostFilesState';
 import {
   APPEARANCE_KEY_FILES_HIDDEN, APPEARANCE_KEY_FILES_IGNORED, loadStoredBooleanPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
 import type { FileSearchMatch, HostFileList } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
-import { projectFilesText } from '../yuyu/YuyuProjectToolsText';
+import { projectFilesText, terminalPageText } from '../yuyu/YuyuProjectToolsText';
+import { fileExportError, hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import { gitFilesCopy } from '../theme/GitFilesStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { confirmFileDrafts, FileDraftReview, FilePreviewPage } from '../pages/FileEditorPage';
 import type { FileEditorExit } from '../pages/FileEditorPage';
+import { SurfacesPage } from '../pages/SurfacesPage';
+import type { FileTerminalRequest } from '../pages/SurfacesPage';
 import type { FileDraftItem } from '../state/FileDrafts';
 import { fileDrafts } from '../state/FileDrafts';
 import { YuyuIcon } from './YuyuIcon';
@@ -78,6 +84,7 @@ export struct FilesPage {
   private projectReady: boolean = false;
   @Prop @Watch('projectChanged') hostId: string = '';
   @Prop @Watch('projectChanged') projectPath: string = '';
+  @Prop @Watch('closeTerminal') sessionId: string = '';
   @Prop @Watch('refreshRequested') refreshVersion: number = 0;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -107,6 +114,10 @@ export struct FilesPage {
   @State private previewLine: number = 0;
   @State private previewEditOnOpen: boolean = false;
   @State private previewOpen: boolean = false;
+  private exporter?: HostFileExport;
+  private exportBusy: boolean = false;
+  @State private exportPercent: number = -1;
+  @State private exportError: string = '';
   // Write dialog state
   @State private promptMode: 'none' | 'createFile' | 'createFolder' | 'rename' = 'none';
   @State private promptOpen: boolean = false;
@@ -120,7 +131,8 @@ export struct FilesPage {
   @State private deletePermanent: boolean = false;
   @State private deleteConfirmOpen: boolean = false;
   onMentionPath?: (relPath: string) => void;
-  onOpenInTerminal?: (folderRel: string) => void;
+  @State private terminalOpen: boolean = false;
+  private fileTerminal?: FileTerminalRequest;
   onOpenMediaPath?: (relPath: string) => void;
 
   private editorExit: FileEditorExit = {};
@@ -137,6 +149,8 @@ export struct FilesPage {
   aboutToDisappear(): void {
     this.projectReady = false;
     this.projectRevision++;
+    this.closeTerminal();
+    this.closeExports();
     this.loadVersion++;
     this.resetReads();
   }
@@ -166,6 +180,8 @@ export struct FilesPage {
   private projectChanged(): void {
     this.projectReady = false;
     const revision = ++this.projectRevision;
+    this.closeTerminal();
+    this.closeExports();
     this.loadVersion++;
     this.resetReads();
     this.list = { paths: [], truncated: false };
@@ -606,8 +622,80 @@ export struct FilesPage {
     return this.store.hostById(this.hostId)?.name ?? (this.zh() ? '这台电脑' : 'this computer');
   }
 
+  private closeExports(): void {
+    this.exporter?.close();
+    this.exporter = undefined;
+    this.exportBusy = false;
+    this.exportPercent = -1;
+    this.exportError = '';
+  }
+
+  private async exportRow(row: FileTreeRow, revision: number, action: 'share' | 'save'): Promise<void> {
+    if (this.exportBusy || !this.projectReady || revision !== this.projectRevision ||
+      !this.store.hostOnline(this.hostId) || this.changesMap?.get(row.path) === 'deleted') return;
+    const host = this.hostId;
+    const project = this.projectPath;
+    const exporter = this.exporter ?? new HostFileExport();
+    this.exporter = exporter;
+    const current = (): boolean => this.exporter === exporter && this.projectRevision === revision &&
+      this.hostId === host && this.projectPath === project;
+    this.exportBusy = true;
+    this.exportError = '';
+    try {
+      const guard = this.store.hostWriteGuard(host);
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const error = await exporter.run(context, row.name, action, (): boolean => current() && guard(),
+        (percent: number): void => { if (current()) this.exportPercent = percent; },
+        async (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => {
+          await task.receive(this.store.requireHostClient(host), row.path, project, undefined, sink);
+          return true;
+        });
+      if (current()) this.exportError = error;
+    } catch {
+      if (current()) this.exportError = 'offline';
+    } finally {
+      if (current()) {
+        this.exportBusy = false;
+        this.exportPercent = -1;
+      }
+    }
+  }
+
+  private canOpenTerminal(): boolean {
+    return this.store.hostOnline(this.hostId) && this.store.hostById(this.hostId)?.terminalAllowed === true &&
+      (!this.sessionId.includes('/') || this.sessionId.startsWith(this.hostId + '/'));
+  }
+
+  private closeTerminal(): void {
+    this.terminalOpen = false;
+    this.fileTerminal = undefined;
+  }
+
+  private openTerminal(folder: string, revision: number, session: string): void {
+    if (!this.projectReady || this.terminalOpen || revision !== this.projectRevision ||
+      session !== this.sessionId || !this.canOpenTerminal()) return;
+    const host = this.hostId;
+    const project = this.projectPath;
+    let guard: () => boolean;
+    try {
+      guard = this.store.hostWriteGuard(host);
+    } catch {
+      this.store.showToast(terminalPageText(this.language).notSent);
+      return;
+    }
+    const request: FileTerminalRequest = {
+      folder,
+      started: false,
+      current: (): boolean => this.terminalOpen && this.fileTerminal === request && this.sessionId === session &&
+        this.hostId === host && this.projectPath === project && this.canOpenTerminal() && guard(),
+    };
+    this.fileTerminal = request;
+    this.terminalOpen = true;
+  }
+
   private rowMenu(row: FileTreeRow): MenuElement[] {
     const items: MenuElement[] = [];
+    const revision = this.projectRevision;
     const folder = row.folder ? row.path : parentFolderOf(row.path);
     const online = this.store.hostOnline(this.hostId);
     if (online) {
@@ -623,11 +711,18 @@ export struct FilesPage {
       items.push({ value: this.copy().mentionInChat, action: (): void => { this.onMentionPath?.(row.path); } });
     }
     if (!online) return items;
-    if (this.onOpenInTerminal !== undefined) {
+    const validPath = isValidProjectRelativePath(row.path) && row.path !== '~' && !/^(?:[A-Za-z]:|~[\\/])/.test(row.path);
+    if (validPath && this.canOpenTerminal()) {
+      const session = this.sessionId;
       items.push({
-        value: this.copy().openInTerminal,
-        action: (): void => { this.onOpenInTerminal?.(folder); },
+        value: projectFilesText(this.language).openInTerminal,
+        action: (): void => this.openTerminal(folder, revision, session),
       });
+    }
+    if (validPath && !row.folder && row.gitStatus !== 'deleted') {
+      const words = hostFilesCopy(this.language);
+      items.push({ value: words.hostShare + '…', action: (): void => { void this.exportRow(row, revision, 'share'); } });
+      items.push({ value: words.hostDownload, action: (): void => { void this.exportRow(row, revision, 'save'); } });
     }
     items.push({ value: this.copy().rename, action: (): void => this.openRenamePrompt(row.path) });
     items.push({ value: this.copy().duplicate, action: (): void => { void this.duplicateItem(row.path); } });
@@ -655,6 +750,25 @@ export struct FilesPage {
       this.list.folders,
       ignored,
     );
+  }
+
+  @Builder
+  private TerminalSheet() {
+    if (this.terminalOpen && this.fileTerminal !== undefined) {
+      SurfacesPage({
+        store: this.store,
+        hostId: this.hostId,
+        sessionId: this.sessionId,
+        projectPath: this.projectPath,
+        terminalOnly: true,
+        initialFocus: 'terminal',
+        fileTerminal: this.fileTerminal,
+        palette: this.palette,
+        language: this.language,
+        isDark: this.isDark,
+        onClose: (): void => this.closeTerminal(),
+      });
+    }
   }
 
   @Builder
@@ -869,7 +983,8 @@ export struct FilesPage {
           }
         }
       }, (row: FileTreeRow): string =>
-        JSON.stringify([row.path, row.folder, row.expanded, row.changed, row.ignored, row.depth, this.query]));
+        JSON.stringify([row.path, row.folder, row.expanded, row.changed, row.gitStatus, row.ignored, row.depth,
+          this.query, this.projectRevision, this.sessionId, this.store.hostOnline(this.hostId), this.canOpenTerminal()]));
     }.layoutWeight(1).width('100%').padding({ left: 6, right: 6, top: 4, bottom: 16 });
   }
 
@@ -966,6 +1081,17 @@ export struct FilesPage {
 
       Divider().color(this.palette.lineSubtle);
 
+      if (this.exportPercent >= 0) {
+        Row({ space: 12 }) {
+          Text(hostFilesCopy(this.language).hostDownloading + ' ' + this.exportPercent + '%')
+            .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+          Button(this.copy().cancel).height(34).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
+        }.width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
+      } else if (this.exportError) {
+        Text(fileExportError(this.language, this.exportError))
+          .fontColor(this.palette.dangerStrong).fontSize(14).width('100%').padding(12);
+      }
       if (!this.store.hostOnline(this.hostId) && this.hasListing && !this.contentSearch()) {
         Text(projectFilesText(this.language).offlineCache).fontSize(13).fontColor(this.palette.ink2).padding(10);
       }
@@ -1009,6 +1135,10 @@ export struct FilesPage {
       } else {
         this.Tree({ rows: this.visibleRows() });
       }
+      Column().width(0).height(0).bindSheet($$this.terminalOpen, this.TerminalSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.LARGE, showClose: false,
+      });
       Column().width(0).height(0).bindSheet($$this.reviewOpen, this.ReviewSheet, {
         onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.LARGE, showClose: false,
