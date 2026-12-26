@@ -33,6 +33,7 @@ import {
 import {
   addEntry,
   commandDescription,
+  commandInputOf,
   compactionEntryId,
   findActiveToolEntryId,
   findMessageEntryId,
@@ -1009,6 +1010,7 @@ export class ClaudeMapper {
     const view = toolView(name, complete ? block.input : {}, this.cwd)
     const existing = ctx.thread.byId[id]
     const raw = complete ? rawInputText(block.input) : undefined
+    const commandInput = complete ? commandInputOf(block.input, this.cwd, ctx.platform) : null
     const description = complete ? commandDescription(block.input) : undefined
     if (existing?.kind === 'tool') {
       if (!complete) return out
@@ -1023,6 +1025,7 @@ export class ClaudeMapper {
           ? { content: view.content }
           : {}),
         ...(raw !== undefined ? { rawInput: raw } : {}),
+        ...(commandInput || existing.commandInput ? { commandInput } : {}),
         ...(description !== undefined ? { description } : {}),
         ...(view.question !== undefined ? { question: view.question } : {}),
       }
@@ -1041,6 +1044,7 @@ export class ClaudeMapper {
       permission: null,
       permissionResult: null,
       ...(raw !== undefined ? { rawInput: raw } : {}),
+      ...(commandInput ? { commandInput } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(view.question !== undefined ? { question: view.question } : {}),
     }

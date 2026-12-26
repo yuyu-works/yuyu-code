@@ -1240,6 +1240,90 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       },
     ])
   })
+
+  it('attaches widerGrantIndices without createdBy on update_bot when grants change', async () => {
+    const devBot = makeBotView({ id: 'bot-dev-1', name: 'Dev', handle: 'dev' })
+    const targetBot = makeBotView({ id: 'bot-docs-1', name: 'Docs', handle: 'docs', grants: [] })
+    const asks: BotAsk[] = []
+    let resolveCard: ((answer: BotAnswer) => void) | null = null
+    const createProposer = vi.fn<NonNullable<BotToolsDeps['createProposer']>>(
+      async (_sessionId, grants) => ({
+        grants: grants.map((g) => ({ ...g, name: g.kind === 'project' ? 'website' : undefined })),
+        proposer: {
+          botId: devBot.id,
+          botName: devBot.name,
+          avatar: devBot.avatar,
+          widerGrantIndices: [0],
+          createdBy: {
+            kind: 'bot' as const,
+            at: 1_700_000_000_000,
+            botId: devBot.id,
+            botName: devBot.name,
+          },
+        },
+      }),
+    )
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots: [devBot, targetBot], requests: [], channels: [] }),
+      get: async (id) => (id === targetBot.id ? targetBot : devBot),
+      findByHandle: (h) => (h === 'docs' ? targetBot : h === 'dev' ? devBot : null),
+      create: vi.fn(),
+      update: vi.fn(async () => targetBot),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => devBot.id,
+      canCreateBot: () => true,
+      createProposer,
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-update-${asks.length}`,
+          answer: new Promise<BotAnswer>((resolve) => {
+            resolveCard = resolve
+          }),
+        }
+      },
+      settle: vi.fn(),
+    }
+
+    const tools = new BotTools(deps)
+    const pendingGrant = tools.call({ sessionId: 'main-dev', project: '/tmp/ws' }, UPDATE_BOT, {
+      bot: '@docs',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/website', level: 'write' }],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(createProposer).toHaveBeenCalledTimes(1)
+    expect(asks[0]!.action).toBe('update')
+    expect(asks[0]!.proposer).toEqual({
+      botId: devBot.id,
+      botName: devBot.name,
+      avatar: devBot.avatar,
+      widerGrantIndices: [0],
+    })
+    expect(asks[0]!.proposer).not.toHaveProperty('createdBy')
+    resolveCard!({ decision: 'decline' })
+    await pendingGrant
+
+    // Non-grant updates skip createProposer and attach no widerGrantIndices.
+    const pendingName = tools.call({ sessionId: 'main-dev', project: '/tmp/ws' }, UPDATE_BOT, {
+      bot: '@docs',
+      name: 'Docs 2',
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(2))
+    expect(createProposer).toHaveBeenCalledTimes(1)
+    expect(asks[1]!.proposer).toEqual({
+      botId: devBot.id,
+      botName: devBot.name,
+      avatar: devBot.avatar,
+    })
+    resolveCard!({ decision: 'decline' })
+    await pendingName
+  })
 })
 
 describe('request_bot_target_access 权限等级比对与升级流程 (#4272)', () => {
