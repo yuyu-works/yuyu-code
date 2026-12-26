@@ -324,7 +324,7 @@ describe('inspecting a plugin', () => {
     )
     expect(plan.contents.servers).toMatchObject([
       { name: 'api', variables: ['API_TOKEN', 'TEAM'], usesSecrets: true },
-      { name: 'local', variables: ['PROFILE', 'DIR'] },
+      { name: 'local', variables: ['DIR'] },
     ])
     for (const server of h.settings.servers) expect(heldKeys(server, undefined)).toEqual([])
   })
