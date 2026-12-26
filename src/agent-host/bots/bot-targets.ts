@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Project } from '@shared/agent-host'
 import {
+  BOT_MAX_GRANTS,
   BOT_WORKING_STATUSES,
   botProjectBasename,
   checkBotExtraFolderSafety,
@@ -43,7 +44,7 @@ import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispat
 import { hostReachable, HOSTS_UNANSWERED, staleHost, unreachableText } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from '../errors'
-import { t } from '../i18n'
+import { tYuyu } from '../i18n'
 import { canonicalizePath } from '../paths'
 import type { BotStorage } from './storage'
 import type { WatchedMap } from './manager-state'
@@ -1749,7 +1750,7 @@ export class BotTargets {
       if (!checked.ok) throw invalidParams(checked.reason)
       // The card already holds the real path resolved when it was issued.
       if (review && checked.path !== folder.path) {
-        throw new HostError('conflict', t('permission.botFolderChanged'))
+        throw new HostError('conflict', tYuyu('botGrantCard.folderChanged'))
       }
       registrationPath = checked.path
     }
@@ -1792,7 +1793,7 @@ export class BotTargets {
           normalizeBotProjectPath(target.path, host.platform) !==
             normalizeBotProjectPath(registrationPath, host.platform)
         ) {
-          throw new HostError('conflict', t('permission.botFolderChanged'))
+          throw new HostError('conflict', tYuyu('botGrantCard.folderChanged'))
         }
         review?.check(plan)
         project = target
@@ -1822,6 +1823,16 @@ export class BotTargets {
             ...current.grants.filter((g) => !removed.has(g)),
             projectGrant,
           ])
+          const retained = nextGrants.some(
+            (g) =>
+              g.kind === 'project' &&
+              g.hostId === host.hostId &&
+              g.path === project.path &&
+              g.level === effectiveLevel,
+          )
+          if (!retained) {
+            throw new HostError('conflict', tYuyu('botGrantCard.limit', { max: BOT_MAX_GRANTS }))
+          }
           grantsChanged = true
         }
 

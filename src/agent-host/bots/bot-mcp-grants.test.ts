@@ -12,7 +12,13 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
-import { DEFAULT_BOT_LIMITS, type Bot, type BotRemoteAnswer, type BotView } from '@shared/bots'
+import {
+  BOT_MAX_GRANTS,
+  DEFAULT_BOT_LIMITS,
+  type Bot,
+  type BotRemoteAnswer,
+  type BotView,
+} from '@shared/bots'
 import { botWorktreeForLevel, removeBotMcpToolGrant } from '@shared/bot-grants'
 import { KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@shared/permission-modes'
 import type { Routine } from '@shared/routines'
@@ -1265,6 +1271,35 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     expect(await h.answer).toMatchObject({ decision: 'allow_permanent' })
     expect(h.projects.list()).toMatchObject([{ path: canonical }])
     expect(await h.grants()).toMatchObject([{ kind: 'project', path: canonical, level: 'read' }])
+    await h.file.flush()
+  })
+
+  it('keeps the registration card available at the grant limit', async () => {
+    const h = await registrationCard()
+    const grants = Array.from({ length: BOT_MAX_GRANTS }, (_, i) => ({
+      kind: 'mcp_tool' as const,
+      server: 'docs',
+      tool: `read_${i}`,
+    }))
+    await h.manager.update(h.botId, { grants })
+    expect(await h.grants()).toEqual(grants)
+    const save = vi.spyOn(h.storage, 'saveBotConfig')
+    await expect(h.confirm()).rejects.toThrow(/limit.*grants.*remove/i)
+    expect(save).not.toHaveBeenCalled()
+    expect(await h.grants()).toEqual(grants)
+    expect(h.projects.list()).toEqual([])
+    await h.file.flush()
+    expect((await h.file.load()).projects).toEqual([])
+    expect(h.sessions.pendingBotTargetAsks(h.botId)).toHaveLength(1)
+
+    await h.manager.update(h.botId, { grants: grants.slice(1) })
+    await h.confirm()
+    expect(await h.answer).toMatchObject({ decision: 'allow_permanent', level: 'read' })
+    expect(h.projects.list()).toHaveLength(1)
+    expect(await h.grants()).toEqual([
+      ...grants.slice(1),
+      expect.objectContaining({ kind: 'project', path: await realpath(h.dir), level: 'read' }),
+    ])
     await h.file.flush()
   })
 
