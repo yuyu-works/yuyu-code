@@ -86,6 +86,27 @@ describe('the origin of work that goes back to several turns', () => {
   })
 })
 
+it.each(['answer', 'own_task'] as const)(
+  'continues only for %s made strictly within the current span',
+  (source) => {
+    const origin = (madeAt?: number, ownSince?: number, now = 15) =>
+      workOriginOfPrompt({ source, own: false, madeAt }, 'owner', 'owner', ownSince, now)
+    expect(origin(12, 11)).toBe('continued')
+    expect(origin(12, 0)).toBe('continued')
+    expect(origin(12, 12)).toBe('unattended')
+    expect(origin(11, 12)).toBe('unattended')
+    expect(origin(12)).toBe('unattended')
+    expect(origin(undefined, 11)).toBe('unattended')
+    expect(origin(12, 11, 10)).toBe('unattended')
+    expect(origin(NaN, 11)).toBe('unattended')
+    expect(origin(Infinity, 11)).toBe('unattended')
+    expect(origin(12, -Infinity)).toBe('unattended')
+    for (const lower of ['outside', 'owner_channel'] as const) {
+      expect(workOriginOfPrompt({ source, own: false, madeAt: 2 }, lower, 'owner', 1, 3)).toBe(lower)
+    }
+  },
+)
+
 it("sends out no more of the user's own work once anything else reached the session", () => {
   for (const workOrigin of ORIGINS) {
     expect(sentWorkOrigin({ workOrigin, stillOwn: true })).toBe(workOrigin)
@@ -162,6 +183,8 @@ const NAMED_IN: Record<TurnSource, string[]> = {
   // Only the queue makes it, of a `resume` that waits.
   late_resume: [],
   agent: ['sessions/work-origins.ts BY_AGENT'],
+  own_task: ['sessions/work-origins.ts agentPrompt'],
+  elsewhere: ['sessions/work-origins.ts heardElsewhere'],
   answer: [
     'host/terminal-runs.ts command',
     'sessions.ts completeFileAccessFallback',
@@ -373,7 +396,7 @@ describe('what starts a turn or joins one', () => {
     // agent goes on with, what the user answered it and what a turn of theirs told it.
     expect(ownAfter('owner')).toEqual({
       turn: ['user', 'routine', 'resume'],
-      work: ['user', 'routine', 'resume', 'late_resume', 'agent', 'answer'],
+      work: ['user', 'routine', 'resume', 'late_resume', 'agent', 'own_task', 'answer'],
     })
     for (const sender of TURN_ORIGINS) {
       expect(ownAfter('owner', sender).work.includes('session')).toBe(isOwnOrigin(sender))
@@ -397,6 +420,8 @@ describe('what starts a turn or joins one', () => {
       resume: { turn: 'prior', work: 'prior' },
       late_resume: { turn: 'ask', work: 'prior' },
       agent: { turn: 'ask', work: 'prior' },
+      own_task: { turn: 'ask', work: 'prior' },
+      elsewhere: { turn: 'ask', work: 'ask' },
       answer: { turn: 'ask', work: 'prior' },
       own_report: { turn: 'allow', work: 'allow' },
       report: { turn: 'from', work: 'from' },

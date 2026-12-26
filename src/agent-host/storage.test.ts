@@ -816,6 +816,20 @@ describe('the host files', () => {
     expect(parseSessionsFile({ sessions: {} })).toBe('sessions is not a list')
   })
 
+  it('keeps only finite local times with a known origin or queued answer', () => {
+    const read = (fields: object) => parseSessionsFile({ sessions: [{ ...session, ...fields }] })
+    const origin = { workOrigin: 'owner' }
+    const answer = { id: 'q', at: 5, content: [{ type: 'text', text: 'Yes' }], source: 'answer' }
+    const withTime = { ...session, ...origin, ownSince: 0, queue: [{ ...answer, madeAt: 4 }] }
+    expect(read(withTime)).toEqual({ version: 1, sessions: [withTime] })
+    expect(read({ ownSince: 1, stillOwn: true })).toEqual({ version: 1, sessions: [session] })
+    for (const bad of [true, '4', null, NaN, Infinity, undefined]) {
+      expect(read({ ...origin, stillOwn: true, ownSince: bad, queue: [{ ...answer, madeAt: bad }] })).toEqual({
+        version: 1, sessions: [{ ...session, ...origin, queue: [answer] }],
+      })
+    }
+  })
+
   it('falls back unrecognized origin and turnLevel fields to the strictest values without dropping the session', () => {
     // Older records omitting these four fields stay unchanged.
     expect(parseSessionsFile({ sessions: [session] })).toEqual({ version: 1, sessions: [session] })

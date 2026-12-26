@@ -1197,7 +1197,7 @@ it('runs remote work sent after a report without a card, unless the remote omits
 })
 
 /** Shows `chat` a card for reading files and has the user allow it, which its agent hears of. */
-async function answerCard({ host }: TestHost, chat: string): Promise<void> {
+async function answerCard({ host }: TestHost, chat: string, at?: number): Promise<void> {
   const { live } = host.sessions as unknown as { live: Map<string, { target: SessionTarget }> }
   live.get(chat)!.target.apply({
     patches: [
@@ -1206,6 +1206,7 @@ async function answerCard({ host }: TestHost, chat: string): Promise<void> {
         entry: {
           kind: 'file_access',
           id: 'fa-1',
+          ...(at === undefined ? {} : { at }),
           requestId: 0,
           hasDirectory: false,
           after: null,
@@ -1221,6 +1222,85 @@ async function answerCard({ host }: TestHost, chat: string): Promise<void> {
   })
   expect(await host.sessions.completeFileAccessFallback(chat, 'fa-1', { mode: 'fda' })).toBe(true)
 }
+
+function event({ host }: TestHost, id: string, ...effects: MapperEffect[]): void {
+  const { live } = host.sessions as unknown as { live: Map<string, { target: SessionTarget }> }
+  live.get(id)!.target.apply({ patches: [], effects })
+}
+
+const ended: MapperEffect = {
+  kind: 'agentTurn',
+  phase: 'ended',
+  result: { stopReason: 'end_turn', tokens: null, models: [] },
+}
+
+it.each([false, true])('continues a command and a card without asking (remote: %s)', async (there) => {
+  const h = await setUp()
+  const chat = await h.say('Look at the queue')
+  await turnsEnded(h.home, chat, 1)
+  const first = await startWork(h, chat, 'first', { there })
+  expect(await askedFor(h, first)).toEqual([])
+  expect(await reported(h, chat, 'first')).toBe('report')
+  const since = Date.now()
+  leaveCommand(h.home, chat)
+  event(h.home, chat,
+    { kind: 'tasks', tasks: [] },
+    { kind: 'backgroundRunning', running: false, listed: true },
+    { kind: 'agentTurn', phase: 'started', since },
+  )
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+  const next = await startWork(h, chat, 'next', { there })
+  event(h.home, chat, ended)
+  expect(await askedFor(h, next)).toEqual([])
+  expect(await reported(h, chat, 'next')).toBe('continued')
+  const count = (await h.home.host.sessions.snapshot(chat)).entries.filter(e => e.kind === 'turn_end').length
+  await answerCard(h.home, chat, Date.now())
+  await turnsEnded(h.home, chat, count + 1)
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+  expect(await askedFor(h, await startWork(h, chat, 'after', { there }))).toEqual([])
+})
+
+it('keeps queued card times and sources on the host', async () => {
+  const h = await setUp()
+  const chat = await h.say('/cancel')
+  const { sessions } = h.home.host
+  await vi.waitFor(() => expect(sessions.summary(chat).status).toBe('running'), PATIENT)
+  await answerCard(h.home, chat, Date.now())
+  for (const method of ['sessions.snapshot', 'sessions.open'] as const) {
+    const snapshot = await h.window.request(method, { sessionId: chat })
+    const [answer] = snapshot.session.queue
+    expect(answer).toBeDefined()
+    expect(answer).not.toHaveProperty('source')
+    expect(answer).not.toHaveProperty('madeAt')
+  }
+})
+
+it('asks when a task changes to an unknown cause', async () => {
+  const h = await setUp()
+  const chat = await h.say('Check')
+  await turnsEnded(h.home, chat, 1)
+  event(h.home, chat, { kind: 'agentTurn', phase: 'started', since: Date.now() })
+  expect(h.home.host.sessions.workOrigin(chat)).toBe('continued')
+  event(h.home, chat, { kind: 'agentTurnCause' })
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+  event(h.home, chat, ended)
+})
+
+it('keeps the origin of a message that did not come through the app with the work and report', async () => {
+  const h = await setUp()
+  const chat = await h.say('Check')
+  await turnsEnded(h.home, chat, 1)
+  const work = await startWork(h, chat, 'first', { prompt: '/cancel' })
+  event(h.home, work, { kind: 'heardElsewhere' })
+  expect((await kept(h, work)).origins).toEqual(['unattended', 'unattended', 'unattended'])
+  await tell(h.home, chat, { id: work, text: '/requests' })
+  expect(await askedFor(h, work, 2)).toEqual(BOTH)
+  expect(await reported(h, chat, 'first')).toBe('unattended')
+  expect(await askedFor(h, await startWork(h, chat, 'next'))).toEqual(BOTH)
+  await reported(h, chat, 'next')
+  await h.say('Go on')
+  expect(await askedFor(h, await startWork(h, chat, 'again'))).toEqual([])
+})
 
 /** The agent of `chat` goes on by itself, as when a command it left running ends. */
 function wake({ host }: TestHost, chat: string): void {
