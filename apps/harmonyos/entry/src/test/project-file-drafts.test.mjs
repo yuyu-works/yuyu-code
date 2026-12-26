@@ -17,7 +17,7 @@ const pasteboard = {
   getSystemPasteboard: () => ({ setData: async text => copied.push(text) }),
 };
 const parts = {
-  pasteboard, HostCallError, projectFilesText, ...load('state/AppearancePrefs.ets'),
+  emptySecuritySnapshot: () => ({ locked: false }), pasteboard, HostCallError, projectFilesText, ...load('state/AppearancePrefs.ets'),
   ...kit, ...protocol, ...drafts, hostFilesCopy, ...load('theme/GitFilesStrings.ets'),
   scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
 };
@@ -102,6 +102,7 @@ async function project() {
   store.showToast = () => {};
   store.hostOnline = () => !f.offline;
   store.clients.get('h1').call = async ({ method, params }) => {
+    if (method === 'files.watch' || method === 'files.unwatch') return {};
     if (method === 'files.write') {
       f.writes.push(params);
       if (f.pending) await f.pending.promise;
@@ -706,4 +707,235 @@ test('a late rename receipt cannot discard edits made after approval', async () 
   await f.mount();
   assert.match(textOn(f.page), /after approval/);
   assert.equal(f.editor, undefined);
+});
+
+async function watchedFiles(t, legacy = false) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { store } = openApp(new Map(), protocol);
+  const client = store.clients.get('h1');
+  const requests = [];
+  const reads = [];
+  const f = { store, requests, reads, text: 'old', version: 'v1', paths: [note] };
+  store.hostOnline = () => !f.offline;
+  client.call = async request => {
+    requests.push([request.method, request.params.projectPath]);
+    if (legacy) throw new HostCallError('unknown_method', 'not supported');
+    return client.wire.receive({ type: 'response', id: request.id, result: null });
+  };
+  store.listProjectFiles = async (host, project) => {
+    reads.push(['list', host, project]);
+    return f.root?.promise ?? { paths: f.paths, truncated: false };
+  };
+  store.readProjectFile = async (host, project, path) => {
+    reads.push(['read', host, project, path]);
+    return f.file?.promise ?? { path, kind: 'text', text: f.text, version: f.version, editable: true };
+  };
+  store.gitFileDiff = async () => null;
+  store.gitChangesDetailed = async () => [];
+  const page = open(FilesPage, { hostId: 'h1', projectPath: '/p', store, palette: {}, language: 'zh-CN' });
+  await settle();
+  page.expandedList = ['sub'];
+  page.previewPath = note;
+  page.previewLine = 1;
+  page.previewOpen = true;
+  const preview = mountedComponent(page, FilePreviewPage);
+  await settle();
+  assert.match(textOn(page), /old/);
+  const change = (host = 'h1', projectPath = '/p') => {
+    const update = client.wire.receive({ type: 'event', event: { type: 'files.changed', projectPath } });
+    if (update) store.receiveUpdate(host, update);
+  };
+  const tick = async ms => { t.mock.timers.tick(ms); await settle(); };
+  reads.length = 0;
+  return Object.assign(f, { page, preview, change, tick });
+}
+
+test('project file events debounce by host and project and keep the mounted tree and preview', async t => {
+  const f = await watchedFiles(t);
+  const { page, preview, change, tick, reads, requests } = f;
+  assert.deepEqual(requests, [['files.watch', '/p']]);
+  change('other');
+  change('h1', '/p2');
+  await tick(1000);
+  assert.deepEqual(reads, []);
+  change();
+  await tick(750);
+  change();
+  await tick(999);
+  assert.deepEqual(reads, []);
+  f.root = Promise.withResolvers();
+  f.file = Promise.withResolvers();
+  await tick(1);
+  assert.equal(page.loading, false);
+  assert.equal(preview.loading, false);
+  assert.match(textOn(page), /old/);
+  f.root.resolve({ paths: [note, 'sub/new.ts'], truncated: false });
+  f.file.resolve({ kind: 'text', text: 'new', path: note, version: 'v2', editable: true });
+  await settle();
+  assert.deepEqual(reads, [['list', 'h1', '/p'], ['read', 'h1', '/p', note]]);
+  assert.deepEqual(page.expandedList, ['sub']);
+  assert.ok(page.visibleRows().some(row => row.path === 'sub/new.ts'));
+  assert.equal(mountedComponent(page, FilePreviewPage), preview);
+  assert.deepEqual([page.previewPath, preview.focusLine, preview.content.version], [note, 1, 'v2']);
+  assert.match(textOn(preview), /new/);
+  assert.doesNotMatch(textOn(preview), /old/);
+  change();
+  page.aboutToDisappear();
+  await tick(1500);
+  assert.deepEqual(requests.at(-1), ['files.unwatch', '/p']);
+  assert.equal(reads.length, 2);
+});
+
+test('project file events protect clean editors, unsaved drafts and a late preview response', async t => {
+  const f = await watchedFiles(t);
+  f.file = Promise.withResolvers();
+  f.change();
+  await f.tick(1000);
+  f.preview.editing = true;
+  const editor = mountedComponent(f.page, FileEditorPage);
+  f.file.resolve({ kind: 'text', path: note, text: 'late', version: 'v2' });
+  await settle();
+  assert.equal(f.preview.content.text, 'old');
+  assert.match(textOn(f.page), /电脑上的文件变了/);
+  for (const text of ['old', 'mine']) {
+    editor.applyTextChange(text, true);
+    f.reads.length = 0;
+    f.change();
+    await f.tick(1000);
+    assert.equal(f.reads.some(([kind]) => kind === 'read'), false);
+    assert.equal(mountedComponent(f.page, FileEditorPage), editor);
+    assert.deepEqual([editor.text, editor.currentVersion], [text, 'v1']);
+    assert.match(textOn(f.page), /电脑上的文件变了/);
+  }
+  f.preview.editing = false;
+  f.change();
+  await f.tick(1000);
+  assert.equal(f.reads.some(([kind]) => kind === 'read'), false);
+  assert.equal(f.preview.draft.snapshot().text, 'mine');
+  f.page.aboutToDisappear();
+});
+
+test('project file events wait for the active unlocked connection and catch up once', async t => {
+  const f = await watchedFiles(t);
+  for (const toggle of [
+    paused => { f.store.desktopLocked = paused; },
+    paused => { f.store.foreground = !paused; },
+    paused => { f.offline = paused; },
+  ]) {
+    f.reads.length = 0;
+    f.change();
+    toggle(true);
+    f.page.storeChanged();
+    f.change();
+    await f.tick(2000);
+    assert.deepEqual(f.reads, []);
+    toggle(false);
+    f.page.storeChanged();
+    f.page.storeChanged();
+    await f.tick(2000);
+    assert.deepEqual(f.reads.map(row => row[0]), ['list', 'read']);
+  }
+  f.page.aboutToDisappear();
+});
+
+test('project file events do not poll an older host', async t => {
+  const f = await watchedFiles(t, true);
+  f.store.foreground = false;
+  f.page.storeChanged();
+  f.store.foreground = true;
+  f.page.storeChanged();
+  await f.tick(60000);
+  assert.deepEqual(f.reads, []);
+  assert.equal(f.page.errorText, '');
+  f.page.aboutToDisappear();
+});
+
+test('project file events cannot update another project, a closed file or a binary preview', async t => {
+  const f = await watchedFiles(t);
+  f.preview.content = { kind: 'binary', path: note };
+  f.change();
+  await f.tick(1000);
+  assert.deepEqual(f.reads, [['list', 'h1', '/p']]);
+  f.change();
+  f.page.projectPath = '/next';
+  textOn(f.page);
+  await settle();
+  textOn(f.page);
+  f.change();
+  await f.tick(2000);
+  assert.deepEqual(f.reads.slice(1), [['list', 'h1', '/next']]);
+  assert.deepEqual(f.requests.slice(-2), [['files.unwatch', '/p'], ['files.watch', '/next']]);
+  f.page.aboutToDisappear();
+});
+
+test('project file events resume once without a new event and suppress late replies across locks', async t => {
+  const f = await watchedFiles(t);
+  f.root = Promise.withResolvers();
+  f.file = Promise.withResolvers();
+  f.change();
+  await f.tick(1000);
+  f.page.security = { locked: true };
+  f.page.storeChanged();
+  f.root.resolve({ paths: ['stale.ts'], truncated: false });
+  f.file.resolve({ kind: 'text', text: 'stale', version: 'v2', path: note });
+  await settle();
+  assert.deepEqual(f.page.list.paths, [note]);
+  assert.equal(f.preview.content.version, 'v1');
+  f.reads.length = 0;
+  f.root = f.file = undefined;
+  f.text = 'now';
+  f.version = 'v3';
+  f.page.inactive = true;
+  f.page.security = { locked: false };
+  f.page.storeChanged();
+  await f.tick(2000);
+  assert.deepEqual(f.reads, []);
+  f.page.inactive = false;
+  f.page.storeChanged();
+  f.page.storeChanged();
+  await f.tick(2000);
+  assert.deepEqual(f.reads.map(row => row[0]), ['list', 'read']);
+  assert.equal(f.preview.content.text, 'now');
+  f.page.aboutToDisappear();
+});
+
+test('project file events share one host watch and keep it until the last panel closes', async t => {
+  const f = await watchedFiles(t);
+  const other = open(FilesPage, { hostId: 'h1', projectPath: '/p', store: f.store, palette: {} });
+  await settle();
+  f.page.aboutToDisappear();
+  assert.deepEqual(f.requests, [['files.watch', '/p']]);
+  f.reads.length = 0;
+  f.change();
+  await f.tick(1000);
+  assert.deepEqual(f.reads, [['list', 'h1', '/p']]);
+  other.aboutToDisappear();
+  await settle();
+  assert.deepEqual(f.requests.at(-1), ['files.unwatch', '/p']);
+});
+
+test('project file events cannot send queued reads after the user starts editing or leaves', async t => {
+  const f = await watchedFiles(t);
+  const guards = new Map();
+  for (const name of ['listProjectFiles', 'gitChangesDetailed', 'readProjectFile', 'gitFileDiff']) {
+    delete f.store[name];
+  }
+  const queued = Promise.withResolvers();
+  f.store.clients.get('h1').call = async (req, _, current) => {
+    guards.set(req.method, current);
+    return queued.promise;
+  };
+  f.change();
+  await f.tick(1000);
+  const read = guards.get('files.read');
+  assert.ok(read());
+  f.preview.editing = true;
+  assert.equal(read(), false);
+  assert.equal(guards.get('git.fileDiff')(), false);
+  assert.ok(guards.get('files.list')());
+  f.page.aboutToDisappear();
+  assert.equal(guards.get('files.list')(), false);
+  assert.equal(guards.get('git.changes')(), false);
+  queued.resolve({});
+  await settle();
 });

@@ -629,6 +629,7 @@ export interface LiveSessionUpdate {
   resyncSessionId?: string;
   viewers?: SessionViewersEvent;
   gitStatus?: GitPanelStatus;
+  filesChanged?: string;
   gitChanges?: GitChangedFile[];
   gitFileDiff?: GitFileDiffResult;
   fileList?: HostFileList;
@@ -3510,6 +3511,10 @@ export class LiveSessions {
     return this.request('git.fileDiff', { projectPath, path, oldPath, ref });
   }
 
+  watchFiles(projectPath: string, enable: boolean): LiveSessionRequest {
+    return this.request(enable ? 'files.watch' : 'files.unwatch', { projectPath });
+  }
+
   listFiles(projectPath: string): LiveSessionRequest {
     return this.request('files.list', { projectPath });
   }
@@ -5060,6 +5065,10 @@ export class LiveSessions {
       if (event.type === 'session.viewers') {
         const sid = text(event.sessionId);
         return sid.length > 0 ? { viewers: { sessionId: sid, viewers: mapSessionViewers(event.viewers) } } : {};
+      }
+      if (event.type === 'files.changed') {
+        const projectPath = text(event.projectPath);
+        return projectPath.length > 0 ? { filesChanged: projectPath } : null;
       }
       if (event.type === 'git.changed') {
         const status = mapGitPanelStatus(event.status);
