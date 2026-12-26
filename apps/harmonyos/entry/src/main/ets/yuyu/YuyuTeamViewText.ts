@@ -146,10 +146,13 @@ export interface YuyuTeamCopy {
   removedTitle: string;
   removedBody: string;
   removeFromList: string;
+  removeMissingTitle: string;
+  removeMissingBody: string;
   suspendedTitle: string;
   suspendedBody: string;
   revokedTitle: string;
   revokedBody: string;
+  approvePhoneAgain: string;
 
   overviewGroup: string;
   overviewTag: string;
@@ -157,6 +160,7 @@ export interface YuyuTeamCopy {
   overviewCheck: string;
   overviewScan: string;
   overviewApproved: string;
+  overviewRefused: string;
   overviewWasFaster: string;
 }
 
@@ -300,10 +304,13 @@ const ZH: YuyuTeamCopy = {
   removedTitle: '你已被移出「{team}」',
   removedBody: '这台手机上的团队密钥和缓存已经清理干净。你自己的电脑、会话和技能都没有受影响。',
   removeFromList: '从列表中移除',
+  removeMissingTitle: '从这台手机移除「{team}」？',
+  removeMissingBody: '这台手机上的团队密钥会删掉。要是没有别的设备或恢复码留着，团队内容就再也打不开了。',
   suspendedTitle: '你在{team}的权限停用了',
   suspendedBody: '这台手机上的团队密钥已经清掉。问问所有者或管理员。恢复以后，要重新核准这台手机。',
   revokedTitle: '这台手机被注销了',
   revokedBody: '团队密钥已经清掉。还要用，就重新核准一次。',
+  approvePhoneAgain: '重新核准这台手机',
 
   overviewGroup: '团队',
   overviewTag: '设备',
@@ -311,6 +318,7 @@ const ZH: YuyuTeamCopy = {
   overviewCheck: '核对 3 组数字',
   overviewScan: '扫码',
   overviewApproved: '核准了{device}',
+  overviewRefused: '没有核准{device}',
   overviewWasFaster: '{person}已经核准了',
 };
 
@@ -454,10 +462,13 @@ const EN: YuyuTeamCopy = {
   removedTitle: 'You were removed from {team}',
   removedBody: 'This phone’s team keys and saved content were cleared. Your own computers, sessions and skills weren’t touched.',
   removeFromList: 'Remove from list',
+  removeMissingTitle: 'Remove {team} from this phone?',
+  removeMissingBody: 'The team keys on this phone are deleted. Unless another device or a recovery code still has them, the team’s content can never be opened again.',
   suspendedTitle: 'Your access to {team} is suspended',
   suspendedBody: 'This phone’s team keys were cleared. Ask the owner or an admin. Once you’re back, approve this phone again.',
   revokedTitle: 'This phone was revoked',
   revokedBody: 'Its team keys were cleared. To use it again, approve it once more.',
+  approvePhoneAgain: 'Approve this phone again',
 
   overviewGroup: 'Teams',
   overviewTag: 'Device',
@@ -465,10 +476,11 @@ const EN: YuyuTeamCopy = {
   overviewCheck: 'Check 3 groups of digits',
   overviewScan: 'Scan',
   overviewApproved: 'Approved {device}',
+  overviewRefused: 'Didn’t approve {device}',
   overviewWasFaster: '{person} already approved it',
 };
 
-function isChinese(language: string): boolean {
+export function isChinese(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
 
@@ -684,11 +696,13 @@ export function teamActorName(content: TeamContent, accountId: string, language:
     (role === 'owner' ? words.teamOwner : role === 'admin' ? words.anAdmin : words.someone);
 }
 
-function startOfSentence(text: string): string {
+/** The same with a capital letter, for a sentence in English that begins with it. */
+export function startOfSentence(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function deviceText(
+/** Whose device it is and what kind: `Tang’s phone`. */
+export function teamDeviceText(
   device: TeamWaitingDevice | TeamHandledDevice, me: string, isStart: boolean, language: string,
 ): string {
   const words = yuyuTeamCopy(language);
@@ -711,9 +725,13 @@ export interface TeamWaitingRow {
   detail: string;
 }
 
-function askedText({ invite, askedAt }: TeamWaitingDevice, isMine: boolean, now: number, language: string): string {
+/** When a device asked to be let in, and what its owner came by. */
+export function teamAskedText(
+  { invite, askedAt }: TeamWaitingDevice, isMine: boolean, now: number, language: string,
+): string {
   const words = yuyuTeamCopy(language);
-  const line = isMine || invite.length === 0 ? words.requested :
+  // Whoever comes with an open invitation has not joined before somebody approves them.
+  const line = isMine || (invite !== 'web' && invite !== 'app') ? words.requested :
     invite === 'web' ? words.joinedByWebLink : words.joinedByAppLink;
   return formatInstanceTemplate(line, 'ago', formatRelativeConnectedAgo(askedAt, now, language));
 }
@@ -727,7 +745,7 @@ export function teamWaitingRows(team: TeamSnapshot, me: string, now: number, lan
     const isMine = device.accountId === me;
     return {
       requestId: device.requestId, kind: device.kind, isMine, person: device.name,
-      title: deviceText(device, me, true, language), detail: askedText(device, isMine, now, language),
+      title: teamDeviceText(device, me, true, language), detail: teamAskedText(device, isMine, now, language),
     };
   });
 }
@@ -1174,7 +1192,7 @@ export function teamOverviewRows(state: TeamDeskState | null, language: string):
     for (const team of isInUse ? teams.filter(isUsable) : []) {
       for (const device of team.content?.waiting ?? []) {
         const isMine = device.accountId === accountId;
-        const name = deviceText(device, accountId, false, language);
+        const name = teamDeviceText(device, accountId, false, language);
         rows.push({
           teamId: team.teamId, requestId: device.requestId, kind: device.kind, person: device.name, isMine,
           title: formatInstanceTemplate(words.overviewApprove, 'device', name),
@@ -1199,7 +1217,7 @@ export interface TeamHandledRow {
   at: number;
 }
 
-/** The devices that waited here and were let into the teams on the server in use since, the latest first. */
+/** The devices that waited here for the teams on the server in use and were answered since, the latest first. */
 export function teamHandledRows(state: TeamDeskState | null, language: string): TeamHandledRow[] {
   const words = yuyuTeamCopy(language);
   const rows: TeamHandledRow[] = [];
@@ -1215,11 +1233,12 @@ export function teamHandledRows(state: TeamDeskState | null, language: string): 
         const wasFaster = by.length > 0 && by !== accountId;
         const title = wasFaster ?
           formatInstanceTemplate(words.overviewWasFaster, 'person', teamActorName(content, by, language)) :
-          formatInstanceTemplate(words.overviewApproved, 'device', deviceText(device, accountId, false, language));
+          formatInstanceTemplate(device.isApproved ? words.overviewApproved : words.overviewRefused, 'device',
+            teamDeviceText(device, accountId, false, language));
         rows.push({
           teamId: team.teamId, requestId: device.requestId, kind: device.kind, person: device.name,
           isMine: device.accountId === accountId, title: startOfSentence(title),
-          detail: wasFaster ? `${name} · ${deviceText(device, accountId, true, language)}` : name, at: device.at,
+          detail: wasFaster ? `${name} · ${teamDeviceText(device, accountId, true, language)}` : name, at: device.at,
         });
       }
     }

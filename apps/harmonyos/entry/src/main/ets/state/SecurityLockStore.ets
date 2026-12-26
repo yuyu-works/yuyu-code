@@ -244,10 +244,11 @@ class SecurityLockStore {
    * sensitive remote actions (such as same-account discovery pairing). Falls back gracefully
    * only when UserAuthenticationKit reports all auth methods unsupported (Previewer/emulator).
    */
-  async confirmIdentity(promptTitle: string): Promise<AuthAttemptOutcome> {
+  async confirmIdentity(promptTitle: string, allowUnavailable: boolean = true): Promise<AuthAttemptOutcome> {
     this.probeCapabilities();
     const decision = approvalAuthDecision(this.capability);
     if (decision === 'fallback_unavailable') {
+      if (!allowUnavailable) return 'unsupported';
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'userAuth unavailable in this environment; allowing graceful fallback');
       return 'success';
     }

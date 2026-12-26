@@ -1,6 +1,9 @@
 // The home while a team is open: whether something waits for the user, the projects, and the way to the team's other
 // pages. All of it is what this phone keeps, so it is there without the server as well.
 
+import { teamJoinCard, TeamJoinCard } from '../yuyu/YuyuTeamJoin';
+import { TeamStepButton } from '../yuyu/YuyuTeamFlow';
+import { YuyuButton } from '../components/YuyuControls';
 import { common } from '@kit.AbilityKit';
 import {
   AccountViewState, initialAccountState, OpenTeam, openTeamOf, TeamDeskState, TeamPause, TeamSnapshot,
@@ -48,6 +51,8 @@ export struct TeamHomePage {
   @Prop bottomSpace: number = 0;
   /** With the project or resource it is about, or ''. */
   onOpenPage: (page: TeamPageKind, id: string) => void = () => {};
+  onJoinAction: (teamId: string, act: string) => void = () => {};
+  onOpenWaiting: (teamId: string, requestId: string) => void = () => {};
   onOpenVerifyCert: (origin: string) => void = () => {};
   onOpenUpdates: () => void = () => {};
   onScrollStateChange: (scrolled: boolean) => void = () => {};
@@ -161,7 +166,15 @@ export struct TeamHomePage {
 
   private cards(): TeamCard[] {
     const team = this.team();
-    return team === null ? [] : teamCards(team, this.lang());
+    return team === null ? [] : teamCards(team, this.lang()).filter((card: TeamCard): boolean => card.kind !== 'approve');
+  }
+
+  private joinCards(): TeamJoinCard[] {
+    const team = this.team();
+    if (team === null) return [];
+    const card = teamJoinCard(team, this.me(), this.server(),
+      team.isRestoring || team.pauses.has(''), this.now, this.lang());
+    return card === null ? [] : [card];
   }
 
   private waiting(): TeamWaitingRow[] {
@@ -260,13 +273,42 @@ export struct TeamHomePage {
     void teamDesk()?.remove(this.team()?.teamId ?? '');
   }
 
+  /** For a team that its server does not have. The keys here may be the last ones, so the user is asked about them. */
+  private askToRemove(): void {
+    if (!this.isApproved()) {
+      this.removeFromList();
+      return;
+    }
+    const teamId = this.team()?.teamId ?? '';
+    try {
+      this.getUIContext().showAlertDialog({
+        title: this.aboutTeam(this.words().removeMissingTitle),
+        message: this.words().removeMissingBody,
+        autoCancel: true,
+        primaryButton: {
+          value: this.serverWords().serverCancel,
+          action: (): void => {},
+        },
+        secondaryButton: {
+          value: this.serverWords().serverRemoveConfirm,
+          fontColor: this.palette.danger,
+          action: (): void => this.onJoinAction(teamId, 'remove'),
+        },
+      });
+    } catch {
+      // Nobody was asked, so nothing goes.
+    }
+  }
+
   /** What is kept free at the bottom, where the bar with what the computers ask for lies. */
   private footSpace(): number {
     return this.bottomSpace + this.store.requestBarHeight;
   }
 
+  /** Whether the server has no such team, and is not being restored, which may bring it back. */
   private isGoneFromServer(): boolean {
-    return this.team()?.pauses.get('')?.reason === 'team_missing';
+    const team = this.team();
+    return team !== null && !team.isRestoring && team.pauses.get('')?.reason === 'team_missing';
   }
 
   private cardIcon(card: TeamCard): string {
@@ -335,6 +377,12 @@ export struct TeamHomePage {
       }
       .padding({ left: 16, right: 16, top: 12 });
     }
+    ForEach(this.joinCards(), (card: TeamJoinCard) => {
+      ListItem() {
+        this.JoinNote(card);
+      }
+      .padding({ left: 16, right: 16, top: 12 });
+    }, (card: TeamJoinCard): string => JSON.stringify(card));
     ForEach(this.cards(), (card: TeamCard) => {
       ListItem() {
         TeamNote({
@@ -349,6 +397,24 @@ export struct TeamHomePage {
       }
       .padding({ left: 16, right: 16, top: 12 });
     }, (card: TeamCard): string => JSON.stringify(card));
+  }
+
+  @Builder
+  private JoinNote(card: TeamJoinCard) {
+    Column({ space: 8 }) {
+      TeamNote({
+        icon: 'phone', title: card.title, message: card.body, palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+      });
+      ForEach(card.buttons, (button: TeamStepButton) => {
+        YuyuButton({
+          text: button.label, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+          buttonStyle: button.look === 'primary' ? 'primary' : 'subtle', enabledState: !button.isOff,
+          onTap: (): void => this.onJoinAction(this.team()?.teamId ?? '', button.act),
+        });
+      }, (button: TeamStepButton): string => button.act);
+    }
+    .width('100%');
   }
 
   @Builder
@@ -372,6 +438,8 @@ export struct TeamHomePage {
             person: row.person,
             title: row.title,
             detail: row.detail,
+            opens: true,
+            onOpen: (): void => this.onOpenWaiting(this.team()?.teamId ?? '', row.requestId),
             palette: this.palette,
             textSizeIndex: this.store.textSizeIndex,
           });
@@ -595,12 +663,14 @@ export struct TeamHomePage {
           icon: 'lock',
           title: this.words().revokedTitle,
           message: this.words().revokedBody,
-          action: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
+          action: this.words().approvePhoneAgain,
+          second: this.instanceState.personalAllowed ? this.serverWords().actionBackToMyComputer : '',
           topSpace: this.topSpace,
           bottomInset: this.footSpace(),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
-          onAction: (): void => { backToMyComputers(); },
+          onAction: (): void => this.onJoinAction(this.team()?.teamId ?? '', 'again'),
+          onSecond: (): void => { backToMyComputers(); },
         });
       } else if (this.face() === 'stopped') {
         TeamFullNote({
@@ -610,13 +680,14 @@ export struct TeamHomePage {
           action: this.serverWords().actionCopyDetails,
           second: this.words().viewSaved,
           third: this.isGoneFromServer() ? this.words().removeFromList : '',
+          isThirdOff: this.team()?.isChecking === true,
           topSpace: this.topSpace,
           bottomInset: this.footSpace(),
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onAction: (): void => this.copyStop(),
           onSecond: (): void => this.viewSaved(),
-          onThird: (): void => this.removeFromList(),
+          onThird: (): void => this.askToRemove(),
         });
       }
     }

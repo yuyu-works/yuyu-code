@@ -14,20 +14,40 @@ import Testing
     try String(contentsOf: Self.iosRoot.appendingPathComponent(relativePath), encoding: .utf8)
   }
 
+  @Test @MainActor func staleRemovalKeepsReplacementFolded() {
+    let previous = UUID()
+    let owner = UUID()
+    let gate = RequestFoldGate()
+    gate.report("details", owner: previous, whole: true)
+    gate.report("details", owner: owner, whole: false)
+    gate.remove("details", owner: previous)
+    #expect(gate.revealIfFolded())
+    gate.remove("details", owner: owner)
+    #expect(!gate.revealIfFolded())
+
+    gate.reportScroll("dock", owner: previous, reviewed: true)
+    gate.reportScroll("dock", owner: owner, reviewed: false)
+    gate.remove("dock", owner: previous)
+    #expect(gate.hasUnscrolledOverflow)
+    gate.remove("dock", owner: owner)
+    #expect(gate.allWhole)
+  }
+
   @Test @MainActor func foldGateBlocksFirstAllowRevealsAllFoldedSectionsAndAllowsAfterExpansion() {
+    let owner = UUID()
     let gate = RequestFoldGate()
     #expect(gate.allWhole)
     #expect(!gate.revealIfFolded())
 
     var expandedAccess = false
     var expandedCode = false
-    gate.report("access", whole: false) {
+    gate.report("access", owner: owner, whole: false) {
       expandedAccess = true
-      gate.report("access", whole: true)
+      gate.report("access", owner: owner, whole: true)
     }
-    gate.report("code", whole: false) {
+    gate.report("code", owner: owner, whole: false) {
       expandedCode = true
-      gate.report("code", whole: true)
+      gate.report("code", owner: owner, whole: true)
     }
 
     #expect(!gate.allWhole)
@@ -39,7 +59,7 @@ import Testing
     #expect(!gate.revealIfFolded())
 
     // Collapsing back blocks again.
-    gate.report("code", whole: false) {}
+    gate.report("code", owner: owner, whole: false) {}
     #expect(!gate.allWhole)
     #expect(gate.revealIfFolded())
 
@@ -153,19 +173,20 @@ import Testing
   }
 
   @Test @MainActor func switchingSameSlotFromShortToLongRequestMarksNotWhole() throws {
+    let owner = UUID()
     let gate = RequestFoldGate()
     // Request 1 fits without folding.
-    gate.report("asked-access:req1", whole: true)
+    gate.report("asked-access:req1", owner: owner, whole: true)
     #expect(gate.allWhole)
     #expect(!gate.revealIfFolded())
 
     // Request 2 reuses the same slot with long content (parent resets first, child re-registers).
     gate.reset(keeping: "req2")
-    gate.remove("asked-access:req1")
+    gate.remove("asked-access:req1", owner: owner)
     var expandedReq2 = false
-    gate.report("asked-access:req2", whole: false) {
+    gate.report("asked-access:req2", owner: owner, whole: false) {
       expandedReq2 = true
-      gate.report("asked-access:req2", whole: true)
+      gate.report("asked-access:req2", owner: owner, whole: true)
     }
     #expect(!gate.allWhole)
     #expect(gate.revealIfFolded())
@@ -174,26 +195,26 @@ import Testing
 
     // Prefix-similar ids (e.g. e:12 vs e:1, or t-1:req-10 vs t-1:req-1) must never collide.
     let prefixGate = RequestFoldGate()
-    prefixGate.report("bot-role:e:12", whole: false)
-    prefixGate.report("asked-access:t-1:req-10", whole: false)
-    prefixGate.report("bot-role:e:1", whole: true)
+    prefixGate.report("bot-role:e:12", owner: owner, whole: false)
+    prefixGate.report("asked-access:t-1:req-10", owner: owner, whole: false)
+    prefixGate.report("bot-role:e:1", owner: owner, whole: true)
     prefixGate.reset(keeping: "e:1")
     #expect(prefixGate.allWhole)
     #expect(!prefixGate.revealIfFolded())
 
     let drawerGate = RequestFoldGate()
-    drawerGate.report("asked-access:t-1:req-10", whole: false)
-    drawerGate.report("asked-access:t-1:req-1", whole: true)
+    drawerGate.report("asked-access:t-1:req-10", owner: owner, whole: false)
+    drawerGate.report("asked-access:t-1:req-1", owner: owner, whole: true)
     drawerGate.reset(keeping: "t-1:req-1")
     #expect(drawerGate.allWhole)
     #expect(!drawerGate.revealIfFolded())
 
     // Request 3 reuses the same slot where child registers before parent calls reset(keeping:).
-    gate.remove("asked-access:req2")
+    gate.remove("asked-access:req2", owner: owner)
     var expandedReq3 = false
-    gate.report("asked-access:req3", whole: false) {
+    gate.report("asked-access:req3", owner: owner, whole: false) {
       expandedReq3 = true
-      gate.report("asked-access:req3", whole: true)
+      gate.report("asked-access:req3", owner: owner, whole: true)
     }
     gate.reset(keeping: "req3")
     #expect(!gate.allWhole)
@@ -204,21 +225,21 @@ import Testing
     // Source checks: fold-gated views bind foldId to request identity and re-report on change.
     let answerParts = try read("YuyuCode/Requests/AnswerParts.swift")
     #expect(answerParts.contains("FoldHeightSample("))
-    #expect(answerParts.contains("foldGate?.report(new, whole: false)"))
+    #expect(answerParts.contains("foldGate?.report(new, owner: foldOwner, whole: false)"))
 
     let accessRows = try read("YuyuCode/Requests/AskedAccessRows.swift")
     #expect(accessRows.contains("asked-access:\\(tool.id):\\(tool.permission?.requestId ?? \"\")"))
     #expect(accessRows.contains(".onChange(of: foldId)"))
-    #expect(accessRows.contains("foldGate?.report(new, whole: !folds)"))
+    #expect(accessRows.contains("foldGate?.report(new, owner: foldOwner, whole: !folds)"))
 
     let sshCards = try read("YuyuCode/Session/SshSessionCards.swift")
-    #expect(sshCards.contains("foldGate?.report(new, whole: targets.isEmpty)"))
+    #expect(sshCards.contains("foldGate?.report(new, owner: foldOwner, whole: targets.isEmpty)"))
     #expect(sshCards.contains("foldGate.reset(keeping:"))
 
     let requestCard = try read("YuyuCode/Requests/RequestCard.swift")
     #expect(requestCard.contains("foldGate.reset(keeping: currentKey)"))
     #expect(requestCard.contains("ssh-targets:\\(e.id):exec"))
-    #expect(requestCard.contains("foldGate?.report(new, whole: !folds)"))
+    #expect(requestCard.contains("foldGate?.report(new, owner: foldOwner, whole: !folds)"))
   }
 
   @Test @MainActor func dockScrollRequiresScrollingToBottomBeforeAllow() throws {
@@ -263,9 +284,10 @@ import Testing
     #expect(!longReview.isReviewedToBottom)
 
     // 6. RequestFoldGate blocks Allow via both `hasUnscrolledOverflow` and `revealIfFolded()`.
+    let owner = UUID()
     let gate = RequestFoldGate()
     var scrolledMore = false
-    gate.reportScroll("dock-scroll:bc:long", reviewed: false) {
+    gate.reportScroll("dock-scroll:bc:long", owner: owner, reviewed: false) {
       scrolledMore = true
     }
     #expect(gate.hasUnscrolledOverflow)
@@ -273,14 +295,14 @@ import Testing
     #expect(gate.revealIfFolded())
     #expect(scrolledMore)
 
-    gate.reportScroll("dock-scroll:bc:long", reviewed: true)
+    gate.reportScroll("dock-scroll:bc:long", owner: owner, reviewed: true)
     #expect(!gate.hasUnscrolledOverflow)
     #expect(gate.allWhole)
     #expect(!gate.revealIfFolded())
 
     // Resetting for another request clears stale scroll entries without colliding on prefixes.
-    gate.reportScroll("dock-scroll:bc:12", reviewed: false)
-    gate.reportScroll("dock-scroll:bc:1", reviewed: true)
+    gate.reportScroll("dock-scroll:bc:12", owner: owner, reviewed: false)
+    gate.reportScroll("dock-scroll:bc:1", owner: owner, reviewed: true)
     gate.reset(keeping: "bc:1")
     #expect(!gate.hasUnscrolledOverflow)
 
@@ -301,6 +323,32 @@ import Testing
     let sshCards = try read("YuyuCode/Session/SshSessionCards.swift")
     #expect(sshCards.contains("DockScroll(scrollKey: DockScrollKey.make(requestKey: entry.id, content: entry))"))
     #expect(sshCards.contains("foldGate.hasUnscrolledOverflow"))
+  }
+
+  @Test func expandingAfterShrinkRequiresTheNewBottom() {
+    var review = DockScrollReview(key: "card")
+    review.update(key: "card", contentHeight: 850, viewportHeight: 300, visibleBottom: 850)
+    review.update(key: "card", contentHeight: 372, viewportHeight: 300, visibleBottom: 300)
+    #expect(review.isReviewedToBottom)
+    review.update(key: "card", contentHeight: 600, viewportHeight: 300, visibleBottom: 372)
+    #expect(!review.isReviewedToBottom)
+    review.update(key: "card", contentHeight: 600, viewportHeight: 300, visibleBottom: 600)
+    #expect(review.isReviewedToBottom)
+  }
+
+  @Test func shorterDockDiscardsPartialReviewOnly() {
+    var review = DockScrollReview(key: "card")
+    review.update(key: "card", contentHeight: 850, viewportHeight: 300, visibleBottom: 600)
+    var completed = review
+    completed.update(key: "card", contentHeight: 850, viewportHeight: 300, visibleBottom: 850)
+    review.update(key: "card", contentHeight: 850, viewportHeight: 300, visibleBottom: 300)
+    review.update(key: "card", contentHeight: 372, viewportHeight: 300, visibleBottom: 300)
+    #expect(!review.isReviewedToBottom)
+    review.update(key: "card", contentHeight: 372, viewportHeight: 300, visibleBottom: 372)
+    #expect(review.isReviewedToBottom)
+
+    completed.update(key: "card", contentHeight: 372, viewportHeight: 300, visibleBottom: 300)
+    #expect(completed.isReviewedToBottom)
   }
 
   @Test func dockScrollIgnoresOversizedFirstFrameViewport() {
@@ -337,13 +385,14 @@ import Testing
   @Test @MainActor func inPlaceContentChangeReLocksDockScrollAndKeepsFoldGateScoped() throws {
     // 1. Fold gate reset(keeping: requestKey) must keep "<section>:<requestKey>#<digest>" while
     //    rejecting prefix collisions such as "e:12#..." when keeping "e:1".
+    let owner = UUID()
     let gate = RequestFoldGate()
-    gate.reportScroll("dock-scroll:e:1#aaaa", reviewed: false)
-    gate.reportScroll("dock-scroll:e:12#bbbb", reviewed: false)
+    gate.reportScroll("dock-scroll:e:1#aaaa", owner: owner, reviewed: false)
+    gate.reportScroll("dock-scroll:e:12#bbbb", owner: owner, reviewed: false)
     gate.reset(keeping: "e:1")
     #expect(gate.hasUnscrolledOverflow)
 
-    gate.reportScroll("dock-scroll:e:1#aaaa", reviewed: true)
+    gate.reportScroll("dock-scroll:e:1#aaaa", owner: owner, reviewed: true)
     #expect(!gate.hasUnscrolledOverflow)
 
     // 2. Same request ID updating in place to equal or shorter overflowing content must change

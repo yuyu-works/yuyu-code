@@ -383,6 +383,11 @@ export function canonicalizeCompanyServerOrigin(raw: string): CanonicalOriginRes
   return parsed;
 }
 
+/** The origin of an HTTPS address the way a saved server has it, or '' for anything else. Official ones count too. */
+export function canonicalHttpsOrigin(raw: string): string {
+  return isValidHttpsOriginInternal(raw)?.origin ?? '';
+}
+
 /**
  * Parses either a plain HTTPS URL, a pasted JSON company server config payload, or a
  * `yuyu://server?url=...` link into origin + display hint.
