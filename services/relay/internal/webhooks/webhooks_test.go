@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -77,6 +78,23 @@ func writeJSONFrame(t *testing.T, ctx context.Context, conn *websocket.Conn, v a
 	}
 	if err := conn.Write(ctx, websocket.MessageText, b); err != nil {
 		t.Fatalf("write ws: %v", err)
+	}
+}
+
+func TestWebhookSignatureHeadersSurviveHeaderLimit(t *testing.T) {
+	headers := make(http.Header)
+	for i := 0; i < MaxHeaders; i++ {
+		headers.Set(fmt.Sprintf("X-Extra-%d", i), "extra")
+	}
+	for _, prefix := range []string{"X-Yuyu-", "X-Kettu-"} {
+		headers.Set(prefix+"Timestamp", "1800000000")
+		headers.Set(prefix+"Signature", "sha256=test")
+	}
+	got := pickWebhookHeaders(headers)
+	for _, prefix := range []string{"x-yuyu-", "x-kettu-"} {
+		if got[prefix+"timestamp"] != "1800000000" || got[prefix+"signature"] != "sha256=test" {
+			t.Errorf("lost %s signature headers at the header limit", prefix)
+		}
 	}
 }
 
