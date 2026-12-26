@@ -4,7 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isForeignShareUri, sharedDraftState, ShareIntake } from '../main/ets/index.ts';
+import * as kit from '../main/ets/index.ts';
+import { load, open } from './ets-page.mjs';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
+import { personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+
+const { isForeignShareUri, sharedDraftState, ShareIntake } = kit;
 
 const loading = (seq) => ({ seq, loading: true, payload: null });
 const ready = (seq, ...names) => ({
@@ -118,4 +124,464 @@ test("an app cannot share this app's own files", () => {
   ]) {
     assert.equal(isForeignShareUri(uri, own), false, uri);
   }
+});
+
+test('saved shares survive closing, replacement and late copies, even during a handoff', () => {
+  const { intake, seen } = sheet();
+  const saved = (seq) => ({ ...ready(seq, seq + '.png'), owner: 'one' });
+  intake.arrived(saved(1));
+  intake.setBusy(true);
+  intake.arrived(saved(3));
+  intake.arrived(saved(2));
+  assert.equal(intake.close('paused'), false);
+  intake.close('editing');
+  intake.setBusy(false);
+  assert.equal(seen.view.payload.id, 'share-3');
+  intake.arrived(saved(2));
+  assert.equal(seen.view.payload.id, 'share-3');
+  intake.close('paused');
+  assert.deepEqual(seen.removed, []);
+  assert.equal(seen.view.open, false);
+});
+
+const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 'new-session',
+  ...load('theme/HomeNewSessionStrings.ets') };
+const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
+const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
+const tick = () => new Promise(setImmediate);
+const photo = { uri: 'file:///staged/a.jpg', title: 'a.jpg' };
+
+function computers(records = [photo], disk = new Map()) {
+  const lock = { isLocked: false, lockCount: 0 };
+  const payload = kit.normalizeIncomingShareRecords('share-one', 1, records);
+  const record = { owner: 'first', payload, note: '', newSession: true, hostId: '', projectPath: '' };
+  const state = { record, owner: 'first', lock, routes: [], writes: [], projects: [{ name: 'Same', path: '/p' }] };
+  const app = openApp(disk, {
+    securityLock: lock, shareOwner: () => state.owner,
+    pendingShares: () => !state.removed && state.owner === record.owner ? [state.record] : [],
+    removePendingShare: (id) => { state.removed = id; return true; },
+  });
+  const { store } = app;
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+  store.connections.set('h2', { carriesBytes: true });
+  const first = store.clients.get('h1');
+  for (const id of ['h1', 'h2']) {
+    store.clients.set(id, {
+      wire: first.wire,
+      async call(req, bytes, guard, mode) {
+        if (req.method === 'projects.list') return { projects: state.projects };
+        if (req.method === 'attachments.held') return { heldAttachments: req.params.ids };
+        if (guard && !guard()) throw new Error('stale');
+        state.writes.push([id, req.method, req.params, mode]);
+        if (req.method === 'sessions.create') return state.create ? state.create() : { summary: { id: 'created' } };
+        if (req.method === 'attachments.add') await state.upload?.(guard);
+        return first.call(req, bytes);
+      },
+    });
+  }
+  Object.assign(store, {
+    availableAgents: async () => [{ id: 'pi' }], refreshWorkflows() {}, refreshHostModelProviders() {},
+    refreshAgentOptions() {}, refreshPluginRefs() {}, projectWorkflow: () => 'wrong',
+    resolveProviderForStart() {},
+  });
+  const sheet = open(SystemShareSheet, {
+    store, palette: {}, lang: 'en', payload, saved: () => state.record,
+    save: (next) => { state.record = next; return true; },
+    onNewSession: (...args) => state.routes.push(args),
+  });
+  const editor = () => open(NewSessionPage, {
+    store, hosts: store.hosts, strings: { language: 'en' },
+    shareId: record.payload.id, initialHostId: state.record.hostId, initialProjectPath: state.record.projectPath,
+    loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {},
+    onResumeShare: (...args) => { state.reselect = args; },
+    hasNoModelSources: () => false, effectiveConfig: () => [], providerArgForStart() {},
+    defaultAgentIdFor: () => 'pi', onCreated: (id) => { state.created = id; },
+  });
+  return Object.assign(state, { store, sheet, disk, editor });
+}
+
+async function choose(app, hostId = 'h2') {
+  await app.sheet.loadProjects(hostId);
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+}
+
+test('a late project list cannot redirect a photo, and only Send creates a session', async () => {
+  const disk = new Map([['new-session', { text: 'keep me', held: [], options: { workflowId: 'old' } }]]);
+  const app = computers([photo], disk);
+  const { sheet, store } = app;
+  const list = store.listProjects.bind(store);
+  const late = Promise.withResolvers();
+  store.listProjects = (id) => id === 'h1' ? late.promise : list(id);
+  const waiting = sheet.loadProjects('h1');
+  await sheet.loadProjects('h2');
+  sheet.pickProject('/p');
+  late.resolve([{ name: 'Same', path: '/old' }]);
+  await waiting;
+  assert.equal(sheet.canSaveDraft(), true);
+  assert.deepEqual(app.writes, []);
+  await sheet.submitSaveDraft();
+  assert.deepEqual(app.routes, [['h2', '/p', 'share-one']]);
+  assert.deepEqual(app.writes.map(([id, method]) => [id, method]), [['h2', 'attachments.add']]);
+  const page = app.editor();
+  await tick();
+  assert.equal(page.prompt, '');
+  assert.equal(page.modeTab, 'session');
+  assert.equal(page.tiles().length, 1);
+  store.setDraft(page.draftId(), 'edited');
+  page.aboutToDisappear();
+  await tick();
+  const again = computers([photo], disk);
+  await choose(again);
+  const reopened = again.editor();
+  await tick();
+  assert.equal(reopened.prompt, 'edited');
+  assert.deepEqual(again.writes, []);
+  await Promise.all([reopened.start(), reopened.start()]);
+  assert.equal(again.created, 'h2/created');
+  assert.equal(again.removed, 'share-one');
+  assert.deepEqual(again.writes.map(([id, method, req]) => [id, method, req.projectPath]), [['h2', 'sessions.create', '/p']]);
+  assert.equal(again.writes[0][2].prompt.length, 2);
+  assert.equal(disk.get('new-session').text, 'keep me');
+  assert.deepEqual(store.offlineBotShares, []);
+});
+
+test('a shared draft stays in session mode when a remembered workflow loads', async () => {
+  const app = computers([{ content: 'hello' }]);
+  app.store.workflowsLoadedByHost = { h2: true };
+  app.store.workflowsErrorByHost = {};
+  app.store.workflowFor = () => ({ id: 'wrong', approval: 'approved', problems: [], workflow: {} });
+  await choose(app);
+  const page = app.editor();
+  await tick();
+  assert.equal(page.modeTab, 'session');
+  app.store.workflowOwner = () => 'refreshed';
+  page.workflowListChanged();
+  assert.equal(page.modeTab, 'session');
+  await page.start();
+  assert.deepEqual(app.writes.map(([, method]) => method), ['sessions.create']);
+});
+
+async function sendingShare() {
+  const app = computers([photo, { content: 'first' }]);
+  await choose(app);
+  const page = app.editor();
+  await tick();
+  const reply = Promise.withResolvers();
+  app.create = () => reply.promise;
+  const sent = page.start();
+  assert.equal(app.writes.at(-1)[1], 'sessions.create');
+  return { app, page, sent, reply };
+}
+
+test('only the shared draft opts its imports, extra files and creation out of replay', async () => {
+  const app = computers([photo]);
+  await choose(app);
+  const page = app.editor();
+  await tick();
+  await page.shareBox.add({ key: 'extra', name: 'extra.png' },
+    async () => ({ mimeType: 'image/png', bytes: Uint8Array.of(1), thumb: null }));
+  await page.start();
+  await app.store.createSession('h2', 'pi', '/p');
+  assert.deepEqual(app.writes.map(([, method, , mode]) => [method, mode]), [
+    ['attachments.add', 'noReplay'], ['attachments.add', 'noReplay'],
+    ['sessions.create', 'noReplay'], ['sessions.create', undefined],
+  ]);
+});
+
+test('a lost share receipt keeps the draft and warns on reopen, an unsent one can retry', async () => {
+  for (const reason of ['Request cancelled', 'host_restarted', 'offline']) {
+    const { app, page, sent, reply } = await sendingShare();
+    reply.reject(new Error(reason));
+    await sent;
+    const uncertain = reason !== 'offline';
+    assert.equal(page.failed, !uncertain);
+    assert.equal(page.shareUnconfirmed, uncertain);
+    assert.equal(app.removed, undefined);
+    assert.equal(app.disk.get(page.draftId()).text, 'first');
+    assert.equal(app.writes.filter(([, method]) => method === 'sessions.create').length, 1);
+    page.aboutToDisappear();
+    const restart = computers([photo, { content: 'first' }], app.disk);
+    await choose(restart);
+    const reopened = restart.editor();
+    await tick();
+    assert.equal(reopened.shareUnconfirmed, uncertain);
+    assert.deepEqual(restart.writes, []);
+    if (!uncertain) {
+      await reopened.start();
+      assert.equal(restart.created, 'h2/created');
+    }
+  }
+});
+
+test('an unconfirmed share upload keeps the original and does not open the editor', async () => {
+  const app = computers();
+  app.upload = () => { throw new Error('Request cancelled'); };
+  await choose(app);
+  assert.equal(app.sheet.submitError, personalAgentCopy('en').shareUploadUnconfirmed);
+  assert.equal(app.removed, undefined);
+  assert.deepEqual(app.routes, []);
+  assert.equal(app.writes.length, 1);
+});
+
+test('a late share receipt preserves edits made after reopening the draft', async () => {
+  const { app, page, sent, reply } = await sendingShare();
+  page.aboutToDisappear();
+  const sheet = open(SystemShareSheet, {
+    store: app.store, palette: {}, lang: 'en', payload: app.record.payload,
+    saved: () => app.record, save: (next) => { app.record = next; return true; },
+    onNewSession: (...args) => app.routes.push(args),
+  });
+  await tick();
+  await sheet.submitSaveDraft();
+  assert.equal(app.routes.length, 2);
+  const reopened = app.editor();
+  await tick();
+  const key = reopened.draftId();
+  app.store.setDraft(key, 'edited after sending');
+  app.store.flushDraft(key);
+  await tick();
+  reply.resolve({ summary: { id: 'created' } });
+  await sent;
+  assert.equal(app.created, undefined);
+  assert.equal(app.removed, undefined);
+  assert.equal(app.disk.get(key).text, 'edited after sending');
+  assert.equal(app.disk.get(key).attachments.length, 1);
+  assert.ok(reopened.shareCurrent());
+});
+
+test('a locked share receipt clears the sent version and waits to navigate until unlock', async () => {
+  for (const leave of [false, true]) {
+    const { app, page, sent, reply } = await sendingShare();
+    const { Index } = load('pages/Index.ets', {
+      ...kit, securityLock: app.lock, shareOwner: () => app.owner,
+      pendingShares: () => app.removed ? [] : [app.record],
+      emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: true }),
+    });
+    const route = { kind: 'create', id: 1, shareId: page.shareId };
+    const opened = [];
+    const home = Object.assign(new Index.struct(), {
+      navStack: [route], inboxOwner: app.owner, isGated: () => false,
+      openSessionInStack: (id) => opened.push(id),
+    });
+    page.onCreated = (id) => home.sessionCreated(route, id);
+    app.lock.isLocked = true;
+    app.lock.lockCount++;
+    reply.resolve({ summary: { id: 'created' } });
+    await sent;
+    assert.equal(app.removed, page.shareId);
+    assert.equal(app.disk.has(page.draftId()), false);
+    assert.deepEqual(opened, []);
+    if (leave) home.navStack = [{ id: 2, kind: 'settings' }];
+    home.security.locked = app.lock.isLocked = false;
+    home.consumeSystemShare();
+    home.consumeSystemShare();
+    await page.start();
+    assert.deepEqual(opened, leave ? [] : ['h2/created']);
+    assert.equal(app.writes.filter(([, method]) => method === 'sessions.create').length, 1);
+  }
+});
+
+test('a lock, account change or disconnect during upload keeps the original and cannot open a draft', async () => {
+  for (const stop of ['account', 'lock', 'disconnect']) {
+    const app = computers([photo, { uri: 'file:///staged/b.jpg' }]);
+    let count = 0;
+    app.upload = (guard) => {
+      if (++count !== 2) return;
+      if (stop === 'account') app.owner = 'second';
+      if (stop === 'lock') { app.lock.isLocked = true; app.lock.lockCount++; }
+      if (stop === 'disconnect') app.store.hosts[1].signal = 'offline';
+      app.guarded = !guard();
+      if (stop === 'disconnect') throw new Error('offline');
+    };
+    await choose(app);
+    assert.equal(count, 2);
+    assert.equal(app.guarded, true);
+    assert.deepEqual(app.routes, []);
+    assert.equal(app.disk.size, 0);
+    assert.equal(app.removed, undefined);
+    assert.deepEqual(app.store.offlineBotShares, []);
+  }
+});
+
+test('empty, missing, unavailable or failed project lists do not fall back, and text needs no upload', async () => {
+  const app = computers([{ content: 'hello' }]);
+  const { store, sheet } = app;
+  const list = store.listProjects.bind(store);
+  store.connections.get('h2').carriesBytes = false;
+  app.projects = [{ missing: true, path: '/p' }, { archivedAt: 1, path: '/old' }];
+  await sheet.loadProjects('h2');
+  assert.equal(sheet.canSaveDraft(), false);
+  assert.equal(sheet.projectStatus, 'empty');
+  store.listProjects = async () => { throw new Error('denied'); };
+  await sheet.loadProjects('h2');
+  assert.equal(sheet.projectStatus, 'error');
+  store.hosts[1].signal = 'offline';
+  await sheet.loadProjects('h2');
+  assert.equal(sheet.projectStatus, 'offline');
+  store.listProjects = list;
+  store.hosts[1].signal = 'connected';
+  app.projects = [{ path: '/p', name: 'Same' }];
+  await choose(app);
+  assert.equal(app.routes.length, 1);
+  app.projects = [{ path: '/different', name: 'Same' }];
+  const page = app.editor();
+  await tick();
+  await page.start();
+  assert.ok(app.reselect);
+  assert.deepEqual(app.writes, []);
+  const old = computers();
+  old.store.connections.get('h2').carriesBytes = false;
+  await choose(old);
+  assert.equal(old.sheet.draftState(), 'unsupported');
+  assert.deepEqual(old.writes, []);
+});
+
+test('moving the edited share rechecks the host, uploads only retained originals and never sends', async () => {
+  const app = computers([photo, { uri: 'file:///staged/b.jpg', title: 'b.jpg' }]);
+  await choose(app, 'h1');
+  const page = app.editor();
+  await tick();
+  const key = page.draftId();
+  app.store.setDraft(key, 'bring the edit');
+  app.store.removeAttachment(key, page.tiles()[0].key);
+  await page.chooseHost('h2', true);
+  assert.deepEqual(app.reselect, ['share-one', 'h2', '']);
+  page.aboutToDisappear();
+  await tick();
+  await app.sheet.loadProjects('h2');
+  assert.equal(app.sheet.canSaveDraft(), false);
+  assert.equal(app.writes.filter((w) => w[0] === 'h2').length, 0);
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+  const moved = app.disk.get(key);
+  assert.equal(moved.text, 'bring the edit');
+  assert.equal(moved.attachmentHost, 'h2');
+  assert.deepEqual(moved.attachments.map((r) => [r.id, r.name]), [['up-3', 'b.jpg']]);
+  assert.deepEqual(app.writes.filter((w) => w[0] === 'h2').map((w) => w[1]), ['attachments.add']);
+});
+
+test('a failed draft write can retry without uploading the same share again', async () => {
+  const app = computers([photo, { content: 'keep' }]);
+  app.sheet.noteText = 'note';
+  const storage = app.store.draftStorage;
+  const write = storage.write.bind(storage);
+  storage.write = async () => { throw new Error('full'); };
+  await choose(app);
+  assert.deepEqual(app.routes, []);
+  assert.equal(app.sheet.submitError, personalAgentCopy('en').shareNotStored);
+  storage.write = write;
+  await app.sheet.submitSaveDraft();
+  assert.equal(app.routes.length, 1);
+  assert.equal(app.disk.get(app.store.newDraftKey('share-one')).text, 'note\n\nkeep');
+  assert.equal(app.writes.length, 1);
+  assert.equal(app.removed, undefined);
+});
+
+test('an unavailable or replaced target cannot upload, and an empty share cannot continue', async () => {
+  const app = computers();
+  const { sheet } = app;
+  await sheet.loadProjects('h2');
+  sheet.pickProject('/p');
+  app.projects = [];
+  await sheet.submitSaveDraft();
+  assert.equal(sheet.canSaveDraft(), false);
+  assert.deepEqual(app.writes, []);
+  sheet.payload = null;
+  sheet.onPayloadChanged();
+  assert.equal(sheet.canSaveDraft(), false);
+  assert.equal(kit.normalizeIncomingShareRecords('none', 1, []), null);
+});
+
+test('only the sign-in notice may open without an owner and it waits for unlock', () => {
+  let owner = '';
+  const securityLock = { isLocked: true };
+  const { Index } = load('pages/Index.ets', {
+    ...kit, securityLock, shareOwner: () => owner, pendingShares: () => [],
+    emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: true }),
+    backSteps: { notifyCover() {} },
+  });
+  const page = Object.assign(new Index.struct(), { isGated: () => false });
+  const notice = { seq: 2, owner, payload: null, error: 'login', loading: false };
+  page.pendingSystemShare = JSON.stringify(notice);
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+  page.security.locked = securityLock.isLocked = false;
+  page.consumeSystemShare();
+  assert.deepEqual(page.shareView, { open: true, loading: false, error: 'login', payload: null });
+  owner = 'one';
+  page.consumeSystemShare();
+  assert.equal(page.shareView.error, 'login');
+  page.closeShare('cancelled', '');
+  owner = '';
+  page.pendingSystemShare = JSON.stringify({ ...notice, seq: 3, payload: { id: 'private' } });
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+});
+
+test('locked and gated arrivals wait, and a different account cannot resume the sheet or its editor', () => {
+  const saved = { payload: kit.normalizeIncomingShareRecords('share-locked', 1, [{ content: 'private' }]), owner: 'one' };
+  let seq = 1;
+  let owner = 'one';
+  let gated = true;
+  const securityLock = { isLocked: true };
+  const { Index } = load('pages/Index.ets', {
+    ...kit, securityLock, shareOwner: () => owner, nextShareSequence: () => ++seq,
+    pendingShares: () => owner === saved.owner ? [saved] : [],
+    emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: true }),
+    backSteps: { notifyCover() {} },
+  });
+  const page = Object.assign(new Index.struct(), { isGated: () => gated,
+    pendingSystemShare: JSON.stringify({ seq, owner, payload: saved.payload, loading: false }) });
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+  page.security.locked = securityLock.isLocked = false;
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+  gated = false;
+  page.consumeSystemShare();
+  assert.equal(page.shareView.payload.id, 'share-locked');
+  page.closeShare('paused', 'share-locked');
+  page.consumeSystemShare();
+  assert.equal(page.shareView.open, false);
+  page.resumeShare('share-locked');
+  assert.equal(page.shareView.open, true);
+  page.navStack = [{ kind: 'create', shareId: 'share-locked' }, { kind: 'settings' }];
+  page.security.locked = securityLock.isLocked = true;
+  owner = 'two';
+  page.consumeSystemShare();
+  page.security.locked = securityLock.isLocked = false;
+  page.consumeSystemShare();
+  page.resumeShare('share-locked');
+  assert.deepEqual(page.navStack, [{ kind: 'settings' }]);
+  assert.equal(page.shareView.open, false);
+  assert.deepEqual(page.shareInbox, []);
+});
+
+test('a share must not consume a different payload or silently lose a file on retry', async () => {
+  const app = computers([photo]);
+  app.sheet.payload = { ...app.record.payload, fileItems: [{ ...photo, uri: 'file://another/item', kind: 'image' }] };
+  await choose(app);
+  assert.deepEqual(app.writes, []);
+  assert.deepEqual(app.routes, []);
+  app.sheet.payload = app.record.payload;
+  await choose(app);
+  assert.equal(app.writes.length, 1);
+  assert.equal(app.routes.length, 1);
+});
+
+test('a late attachment picker cannot upload into a share from a different account', async () => {
+  const app = computers();
+  await choose(app);
+  const key = app.store.newDraftKey('share-one');
+  const box = app.store.attachmentDrafts.get(key);
+  let active;
+  app.store.pickDraftFiles = async (draft, _source, _context, _lang, current) => {
+    assert.equal(draft, box);
+    app.owner = 'second';
+    active = current();
+  };
+  await app.store.pickFiles(key, 'h2', 'photos', {}, 'en');
+  assert.equal(active, false);
+  assert.equal(app.writes.length, 1);
 });

@@ -13,6 +13,7 @@ type SendRequest = (
   upload?: Uint8Array,
   onRawResponse?: (bytes: Uint8Array) => void,
   canSend?: () => boolean,
+  mode?: 'noReplay',
 ) => Promise<void>;
 
 const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
@@ -153,10 +154,11 @@ export class HostSessions {
     if (this.probeId !== undefined) this.cancelRequest(this.probeId);
   }
 
-  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
-    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend);
+  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean,
+    mode?: 'noReplay'): Promise<LiveSessionUpdate> {
+    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode);
     return this.pictures.following(request, upload,
-      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend));
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode));
   }
 
   /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
@@ -204,20 +206,21 @@ export class HostSessions {
     };
   }
 
-  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean): Promise<LiveSessionUpdate> {
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: () => boolean,
+    mode?: 'noReplay'): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
-    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend);
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode);
     if (isSlowWatchedMethod(request.method)) {
       const finishSlow = this.slowMonitor.begin();
       return this.rawCall(request, upload, (): void => {
         finishSlow();
         if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
-      }, canSend);
+      }, canSend, mode);
     }
     if (isReadAheadYieldMethod(request.method)) {
-      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend);
+      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode);
     }
-    return this.rawCall(request, upload, undefined, canSend);
+    return this.rawCall(request, upload, undefined, canSend, mode);
   }
 
   private rawCall(
@@ -225,6 +228,7 @@ export class HostSessions {
     upload?: Uint8Array,
     onSettled?: () => void,
     current?: () => boolean,
+    mode?: 'noReplay',
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
@@ -242,7 +246,8 @@ export class HostSessions {
       const canSend = needsUnlock
         ? (): boolean => !this.isAppLocked() && (current === undefined || current())
         : current;
-      void this.send(JSON.stringify(request), upload, undefined, canSend).catch((error: Error) => this.fail(request.id, error));
+      void this.send(JSON.stringify(request), upload, undefined, canSend, mode)
+        .catch((error: Error) => this.fail(request.id, error));
     });
   }
 

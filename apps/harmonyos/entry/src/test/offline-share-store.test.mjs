@@ -5,6 +5,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
+
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 
 const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/OfflineShareStore.ets', import.meta.url), 'utf8'))
@@ -53,4 +59,194 @@ test('a shared file is copied to its end, and a part of it never passes for the 
   // Some apps share files whose size the system cannot tell.
   assert.deepEqual(await stage(0, 'quo', 'te'), { staged: whole, copies: ['quote'] });
   assert.deepEqual(await stage(9, 'quo', 'te'), { staged: null, copies: [] });
+});
+
+function inbox(t) {
+  const filesDir = fs.mkdtempSync(join(tmpdir(), 'yuyu-share-'));
+  t.after(() => fs.rmSync(filesDir, { recursive: true, force: true }));
+  const accountSession = { state: { status: 'signedOut' } };
+  let scope = 'official';
+  const deps = {
+    ...kit, accountSession, currentHostStorageScope: () => scope,
+    util: { generateRandomUUID: randomUUID },
+    preferences: { getPreferencesSync: () => ({ getSync: () => '' }) },
+    fileUri: {
+      getUriFromPath: (path) => pathToFileURL(path).href,
+      FileUri: class { constructor(uri) { this.path = fileURLToPath(uri); } },
+    },
+    fileIo: {
+      ...fs, OpenMode: { READ_ONLY: 0, READ_WRITE: 2, CREATE: 64, TRUNC: 512 },
+      accessSync: fs.existsSync, listFileSync: fs.readdirSync,
+      readTextSync: (path) => {
+        try { return fs.readFileSync(path, 'utf8'); }
+        catch (error) { if (error.code === 'ENOENT') error.code = 13900002; throw error; }
+      },
+      writeSync: (fd, bytes) => fs.writeSync(fd, new Uint8Array(bytes)),
+      openSync: (path) => ({ fd: fs.openSync(path, 'w') }), closeSync: (file) => fs.closeSync(file.fd),
+      unlink: async (path) => fs.unlinkSync(path),
+      open: async (path, flags) => ({ fd: fs.openSync(flags === 0 ? fileURLToPath(path) : path, flags ? 'w' : 'r') }),
+      stat: async (fd) => fs.fstatSync(fd), close: async (file) => fs.closeSync(file.fd),
+      read: async (fd, buffer) => fs.readSync(fd, new Uint8Array(buffer)),
+      write: async (fd, buffer, { length }) => fs.writeSync(fd, new Uint8Array(buffer, 0, length)),
+    },
+  };
+  const restart = () => {
+    const store = new Function(...Object.keys(deps), SOURCE + '\nreturn { initializeOfflineShares, stageSharedFileUri,' +
+      ' shareOwner, pendingShares, savePendingShare, removePendingShare, cleanupStagedShareFiles };')(...Object.values(deps));
+    store.initializeOfflineShares({ filesDir });
+    return store;
+  };
+  deps.stagePath = join(filesDir, 'shared-intake');
+  return { restart, filesDir, accountSession, switchScope: (next) => { scope = next; }, deps };
+}
+
+test('the inbox survives a sweep, belongs to one account and server, and deletes only on discard', async (t) => {
+  const { restart, filesDir, accountSession, switchScope } = inbox(t);
+  const store = restart();
+  const original = join(filesDir, 'a b.txt');
+  fs.writeFileSync(original, 'quote');
+  const file = await store.stageSharedFileUri(pathToFileURL(original).href, 'a b.txt');
+  fs.unlinkSync(original);
+  const payload = kit.normalizeIncomingShareRecords('share-one', 1, [
+    { content: 'Hello' }, { uri: file.stagedUri, content: 'caption', title: 'a b.txt' },
+  ]);
+  const record = { payload, owner: store.shareOwner(), note: '', hostId: '', projectPath: '', newSession: false };
+  assert.equal(store.savePendingShare(record), true);
+  assert.equal(store.savePendingShare({ ...record, note: '改过', hostId: 'h2', projectPath: '/p', newSession: true }), true);
+  const second = restart();
+  assert.equal(fs.readFileSync(new URL(file.stagedUri), 'utf8'), 'quote');
+  const [restored] = second.pendingShares();
+  assert.deepEqual([restored.note, restored.hostId, restored.projectPath, restored.payload.combinedText],
+    ['改过', 'h2', '/p', 'Hello\n\ncaption']);
+  switchScope('company');
+  assert.deepEqual(second.pendingShares(), []);
+  switchScope('official');
+  accountSession.state = { status: 'loading' };
+  assert.equal(second.shareOwner(), '');
+  assert.equal(second.savePendingShare({ ...record, owner: '', payload: kit.normalizeIncomingShareRecords('share-unknown', 1, [{ content: 'private' }]) }), false);
+  accountSession.state = { status: 'signedIn', reading: { account: { id: 'new' } } };
+  assert.deepEqual(restart().pendingShares(), []);
+  accountSession.state = { status: 'signedOut' };
+  assert.equal(second.removePendingShare('share-one', true), true);
+  assert.equal(fs.existsSync(new URL(file.stagedUri)), false);
+  assert.deepEqual(restart().pendingShares(), []);
+});
+
+test('startup removes ownerless shares and their copies only after saving the remaining inbox', (t) => {
+  const { restart, filesDir, deps } = inbox(t);
+  const store = restart();
+  const path = join(filesDir, 'shared-inbox.json');
+  const record = (name, owner) => {
+    const file = join(deps.stagePath, '123456789abc-' + name + '.txt');
+    fs.writeFileSync(file, name);
+    const payload = kit.normalizeIncomingShareRecords('share-' + name, 1, [{ uri: pathToFileURL(file).href }]);
+    return { owner, payload, note: '', newSession: false, hostId: '', projectPath: '' };
+  };
+  const keep = record('mine', store.shareOwner());
+  const other = record('other', 'another');
+  const unknown = record('unknown', '');
+  const old = JSON.stringify([keep, unknown, other]);
+  fs.writeFileSync(path, old);
+  deps.fileIo.renameSync = () => { throw new Error('full'); };
+  restart();
+  assert.equal(fs.readFileSync(path, 'utf8'), old);
+  assert.equal(fs.readdirSync(deps.stagePath).length, 3);
+  deps.fileIo.renameSync = fs.renameSync;
+  assert.deepEqual(restart().pendingShares().map((item) => item.payload.id), ['share-mine']);
+  assert.equal(fs.readFileSync(path, 'utf8'), JSON.stringify([keep, other]));
+  assert.deepEqual(fs.readdirSync(deps.stagePath).sort(), ['123456789abc-mine.txt', '123456789abc-other.txt']);
+});
+
+test('unreadable share metadata prevents sweeping or overwriting copies', (t) => {
+  const { restart, filesDir, deps } = inbox(t);
+  restart();
+  const path = join(filesDir, 'shared-intake', 'keep.jpg');
+  fs.writeFileSync(path, 'photo');
+  deps.fileIo.readTextSync = () => '{';
+  const store = restart();
+  assert.equal(fs.readFileSync(path, 'utf8'), 'photo');
+  assert.equal(store.savePendingShare({ owner: '', payload: { id: 'other', fileItems: [] } }), false);
+});
+
+function shareReceiver(t, afterCopy = () => {}) {
+  const { restart, deps, accountSession, filesDir } = inbox(t);
+  const store = restart();
+  const source = readFileSync(new URL('../main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8');
+  const code = stripTypeScriptTypes('class Ability { shareSeq = 0;\n' + source.slice(source.indexOf('  private isOtherAppsFile(')));
+  const events = [];
+  const opened = [];
+  const scope = {
+    ...deps, ...store, canIUse: () => true, PENDING_SYSTEM_SHARE_KEY: 'share', nextShareSequence: () => events.length + 1,
+    systemShare: { getSharedData: async (want) => ({ getRecords: () => want.records ?? [] }) },
+    AppStorage: { setOrCreate: (_, raw) => events.push(JSON.parse(raw)) },
+    stageSharedFileUri: async (uri, name) => {
+      opened.push(uri);
+      if (uri.endsWith('denied')) return null;
+      const sizeBytes = kit.SHARED_ATTACHMENT_MAX_BYTES + Number(uri.endsWith('large'));
+      if (sizeBytes <= kit.SHARED_ATTACHMENT_MAX_BYTES) {
+        fs.writeFileSync(join(deps.stagePath, '123456789abc-' + name), 'copy');
+        afterCopy(accountSession);
+      }
+      return { sizeBytes, oversized: sizeBytes > kit.SHARED_ATTACHMENT_MAX_BYTES,
+        stagedUri: 'file://' + deps.stagePath + '/123456789abc-' + name };
+    },
+  };
+  const ability = new Function(...Object.keys(scope), code + '\nreturn new Ability()')(...Object.values(scope));
+  ability.context = { abilityInfo: { bundleName: 'own.app' } };
+  const capture = async (want) => { await ability.captureSystemShare(want); return events.at(-1).payload; };
+  return { capture, opened, events, accountSession, deps, filesDir };
+}
+
+test('unknown account rejects a share before reading it or removes copies if ownership becomes unknown', async (t) => {
+  const { capture, opened, events, accountSession, deps, filesDir } = shareReceiver(t, (session) => {
+    session.state = { status: 'loading' };
+  });
+  const want = { uri: 'file://other/quote.pdf', parameters: { text: 'private' } };
+  accountSession.state = { status: 'signingIn' };
+  assert.equal(await capture(want), null);
+  assert.deepEqual(opened, []);
+  assert.equal(events.at(-1).error, 'login');
+  accountSession.state = { status: 'signedIn', reading: { account: { id: 'one' } } };
+  assert.equal(await capture(want), null);
+  assert.deepEqual(opened, [want.uri]);
+  assert.equal(events.at(-1).error, 'login');
+  assert.doesNotMatch(JSON.stringify(events), /private|quote/);
+  assert.deepEqual(fs.readdirSync(deps.stagePath), []);
+  assert.equal(fs.existsSync(join(filesDir, 'shared-inbox.json')), false);
+});
+
+test('ShareKit and direct Wants keep unique links, captions and only complete private files', async (t) => {
+  const { capture, opened } = shareReceiver(t);
+  const url = 'https://example.org/page';
+  assert.equal((await capture({ uri: url })).combinedText, url);
+  assert.equal(await capture({ uri: '/private/local' }), null);
+  assert.equal(await capture({ uri: 'https:///bad' }), null);
+  assert.equal((await capture({ parameters: { text: 'plain' } })).combinedText, 'plain');
+  const direct = await capture({ uri: 'file://other/quote.pdf', type: 'application/pdf', parameters: { text: 'note' } });
+  assert.deepEqual([direct.fileItems[0].title, direct.fileItems[0].kind, direct.combinedText], ['quote.pdf', 'file', 'note']);
+  assert.equal(direct.fileItems[0].sizeBytes, 20 * 1024 * 1024);
+  const mixed = await capture({ uri: url, records: [
+    { uri: url, utd: 'general.hyperlink' }, { uri: 'file://other/a.jpg', content: 'caption' },
+    { uri: 'file://other/denied' }, { uri: 'file://other/large' }, { uri: 'file://own.app/secret' },
+    ...Array.from({ length: 20 }, (_, i) => ({ uri: 'file://other/' + i + '.jpg' })),
+  ] });
+  assert.equal(mixed.combinedText, url + '\n\ncaption');
+  assert.deepEqual(mixed.unreadableNames, ['denied', 'secret']);
+  assert.deepEqual(mixed.oversizedNames, ['large']);
+  assert.deepEqual(mixed.droppedNames, ['19.jpg']);
+  assert.equal(mixed.imageCount, 20);
+  assert.equal(mixed.fileItems[0].title, 'a.jpg');
+  assert.ok(!opened.includes('file://own.app/secret') && !JSON.stringify(mixed).includes('file://other/'));
+});
+
+test('even a parseable but incomplete file list prevents a sweep', (t) => {
+  const { restart, filesDir, deps } = inbox(t);
+  restart();
+  const path = join(filesDir, 'shared-intake', '123456789abc-kept.jpg');
+  fs.writeFileSync(path, 'photo');
+  const payload = kit.normalizeIncomingShareRecords('share-one', 1, [{ uri: pathToFileURL(path).href }]);
+  payload.fileItems = [];
+  deps.fileIo.readTextSync = () => JSON.stringify([{ owner: 'a', note: '', newSession: false, projectPath: '', hostId: '', payload }]);
+  restart();
+  assert.equal(fs.readFileSync(path, 'utf8'), 'photo');
 });
