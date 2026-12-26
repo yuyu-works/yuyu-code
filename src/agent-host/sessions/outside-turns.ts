@@ -11,6 +11,7 @@ import type { PermissionScope } from '@shared/routines'
 import type { AgentId, ConfigOption, FromSession, QueuedPrompt } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { raceAbort } from '../race-abort'
 import type { BotTurnRestore, SessionRecord } from '../storage'
 import { nextModeOf, ownModeOf, ownScopeOf } from './bot-levels'
 import type { Live, OutsideTurn, Turn } from './live'
@@ -225,6 +226,10 @@ export class OutsideTurns {
   /** A wake during a steer is published with the new message, or on its own if the steer misses. */
   private readonly resumed = new WeakSet<Turn>()
 
+  /** A thread mode can be in effect before the agent confirms it for the running turn. */
+  private readonly checking = new WeakMap<Turn, AbortController>()
+  private readonly unheld = new WeakSet<Turn>()
+
   constructor(private readonly host: OutsideTurnsHost) {}
 
   deferResume(live: Live, waiting: boolean): boolean {
@@ -270,6 +275,7 @@ export class OutsideTurns {
    * one that only waits keeps that of its helpers, and of messages on their way, until then.
    */
   mayJoin(live: Live, prompt: LevelPrompt): boolean {
+    if (live.turn && (this.checking.has(live.turn) || this.unheld.has(live.turn))) return false
     if (this.waitsForRestore(live)) return false
     const level = this.levelFor(live, prompt)
     const waiting = live.thread.session.waitingBackground === true
@@ -500,7 +506,7 @@ export class OutsideTurns {
       if (live.outsideTurn) {
         // It goes on in the mode the owner was told of.
         if (unheld) live.outsideTurn.unheld = true
-        void this.applyLate(live, live.outsideTurn)
+        void this.applyLate(live)
       }
     } else if (live.outsideTurn) {
       live.outsideTurn.running = true
@@ -597,6 +603,7 @@ export class OutsideTurns {
 
   /** A pending steer did not send the prompt being retried. The usual preflight reapplies its mode. */
   retrying(live: Live): void {
+    if (live.turn) this.finishCheck(live.turn)
     const sent = this.onTheirWay.get(live)
     if (!sent || sent.restoring) return
     this.onTheirWay.delete(live)
@@ -607,8 +614,16 @@ export class OutsideTurns {
     this.beforeDispatch.delete(turn)
   }
 
+  /** A retry reuses the host turn, but the answer belonged to its previous dispatch. */
+  private finishCheck(turn: Turn): void {
+    this.checking.get(turn)?.abort()
+    this.checking.delete(turn)
+    this.unheld.delete(turn)
+  }
+
   /** The turn ended; its level stays while background work it left can still wake the agent. */
   ended(live: Live, turn: Turn): void {
+    this.finishCheck(turn)
     if (this.onTheirWay.get(live)?.restoring) this.onTheirWay.delete(live)
     const prior = this.beforeDispatch.get(turn)
     if (prior) {
@@ -701,7 +716,7 @@ export class OutsideTurns {
   async lower(live: Live): Promise<void> {
     const turn = live.outsideTurn
     if (!turn || !this.lowerLevel(live, turn)) return
-    if (await this.apply(live)) this.goesOnWider(live, turn)
+    await this.applyLate(live)
   }
 
   /** Updates the gate before applying the mode, including when a previous sender returns. */
@@ -726,12 +741,12 @@ export class OutsideTurns {
   }
 
   /** The agent stays in its wider mode for now, so nothing held to the turn's level may join it. */
-  private goesOnWider(live: Live, turn: OutsideTurn): void {
+  private goesOnWider(live: Live, turn: OutsideTurn | null): void {
     if (live.outsideTurn !== turn) return
     this.host.log(`Session ${live.id} goes on above its level until its turn ends.`)
     // One whose prompt is still to go out is held again first, and fails when it cannot be.
-    if (!turn.unheld && live.turn?.promptDispatched !== false) this.host.tellUnheld(live)
-    turn.unheld = true
+    if (!turn?.unheld && live.turn?.promptDispatched !== false) this.host.tellUnheld(live)
+    if (turn) turn.unheld = true
   }
 
   /**
@@ -946,9 +961,44 @@ export class OutsideTurns {
     return !this.goesWider(live, restore)
   }
 
-  /** The agent woke up by itself: its mode follows while it already runs. */
-  private async applyLate(live: Live, turn: OutsideTurn): Promise<void> {
-    if (await this.apply(live)) this.goesOnWider(live, turn)
+  /** Block steers before changing the mode. Check the running turn outside the config queue. */
+  async applyLate(
+    live: Live,
+    change: () => Promise<HostError | null | void> = () => this.apply(live),
+  ): Promise<void> {
+    const { turn, outsideTurn, connection } = live
+    if (!turn?.promptDispatched || turn.ended || !connection?.holdTurn) {
+      if ((await change()) && outsideTurn) this.goesOnWider(live, outsideTurn)
+      return
+    }
+    const check = new AbortController()
+    this.checking.get(turn)?.abort()
+    this.checking.set(turn, check)
+    const current = () =>
+      live.turn === turn &&
+      !turn.ended &&
+      live.outsideTurn === outsideTurn &&
+      this.checking.get(turn) === check
+    try {
+      const refused = await change()
+      if (!current() || !turn.promptDispatched || this.unheld.has(turn)) return
+      if (!refused && live.connection === connection) {
+        const timer = setTimeout(() => check.abort(), 2500)
+        try {
+          const held = connection.holdTurn(live.record.acpSessionId, check.signal)
+          if (await raceAbort(held, check.signal)) return
+        } catch {
+          // A missing answer is not confirmation that the running turn took the mode.
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+      if (!current()) return
+      this.goesOnWider(live, outsideTurn)
+      this.unheld.add(turn)
+    } finally {
+      if (this.checking.get(turn) === check) this.checking.delete(turn)
+    }
   }
 
   private refusal(): HostError {

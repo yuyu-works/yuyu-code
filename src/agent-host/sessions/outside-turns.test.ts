@@ -351,6 +351,7 @@ async function setup(
     sessions,
     inside,
     agent,
+    connection,
     tell,
     hear,
     type,
@@ -1691,6 +1692,162 @@ describe('a stricter mode the agent stays out of', () => {
     (await h.sessions.snapshot(CHAT)).entries.flatMap((entry) =>
       entry.kind === 'notice' ? [entry.titleTemplate?.key] : [],
     )
+
+  describe('checking the running turn', () => {
+    const full = 'agent-full-access'
+    const warning = 'notice.levelAfterTurn.title'
+
+    it('warns once and queues even the same sender until the next read-only turn', async () => {
+      let level: BotGrantLevel = 'full'
+      const h = await setup(full, { agentId: 'codex' }, CODEX_MODES, () => level)
+      Object.assign(h.connection, { holdTurn: async () => false })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      expect(h.modeFor('Start work')).toBe(full)
+      level = 'read'
+      await h.sessions.capBotChat(CHAT)
+      await h.sessions.capBotChat(CHAT)
+      expect(h.agent.mode).toBe('read-only')
+      expect(await noticesOf(h)).toEqual([warning])
+      const { itemId } = await h.hear('Check progress', 'act')
+      await h.sessions.steer(CHAT, itemId!)
+      expect(h.agent.steered).toEqual([])
+      expect(h.agent.prompts).toHaveLength(1)
+      h.finish()
+      await h.reached('Check progress')
+      expect(h.modeFor('Check progress')).toBe('read-only')
+    })
+
+    it('blocks joining while the reviewer changes, then allows it without warning', async () => {
+      let level: BotGrantLevel = 'commands'
+      const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)
+      let answer!: (held: boolean) => void
+      const pending = new Promise<boolean>((resolve) => (answer = resolve))
+      const holdTurn = vi.fn(() => pending)
+      Object.assign(h.connection, { holdTurn })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      expect(h.modeFor('Start work')).toBe('agent')
+      level = 'write'
+      const lowered = h.sessions.capBotChat(CHAT)
+      await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledWith(ACP, expect.any(AbortSignal)))
+      expect(h.agent.mode).toBe('workspace-write')
+      const { itemId } = await h.hear('Also check this', 'act')
+      await h.sessions.steer(CHAT, itemId!)
+      expect(h.agent.steered).toEqual([])
+      answer(true)
+      await lowered
+      expect(await noticesOf(h)).toEqual([])
+      await h.sessions.steer(CHAT, itemId!)
+      expect(h.agent.steered).toHaveLength(1)
+    })
+
+    it('warns if the running turn refuses the new reviewer', async () => {
+      const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES)
+      Object.assign(h.connection, { holdTurn: async () => false })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      await h.sessions.setBotChatLevel(CHAT, 'write')
+      expect(h.agent.mode).toBe('workspace-write')
+      expect(await noticesOf(h)).toEqual([warning])
+    })
+
+    it('saves the level and warns within three seconds if the turn never answers', async () => {
+      const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES)
+      const holdTurn = vi.fn(() => new Promise<boolean>(() => {}))
+      Object.assign(h.connection, { holdTurn })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const lowered = h.sessions.setBotChatLevel(CHAT, 'write')
+        await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledWith(ACP, expect.any(AbortSignal)))
+        await vi.advanceTimersByTimeAsync(3000)
+        await lowered
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(h.agent.mode).toBe('workspace-write')
+      expect(await noticesOf(h)).toEqual([warning])
+      await h.sessions.setConfigOption(CHAT, 'mode', 'read-only')
+      expect(h.agent.mode).toBe('read-only')
+    })
+
+    it.each(['ends', 'retries'])('ignores a late failure after the prompt %s', async (when) => {
+      let level: BotGrantLevel = 'commands'
+      const h = await setup('agent', { agentId: 'codex' }, CODEX_MODES, () => level)
+      let answer!: (held: boolean) => void
+      const holdTurn = vi.fn(() => new Promise<boolean>((resolve) => (answer = resolve)))
+      Object.assign(h.connection, { holdTurn })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      level = 'write'
+      const lowered = h.sessions.capBotChat(CHAT)
+      await vi.waitFor(() => expect(holdTurn).toHaveBeenCalledOnce())
+      if (when === 'ends') {
+        h.finish()
+        await h.idle()
+      } else {
+        h.agent.busy!()
+        await vi.waitFor(() => expect(h.agent.prompts).toHaveLength(2))
+        expect(h.agent.prompts[1]!.mode).toBe('workspace-write')
+      }
+      answer(false)
+      await lowered
+      expect(await noticesOf(h)).toEqual([])
+    })
+
+    it('checks a turn the agent starts on its own for an outside sender', async () => {
+      const h = await setup(full, { agentId: 'codex' }, CODEX_MODES, () => 'read')
+      Object.assign(h.connection, { holdTurn: async () => false })
+      await h.hear('Watch progress', 'act')
+      await h.reached('Watch progress')
+      h.finish()
+      await h.idle()
+      expect(await noticesOf(h)).toEqual([])
+      h.agent.target!.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+      await vi.waitFor(async () => expect(await noticesOf(h)).toEqual([warning]))
+    })
+
+    it('leaves equal and raised levels and the owner’s own choice alone', async () => {
+      let level: BotGrantLevel = 'write'
+      const h = await setup(full, { agentId: 'codex' }, CODEX_MODES, () => level)
+      const holdTurn = vi.fn(async () => false)
+      Object.assign(h.connection, { holdTurn })
+      await h.hear('Start work', 'act')
+      await h.reached('Start work')
+      await h.sessions.capBotChat(CHAT)
+      level = 'full'
+      await h.sessions.capBotChat(CHAT)
+      h.finish()
+      await h.idle()
+      await h.type('My own work')
+      await h.reached('My own work')
+      await h.sessions.setConfigOption(CHAT, 'mode', 'read-only')
+      expect(h.agent.mode).toBe('read-only')
+      expect(holdTurn).not.toHaveBeenCalled()
+      expect(await noticesOf(h)).toEqual([])
+    })
+
+    it('warns in the work session even without an outside turn', async () => {
+      const h = await setup(
+        full,
+        { ...WEBHOOK_WORK, agentId: 'codex', botWorkPermission: { level: 'full' } },
+        CODEX_MODES,
+      )
+      Object.assign(h.connection, { holdTurn: async () => false })
+      await h.type('Start work')
+      await h.reached('Start work')
+      expect(h.inside.live.get(CHAT)!.outsideTurn).toBeNull()
+      expect(await h.sessions.lowerBotWork(CHAT, 'write')).toBe(true)
+      expect(await h.sessions.lowerBotWork(CHAT, 'read')).toBe(true)
+      expect(h.agent.mode).toBe('read-only')
+      expect(await noticesOf(h)).toEqual([warning])
+      const { itemId } = await h.hear('Read this', 'ask')
+      await h.sessions.steer(CHAT, itemId!)
+      expect(h.agent.steered).toEqual([])
+    })
+  })
 
   it.each([
     ['claude-code', 'acceptEdits', ASK, 'refuses'],
