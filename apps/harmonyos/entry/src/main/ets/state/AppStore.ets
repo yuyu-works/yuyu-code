@@ -5568,6 +5568,19 @@ export class AppStore implements BotGrantLabelStore {
     await this.botShareQueue().flush(hostId);
   }
 
+  private async uploadShareAttachment(client: HostSessions, name: string, data: UploadData,
+    current: () => boolean, unconfirmed: string): Promise<AttachmentRecord> {
+    const request = client.wire.addAttachment(name, data.mimeType, data.thumb);
+    try {
+      const result = await client.call(request, data.bytes, current, 'noReplay');
+      if (result.attachment === undefined) throw new HostResponseError('invalid_message');
+      return result.attachment;
+    } catch (error) {
+      if (isUnsentHostRequest(error as Error) || error instanceof HostCallError) throw error as Error;
+      throw new Error(unconfirmed);
+    }
+  }
+
   async uploadSharedFiles(
     hostId: string,
     fileUris: ReadonlyArray<string>,
@@ -5589,15 +5602,17 @@ export class AppStore implements BotGrantLabelStore {
         const prepared = await prepareSharedFile(uri, fileKinds[i] === 'image' ? 'photos' : 'files');
         const name = (fileNames[i] ?? '').length > 0 ? fileNames[i] : attachmentName(uri);
         if (current && !current()) throw new Error('offline');
-        const uploaded = await client.call(
-          client.wire.addAttachment(name, prepared.mimeType, prepared.thumb),
-          prepared.bytes, current,
-        );
+        if (current) {
+          const attachment = await this.uploadShareAttachment(client, name, prepared, current, 'share_upload_unconfirmed');
+          if (!current()) throw new Error('offline');
+          records.push(attachment);
+          continue;
+        }
+        const uploaded = await client.call(client.wire.addAttachment(name, prepared.mimeType, prepared.thumb), prepared.bytes);
         // Sending without it would lose the file and still say that everything was handed over.
         if (uploaded.attachment === undefined) {
           throw new HostResponseError('invalid_message');
         }
-        if (current && !current()) throw new Error('offline');
         records.push(uploaded.attachment);
       }
     } catch (error) {
@@ -5621,6 +5636,10 @@ export class AppStore implements BotGrantLabelStore {
 
   hasSharedDraft(id: string): boolean {
     return !!id && this.loadDraft(this.newDraftKey(id)).sharedFileIds !== undefined;
+  }
+
+  sharedSendUnconfirmed(id: string): boolean {
+    return !!id && this.loadDraft(this.newDraftKey(id)).shareUnconfirmed === true;
   }
 
   sharedSessionState(id: string, hostId: string, count: number): SharedDraftState {
@@ -8900,8 +8919,12 @@ export class AppStore implements BotGrantLabelStore {
       add: async (name: string, data: UploadData): Promise<AttachmentRecord> => {
         const client = this.clientFor(hostId);
         if (current && !current()) throw new Error('stale');
-        const result = await client.call(client.wire.addAttachment(name, data.mimeType, data.thumb), data.bytes, current);
-        if (current && !current()) throw new Error('stale');
+        if (current) {
+          const attachment = await this.uploadShareAttachment(client, name, data, current, this.shareCopy().shareUploadUnconfirmed);
+          if (!current()) throw new Error('stale');
+          return attachment;
+        }
+        const result = await client.call(client.wire.addAttachment(name, data.mimeType, data.thumb), data.bytes);
         if (result.attachment === undefined) throw new Error('Invalid attachment response');
         return result.attachment;
       },
@@ -12005,15 +12028,17 @@ export class AppStore implements BotGrantLabelStore {
     const attachments = box.records();
     const taken = share ? [] : box.take();
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
+    const sameVersion = (): boolean => share !== undefined &&
+      this.shareTarget(shareId, hostId, path ?? '') === share && this.loadDraft(key) === sentDraft;
     try {
       const response = await client.call(client.wire.createSession(agentId, path, options, promptText, preparedId,
-        attachments, undefined, worktree, resolvedProvider, role), undefined, share ? current : undefined);
+        attachments, undefined, worktree, resolvedProvider, role), undefined, share ? current : undefined,
+        share ? 'noReplay' : undefined);
       if (!response.summary) throw new Error('Missing session');
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
       if (share) {
         // A receipt still counts while locked. Only the original owner's sent version can be retired.
-        if (this.shareTarget(shareId, hostId, path ?? '') === share && this.loadDraft(key) === sentDraft &&
-          removePendingShare(shareId, true)) {
+        if (sameVersion() && removePendingShare(shareId, true)) {
           box.releaseTiles(box.take());
           this.discardSharedDraft(shareId);
         }
@@ -12025,7 +12050,14 @@ export class AppStore implements BotGrantLabelStore {
       box.releaseTiles(taken);
       return hostId + '/' + response.summary.id;
     } catch (error) {
-      if (share) throw error as Error;
+      if (share) {
+        if (isUnsentHostRequest(error as Error) || error instanceof HostCallError) throw error as Error;
+        if (sameVersion()) {
+          this.changeDraft(key, { shareUnconfirmed: true });
+          this.flushDraft(key);
+        }
+        throw new Error('share_unconfirmed');
+      }
       if (this.attachmentDrafts.get(key) === box) box.putBack(taken);
       else {
         box.releaseTiles(taken);
@@ -13743,8 +13775,9 @@ export class AppStore implements BotGrantLabelStore {
     const client = new HostSessions(
       id,
       shownHostName(host),
-      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void, canSend?: () => boolean): Promise<void> =>
-        link.send(raw, upload, onRawResponse, canSend),
+      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void,
+        canSend?: () => boolean, mode?: 'noReplay'): Promise<void> =>
+        link.send(raw, upload, onRawResponse, canSend, mode),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
       (slow: boolean): void => this.setHostSlow(id, slow),

@@ -195,6 +195,7 @@ export struct NewSessionPage {
   @State loading: boolean = false;
   @State starting: boolean = false;
   @State failed: boolean = false;
+  @State shareUnconfirmed: boolean = false;
   @State card: ComposerCardKind = 'none';
   @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
 
@@ -231,6 +232,7 @@ export struct NewSessionPage {
     if (this.shareId) {
       if (!this.shareCurrent() || !this.store.hasSharedDraft(this.shareId)) return;
       this.prompt = this.store.draftText(this.draftId());
+      this.shareUnconfirmed = this.store.sharedSendUnconfirmed(this.shareId);
       this.projectPath = this.initialProjectPath;
       this.shareBox = this.store.openDraftBox(this.draftId(), this.initialHostId, this.tilesChanged);
       this.tilesChanged();
@@ -1103,8 +1105,9 @@ export struct NewSessionPage {
       if (this.visible) {
         this.onCreated(id);
       }
-    } catch {
-      this.failed = true;
+    } catch (error) {
+      this.shareUnconfirmed = !!this.shareId && (error as Error).message === 'share_unconfirmed';
+      this.failed = !this.shareUnconfirmed;
     } finally {
       this.starting = false;
     }
@@ -1476,8 +1479,8 @@ export struct NewSessionPage {
               }
             }
 
-            if (this.failed) {
-              Text(this.strings.nsStartFailed)
+            if (this.shareUnconfirmed || this.failed) {
+              Text(this.shareUnconfirmed ? personalAgentCopy(this.lang()).shareSendUnconfirmed : this.strings.nsStartFailed)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontColor(this.palette.dangerStrong)
                 .textAlign(TextAlign.Center)

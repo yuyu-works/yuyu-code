@@ -415,6 +415,7 @@ export struct SystemShareSheet {
         }
         this.submitError = reason === 'storage' ? this.copy().shareNotStored :
           reason === 'project' ? this.copy().shareMissingProject :
+          reason === 'share_upload_unconfirmed' ? this.copy().shareUploadUnconfirmed :
           reason === 'extra' ? this.copy().shareExtraFiles : this.copy().shareImportFailed;
       } finally {
         this.setSubmitting(false, p.id);

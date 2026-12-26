@@ -168,11 +168,11 @@ function computers(records = [photo], disk = new Map()) {
   for (const id of ['h1', 'h2']) {
     store.clients.set(id, {
       wire: first.wire,
-      async call(req, bytes, guard) {
+      async call(req, bytes, guard, mode) {
         if (req.method === 'projects.list') return { projects: state.projects };
         if (req.method === 'attachments.held') return { heldAttachments: req.params.ids };
         if (guard && !guard()) throw new Error('stale');
-        state.writes.push([id, req.method, req.params]);
+        state.writes.push([id, req.method, req.params, mode]);
         if (req.method === 'sessions.create') return state.create ? state.create() : { summary: { id: 'created' } };
         if (req.method === 'attachments.add') await state.upload?.(guard);
         return first.call(req, bytes);
@@ -273,6 +273,56 @@ async function sendingShare() {
   assert.equal(app.writes.at(-1)[1], 'sessions.create');
   return { app, page, sent, reply };
 }
+
+test('only the shared draft opts its imports, extra files and creation out of replay', async () => {
+  const app = computers([photo]);
+  await choose(app);
+  const page = app.editor();
+  await tick();
+  await page.shareBox.add({ key: 'extra', name: 'extra.png' },
+    async () => ({ mimeType: 'image/png', bytes: Uint8Array.of(1), thumb: null }));
+  await page.start();
+  await app.store.createSession('h2', 'pi', '/p');
+  assert.deepEqual(app.writes.map(([, method, , mode]) => [method, mode]), [
+    ['attachments.add', 'noReplay'], ['attachments.add', 'noReplay'],
+    ['sessions.create', 'noReplay'], ['sessions.create', undefined],
+  ]);
+});
+
+test('a lost share receipt keeps the draft and warns on reopen, an unsent one can retry', async () => {
+  for (const reason of ['Request cancelled', 'host_restarted', 'offline']) {
+    const { app, page, sent, reply } = await sendingShare();
+    reply.reject(new Error(reason));
+    await sent;
+    const uncertain = reason !== 'offline';
+    assert.equal(page.failed, !uncertain);
+    assert.equal(page.shareUnconfirmed, uncertain);
+    assert.equal(app.removed, undefined);
+    assert.equal(app.disk.get(page.draftId()).text, 'first');
+    assert.equal(app.writes.filter(([, method]) => method === 'sessions.create').length, 1);
+    page.aboutToDisappear();
+    const restart = computers([photo, { content: 'first' }], app.disk);
+    await choose(restart);
+    const reopened = restart.editor();
+    await tick();
+    assert.equal(reopened.shareUnconfirmed, uncertain);
+    assert.deepEqual(restart.writes, []);
+    if (!uncertain) {
+      await reopened.start();
+      assert.equal(restart.created, 'h2/created');
+    }
+  }
+});
+
+test('an unconfirmed share upload keeps the original and does not open the editor', async () => {
+  const app = computers();
+  app.upload = () => { throw new Error('Request cancelled'); };
+  await choose(app);
+  assert.equal(app.sheet.submitError, personalAgentCopy('en').shareUploadUnconfirmed);
+  assert.equal(app.removed, undefined);
+  assert.deepEqual(app.routes, []);
+  assert.equal(app.writes.length, 1);
+});
 
 test('a late share receipt preserves edits made after reopening the draft', async () => {
   const { app, page, sent, reply } = await sendingShare();

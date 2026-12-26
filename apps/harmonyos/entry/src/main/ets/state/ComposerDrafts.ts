@@ -48,6 +48,8 @@ export interface SessionDraft {
   attachmentHost?: string;
   /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
   sharedFileIds?: string[];
+  /** A shared session may already exist on the computer. */
+  shareUnconfirmed?: boolean;
   refs?: ContentRefItem[];
   options?: DraftOptions;
   /** The send of what is in the box, when no answer came to it. Dropped once the box is empty. */
