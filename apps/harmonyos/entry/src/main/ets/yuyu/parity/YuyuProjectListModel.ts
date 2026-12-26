@@ -32,6 +32,7 @@ export interface ProjectListInput extends ListSource {
 export interface ListRow extends HomeLine {
   id: string;
   kind: 'task' | 'session' | 'batch' | 'chat';
+  activity?: string;
   main?: boolean;
   chatBotId?: string;
   project?: string;
@@ -58,6 +59,10 @@ export function listCan(source: ListSource, method: string): boolean {
   return source.phase === 'ready' && !(source.missing ?? []).includes(method);
 }
 
+export function listArchiveCount(count?: number, missing?: string[]): number {
+  return missing?.includes('sessions.list') || missing?.includes('sessions.archived') ? 0 : count ?? 0;
+}
+
 function inProject(input: ProjectListInput, hostId: string, path: string, scratch?: boolean): boolean {
   return input.hostId === hostId && (input.path === null ? !!scratch || !path : !scratch && path === input.path);
 }
@@ -68,7 +73,7 @@ export function projectPanels(input: ProjectListInput): ProjectPanel[] {
     if (input.home.sessions.some(s => inProject(input, s.hostId, s.projectPath, s.scratch) &&
       !s.archivedAt && s.origin !== 'bot_main' && s.origin !== 'bot_work')) {
       if (listCan(input, 'files.list')) panels.push('files');
-      if (listCan(input, 'git.status')) panels.push('changes');
+      if (listCan(input, 'git.status') && listCan(input, 'git.changes')) panels.push('changes');
     }
     if (input.canUseTerminal && listCan(input, 'terminals.list')) panels.push('terminal');
   }
@@ -94,6 +99,7 @@ function nodeRow(node: HomeNode, home: HomeInput): ListRow {
   const session = node.session;
   return {
     key: node.id, hostId: node.hostId, id: node.task?.id ?? node.id, kind: node.kind, node, session,
+    activity: session ? home.detailBySession?.[session.id] : undefined,
     members: session ? home.swarmBySession?.[session.id] : undefined,
     title: homeNodeTitle(node), updatedAt: node.updatedAt, agentId: session?.agentId ?? node.task?.agents[0] ?? '',
     fresh: homeNodeUnseen(node), failed: node.failed, waiting: node.needsYou ? Math.max(1, node.requests) : 0,
@@ -101,10 +107,49 @@ function nodeRow(node: HomeNode, home: HomeInput): ListRow {
   };
 }
 
-export function workRow(session: SessionSummary): ListRow {
+// HomeTree normally skips Bot roots. Supply a tree-only root for the
+// descendants of an already selected conversation. Keep the original summary
+// for display and routing. No visibility decisions are made on these roots.
+function treeRoot(s: SessionSummary): SessionSummary {
+  return {
+    id: s.id, hostId: s.hostId, hostName: s.hostName, title: s.title, projectName: s.projectName,
+    projectPath: s.projectPath, scratch: s.scratch, agentId: s.agentId, agentName: s.agentName, model: s.model,
+    effort: s.effort, permissionMode: s.permissionMode, phase: s.phase, pendingRequestCount: s.pendingRequestCount,
+    contextPercent: s.contextPercent, updatedAt: s.updatedAt, unread: s.unread,
+  };
+}
+
+export function attachListChildren(rows: ListRow[], home: HomeInput): void {
+  const parents = new Map<string, ListRow>();
+  for (const row of rows) {
+    if (!row.session || row.node || row.chat?.archived) continue;
+    parents.set(row.session.id, row);
+  }
+  if (!parents.size) return;
+  const hidden = new Set<string>(home.dustHiddenSessionIds ?? []);
+  const sessions = home.sessions.concat(home.subSessions ?? []).filter(s =>
+    !!s.parentId && !hidden.has(s.id) && s.archivedAt === undefined);
+  if (!sessions.length && !home.swarmBySession) return;
+  parents.forEach((row: ListRow): void => {
+    if (row.session) sessions.push(treeRoot(row.session));
+  });
+  const tree = buildHomeGroups(sessions, [], [], null);
+  for (const node of tree.needsYou.concat(tree.running, tree.recent)) {
+    const row = parents.get(node.id);
+    if (!row) continue;
+    node.session = row.session;
+    row.node = node;
+    row.members = home.swarmBySession?.[node.id];
+    row.waiting = Math.max(row.waiting, node.requests);
+    if (node.running) row.running = 1;
+  }
+}
+
+export function workRow(session: SessionSummary, home: HomeInput): ListRow {
   return {
     key: session.id, hostId: session.hostId, id: session.id, kind: 'session', title: session.title,
     updatedAt: session.updatedAt, agentId: session.agentId, session, fresh: session.unread,
+    activity: home.detailBySession?.[session.id],
     failed: session.phase === 'error', waiting: Math.max(session.pendingRequestCount, session.phase === 'needs_you' ? 1 : 0),
     running: session.phase === 'running' ? 1 : 0,
   };
@@ -141,7 +186,7 @@ function workRows(input: ProjectListInput, sessions: SessionSummary[], query: st
   for (const session of sessions) {
     const key = JSON.stringify([session.bot?.homeHostId || input.hostId, session.bot?.botId]);
     const bot = bots.get(key);
-    const row = workRow(session);
+    const row = workRow(session, input.home);
     row.dispatchedBy = bot;
     // A search opens the individual match, even if it normally sits inside a batch.
     if (!bot || query.trim()) {
@@ -160,6 +205,7 @@ function workRows(input: ProjectListInput, sessions: SessionSummary[], query: st
       batch.id = bot.id;
       batch.title = bot.name;
       batch.session = undefined;
+      batch.activity = undefined;
       batch.agentId = bot.agentId;
       batch.waiting = batch.waiting > 0 ? 1 : 0;
       batch.failed = false;
@@ -220,8 +266,15 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
     s.archivedAt === undefined && s.bot?.role !== 'main');
   const tasks = (home.tasks ?? []).filter(task => !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
   const tree = buildHomeGroups(sessions, tasks, home.taskSessions ?? [], input.hostId);
-  const nodes = tree.needsYou.concat(tree.running, tree.recent).filter(node =>
-    inProject(input, node.hostId, node.projectPath, node.scratch));
+  // A child of a Bot session would otherwise look like a root because
+  // HomeTree leaves out the parent. Keep it under its own card only.
+  const botRoots = new Set<string>((home.botSessions ?? []).map(s => s.id));
+  const nodes = tree.needsYou.concat(tree.running, tree.recent).filter(node => {
+    const parent = node.session?.parentId;
+    const prefix = node.hostId + '/';
+    if (parent && botRoots.has(parent.startsWith(prefix) ? parent : prefix + parent)) return false;
+    return inProject(input, node.hostId, node.projectPath, node.scratch);
+  });
   const prefs = home.noProjectByHost?.[input.hostId];
   const order = input.path === null ? prefs : home.projectsByHost[input.hostId]?.find(p => p.path === input.path);
   const sort = order?.sessionSort ?? 'activity';
@@ -229,6 +282,7 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
     .map(node => nodeRow(node, home));
   const sent = input.path === null ? [] : projectWork(home, input.hostId, input.path);
   const work = workRows(input, sent, query);
+  attachListChildren(work, home);
   const total = nodes.length + sent.length;
   const shown = rows.filter(row => listMatches(row, query)).concat(work);
   if (work.length && sort === 'activity') shown.sort((a, b) => b.updatedAt - a.updatedAt);

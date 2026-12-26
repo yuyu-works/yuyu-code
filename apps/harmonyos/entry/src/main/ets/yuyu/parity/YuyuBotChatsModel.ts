@@ -2,7 +2,7 @@ import { allBotChats, defaultBotChat, isBotChatDefaultCandidate } from '../../..
 import type { BotChat, BotView, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { HomeInput, HomeTab } from './YuyuHomeModel';
 import { homeWords } from './YuyuHomeText';
-import { listCan, listGroups, listMatches, projectWork, sessionActions, workRow } from './YuyuProjectListModel';
+import { attachListChildren, listCan, listGroups, listMatches, projectWork, sessionActions, workRow } from './YuyuProjectListModel';
 import type { ListAction, ListPhase, ListRow, ListSource, ListView } from './YuyuProjectListModel';
 
 export interface BotChatsInput extends ListSource {
@@ -12,6 +12,8 @@ export interface BotChatsInput extends ListSource {
   workHostId?: string;
   workPath?: string;
   workProject?: string;
+  workArchivedCount?: number;
+  workMissing?: string[];
   sentPhase?: ListPhase;
   archivedPhase?: ListPhase;
 }
@@ -44,6 +46,7 @@ function chatRow(input: BotChatsInput, bot: BotView, chat: BotChat,
     c.channelKey === chat.channel?.channelKey) : undefined;
   return {
     key: chat.id, id: chat.id, kind: 'chat', hostId: input.hostId, session, chatBotId: bot.id, chat, title, main, channel,
+    activity: session ? input.home.detailBySession?.[session.id] : undefined,
     agentId: session?.agentId || bot.agentId, updatedAt: session?.updatedAt ?? chat.updatedAt,
     waiting: chat.archived ? 0 : Math.max(session?.pendingRequestCount ?? 0, session?.phase === 'needs_you' ? 1 : 0),
     running: !chat.archived && session?.phase === 'running' ? 1 : 0, fresh: !!session?.unread,
@@ -61,7 +64,7 @@ function dispatched(input: BotChatsInput, language: string): ListRow[] {
     const ref = session.bot;
     if (session.origin !== 'bot_work' || ref?.botId !== input.botId || (ref.homeHostId || session.hostId) !== input.hostId ||
       session.archivedAt !== undefined || hidden.has(session.id)) continue;
-    const row = workRow(session);
+    const row = workRow(session, input.home);
     if (!scoped) {
       row.project = session.scratch || !session.projectPath ? homeWords(language).noProject :
         session.projectName || session.projectPath;
@@ -75,7 +78,8 @@ export function botChatsView(input: BotChatsInput, requested: HomeTab, query: st
   nowMs: number, language: string): BotChatsView {
   const bot = input.home.bots.find(b => b.id === input.botId && b.hostId === input.hostId);
   const scoped = input.workPath !== undefined;
-  const hasSent = !input.missing?.includes('sessions.list');
+  const missing = scoped && input.workHostId && input.workHostId !== input.hostId ? input.workMissing : input.missing;
+  const hasSent = !missing?.includes('sessions.list');
   const tab = scoped ? 'sent' : requested === 'sent' && !hasSent ? 'chats' : requested;
   const chats = bot ? allBotChats(bot) : [];
   const active = chats.filter(chat => !chat.archived);
@@ -102,6 +106,7 @@ export function botChatsView(input: BotChatsInput, requested: HomeTab, query: st
       rows.push(chatRow(input, bot, chat, session, !chat.archived && chat.id === mainId, language));
     }
   }
+  attachListChildren(rows, input.home);
   const phase = tabPhase(input, tab);
   const unavailable = !bot || (tab === 'sent' && !hasSent);
   const state = phase !== 'ready' ? phase : unavailable ? 'failed' : rows.length ? 'ready' : 'empty';
@@ -126,7 +131,15 @@ export function chatActions(input: BotChatsInput, row: ListRow): ChatAction[] {
 }
 
 export function botSwipeActions(input: BotChatsInput, row: ListRow): ListAction[] {
-  if (!row.chat) return tabPhase(input, 'sent') === 'ready' ? sessionActions(input, row) : [];
+  if (!row.chat) {
+    const phase = tabPhase(input, 'sent');
+    if (phase !== 'ready') return [];
+    if (input.workPath !== undefined && input.workHostId && input.workHostId !== input.hostId) {
+      if (!input.workMissing) return [];
+      return sessionActions({ hostId: input.workHostId, hostName: input.hostName, phase, missing: input.workMissing }, row);
+    }
+    return sessionActions(input, row);
+  }
   const actions: ListAction[] = [];
   for (const action of chatActions(input, row)) {
     if (action !== 'rename' && action !== 'makeMain') actions.push(action);

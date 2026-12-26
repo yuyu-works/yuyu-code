@@ -1,5 +1,7 @@
-import type { BotView } from '@yuyu/kit';
+import type { BotView, TaskStepSummary } from '@yuyu/kit';
 import { sessionReasonText } from '../../components/RequestCopy';
+import { SwarmMemberMark } from '../../components/SwarmMarks';
+import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { relativeTimeText } from '../../theme/BotV2Strings';
 import { homeNewSessionStrings } from '../../theme/HomeNewSessionStrings';
@@ -7,10 +9,13 @@ import type { ThemePalette } from '../../theme/Palette';
 import { formatMonthHeading, projectStrings } from '../../theme/ProjectStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
-import { YuyuHomeCard, YuyuHomeSmallMark } from './YuyuHomeCards';
-import type { HomeCardData, HomeFace } from './YuyuHomeCards';
+import { YuyuHomeCard, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
+import { homeNested } from './YuyuHomeModel';
+import type { HomeNested } from './YuyuHomeModel';
+import { homeChildren, homeRound, homeStep, homeWords } from './YuyuHomeText';
+import type { HomeCardData, HomeFace, HomeRingStep } from './YuyuHomeCards';
 import { batchSummary, listSearch, sessionListWords } from './YuyuHomeListText';
-import { listCan, listRowAnchor, projectListView, projectPanels, sessionActions } from './YuyuProjectListModel';
+import { listArchiveCount, listCan, listRowAnchor, projectListView, projectPanels, sessionActions } from './YuyuProjectListModel';
 import type {
   ListAction, ListGroup, ListRow, ListView, ProjectListInput, ProjectPanel,
 } from './YuyuProjectListModel';
@@ -53,10 +58,12 @@ function cardData(row: ListRow, language: AppLanguage, nowMs: number): HomeCardD
   const state = row.waiting ? 'wait' : row.running ? 'run' : row.failed ? 'error' : row.fresh ? 'new' : 'read';
   const age = relativeTimeText(row.updatedAt, language, nowMs);
   const progress = plan && plan.total > 0 ? plan.done + '/' + plan.total : '';
-  const main = row.waiting ? sessionReasonText(row.session?.needsYouReason ?? '', language) : row.running ? words.running :
+  const waiting = row.session?.needsYouReason ? sessionReasonText(row.session.needsYouReason, language) :
+    homeWords(language).approve;
+  const main = row.waiting ? waiting : row.running ? words.running :
     row.failed ? words.error : row.session?.lastTurn ? words.finished : age;
-  const detail = row.waiting ? row.session?.attention || row.session?.description :
-    row.running ? plan?.current?.text || row.session?.attention || row.session?.description :
+  const detail = row.waiting ? row.activity :
+    row.running ? plan?.current?.text || row.activity :
     row.failed ? row.session?.lastTurn?.error : main === age ? '' : age;
   const card: HomeCardData = {
     title: row.title, agentId: row.agentId, agentName: row.session?.agentName, channel: row.channel,
@@ -109,15 +116,19 @@ export struct YuyuSessionList {
   @Prop selecting: boolean = false;
   @Prop selected: string[] = [];
   @BuilderParam leading?: () => void;
-  @BuilderParam trailing?: () => void;
+  @Prop archivedCount: number = 0;
+  onOpenArchived: () => void = () => {};
   onQuery: (value: string) => void = () => {};
   onRetry: () => void = () => {};
   onOpen: (row: ListRow) => void = () => {};
+  onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onOpenSwarm: (coordinatorId: string, member: SwarmSidebarMember) => void = () => {};
   onMenu: (row: ListRow) => void = () => {};
   actions: (row: ListRow) => ListAction[] = () => [];
   onAction: (row: ListRow, action: ListAction) => void = () => {};
   @State private sections: ListSection[] = [];
   @State private expanded: string[] = [];
+  @State private openCards: string[] = [];
   private scroller: ListScroller = new ListScroller();
   private sources: Map<string, GroupRows> = new Map();
 
@@ -125,6 +136,7 @@ export struct YuyuSessionList {
 
   private reset(): void {
     this.expanded = [];
+    this.openCards = [];
     this.sources.clear();
     this.update();
     this.scroller.scrollToIndex(0, false);
@@ -206,6 +218,19 @@ export struct YuyuSessionList {
   }
 
   @Builder
+  private Archived() {
+    Row({ space: 8 }) {
+      YuyuIcon({ icon: 'archive', iconSize: 18, tint: this.palette.ink2 });
+      Text(projectStrings(this.language).archivedSessions).fontSize(scaledFont(16, this.textSizeIndex))
+        .fontColor(this.palette.ink).layoutWeight(1);
+      Text(String(this.archivedCount)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink3);
+      YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+    }.width('100%').padding(16).borderRadius(18).backgroundColor(this.palette.card)
+      .margin({ top: 12 }).accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onClick((): void => this.onOpenArchived());
+  }
+
+  @Builder
   private Notice() {
     Row({ space: 10 }) {
       Text(this.message()).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
@@ -258,19 +283,124 @@ export struct YuyuSessionList {
     return options;
   }
 
+  private toggleCard(row: ListRow): void {
+    if (this.selecting) return;
+    const id = listRowAnchor(row);
+    this.openCards = this.openCards.includes(id) ? this.openCards.filter(key => id !== key) : this.openCards.concat(id);
+  }
+
+  private data(row: ListRow): HomeCardData {
+    const data = cardData(row, this.language, this.nowMs);
+    const children = homeNested(row);
+    const task = row.node?.task;
+    if (task) {
+      data.ring = task.steps.map((step: TaskStepSummary): HomeRingStep => {
+        if (step.state === 'running') return 'run';
+        if (step.state === 'done') return 'done';
+        if (step.state === 'needs_you' || step.state === 'waiting') return 'wait';
+        return step.state === 'error' ? 'error' : 'idle';
+      });
+      const current = task.steps.find(step => step.state === 'running' ||
+        step.state === 'needs_you' || step.state === 'error');
+      if (current) data.detail = current.name;
+      if (task.status === 'done') {
+        data.subtitle = homeWords(this.language).done;
+        data.detail = relativeTimeText(task.updatedAt, this.language, this.nowMs);
+      }
+      if (children.length) data.tag = homeStep(task.status === 'running' ? task.at ?? 0 : 0, task.steps.length, this.language);
+    } else if (children.length) {
+      const kind = row.members?.length ? 'member' : row.node?.children.length ? 'session' : 'agent';
+      data.tag = homeChildren(children.length, this.language, kind);
+      const waiting = children.filter(child => child.waiting).length;
+      const running = children.filter(child => child.running).length;
+      if (waiting && !row.node?.ownWaits) {
+        data.subtitle = homeChildren(waiting, this.language, kind, 'wait');
+        data.detail = '';
+      } else if (running && !row.waiting && row.session?.phase !== 'running') {
+        data.subtitle = homeChildren(running, this.language, kind, 'run');
+        data.detail = '';
+      }
+    }
+    if (this.selecting) data.tag = undefined;
+    data.expanded = !this.selecting && children.length > 0 && this.openCards.includes(listRowAnchor(row));
+    data.accessibilityLabel = [data.title, data.subtitle, data.detail ?? '', data.tag ?? '',
+      row.fresh ? homeWords(this.language).unread : ''].filter(s => !!s).join(' ');
+    return data;
+  }
+
+  private childStatus(child: HomeNested): string {
+    const words = homeWords(this.language);
+    if (child.step?.state === 'error' || child.session?.phase === 'error') return words.error;
+    if (child.waiting) return words.approve;
+    if (child.running) return words.busy;
+    if (child.step?.state === 'not_reached') return words.notReached;
+    if (child.done) return words.done;
+    return relativeTimeText(child.session?.updatedAt, this.language, this.nowMs);
+  }
+
+  private openChild(row: ListRow, child: HomeNested): void {
+    if (child.member && row.session) this.onOpenSwarm(row.session.id, child.member);
+    else if (child.sessionId) this.onOpenSession(row.hostId, child.sessionId);
+  }
+
   @Builder
-  private Card(arg: CardArgs) {
+  private Children($$: CardArgs) {
+    Column() {
+      ForEach(homeNested($$.row), (child: HomeNested) => {
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Start }) {
+            Column().width(1.5).height(42).margin({ left: 12 }).backgroundColor(this.palette.lineStrong);
+            if (child.level > 1) {
+              Row().width(34).height(20).margin({ left: 12, bottom: 20 })
+                .border({ width: { left: 1.5, bottom: 1.5 }, radius: { bottomLeft: 10 }, color: this.palette.lineStrong });
+            }
+            Stack() {
+              if (child.member) {
+                SwarmMemberMark({ name: child.title, colorKey: child.member.colorKey, markSize: 20, isDark: this.isDark });
+              } else if (child.agentId) {
+                YuyuHomeSmallMark({ agentId: child.agentId, markSize: 17, palette: this.palette, isDark: this.isDark });
+              } else {
+                YuyuIcon({ icon: child.startedHere ? 'message' : 'user', iconSize: 16, tint: this.palette.ink3 });
+              }
+            }.width(26).height(26).margin({ left: child.level > 1 ? 40 : 0 }).backgroundColor(this.palette.card);
+          }.width(child.level > 1 ? 66 : 38).height(42);
+          Text(child.startedHere ? homeWords(this.language).started : child.title)
+            .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+          if ((child.step?.rounds ?? 0) > 1) {
+            Text(homeRound(child.step?.rounds ?? 0, this.language)).fontSize(scaledFont(13, this.textSizeIndex))
+              .fontColor(this.palette.ink3).constraintSize({ maxWidth: '28%' });
+          }
+          if (child.waiting || child.running) {
+            YuyuHomeStatus({ state: child.waiting ? 'wait' : 'run', waiting: child.session?.pendingRequestCount || 1,
+              palette: this.palette, reduceMotion: this.reduceMotion });
+          } else if (child.done) {
+            YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.success });
+          } else {
+            Text(this.childStatus(child)).fontSize(scaledFont(13.5, this.textSizeIndex))
+              .fontColor(child.step?.state === 'error' ? this.palette.danger : this.palette.ink3)
+              .constraintSize({ maxWidth: '32%' });
+          }
+        }.padding({ left: 20, right: 16 }).constraintSize({ minHeight: 42 }).width('100%')
+          .accessibilityText(child.title + ' ' + this.childStatus(child))
+          .enabled(!!child.member || !!child.sessionId).onClick((): void => this.openChild($$.row, child));
+      }, (child: HomeNested): string => JSON.stringify(child))
+    }.width('100%').padding({ bottom: 8 });
+  }
+
+  @Builder
+  private Card($$: CardArgs) {
     Row({ space: 8 }) {
       if (this.selecting) {
-        YuyuIcon({ icon: this.selected.includes(arg.row.id) ? 'check-circle' : 'circle', iconSize: 22,
-          tint: this.selected.includes(arg.row.id) ? this.palette.control : this.palette.ink3 });
+        YuyuIcon({ icon: this.selected.includes($$.row.id) ? 'check-circle' : 'circle', iconSize: 22,
+          tint: this.selected.includes($$.row.id) ? this.palette.control : this.palette.ink3 });
       }
       Column() {
-        YuyuHomeCard({ data: cardData(arg.row, this.language, this.nowMs), palette: this.palette,
+        YuyuHomeCard({ data: this.data($$.row), palette: this.palette,
           language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark, reduceMotion: this.reduceMotion,
-          onTap: (): void => this.onOpen(arg.row), onLongPress: (): void => this.onMenu(arg.row) });
+          childrenContent: (): void => { this.Children({ row: $$.row }); }, onTag: (): void => this.toggleCard($$.row),
+          onTap: (): void => this.onOpen($$.row), onLongPress: (): void => this.onMenu($$.row) });
       }.layoutWeight(1);
-    }.width('100%').id(listRowAnchor(arg.row)).accessibilitySelected(this.selected.includes(arg.row.id));
+    }.width('100%').id(listRowAnchor($$.row)).accessibilitySelected(this.selected.includes($$.row.id));
   }
 
   build() {
@@ -301,9 +431,9 @@ export struct YuyuSessionList {
           }
         }
       }, (section: ListSection): string => JSON.stringify([this.identity, section.id, section.title, section.count]))
-      if (this.trailing) {
+      if (this.archivedCount && !this.query.trim()) {
         ListItem() {
-          this.trailing();
+          this.Archived();
         }
       }
     }.sticky(StickyStyle.Header).cachedCount(4).scrollBar(BarState.Auto)
@@ -322,7 +452,9 @@ export struct YuyuListCreate {
 
   build() {
     Row({ space: 10 }) {
-      YuyuHomeSmallMark({ agentId: this.agentId, markSize: 20, isDark: this.isDark, palette: this.palette });
+      if (this.agentId) {
+        YuyuHomeSmallMark({ agentId: this.agentId, markSize: 20, isDark: this.isDark, palette: this.palette });
+      }
       Text(this.title).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
       YuyuIcon({ icon: 'edit', tint: this.palette.ink2, iconSize: 18 });
     }.padding({ left: 18, right: 18, top: 12, bottom: 12 }).constraintSize({ minHeight: 54 })
@@ -353,8 +485,9 @@ export struct YuyuProjectListPage {
   onOpenArchived: (hostId: string, path: string | null) => void = () => {};
   onNewSession: (hostId: string, path: string | null) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onOpenSwarm: (coordinatorId: string, member: SwarmSidebarMember) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
-  onOpenBotWork: (hostId: string, botId: string, path: string) => void = () => {};
+  onOpenBotWork: (hostId: string, botId: string, path: string, homeHostId?: string) => void = () => {};
   onSessionMenu: (row: ListRow) => void = () => {};
   onSessionAction: (row: ListRow, action: ListAction) => void = () => {};
   onUndo: () => void = () => {};
@@ -394,7 +527,10 @@ export struct YuyuProjectListPage {
   private enter(row: ListRow): void {
     if (row.hostId !== this.input.hostId) return;
     if (row.kind === 'batch') {
-      if (this.input.path !== null) this.onOpenBotWork(row.hostId, row.id, this.input.path);
+      if (this.input.path === null) return;
+      const owner = row.dispatchedBy?.hostId;
+      if (owner && owner !== row.hostId) this.onOpenBotWork(row.hostId, row.id, this.input.path, owner);
+      else this.onOpenBotWork(row.hostId, row.id, this.input.path);
     } else if (row.kind === 'task') this.onOpenTask(row.hostId, row.id);
     else this.onOpenSession(row.hostId, row.id);
   }
@@ -444,21 +580,6 @@ export struct YuyuProjectListPage {
     }
   }
 
-  @Builder
-  private Archived() {
-    if (this.input.archivedCount && !this.query.trim()) {
-      Row({ space: 8 }) {
-        YuyuIcon({ icon: 'archive', iconSize: 18, tint: this.palette.ink2 });
-        Text(sessionListWords(this.language).archived).fontSize(scaledFont(16, this.textSizeIndex))
-          .fontColor(this.palette.ink).layoutWeight(1);
-        Text(String(this.input.archivedCount)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink3);
-        YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
-      }.width('100%').padding(16).borderRadius(18).backgroundColor(this.palette.card)
-        .margin({ top: 12 }).accessibilityRole(AccessibilityRoleType.BUTTON)
-        .onClick((): void => this.onOpenArchived(this.input.hostId, this.input.path));
-    }
-  }
-
   build() {
     Column() {
       this.Top();
@@ -468,9 +589,12 @@ export struct YuyuProjectListPage {
         isDark: this.isDark, reduceMotion: this.reduceMotion,
         placeholder: this.input.phase === 'ready' ? listSearch(this.language, this.view.total, false) :
           sessionListWords(this.language).search,
-        leading: (): void => { this.Panels(); }, trailing: (): void => { this.Archived(); },
+        leading: (): void => { this.Panels(); },
+        archivedCount: listArchiveCount(this.input.archivedCount, this.input.missing),
+        onOpenArchived: (): void => this.onOpenArchived(this.input.hostId, this.input.path),
         onQuery: (query: string): void => { this.query = query; this.update(); },
         onRetry: (): void => this.onRetry(this.input.hostId),
+        onOpenSession: this.onOpenSession, onOpenSwarm: this.onOpenSwarm,
         onOpen: (row: ListRow): void => this.enter(row), onMenu: (row: ListRow): void => this.onSessionMenu(row),
         actions: (row: ListRow): ListAction[] => sessionActions(this.input, row),
         onAction: (row: ListRow, action: ListAction): void => this.onSessionAction(row, action),

@@ -6,13 +6,14 @@ import type { PopAnchor } from '../../theme/PopPlace';
 import { projectStrings } from '../../theme/ProjectStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
+import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import { partsWords } from '../YuyuParityText';
 import { botChatsView, botSwipeActions, chatActions, commonActions } from './YuyuBotChatsModel';
 import type { BotChatsInput, BotChatsView, BotTabCount, ChatAction } from './YuyuBotChatsModel';
 import { BotAvatarView } from '../../components/BotAvatarView';
 import type { HomeTab } from './YuyuHomeModel';
 import { botListWords, listSearch, sessionListWords } from './YuyuHomeListText';
-import { listCan, listRowAnchor } from './YuyuProjectListModel';
+import { listArchiveCount, listCan, listRowAnchor } from './YuyuProjectListModel';
 import type { ListAction, ListRow } from './YuyuProjectListModel';
 import { listActionLabel, YuyuListCreate, YuyuSessionList } from './YuyuProjectListPage';
 
@@ -34,7 +35,9 @@ export struct YuyuBotChatsPage {
   onRetry: (hostId: string, tab: HomeTab) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onOpenSwarm: (coordinatorId: string, member: SwarmSidebarMember) => void = () => {};
   onNewChat: (hostId: string, botId: string) => void = () => {};
+  onOpenWorkArchive: (hostId: string, botId: string, path: string) => void = () => {};
   onWorkMenu: (hostId: string, botId: string, path: string) => void = () => {};
   onSessionMenu: (row: ListRow) => void = () => {};
   onSessionAction: (rows: ListRow[], action: ListAction) => void = () => {};
@@ -45,7 +48,7 @@ export struct YuyuBotChatsPage {
   @State private selecting: boolean = false;
   @State private selected: string[] = [];
   @State private menuOpen: boolean = false;
-  @State private anchor: PopAnchor | undefined = undefined;
+  @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   private menuId: string = '';
   private scope: string = '';
   private tab: HomeTab = 'chats';
@@ -189,6 +192,9 @@ export struct YuyuBotChatsPage {
 
   private placeholder(): string {
     if (this.view.state === 'ready' || this.view.state === 'empty') {
+      if (this.view.tab === 'archived') {
+        return projectStrings(this.language).searchArchivedPrompt.replace('{n}', String(this.view.total));
+      }
       return listSearch(this.language, this.view.total, this.view.tab !== 'sent');
     }
     return this.view.tab === 'sent' ? sessionListWords(this.language).search : botListWords(this.language).search;
@@ -301,8 +307,13 @@ export struct YuyuBotChatsPage {
           palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
           isDark: this.isDark, reduceMotion: this.reduceMotion, placeholder: this.placeholder(), emptyLabel: this.empty(),
           leading: (): void => { this.Tabs(); }, selected: this.selected, selecting: this.selecting,
+          archivedCount: this.input.workPath !== undefined ? listArchiveCount(this.input.workArchivedCount,
+            this.input.workHostId && this.input.workHostId !== this.input.hostId ? this.input.workMissing : this.input.missing) : 0,
+          onOpenArchived: (): void => this.onOpenWorkArchive(this.input.workHostId ?? this.input.hostId,
+            this.input.botId, this.input.workPath ?? ''),
           onQuery: (query: string): void => { this.query = query; this.update(); },
-          onRetry: (): void => this.onRetry(this.input.hostId, this.view.tab),
+          onRetry: (): void => this.onRetry(this.input.workHostId ?? this.input.hostId, this.view.tab),
+          onOpenSession: this.onOpenSession, onOpenSwarm: this.onOpenSwarm,
           onOpen: (row: ListRow): void => this.open(row), onMenu: (row: ListRow): void => this.showMenu(row),
           actions: (row: ListRow): ListAction[] => botSwipeActions(this.input, row),
           onAction: (row: ListRow, action: ListAction): void => this.send([row], action),
