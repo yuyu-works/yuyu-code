@@ -30,6 +30,7 @@ function setOrigin(
 }
 
 export interface SessionWorkOriginsHost {
+  readonly now: () => number
   readonly deps: SessionManagerDeps
   readonly records: ReadonlyMap<string, SessionRecord>
   readonly live: ReadonlyMap<string, Live>
@@ -61,11 +62,11 @@ export class SessionWorkOrigins {
     // What an earlier turn left running may send out work in the middle of this one.
     const joins = options?.joins || record !== live.record || this.earlierWorkRuns(live)
     if (!joins) live.workOriginBefore = kept
-    if (!options?.joins) live.stillOwnBefore = record.stillOwn === true
+    if (!options?.joins) live.ownSinceBefore = record.ownSince
     const holds = fullAccessHolds(added)
     // A resume only goes on with a turn, which the user may have taken out of the thread since.
     const begins = !joins && prompts.every(({ source }) => source !== 'resume')
-    const stillOwn = holds && (record.stillOwn === true || (begins && isOwnOrigin(added)))
+    const stillOwn = holds && (record.ownSince !== undefined || (begins && isOwnOrigin(added)))
     const root = this.host.live.get(record.id) ?? live
     const asked = root === live && !options?.joins ? null : root.workOriginAsked
     root.workOriginAsked = asked && {
@@ -74,9 +75,9 @@ export class SessionWorkOrigins {
     }
     let lowered = setOrigin(record, 'workOrigin', joins ? leastTrusted(kept, added) : added)
     // What clears it lowers the origin as well, so that both are written at once. Before the first
-    // turn there is no origin, and without one the flag in the file counts for nothing.
-    if (stillOwn) record.stillOwn = true
-    else delete record.stillOwn
+    // turn there is no origin, and without one the time in the file counts for nothing.
+    if (stillOwn) record.ownSince ??= this.host.now()
+    else delete record.ownSince
     let told: Promise<void> | undefined
     if (record.bot?.role === 'work') {
       const received = leastTrusted(
@@ -122,7 +123,7 @@ export class SessionWorkOrigins {
     if (!live.workOriginAsked || this.otherCallersRun(live)) return
     setOrigin(live.record, 'workOrigin', live.workOriginAsked.origin)
     // Only the user's own word makes up for that. A report or a notice goes on from it.
-    if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy)) live.record.stillOwn = true
+    if (live.workOriginAsked.stillOwn && isOwnOrigin(live.askedBy)) live.record.ownSince = this.host.now()
   }
 
   /**
@@ -135,7 +136,7 @@ export class SessionWorkOrigins {
     const root = this.host.live.get(record.id) ?? live
     const asked = root.workOriginAsked ?? {
       origin: record.workOrigin,
-      stillOwn: record.stillOwn === true,
+      stillOwn: record.ownSince !== undefined,
     }
     this.noteWorkOrigin(live, [BY_AGENT], { joins: true })
     // What it goes on with may be left from the turn before, as by one that was stopped.
@@ -188,8 +189,8 @@ export class SessionWorkOrigins {
     const record = this.rootRecordOf(live.record)
     const root = this.host.live.get(record.id) ?? live
     if (root.workOriginAsked) root.workOriginAsked.stillOwn = false
-    if (!record.stillOwn) return
-    delete record.stillOwn
+    if (record.ownSince === undefined) return
+    delete record.ownSince
     this.saveOrigin(live, record, true, undefined)
   }
 
@@ -199,7 +200,7 @@ export class SessionWorkOrigins {
     if (this.rootRecordOf(record) !== record) return
     live.askedBy = undefined
     setOrigin(record, 'workOrigin', leastTrusted(live.workOriginBefore, record.workOrigin))
-    if (!live.stillOwnBefore) delete record.stillOwn
+    if (live.ownSinceBefore === undefined) delete record.ownSince
     this.saveOrigin(live, record, true, undefined)
   }
 

@@ -346,7 +346,7 @@ export class RunningTurns {
     if (item.from) return
     // The user has written nothing there after all, unless it goes again.
     if (record.workOrigin !== 'outside') record.workOrigin = 'unattended'
-    delete record.stillOwn
+    delete record.ownSince
   }
 
   /** Whether reports that wait again may still have entries in the stored thread. */

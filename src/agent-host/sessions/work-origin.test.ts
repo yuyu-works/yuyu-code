@@ -80,7 +80,7 @@ function record(id: string, over: Partial<SessionRecord> = {}): SessionRecord {
     description: null,
     branch: null,
     workOrigin: 'owner',
-    stillOwn: true,
+    ownSince: 0,
     ...over,
   }
 }
@@ -125,12 +125,12 @@ async function setup(
   const running = new Map<string, { end: () => void; fail: (error: Error) => void }>()
   const targets = new Map<string, SessionTarget>()
   /** What the agent got, with what the disk said of its session by then. */
-  type Saved = Pick<SessionRecord, 'workOrigin' | 'stillOwn' | 'received'>
+  type Saved = Pick<SessionRecord, 'workOrigin' | 'ownSince' | 'received'>
   const got: { text: string; saved: Saved }[] = []
   const deliver = (acpId: string, blocks: readonly PromptBlock[]) => {
-    const { workOrigin, stillOwn, received } = onDisk(acpId.replace('acp-', ''))
+    const { workOrigin, ownSince, received } = onDisk(acpId.replace('acp-', ''))
     const text = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
-    got.push({ text, saved: { workOrigin, stillOwn, received } })
+    got.push({ text, saved: { workOrigin, ownSince, received } })
   }
   const reopened = async () => ({ config: [], commands: [] })
   /** Whether the agent may have left a subagent running that it does not tell of. */
@@ -1163,7 +1163,7 @@ describe('what a session sends out', () => {
         expect(h.sessions.workOrigin('own')).toBe('owner')
         expect(got.text.includes(NOTE)).toBe(expected === asks)
         // On disk before the agent got it.
-        expect({ name, savedMark: got.saved.stillOwn === true }).toEqual({
+        expect({ name, savedMark: got.saved.ownSince !== undefined }).toEqual({
           name,
           savedMark: expected === held,
         })
@@ -1242,13 +1242,13 @@ describe('what a session sends out', () => {
           const { entries } = await h.sessions.snapshot('own')
           expect(entries.filter(({ kind }) => kind === 'notice')).toHaveLength(1)
         }, PATIENT)
-        expect(raw(h).stillOwn).toBeUndefined()
+        expect(raw(h).ownSince).toBeUndefined()
         // The index is written seconds later unless it is told to go at once.
         await vi.waitFor(
           () => {
             const now = onDisk('own')
             expect(now.workOrigin).toBe('outside')
-            expect(now.stillOwn).toBeUndefined()
+            expect(now.ownSince).toBeUndefined()
           },
           { timeout: 500, interval: 5 },
         )
@@ -1273,7 +1273,7 @@ describe('what a session sends out', () => {
       it('asks after the user stops the message before dispatch', async () => {
         const on = { it: false }
         const asked = Promise.withResolvers<never[]>()
-        const h = await setup([record('own', { workOrigin: 'unattended', stillOwn: undefined })], {
+        const h = await setup([record('own', { workOrigin: 'unattended', ownSince: undefined })], {
           plugins: pluginsOf(on, { attachments: () => asked.promise }),
         })
         on.it = true
@@ -1388,7 +1388,7 @@ describe('what a session sends out', () => {
     })
 
     it('but asks in a session of an older version until the user writes there', async () => {
-      const h = await setup([record('own', { workOrigin: 'report', stillOwn: undefined })])
+      const h = await setup([record('own', { workOrigin: 'report', ownSince: undefined })])
       expect(h.sessions.workOrigin('own')).toBe('unattended')
       expect(await goesOnAs(h)).toEqual(asks)
       await h.turn('own', () => h.say('own', 'user'))
@@ -1630,7 +1630,7 @@ describe('what counts for less from now on', () => {
   it('is saved before the agent of a session that has had no turn yet gets it', async () => {
     const h = await setup([record('own')])
     await h.sessions.flush()
-    expect(onDisk('own').stillOwn).toBe(true)
+    expect(onDisk('own').ownSince).toBe(0)
     await h.turn('own', () => h.say('own', 'plugin'))
     expect(h.got[0]!.saved).toEqual({ workOrigin: 'unattended' })
   })

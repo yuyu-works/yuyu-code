@@ -321,10 +321,10 @@ export function receivedWithPrompt(
  */
 export function sentWorkOrigin({
   workOrigin,
-  stillOwn,
-}: Pick<SessionRecord, 'workOrigin' | 'stillOwn'>): TurnOrigin | undefined {
+  ownSince,
+}: Pick<SessionRecord, 'workOrigin' | 'ownSince'>): TurnOrigin | undefined {
   const goesOn = workOrigin === 'report' || workOrigin === 'continued'
-  return goesOn && !stillOwn ? 'unattended' : workOrigin
+  return goesOn && ownSince === undefined ? 'unattended' : workOrigin
 }
 
 /** A prompt's own origin, as far as it tells that others or a chat channel had a part in it. */

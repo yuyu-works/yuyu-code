@@ -2192,6 +2192,7 @@ export class SessionManager {
       forgetCommands: (agentId) => this.invalidateCommandProbeCache(agentId),
     })
     this.workOrigins = new SessionWorkOrigins({
+      now: this.now,
       deps: this.deps,
       records: this.records,
       live: this.live,
@@ -6933,7 +6934,7 @@ export class SessionManager {
       lastViewedAt: now,
       parentId: null,
       origin: 'bot_main',
-      stillOwn: true,
+      ownSince: now,
       ...(plan.initialNativeMode ? { botModeChosen: true as const } : {}),
       bot: {
         botId: params.bot.id,
@@ -7109,7 +7110,7 @@ export class SessionManager {
       lastViewedAt: now,
       parentId: null,
       origin: 'bot_work',
-      stillOwn: true,
+      ownSince: now,
       bot: params.bot,
       received: 'owner',
       botWorkPermission: {
@@ -8909,7 +8910,7 @@ export class SessionManager {
       'turnCeiling',
       'turnOrigin',
       'workOrigin',
-      'stillOwn',
+      'ownSince',
       'received',
       'botFullAccessTurn',
       'turnLevel',
@@ -9046,7 +9047,7 @@ export class SessionManager {
       'turnCeiling',
       'turnOrigin',
       'workOrigin',
-      'stillOwn',
+      'ownSince',
       'received',
       'botFullAccessTurn',
       'turnLevel',
@@ -9295,7 +9296,7 @@ export class SessionManager {
     delete record.missingBotTools
     delete record.botDelivery
     delete record.botResumedAt
-    delete record.stillOwn
+    delete record.ownSince
     delete record.received
     delete record.botFullAccessTurn
     delete record.botOutsideOnly
@@ -9312,7 +9313,7 @@ export class SessionManager {
         delete live.record.bot
         delete live.record.botDelivery
         delete live.record.botResumedAt
-        delete live.record.stillOwn
+        delete live.record.ownSince
         delete live.record.received
         delete live.record.botFullAccessTurn
         delete live.record.botOutsideOnly
@@ -12262,7 +12263,7 @@ export class SessionManager {
       channelTurn: false,
       originSaved: null,
       workOriginBefore: undefined,
-      stillOwnBefore: false,
+      ownSinceBefore: undefined,
       workOriginAsked: null,
       askedBy: undefined,
       titlePrompt: null,
@@ -15986,7 +15987,7 @@ export class SessionManager {
       lastViewedAt: now,
       ...placedUnder(params.parentId, params.topLevel),
       origin: params.bot ? 'bot_work' : 'user',
-      stillOwn: true,
+      ownSince: now,
       ...(params.bot ? { bot: params.bot, received: 'owner' as const } : {}),
       ...(params.botTools ? this.deps.botTools?.arrived(params.botTools) : {}),
       ...(params.bot && botLevel !== undefined
@@ -17102,7 +17103,7 @@ export class SessionManager {
       lastViewedAt: now,
       parentId: null,
       origin: 'bot_main',
-      stillOwn: true,
+      ownSince: now,
       ...(plan.initialNativeMode ? { botModeChosen: true as const } : {}),
       bot: {
         botId: params.bot.id,
@@ -24307,8 +24308,8 @@ export class SessionManager {
 
   /** Nothing tells whose words a program outside Kettu writes to the session. */
   private mayHoldOthersWords(record: SessionRecord): void {
-    if (!record.stillOwn) return
-    delete record.stillOwn
+    if (record.ownSince === undefined) return
+    delete record.ownSince
     this.saveIndex(record.id)
   }
 
@@ -28498,7 +28499,7 @@ export class SessionManager {
         fromTurn = turnsBefore(live.thread, back.endedAt) + 1
         record.acpSessionId = back.acpSessionId
         // A program outside Kettu may have gone on with that one since: nothing compares its tail.
-        if (record.origin === 'user') delete record.stillOwn
+        if (record.origin === 'user') delete record.ownSince
         if (back.configDir) record.configDir = back.configDir
         else delete record.configDir
       } else {
@@ -31658,7 +31659,7 @@ export class SessionManager {
         delete record.turnCeiling
         delete record.turnOrigin
         delete record.workOrigin
-        delete record.stillOwn
+        delete record.ownSince
         delete record.received
         delete record.botFullAccessTurn
         delete record.turnLevel
@@ -31827,7 +31828,7 @@ export class SessionManager {
     delete forkRecord.turnCeiling
     delete forkRecord.turnOrigin
     delete forkRecord.workOrigin
-    delete forkRecord.stillOwn
+    delete forkRecord.ownSince
     delete forkRecord.received
     delete forkRecord.botFullAccessTurn
     delete forkRecord.turnLevel
@@ -31999,7 +32000,7 @@ export class SessionManager {
       'turnCeiling',
       'turnOrigin',
       'workOrigin',
-      'stillOwn',
+      'ownSince',
       'received',
       'botFullAccessTurn',
       'turnLevel',
@@ -32147,7 +32148,7 @@ export class SessionManager {
         'turnCeiling',
         'turnOrigin',
         'workOrigin',
-        'stillOwn',
+        'ownSince',
         'received',
         'botFullAccessTurn',
         'turnLevel',
@@ -36234,8 +36235,8 @@ export class SessionManager {
 
   /** A failed prompt is still the user's to retry, but cannot make earlier work theirs. */
   private noteFailedPrompt(live: Live, turn: Turn): void {
-    if (turn.promptDispatched || live.stillOwnBefore) return
-    delete live.record.stillOwn
+    if (turn.promptDispatched || live.ownSinceBefore !== undefined) return
+    delete live.record.ownSince
     this.workOrigins.saveOrigin(live, live.record, true, undefined)
   }
 
@@ -37190,7 +37191,7 @@ export class SessionManager {
       }
       delete live.record.lastTurn
       // The turn that set it may be among those taken out.
-      delete live.record.stillOwn
+      delete live.record.ownSince
       this.clearUnseenError(live.id, live.record, false)
       this.clearContinueTimer(live.id)
       this.continueRetries.delete(live.id)
@@ -37871,7 +37872,7 @@ export class SessionManager {
       }
       if (live.connection !== connection) this.attach(live, connection)
       // The other branch may end with a turn of someone else, also when this fails halfway.
-      delete live.record.stillOwn
+      delete live.record.ownSince
       replay = this.replays.begin(live)
       attach = { ...attach, signal: replay.signal }
       const { setup, branches } = await connection.switchBranch(

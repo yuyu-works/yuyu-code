@@ -808,12 +808,12 @@ export interface SessionRecord {
    */
   workOrigin?: TurnOrigin
   /**
-   * Set while Full access holds for all that reached the session since the user last started a turn
+   * Epoch ms from which Full access held for all that reached the session since a user turn
    * there, or since it began. Without it, no report or message of another session goes on with
    * their work: what came before may have told the agent what to do then. It is read back only with
    * `workOrigin`: a first turn may have begun since a new session was saved.
    */
-  stillOwn?: true
+  ownSince?: number
   /** A Bot's work: the least trusted of all it ever received, absent when unknown. */
   received?: TurnOrigin
   /** Set while all that a Bot work session's last turn was sent may run at the Bot's Full access. */
@@ -2429,8 +2429,8 @@ export function parseSessionsFile(
       ...(item.workOrigin !== undefined
         ? { workOrigin: isTurnOrigin(item.workOrigin) ? item.workOrigin : ('outside' as const) }
         : {}),
-      ...(item.stillOwn === true && isTurnOrigin(item.workOrigin)
-        ? { stillOwn: true as const }
+      ...(typeof item.ownSince === 'number' && Number.isFinite(item.ownSince) && isTurnOrigin(item.workOrigin)
+        ? { ownSince: item.ownSince }
         : {}),
       ...(item.received !== undefined
         ? { received: isTurnOrigin(item.received) ? item.received : ('outside' as const) }

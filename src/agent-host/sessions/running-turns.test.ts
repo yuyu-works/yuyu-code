@@ -400,7 +400,7 @@ describe('messages the end of the app kept from their agents', () => {
     const live = (host.sessions as unknown as { live: Map<string, { record: SessionRecord }> }).live
     return {
       origin: host.sessions.turnWorkOrigin(ID),
-      still: live.get(ID)!.record.stillOwn === true,
+      still: live.get(ID)!.record.ownSince !== undefined,
       sends: host.sessions.workOrigin(ID),
     }
   }
@@ -448,7 +448,7 @@ describe('messages the end of the app kept from their agents', () => {
     'asks when a retry of %s waits behind a user message after a restart',
     async (_name, text, send) => {
       const host = await launch({
-        index: index(record(ID, { workOrigin: 'owner', stillOwn: true })),
+        index: index(record(ID, { workOrigin: 'owner', ownSince: 0 })),
         snapshot: null,
         threads: new Map([[ID, thread(ID)]]),
       })
@@ -488,7 +488,7 @@ describe('messages the end of the app kept from their agents', () => {
       [report, 'report'],
       [(host: Host) => host.sessions.sendFromTool(ID, 'Go on', sent, false), 'continued'],
     ] as const) {
-      const disk = await endsBefore({ workOrigin: 'owner', stillOwn: true }, send)
+      const disk = await endsBefore({ workOrigin: 'owner', ownSince: 0 }, send)
       const next = await launch(disk)
       await next.reconcile()
       await next.sessions.resumeInterrupted(ID)
@@ -517,7 +517,7 @@ describe('messages the end of the app kept from their agents', () => {
     for (const left of ['unattended', 'outside'] as const) {
       const disk = await endsBefore({ workOrigin: left }, write)
       expect(JSON.parse(disk.index!).sessions[0]).toMatchObject({
-        ...{ workOrigin: 'owner', stillOwn: true },
+        ...{ workOrigin: 'owner', ownSince: expect.any(Number) },
       })
       const next = await launch(disk)
       await next.reconcile()
@@ -532,7 +532,7 @@ describe('messages the end of the app kept from their agents', () => {
 
   it("keeps that the last message was a group's, which the agent has yet to get", async () => {
     const channel = { channelKey: 'plugin:chat:main', title: 'Chat', chatTitle: 'Team' }
-    const disk = await endsBefore({ workOrigin: 'owner', stillOwn: true }, (host) =>
+    const disk = await endsBefore({ workOrigin: 'owner', ownSince: 0 }, (host) =>
       host.sessions.queue(ID, words('Go on'), undefined, undefined, undefined, { channel }),
     )
     const next = await launch(disk)

@@ -109,7 +109,7 @@ it.each(['answer', 'own_task'] as const)(
 
 it("sends out no more of the user's own work once anything else reached the session", () => {
   for (const workOrigin of ORIGINS) {
-    expect(sentWorkOrigin({ workOrigin, stillOwn: true })).toBe(workOrigin)
+    expect(sentWorkOrigin({ workOrigin, ownSince: 0 })).toBe(workOrigin)
     const goesOn = workOrigin === 'report' || workOrigin === 'continued'
     expect(sentWorkOrigin({ workOrigin })).toBe(goesOn ? 'unattended' : workOrigin)
   }
