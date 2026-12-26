@@ -147,7 +147,7 @@ struct HomeCardLabel: View {
       if let open {
         // A sibling of the tag, so opening the children never also opens the parent.
         Button(action: open) { Color.clear.contentShape(Rectangle()) }
-          .buttonStyle(.plain)
+          .buttonStyle(HomeCardPressStyle())
           .accessibilityLabel(Text("\(title), \(detail)"))
           .accessibilitySortPriority(1)
       } else {
@@ -173,6 +173,32 @@ struct HomeCard: View {
   }
 }
 
+struct HomeCardPressStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.overlay {
+      if configuration.isPressed {
+        RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Palette.hover).allowsHitTesting(false)
+      }
+    }
+  }
+}
+
+/// A folded heading shares its card with a separate add button.
+private nonisolated struct HomeFoldedPress: PreferenceKey {
+  static let defaultValue = false
+  static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+struct HomeTitlePressStyle: ButtonStyle {
+  var open = true
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .opacity(open && configuration.isPressed ? 0.55 : 1)
+      .preference(key: HomeFoldedPress.self, value: !open && configuration.isPressed)
+  }
+}
+
 func homeCardOutline(joinedAbove: Bool, joinedBelow: Bool) -> UnevenRoundedRectangle {
   let top: CGFloat = joinedAbove ? 0 : 18
   let bottom: CGFloat = joinedBelow ? 0 : 18
@@ -184,6 +210,17 @@ extension View {
   /// Apply to the whole face before the menu, with the pile and row margins outside it.
   func homeCardPreview(enabled: Bool = true) -> some View {
     contentShape(enabled ? .contextMenuPreview : [], RoundedRectangle(cornerRadius: 18, style: .continuous))
+  }
+
+  func homeTitleSurface(
+    selected: Bool = false, dim: Bool, open: Bool, joinedAbove: Bool = false, joinedBelow: Bool = false
+  ) -> some View {
+    backgroundPreferenceValue(HomeFoldedPress.self) { pressed in
+      if pressed && !open {
+        homeCardOutline(joinedAbove: joinedAbove, joinedBelow: joinedBelow).fill(Palette.hover).allowsHitTesting(false)
+      }
+    }
+    .homeCardSurface(selected: selected, dim: dim, open: open, joinedAbove: joinedAbove, joinedBelow: joinedBelow)
   }
 
   /// A joined run of closed folders has one outside border and inset separators.
@@ -236,7 +273,7 @@ struct HomeCardStack: View {
     Button(action: open) {
       HomeCardLabel(mark: mark, title: title, detail: detail, end: end, unread: true, link: true)
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeCardPressStyle())
     .accessibilityElement(children: .combine)
     .overlay(alignment: .trailing) {
       if let toggle {

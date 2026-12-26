@@ -105,7 +105,7 @@ struct HomeBotRow: View {
       }
       .padding(.leading, 12)
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeTitlePressStyle(open: open))
     .accessibilityElement(children: .combine)
     .accessibilityValue(Text("Assistant", tableName: "Yuyu"), isEnabled: item.isPersonal)
     .accessibilityHint(open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
@@ -114,7 +114,7 @@ struct HomeBotRow: View {
       Text("Start a new chat in \(bot.name)", tableName: "Yuyu"),
       enabled: host.state.isConnected && !starting, action: startChat
     )
-    .homeCardSurface(selected: selected, dim: host.isOffline, open: open)
+    .homeTitleSurface(selected: selected, dim: host.isOffline, open: open)
     .homeCardPreview(enabled: !open)
     .contextMenu { HomeBotMenu(item: item, starting: starting, newChat: startChat) }
     .homeCardInsets(bottom: open ? 0 : 8)

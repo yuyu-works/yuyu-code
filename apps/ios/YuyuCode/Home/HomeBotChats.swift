@@ -58,7 +58,7 @@ struct HomeBotChatRow: View {
         title: main ? Text("Main chat") : Text(verbatim: chat.shownTitle(in: item.bot, on: item.host)),
         detail: status.detail, end: status.end, unread: status.unread, selected: selected, dim: item.host.isOffline)
     }
-    .buttonStyle(RowPressStyle())
+    .buttonStyle(HomeCardPressStyle())
     .accessibilityElement(children: .combine)
     .modifier(BotChatRowActions(target: target, actions: actions))
     .homeCardInsets()

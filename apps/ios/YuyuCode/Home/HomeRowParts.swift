@@ -180,7 +180,7 @@ struct HomeComputerHeader: View {
         )
         .padding(.trailing, 6)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(HomeTitlePressStyle())
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
       .accessibilityHint(
