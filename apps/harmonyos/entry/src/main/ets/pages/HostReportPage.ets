@@ -6,7 +6,6 @@
 // - Honors host.cloudEnabled: submits via host.submitReport when cloud is enabled,
 //   or keeps local bundle only when cloud is disabled.
 
-import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { formatDiskBytes } from '@yuyu/kit';
 import type {
@@ -20,7 +19,6 @@ import type {
   SubmittedReport,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import { attachmentName, pickAttachments } from '../state/AttachmentPicker';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -60,7 +58,6 @@ export struct HostReportPage {
   @State submitted: SubmittedReport | null = null;
   @State errorText: string = '';
   @State selectedHostId: string = '';
-  @State screenshotUris: string[] = [];
 
   aboutToAppear(): void {
     if (this.hasRecordedSpan()) {
@@ -85,34 +82,12 @@ export struct HostReportPage {
     return this.hostId.length > 0 ? this.hostId : this.selectedHostId;
   }
 
-  private async pickScreenshots(): Promise<void> {
-    const remaining = 4 - this.screenshotUris.length;
-    if (remaining <= 0) return;
-    try {
-      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const picked = await pickAttachments('photos', remaining, ctx);
-      if (picked.length === 0) return;
-      const next = this.screenshotUris.slice();
-      for (let i = 0; i < picked.length && next.length < 4; i++) {
-        if (!next.includes(picked[i])) next.push(picked[i]);
-      }
-      this.screenshotUris = next;
-    } catch {
-      // Ignore user cancel or picker error.
-    }
-  }
-
-  private removeScreenshot(uri: string): void {
-    this.screenshotUris = this.screenshotUris.filter((u: string): boolean => u !== uri);
-  }
-
   private copyDiagnosticSummary(): void {
     const host = this.effectiveHostId().length > 0 ? this.store.hostById(this.effectiveHostId()) : undefined;
     const lines: string[] = [
       'Yuyu Code HarmonyOS Problem Report',
       `Description: ${this.description.trim()}`,
       `Range: ${this.rangeKind}`,
-      `Screenshots attached: ${this.screenshotUris.length}`,
       host !== undefined ? `Computer: ${host.name} (${host.platform} v${host.version})` : 'Computer: none',
     ];
     this.copyText(lines.join('\n'));
@@ -156,12 +131,9 @@ export struct HostReportPage {
     this.errorText = '';
     this.builtReport = null;
     try {
-      const noteWithShots = this.screenshotUris.length > 0
-        ? `${this.description.trim()}\n\n[Screenshots attached on phone: ${this.screenshotUris.map((u: string): string => attachmentName(u)).join(', ')}]`
-        : this.description.trim();
       this.builtReport = await this.store.buildHostProblemReport(
         targetId,
-        noteWithShots,
+        this.description.trim(),
         this.selectedRange(),
         this.selectedExtras(),
       );
@@ -354,66 +326,6 @@ export struct HostReportPage {
                   this.description = val;
                   this.builtReport = null;
                 });
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%');
-
-            // Screenshots (up to 4)
-            Column({ space: 8 }) {
-              Row() {
-                Text(providersThemesStrings(this.strings.language).reportScreenshotsSection)
-                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontWeight(600)
-                  .fontColor(this.palette.ink3)
-                  .padding({ left: 4 });
-                Blank();
-                Text(providersThemesStrings(this.strings.language).reportScreenshotLimit
-                  .replace('{n}', `${this.screenshotUris.length}`))
-                  .fontSize(scaledFont(12, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3);
-              }
-              .width('100%');
-
-              Row({ space: 10 }) {
-                ForEach(this.screenshotUris, (uri: string) => {
-                  Stack({ alignContent: Alignment.TopEnd }) {
-                    Image(uri)
-                      .width(68)
-                      .height(68)
-                      .objectFit(ImageFit.Cover)
-                      .borderRadius(12)
-                      .border({ width: 0.5, color: this.palette.line });
-                    Button({ type: ButtonType.Circle }) {
-                      YuyuIcon({ icon: 'close', iconSize: 10, tint: '#FFFFFF' });
-                    }
-                    .width(20)
-                    .height(20)
-                    .backgroundColor('#B3000000')
-                    .margin({ top: 4, right: 4 })
-                    .onClick((): void => this.removeScreenshot(uri));
-                  }
-                  .width(68)
-                  .height(68);
-                }, (uri: string): string => uri);
-
-                if (this.screenshotUris.length < 4) {
-                  Column({ space: 4 }) {
-                    YuyuIcon({ icon: 'plus', iconSize: 18, tint: this.palette.control });
-                    Text(providersThemesStrings(this.strings.language).add)
-                      .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                      .fontColor(this.palette.control);
-                  }
-                  .width(68)
-                  .height(68)
-                  .justifyContent(FlexAlign.Center)
-                  .alignItems(HorizontalAlign.Center)
-                  .borderRadius(12)
-                  .backgroundColor(this.palette.card)
-                  .border({ width: 1, style: BorderStyle.Dashed, color: this.palette.lineStrong })
-                  .onClick((): void => { void this.pickScreenshots(); });
-                }
-              }
-              .width('100%');
             }
             .alignItems(HorizontalAlign.Start)
             .width('100%');

@@ -4,7 +4,6 @@ import { collectAllowedThemeIds, readThemeMix, themeChoice } from '@shared/theme
 import { hasThemeTweaks, resolveEffectiveTheme } from '@shared/theme-tweaks'
 import { BUILTIN_THEME_ID, type Theme, type ThemesState } from '@shared/themes'
 import { componentSources, syncThemeComponents } from '@renderer/features/theme-components/sync'
-import { hostAt } from '@renderer/lib/host'
 import { pruneThemeAssetCache, resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
 import {
   DEFAULT_CODE_THEMES,
@@ -280,10 +279,12 @@ export async function leaveUninstalledPluginTheme(): Promise<void> {
   const { chosen, failed } = useThemesStore.getState().state
   const pluginId = failed?.id === chosen ? pluginOfTheme(chosen) : null
   if (pluginId === null) return
-  const gone = await hostAt(null, 'plugins.list', undefined).then(
-    ({ plugins }) => !plugins.some(({ id }) => id === pluginId),
-    () => false,
-  )
+  const gone = await import('@renderer/lib/host')
+    .then(({ hostAt }) => hostAt(null, 'plugins.list', undefined))
+    .then(
+      ({ plugins }) => !plugins.some(({ id }) => id === pluginId),
+      () => false,
+    )
   const now = useThemesStore.getState().state
   if (!gone || now.chosen !== chosen || now.failed?.id !== chosen) return
   await useSettingsStore

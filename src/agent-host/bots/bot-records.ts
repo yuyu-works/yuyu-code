@@ -21,6 +21,7 @@ import type {
   BotRequestPage,
   BotRequestRow,
   BotRequestStart,
+  StoredRequest,
 } from './records/calls'
 import { BOT_RECORDS_FILE, BotRecordsDb } from './records/db'
 import { isUnseenFailure } from './unseen-failures'
@@ -278,8 +279,33 @@ export class BotRecords {
 
   // Requests, of which memory holds the open and recent ones.
 
-  private parseRequestRows(rows: readonly string[]): BotRequest[] {
-    const { values, unreadable } = parsedRows(rows, this.parseRequest)
+  private parseRequestRows(
+    rows: readonly StoredRequest[],
+    skipped?: StoredRequest[],
+  ): BotRequest[] {
+    const values: BotRequest[] = []
+    const unreadable: unknown[] = []
+    for (const row of rows) {
+      let raw: unknown = row.json
+      try {
+        raw = JSON.parse(row.json)
+        const request = this.parseRequest(raw)
+        if (request && request.id === row.id) {
+          values.push(request)
+          continue
+        }
+      } catch {
+        // Preserve the original text of a broken row.
+      }
+      skipped?.push(row)
+      // Keep the database key separate when the content cannot identify the row. The
+      // missing id in the content still holds cleanup for any request it might name.
+      unreadable.push(
+        raw && typeof raw === 'object' && 'id' in raw && raw.id === row.id
+          ? raw
+          : { databaseId: row.id, value: raw },
+      )
+    }
     if (unreadable.length > 0) {
       this.log(
         'warn',
@@ -290,7 +316,7 @@ export class BotRecords {
     return values
   }
 
-  private adopt(rows: readonly string[]): BotRequest[] {
+  private adopt(rows: readonly StoredRequest[]): BotRequest[] {
     const requests = this.parseRequestRows(rows)
     for (const request of requests) this.savedRequests.set(request.id, snapshotOf(request))
     return requests
@@ -394,12 +420,14 @@ export class BotRecords {
   }
 
   /**
-   * Every request of a Bot, for a computer it moves to, and how many of its rows could not be read
+   * Every request of a Bot, for a computer it moves to, and which of its rows could not be read
    * and are not among them; null when the database did not answer.
    */
-  async allRequests(botId: string): Promise<{ requests: BotRequest[]; unread: number } | null> {
+  async allRequests(
+    botId: string,
+  ): Promise<{ requests: BotRequest[]; unread: StoredRequest[] } | null> {
     const requests: BotRequest[] = []
-    let unread = 0
+    const unread: StoredRequest[] = []
     let before: BotPageCursor | null = null
     do {
       const answer: { result: BotRequestPage } | null = await this.call('requestPage', {
@@ -408,9 +436,7 @@ export class BotRecords {
         limit: 500,
       })
       if (!answer) return null
-      const read = this.parseRequestRows(answer.result.rows)
-      requests.push(...read)
-      unread += answer.result.rows.length - read.length
+      requests.push(...this.parseRequestRows(answer.result.rows, unread))
       before = answer.result.before
     } while (before)
     return { requests, unread }
@@ -471,7 +497,7 @@ export class BotRecords {
   ): Promise<{ calls: BotWebhookDelivery[]; before: BotPageCursor | null } | null> {
     const answer = await this.call('webhookCallPage', { webhookId, before, limit })
     if (!answer) return null
-    const page: BotRequestPage = answer.result
+    const page = answer.result
     return { calls: this.parseCallRows(page.rows), before: page.before }
   }
 
