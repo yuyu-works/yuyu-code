@@ -55,6 +55,7 @@ import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostReportPage } from './HostReportPage';
+import type { ReportRoute } from './HostReportPage';
 import { ThemeLibraryPage } from './ThemeLibraryPage';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
@@ -432,6 +433,7 @@ export struct SettingsPage {
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+  reportRoute: () => ReportRoute | undefined = () => undefined;
   onOpenHosts: () => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
@@ -866,6 +868,7 @@ export struct SettingsPage {
       });
     } else if (this.splitRole !== 'sidebar' && this.effectiveSubPage() === 'report') {
       HostReportPage({
+        reportRoute: this.reportRoute,
         store: this.store,
         hostId: '',
         palette: this.livePalette(),

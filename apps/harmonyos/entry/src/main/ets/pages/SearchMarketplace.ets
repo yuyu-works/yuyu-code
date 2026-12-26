@@ -3047,7 +3047,8 @@ export struct SearchMarketplace {
           item: this.selectedDiscoverItem,
           initialDetail: this.linkedDetail,
           hostId: this.effectiveHostId(),
-          installed: this.isDiscoverItemInstalled(this.selectedDiscoverItem),
+          installed: mergeDiscoverItems([this.selectedDiscoverItem], [], [], [],
+            this.installedSummary.installedFingerprints)[0].installed,
           palette: this.palette,
           lang: this.strings.language,
           textSizeIndex: this.store.textSizeIndex,
@@ -3055,8 +3056,8 @@ export struct SearchMarketplace {
             this.closeDiscoverItem();
           },
           onSelectHost: (hId: string): void => this.selectHost(hId),
-          onInstalledChanged: (): void => {
-            void this.loadInstalled(this.hostGeneration);
+          onInstalledChanged: (host: string): void => {
+            if (host === this.effectiveHostId()) void this.loadInstalled(this.hostGeneration);
           },
           onOpenInstalledItem: (it: MarketplaceDiscoverItem): void => this.openMatchingInstalledItem(it),
           onOpenPublisher: (handle: string, displayName: string, official: boolean): void => {

@@ -266,3 +266,72 @@ test('the GitHub consent screen displays MCP commands and hosts before computer 
   assert.match(shown, /files.*Runs.*node server.js --tools.*docs.*Connects to.*docs.example:8443.*Install on/);
   assert.doesNotMatch(shown, /secret|installSheetPluginNoScript/);
 });
+
+test('installing from a listing marks only the computer and item that succeeded', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  let sheet;
+  const { MarketplaceItemPage } = load('pages/MarketplaceItemPage.ets', {
+    ...kit, MarketplaceInstallSheet: props => { sheet = props; },
+  });
+  const changed = [];
+  const page = Object.assign(new MarketplaceItemPage.struct(), {
+    hostId: 'A', item: { kind: 'plugin', source: 'community', id: 'example' },
+    onInstalledChanged: id => changed.push(id),
+  });
+  page.InstallSheetBuilder();
+  sheet.onInstalled('B');
+  assert.equal(page.isInstalledNow(), false);
+  await page.handlePrimaryInstallTap();
+  assert.equal(page.installSheetOpen, true);
+  page.hostId = 'B';
+  assert.equal(page.isInstalledNow(), true);
+  page.item = { ...page.item, id: 'different' };
+  assert.equal(page.isInstalledNow(), false);
+  assert.deepEqual(changed, ['B']);
+});
+
+test('replacement shows the installed version on the chosen computer or omits it', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', market);
+  for (const version of ['0.8', '', null]) {
+    const { store, batch } = setup('AB');
+    store.inspectPluginSource = async () => plan('a', { replaces: 'existing' });
+    store.refreshHostPlugins = async host => {
+      if (version === null) throw new Error('offline');
+      return [{ id: 'another', contents }, { id: 'existing', contents: { version: host === 'A' ? version : 'wrong' } }];
+    };
+    await batch.prepare();
+    assert.equal(batch.targets[0].installedVersion, version || '');
+    const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+      kind: 'plugin', folderPath: '/test', hostId: 'A', store,
+    });
+    await page.handleContinue();
+    assert.equal(page.installedVersion, version || '');
+  }
+});
+
+test('deselecting a failed replacement asks for a computer and keeps the retry available', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const copy = await import('../main/ets/yuyu/YuyuMarketText.ts');
+  const { MarketplaceInstallSheet } = load('components/MarketplaceInstallSheet.ets', {
+    ...market, ...copy, marketplaceStrings: () => ({ actionInstalled: 'Installed', installSheetPluginInstallCta: 'Install' }),
+  });
+  const { store, batch } = setup('A');
+  store.inspectPluginSource = async () => plan('a', { replaces: 'existing' });
+  const accepted = await batch.prepare();
+  const page = Object.assign(new MarketplaceInstallSheet.struct(), { mode: 'plugin_consent', pluginPlan: accepted, pluginTargets: batch.targets });
+  batch.toggle('A');
+  const install = store.installInspectedPlugin;
+  store.installInspectedPlugin = async () => { throw new Error('failed'); };
+  await batch.submit(accepted);
+  batch.toggle('A');
+  assert.equal(page.primaryButtonLabel(), 'Select a computer');
+  assert.equal(page.canSubmitForm(), false);
+  assert.equal(batch.targets[0].status, 'failed');
+  batch.toggle('A');
+  assert.equal(page.primaryButtonLabel(), copy.marketControls('en').installRetry);
+  store.installInspectedPlugin = install;
+  await batch.submit(accepted);
+  assert.equal(page.primaryButtonLabel(), 'Installed');
+});

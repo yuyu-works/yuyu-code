@@ -1,6 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
-import { yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
+import { marketControls, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
   PhoneReportLog,
@@ -697,6 +697,9 @@ import {
   parseMcpHeldKeysMap,
   parseMcpKeysMap,
   parseMcpLibraryServersFromSettings,
+  mcpInstallServers,
+  matchesMcpInstall,
+  McpInstallChange,
   parseMcpLogs,
   parseMcpOpenConnectResult,
   parseMcpPreviewRows,
@@ -5759,7 +5762,7 @@ export class AppStore implements BotGrantLabelStore {
       item.title !== names[i] || item.kind !== kinds[i])) throw new Error('stale');
     this.importingShares.add(id);
     try {
-      const projects = await this.listProjects(hostId);
+      const projects = await this.listProjects(hostId, true);
       if (!current() || !projects.some((p: LiveProject): boolean =>
         !p.missing && p.archivedAt === undefined && p.path === path)) throw new Error('project');
       const draft = this.loadDraft(key);
@@ -12122,15 +12125,17 @@ export class AppStore implements BotGrantLabelStore {
     return res.modelRequestRawText ?? '';
   }
 
-  // The projects registered on a host, as New session's project menu lists them. Hosts before
-  // projects.list answer unknown_method: an empty list rather than a failure.
-  async listProjects(hostId: string): Promise<LiveProject[]> {
+  // New session can run without a project, but a shared draft requires a project on this computer.
+  async listProjects(hostId: string, requireSupport: boolean = false): Promise<LiveProject[]> {
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
     try {
       return (await client.call(client.wire.listProjects())).projects ?? [];
     } catch (error) {
-      if ((error as Error).message.includes('unknown_method')) { return []; }
+      if (error instanceof Error && this.isMethodUnavailable(error)) {
+        if (requireSupport) throw new Error('projects_unsupported');
+        return [];
+      }
       throw error instanceof Error ? error : new Error('Host request failed');
     }
   }
@@ -16664,6 +16669,39 @@ export class AppStore implements BotGrantLabelStore {
     await this.requestHost(hostId, 'settings.update', buildDisabledBuiltinSkillsPatchParams(disabledNames));
   }
 
+  private async editDiscoverServer(
+    hostId: string, id: string, before: Object | null, after: Object | null,
+    current: () => boolean,
+  ): Promise<Object | null> {
+    const patch = after === null ? buildMcpEditRemoveParams([id]) : buildRawMcpEditPutParams([after]);
+    try {
+      return await this.requestHost(hostId, 'settings.update', patch, undefined, current);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('marketplace.mcpEdit')) throw (err instanceof Error ? err : new Error(msg));
+      const servers = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
+      const found = servers?.find((s: McpLibraryServer): boolean => s.id === id);
+      if (!servers || !current() || JSON.stringify(found?.raw ?? null) !== JSON.stringify(before)) {
+        throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
+      }
+      const entries: Object[] = [];
+      for (const server of servers) {
+        if (server.id !== id) entries.push(server.raw as Object);
+        else if (after !== null) entries.push(after);
+      }
+      if (!found && after !== null) entries.push(after);
+      return await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(entries), undefined, current);
+    }
+  }
+
+  async rollbackDiscoverMcpServer(change: McpInstallChange): Promise<void> {
+    const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
+    if (!servers) throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
+    const found = servers.find((s: McpLibraryServer): boolean => s.id === change.id);
+    if (JSON.stringify(found?.raw) !== JSON.stringify(change.written)) return;
+    await this.editDiscoverServer(change.hostId, change.id, change.written, change.previous, (): boolean => true);
+  }
+
   async installDiscoverMcpServer(
     hostId: string,
     id: string,
@@ -16672,34 +16710,33 @@ export class AppStore implements BotGrantLabelStore {
     version: string | null,
     specRaw: Object,
     agents: 'all' | string[],
-    secretValues: Record<string, string>,
-  ): Promise<string> {
-    const existing = await this.fetchMcpLibraryServers(hostId);
-    const existingNames: string[] = [];
-    for (let i = 0; i < existing.length; i++) {
-      if (existing[i].id !== id) existingNames.push(existing[i].name);
+    confirm: (server: McpLibraryServer) => Promise<boolean>,
+    current: () => boolean,
+  ): Promise<McpInstallChange | null> {
+    const error = marketControls(this.effectiveAppLanguage()).serverChanged;
+    const existing = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
+    if (!existing) throw new Error(error);
+    if (!current()) return null;
+    const same = existing.find((s: McpLibraryServer): boolean => s.id === id);
+    if (same) {
+      if (!await confirm(same) || !current()) return null;
+      const latest = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
+      const found = latest?.find((s: McpLibraryServer): boolean => s.id === id);
+      if (!same.raw || JSON.stringify(found?.raw) !== JSON.stringify(same.raw)) throw new Error(error);
     }
-    const existingSame = existing.find((s: McpLibraryServer): boolean => s.id === id);
-    const serverName = existingSame !== undefined ? existingSame.name : computeUniqueMcpServerName(id, existingNames);
-    const wireEntry = buildNewMcpServerEntry(id, serverName, title, source, version, specRaw, agents);
-    try {
-      await this.requestHost(hostId, 'settings.update', buildRawMcpEditPutParams([wireEntry]));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('marketplace.mcpEdit')) throw (err instanceof Error ? err : new Error(msg));
-      const nextRawList: Object[] = [];
-      let replaced = false;
-      for (let i = 0; i < existing.length; i++) {
-        if (existing[i].id === id) {
-          nextRawList.push(wireEntry);
-          replaced = true;
-        } else if (existing[i].raw !== undefined) {
-          nextRawList.push(existing[i].raw as Object);
-        }
-      }
-      if (!replaced) nextRawList.push(wireEntry);
-      await this.requestHost(hostId, 'settings.update', buildRawLegacyMcpFullPatchParams(nextRawList));
-    }
+    if (!current()) return null;
+    const previous = same?.raw ?? null;
+    const name = same?.name ?? computeUniqueMcpServerName(id, existing.map((s: McpLibraryServer): string => s.name));
+    const entry = buildNewMcpServerEntry(id, name, title, source, version, specRaw, agents);
+    const updated = await this.editDiscoverServer(hostId, id, previous, entry, current);
+    // A settings.changed event can leave only the acknowledgement in the update reply.
+    const settings = updated ?? await this.requestHost(hostId, 'settings.get');
+    const written = mcpInstallServers(settings)?.find((s: McpLibraryServer): boolean => s.id === id)?.raw;
+    if (!written || !matchesMcpInstall(written, entry)) throw new Error(error);
+    return { hostId, id, previous, written };
+  }
+
+  async saveDiscoverMcpInputs(change: McpInstallChange, secretValues: Record<string, string>): Promise<void> {
     const filledKeys = Object.keys(secretValues);
     const nonEmpty: Record<string, string | null> = {};
     let hasNonEmpty = false;
@@ -16712,9 +16749,13 @@ export class AppStore implements BotGrantLabelStore {
       }
     }
     if (hasNonEmpty) {
-      await this.setMcpKeys(hostId, id, nonEmpty);
+      const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
+      const found = servers?.find((s: McpLibraryServer): boolean => s.id === change.id);
+      if (JSON.stringify(found?.raw) !== JSON.stringify(change.written)) {
+        throw new Error(marketControls(this.effectiveAppLanguage()).serverChanged);
+      }
+      await this.setMcpKeys(change.hostId, change.id, nonEmpty);
     }
-    return serverName;
   }
 
   async inspectPluginSource(
