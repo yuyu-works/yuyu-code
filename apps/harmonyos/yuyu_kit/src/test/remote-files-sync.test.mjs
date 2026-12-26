@@ -464,12 +464,13 @@ test('files.listFolder uses a project-relative path and leaves path completion a
   assert.ok(live.receive({ type: 'response', id, result: {} }).error);
 });
 
-test('fs.roots takes the home entry by kind and leaves a missing home unknown', () => {
+test('fs.roots uses explicit home, falls back to the home entry and accepts missing home', () => {
   const live = new LiveSessions();
-  function home(roots) {
+  function home(roots, home) {
     const { id } = live.fsRoots();
-    return live.receive({ type: 'response', id, result: { roots } }).homeFolder;
+    return live.receive({ type: 'response', id, result: { roots, home } }).homeFolder;
   }
   assert.equal(home([{ kind: 'root', path: '/' }, { kind: 'home', path: '/me' }]), '/me');
   assert.equal(home([{ kind: 'root', path: '/' }]), undefined);
+  assert.equal(home([{ kind: 'drive', path: 'D:/' }], 'D:/me'), 'D:/me');
 });

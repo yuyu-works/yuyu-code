@@ -5892,7 +5892,8 @@ export class LiveSessions {
       } };
     }
     if (request.method === 'fs.roots') {
-      return { homeFolder: parseHostFsRoots(result).roots.find(root => root.kind === 'home')?.path };
+      const roots = parseHostFsRoots(result);
+      return { homeFolder: roots.home || roots.roots.find(root => root.kind === 'home')?.path };
     }
     if (request.method === 'files.read' || request.method === 'fs.read') {
       return { fileContent: mapFileContent(result) };
