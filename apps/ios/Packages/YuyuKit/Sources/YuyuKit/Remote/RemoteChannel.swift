@@ -631,10 +631,10 @@ public actor RemoteChannel: HostChannel {
     return stream
   }
 
-  /// An open and its watch must both settle for the batch to return, even on a responsive link.
+  /// A session open, its watch and each import request must settle even on a responsive link.
   private func sessionLimit(_ method: String) -> Duration? {
     switch method {
-    case "sessions.open": timing.sessionOpen
+    case "sessions.open", "sessions.discoverImportable", "sessions.importBatch": timing.sessionOpen
     case "sessions.watch", "sessions.unwatch", "sessions.snapshot", "sessions.show": timing.sessionSnapshot
     default: nil
     }
