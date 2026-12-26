@@ -46,8 +46,10 @@ export interface BotWebhookCallRow {
   json: string
 }
 
-export interface BotRequestPage {
-  rows: string[]
+export type StoredRequest = Pick<BotRequestRow, 'id' | 'json'>
+
+export interface BotRequestPage<T = StoredRequest> {
+  rows: T[]
   before: BotPageCursor | null
 }
 
@@ -80,21 +82,25 @@ export interface BotRecordCalls {
    */
   requestWindow: {
     params: { perBot: number; since: number }
-    result: { rows: string[]; tails: Record<string, BotPageCursor>; starts: BotRequestStart[] }
+    result: {
+      rows: StoredRequest[]
+      tails: Record<string, BotPageCursor>
+      starts: BotRequestStart[]
+    }
   }
   saveRequests: { params: { put: BotRequestRow[]; remove: string[] }; result: null }
-  requests: { params: { ids: string[] }; result: string[] }
+  requests: { params: { ids: string[] }; result: StoredRequest[] }
   /** Those whose content does not say the id they have, as when it was cut short. */
-  unnamedRequests: { params: Record<string, never>; result: string[] }
-  requestsOfSession: { params: { sessionId: string }; result: string[] }
+  unnamedRequests: { params: Record<string, never>; result: StoredRequest[] }
+  requestsOfSession: { params: { sessionId: string }; result: StoredRequest[] }
   /** Every attempt of the tasks these requests are of, and what ran in the same sessions. */
-  relatedRequests: { params: { ids: string[] }; result: string[] }
+  relatedRequests: { params: { ids: string[] }; result: StoredRequest[] }
   /** The requests of a Bot still on its task list. */
-  unarchivedRequests: { params: { botId: string }; result: string[] }
+  unarchivedRequests: { params: { botId: string }; result: StoredRequest[] }
   /** The requests of a channel's thread still on the task list. */
-  requestsOfThread: { params: { botId: string; threadId: string }; result: string[] }
+  requestsOfThread: { params: { botId: string; threadId: string }; result: StoredRequest[] }
   /** The newest requests of all Bots, for a copy an older version reads. */
-  recentRequests: { params: { limit: number }; result: string[] }
+  recentRequests: { params: { limit: number }; result: StoredRequest[] }
   requestPage: {
     params: { botId: string; before: BotPageCursor | null; limit: number }
     result: BotRequestPage
@@ -112,7 +118,7 @@ export interface BotRecordCalls {
   }
   webhookCallPage: {
     params: { webhookId: string; before: BotPageCursor | null; limit: number }
-    result: BotRequestPage
+    result: BotRequestPage<string>
   }
   webhookCall: { params: { webhookId: string; id: string }; result: string | null }
   removeWebhookCalls: { params: { webhookId: string }; result: null }

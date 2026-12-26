@@ -282,12 +282,11 @@ struct ProjectDrawer: View {
 
   // MARK: Projects
 
-  /// The computer's projects, the latest opened first, without the archived ones.
+  /// Pinned projects first, keeping a selected archive visible.
   private func recent(_ host: HostModel) -> [Project] {
     guard host.state.isConnected else { return [] }
-    return host.projects
-      .filter { $0.archivedAt == nil || (host.id == selectedHost && $0.path == selectedPath) }
-      .sorted { $0.lastOpenedAt > $1.lastOpenedAt }
+    let visible = host.projects.filter { $0.archivedAt == nil || (host.id == selectedHost && $0.path == selectedPath) }
+    return HomeProjectGrouping.newSessionProjects(visible, noProject: host.noProject)
   }
 
   private func rows(_ projects: [Project], on host: HostModel) -> some View {

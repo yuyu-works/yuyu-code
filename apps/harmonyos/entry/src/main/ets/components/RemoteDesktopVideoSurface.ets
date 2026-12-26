@@ -40,6 +40,7 @@ export class RemoteDesktopVideoController extends XComponentController {
   private jpegMode: boolean = false;
   private decodingJpeg: boolean = false;
   private generation: number = 0;
+  private holding: boolean = false;
 
   bindOutput(present: PresentVideo): void {
     this.present = present;
@@ -72,16 +73,26 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (!this.closed) this.onDecoderDrained?.();
   }
 
+  holdPicture(): void {
+    this.holding = true;
+    this.firstFrame = undefined;
+    this.generation++;
+    this.pending = undefined;
+    this.config = undefined;
+    this.stopDecoder();
+  }
+
   resetDisplay(presented: () => void): void {
     if (this.closed) return;
     this.stopDecoder();
     this.config = undefined;
-    this.clearJpeg();
+    if (!this.holding) this.clearJpeg();
     this.jpegSizeFailures = 0;
     this.firstFrame = presented;
   }
 
   private didPresent(): void {
+    this.holding = false;
     const callback = this.firstFrame;
     this.firstFrame = undefined;
     callback?.();
@@ -126,7 +137,7 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (this.unavailable) return;
     if (this.jpegMode) {
       this.jpegMode = false;
-      this.clearJpeg();
+      if (!this.holding) this.clearJpeg();
       // A JPEG interlude can end with a keyframe using the previous configuration.
       if (this.surfaceId && packet.kind !== 'config' && this.config !== undefined) {
         this.submitAvc(this.config);
@@ -186,7 +197,10 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (validSize(status.width, status.height) && (status.width !== this.width || status.height !== this.height)) {
       this.show(status.width, status.height);
     }
-    if (status.rendered > 0 && this.firstFrame) this.didPresent();
+    if (status.rendered > 0 && this.firstFrame) {
+      if (this.holding) this.clearJpeg();
+      this.didPresent();
+    }
     if (status.needsKeyframe || this.needsKeyframe) {
       this.needsKeyframe = false;
       this.onDecodeFailed?.();

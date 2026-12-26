@@ -136,6 +136,7 @@ describe('the servers a session attaches with', () => {
       'find_settings',
       'open_settings',
       'change_settings',
+      'assign_workflow_steps',
       // Every change of a Routine asks the user in Kettu's own card, in every mode.
       'list_routines',
       'create_routine',
@@ -772,6 +773,7 @@ describe('an agent given the tiered list', () => {
     'find_settings',
     'open_settings',
     'change_settings',
+    'assign_workflow_steps',
     'list_routines',
     'create_routine',
     'list_mcp_servers',
@@ -2701,6 +2703,38 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
 })
 
 describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () => {
+  it('respects both workflow and settings switches for step assignments', async () => {
+    let filter: BuiltinMcpFilter = {}
+    const service = new ArtifactService({
+      log: () => {},
+      plan: {},
+      sessions: {},
+      workflow: { library: { suggest: true }, isStep: () => false },
+      settings: { call: async () => ({ content: [] }) },
+      builtinFilter: () => filter,
+    } as unknown as ArtifactServiceDeps)
+    services.push(service)
+    await service.start()
+    const name = 'assign_workflow_steps'
+    expect(service.toolSummaries().find((t) => t.name === name)).toMatchObject({
+      group: 'settings',
+      asks: true,
+    })
+    for (const disabled of [
+      { disabledGroups: ['workflows'] },
+      { disabledGroups: ['settings'] },
+      { disabledTools: ['change_settings'] },
+      { disabledTools: [name] },
+    ] satisfies BuiltinMcpFilter[]) {
+      filter = disabled
+      expect(service.workflowAssignmentsEnabled()).toBe(false)
+      const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+      expect(tools.map((t) => t.name)).not.toContain(name)
+      const result = await rpc<CallToolResult>(service, 'tools/call', { name, arguments: {} })
+      expect(result.structuredContent).toMatchObject({ code: 'disabled' })
+    }
+  })
+
   it('按能力组与单工具裁剪 tools/list、autoAllow、网关与系统提示词，并在 tools/call 硬拦截', async () => {
     let filter: { disabledGroups?: ('devices' | 'plan' | 'genui')[]; disabledTools?: string[] } = {
       disabledGroups: ['devices', 'plan', 'genui'],
