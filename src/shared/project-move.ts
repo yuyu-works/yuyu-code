@@ -53,6 +53,8 @@ export const RESUMES_FROM_ANY_FOLDER: ReadonlySet<string> = new Set([
 export interface ProjectFolderCheck {
   /** The folder's real path, which the project gets. */
   to: string
+  /** The drive path selected for this UNC folder, kept separate from its identity. */
+  mappedPath?: string
   refusal: ProjectMoveRefusal | null
   /** Null when the folder is refused. */
   counts: ProjectMoveCounts | null

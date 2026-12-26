@@ -4,6 +4,7 @@ import { open, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FILE_READ_LIMIT } from '@shared/files'
 import { HostFsService } from '../host-fs'
 import { tempFolder } from '../testing/temp'
 
@@ -259,5 +260,208 @@ describe('Host file saves', () => {
     } finally {
       await reader.close()
     }
+  })
+
+  it.each(['hard link', 'denied temp', 'grew before open'])(
+    'refuses an oversized in-place save (%s)',
+    async (reason) => {
+      const { service, file, alias, dir } = await setup()
+      const original = Buffer.alloc(FILE_READ_LIMIT + 1, 0x61)
+      await fs.writeFile(file, reason === 'grew before open' ? 'small' : original)
+      if (reason === 'denied temp') {
+        vi.mocked(open).mockRejectedValueOnce(errno('EACCES'))
+      } else {
+        await fs.link(file, alias)
+        if (reason === 'grew before open') {
+          vi.mocked(open).mockImplementationOnce(async (at, flags) => {
+            await fs.writeFile(file, original)
+            return fs.open(at, flags)
+          })
+        }
+      }
+      const names = await fs.readdir(dir)
+      await expect(service.write(file, 'short', null)).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringMatching(/too large/i),
+      })
+      expect((await fs.readFile(file)).equals(original)).toBe(true)
+      expect(await fs.readdir(dir)).toEqual(names)
+    },
+  )
+
+  it('still replaces an oversized file when no in-place backup is needed', async () => {
+    const { service, file } = await setup()
+    await fs.writeFile(file, Buffer.alloc(FILE_READ_LIMIT + 1, 0x61))
+    await service.write(file, 'short', null)
+    expect(await fs.readFile(file, 'utf8')).toBe('short')
+    expect(rename).toHaveBeenCalledOnce()
+  })
+
+  it.each(['restored', 'write failed', 'sync failed'])(
+    'reports an interrupted in-place save according to rollback status (%s)',
+    async (outcome) => {
+      const { service, file, alias } = await setup()
+      await fs.writeFile(file, 'original')
+      await fs.link(file, alias)
+      vi.mocked(open).mockImplementationOnce(async (at, flags) => {
+        const handle = await fs.open(at, flags)
+        const sync = vi.spyOn(handle, 'sync')
+        sync.mockImplementationOnce(async () => {
+          if (outcome === 'write failed')
+            vi.spyOn(handle, 'write').mockRejectedValueOnce(errno('EIO'))
+          if (outcome === 'sync failed') sync.mockRejectedValueOnce(errno('EIO'))
+          throw errno('EACCES')
+        })
+        return handle
+      })
+      const save = service.write(file, 'cut', null)
+      if (outcome === 'restored') {
+        await expect(save).rejects.toMatchObject({ code: 'forbidden' })
+      } else {
+        await expect(save).rejects.toMatchObject({
+          code: 'internal',
+          message: expect.stringMatching(/file may be incomplete/i),
+        })
+      }
+      expect(await fs.readFile(alias, 'utf8')).toBe(outcome === 'write failed' ? 'cut' : 'original')
+    },
+  )
+
+  it.each([false, true])(
+    'waits for hard-link rollback before saving another name (versioned: %s)',
+    async (versioned) => {
+      const { service, file, alias } = await setup()
+      const { version } = await service.write(file, 'original', null)
+      await fs.link(file, alias)
+      const writing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const lookedUpAlias = Promise.withResolvers<void>()
+      const events: string[] = []
+      vi.mocked(stat).mockImplementation(async (at) => {
+        const info = await fs.stat(at)
+        if (at === alias) lookedUpAlias.resolve()
+        return info
+      })
+      vi.mocked(open).mockImplementation(async (at, flags, mode) => {
+        if (at === alias) events.push('opened alias')
+        const handle = await fs.open(at, flags, mode)
+        if (at === file && flags === 'r+') {
+          const sync = handle.sync.bind(handle)
+          vi.spyOn(handle, 'sync')
+            .mockImplementationOnce(async () => {
+              writing.resolve()
+              await release.promise
+              throw errno('ENOSPC')
+            })
+            .mockImplementationOnce(async () => {
+              await sync()
+              events.push('restored')
+            })
+        }
+        return handle
+      })
+      const first = expect(service.write(file, 'cut', null)).rejects.toMatchObject({
+        code: 'internal',
+      })
+      await writing.promise
+      const second = service.write(alias, 'second', versioned ? version : null)
+      await lookedUpAlias.promise
+      release.resolve()
+      await Promise.all([first, second])
+      expect(events).toEqual(['restored', 'opened alias'])
+      expect(await fs.readFile(file, 'utf8')).toBe('second')
+      expect(await fs.readFile(alias, 'utf8')).toBe('second')
+    },
+  )
+
+  it('rejects a different inode opened under a hard-link name', async () => {
+    const { service, file, alias } = await setup()
+    await fs.writeFile(file, 'original')
+    await fs.link(file, alias)
+    vi.mocked(open).mockImplementationOnce(async (at, flags) => {
+      await fs.unlink(file)
+      await fs.writeFile(file, 'replacement')
+      return fs.open(at, flags)
+    })
+    await expect(service.write(file, 'edit', null)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await fs.readFile(file, 'utf8')).toBe('replacement')
+    expect(await fs.readFile(alias, 'utf8')).toBe('original')
+  })
+
+  it('checks the version on the hard-link handle that will be written', async () => {
+    const { service, file, alias } = await setup()
+    const { version } = await service.write(file, 'original', null)
+    await fs.link(file, alias)
+    vi.mocked(open).mockImplementation(async (at, flags) => {
+      if (flags === 'r+') await fs.writeFile(alias, 'external')
+      return fs.open(at, flags)
+    })
+    await expect(service.write(file, 'edit', version)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await fs.readFile(alias, 'utf8')).toBe('external')
+  })
+
+  it('keeps a replacement installed while creating a file that fails', async () => {
+    const { service, file, alias } = await setup()
+    await fs.writeFile(alias, 'external')
+    vi.mocked(open).mockImplementationOnce(async (at, flags, mode) => {
+      const handle = await fs.open(at, flags, mode)
+      vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
+        await handle.write('part')
+        await fs.rename(alias, file)
+        throw errno('ENOSPC')
+      })
+      return handle
+    })
+    await expect(service.write(file, 'partial', null)).rejects.toMatchObject({
+      code: 'internal',
+      message: 'ENOSPC',
+    })
+    expect(await fs.readFile(file, 'utf8')).toBe('external')
+  })
+
+  it.skipIf(windows)(
+    'keeps a symlink to the failed creation installed at its old name',
+    async () => {
+      const { service, file, alias } = await setup()
+      vi.mocked(open).mockImplementationOnce(async (at, flags, mode) => {
+        const handle = await fs.open(at, flags, mode)
+        vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
+          await handle.write('part')
+          await fs.rename(file, alias)
+          await fs.symlink(alias, file)
+          throw errno('ENOSPC')
+        })
+        return handle
+      })
+      await expect(service.write(file, 'partial', null)).rejects.toMatchObject({ code: 'internal' })
+      expect(await fs.readlink(file)).toBe(alias)
+    },
+  )
+
+  it('hides only the atomic save temporary name when hidden files are shown', async () => {
+    const { service, file, dir } = await setup()
+    await fs.writeFile(file, 'old')
+    for (const name of [
+      '.kettu-1234.kettu-tmp',
+      '.kettu-0123456789abcdef.kettu-tmp.bak',
+      '.hidden',
+    ]) {
+      await fs.writeFile(path.join(dir, name), 'keep')
+    }
+    const names = (await fs.readdir(dir)).sort()
+    let onDisk: string[] = []
+    let visible: string[] = []
+    let truncated = false
+    duringTempWrite(async () => {
+      onDisk = await fs.readdir(dir)
+      const listing = await service.listDir({ path: dir, includeHidden: true, limit: names.length })
+      truncated = listing.truncated
+      visible = listing.entries.map((entry) => entry.name).sort()
+    })
+    await service.write(file, 'new', null)
+    expect(onDisk).toHaveLength(names.length + 1)
+    expect(truncated).toBe(false)
+    expect(visible).toEqual(names)
+    expect(await fs.readFile(file, 'utf8')).toBe('new')
   })
 })

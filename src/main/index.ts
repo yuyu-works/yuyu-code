@@ -1966,7 +1966,7 @@ async function start(): Promise<void> {
     },
     onBadge: (count) => setBadgeCount(count),
     onBusy: (counts) => tray.setBusy(counts),
-    onProjects: (paths) => terminalHost.setProjects(paths),
+    onProjects: (paths, mappedRoots) => terminalHost.setProjects(paths, mappedRoots),
     onArtifactsChanged: () => sharingArtifactsChanged?.(),
     onSessionsEnded: (sessionIds) => {
       externalBrowser.endSessions(sessionIds)

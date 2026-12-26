@@ -139,6 +139,9 @@ export function isPublicMarketplaceRequest(
   if (rest === '/plugin-recalls') return true
 
   // The listing a shared address names.
+  if (rest.startsWith('/by-name/')) {
+    return marketplaceAddress('@' + rest.slice('/by-name/'.length)) !== null
+  }
   if (rest.startsWith('/share/')) return marketplaceAddress(rest.slice('/share/'.length)) !== null
 
   const segments = rest.slice(1).split('/')
