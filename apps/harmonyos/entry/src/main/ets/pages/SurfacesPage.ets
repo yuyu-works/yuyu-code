@@ -8,6 +8,7 @@
 import {
   resolveTerminalTabState,
   terminalDisplayName,
+  terminalNeedsCloseConfirm,
 } from '@yuyu/kit';
 import type {
   MobileDeviceEnvironment,
@@ -31,6 +32,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import {
   formatLiveCopy,
   SurfaceTabPill,
+  TerminalKillConfirmSheet,
 } from '../components/LiveSurfaceParts';
 import { TurnDots } from '../components/TurnDots';
 import { DeviceViewerPage } from './DeviceViewerPage';
@@ -72,6 +74,8 @@ export struct SurfacesPage {
   @State private renamingTerminalId: string = '';
   @State private renameDraft: string = '';
   @State private renameSheetOpen: boolean = false;
+  @State private killConfirmTerminalId: string = '';
+  @State private killConfirmOpen: boolean = false;
   @State @Watch('syncDeviceListWatch') private addSheetOpen: boolean = false;
   private deviceListWatchToken: string = '';
   private watchedHostId: string = '';
@@ -213,6 +217,10 @@ export struct SurfacesPage {
         }
       } else if (tEv.kind === 'terminal.removed' && tEv.id !== undefined) {
         this.terminals = this.terminals.filter((t: TerminalInfoFull): boolean => t.id !== tEv.id);
+        if (this.killConfirmTerminalId === tEv.id) {
+          this.killConfirmOpen = false;
+          this.killConfirmTerminalId = '';
+        }
         if (this.selectedKind === 'terminal' && this.selectedId === tEv.id) {
           this.pickDefaultSelection();
         }
@@ -379,6 +387,32 @@ export struct SurfacesPage {
     }
   }
 
+  private requestCloseTerminal(terminalId: string): void {
+    const current = this.terminals.find((t: TerminalInfoFull): boolean => t.id === terminalId) ?? null;
+    if (terminalNeedsCloseConfirm(current)) {
+      this.killConfirmTerminalId = terminalId;
+      this.killConfirmOpen = true;
+    } else {
+      void this.killTerminalNow(terminalId);
+    }
+  }
+
+  private async confirmKillTerminal(): Promise<void> {
+    await this.killTerminalNow(this.killConfirmTerminalId);
+  }
+
+  private async killTerminalNow(terminalId: string): Promise<void> {
+    this.killConfirmOpen = false;
+    this.killConfirmTerminalId = '';
+    if (terminalId.length === 0) return;
+    try {
+      await this.store.terminalKill(this.hostId, terminalId);
+      await this.reloadAll(false);
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   private referenceSurface(label: string): void {
     const snippet = `@${label} `;
     if (this.onReferenceInConversation !== undefined) {
@@ -419,7 +453,7 @@ export struct SurfacesPage {
     items.push({
       value: this.copy().killTerminal,
       action: (): void => {
-        void this.store.terminalKill(this.hostId, term.id).then((): void => { void this.reloadAll(false); });
+        this.requestCloseTerminal(term.id);
       },
     });
     return items;
@@ -570,6 +604,19 @@ export struct SurfacesPage {
           .onClick((): void => { void this.submitRenameTerminal(); });
       }.width('100%');
     }.padding(20).width('100%').backgroundColor(this.palette.card);
+  }
+
+  @Builder
+  private KillConfirmSheet() {
+    TerminalKillConfirmSheet({
+      language: this.language,
+      isDark: this.isDark,
+      onCancel: (): void => {
+        this.killConfirmOpen = false;
+        this.killConfirmTerminalId = '';
+      },
+      onConfirm: (): void => { void this.confirmKillTerminal(); },
+    });
   }
 
   build() {
@@ -776,6 +823,7 @@ export struct SurfacesPage {
       }
       Column().width(0).height(0).bindSheet($$this.addSheetOpen, this.AddSurfaceSheet, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.renameSheetOpen, this.RenameSheet, { height: SheetSize.FIT_CONTENT, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.killConfirmOpen, this.KillConfirmSheet, { height: SheetSize.FIT_CONTENT, showClose: false });
     }
     .width('100%')
     .height('100%')
