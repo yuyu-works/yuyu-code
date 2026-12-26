@@ -398,7 +398,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "现在的账号套餐不能使用云同步。"
+            "value": "当前账号不支持云同步。"
           }
         }
       }

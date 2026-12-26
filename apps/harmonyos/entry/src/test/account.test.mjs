@@ -1303,6 +1303,87 @@ test('HarmonyAccountTransport omits extraData on empty-body POST requests like r
   assert.equal('extraData' in tokenReq.options, false);
 });
 
+test('three dials use the held relay token while a single renewal is pending', async () => {
+  const f = setup();
+  await f.login();
+  const first = await f.session.relayToken();
+  f.now = first.expiresAt - 300000;
+  const hold = gate();
+  f.requests.length = 0;
+  f.respond = () => hold.promise;
+  const results = [];
+  for (let i = 0; i < 3; i++) void f.session.mainRelayCredential('', true).then(value => results.push(value));
+  await tick();
+  assert.equal(results.length, 3, 'dials waited for renewal');
+  assert.ok(results.every(value => value === first.token));
+  assert.deepEqual(f.requests.map(r => r.path), ['/api/v1/relay/token']);
+  hold.resolve({ status: 200, body: JSON.stringify({ token: 'next', expiresAt: f.now + 3600000 }) });
+  await tick();
+  assert.ok(await f.session.mainRelayCredential('', true) === 'next');
+});
+
+test('a usable relay token does not wait for expired access or a failed renewal', async () => {
+  const f = setup();
+  await f.login();
+  f.now += 300000;
+  const first = await f.session.relayToken();
+  f.now = first.expiresAt - 300000;
+  const hold = gate();
+  f.respond = () => hold.promise;
+  let ready = false;
+  void f.session.mainRelayCredential('', true).then(value => { ready = value === first.token; });
+  await tick();
+  assert.ok(ready, 'access refresh blocked a usable token');
+  hold.resolve({ status: 503, body: '{}' });
+  await tick();
+  assert.ok(await f.session.mainRelayCredential('', true) === first.token);
+  f.now = first.expiresAt - 30000;
+  assert.equal(await f.session.mainRelayCredential('', true), null);
+});
+
+test('a refused relay token cannot return through an exchange shared by another dial', async () => {
+  const f = setup();
+  await f.login();
+  const first = await f.session.relayToken();
+  const hold = gate();
+  f.respond = () => hold.promise;
+  const pending = f.session.mainRelayCredential(first.token, true);
+  const concurrent = f.session.relayToken();
+  hold.resolve({ status: 200, body: JSON.stringify(first) });
+  assert.ok(await pending !== first.token, 'the refused token came back');
+  assert.equal(await concurrent, null);
+  assert.equal(f.session.hasRelayToken, false);
+});
+
+test('a renewal that outlives its sign-in cannot replace the next session token', async () => {
+  const f = setup();
+  await f.login();
+  const first = await f.session.relayToken();
+  f.now = first.expiresAt - 300000;
+  const hold = gate();
+  f.respond = () => hold.promise;
+  let ready = false;
+  void f.session.mainRelayCredential('', true).then(value => { ready = value === first.token; });
+  await tick();
+  assert.ok(ready, 'the first dial waited for a background renewal');
+  f.respond = null;
+  await f.session.signOut();
+  await f.login();
+  const current = await f.session.relayToken();
+  hold.resolve({ status: 200, body: JSON.stringify({ token: 'stale', expiresAt: f.now + 3600000 }) });
+  await tick();
+  assert.ok(await f.session.relayToken() === current);
+});
+
+test('a repeated access credential cannot go back to a main relay that refused it', async () => {
+  const f = setup();
+  await f.login();
+  const access = await f.session.mainRelayCredential();
+  const again = await f.session.mainRelayCredential(access);
+  const next = await f.session.mainRelayCredential();
+  assert.ok(again === null && next === null, 'main received refused access again');
+});
+
 test('The lock screen covers every page (24)', async () => {
   const f = platformSetup();
   await f.login();
