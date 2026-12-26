@@ -493,10 +493,11 @@ describe('manual history reload', () => {
     live.cutAt = 2
     live.dirty.add(c.id)
     live.setAsideDirty = true
-    const write = vi.spyOn(threads.store, 'write').mockRejectedValueOnce(new Error('disk full'))
+    const write = vi.spyOn(threads.store, 'write').mockRejectedValueOnce(new Error('I/O failure'))
     host.checkpoint(live)
     expect(await live.lastWrite).toBe(false)
     expect(live.cutAt).toBe(2)
+    expect([...live.dirty]).toEqual([c.id])
     const attempt = await sessions.rereadHistory(id).catch((error: unknown) => error)
     host.checkpoint(live, { final: true })
     expect(await live.lastWrite).toBe(true)
@@ -562,7 +563,7 @@ describe('manual history reload', () => {
       const gate = deferred<void>()
       const started = deferred<void>()
       const save = threads.store.write.bind(threads.store)
-      const write = vi.spyOn(threads.store, 'write').mockImplementation(async (sid, change) => {
+      const write = vi.spyOn(threads.store, 'write').mockImplementationOnce(async (sid, change) => {
         if (change.insertOnly) {
           started.resolve()
           await gate.promise
@@ -596,7 +597,13 @@ describe('manual history reload', () => {
       expect(threads.stored.get(id)!.entries).toEqual(entries.map((entry, pos) => ({ entry, pos })))
       expect(during).toBe(1)
       expect(write).toHaveBeenCalledTimes(2)
-      if (!success) expect(await sessions.rereadHistory(id)).toBe(true)
+      if (!success) {
+        const keep = original(entries)
+        expect(await sessions.rereadHistory(id)).toBe(true)
+        const retried = threads.stored.get(id)!.entries.map(({ entry }) => entry)
+        keep(retried)
+        expect(retried.map((entry) => entry.kind)).toEqual(['user', 'user', 'agent', 'user'])
+      }
       write.mockClear()
       expect(await sessions.rereadHistory(id)).toBe(false)
       expect(write).not.toHaveBeenCalled()
