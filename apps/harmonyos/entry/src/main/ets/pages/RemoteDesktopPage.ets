@@ -1,7 +1,7 @@
 import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
-import { systemDateTime } from '@kit.BasicServicesKit';
+import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
   DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
@@ -34,6 +34,7 @@ import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
 import {
   DesktopChoices, DesktopOutput, DesktopReconnect, DesktopViewState, RemoteDesktopViewer,
 } from '../state/RemoteDesktopViewer';
+import type { DesktopClipboardNotice } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -235,6 +236,14 @@ struct DesktopStage {
     this.streamed = false;
     const output: DesktopOutput = {
       network: desktopNetwork(),
+      writeClipboard: (text: string): Promise<void> => {
+        const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+        return pasteboard.getSystemPasteboard().setData(data);
+      },
+      clipboardNotice: (notice: DesktopClipboardNotice): void => {
+        const copy = desktopControlsStrings(this.language);
+        showAppToast(notice === 'tooLong' ? copy.clipboardTooLong : copy.clipboardWriteFailed);
+      },
       log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
       language: this.language,
       update: (state: DesktopViewState): void => {

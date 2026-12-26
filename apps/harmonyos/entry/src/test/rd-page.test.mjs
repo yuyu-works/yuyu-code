@@ -12,7 +12,7 @@ const parts = { ...kit, ...gestures, ...layout, ...toolbar, desktopHaptic() {} }
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
 
 // Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
-function desktop(kept = {}, firstFrame = true) {
+function desktop(kept = {}, firstFrame = true, system = {}) {
   const starts = [];
   let notify;
   const drawn = {};
@@ -26,7 +26,7 @@ function desktop(kept = {}, firstFrame = true) {
   prefs.initializeAppearancePrefs({});
   const draws = name => props => { drawn[name] = props; };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
-    ...parts, ...prefs, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
+    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
     RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
@@ -53,7 +53,7 @@ function desktop(kept = {}, firstFrame = true) {
     return drawn;
   };
   return {
-    stage, sent, see, live, starts, connected: () => notify?.(false),
+    stage, sent, see, live, starts, output, connected: () => notify?.(false),
     ended: issue => output.update({ ...new DesktopViewState(), phase: 'stopped', issue }),
     stop: () => output.update({ ...new DesktopViewState(), phase: 'stopped', lost: true }),
     choose(way, value) {
@@ -313,4 +313,26 @@ test('denial, lock, leaving and unmounting cancel automatic foreground recovery'
     t.mock.timers.tick(0);
     assert.equal(f.resumes, 0);
   }
+});
+
+test('the desktop only writes plain text and waits for the system pasteboard result', async () => {
+  const writes = [], notices = [];
+  const pending = Promise.withResolvers();
+  const f = desktop({}, true, {
+    pasteboard: {
+      MIMETYPE_TEXT_PLAIN: 'text/plain',
+      createData: (type, text) => ({ type, text }),
+      getSystemPasteboard: () => ({ setData(data) { writes.push(data); return pending.promise; } }),
+    },
+    showAppToast: message => notices.push(message),
+  });
+  const result = f.output.writeClipboard('from desktop');
+  pending.reject(new Error('unavailable'));
+  await assert.rejects(result, /unavailable/);
+  assert.deepEqual(writes, [{ type: 'text/plain', text: 'from desktop' }]);
+  f.output.clipboardNotice('writeFailed');
+  f.stage.language = 'zh-CN';
+  f.output.clipboardNotice('tooLong');
+  assert.match(notices[0], /clipboard/i);
+  assert.match(notices[1], /太长|过长/);
 });
