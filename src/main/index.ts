@@ -56,7 +56,6 @@ import { deviceId, hostOfDevice } from '@shared/remote/device'
 import {
   diffHostDisplayNames,
   hostDisplayName,
-  HOSTS_FILE,
   normalizeHostDisplayName,
   type HostsStatus,
 } from '@shared/remote/hosts'
@@ -241,7 +240,7 @@ import { YuyuUnauthorized } from './sharing/yuyu'
 import { onceFetch, type OnceSession } from './sharing/once'
 import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
-import { loadStoredDevices } from './remote-devices'
+import { hasStoredHosts, loadStoredDevices } from './remote-devices'
 import { ScreenWindows } from './remote-desktop/screen-windows'
 import { watchWindowDrag } from './remote-desktop/window-drag'
 import { RemoteHost } from './remote-host'
@@ -269,7 +268,7 @@ import { hasRelayRegionChoice, showSponsorNodes } from '@shared/remote/relay-ui-
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { withSessions } from '@shared/remote/sessions'
-import { EXIT_FLUSH_OPTIONS, flushBeforeExit, readJsonFile } from './json-file'
+import { EXIT_FLUSH_OPTIONS, flushBeforeExit } from './json-file'
 import { canProtectSecrets, desktopCipher } from './secret-storage'
 import { PluginProfiles } from './plugin-profiles'
 import { PluginJobRunner } from './plugin-job-runner'
@@ -2762,14 +2761,7 @@ async function start(): Promise<void> {
     nodeTokensMissing: () => relayToken.nodeTokensMissing(),
     deviceKey: () => loadDeviceKey(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
-    hostsKnown: async () => {
-      const read = await readJsonFile(join(userDataPath, ...HOSTS_FILE))
-      if (read.kind === 'missing') return false
-      const hosts = read.kind === 'ok' ? (read.value as { hosts?: unknown } | null)?.hosts : null
-      // A file that cannot be read says nothing about which hosts there are.
-      if (!Array.isArray(hosts)) throw new Error('remote/hosts.json cannot be read')
-      return hosts.length > 0
-    },
+    hostsKnown: () => hasStoredHosts(userDataPath, (level, message) => remoteLog[level](message)),
     hostName,
     devices: () => loadStoredDevices(userDataPath, (level, message) => remoteLog[level](message)),
     direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKeyStore.current()),

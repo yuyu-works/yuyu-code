@@ -946,7 +946,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (written === false) {
           throw new SyncBackendError('write_failed', 'remote/hosts.json could not be written')
         }
-        if (listed === null || written === null) {
+        if (
+          listed === null ||
+          written === null ||
+          (await hasDamagedCopy(join(this.deps.userDataPath, 'remote', 'hosts.json')))
+        ) {
           unavailableScopes.push('hostsNetwork.hostAliases')
         } else if (listed.length > 0) {
           hostAliases = listed

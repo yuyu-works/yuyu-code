@@ -1,0 +1,165 @@
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { deviceId } from '@shared/remote/device'
+import { DamagedRecords } from '../agent-host/damaged-records'
+import { tempFolder } from '../agent-host/testing/temp'
+import { hasStoredHosts, loadStoredDevices } from '../main/remote-devices'
+import { DeviceStore } from './devices'
+import { HostStore } from './hosts'
+
+const log = (): void => {}
+async function peer(n: number) {
+  const key = Buffer.alloc(32, n)
+  return {
+    id: await deviceId(key),
+    publicKey: key.toString('base64'),
+    name: 'Computer ' + n,
+    platform: 'linux',
+    kind: 'desktop',
+    addedAt: 1,
+    lastConnectedAt: null,
+    version: '1',
+    deviceName: 'Laptop',
+    lastOnlineAt: null,
+    addresses: [],
+  }
+}
+
+async function setup() {
+  const dir = await tempFolder('remote-damage-')
+  const remote = join(dir, 'remote')
+  await mkdir(remote)
+  const ledger = new DamagedRecords(dir, log)
+  await ledger.load()
+  return { dir, remote, ledger }
+}
+
+it.each(['devices', 'hosts'] as const)(
+  'keeps the other %s and one original across owners',
+  async (kind) => {
+    const { dir, remote, ledger } = await setup()
+    const [a, b, c] = await Promise.all([peer(1), peer(2), peer(3)])
+    const text = JSON.stringify({ version: 1, [kind]: [a, { ...b, name: 0 }, c] }, null, 3)
+    await writeFile(join(remote, kind + '.json'), text)
+    const store =
+      kind === 'devices' ? await loadStoredDevices(dir, log) : await HostStore.load(dir, log)
+    expect(store.list().map((item) => item.id)).toEqual([a.id, c.id])
+    await store.flush()
+    const again =
+      kind === 'devices' ? await DeviceStore.load(dir, log) : await HostStore.load(dir, log)
+    expect(again.list().map((item) => item.id)).toEqual([a.id, c.id])
+    await again.flush()
+    const copies = (await readdir(remote)).filter((name) => name.includes('.corrupt-'))
+    expect(copies).toHaveLength(1)
+    const backup = join(remote, String(copies[0]))
+    expect(await readFile(backup, 'utf8')).toBe(text)
+    expect(await ledger.take()).toEqual([{ kind, count: 1, backup }])
+    await ledger.flush()
+    const after = new DamagedRecords(dir, log)
+    await after.load()
+    expect(await after.take()).toEqual([])
+  },
+)
+
+it.each(['devices', 'hosts'] as const)(
+  'reports mismatched %s ids before rewriting',
+  async (kind) => {
+    const { dir, remote, ledger } = await setup()
+    const wrong = { ...(await peer(1)), id: '0'.repeat(32) }
+    const text = JSON.stringify({ version: 1, [kind]: [wrong] })
+    await writeFile(join(remote, kind + '.json'), text)
+    const store =
+      kind === 'devices' ? await DeviceStore.load(dir, log) : await HostStore.load(dir, log)
+    expect(store.list()).toEqual([])
+    await store.flush()
+    const notices = await ledger.take()
+    expect(notices).toMatchObject([{ kind, count: 1 }])
+    await ledger.flush()
+    expect(await readFile(String(notices[0]?.backup), 'utf8')).toBe(text)
+  },
+)
+
+it.each([{ removedAt: null }, { id: '0'.repeat(32) }, { id: null }])(
+  'keeps a readable removed key denied despite %o, including after restart',
+  async (bad) => {
+    const { dir, remote, ledger } = await setup()
+    const paired = await peer(1)
+    const removed = await peer(2)
+    const text = JSON.stringify({
+      version: 1,
+      devices: [paired],
+      removed: [{ ...removed, removedAt: 7, ...bad }],
+    })
+    await writeFile(join(remote, 'devices.json'), text)
+    for (const first of [true, false]) {
+      const store = await DeviceStore.load(dir, log)
+      const key = Buffer.from(removed.publicKey, 'base64')
+      expect(store.withKey(key)).toBeNull()
+      expect(store.removedWithKey(key)?.id).toBe(removed.id)
+      expect(store.get(paired.id)?.name).toBe(paired.name)
+      await store.flush()
+      expect(await ledger.take()).toMatchObject(first ? [{ kind: 'devices', count: 1 }] : [])
+      await ledger.flush()
+    }
+  },
+)
+
+it('keeps a revocation ahead of a conflicting live grant', async () => {
+  const { dir, remote } = await setup()
+  const paired = await peer(1)
+  await writeFile(
+    join(remote, 'devices.json'),
+    JSON.stringify({
+      version: 1,
+      devices: [paired],
+      removed: [{ ...paired, removedAt: 3 }],
+    }),
+  )
+  const devices = await DeviceStore.load(dir, log)
+  expect(devices.list()).toEqual([])
+  expect(devices.withKey(Buffer.from(paired.publicKey, 'base64'))).toBeNull()
+})
+
+it('keeps one original for damaged and mismatched devices together', async () => {
+  const { dir, remote, ledger } = await setup()
+  const good = await peer(1)
+  const text = JSON.stringify({
+    version: 1,
+    devices: [null, good, { ...(await peer(2)), id: good.id }],
+  })
+  await writeFile(join(remote, 'devices.json'), text)
+  const devices = await DeviceStore.load(dir, log)
+  expect(devices.list().map(({ id }) => id)).toEqual([good.id])
+  const notices = (await Promise.all([ledger.take(), ledger.take()])).flat()
+  expect(notices).toMatchObject([{ kind: 'devices', count: 2 }])
+  expect(await readFile(String(notices[0]?.backup), 'utf8')).toBe(text)
+  expect((await readdir(remote)).filter((name) => name.includes('.corrupt-'))).toHaveLength(1)
+})
+
+it.each(['devices', 'hosts'] as const)('leaves clean and newer %s files alone', async (kind) => {
+  const { dir, remote, ledger } = await setup()
+  const file = join(remote, kind + '.json')
+  for (const version of [1, 999]) {
+    const text = JSON.stringify({ version, [kind]: [await peer(1)] })
+    await writeFile(file, text)
+    const store =
+      kind === 'devices' ? await DeviceStore.load(dir, log) : await HostStore.load(dir, log)
+    expect(store.list()).toHaveLength(version === 1 ? 1 : 0)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe(text)
+    expect(await ledger.take()).toEqual([])
+    expect((await readdir(remote)).filter((name) => name.includes('.corrupt-'))).toEqual([])
+  }
+})
+
+it('keeps a whole unreadable hosts file even with remote access off', async () => {
+  const { dir, remote, ledger } = await setup()
+  await writeFile(join(remote, 'hosts.json'), '{')
+  await expect(hasStoredHosts(dir, log)).rejects.toThrow('cannot be read')
+  const notices = await ledger.take()
+  expect(notices).toMatchObject([{ kind: 'hosts', count: null }])
+  expect(await readFile(String(notices[0]?.backup), 'utf8')).toBe('{')
+  expect(await hasStoredHosts(dir, log)).toBe(false)
+  expect(await ledger.take()).toEqual([])
+})

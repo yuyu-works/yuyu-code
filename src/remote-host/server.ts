@@ -1764,7 +1764,14 @@ class DeviceConnection {
     const { kind, platform } = hello.client
     const outcome = await requests.ask(
       slot,
-      { name, model, kind, platform, known: options.devices.withKey(publicKey) !== null },
+      {
+        name,
+        model,
+        kind,
+        platform,
+        known: options.devices.withKey(publicKey) !== null,
+        ...(options.devices.requiresConfirmation ? { requiresConfirmation: true } : {}),
+      },
       code,
       transcript,
       group,

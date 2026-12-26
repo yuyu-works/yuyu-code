@@ -2,11 +2,27 @@
 // remote host's device and activity files itself, so Settings lists, renames and removes devices
 // with remote access off.
 
+import { join } from 'node:path'
+import { HOSTS_FILE } from '@shared/remote/hosts'
 import type { ActivityActor, DeviceActivity } from '@shared/remote/activity'
 import { normalizeDeviceName, type PairedDevice } from '@shared/remote/device'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from '../remote-host/activity'
 import { DeviceStore } from '../remote-host/devices'
+import { HostStore } from '../remote-host/hosts'
+import { readJsonFile } from './json-file'
+
+/** With remote access off, no worker would otherwise open an unreadable list. */
+export async function hasStoredHosts(dir: string, log: LogFn): Promise<boolean> {
+  const read = await readJsonFile(join(dir, ...HOSTS_FILE))
+  if (read.kind === 'missing') return false
+  if (read.kind === 'failed') throw new Error(read.reason)
+  const hosts = read.kind === 'ok' ? (read.value as { hosts?: unknown } | null)?.hosts : null
+  if (Array.isArray(hosts)) return hosts.length > 0
+  const store = await HostStore.load(dir, log)
+  if (!store.hasSnapshot) throw new Error('remote/hosts.json cannot be read')
+  return store.list().length > 0
+}
 
 export interface StoredDevices {
   list(): PairedDevice[]

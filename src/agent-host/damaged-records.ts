@@ -1,7 +1,7 @@
 // The records the host left out of its files because they did not read. Such a record was not
 // deleted, so whatever cleans up after sessions and Bot work that are gone asks here first.
 
-import { access, readdir } from 'node:fs/promises'
+import { access, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DAMAGED_LISTS, type DamagedRecordsNotice } from '@shared/agent-host'
 import { JsonFile, type DamagedFile, type LogFn } from './storage'
@@ -108,13 +108,20 @@ export class DamagedRecords {
   private readonly unseen = new Set<DamagedEntry>()
   private openWorkCopies: string[] = []
   private stateUnread = false
+  private remoteCopy = false
   /** Whether a copy from an earlier start may hold work that is still open, for any session. */
   openWork = false
 
-  constructor(userDataPath: string, log: LogFn) {
-    this.state = path.join(userDataPath, 'state')
+  // The two remote stores can be owned by different processes. Each has just its own ledger
+  // beside its originals, so no writer can replace the agent host's or the other store's notes.
+  constructor(
+    private readonly userDataPath: string,
+    private readonly log: LogFn,
+    private readonly remote?: 'devices' | 'hosts',
+  ) {
+    this.state = path.join(userDataPath, remote ? 'remote' : 'state')
     this.file = new JsonFile<DamagedRecordsFile>({
-      file: path.join(this.state, 'damaged-records.json'),
+      file: path.join(this.state, remote ? `damaged-${remote}.json` : 'damaged-records.json'),
       version: 1,
       migrations: {},
       parse: ({ files }) =>
@@ -140,7 +147,7 @@ export class DamagedRecords {
         ? names?.find((name) => name.startsWith(own))
         : this.file.status === 'corrupt' && path.basename(this.file.backupPath!)
     if (lost) {
-      this.entries = KINDS.map((kind) => {
+      this.entries = (this.remote ? [this.remote] : KINDS).map((kind) => {
         return { kind, backup: lost, count: null, ids: null, uses: null, told: true }
       })
       this.save()
@@ -196,6 +203,10 @@ export class DamagedRecords {
     )
     const mayHold = (name: string) => OPEN_WORK.some((file) => name.startsWith(`${file}.corrupt-`))
     this.stateUnread = !names
+    if (this.remote) {
+      this.remoteCopy =
+        !names || names.some((name) => name.startsWith(`${this.remote}.json.corrupt-`))
+    }
     this.openWorkCopies = names
       ? names
           .filter(mayHold)
@@ -246,7 +257,11 @@ export class DamagedRecords {
 
   /** Whether records of the kind did not read. */
   has(kind: DamagedKind): boolean {
-    return this.file.readOnly || this.entries.some((entry) => entry.kind === kind)
+    return (
+      this.file.readOnly ||
+      (this.remote === kind && this.remoteCopy) ||
+      this.entries.some((entry) => entry.kind === kind)
+    )
   }
 
   /** Whether what is missing from the list may be one of the records that did not read. */
@@ -270,8 +285,43 @@ export class DamagedRecords {
     return this.entries.some((entry) => entry.kind === kind && entry.uses?.includes(idOrPath))
   }
 
+  private copy(entry: DamagedEntry): string {
+    const { kind, backup } = entry
+    return (kind === 'devices' || kind === 'hosts') && backup.startsWith(kind + '.json.corrupt-')
+      ? path.join(this.userDataPath, 'remote', backup)
+      : path.join(this.state, backup)
+  }
+
+  /** Only the store writes its notes. Only the agent host records which the windows have seen. */
+  private async readRemote(kind: 'devices' | 'hosts'): Promise<void> {
+    const file = path.join(this.userDataPath, 'remote', `damaged-${kind}.json`)
+    try {
+      const data: unknown = JSON.parse(await readFile(file, 'utf8'))
+      if (!isRecord(data) || data.version !== 1 || !Array.isArray(data.files)) return
+      for (const entry of data.files) {
+        if (!isEntry(entry) || entry.kind !== kind || entry.told) continue
+        const { backup } = entry
+        if (path.basename(backup) !== backup || !backup.startsWith(kind + '.json.corrupt-'))
+          continue
+        if (!this.entries.some((item) => item.kind === kind && item.backup === backup)) {
+          this.entries.push(entry)
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.log('warn', `Could not read damaged ${kind} records: ${String(error)}`)
+      }
+    }
+  }
+
   /** What the user was not told of yet, given once. */
   async take(kinds: readonly string[] = KINDS): Promise<DamagedRecordsNotice[]> {
+    // The remote process can finish loading either list after this host started.
+    if (!this.remote) {
+      for (const kind of ['devices', 'hosts'] as const) {
+        if (kinds.includes(kind)) await this.readRemote(kind)
+      }
+    }
     const entries = this.entries.filter(({ kind }) => kinds.includes(kind))
     const states = await Promise.all(entries.map((entry) => this.probe(entry)))
     const fresh: DamagedEntry[] = []
@@ -284,14 +334,17 @@ export class DamagedRecords {
     if (fresh.length === 0) return []
     for (const entry of fresh) entry.told = true
     this.save()
-    return fresh.map(({ kind, count, backup }) => {
-      return { kind, count, backup: path.join(this.state, backup) }
-    })
+    await this.file.flush()
+    return fresh.map((entry) => ({
+      kind: entry.kind,
+      count: entry.count,
+      backup: this.copy(entry),
+    }))
   }
 
   /** Whether the copy is present, missing, or could not be checked. */
   private probe(entry: DamagedEntry): Promise<'present' | 'missing' | 'unknown'> {
-    return access(path.join(this.state, entry.backup)).then(
+    return access(this.copy(entry)).then(
       () => 'present' as const,
       (error: NodeJS.ErrnoException) =>
         error.code === 'ENOENT' ? ('missing' as const) : ('unknown' as const),

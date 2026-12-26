@@ -1,9 +1,11 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { deviceId } from '@shared/remote/device'
 import { projectsFile } from '../../agent-host/storage'
+import { HostStore } from '../../remote-host/hosts'
 import { FakeSyncGateway } from './fake-gateway'
-import { removeDevices } from './test-devices'
+import { device, manager, removeDevices } from './test-devices'
 import { host, hostPair, inProject } from './test-hosts'
 
 afterEach(removeDevices)
@@ -74,4 +76,61 @@ it('keeps project metadata and memories on the other computer', async () => {
   expect(await b.titles(inProject(appB))).toEqual(['Project note'])
   expect(b.projects).toContain(appB)
   expect(remaining.map(({ name }) => name)).toEqual(['other'])
+})
+
+it('excludes a lost host alias from sync after the hosts list has been rewritten', async () => {
+  const gateway = new FakeSyncGateway()
+  const key = Buffer.alloc(32, 3)
+  const id = await deviceId(key)
+  async function computer(deviceId: string, initial: string | null) {
+    let name = initial
+    const local = await device({
+      hostAliases: {
+        list: () => (name ? [{ hostId: id, displayName: name }] : []),
+        apply: (alias) => {
+          name = alias.displayName ?? null
+        },
+        remove: () => {
+          name = null
+        },
+      },
+    })
+    return {
+      ...local,
+      sync: manager(local, gateway, deviceId, { enabledDomains: ['hosts-network'] }),
+      name: () => name,
+      reload: async () => {
+        const store = await HostStore.load(local.dir, log)
+        name = store.get(id)?.displayName ?? null
+      },
+    }
+  }
+  const a = await computer('dev-a', 'Server')
+  const b = await computer('dev-b', null)
+  await a.sync.initializeNewKey()
+  const keys = await a.keys.loadKey('acc')
+  if (!keys) throw new Error('Expected a sync key')
+  await b.keys.saveKey('acc', keys.masterKey)
+  expect((await a.sync.sync()).status).toBe('ok')
+  expect((await b.sync.sync()).status).toBe('ok')
+  expect(b.name()).toBe('Server')
+  await mkdir(join(a.dir, 'remote'), { recursive: true })
+  await writeFile(
+    join(a.dir, 'remote', 'hosts.json'),
+    JSON.stringify({
+      version: 1,
+      hosts: [{ id, publicKey: key.toString('base64'), displayName: 'Server' }],
+    }),
+  )
+  for (let pass = 0; pass < 2; pass++) {
+    await a.reload()
+    expect(a.name()).toBeNull()
+    expect(await a.sync.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+    expect((await b.sync.sync()).status).toBe('ok')
+    expect(b.name()).toBe('Server')
+    expect(a.name()).toBeNull()
+    expect((await a.adapter.readLocalInput()).unavailableScopes).toContain(
+      'hostsNetwork.hostAliases',
+    )
+  }
 })
