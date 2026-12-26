@@ -2549,6 +2549,7 @@ export class SessionManager {
   }
 
   async flush(): Promise<void> {
+    if (this.stopped) await this.botTargets.drainCommits()
     await this.promptPrefixes.flush()
     await Promise.all([
       this.deps.file.flush(),
@@ -6195,7 +6196,7 @@ export class SessionManager {
     const now = this.now()
     const waitKey = this.botTargetWaitKey(live.id, entry.id)
     const wait = this.botTargetWaits.get(waitKey)
-    if (wait && now < entry.expiresAt) return entry
+    if (wait && (wait.committing || wait.committed || now < entry.expiresAt)) return entry
     if (wait) {
       clearTimeout(wait.timer)
       this.botTargetWaits.delete(waitKey)
@@ -6237,6 +6238,7 @@ export class SessionManager {
     registerProject?: boolean,
     unregisterProject?: boolean,
     shown?: readonly ShownPart[],
+    grantRevision?: number,
   ): void | Promise<void> {
     return this.botTargets.answerBotTargetAccess(
       sessionId,
@@ -6249,6 +6251,7 @@ export class SessionManager {
       registerProject,
       unregisterProject,
       shown,
+      grantRevision,
     )
   }
 
@@ -47943,6 +47946,7 @@ export class SessionManager {
   ): Promise<void> {
     const live = this.live.get(sessionId)
     if (!live) return
+    await this.botTargets.drainCommits(sessionId)
     live.handoffGeneration = (live.handoffGeneration ?? 0) + 1
     const attachAbort = live.attachAbort
     live.attachAbort = null
@@ -50166,10 +50170,10 @@ export class SessionManager {
       this.checkpoint(live, { afterShutdown: true, final: true })
     }
     for (const wait of this.botTargetWaits.values()) {
-      clearTimeout(wait.timer)
-      wait.resolve({ decision: this.now() >= wait.expiresAt ? 'expired' : 'ended' })
+      this.botTargets.settleBotTargetAccess(wait.sessionId, wait.entryId, {
+        decision: this.now() >= wait.expiresAt ? 'expired' : 'ended',
+      })
     }
-    this.botTargetWaits.clear()
     this.staleBotTargetReconciles.clear()
     for (const resolve of this.sshAccessWaits.values()) resolve({ decision: 'ended' })
     this.sshAccessWaits.clear()

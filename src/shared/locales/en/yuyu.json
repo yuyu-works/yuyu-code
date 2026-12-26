@@ -2,6 +2,11 @@
   "macControl": "Click and type in apps. In that Mac’s System Settings: {{names}}.",
   "routineAccessRevoked": "Full access was revoked. This run has stopped.",
   "routineDispatchCancelled": "Full access was revoked. No work was sent to the other computer.",
+  "botGrantLevelUnknown": "Access level unknown. Check on that computer.",
+  "botGrantCard": {
+    "folderChanged": "The folder has changed. Review the path and ask for a new card.",
+    "limit": "This Bot has reached its limit of {{max}} grants. Remove one grant and try again."
+  },
   "botMoveBusy": "This Bot is already moving. Try again later.",
   "botMovePending": "“{{name}}” still has pending webhook calls ({{count}}). Let them finish before moving the Bot.",
   "botMoveHistoryLimit": "Update Kettu on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",

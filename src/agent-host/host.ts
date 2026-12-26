@@ -4917,7 +4917,7 @@ export class AgentHost {
       settings: () => this.settings,
       projects: () => this.projects.list(),
       projectsScanned: () => this.projects.listScanned(),
-      addProject: (folderPath) => this.projects.add(folderPath),
+      addProject: (folderPath, beforeAdd) => this.projects.add(folderPath, { beforeAdd }),
       removeProject: async (projectPath) => {
         const record = this.projects.findPrimary(projectPath)
         if (record) await this.dropProject(record)
@@ -14408,6 +14408,7 @@ export class AgentHost {
           registerProject,
           unregisterProject,
           shown,
+          grantRevision,
         },
         { device },
       ) =>
@@ -14422,6 +14423,7 @@ export class AgentHost {
           registerProject,
           unregisterProject,
           shown,
+          grantRevision,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) => {
         sessions.assertUserWritable(sessionId)

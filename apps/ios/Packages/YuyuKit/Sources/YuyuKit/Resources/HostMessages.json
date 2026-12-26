@@ -88,6 +88,8 @@
   "bot.work.queueExpiredError": {"en":"Waited in line for 24 hours without its turn.","zh":"排了 24 小时还没轮到"},
   "bot.work.reviewPlan": {"en":"Review plan · {{title}}","zh":"审阅计划 · {{title}}"},
   "bot.work.waitsForHost": {"en":"{{host}} is offline. It starts once it is back online.","zh":"{{host}} 不在线，上线后自动开始。"},
+  "botGrantCard.folderChanged": {"en":"The folder has changed. Review the path and ask for a new card.","zh":"文件夹有变化，请重新核对路径，再让 Bot 发一张新卡。"},
+  "botGrantCard.limit": {"en":"This Bot has reached its limit of {{max}} grants. Remove one grant and try again.","zh":"这个 Bot 的授权已达 {{max}} 条上限，请先移除一条授权再试。"},
   "botMoveHistoryLimit": {"en":"Update Kettu on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.","zh":"请先更新「{{host}}」上的 Kettu 再搬家。这台电脑可能无法完整保留所有 Bot 的工作记录。"},
   "bot_channel_missing": {"en":"Channel plugin is not installed or enabled.","zh":"渠道插件未安装或未启用。"},
   "bot_channel_settings": {"en":"Missing required plugin settings: {{settings}}","zh":"缺少插件必填设置：{{settings}}"},

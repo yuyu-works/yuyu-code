@@ -207,14 +207,23 @@ export function notifyStorageWrite(file: string, ok: boolean, error?: unknown): 
 
 export { corruptName, renameWithRetry, type DamagedFile }
 
+/** Runs the final replacement after all preparation and file queue waits. */
+export type CommitWrite = (publish: () => Promise<void>) => Promise<void>
+
 /** Replaces `file` through a temporary file of its own, after the writes of it asked for before. */
 export async function writeFileAtomic(
   file: string,
   contents: string,
   mode?: number,
+  commit?: CommitWrite,
 ): Promise<void> {
   try {
-    await replaceFile(file, contents, renameWithRetry, mode)
+    await replaceFile(
+      file,
+      contents,
+      commit ? (from, to) => commit(() => renameWithRetry(from, to)) : renameWithRetry,
+      mode,
+    )
     notifyStorageWrite(file, true)
   } catch (error) {
     notifyStorageWrite(file, false, error)

@@ -76,6 +76,8 @@ import type { JsonFile, ProjectRecord, ProjectsFile } from './storage'
 export const PROJECT_NAME_MAX = 200
 export const MAX_PROJECT_FOLDERS = 50
 
+type BeforeProjectAdd = (project: Pick<Project, 'path' | 'name'>) => Promise<void>
+
 export interface ProjectsDeps {
   file: JsonFile<ProjectsFile>
   /** Directory for cached project icon images; defaults to `<state>/project-icons`. */
@@ -1052,7 +1054,10 @@ export class Projects {
    * `asNew`, a folder that only projects without their own folder have becomes a project too; they
    * stay as they are.
    */
-  async add(value: string, options?: { name?: string; asNew?: boolean }): Promise<Project> {
+  async add(
+    value: string,
+    options?: { name?: string; asNew?: boolean; beforeAdd?: BeforeProjectAdd },
+  ): Promise<Project> {
     let trimmedName: string | undefined
     if (options?.name !== undefined) {
       trimmedName = options.name.trim()
@@ -1065,7 +1070,13 @@ export class Projects {
       this.deps.platform === 'win32' ? deriveMappedDriveRoot(value, canonical) : null
     // One at a time for a folder, so the next finds the project this one makes.
     const record = await this.adding.run(this.key(canonical), () =>
-      this.openOrCreate(canonical, trimmedName, options?.asNew === true, mappedRoot),
+      this.openOrCreate(
+        canonical,
+        trimmedName,
+        options?.asNew === true,
+        mappedRoot,
+        options?.beforeAdd,
+      ),
     )
     this.missing.set(this.key(canonical), false)
     await this.scan([record])
@@ -1078,10 +1089,12 @@ export class Projects {
     trimmedName: string | undefined,
     wantsNew: boolean,
     mappedRoot: MappedDriveRoot | null,
+    beforeAdd?: BeforeProjectAdd,
   ): Promise<ProjectRecord> {
     const asNew = wantsNew && (await this.lostOwners(canonical)).length > 0
     const existing = asNew ? undefined : await this.projectToOpen(canonical)
     if (existing) {
+      if (beforeAdd) await beforeAdd(existing)
       const wasArchived = existing.archivedAt !== undefined
       existing.lastOpenedAt = this.now()
       // Re-opening an archived project restores it to the sidebar while keeping its settings.
@@ -1121,6 +1134,8 @@ export class Projects {
       // Once the user has an order, a new project goes to its end.
       ...(places.length > 0 ? { order: Math.max(...places) + 1 } : {}),
     }
+    // Keep the new record private until its grant is saved, in the same turn for this path.
+    if (beforeAdd) await beforeAdd(created)
     this.records.push(created)
     return created
   }

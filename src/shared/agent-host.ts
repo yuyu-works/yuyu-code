@@ -5276,6 +5276,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       registerProject?: boolean
       /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
       unregisterProject?: boolean
+      grantRevision?: number
       shown?: ShownPart[]
     }
     result: void
