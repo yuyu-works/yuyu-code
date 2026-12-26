@@ -240,6 +240,8 @@ async function setupMultiRelay(
 
   const measuredOwnCalls: RelayRegion[][] = []
   const clientRegions: ClientRegions = {
+    available: (entries, manual) => deviceRegions.available(entries, (entry) => entry.url, manual),
+    failed: (url) => deviceRegions.recordFailure(url),
     hostRegions: async (hostId, value) => {
       const msg = value as Parameters<DeviceRegions['received']>[1]
       await deviceRegions.received(hostId, msg)
@@ -336,6 +338,28 @@ async function setupMultiRelay(
 }
 
 describe('HostClient relay preference routing and credential isolation', () => {
+  it('does not add a resting node back from the remembered host URLs', async () => {
+    const t = await setupMultiRelay()
+    const regions = t.client.options.relay!.regions!
+    await regions.hostRegions(t.host.id, {
+      type: 'relay.regions',
+      list: vectors.regions.signed,
+      regions: [
+        { id: 'main', rtt: 120 },
+        { id: 'hk-1', rtt: 20 },
+        { id: 'sh-1', rtt: 60 },
+      ],
+    })
+    const routes = () => t.client.regionRoutes(t.host.relay, t.host.id).map((r) => r.url)
+    expect(routes()).toContain(HK)
+    for (let i = 0; i < 3; i++) regions.failed!(HK)
+    expect(routes()).not.toContain(HK)
+    expect(routes()).toContain(SH)
+    expect(routes()).toContain(MAIN)
+    t.client.setRelayPreference('official:hk-1')
+    expect(routes()).toContain(HK)
+  })
+
   it('tries nodes by speed, ordinary sponsors alone counting 30 ms slower', async () => {
     const t = await setupMultiRelay()
     const regions = t.client.options.relay!.regions!

@@ -14,7 +14,10 @@ interface RelayRecord {
 
 export type RelayHistory = Record<string, RelayRecord>
 export type RelayEvent =
-  | { kind: 'unreachable' | 'dropped' | 'joined' | 'answered' | 'closed'; url: string }
+  | {
+      kind: 'unreachable' | 'dropped' | 'joined' | 'reachable' | 'answered' | 'closed'
+      url: string
+    }
   | { kind: 'stable'; url: string; since: number }
   | { kind: 'network' }
 
@@ -58,7 +61,12 @@ export function relayEvent(
   }
   if (event.kind === 'answered' || event.kind === 'closed') return next
   const node = (next[url] ??= { failures: [], joins: [], rests: 0, until: 0, lastFailure: null })
+  if (event.kind === 'reachable') {
+    node.until = 0
+    return next
+  }
   if (event.kind === 'joined') {
+    if (node.until <= now) node.until = 0
     node.joins.push(now)
     return next
   }
@@ -96,9 +104,47 @@ export function availableRelays<T>(
   manual: string | null,
   now: number,
 ): T[] {
-  const usable = candidates.filter((candidate) => {
-    const url = urlOf(candidate)
-    return url === main || url === manual || (history[url]?.until ?? 0) <= now
+  const resting = (url: string): boolean => (history[url]?.until ?? 0) > now
+  if (candidates.every((entry) => urlOf(entry) === main || resting(urlOf(entry))))
+    return [...candidates]
+  return candidates.filter((entry) => {
+    const url = urlOf(entry)
+    return url === main || url === manual || !resting(url)
   })
-  return usable.some((candidate) => urlOf(candidate) !== main) ? usable : [...candidates]
+}
+
+export interface SavedRelayHistory {
+  version: 1
+  nodes: RelayHistory
+}
+
+/** Invalid or newer data must never prevent a connection. */
+export function parseRelayHistory(value: unknown, now: number): RelayHistory {
+  const data = value as Partial<SavedRelayHistory> | null
+  if (
+    data?.version !== 1 ||
+    !data.nodes ||
+    typeof data.nodes !== 'object' ||
+    Array.isArray(data.nodes)
+  )
+    return {}
+  const timestamp = (at: number): boolean => Number.isSafeInteger(at) && at >= 0 && at <= now
+  for (const [url, node] of Object.entries(data.nodes)) {
+    if (
+      !url.startsWith('https://') ||
+      !node ||
+      !Array.isArray(node.failures) ||
+      !node.failures.every(timestamp) ||
+      !Array.isArray(node.joins) ||
+      !node.joins.every(timestamp) ||
+      (node.lastFailure !== null && !timestamp(node.lastFailure)) ||
+      !Number.isSafeInteger(node.rests) ||
+      node.rests < 0 ||
+      !Number.isSafeInteger(node.until) ||
+      node.until < 0 ||
+      (node.until > 0 && (!node.rests || node.until > now + duration(node.rests)))
+    )
+      return {}
+  }
+  return recentRelays(data.nodes, now)
 }

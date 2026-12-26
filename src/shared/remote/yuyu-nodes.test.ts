@@ -276,7 +276,13 @@ describe('choosing among official and sponsor nodes', () => {
       now: () => clock,
       changed: () => {},
     })
-    const device = new DeviceRegions({ source, times, pinned: true, sponsorsOn: () => true })
+    const device = new DeviceRegions({
+      source,
+      times,
+      pinned: true,
+      sponsorsOn: () => true,
+      now: () => clock,
+    })
     const said = () => parseRelayPreferSponsor(JSON.parse(JSON.stringify(device.preferSponsor())))
     await times.measure([asRelay(near!)])
     expect(said()?.rtts).toEqual([{ id: near!.id, rtt: 10 }])
@@ -301,6 +307,15 @@ describe('choosing among official and sponsor nodes', () => {
     expect(said()).not.toHaveProperty('rtts')
     device.setPreference({ kind: 'official', id: 'jp-1' })
     expect(said()?.rtts).toEqual(all)
+
+    // Even after the short cooldown, a resting node is absent from both lists.
+    clock += 16 * 60_000
+    for (let i = 0; i < 3; i++) device.recordFailure(near!.url)
+    clock += 16 * 60_000
+    expect(said()).toMatchObject({ regions: [far!.id], rtts: all.slice(1) })
+    device.setPreference({ kind: 'official', id: near!.id })
+    expect(said()?.regions[0]).toBe(near!.id)
+    expect(said()).not.toHaveProperty('rtts')
   })
 
   it.each([

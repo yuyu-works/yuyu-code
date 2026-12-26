@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { availableRelays, relayEvent, type RelayEvent, type RelayHistory } from './relay-rest'
+import {
+  availableRelays,
+  parseRelayHistory,
+  relayEvent,
+  type RelayEvent,
+  type RelayHistory,
+} from './relay-rest'
 import vectors from './relay-rest-vectors.json'
 
 interface Step {
@@ -46,4 +52,22 @@ describe('shared relay rest vectors (milliseconds)', () => {
       }
     }
   })
+})
+
+it('ignores unavailable, damaged, or newer history and prunes old samples on read', () => {
+  const url = 'https://node.example.test'
+  const now = 86_400_001
+  const node = { failures: [0, 2, 3], joins: [0], rests: 1, until: now + 10, lastFailure: null }
+  const saved = { version: 1, nodes: { [url]: node } }
+  expect(parseRelayHistory(saved, now)[url]).toMatchObject({ failures: [2, 3], joins: [] })
+  for (const invalid of [
+    undefined,
+    null,
+    { ...saved, version: 2 },
+    { ...saved, nodes: { [url]: null } },
+    { ...saved, nodes: { [url]: { ...node, failures: [false] } } },
+    { ...saved, nodes: { [url]: { ...node, until: now + 86_400_000 } } },
+  ]) {
+    expect(parseRelayHistory(invalid, now)).toEqual({})
+  }
 })

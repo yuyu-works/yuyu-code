@@ -138,6 +138,7 @@ export interface DialRegions {
   /** The relays to try, in order, of those the host named. */
   endpoints(hostId: string, named: string[]): RelayEndpoint[]
   dialed(url: string, outcome: RelayAttempt): void
+  track?(url: string, transport: Transport): void
   /** The region a connection joined through drains; `leave` closes that connection. */
   drained(url: string, leave: () => void): void
 }
@@ -164,6 +165,7 @@ export function prioritizeRelays(regions: DialRegions, confirmed: readonly strin
       return [...primary, ...fallback]
     },
     dialed: (url, outcome) => regions.dialed(url, outcome),
+    track: (url, transport) => regions.track?.(url, transport),
     drained: (url, leave) => regions.drained(url, leave),
   }
 }
@@ -210,6 +212,7 @@ export function relayDial(
     if (result.kind === 'joined') {
       missed(null)
       joined = await webSocketTransport(result.socket, true)
+      regions.track?.(result.relay, joined)
       return joined
     }
     const problem: RelayProblem =

@@ -6,6 +6,15 @@
 
 import { PRO_RELAY } from '@shared/yuyu/features'
 import { PathTimes, roundTrips, WAIT_WEIGHT, WAITS_LEAST } from './paths'
+import {
+  availableRelays,
+  relayEvent,
+  RELAY_STABLE_MS,
+  type RelayEvent,
+  type RelayHistory,
+  type SavedRelayHistory,
+} from './relay-rest'
+import type { Transport } from './transport'
 import { pingPath, regionsPath, type RelayRegion } from './relay'
 import {
   MEASURE_EVERY_MS,
@@ -565,7 +574,7 @@ const WAITS_GAP_MS = 200
 
 export interface RegionTimesOptions {
   /** One `GET /v1/ping` on the region, through its pin when it has one; rejects when it fails. */
-  ping(region: RelayRegion, url: string): Promise<void>
+  ping(region: RelayRegion, url: string, reachabilityOnly?: boolean): Promise<void>
   /** Whether to time enough round trips to each region to tell how many it holds up. */
   waits?: boolean
   /** Whether measuring may happen now: in the foreground. */
@@ -729,6 +738,9 @@ export interface DeviceRegionsOptions {
   times: RegionTimes
   /** Whether regions with a pin may be used: never in a browser. */
   pinned: boolean
+  history?: RelayHistory
+  saveHistory?(history: SavedRelayHistory): void
+  restChanged?(): void
   /** Initial client relay preference; defaults to automatic fastest-path selection. */
   preference?: RelayPreference
   /** How long a region that said it drains is tried last. */
@@ -747,17 +759,129 @@ export class DeviceRegions {
   private readonly drained = new Map<string, number>()
   private readonly pathTimes: PathTimes
   private readonly now: () => number
+  private history: RelayHistory
+  private running = false
+  private retryTimer?: ReturnType<typeof setTimeout>
+  private readonly retrying = new Map<string, symbol>()
   private preference: RelayPreference
 
   constructor(readonly options: DeviceRegionsOptions) {
     this.now = options.now ?? Date.now
+    this.history = options.history ?? {}
     this.preference = options.preference ?? { kind: 'automatic' }
     this.pathTimes = options.pathTimes ?? new PathTimes(this.now)
   }
 
-  /** Records a connection failure or drop on the official relay at `url`. */
-  recordFailure(url: string): void {
+  private record(event: RelayEvent): void {
+    if (event.kind !== 'network') this.retrying.delete(event.url)
+    this.history = relayEvent(this.history, this.options.source.main, event, this.now())
+    this.options.saveHistory?.({ version: 1, nodes: this.history })
+    this.scheduleRetry()
+  }
+
+  recordFailure(url: string, kind: 'dropped' | 'unreachable' = 'dropped'): void {
     this.pathTimes.failed(url)
+    if (kind === 'dropped' && this.isDrained(url)) return
+    this.record({ kind, url })
+  }
+
+  recordJoin(url: string): void {
+    this.record({ kind: 'joined', url })
+  }
+
+  /** A comparison can briefly join the same node as a session. Time each socket separately. */
+  track(url: string, transport: Pick<Transport, 'onClose'>): void {
+    const since = this.now()
+    let done = false
+    const stable = (): void => {
+      if (done || this.now() - since < RELAY_STABLE_MS) return
+      done = true
+      const resting = (this.history[url]?.until ?? 0) > this.now()
+      this.record({ kind: 'stable', url, since })
+      if (resting) this.options.restChanged?.()
+    }
+    const timer = setTimeout(stable, RELAY_STABLE_MS)
+    transport.onClose(() => {
+      clearTimeout(timer)
+      stable()
+    })
+  }
+
+  /** A retry only tests reachability. It neither supplies an RTT nor counts as a join. */
+  resumeRetries(networkChanged = false): void {
+    this.running = true
+    const now = this.now()
+    const due = Object.entries(this.history).filter(
+      ([, node]) => node.until > 0 && (networkChanged || node.until <= now),
+    )
+    if (networkChanged) {
+      this.retrying.clear()
+      this.record({ kind: 'network' })
+    }
+    for (const [url] of due) {
+      const region = this.regionByUrl(url)
+      if (
+        !region ||
+        region.state !== 'active' ||
+        (region.pin && !this.options.pinned) ||
+        (region.operator === 'sponsor' && !this.options.sponsorsOn?.())
+      )
+        continue
+      void this.retry(asRelay(region))
+    }
+    this.scheduleRetry()
+    if (due.length) this.options.restChanged?.()
+  }
+
+  pauseRetries(): void {
+    this.running = false
+    clearTimeout(this.retryTimer)
+    this.retrying.clear()
+  }
+
+  private scheduleRetry(): void {
+    clearTimeout(this.retryTimer)
+    if (!this.running) return
+    let next = Infinity
+    const now = this.now()
+    for (const { until } of Object.values(this.history)) {
+      if (until > now) next = Math.min(next, until)
+    }
+    if (next < Infinity) this.retryTimer = setTimeout(() => this.resumeRetries(), next - now)
+  }
+
+  private async retry(region: RelayRegion): Promise<void> {
+    const { url } = region
+    if (this.retrying.has(url)) return
+    const attempt = Symbol()
+    this.retrying.set(url, attempt)
+    let reached = true
+    try {
+      await this.options.times.options.ping(region, url + pingPath(), true)
+    } catch {
+      reached = false
+    }
+    // A network change, sign-out or a newer outcome supersedes this request.
+    if (this.retrying.get(url) !== attempt) return
+    this.record({ kind: reached ? 'reachable' : 'unreachable', url })
+    if (!reached) this.options.restChanged?.()
+  }
+
+  available<T>(candidates: readonly T[], urlOf: (entry: T) => string, manual: string | null): T[] {
+    return availableRelays(
+      candidates,
+      urlOf,
+      this.history,
+      this.options.source.main,
+      manual,
+      this.now(),
+    )
+  }
+
+  private usable<T extends { id: string; url: string }>(regions: T[]): T[] {
+    const pref = this.preference
+    const manual = pref.kind === 'official' ? regions.find((r) => r.id === pref.id)?.url : null
+    return this.available(regions, (r) => r.url, manual ?? null)
   }
 
   /** Number of recent failures recorded for the official relay at `url` within FAILURE_WINDOW_MS. */
@@ -863,7 +987,7 @@ export class DeviceRegions {
     if (!regions) return null
     const now = this.now()
     const ranked = rankRegions(
-      this.withLatestPenalty(regions),
+      this.withLatestPenalty(this.usable(regions)),
       (region) => this.options.times.wait(region),
       { failures: (region) => this.pathTimes.recentFailureCount(region.url) },
     )
@@ -897,7 +1021,7 @@ export class DeviceRegions {
     if (!regions) return null
     const now = this.now()
     const ranked = rankRegions(
-      this.withLatestPenalty(regions),
+      this.withLatestPenalty(this.usable(regions)),
       (region) => this.options.times.wait(region),
       {
         preferBulk: true,
@@ -954,10 +1078,23 @@ export class DeviceRegions {
     this.sponsorHosts.delete(host)
   }
 
+  // Consider both lists together: an empty sponsor pool alone is not a reason to
+  // advertise a resting sponsor while a regular node is still available.
+  private preferredList(list: RegionList | null): RegionList | null {
+    if (!list) return null
+    const { sponsors } = this.options.source.options
+    const active = [
+      ...(this.options.source.list?.regions ?? []),
+      ...(this.options.sponsorsOn?.() ? (sponsors?.list?.regions ?? []) : []),
+    ].filter((region) => region.state === 'active' && (this.options.pinned || !region.pin))
+    const urls = new Set(this.usable(active).map((region) => region.url))
+    return { ...list, regions: list.regions.filter((region) => urls.has(region.url)) }
+  }
+
   /** What to tell a host: this device's preferred or fastest healthy regions with its list. */
   prefer(): RelayPreferMessage | null {
     const { list, signed } = this.options.source
-    const regions = this.preferredOf(list)
+    const regions = this.preferredOf(this.preferredList(list))
     return signed && regions.length > 0 ? { type: 'relay.prefer', regions, list: signed } : null
   }
 
@@ -965,9 +1102,11 @@ export class DeviceRegions {
   preferSponsor(): RelayPreferSponsorMessage | null {
     const { sponsors } = this.options.source.options
     if (!sponsors?.signed || !this.options.sponsorsOn?.()) return null
-    const regions = this.preferredOf(sponsors.list)
+    const list = this.preferredList(sponsors.list)
+    if (!list) return null
+    const regions = this.preferredOf(list)
     if (regions.length === 0) return null
-    const rtts = this.sponsorLegs(sponsors.list!)
+    const rtts = this.sponsorLegs(list)
     return {
       type: 'relay.prefer-sponsor',
       regions,

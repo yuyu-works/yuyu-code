@@ -369,6 +369,9 @@ export type RegionDrained = (url: string, leave: () => void) => void
 
 /** The relay regions as this computer reaches hosts through them. */
 export interface ClientRegions {
+  available?<T extends { url: string }>(entries: readonly T[], manual: string | null): T[]
+  networkChanged?(): void
+  track?(url: string, transport: Transport): void
   /** A host's `relay.regions`. */
   hostRegions(hostId: string, value: unknown): Promise<void>
   /** A host's `relay.sponsors`. */
@@ -5652,6 +5655,18 @@ export class HostClient {
     return null
   }
 
+  private availableRelays<T extends { url: string }>(
+    entries: readonly T[],
+    ranked: readonly RankedRegion[],
+  ): readonly T[] {
+    const client = this.options.relay
+    if (!client?.regions?.available) return entries
+    const pref = this.relayPreference
+    const manual =
+      pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
+    return client.regions.available(entries, manual)
+  }
+
   /**
    * Orders relay candidates by effective routing policy (`'priority'` slot tiers or `'auto'`
    * composite stability score) while honoring draining/cooldown penalties and manual preferences.
@@ -5668,6 +5683,7 @@ export class HostClient {
     times?: PathTimes,
   ): { entry: T; tier: number; coolingDown: boolean; picked?: boolean }[] {
     const client = this.options.relay!
+    officialEntries = this.availableRelays(officialEntries, ranked)
     const enrich = (entry: T, order: number) => {
       const key = pathKey({ relay: entry.url })
       const drained = !entry.own && client.regions?.isDrained?.(entry.url) === true
@@ -5823,7 +5839,7 @@ export class HostClient {
     const seen = new Set<string>()
     let officialCount = 0
     let communityCount = 0
-    for (const region of active) {
+    for (const region of this.availableRelays(active, active)) {
       if (seen.has(region.url)) continue
       const group = this.cloudRelayGroup(region.url, hostId)
       if (group === 'official') {
@@ -6345,6 +6361,7 @@ export class HostClient {
           joined = transport
           const own = isOwnUrl(result.relay)
           if (!own) {
+            regions?.track?.(result.relay, transport)
             this.cloudPaths.set(transport, result.relay)
             transport.onClose(() => this.cloudPaths.delete(transport))
           }
@@ -6439,6 +6456,7 @@ export class HostClient {
       if (network === this.network) return
       this.network = network
       this.options.log('info', 'The network changed; comparing the paths to hosts again')
+      this.options.relay?.regions?.networkChanged?.()
       for (const link of this.links.values()) link.wake(true)
     }, every)
     this.networkTimer.unref?.()
@@ -7806,6 +7824,7 @@ export class HostClient {
   resume(): void {
     const last = this.network
     this.network = this.readNetworkPrint()
+    if (this.network !== last) this.options.relay?.regions?.networkChanged?.()
     for (const link of this.links.values()) link.wake(this.network !== last)
   }
 
@@ -7999,8 +8018,9 @@ export class HostClient {
 
     const hostRoute = this.hostRelayRoutePreference(hostId)
     const pref = this.relayPreference
-    const bulkOfficial = officialEndpoints.filter((entry) => entry.bulk).map((e) => e.endpoint)
-    const regularOfficial = officialEndpoints.filter((entry) => !entry.bulk).map((e) => e.endpoint)
+    const available = this.availableRelays(officialEndpoints, ranked)
+    const bulkOfficial = available.filter((entry) => entry.bulk).map((e) => e.endpoint)
+    const regularOfficial = available.filter((entry) => !entry.bulk).map((e) => e.endpoint)
     const officialList = [...bulkOfficial, ...regularOfficial]
     const ownList = ownEntries.map((entry) => entry.endpoint)
 
