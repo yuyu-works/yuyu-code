@@ -10831,12 +10831,17 @@ export class AppStore implements BotGrantLabelStore {
       !this.activeThread.heldOutside && this.activeThread.status !== 'auth_required';
   }
 
-  async runWorktreeSetup(id: string, action: 'retry' | 'skip'): Promise<boolean> {
+  async runWorktreeSetup(id: string, action: 'retry' | 'skip', current: () => boolean): Promise<boolean> {
     const target = this.setupTarget(id);
     if (!this.canRunWorktreeSetup(id)) throw new Error('Worktree setup changed');
     const wire = target.client.wire;
+    const opened = this.openGeneration;
+    const canSend = (): boolean => opened === this.openGeneration && this.activeSessionId === id &&
+      this.sameSessionConnection(id, target) && this.isLive(id) && this.activeSummary !== undefined &&
+      this.desktopReachable(this.activeSummary.hostId) && this.canRunWorktreeSetup(id) && current();
     try {
-      await target.client.call(action === 'retry' ? wire.retryWorktreeSetup(target.id) : wire.skipWorktreeSetup(target.id));
+      const request = action === 'retry' ? wire.retryWorktreeSetup(target.id) : wire.skipWorktreeSetup(target.id);
+      await target.client.call(request, undefined, canSend);
       if (!this.sameSessionConnection(id, target)) throw new Error('offline');
       return true;
     } catch (error) {
@@ -12605,8 +12610,8 @@ export class AppStore implements BotGrantLabelStore {
     const client = new HostSessions(
       id,
       shownHostName(host),
-      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void): Promise<void> =>
-        link.send(raw, upload, onRawResponse),
+      (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void, canSend?: () => boolean): Promise<void> =>
+        link.send(raw, upload, onRawResponse, canSend),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
       (slow: boolean): void => this.setHostSlow(id, slow),

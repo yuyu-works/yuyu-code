@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { setImmediate as settle } from 'node:timers/promises';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
+import { HostLink } from '../main/ets/index.ts';
 import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { withSessionChanges } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
 import * as copy from '../../../entry/src/main/ets/yuyu/YuyuWorktreeText.ts';
@@ -23,9 +24,10 @@ function phone(t, state = 'setup-failed') {
     foreground: true, desktopLocked: false, accountConnectionEpoch: 0, connections: new Map(),
     activeThread: { sessionId: 'mac/a', entries: [] }, sessions: [], subSessions: [], botSessions: [], taskSessions: [],
   });
-  const client = new HostSessions('mac', 'Mac', async (raw) => {
+  const client = new HostSessions('mac', 'Mac', async (raw, ...args) => {
     sent.push(JSON.parse(raw));
     if (store.failSend) throw new Error('offline');
+    if (store.link) await store.link.send(raw, ...args);
   }, (update) => {
     if (update.sessions) {
       store.sessions = update.sessions.map(s => store.qualifySession('mac', s));
@@ -69,6 +71,49 @@ function phone(t, state = 'setup-failed') {
     button.press();
   };
   return f;
+}
+
+for (const [button, change] of [['Skip', 'setup'], ['Retry', 'setup'], ['Retry', 'session'],
+  ['Skip', 'connection'], ['Skip', 'failure'], ['Retry', 'closed'], ['Retry', 'unrelated']]) {
+  test(button + ' queued behind an attachment checks for a change to ' + change, async t => {
+    const f = phone(t);
+    const card = f.show();
+    await f.reply({ log: 'failed' });
+    // Keep HostLink's real send queue. Record every write to the connection, before any response.
+    const link = new HostLink({}, {}, {});
+    const writes = [];
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    link.connection = {
+      setWaiting() {},
+      async send(raw, upload) {
+        writes.push(JSON.parse(raw).method);
+        if (upload) await blocked;
+      },
+    };
+    link.welcomed = true;
+    f.store.link = link;
+    void link.send(JSON.stringify({ type: 'request', id: 100, method: 'attachments.add',
+      params: { sessionId: 'a', source: { name: 'image.png', bytes: null } } }), new Uint8Array(10));
+    f.press(button);
+    if (button === 'Skip') f.dialog.secondaryButton.action();
+    assert.equal(f.sent.at(-1).method, 'worktrees.' + button.toLowerCase() + 'Setup');
+    assert.deepEqual(writes, ['attachments.add']);
+    if (change === 'setup') {
+      f.push('setup');
+      assert.match(textOn(card), /Preparing the worktree/);
+    } else if (change === 'session') f.store.activeSessionId = 'mac/b';
+    else if (change === 'connection') f.store.accountConnectionEpoch++;
+    else if (change === 'failure') f.push('setup-failed', 'a', 'changed');
+    else if (change === 'closed') card.aboutToDisappear();
+    else f.push('setup-failed', 'b');
+    void link.send(JSON.stringify({ type: 'request', id: 101, method: 'sessions.list' }));
+    release();
+    await settle();
+    assert.equal(writes.at(-1), 'sessions.list');
+    assert.deepEqual(writes.filter(method => /Setup$/.test(method)),
+      change === 'unrelated' ? ['worktrees.retrySetup'] : []);
+  });
 }
 
 test('setup log reads use the local session id and reject a malformed answer', async t => {

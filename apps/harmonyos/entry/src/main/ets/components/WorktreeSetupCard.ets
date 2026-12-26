@@ -81,6 +81,13 @@ export struct WorktreeSetupCard {
     this.empty = true;
   }
 
+  private sameTree(tree?: SessionWorktree): boolean {
+    return this.boundId === this.sessionId && (tree?.state ?? '') === this.phase && (tree === this.tree ||
+      (tree?.path === this.tree?.path && tree?.branch === this.tree?.branch &&
+        tree?.externalWorktree === this.tree?.externalWorktree &&
+        JSON.stringify(tree?.failure) === JSON.stringify(this.tree?.failure)));
+  }
+
   private sync(): void {
     const summary = this.store.activeSummary;
     const tree = summary?.id === this.sessionId ? summary.worktree : undefined;
@@ -88,10 +95,7 @@ export struct WorktreeSetupCard {
     const online = summary !== undefined && this.store.hostOnline(summary.hostId);
     const connection = this.store.readySession === this.sessionId && summary !== undefined &&
       this.store.desktopReachable(summary.hostId) ? this.store.hostConnectionGeneration(summary.hostId) : (online ? -1 : -2);
-    const sameTree = this.boundId === this.sessionId && phase === this.phase && (tree === this.tree ||
-      (tree?.path === this.tree?.path &&
-        tree?.externalWorktree === this.tree?.externalWorktree &&
-        JSON.stringify(tree?.failure) === JSON.stringify(this.tree?.failure)));
+    const sameTree = this.sameTree(tree);
     this.tree = tree;
     if (sameTree && connection === this.connection) return;
     this.problem = sameTree ? (this.pending ? 'unconfirmed' : this.problem) : '';
@@ -164,7 +168,8 @@ export struct WorktreeSetupCard {
       this.problem = refused ? 'refused' : 'unconfirmed';
     };
     try {
-      const supported = await this.store.runWorktreeSetup(this.sessionId, action);
+      const supported = await this.store.runWorktreeSetup(this.sessionId, action,
+        (): boolean => generation === this.generation && this.sameTree(this.store.activeSummary?.worktree));
       if (generation !== this.generation) return;
       if (!supported) {
         this.load = 'unsupported';
