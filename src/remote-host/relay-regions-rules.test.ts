@@ -197,7 +197,7 @@ describe('the remote host’s relay regions', () => {
     const hk = 'https://hk-1.relay.kettu.sh'
     const sh = 'https://sh-1.relay.kettu.sh'
     const urls = [MAIN, hk, sh].map((url) => ({ url }))
-    const available = (device: RemoteRegions) => device.available(urls, null).map((r) => r.url)
+    const available = (device: typeof t.regions) => device.available(urls, null).map((r) => r.url)
     const { options } = t.regions
     const file = path.join(options.userDataPath, 'remote', 'relay-rest.json')
     expect(available(t.regions)).toContain(hk)
