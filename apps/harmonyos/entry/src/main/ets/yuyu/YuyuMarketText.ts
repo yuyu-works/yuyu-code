@@ -156,3 +156,9 @@ export function marketLinkNotice(reason: string, language: string): string {
     default: return zh ? '无法读取这个条目。' : 'Couldn’t read this listing.';
   }
 }
+
+export function marketUpdateResult(language: string, updated: number, total: number): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (updated === 0) return zh ? '没有更新任何项目，请重新检查。' : 'No items were updated. Check again.';
+  return zh ? `共 ${total} 项，已更新 ${updated} 项。` : `Updated ${updated} of ${total} items.`;
+}

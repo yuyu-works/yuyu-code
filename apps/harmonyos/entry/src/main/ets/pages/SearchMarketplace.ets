@@ -23,6 +23,7 @@ import {
   mergeDiscoverItems,
   parseAgentOwnPlugins,
   parseExternalSkillsFromMarketSkills,
+  parseKeptMarketSkill,
   parseKeptMarketSkillsFromSettings,
   parseMarketplaceCommunityDirectory,
   parseMarketplaceMcpCatalog,
@@ -100,8 +101,8 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { resolveMarketplaceLink } from '../state/MarketplaceLookup';
 import type { MarketplaceLinkResult } from '../state/MarketplaceLookup';
-import { marketLinkNotice } from '../yuyu/YuyuMarketText';
-import { buildCommunityQueryParams } from '../state/MarketplaceProtocol';
+import { marketLinkNotice, marketUpdateResult } from '../yuyu/YuyuMarketText';
+import { buildCommunityQueryParams, skillUpdateParams } from '../state/MarketplaceProtocol';
 import {
   parseMarketWireEvent,
   parseMcpDiscoveryResult,
@@ -138,6 +139,11 @@ import { BackArrow } from '../components/BackStep';
 interface MarketplaceRefreshParams {
   refresh?: boolean;
   cached?: boolean;
+}
+
+interface SkillRepositoryRefresh {
+  id: string;
+  refresh: boolean;
 }
 
 interface MarketplaceSearchParams {
@@ -1212,9 +1218,9 @@ export struct SearchMarketplace {
   }
 
   private batchPlugin(item: MarketplaceInstalledItem, plugins: InstalledYuyuPlugin[]): InstalledYuyuPlugin | undefined {
-    if (item.availableUpdateRevision === undefined) return undefined;
+    if (!item.availableUpdateRevision) return undefined;
     return plugins.find((p: InstalledYuyuPlugin): boolean => p.id === item.id &&
-      p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
+      !p.updateError && p.held === undefined && p.availableUpdate?.revision === item.availableUpdateRevision);
   }
 
   private updatableItems(): MarketplaceInstalledItem[] {
@@ -1225,9 +1231,8 @@ export struct SearchMarketplace {
       if (it.builtIn || it.external) continue;
       if (it.kind === 'plugin') {
         if (this.batchPlugin(it, plugins) !== undefined) out.push(it);
-      } else if (it.hasUpdate === true || it.status === 'update_available') {
-        out.push(it);
-      } else if (it.kind === 'skill' && this.skillUpdates[it.id]?.hasUpdate === true) {
+      } else if (it.kind === 'skill' && (it.hasUpdate || this.skillUpdates[it.id]?.hasUpdate) &&
+        skillUpdateParams(it) !== null) {
         out.push(it);
       }
     }
@@ -1238,22 +1243,42 @@ export struct SearchMarketplace {
     const list = this.updatableItems();
     if (list.length === 0 || this.updatingAll) return;
     this.updatingAll = true;
-    const hId = this.effectiveHostId();
+    const host = this.effectiveHostId();
+    const generation = this.hostGeneration;
+    const current = (): boolean => generation === this.hostGeneration && host === this.effectiveHostId();
+    let updated = 0;
     try {
-      for (let i = 0; i < list.length; i++) {
-        const it = list[i];
-        if (it.kind === 'plugin') {
-          // An earlier update can refresh the list while this batch is in progress.
-          const plugin = this.batchPlugin(it, this.store.hostPlugins(hId));
-          if (plugin !== undefined) await this.store.applyHostPluginUpdate(hId, plugin);
-        } else if (it.kind === 'skill') {
-          await this.store.reloadKeptSkill(hId, it.id);
+      for (const item of list) {
+        if (!current()) return;
+        try {
+          if (item.kind === 'plugin') {
+            const plugin = this.batchPlugin(item, this.store.hostPlugins(host));
+            if (!plugin) continue;
+            await this.store.applyHostPluginUpdate(host, plugin);
+            const after = this.store.hostPlugins(host).find((p: InstalledYuyuPlugin): boolean => p.id === item.id);
+            if (after && !after.updateError && after.revision === item.availableUpdateRevision) updated++;
+          } else if (item.kind === 'skill') {
+            const params = skillUpdateParams(item);
+            if (!params) continue;
+            if (item.sourceLabel === 'catalog') {
+              const repo: SkillRepositoryRefresh = { id: item.id.split(':')[0], refresh: true };
+              await this.store.requestHost(host, 'market.skillRepository', repo);
+              if (!current()) return;
+            }
+            // The computer keeps the existing agents and switch when adding a newer copy.
+            const skill = parseKeptMarketSkill(await this.store.requestHost(host, 'market.addSkill', params));
+            if (skill?.id === item.id && skill.version && skill.version !== item.version) updated++;
+          }
+        } catch {
+          // A failed item must not prevent the remaining independent updates.
         }
       }
-      await this.loadInstalled(this.hostGeneration);
-      this.store.showToast(this.ms().installedUpdatedToast);
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+      if (!current()) return;
+      await this.loadInstalled(generation);
+      if (current()) {
+        this.store.showToast(marketUpdateResult(this.strings.language, updated, list.length), '', undefined,
+          updated === 0 ? 'alert' : 'check');
+      }
     } finally {
       this.updatingAll = false;
     }

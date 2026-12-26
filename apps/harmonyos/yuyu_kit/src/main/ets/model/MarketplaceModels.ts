@@ -1633,7 +1633,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         listingId,
         origin: specInfo.runsHint,
         agents: srvAgents,
-        isProblem,
+        isProblem: isProblem || updateVersion !== null,
         hasUpdate: updateVersion !== null,
         changedToolsCount: changedTools,
       });
@@ -1958,7 +1958,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       : parseMarketplaceLocales(wf);
     const stepsArr = asArray(workflowBody !== null ? workflowBody['steps'] : wf['steps']);
     const enabled = wf['enabled'] !== false && wf['hidden'] !== true;
-    const approved = wf['approved'] !== false;
+    const approved = wf['approved'] !== false && wf['approval'] !== 'pending' && wf['approval'] !== 'changed';
     const originObj = asRecord(wf['origin']);
     const listingId = asOptionalString(originObj?.['listingId']) ?? asOptionalString(wf['listingId']);
     const version = asOptionalString(originObj?.['version']) ?? asOptionalString(wf['version']);
@@ -1984,8 +1984,8 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         updateVersion = standing.current;
         status = 'update_available';
         needsAttention = true;
-        attentionReason = `v${standing.current}`;
-        attention.updatesAvailable++;
+        attentionKind = 'needs_approval';
+        attention.workflowApproval++;
       }
     }
 
@@ -2013,7 +2013,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       listingId,
       origin: asOptionalString(wf['path']),
       agents: 'all',
-      isProblem: !approved,
+      isProblem: !approved || updateVersion !== null,
       hasUpdate: updateVersion !== null,
     });
 
