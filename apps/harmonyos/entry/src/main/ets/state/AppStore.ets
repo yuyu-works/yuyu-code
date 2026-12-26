@@ -1230,8 +1230,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private takenBotAnswers: WeakSet<BotView> = new WeakSet();
   /** Computers whose own Bot list was read, so that a Bot missing from it is really gone. */
   private botListsRead: Set<string> = new Set();
-  // A retained connection can have overlapping list reads. Only a newer successful
-  // response supersedes one in flight, independently of the launcher account.
+  // Sequence overlapping list reads per connection, independently of the launcher account.
   private listReadSequence: number = 0;
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
@@ -3074,23 +3073,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return list.length > 0 ? list[0] : undefined;
   }
 
-  async refreshHostProjects(hostId: string): Promise<void> {
+  // Every caller gets its reply, but only the latest read can replace the shared list.
+  private async readProjectList(hostId: string, client: HostSessions): Promise<LiveProject[] | undefined> {
     const owner = this.cardOwner?.();
+    const request = ++this.listReadSequence;
+    this.lastProjectList.set(client, request);
+    const res = await client.call(client.wire.listProjects());
+    if (res.projects !== undefined && this.clients.get(hostId) === client && this.lastProjectList.get(client) === request) {
+      this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
+      this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
+      this.saveListsToCache(hostId);
+      if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
+    }
+    return res.projects;
+  }
+
+  async refreshHostProjects(hostId: string): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
     await Promise.all([
       (async (): Promise<void> => {
         try {
-          const request = ++this.listReadSequence;
-          const res = await client.call(client.wire.listProjects());
-          if (this.clients.get(hostId) === client && res.projects !== undefined) {
-            this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
-            if (request < (this.lastProjectList.get(client) ?? 0)) return;
-            this.lastProjectList.set(client, request);
-            this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
-            this.saveListsToCache(hostId);
-            if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
-          }
+          await this.readProjectList(hostId, client);
         } catch (err) {
           if (this.isMethodUnavailable(err as Error)) {
             this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
@@ -3115,8 +3119,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async readHostProject(hostId: string, projectPath: string): Promise<Project> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
-    const res = await client.call(client.wire.listProjects());
-    const found = res.projects?.find((p: Project): boolean => p.path === projectPath);
+    const projects = await this.readProjectList(hostId, client);
+    const found = projects?.find((p: Project): boolean => p.path === projectPath);
     if (found === undefined) throw new Error('');
     return found;
   }
@@ -6023,7 +6027,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private async refreshHostBotMeta(hostId: string): Promise<void> {
-    const owner = this.cardOwner?.();
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
     await Promise.all([
@@ -6040,17 +6043,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       })(),
       (async (): Promise<void> => {
         try {
-          const request = ++this.listReadSequence;
-          const res = await client.call(client.wire.listProjects());
-          if (this.clients.get(hostId) === client && res.projects !== undefined) {
-            if (request < (this.lastProjectList.get(client) ?? 0)) return;
-            this.lastProjectList.set(client, request);
-            const next: Record<string, LiveProject[]> = {};
-            for (const k of Object.keys(this.hostProjectsByHost)) next[k] = this.hostProjectsByHost[k];
-            next[hostId] = res.projects;
-            this.hostProjectsByHost = next;
-            if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
-          }
+          await this.readProjectList(hostId, client);
         } catch { /* ignore */ }
       })(),
       this.refreshAgentOptions(hostId),
@@ -10794,9 +10787,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.agents !== undefined) {
       this.hostAgentsByHost = recordSet(this.hostAgentsByHost, hostId, update.agents);
     }
-    if (update.projects !== undefined) {
+    // HostSessions publishes before the awaiting caller resumes. Only readProjectList applies list replies.
+    if (update.projects !== undefined && update.ack?.method !== 'projects.list') {
+      const client = this.clients.get(hostId);
+      if (client) this.lastProjectList.delete(client);
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, update.projects);
-      this.onSessionCardChange?.();
+      if (update.ack === undefined && this.onCardProjects) this.onCardProjects(hostId);
+      else this.onSessionCardChange?.();
       this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
       this.saveListsToCache(hostId);
     }
@@ -12158,7 +12155,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
     try {
-      return (await client.call(client.wire.listProjects())).projects ?? [];
+      return (await this.readProjectList(hostId, client)) ?? [];
     } catch (error) {
       if (error instanceof Error && this.isMethodUnavailable(error)) {
         if (requireSupport) throw new Error('projects_unsupported');

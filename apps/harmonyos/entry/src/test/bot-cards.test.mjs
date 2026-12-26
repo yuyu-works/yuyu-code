@@ -746,3 +746,53 @@ test('in-flight card picks cannot outlive cancellation or overwrite the last tap
   assert.equal(data.selection('app', '11').id, 'h/read');
   assert.equal(page.editCard, null);
 });
+
+test('stale project replies never reach the cache or widgets and project events still win', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
+  const { store } = openApp();
+  const requests = [];
+  const client = new HostSessions('h1', 'Mac', async raw => {
+    const request = JSON.parse(raw);
+    if (request.method === 'projects.list') requests.push(request.id);
+    else queueMicrotask(() => client.receive({ type: 'response', id: request.id, result: {} }));
+  }, update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  const seen = [];
+  const name = () => store.projectsForHost('h1')[0]?.name;
+  const live = [];
+  store.onSessionCardChange = store.saveListsToCache = () => seen.push(name());
+  store.onCardProjects = id => {
+    live.push([id, name()]);
+    store.onSessionCardChange();
+  };
+  const list = name => [{ ...projects[0], name }];
+  const reply = (i, name) => client.receive({ type: 'response', id: requests[i], result: list(name) });
+  const first = store.refreshHostProjects('h1');
+  const second = store.refreshHostProjects('h1');
+  reply(1, 'New');
+  await second;
+  reply(0, 'Old');
+  await first;
+  assert.equal(name(), 'New');
+  assert.ok(seen.includes('New') && !seen.includes('Old'));
+  const third = store.refreshHostProjects('h1');
+  const fourth = store.refreshHostProjects('h1');
+  reply(2, 'Old');
+  await third;
+  assert.equal(name(), 'New');
+  client.receive({ type: 'event', event: { type: 'projects.changed', projects: list('Renamed') } });
+  reply(3, 'Old');
+  await fourth;
+  assert.equal(name(), 'Renamed');
+  assert.ok(seen.includes('Renamed') && !seen.includes('Old'));
+  assert.deepEqual(live, [['h1', 'New'], ['h1', 'Renamed']]);
+  const lookup = store.readHostProject('h1', projects[0].path);
+  const fresh = store.listProjects('h1');
+  reply(5, 'Current');
+  assert.equal((await fresh)[0].name, 'Current');
+  reply(4, 'Old');
+  assert.equal((await lookup).name, 'Old');
+  assert.equal(name(), 'Current');
+  assert.ok(!seen.includes('Old'));
+});
