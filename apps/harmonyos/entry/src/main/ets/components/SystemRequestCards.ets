@@ -22,6 +22,7 @@ import {
   TargetSight,
   targetSightKey,
   textShownWhole,
+  visibleInlineText,
   visibleText,
 } from '@yuyu/kit';
 import type {
@@ -618,10 +619,10 @@ export struct McpChangeCard {
   private titleText(): string {
     const s = requestStrings(this.lang);
     if (this.entry.action === 'add' && this.entry.server !== undefined) {
-      return s.mcpAddTitle.replace('{name}', this.entry.server.title).replace('{host}', this.hostName);
+      return s.mcpAddTitle.replace('{name}', visibleInlineText(this.entry.server.title)).replace('{host}', this.hostName);
     }
     const what = this.entry.items.length === 1
-      ? this.entry.items[0].title
+      ? visibleInlineText(this.entry.items[0].title)
       : String(this.entry.items.length);
     return (mcpChangeTurnsOn(this.entry) ? s.mcpSwitchOnTitle : s.mcpSwitchOffTitle).replace('{what}', what);
   }
@@ -648,7 +649,7 @@ export struct McpChangeCard {
     if (out.kind === 'done') {
       if (out.undone === true) return s.mcpUndoneLine;
       if (this.entry.action === 'add') {
-        const base = s.mcpAddedLine.replace('{name}', this.entry.server?.title ?? '');
+        const base = s.mcpAddedLine.replace('{name}', visibleInlineText(this.entry.server?.title ?? ''));
         const badge = this.checkBadge();
         return badge.length > 0 ? `${base} · ${badge}` : base;
       }

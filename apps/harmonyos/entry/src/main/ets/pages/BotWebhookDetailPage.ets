@@ -5,6 +5,7 @@
 import {
   BOT_EXTERNAL_GRANT_LEVELS,
   botExternalGrantLevels,
+  sameBotChannelProject,
   BOT_WEBHOOK_AUTH_MODES,
   cleanBotWebhookAuthHeader,
   isValidBotWebhookAuthHeaderInput,
@@ -600,7 +601,7 @@ export struct BotWebhookDetailPage {
           void this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { hasProject: true, project: null }).catch(() => {});
         });
       ForEach(this.allProjectChoices(), (p: BotChannelProject) => {
-        MenuItem({ content: (this.webhook()?.project?.path === p.path ? '✓ ' : '') + p.name })
+        MenuItem({ content: (sameBotChannelProject(this.webhook()?.project, p) ? '✓ ' : '') + p.name })
           .onClick((): void => {
             void this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { hasProject: true, project: p }).catch(() => {});
           });

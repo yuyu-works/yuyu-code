@@ -108,7 +108,7 @@ struct UsageView: View {
   // MARK: Statistics
 
   @ViewBuilder private func stats(_ hosts: [HostModel], _ quota: QuotaBoard) -> some View {
-    if let board = model.board, !model.isImporting, !(board.first == nil && board.ask.plain) {
+    if model.board != nil, !model.neverCounted {
       Section {
         UsageTools(model: model, hosts: hosts, windows: windows(quota)) { export($0) }
         StatsView(model: model, hosts: hosts)

@@ -15,6 +15,7 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { SSH_INPUT_CLASS } from '@renderer/features/settings/ssh-servers/ssh-login-draft'
+import { hostWslDistroById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
@@ -50,6 +51,7 @@ function Body({ request, open }: { request: SshSignInRequest; open: boolean }) {
   const { t } = useTranslation(['ssh', 'yuyu'])
   const popup = useRef<HTMLDivElement>(null)
   const { hostId, ask, sent } = request
+  const wsl = useHostPlatformsStore((s) => hostWslDistroById(s, hostId))
   const host = useResolvedHostLabel(hostId, t('yuyu:sync.anotherComputerSubject'))
   const session = useSessionsStore((s) =>
     ask.sessionId === null ? undefined : s.byId[ask.sessionId],
@@ -67,7 +69,9 @@ function Body({ request, open }: { request: SshSignInRequest; open: boolean }) {
           {ask.address !== ask.server && <span className="ssi-address">{ask.address}</span>}
           {/* Another computer has the answers first, whatever name it gives itself. */}
           {hostId !== null && (
-            <span className="ssi-computer">{t('signIn.otherComputer', { host })}</span>
+            <span className="ssi-computer">
+              {wsl ? t('signIn.wsl', { host: wsl }) : t('signIn.otherComputer', { host })}
+            </span>
           )}
           {ask.jumpFor && <span>{t('signIn.jumpHost', { target: ask.jumpFor })}</span>}
           {session && <span>{t('signIn.forSession', { title: sessionTitle(session) })}</span>}
@@ -77,6 +81,7 @@ function Body({ request, open }: { request: SshSignInRequest; open: boolean }) {
         <Questions
           key={ask.round}
           request={request}
+          through={hostId !== null && !wsl}
           focus={ask.sessionId === null || ask.round > 1}
         />
       )}
@@ -89,7 +94,15 @@ function Body({ request, open }: { request: SshSignInRequest; open: boolean }) {
   )
 }
 
-function Questions({ request, focus }: { request: SshSignInRequest; focus: boolean }) {
+function Questions({
+  request,
+  focus,
+  through,
+}: {
+  request: SshSignInRequest
+  focus: boolean
+  through: boolean
+}) {
   const { t } = useTranslation(['ssh', 'common'])
   const { ask, sent } = request
   const [answers, setAnswers] = useState(() => ask.prompts.map(() => ''))
@@ -147,9 +160,7 @@ function Questions({ request, focus }: { request: SshSignInRequest; focus: boole
           </label>
         ))}
       </section>
-      <p className="ssi-note">
-        {t(request.hostId === null ? 'ssh:signIn.once' : 'ssh:signIn.onceThrough')}
-      </p>
+      <p className="ssi-note">{t(through ? 'ssh:signIn.onceThrough' : 'ssh:signIn.once')}</p>
       <DialogFooter>
         <Button
           type="button"

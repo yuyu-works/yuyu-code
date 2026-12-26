@@ -9,6 +9,7 @@
 
 import {
   botExternalGrantLevels,
+  sameBotChannelProject,
   botBindingFor,
   botChannelConnectionFor,
   botChannelConnectionHelp,
@@ -298,7 +299,7 @@ export struct BotChannelEntryPage {
         .onClick((): void => { void this.patchBinding({ hasProject: true, project: null }); });
       ForEach(this.allProjectChoices(), (proj: BotChannelProject) => {
         MenuItem({
-          content: (this.binding()?.project?.path === proj.path ? '✓ ' : '') + proj.name,
+          content: (sameBotChannelProject(this.binding()?.project, proj) ? '✓ ' : '') + proj.name,
         })
           .onClick((): void => { void this.patchBinding({ hasProject: true, project: proj }); });
       }, (p: BotChannelProject): string => `cp-${p.hostId ?? 'self'}-${p.path}`);
