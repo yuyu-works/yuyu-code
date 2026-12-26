@@ -581,3 +581,40 @@ test('closing a page offline clears the resumed port and ignores a late acknowle
   await drain();
   assert.deepEqual(attempts, [[issue(2)], []]);
 });
+
+function visibleGitNumber(t, directory) {
+  const { MarkdownText } = surfaces([]);
+  const message = open(MarkdownText, {
+    blocks: kit.parseMarkdown('#2'), palette: {}, language: 'en', threadRefs: { github: directory.github },
+  });
+  t.after(() => message.aboutToDisappear());
+  all(message, 'Column')[0].onVisibleAreaChange[1](true);
+  return async () => {
+    textOn(message);
+    await drain();
+    return textOn(message);
+  };
+}
+
+for (const source of ['git.status', 'git.changed']) {
+  test(`stale ${source} keeps counts but only a fresh remote turns #2 into a card`, async t => {
+    const { store, client, directory, sync } = referenceApp();
+    t.after(() => directory.dispose());
+    store.requestHost = async (_, method) => method === 'git.issue' ? found(2) : null;
+    const deliver = stale => {
+      const status = { projectPath: '/work', repo: { root: '/work' }, changes: { staged: 2 }, remote: { github: repo }, stale };
+      const update = client.wire.receive(source === 'git.status'
+        ? { type: 'response', id: client.wire.gitStatus('/work').id, result: status }
+        : { type: 'event', event: { type: 'git.changed', status } });
+      store.receiveUpdate('h1', update);
+      sync('/work');
+      assert.equal(store.gitStatusFor('h1', '/work').changeCount, 2);
+    };
+    deliver(true);
+    const render = visibleGitNumber(t, directory);
+    assert.equal(await render(), '#2');
+    assert.equal(directory.github.repository, undefined);
+    deliver(false);
+    assert.match(await render(), /Keep <b>literal<\/b> open/);
+  });
+}

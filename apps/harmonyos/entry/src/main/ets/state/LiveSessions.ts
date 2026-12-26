@@ -1157,7 +1157,7 @@ function mapGitPanelStatus(value: unknown): GitPanelStatus | undefined {
     changes,
   };
   const github = optionalObject(optionalObject(raw.remote)?.github);
-  if (hasRepo && github && text(github.owner) && text(github.repo)) {
+  if (hasRepo && raw.stale !== true && github && text(github.owner) && text(github.repo)) {
     status.github = { owner: text(github.owner), repo: text(github.repo) };
   }
   const branch = text(head?.branch);
