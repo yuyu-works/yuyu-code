@@ -46,7 +46,9 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -85,37 +87,51 @@ import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 
-private fun isOriginCardStillOpen(entries: List<ThreadEntry>, entryId: String): Boolean =
-    entries.any {
-        it is ThreadEntry.BotChange && it.id == entryId &&
-            it.entry.action == BotChangeEntry.Action.CREATE && it.entry.outcome == null
+internal enum class BotOriginStatus { OPEN, EXPIRED, HANDLED, UNKNOWN, OFFLINE }
+
+internal fun botOriginStatus(entryId: String, entry: ThreadEntry?): BotOriginStatus {
+    val card = (entry as? ThreadEntry.BotChange)?.entry
+    if (card == null || card.id != entryId || card.action != BotChangeEntry.Action.CREATE) {
+        return BotOriginStatus.UNKNOWN
     }
+    return when (card.outcome) {
+        null -> BotOriginStatus.OPEN
+        BotChangeEntry.Outcome.Expired -> BotOriginStatus.EXPIRED
+        else -> BotOriginStatus.HANDLED
+    }
+}
+
+internal suspend fun HostClient.botOriginStatus(sessionId: String, entryId: String): BotOriginStatus =
+    botOriginStatus(entryId, ThreadEntry.fromJson(entry(sessionId, entryId)))
 
 internal suspend fun createAndOpenBot(
     prefill: NewBotPrefill?,
     initialHostId: String?,
     homeId: String,
-    originEntries: suspend (String, String) -> List<ThreadEntry>?,
+    checkOrigin: suspend (String, String, String) -> BotOriginStatus,
     create: suspend () -> Result<String>,
     launchAction: (suspend () -> Unit) -> Job,
     answer: suspend (BotChangeOriginAnswer) -> Unit,
     onCreated: (String, String) -> Unit,
 ): Result<String> {
     val originId = resolveBotChangeAnswerHostId(prefill, initialHostId)
+    var reply = false
     if (originId != null && prefill != null) {
-        val entries = try {
-            originEntries(originId, requireNotNull(prefill.changeSessionId))
-        } catch (e: CancellationException) {
-            throw e
+        val status = try {
+            checkOrigin(originId, requireNotNull(prefill.changeSessionId), requireNotNull(prefill.changeRequestId))
         } catch (_: Exception) {
-            return Result.failure(IllegalStateException(YuyuNewBotText.cannotCheckCard()))
+            currentCoroutineContext().ensureActive()
+            BotOriginStatus.UNKNOWN
         }
-        if (entries != null && !isOriginCardStillOpen(entries, requireNotNull(prefill.changeRequestId))) {
-            return Result.failure(IllegalStateException(YuyuNewBotText.cardAlreadyHandled()))
+        when (status) {
+            BotOriginStatus.OPEN, BotOriginStatus.OFFLINE -> reply = true
+            BotOriginStatus.EXPIRED -> Unit
+            BotOriginStatus.HANDLED -> return Result.failure(IllegalStateException(YuyuNewBotText.cardAlreadyHandled()))
+            BotOriginStatus.UNKNOWN -> return Result.failure(IllegalStateException(YuyuNewBotText.cannotCheckCard()))
         }
     }
     return create().onSuccess { id ->
-        val origin = resolveBotChangeOriginAnswer(prefill, initialHostId, homeId, id)
+        val origin = if (reply) resolveBotChangeOriginAnswer(prefill, initialHostId, homeId, id) else null
         onCreated(homeId, id)
         if (origin != null) {
             launchAction {
@@ -869,14 +885,14 @@ fun NewBotScreen(
                                 prefill = prefill,
                                 initialHostId = initialHostId,
                                 homeId = h.id,
-                                originEntries = { hostId, sessionId ->
+                                checkOrigin = { hostId, sessionId, entryId ->
                                     val source = app.hostById(hostId)
                                     if (source?.isOnline == true) {
-                                        // The session stops watching patches when the form covers it.
-                                        val open = withTimeoutOrNull(5_000) { source.client.requests(sessionId) }
-                                        checkNotNull(open).entries.map { ThreadEntry.fromJson(it) }
+                                        source.client.botOriginStatus(sessionId, entryId)
                                     } else {
-                                        source?.loadedThread(sessionId)?.entries
+                                        source?.loadedThread(sessionId)?.let { thread ->
+                                            botOriginStatus(entryId, thread.entries.firstOrNull { it.id == entryId })
+                                        } ?: BotOriginStatus.OFFLINE
                                     }
                                 },
                                 create = {

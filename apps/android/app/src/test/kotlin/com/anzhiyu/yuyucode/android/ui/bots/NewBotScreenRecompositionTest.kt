@@ -18,6 +18,10 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup
 import com.anzhiyu.yuyucode.android.ui.requests.formatBotGrantDialogTarget
 import com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonPrimitive
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
@@ -343,7 +347,7 @@ class NewBotScreenRecompositionTest {
                 prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = "card"),
                 initialHostId = "home",
                 homeId = "home",
-                originEntries = { _, _ -> reply.await(); null },
+                checkOrigin = { _, _, _ -> reply.await(); BotOriginStatus.OPEN },
                 create = { Result.failure(IllegalStateException("failed")) },
                 launchAction = { block -> launch { block() } },
                 answer = {},
@@ -370,6 +374,41 @@ class NewBotScreenRecompositionTest {
         recompose()
         assertTrue(access.grants.isEmpty())
         assertEquals(BotGrantLevel.READ, access.defaultChatLevel)
+    }
+
+    @Test
+    fun expiredCardCreatesWithoutReplyAndMissingCardRetries() = runTest {
+        val channel = FixtureChannel()
+        val client = HostClient(channel)
+        val events = mutableListOf<String>()
+        suspend fun checkCard(outcome: String?): Result<String> = createAndOpenBot(
+            prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = "card"),
+            initialHostId = "home",
+            homeId = "home",
+            checkOrigin = { _, session, id ->
+                channel.handle("sessions.entry") { params ->
+                    assertEquals("session", params["sessionId"]!!.jsonPrimitive.content)
+                    assertEquals("card", params["entryId"]!!.jsonPrimitive.content)
+                    kotlinx.coroutines.delay(6_000)
+                    if (outcome == null) error("missing")
+                    Json.parseToJsonElement("""{"kind":"bot_change","id":"card","action":"create","bot":{},"outcome":$outcome}""")
+                }
+                client.botOriginStatus(session, id)
+            },
+            create = { events += "create"; Result.success("bot") },
+            launchAction = { block -> launch { block() } },
+            answer = { events += "answer" },
+            onCreated = { _, _ -> events += "open" },
+        )
+        assertTrue(checkCard("""{"kind":"expired"}""").isSuccess)
+        advanceUntilIdle()
+        assertEquals(listOf("create", "open"), events)
+        events.clear()
+        assertEquals(YuyuNewBotText.cannotCheckCard(), checkCard(null).exceptionOrNull()?.message)
+        assertTrue(events.isEmpty())
+        assertTrue(checkCard("null").isSuccess)
+        advanceUntilIdle()
+        assertEquals(listOf("create", "open", "answer"), events)
     }
 
     @Test
@@ -591,10 +630,11 @@ class NewBotScreenRecompositionTest {
                 prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = card.id, changeHostId = "origin"),
                 initialHostId = "initial",
                 homeId = "home",
-                originEntries = { host, session ->
+                checkOrigin = { host, session, id ->
                     assertEquals("origin", host)
                     assertEquals("session", session)
-                    entries
+                    assertEquals(card.id, id)
+                    botOriginStatus(id, entries.singleOrNull())
                 },
                 create = {
                     creations++
@@ -604,7 +644,11 @@ class NewBotScreenRecompositionTest {
                 answer = {},
                 onCreated = { _, _ -> },
             )
-            if (creations == 0) assertEquals(YuyuNewBotText.cardAlreadyHandled(), result.exceptionOrNull()?.message)
+            if (creations == 0) {
+                val error = if (entries.singleOrNull()?.id == card.id) YuyuNewBotText.cardAlreadyHandled()
+                    else YuyuNewBotText.cannotCheckCard()
+                assertEquals(error, result.exceptionOrNull()?.message)
+            }
             return creations
         }
 
@@ -624,7 +668,7 @@ class NewBotScreenRecompositionTest {
                 prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = "card"),
                 initialHostId = "origin",
                 homeId = "home",
-                originEntries = { _, _ -> null },
+                checkOrigin = { _, _, _ -> BotOriginStatus.OPEN },
                 create = {
                     events += "create"
                     Result.success("bot")
