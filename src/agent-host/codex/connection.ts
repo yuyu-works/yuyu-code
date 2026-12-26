@@ -2327,9 +2327,19 @@ export class CodexConnection implements AgentConnection {
     const { entries } = await this.readHistory(sessionId, true, thread.historyMode === 'legacy')
     const mapper = this.makeMapper(sessionId, { codexHome: this.codexHome, cwd })
     const home = this.effectiveCodexHome()
-    await paced(entries, ({ item }) => {
-      const apply = (value: ThreadItem): void =>
-        target.apply(mapper.replay(value, target.context(), sessionId))
+    await paced(entries, ({ item, turnId }) => {
+      const apply = (value: ThreadItem): void => {
+        const output = mapper.replay(value, target.context(), sessionId)
+        // Live prompts record the turn id. The mapper also keeps the native item id.
+        if (turnId && item.type === 'userMessage') {
+          for (const patch of output.patches) {
+            if (patch.op === 'entry.add' && patch.entry.kind === 'user') {
+              patch.entry.agentRef = turnId
+            }
+          }
+        }
+        target.apply(output)
+      }
       if (home && lacksGeneratedImage(item)) {
         return this.hydrateGeneratedImage(sessionId, home, item).then(apply)
       }

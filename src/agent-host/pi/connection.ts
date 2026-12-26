@@ -979,13 +979,21 @@ export class PiConnection implements AgentConnection {
     this.assertOpen()
     const file = await this.fileOf(sessionId, cwd)
     if (!file) return
-    const { entries, leafId } = await readPiSessionEntries(file)
+    const { entries, leafId } = await readPiSessionEntries(file, true)
     const preferred =
       options.branchLeafId === undefined ? this.selectedLeaves.get(sessionId) : options.branchLeafId
-    const branch = activeBranch(entries, resolveEffectiveLeaf(entries, leafId, preferred))
+    const selected = preferred === undefined ? leafId : preferred
+    if (!selected || !entries.some((entry) => entry.id === selected)) {
+      throw new Error('Missing Pi session branch')
+    }
+    const branch = activeBranch(entries, selected)
     const mapper = new SessionMapper(cwd)
     await paced(branch, (entry) => {
-      const output = mapper.entry(entry, target.context())
+      let part = 0
+      const output = mapper.entry(entry, {
+        ...target.context(),
+        nextId: () => 'pi:' + entry.id + ':' + ++part,
+      })
       if (output) target.apply(output)
     })
   }
