@@ -17,13 +17,20 @@ import com.anzhiyu.yuyucode.android.ui.home.formatAbnormalTurnLine
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.android.ui.home.runningSession
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.ProjectOrderItem
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
+
+internal fun SessionSummary.currentWorkText(): String? =
+    activity?.detail?.trim()?.takeIf { it.isNotEmpty() }
+        ?: activity?.title?.trim()?.takeIf { it.isNotEmpty() }?.let { McpCall.displayTitle(it) }
+        ?: plan?.current?.text?.takeIf { it.isNotBlank() }
 
 internal data class CardHomeRow(
     val key: String,
@@ -70,9 +77,8 @@ internal data class CardHomeRow(
                 YuyuStrings.tf("^[%lld sub-session](inflect: true) running", node.children.count { it.running })
             running > 0 -> listOfNotNull(
                 YuyuStrings.t("Running"),
-                session?.plan?.current?.text?.takeIf { it.isNotBlank() }
-                    ?: node.task?.steps?.firstOrNull { it.state == StepState.RUNNING }?.name
-                    ?: session?.description?.takeIf { it.isNotBlank() },
+                session?.currentWorkText()
+                    ?: node.task?.steps?.firstOrNull { it.state == StepState.RUNNING }?.name,
                 session?.activeRunPlan()?.let { "${it.number}/${it.total}" },
             ).joinToString(" · ")
             node.stoppedReason != null -> listOfNotNull(
