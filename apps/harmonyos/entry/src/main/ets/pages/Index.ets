@@ -247,7 +247,7 @@ import { WorkflowLibraryPage } from './WorkflowLibraryPage';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { teamForPage, teamInFront, TeamPageKind } from '../yuyu/YuyuTeamPageText';
 import { teamOverviewRows, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
-import { BackArrow } from '../components/BackStep';
+import { BackArrow, PanelCover } from '../components/BackStep';
 
 type NavRouteKind =
   | 'project'
@@ -3323,9 +3323,21 @@ struct Index {
     }
   }
 
+  private coversVoiceInput(): boolean {
+    const layout = this.layoutMetrics();
+    return this.computerPickerOpen || this.showingShortcuts || this.shareView.open || this.certOverlayOpen ||
+      this.teamUnsupportedTarget !== null || (this.teamStep !== null && !this.teamBlocked()) ||
+      this.store.requestSheetOpen || this.store.pairing.active || this.store.newlyPairedHostId.length > 0 ||
+      (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed) ||
+      (!layout.isSplit && this.phoneWorkbenchOpen && this.store.activeSessionId !== null) ||
+      (layout.isSplit && !layout.canDockSidebar && (this.sidebarOpenCompact ||
+        (this.workbenchOpen && this.canOpenWorkbenchInSplit())));
+  }
+
   build() {
     // Outer edge-to-edge layer: the launch splash and dust canvas ignore content insets.
     Stack({ alignContent: Alignment.Center }) {
+      PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       Stack({ alignContent: Alignment.Bottom }) {
         if (this.isGated()) {
           InstanceGatePage({

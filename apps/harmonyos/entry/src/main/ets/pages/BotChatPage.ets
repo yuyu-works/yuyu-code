@@ -80,7 +80,7 @@ import { SessionDetailPage } from './SessionDetailPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
-import { BackArrow } from '../components/BackStep';
+import { BackArrow, PanelCover } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
 
 let botChatScreenSeq: number = 0;
@@ -1737,8 +1737,13 @@ export struct BotChatPage {
     }
   }
 
+  private coversVoiceInput(): boolean {
+    return this.quickDispatchOpen || this.switcherOpen;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
+      PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       Column({ space: 0 }) {
         if (this.liveBot() === undefined) {
           Row() {

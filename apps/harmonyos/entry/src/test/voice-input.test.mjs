@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { all, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 
 function setup(t, options = {}) {
@@ -288,6 +289,7 @@ function recordingBar(t, options = {}) {
   });
   const security = { locked: false };
   const { VoiceRecordingBar } = load('components/VoiceRecordingBar.ets', {
+    backSteps: options.backSteps ?? new BackSteps(),
     commonEventManager, VoiceInputController, createVoiceEngine: system.createVoiceEngine,
     supportsVoiceInput: () => true, voiceText: () => ({}), emptySecuritySnapshot: () => security,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
@@ -369,3 +371,124 @@ test('a slash command selected before the composer redraws survives a late compl
   assert.equal(prompt, '/review ');
   assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
 });
+
+function shell() {
+  return {
+    layoutMetrics: () => ({ isSplit: false, canDockSidebar: false }),
+    store: { activeSessionId: 'session', newlyPairedHostId: '', pairing: {}, frontPairingRequest: null },
+    shareView: {}, teamStep: null, teamUnsupportedTarget: null,
+  };
+}
+
+function panels(t, backSteps, name, page) {
+  const { PanelCover } = load('components/BackStep.ets', { backSteps });
+  const prototype = load('pages/' + name + '.ets')[name].struct.prototype;
+  const current = () => prototype.coversVoiceInput.call(page);
+  const panel = open(PanelCover, { current, covered: current() });
+  t.after(() => panel.aboutToDisappear());
+  const draw = () => {
+    panel.covered = current();
+    all(panel, 'Column');
+  };
+  draw();
+  return draw;
+}
+
+for (const [name, file, overlay] of [
+  ['ComposerBar', 'components', 'phone workbench'],
+  ['NewSessionComposer', 'components', 'project picker'],
+  ['BotChatPage', 'pages', 'chat switcher'],
+]) {
+  test(name + ' cancels recording under the ' + overlay + ' and rejects late words', async t => {
+    const backSteps = new BackSteps();
+    const app = shell();
+    const draw = name === 'ComposerBar' ? panels(t, backSteps, 'Index', app) : undefined;
+    const component = load(file + '/' + name + '.ets')[name].struct.prototype;
+    const input = {
+      currentSession: () => 'session', draft: { text: 'draft' }, caret: 1,
+      currentHost: () => 'mac', currentPrompt: () => 'draft',
+      chatInView: () => 'chat', firstDraft: 'draft', firstCaret: 1,
+    };
+    const draft = () => component.voiceDraft.call(input);
+    const { calls, changes, complete } = recordingBar(t, { backSteps, props: { original: draft(), draft } });
+    await settled();
+    assert.equal(calls.at(-1), 'startListening');
+    if (draw) {
+      app.phoneWorkbenchOpen = true;
+      draw();
+    } else {
+      const { BackStep } = load('components/BackStep.ets', { backSteps });
+      const { Scrim } = load('components/Scrim.ets', { BackStep });
+      if (name === 'NewSessionComposer') {
+        const { NewSessionProjectSheet } = load('components/NewSessionBlocks.ets', {
+          Scrim, scaledFont: size => size,
+          homeNewSessionStrings: () => ({ scratchFolderOn: '', openFolderOnHost: '' }), projectStrings: () => ({}),
+        });
+        all(open(NewSessionProjectSheet, { projects: [], palette: {}, selectedPath: null }), 'Stack');
+      } else {
+        const { BotChatSwitcherSheet } = load('components/BotAVComponents.ets', {
+          Scrim, scaledFont: size => size,
+          allBotChats: () => [], defaultBotChat: () => undefined, botV2Strings: () => ({ botChatsTitle: '' }),
+        });
+        all(open(BotChatSwitcherSheet, { bot: {}, palette: {}, store: { isHostConnected: () => true } }), 'Stack');
+      }
+    }
+    const stopped = calls.slice(-3);
+    complete();
+    assert.deepEqual(changes, []);
+    assert.deepEqual(stopped, ['cancel', 'shutdown', 'unsubscribe']);
+  });
+}
+
+test('a new request blocks startup and an incoming pairing blocks completion before redraw', async t => {
+  const backSteps = new BackSteps();
+  const app = shell();
+  panels(t, backSteps, 'Index', app);
+  app.store.requestSheetOpen = true;
+  const blocked = recordingBar(t, { backSteps });
+  await settled();
+  assert.equal(blocked.calls.includes('request'), false);
+  app.store.requestSheetOpen = false;
+  const { bar, calls, changes, complete } = recordingBar(t, { backSteps });
+  await settled();
+  bar.controller.finish();
+  app.store.frontPairingRequest = {};
+  complete();
+  assert.deepEqual(changes, []);
+  assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+});
+
+test('docked columns and back arrows do not cover capture, floating columns do', async t => {
+  const backSteps = new BackSteps();
+  const metrics = { isSplit: true, canDockSidebar: true };
+  const app = { ...shell(), layoutMetrics: () => metrics, workbenchOpen: true, canOpenWorkbenchInSplit: () => true };
+  const draw = panels(t, backSteps, 'Index', app);
+  const { bar, calls } = recordingBar(t, { backSteps });
+  await settled();
+  const { BackArrow } = load('components/BackStep.ets', { backSteps });
+  open(BackArrow, {});
+  assert.equal(bar.phase, 'recording');
+  metrics.canDockSidebar = false;
+  draw();
+  assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+});
+
+for (const [name, key] of [
+  ['SessionDetailPage', 'sheetOpen'], ['SessionDetailPage', 'jobSheetOpen'],
+  ['NewSessionPage', 'browsingFolders'], ['BotChatPage', 'quickDispatchOpen'],
+]) {
+  test(name + ' stops on ' + key + ' and ignores completion after dismissal', async t => {
+    const backSteps = new BackSteps();
+    const page = { previewArtifact: null };
+    const draw = panels(t, backSteps, name, page);
+    const { calls, changes, complete } = recordingBar(t, { backSteps });
+    await settled();
+    page[key] = true;
+    draw();
+    assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
+    page[key] = false;
+    draw();
+    complete();
+    assert.deepEqual(changes, []);
+  });
+}

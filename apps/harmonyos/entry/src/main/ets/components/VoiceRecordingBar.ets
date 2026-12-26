@@ -1,5 +1,6 @@
 import { commonEventManager } from '@kit.BasicServicesKit';
 import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { backSteps } from '../state/BackSteps';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
 import { VoiceDraft, VoiceInputController, VoicePhase } from '../state/VoiceInputController';
@@ -23,6 +24,7 @@ export struct VoiceRecordingBar {
   editor: TextAreaController = new TextAreaController();
   private screens?: commonEventManager.CommonEventSubscriber;
   private screenLocked: boolean = false;
+  private unwatchCover?: () => void;
   private controller: VoiceInputController = new VoiceInputController({
     supported: supportsVoiceInput(),
     request: async (): Promise<boolean> => {
@@ -30,7 +32,8 @@ export struct VoiceRecordingBar {
       return context !== undefined && await requestMicrophone(context);
     },
     create: createVoiceEngine,
-    canCapture: (): boolean => !this.screenLocked && AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
+    canCapture: (): boolean => !this.screenLocked && !backSteps.covered &&
+      AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
       AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
       AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
     draft: (): VoiceDraft => this.draft(),
@@ -51,7 +54,7 @@ export struct VoiceRecordingBar {
     this.phase = this.controller.phase;
     this.seconds = this.controller.seconds;
     if (this.controller.active) return;
-    this.stopWatchingScreen();
+    this.stopWatching();
     if (this.phase === 'denied' || this.phase === 'failed' || this.phase === 'empty') {
       const copy = voiceText(this.language);
       const message = this.phase === 'denied' ? copy.denied : this.phase === 'empty' ? copy.empty : copy.failed;
@@ -74,14 +77,17 @@ export struct VoiceRecordingBar {
         this.controller.interrupt('locked');
       });
     } catch {
-      this.stopWatchingScreen();
+      this.stopWatching();
       this.onClose();
       return;
     }
+    this.unwatchCover = backSteps.watchCover((): void => this.cancel());
     void this.controller.start(this.original);
   }
 
-  private stopWatchingScreen(): void {
+  private stopWatching(): void {
+    this.unwatchCover?.();
+    this.unwatchCover = undefined;
     const screens = this.screens;
     this.screens = undefined;
     if (screens) {
@@ -100,7 +106,7 @@ export struct VoiceRecordingBar {
   }
 
   aboutToDisappear(): void {
-    this.stopWatchingScreen();
+    this.stopWatching();
     this.cancel();
   }
 

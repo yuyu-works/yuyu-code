@@ -10,6 +10,7 @@
 // 8. BotWorkRequestCard (bot_work_request)
 // 9. BotWorkReadOnlyBar (SessionDetailPage bottom bar when session.origin === 'bot_work')
 
+import { backSteps } from '../state/BackSteps';
 import {
   botChatForSessionId,
   botDeliveryAwaitsAction,
@@ -1793,6 +1794,7 @@ export struct BotChannelReplyCard {
       .borderRadius(16)
       .border({ width: 0.8, color: this.approvalPalette().attRing })
       .bindSheet($$this.editing, this.EditSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.MEDIUM,
         dragBar: true,
         showClose: false,
