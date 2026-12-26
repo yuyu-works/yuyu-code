@@ -273,7 +273,9 @@ export interface TaskFilter {
   cursor?: string
   limit?: number
 }
-export type InboxRow = Omit<TeamTaskInboxItem, 'instanceId' | 'projectName' | 'title'>
+export type InboxRow = Omit<TeamTaskInboxItem, 'instanceId' | 'projectName' | 'title'> & {
+  revision: number
+}
 export type PresenceRow = Pick<TeamTaskPresence, 'accountId' | 'status' | 'capability'>
 export interface PollAnswer {
   cursor: number
@@ -428,6 +430,7 @@ export class TaskHttpClient extends TeamHttpClient {
           status: status(v.status),
           priority: oneOf(TEAM_TASK_PRIORITIES, v.priority),
           kind: oneOf(TEAM_TASK_INBOX_KINDS, v.kind),
+          revision: optional(v.revision, (n) => int(n, 1)) ?? 1,
           updatedAt: time(v.updatedAt),
         }
       }),

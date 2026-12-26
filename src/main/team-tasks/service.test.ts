@@ -842,6 +842,70 @@ describe('lists', () => {
   const batch = () => `POST /api/v1/teams/${world.teamId}/tasks/read`
   const batches = () => world.requests.filter((request) => request === batch())
 
+  it('keeps the new account queued when the old account gets a late 429', async () => {
+    await created(computer('lead'))
+    const ann = computer('ann', undefined, { wait: async (ms) => world.clock.sleep(ms) })
+    const bo = computer('bo')
+    const old = world.scope('ann', ann.dir).ctx!
+    const { wait, waits, passed } = held()
+    ann.state.changes = {
+      ctx: {
+        ...old,
+        fetcher: async (url, init) => {
+          if (!url.endsWith('/tasks/read')) return old.fetcher(url, init)
+          await wait(0)
+          return refusal(429, 'rate_limited', { retryAfter: 7 })
+        },
+      },
+    }
+    done(await ann.tasks.list(project()))
+    await vi.waitFor(() => expect(waits).toHaveLength(1))
+    ann.state.changes = world.scope('bo', bo.dir)
+    expect(titles(done(await ann.tasks.list(project())))).toEqual([null])
+    passed()
+    await vi.waitFor(() => expect(ann.tasks['loading']).toBe(false), LOADED)
+    expect(waits).toHaveLength(1)
+    expect(batches()).toHaveLength(1)
+    ann.state.online = false
+    expect(titles(done(await ann.tasks.list(project())))).toEqual([content.title])
+  })
+
+  it.each([false, true])(
+    'shares a pending list read with the inbox and fetches only newer titles (changed: %s)',
+    async (changed) => {
+      const lead = computer('lead')
+      const assigneeId = world.who('ann').accountId
+      const first = await created(lead, { assigneeId })
+      const second = await created(lead, { assigneeId })
+      const ann = computer('ann', undefined, online('ann'))
+      const { wait, waits, passed } = held()
+      world.after = async (request) => {
+        if (request === batch()) await wait(0)
+      }
+      done(await ann.tasks.list(project()))
+      await vi.waitFor(() => expect(waits).toHaveLength(1))
+      if (changed) {
+        const next = { ...content, title: 'New' }
+        done(await lead.tasks.updateContent({ ...ask(second), content: next }))
+      }
+      expect(done(await ann.tasks.inbox()).items.map((item) => item.title)).toEqual([null, null])
+      passed()
+      await vi.waitFor(() => expect(ann.tasks['loading']).toBe(false), LOADED)
+      const sent = world.bodies.flatMap((body) => {
+        const { tasks } = JSON.parse(body || '{}') as { tasks?: TeamTaskRef[] }
+        return tasks ? [tasks.map((task) => task.taskId)] : []
+      })
+      const both = [first.task.taskId, second.task.taskId]
+      expect(sent).toEqual(changed ? [both, [second.task.taskId]] : [both])
+      expect(ann.tasks['batches']).toHaveLength(sent.length)
+      ann.state.online = false
+      expect(titles(done(await ann.tasks.list(project())))).toEqual([
+        content.title,
+        changed ? 'New' : content.title,
+      ])
+    },
+  )
+
   it('keeps readable titles when a batch omits a task or returns a bad item', async () => {
     const lead = computer('lead')
     for (const title of ['One', 'Two', 'Three', 'Four', 'Five']) {
