@@ -84,7 +84,13 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.') 
       f.onQueue?.();
       return reply({ itemId: 'q' });
     } else if (method === 'artifacts.markSent') {
-      for (const t of f.threads.filter(t => p.threadIds.includes(t.id))) t.sentAt = 900;
+      for (const t of f.threads.filter(t => p.threadIds.includes(t.id))) {
+        const scope = p.sentComments?.find(s => s.threadId === t.id);
+        for (const c of t.comments.filter(c => c.author.session === null)) {
+          if (!scope || scope.comments.some(ref => ref.n === c.n && ref.createdAt === c.createdAt)) c.sentAt = 900;
+        }
+        t.sentAt = t.comments.some(c => c.author.session === null && c.sentAt === null) ? null : 900;
+      }
       return reply(null);
     } else throw new Error(method);
     return reply(row);
@@ -206,6 +212,145 @@ test('document forwarding does not resend the message when only the sent mark fa
   f.reject = '';
   await press(page, 'Retry marking sent');
   assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent', 'artifacts.markSent']);
+});
+
+const sendBoth = 'Send 2 open comments to the original session';
+const markBoth = 'Retry marking 2 as sent';
+
+test('send all queues one message for just the open unsent threads and marks their exact user comments', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.threads.push({ ...thread('done', 'Resolved note'), resolvedAt: 100 },
+    { ...thread('sent', 'Sent note'), sentAt: 200 });
+  f.threads[1].anchor.text = 'Another quote';
+  f.threads[1].comments[0].sentAt = 300;
+  f.threads[1].comments.push({ ...note('Answer', 1), author: { session: 'original' } }, note('Further point', 2));
+  await press(page, 'Refresh comments');
+  f.onQueue = () => f.threads[0].comments.push(note('Later reply', 1));
+  const send = button(page, sendBoth);
+  send();
+  send();
+  await tick();
+  assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent']);
+  const [queue, mark] = f.writes;
+  assert.ok(queue.p.requestId);
+  assert.equal(queue.p.sessionId, 'original');
+  assert.equal(queue.p.content.length, 1);
+  const text = queue.p.content[0].text;
+  assert.match(text, /First note[\s\S]*Second note[\s\S]*Further point/);
+  assert.match(text, /A short passage\.[\s\S]*Another quote/);
+  assert.doesNotMatch(text, /Sent note|Resolved note|Later reply/);
+  assert.deepEqual(mark.p, { id: 'doc', sessionId: 'original', threadIds: ['first', 'second'],
+    sentComments: [{ threadId: 'first', comments: [{ n: 0, createdAt: 100 }] },
+      { threadId: 'second', comments: [{ n: 2, createdAt: 102 }] }] });
+  assert.ok(f.writes.every(w => w.mode === 'noReplay'));
+  assert.ok(button(page, 'Send 1 open comment to the original session'));
+  assert.equal(f.threads[0].sentAt, null);
+});
+
+test('a failed batch mark can be repaired after reopening without sending the batch or marking new threads', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.reject = 'artifacts.markSent';
+  await press(page, sendBoth);
+  assert.match(textOn(page), /sent.*mark/i);
+  assert.ok(!controls(page).some(c => c.label === sendBoth || c.label === 'Send to session'));
+  page.aboutToDisappear();
+  f.threads.push(thread('third', 'New thread'));
+  f.reject = '';
+  f.page = f.openPage();
+  await tick();
+  await comments(f);
+  await press(f.page, markBoth);
+  assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent', 'artifacts.markSent']);
+  assert.deepEqual(f.writes[2].p, f.writes[1].p);
+  await press(f.page, 'Send 1 open comment to the original session');
+  assert.doesNotMatch(f.writes[3].p.content[0].text, /First note|Second note/);
+  assert.deepEqual(f.writes[4].p.threadIds, ['third']);
+  assert.ok(!controls(f.page).some(c => c.label.includes('original session')));
+});
+
+test('an individual queue receipt stays out of a new batch and a batch receipt can be repaired individually', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.threads.push(thread('third', 'New thread'));
+  await press(page, 'Refresh comments');
+  f.reject = 'artifacts.markSent';
+  await press(page, 'Send to session');
+  await press(page, sendBoth);
+  assert.doesNotMatch(f.writes[2].p.content[0].text, /First note/);
+  assert.deepEqual(f.writes[3].p.threadIds, ['second', 'third']);
+  f.reject = '';
+  await press(page, 'Retry marking sent', 1);
+  await press(page, markBoth);
+  assert.deepEqual(f.writes.slice(4).map(w => w.method), ['artifacts.markSent', 'artifacts.markSent']);
+  assert.deepEqual(f.writes.slice(4).map(w => w.p.threadIds), [['second'], ['first', 'third']]);
+});
+
+test('retry marks only the original messages still outstanding after a lost mark response', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.lost = 'artifacts.markSent';
+  await press(page, sendBoth);
+  f.lost = '';
+  f.threads[0].sentAt = 900;
+  f.threads[0].comments[0].sentAt = 900;
+  f.threads[1].comments.push(note('Later reply', 1));
+  await press(page, markBoth);
+  assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent', 'artifacts.markSent']);
+  assert.deepEqual(f.writes[2].p.threadIds, ['second']);
+  assert.deepEqual(f.writes[2].p.sentComments, [f.writes[1].p.sentComments[1]]);
+  assert.equal(f.threads[1].comments[1].sentAt, null);
+  assert.ok(button(page, 'Send 1 open comment to the original session'));
+});
+
+test('batch forwarding validates every selected thread and the destination before queueing', async () => {
+  for (const change of [
+    f => f.threads[1].resolvedAt = 500, f => f.threads[1].sentAt = 500,
+    f => f.threads[1].anchor.missing = true, f => f.threads[1].comments.push(note('Later', 1)),
+    f => f.doc.sessionId = 'unrelated', f => f.doc.version++,
+    f => f.beforeWrite = () => f.lock.lockCount++,
+  ]) {
+    const f = await fixture();
+    const page = await comments(f);
+    change(f);
+    await press(page, sendBoth);
+    assert.deepEqual(f.writes, []);
+  }
+  const review = await comments(await fixture(true));
+  assert.ok(!controls(review).some(c => c.label === sendBoth));
+});
+
+test('batch forwarding reuses its request id only after an unanswered queue and never marks on refusal', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.reject = 'sessions.queue';
+  await press(page, sendBoth);
+  assert.match(textOn(page), /Disk full/);
+  f.reject = '';
+  f.lost = 'sessions.queue';
+  await press(page, sendBoth);
+  assert.match(textOn(page), /check.*session/i);
+  f.lost = '';
+  await press(page, sendBoth);
+  assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'sessions.queue', 'sessions.queue', 'artifacts.markSent']);
+  assert.notEqual(f.writes[0].p.requestId, f.writes[1].p.requestId);
+  assert.equal(f.writes[1].p.requestId, f.writes[2].p.requestId);
+});
+
+test('closing on the queue receipt preserves every mark in a batch larger than 64 threads', async () => {
+  const f = await fixture();
+  f.threads.push(...Array.from({ length: 63 }, (_, i) => thread('extra' + i, 'Also pending')));
+  const page = await comments(f);
+  await press(page, 'Refresh comments');
+  f.onQueue = () => page.aboutToDisappear();
+  await press(page, 'Send 65 open comments to the original session');
+  f.page = f.openPage();
+  await tick();
+  await comments(f);
+  await press(f.page, 'Retry marking 65 as sent');
+  assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent']);
+  assert.equal(f.writes[1].p.threadIds.length, 65);
 });
 
 test('document forwarding also respects review state when entered through deliverables', async () => {
