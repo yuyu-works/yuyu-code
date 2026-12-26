@@ -21,6 +21,7 @@
 // over the channel, which hashes to that id.
 
 import type { NotificationTemplates } from '../message-templates'
+import type { ExpiryEvent } from '../subscription-expiry'
 import type { AttentionParts } from '../attention-parts'
 import { currentPrimitives, type KeyPair } from './primitives'
 import { decodeRelayBytes, encodeRelayBytes, relayOrigin, type RelayKey } from './relay'
@@ -132,6 +133,8 @@ export interface NotificationChoices {
   device: boolean
   /** 套餐额度预警（90%）、触顶或重置推送开关（可选，默认关闭以兼容旧设备）。 */
   planLimits?: boolean
+  /** Absent from older hosts. A device can change this independently of plan limits. */
+  subscriptionExpiry?: boolean
   /**
    * Opt in to non-waiting Live Activity updates (running progress, errors, turn-ended, plan limits)
    * on devices advertising Live Activity v2 (`target.activity.version >= 2`). Defaults to enabled
@@ -152,6 +155,7 @@ export const DEFAULT_CHOICES: NotificationChoices = {
   errors: true,
   routines: false,
   device: true,
+  subscriptionExpiry: true,
   onlyAway: true,
   details: true,
   muted: [],
@@ -277,6 +281,7 @@ const SWITCHES = [
   'routines',
   'device',
   'planLimits',
+  'subscriptionExpiry',
   'liveActivityProgress',
   'onlyAway',
   'details',
@@ -386,6 +391,7 @@ export interface LiveActivityPlan {
 
 /** What the host notifies about, as the sealed content says it. */
 export type PushEvent =
+  | ExpiryEvent
   /** A request waits: `requestId` answers it with `permissions.respond`, `actions` when they fit. */
   | {
       kind: 'permission'

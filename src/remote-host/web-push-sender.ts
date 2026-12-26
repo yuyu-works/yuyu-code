@@ -14,10 +14,12 @@ import { publicKeyBytes } from './devices'
 import type { PushJob } from './notifier'
 import {
   clip,
+  privatePushText,
   pushVariants,
   retryAfter,
   withoutActions,
   withoutParts,
+  type PushSenderOptions,
   type PushRetry,
 } from './push-sender'
 import { encryptWebPush, vapidAuthorization, type WebPushSecrets } from './web-push'
@@ -40,6 +42,9 @@ export interface WebPushDevice {
 }
 
 export interface WebPushSenderOptions {
+  locale?: PushSenderOptions['locale']
+  shouldSend?(job: WebAlert): boolean
+  accepted?(job: WebAlert): void
   key: RelayKey
   /** The host's id, derived from `key`. */
   hostId: string
@@ -170,6 +175,12 @@ export class WebPushSender {
       this.options.log('warn', `A notification for device ${deviceId} is too long to send`)
       return { retry: false }
     }
+    if (
+      job.event.kind === 'subscription-expiry' &&
+      (this.options.shouldSend?.(job) === false ||
+        device.details !== this.options.device(deviceId)?.details)
+    )
+      return { retry: false }
     const body = encryptWebPush(payload, p256dh, secrets.auth)
     const sentAt = this.now()
     const response = await this.fetch(web.endpoint, {
@@ -187,7 +198,9 @@ export class WebPushSender {
         // A newer push of the same subject replaces this one while it waits at the push service.
         Topic: tag,
         Urgency:
-          job.event.kind === 'permission' || job.event.kind === 'device-request'
+          job.event.kind === 'permission' ||
+          job.event.kind === 'device-request' ||
+          (job.event.kind === 'subscription-expiry' && job.event.level === 'stopped')
             ? 'high'
             : 'normal',
       },
@@ -195,6 +208,7 @@ export class WebPushSender {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     if (response.ok) {
+      this.options.accepted?.(job)
       const acceptedAt = this.now()
       logDevicePush({
         device: deviceId,
@@ -239,7 +253,7 @@ export class WebPushSender {
     const event = withoutParts(details ? job.event : withoutActions(job.event))
     const text = details
       ? { title: clip(job.title, MAX_PUSH_TITLE), body: clip(job.body, MAX_PUSH_BODY_TEXT) }
-      : {}
+      : privatePushText(event, this.options.locale?.())
     const variants = pushVariants({ ...base, ...text, ...event }, job, details)
     if (details) variants.push({ ...base, ...event })
     for (const content of variants) {

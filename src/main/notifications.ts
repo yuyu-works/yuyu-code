@@ -1,4 +1,8 @@
 import { Notification, type BrowserWindow } from 'electron'
+import type { Locale } from '@shared/locale'
+import type { ExpiryAttention, ExpiryItem } from '@shared/subscription-expiry'
+import { ExpiryReceipts, readExpiryItems } from '../agent-host/host/subscription-receipts'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import type { HostEvent } from '@shared/agent-host'
 import { hidesText } from '@shared/hidden-text'
 import type { HostToMain } from '@shared/host-control'
@@ -154,27 +158,38 @@ export function notifyAttention(
   settings: SettingsFile,
   allowOnce: (sessionId: string, requestId: string, optionId: string) => boolean,
   host: AttentionHost | null = null,
-): void {
+): boolean {
   const target = attentionTarget(message)
   if (!target) {
     log.warn('Ignored a malformed attention message')
-    return
+    return false
   }
-  if (!settings.notifications[attentionSetting(message)]) return
+  if (!settings.notifications[attentionSetting(message)]) return false
   const title = host
     ? t('notifications.onHost', { host: host.name, title: message.title })
     : message.title
+  const command =
+    target.command.kind === 'open-subscription'
+      ? { ...target.command, hostId: host?.id ?? null }
+      : target.command
   const window = focusedAppWindow()
   if (window) {
+    if (command.kind === 'open-subscription') {
+      sendEvent(liveContents(window), 'app:command', {
+        ...command,
+        notice: attentionText({ ...message, title }),
+      })
+      return true
+    }
     const notice = attentionNotice(message, title)
     if (notice) sendEvent(liveContents(window), 'app:attention', notice)
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
-    return
+    return Boolean(notice)
   }
-  playScenarioSound(attentionSoundScenario(message), settings, { focused: false })
-  if (!Notification.isSupported()) return
+  const expiry = message.kind === 'subscription-expiry'
+  if (!expiry) playScenarioSound(attentionSoundScenario(message), settings, { focused: false })
+  if (!Notification.isSupported()) return false
 
-  const { command } = target
   // Agent ids repeat across hosts, so a pause on one never replaces another's.
   const key = host ? `${host.id}:${target.key}` : target.key
   const reminder = attentionReminder(message)
@@ -192,8 +207,12 @@ export function notifyAttention(
       background > 0
         ? t('notifications.stillRunning', { count: background, body: text.body })
         : text.body,
-    // Custom per-scenario audio plays through notificationSoundPlayer; keep OS chime silent.
-    silent: true,
+    // Use the OS channel for expiry sounds so system Focus also silences them.
+    silent:
+      !expiry ||
+      !resolveNotificationSound(settings.notifications, attentionSoundScenario(message), {
+        focused: false,
+      }),
     ...(answer
       ? {
           actions: [
@@ -238,6 +257,7 @@ export function notifyAttention(
   })
   shown.set(key, notification)
   notification.show()
+  return true
 }
 
 /** A session's reminder was handled or put off, on whichever computer: its notification goes. */
@@ -460,4 +480,59 @@ export function notifyTest(settings: SettingsFile): boolean {
   notification.on('failed', (_, error) => log.warn(`Test notification failed: ${error}`))
   notification.show()
   return true
+}
+
+/** Host snapshots can overlap. Filter the individual reminders before choosing the click target. */
+export class DesktopExpiry {
+  private readonly receipts: ExpiryReceipts
+  private readonly sources = new Map<
+    string | null,
+    { host: AttentionHost | null; items: ExpiryItem[] }
+  >()
+  private timer?: NodeJS.Timeout
+
+  constructor(
+    folder: string,
+    private readonly settings: () => SettingsFile,
+    private readonly locale: () => Locale,
+  ) {
+    this.receipts = new ExpiryReceipts(folder, 'desktop')
+  }
+
+  receive(message: ExpiryAttention, host: AttentionHost | null): void {
+    const items = readExpiryItems(message)
+    if (!items) return
+    this.sources.set(host?.id ?? null, { host, items })
+    this.changed()
+  }
+
+  ended(hostId: string): void {
+    this.sources.delete(hostId)
+  }
+
+  changed(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      void this.flush().catch(() => log.warn('Could not record a subscription notification'))
+    }, 250)
+  }
+
+  async flush(): Promise<void> {
+    clearTimeout(this.timer)
+    if (!(await this.receipts.ready())) return
+    const settings = this.settings()
+    if (!settings.notifications.subscriptionExpiry) return
+    const sources = [...this.sources.values()]
+    const items = this.receipts.unseen(
+      'desktop',
+      sources.flatMap((source) => source.items),
+    )
+    if (!items.length) return
+    const origins = sources.filter((source) => source.items.some((item) => items.includes(item)))
+    const host = origins.length === 1 ? origins[0]!.host : null
+    const message = expiryMessage(items, this.locale())
+    if (notifyAttention(message, settings, () => false, host)) {
+      await this.receipts.accepted('desktop', items)
+    }
+  }
 }

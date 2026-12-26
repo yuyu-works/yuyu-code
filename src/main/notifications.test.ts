@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { HostAttention } from '@shared/remote/host-admin'
@@ -66,6 +70,7 @@ vi.mock('./notification-sound', () => ({
 
 const { createDevToolsWindow, markPanel } = await import('./window')
 const {
+  DesktopExpiry,
   configureThemeSoundResolver,
   notifyAttention,
   notifyDiscovery,
@@ -548,4 +553,42 @@ describe('notification focus detection against auxiliary panel windows (#7516)',
     expect(mockNotificationShow).toHaveBeenCalledTimes(1)
     expect(mockNotificationOptions[0]).not.toHaveProperty('actions')
   })
+})
+
+it('merges two hosts after filtering receipts and keeps a late delivery quiet after restart', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'expiry-test-'))
+  const settings = settingsWith({ planLimits: false })
+  const a = { group: 'a'.repeat(32), key: '1'.repeat(32), agentId: 'codex' as const }
+  const b = { group: 'b'.repeat(32), key: '2'.repeat(32), agentId: 'codex~two' as const }
+  const other = { id: 'remote', name: 'Other' }
+  const make = () =>
+    new DesktopExpiry(
+      dir,
+      () => settings,
+      () => 'en',
+    )
+  try {
+    const first = make()
+    first.receive(expiryMessage([a], 'en'), null)
+    first.receive(expiryMessage([a, b], 'en'), other)
+    await first.flush()
+    expect(mockNotificationOptions).toMatchObject([{ title: '2 accounts need your attention' }])
+    const next = make()
+    next.receive(expiryMessage([b], 'en'), null)
+    next.receive(expiryMessage([a], 'en'), other)
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    const c = { ...a, key: '3'.repeat(32) }
+    next.receive(expiryMessage([c], 'en'), other)
+    settings.notifications.subscriptionExpiry = false
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    settings.notifications.subscriptionExpiry = true
+    next.receive(expiryMessage([c], 'en'), other)
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(2)
+    expect(mockNotificationOptions[1]).toMatchObject({ title: expect.stringContaining('Other') })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

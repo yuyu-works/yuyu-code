@@ -2,6 +2,7 @@
 // against the key of the host it names, which the page learned over the channel to that host, and
 // a click hands what the notification names to a page of the client, opening one if none is.
 
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import type { AppCommand } from '@shared/ipc'
 import { isLocale, matchLocale } from '@shared/locale'
 import { openWebPush, type WebPushContent } from '@shared/remote/web-push'
@@ -36,6 +37,8 @@ export interface PushWorkerScope {
 
 function commandOf(content: WebPushContent): AppCommand {
   switch (content.kind) {
+    case 'subscription-expiry':
+      return { kind: 'open-subscription', agentId: content.agentId }
     case 'routine-paused':
       return { kind: 'open-routines' }
     // A request's card shows once the page is connected; Remote access lists the devices.
@@ -61,7 +64,7 @@ async function show(worker: PushWorkerScope, event: PushEvent): Promise<void> {
     (id) => record.hosts[id] ?? null,
   )
   // Not from a host this browser paired with, or not what it sent: never shown.
-  if (!content) return
+  if (!content || (content.kind === 'subscription-expiry' && !SUBSCRIPTION_NOTICES)) return
   const click: PushClick = {
     type: 'kettu-notification-click',
     host: content.host,

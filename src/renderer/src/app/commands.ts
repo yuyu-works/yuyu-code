@@ -7,7 +7,9 @@ import {
 } from '@shared/deep-link-navigation'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { emitAppEvent } from '@renderer/app/events'
-import { toast } from '@renderer/components/ui/toast'
+import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
+import { setUsageHostFilter, setUsageView } from '@renderer/stores/usage'
+import { eventToast, toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openProviderForm } from '@renderer/features/settings/providers/open-provider-form' // yuyu: ours
@@ -40,6 +42,7 @@ import { checkForUpdates } from '@renderer/stores/updates'
 import { showZoomHint } from '@renderer/stores/zoom-hint'
 import {
   MAIN_ARTIFACT_PANEL,
+  THIS_COMPUTER,
   openArtifact,
   openArtifacts,
   openMarketplace,
@@ -274,6 +277,27 @@ export function useAppCommands(): void {
           coordinator.cancel()
           openRoutines()
           break
+        case 'open-subscription': {
+          const open = () => {
+            coordinator.cancel()
+            if (command.agentId) {
+              openHostSettingsItem(command.hostId ?? null, 'agents', command.agentId)
+            } else {
+              setUsageHostFilter(
+                command.hostId === undefined ? null : (command.hostId ?? THIS_COMPUTER),
+              )
+              setUsageView('quota')
+              openUsage()
+            }
+          }
+          if (command.notice) {
+            eventToast(
+              { title: command.notice.title, description: command.notice.body },
+              { label: i18n.t('shell:turnNotice.open'), onClick: open },
+            )
+          } else open()
+          break
+        }
         case 'open-usage':
           coordinator.cancel()
           openUsage()

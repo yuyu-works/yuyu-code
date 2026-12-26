@@ -10,7 +10,7 @@ import { planAccountKeys } from '@shared/plan-accounts'
 import { localDay } from '@shared/remote/relay-report'
 import { isExpiryKey, type ExpiryAttention, type ExpiryItem } from '@shared/subscription-expiry'
 import { templateText } from '@shared/template-text'
-import { writeFileAtomic } from './storage'
+import { writeFileAtomic } from '../main/json-file'
 
 export function expiryKey(...parts: (string | number)[]): string {
   return createHash('sha256')

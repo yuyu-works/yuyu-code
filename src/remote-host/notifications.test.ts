@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { expiryKey, expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HostActivitySnapshot } from '@shared/host-control'
 import { currentPrimitives } from '@shared/remote/primitives'
@@ -9,6 +10,7 @@ import {
   LIVE_ACTIVITY_V2,
   decodeSealed,
   openPush,
+  parseNotificationsUpdate,
   parsePushRequest,
   type PushContent,
 } from '@shared/remote/push'
@@ -90,6 +92,7 @@ async function setup(fetchImpl: typeof fetch) {
   }))!
   const notifications = new DeviceNotifications({
     devices,
+    locale: () => 'zh-CN',
     key: hostKey,
     hostId,
     url: 'https://push.example.test',
@@ -433,3 +436,86 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
     env.notifications.stop()
   })
 })
+
+it('advertises expiry for new and legacy records and retains an explicit opt-out', async () => {
+  const { notifications, paired, devices } = await setup(async () => Response.json({}))
+  expect(parseNotificationsUpdate({ choices: { subscriptionExpiry: 'false' } })).toBeNull()
+  expect(parseNotificationsUpdate({ choices: { subscriptionExpiry: false } })).toEqual({
+    choices: { subscriptionExpiry: false },
+  })
+  const id = paired.id
+  expect(notifications.state(id).choices.subscriptionExpiry).toBe(true)
+  const choices = { ...notifications.state(id).choices }
+  delete choices.subscriptionExpiry
+  await devices.setPush(id, { target: null, choices })
+  expect(notifications.state(id).choices.subscriptionExpiry).toBe(true)
+  await notifications.update(id, { choices: { subscriptionExpiry: false } })
+  await notifications.update(id, { choices: { planLimits: true } })
+  expect(notifications.state(id).choices).toMatchObject({
+    subscriptionExpiry: false,
+    planLimits: true,
+  })
+})
+
+it.each([true, false])(
+  'seals only the expiry route and allowed copy (details %s)',
+  async (details) => {
+    const received = Promise.withResolvers<string>()
+    const env = await setup(async (_input, init) => {
+      received.resolve(init!.body as string)
+      return Response.json({ ok: true })
+    })
+    await env.notifications.update(env.paired.id, {
+      target: { apns: { token: APNS_TOKEN, environment: 'production' } },
+      choices: { onlyAway: false, details, planLimits: false },
+    })
+    const group = expiryKey('synthetic-workspace')
+    const day = '2026-12-29'
+    const key = expiryKey(group, day, 1)
+    const notice = expiryMessage(
+      [
+        {
+          group,
+          key,
+          agentId: 'codex',
+          name: 'Codex',
+          routines: 2,
+          bots: 1,
+          soon: { date: { day, source: 'exact' }, days: 1, weekKey: expiryKey(group, day, 7) },
+        },
+      ],
+      'zh-CN',
+    )
+    expect(parseAttention({ ...notice, key: 'abc@example.invalid' })).toBeNull()
+    expect(parseAttention({ ...notice, agentId: 'not-an-agent' })).toBeNull()
+    env.notifications.attention(
+      parseAttention({
+        ...notice,
+        body: 'abc@example.invalid',
+        titleTemplate: { key: 'attention.asks', params: { question: 'acct_fixture' } },
+      })!,
+    )
+    const request = await received.promise
+    expect(request).not.toContain(key)
+    const { content } = await decodeActivity(request, env.deviceKey)
+    expect(content).toMatchObject({
+      kind: 'subscription-expiry',
+      key,
+      agentId: 'codex',
+      level: 'soon',
+      hostName: 'Studio',
+      title: details ? 'Codex明天到期' : '订阅到期',
+      body: details
+        ? '到期后2 个定时任务、1 个 Bot 会停下来。可以先换个账号。'
+        : '有个订阅要你处理',
+    })
+    expect(JSON.stringify(content)).not.toMatch(
+      /@|acct_fixture|synthetic-workspace|2026-12-29|weekKey|group/,
+    )
+    if (!details) {
+      expect(content.titleTemplate).toBeUndefined()
+      expect(content.bodyTemplate).toBeUndefined()
+      expect(JSON.stringify(content)).not.toContain('Codex')
+    }
+  },
+)

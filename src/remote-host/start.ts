@@ -1341,6 +1341,8 @@ export function startRemoteHost(
     const notifications =
       relayKey && relayId
         ? new DeviceNotifications({
+            userDataPath,
+            locale: () => (rdLocale === 'zh-CN' ? 'zh-CN' : 'en'),
             devices,
             key: relayKey,
             hostId: relayId,
