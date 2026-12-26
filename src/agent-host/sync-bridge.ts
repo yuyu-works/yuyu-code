@@ -13,6 +13,7 @@ import {
   portableProjectKeyForLabel,
   HostSyncWriteError,
   INSTALL_BY_HAND,
+  PLUGIN_DOWNLOAD_FAILED,
   type HostSyncAppliedCustomSkill,
   type HostSyncApplyItemOutcome,
   type HostSyncApplyOutcomes,
@@ -540,6 +541,8 @@ export class AgentHostSyncBridge {
           if (res.status !== 'skipped') {
             pluginsTouched = true
             pluginOutcomes.push({ status: 'applied' })
+          } else if (res.downloadFailed) {
+            pluginOutcomes.push({ status: 'failed', reason: PLUGIN_DOWNLOAD_FAILED })
           } else if (res.byHand) {
             pluginOutcomes.push({ status: 'deferred', reason: INSTALL_BY_HAND })
           } else {

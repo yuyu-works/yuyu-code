@@ -46,8 +46,8 @@ export interface ConnectionsDeps {
   /** The servers the settings keep. */
   servers(): readonly MarketServer[]
   /**
-   * A server's fixed headers and filled inputs, which the probe sends as agents would; none while
-   * they wait to be confirmed for its address.
+   * The probe sends the same headers as agents. Throws before the probe when a required value
+   * is missing or saved keys await confirmation for this address.
    */
   headers(server: MarketServer): Record<string, string>
   /** Asks main to keep a sign-in, or with null to forget it. */

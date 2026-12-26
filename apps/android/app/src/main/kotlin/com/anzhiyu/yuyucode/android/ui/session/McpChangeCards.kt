@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.android.ui.requests.SelectableAsSent
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.kit.model.McpChangeEntry
 
 // ============================================================================
@@ -83,15 +84,16 @@ internal fun mcpChangeConfirmLabel(entry: McpChangeEntry): String = when {
 internal fun mcpChangeHeadline(entry: McpChangeEntry, computerName: String? = null): String {
     val server = entry.server
     if (server != null) {
+        val name = visibleRequestSingleLine(server.name)
         return if (!computerName.isNullOrBlank()) {
-            YuyuStrings.tf("Add %@ on %@", server.name, computerName)
+            YuyuStrings.tf("Add %@ on %@", name, visibleRequestSingleLine(computerName))
         } else {
-            YuyuStrings.tf("Add %@", server.name)
+            YuyuStrings.tf("Add %@", name)
         }
     }
     val titles = entry.items.map { it.title }.toSet()
     val what = if (titles.size == 1) {
-        titles.first()
+        visibleRequestSingleLine(titles.first())
     } else {
         YuyuStrings.tf("%lld MCP server switches", entry.items.size)
     }
@@ -384,7 +386,7 @@ fun McpChangeCard(
                     }
                 if (!summary.isNullOrBlank()) {
                     Text(
-                        text = summary,
+                        text = visibleRequestSingleLine(summary),
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink2,
                         maxLines = 2,
@@ -498,7 +500,7 @@ private fun McpChangeFactsContent(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = visibleRequestText(server.title),
+                        text = visibleRequestSingleLine(server.title),
                         style = YuyuType.facts.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                         color = colors.ink,
                     )
@@ -523,7 +525,7 @@ private fun McpChangeFactsContent(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = visibleRequestText(item.title),
+                            text = visibleRequestSingleLine(item.title),
                             style = YuyuType.facts.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                             color = colors.ink,
                             maxLines = if (switchExpanded) Int.MAX_VALUE else 1,
@@ -578,7 +580,7 @@ private fun McpChangeFactsContent(
                     McpDockFactRow(label = YuyuStrings.t("Name"), first = true) {
                         SelectableAsSent(server.name) {
                             Text(
-                                text = visibleRequestText(server.name),
+                                text = visibleRequestSingleLine(server.name),
                                 style = YuyuType.code.copy(fontSize = 13.sp),
                                 color = colors.ink,
                             )
@@ -757,7 +759,7 @@ private fun McpChangeFactsContent(
     }
 }
 
-internal fun visibleMcpFactLabel(label: String): String = visibleRequestText(label)
+internal fun visibleMcpFactLabel(label: String): String = visibleRequestSingleLine(label)
 
 @Composable
 private fun McpDockFactRow(
@@ -892,7 +894,7 @@ fun McpChangeLine(
         else -> colors.threadFaint
     }
 
-    val phrase = mcpChangeSettledText(entry) { resolveAgentName(hostState, it) }
+    val phrase = visibleRequestSingleLine(mcpChangeSettledText(entry) { resolveAgentName(hostState, it) })
     val outcomeNote = mcpChangeOutcomeNote(outcome)
     val deviceNote = entry.device?.name?.takeIf { it.isNotBlank() }?.let {
         YuyuStrings.tf("Answered on %@", it)
@@ -1032,7 +1034,9 @@ fun McpChangeLine(
             ) {
                 entry.items.forEach { item ->
                     Text(
-                        text = mcpChangeSwitchRowText(item, undone = isUndone) { resolveAgentName(hostState, it) },
+                        text = visibleRequestSingleLine(
+                            mcpChangeSwitchRowText(item, undone = isUndone) { resolveAgentName(hostState, it) },
+                        ),
                         style = YuyuType.facts.copy(fontSize = 13.sp),
                         color = colors.threadText,
                     )

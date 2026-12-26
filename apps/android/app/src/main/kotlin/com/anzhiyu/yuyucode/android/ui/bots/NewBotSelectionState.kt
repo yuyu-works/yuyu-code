@@ -6,11 +6,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 
 internal data class NewBotHostChoice(
     val id: String,
@@ -27,6 +33,12 @@ internal fun formatNewBotHomeLabel(hostName: String?, hostId: String): String =
     visibleRequestSingleLine(hostName?.takeIf { it.isNotBlank() } ?: hostId)
 
 internal object YuyuNewBotText {
+    fun cardAlreadyHandled(): String =
+        if (YuyuStrings.isChinese()) "这张卡已经处理过了。" else "This card was already handled."
+
+    fun cannotCheckCard(): String =
+        if (YuyuStrings.isChinese()) "无法确认这张卡是否仍在等待处理，请重试。" else "Could not check if this card is still open. Try again."
+
     fun homeComputerSwitched(fromName: String, toName: String): String {
         val safeFrom = visibleRequestSingleLine(fromName)
         val safeTo = visibleRequestSingleLine(toName)
@@ -52,9 +64,12 @@ internal fun BotGrant.isLocalHostGrant(): Boolean = when (this) {
     is BotGrant.Project -> hostId.isNullOrBlank()
     is BotGrant.Folder -> hostId.isNullOrBlank()
     is BotGrant.Computer -> hostId.isNullOrBlank()
-    is BotGrant.Ssh -> false
+    is BotGrant.Ssh -> true
     is BotGrant.McpTool -> false
 }
+
+private val BotGrant.needsAccessConfirmation: Boolean
+    get() = isFullAccess || (this is BotGrant.Ssh && level == BotSshGrantLevel.EXEC)
 
 internal class NewBotHomeSelection(
     val selectedHostId: String?,
@@ -83,8 +98,9 @@ internal class NewBotFullAccessState(
     val confirmFullChatLevelHostId: String?,
     val pendingFullGrantPrompt: PendingFullGrant?,
     val hasUnverifiedFullAccess: Boolean,
+    private val creating: () -> Boolean,
     private val onHomeSwitched: (String?) -> Unit,
-    private val onAddGrant: (BotGrant, String?) -> Unit,
+    private val onAddGrant: (BotGrant, String?, Boolean) -> Unit,
     private val onRemoveGrant: (String) -> Unit,
     private val onConfirmPendingGrant: (String?, String) -> Unit,
     private val onDismissPendingGrant: () -> Unit,
@@ -97,15 +113,29 @@ internal class NewBotFullAccessState(
         get() = pendingFullGrantPrompt?.grant
 
     fun onHomeComputerSwitched(toHostId: String?) = onHomeSwitched(toHostId)
-    fun requestAddGrant(grant: BotGrant, expectedHostId: String? = null) = onAddGrant(grant, expectedHostId)
-    fun removeGrant(grantId: String) = onRemoveGrant(grantId)
+
+    private inline fun edit(change: () -> Unit) {
+        if (!creating()) change()
+    }
+
+    fun requestAddGrant(grant: BotGrant, expectedHostId: String? = null) = edit {
+        onAddGrant(grant, expectedHostId, false)
+    }
+
+    suspend fun requestSshExecution(grant: BotGrant.Ssh, expectedHostId: String, verify: suspend () -> Boolean) {
+        if (!creating() && grant.level == BotSshGrantLevel.EXEC && verify()) {
+            edit { onAddGrant(grant, expectedHostId, true) }
+        }
+    }
+
+    fun removeGrant(grantId: String) = edit { onRemoveGrant(grantId) }
     fun confirmCurrentPendingGrant(expectedHostId: String?, expectedGrantId: String) =
-        onConfirmPendingGrant(expectedHostId, expectedGrantId)
-    fun dismissCurrentPendingGrant() = onDismissPendingGrant()
-    fun confirmFullChatLevelPrompt() = onRequestFullChatLevel()
-    fun confirmFullChatLevelAccess(expectedHostId: String?) = onConfirmFullChatLevel(expectedHostId)
-    fun dismissFullChatLevel() = onDismissFullChatLevel()
-    fun setChatLevel(level: BotGrantLevel) = onSetChatLevel(level)
+        edit { onConfirmPendingGrant(expectedHostId, expectedGrantId) }
+    fun dismissCurrentPendingGrant() = edit { onDismissPendingGrant() }
+    fun confirmFullChatLevelPrompt() = edit { onRequestFullChatLevel() }
+    fun confirmFullChatLevelAccess(expectedHostId: String?) = edit { onConfirmFullChatLevel(expectedHostId) }
+    fun dismissFullChatLevel() = edit { onDismissFullChatLevel() }
+    fun setChatLevel(level: BotGrantLevel) = edit { onSetChatLevel(level) }
 }
 
 /**
@@ -121,14 +151,14 @@ internal fun rememberNewBotHomeSelection(
     onHomeComputerSwitched: (fromHostId: String?, toHostId: String, toHostName: String, automatic: Boolean) -> Unit = { _, _, _, _ -> },
 ): NewBotHomeSelection {
     val currentOnSwitched by rememberUpdatedState(onHomeComputerSwitched)
-    var selectedHostId by remember(initialHostId) {
+    var selectedHostId by rememberSaveable(initialHostId) {
         mutableStateOf(
             initialHostId?.takeIf { it.isNotBlank() }
                 ?: hosts.firstOrNull { it.online }?.id
                 ?: hosts.firstOrNull()?.id,
         )
     }
-    var lastKnownHostName by remember(initialHostId) {
+    var lastKnownHostName by rememberSaveable(initialHostId) {
         mutableStateOf(
             hosts.firstOrNull { it.id == selectedHostId }?.name?.takeIf { it.isNotBlank() }
                 ?: selectedHostId.orEmpty(),
@@ -229,10 +259,60 @@ internal fun rememberNewBotAgentSelection(
     )
 }
 
+@Serializable
+private data class SavedBotAccess(
+    val homeId: String?,
+    val grants: List<BotGrant>,
+    val level: BotGrantLevel,
+    val pending: List<BotGrant>,
+    val awaitingFullChat: Boolean = false,
+)
+
+private class BotAccessDraft(
+    initialGrants: List<BotGrant>,
+    level: BotGrantLevel,
+    fullChatHost: String? = null,
+    pending: List<PendingFullGrant> = emptyList(),
+) {
+    val grants = mutableStateOf(initialGrants)
+    val defaultChatLevel = mutableStateOf(level)
+    val confirmFullChatLevel = mutableStateOf(fullChatHost != null)
+    val confirmFullChatLevelHostId = mutableStateOf(fullChatHost)
+    val pendingFullGrants = mutableStateOf(pending)
+}
+
+// Save choices only. A restored form must earn each Full grant again, even on the same computer.
+private fun botAccessSaver(homeId: String?) = Saver<BotAccessDraft, String>(
+    save = { draft ->
+        val pending = draft.pendingFullGrants.value.filter { it.hostId == homeId }.map { it.grant }
+        YuyuJson.encodeToString(
+            SavedBotAccess(
+                homeId, draft.grants.value, draft.defaultChatLevel.value, pending,
+                awaitingFullChat = draft.confirmFullChatLevel.value && draft.confirmFullChatLevelHostId.value == homeId,
+            ),
+        )
+    },
+    restore = { encoded ->
+        val saved = runCatching { YuyuJson.decodeFromString<SavedBotAccess>(encoded) }.getOrNull()
+        if (saved == null || homeId == null || saved.homeId != homeId) {
+            BotAccessDraft(emptyList(), BotGrantLevel.READ)
+        } else {
+            val (full, other) = saved.grants.partition { it.needsAccessConfirmation }
+            val askChat = saved.awaitingFullChat || saved.level == BotGrantLevel.FULL
+            BotAccessDraft(
+                initialGrants = other,
+                level = BotGrantLevel.minLevel(saved.level, BotGrantLevel.COMMANDS),
+                fullChatHost = homeId.takeIf { askChat },
+                pending = BotGrant.merging(full, saved.pending).map { PendingFullGrant(it, homeId) },
+            )
+        }
+    },
+)
+
 /**
  * Tracks grants, default chat level, pending Full-access confirmations, and verified marks on
  * NewBotScreen. Switching home computer clears all verified marks, pulls local (`hostId == null`)
- * Full-access grants out for re-confirmation against the new computer, and downgrades Full default
+ * Full and SSH execution grants out for confirmation on the new computer, and downgrades Full default
  * chat level until re-confirmed; non-full local grants and explicit remote grants stay as-is.
  */
 @Composable
@@ -241,18 +321,25 @@ internal fun rememberNewBotFullAccessState(
     currentHostId: String?,
     initialGrants: List<BotGrant>,
     initialDefaultChatLevel: BotGrantLevel,
+    verificationEnabled: Boolean = false,
+    creating: () -> Boolean = { false },
 ): NewBotFullAccessState {
     val latestHostId by rememberUpdatedState(currentHostId)
-    var grants by remember(prefillKey) { mutableStateOf(initialGrants) }
-    var defaultChatLevel by remember(prefillKey) { mutableStateOf(initialDefaultChatLevel) }
-    var confirmFullChatLevel by remember(prefillKey) { mutableStateOf(false) }
-    var confirmFullChatLevelHostId by remember(prefillKey) { mutableStateOf<String?>(null) }
-    var pendingFullGrants by remember(prefillKey) { mutableStateOf<List<PendingFullGrant>>(emptyList()) }
-    var verifiedFullGrantIds by remember(prefillKey) { mutableStateOf<Set<String>>(emptySet()) }
-    var verifiedFullChatLevel by remember(prefillKey) { mutableStateOf(false) }
+    val draft = rememberSaveable(prefillKey, saver = botAccessSaver(currentHostId)) {
+        BotAccessDraft(initialGrants, initialDefaultChatLevel)
+    }
+    var grants by draft.grants
+    var defaultChatLevel by draft.defaultChatLevel
+    var confirmFullChatLevel by draft.confirmFullChatLevel
+    var confirmFullChatLevelHostId by draft.confirmFullChatLevelHostId
+    var pendingFullGrants by draft.pendingFullGrants
+    var verifiedFullGrantIds by remember(prefillKey, verificationEnabled) { mutableStateOf<Set<String>>(emptySet()) }
+    var verifiedFullChatLevel by remember(prefillKey, verificationEnabled) { mutableStateOf(false) }
 
     val hasUnverifiedFullAccess = (defaultChatLevel == BotGrantLevel.FULL && !verifiedFullChatLevel) ||
-        grants.any { it.isFullAccess && it.id !in verifiedFullGrantIds }
+        grants.any {
+            it.needsAccessConfirmation && it.id !in verifiedFullGrantIds
+        }
 
     return NewBotFullAccessState(
         grants = grants,
@@ -261,19 +348,15 @@ internal fun rememberNewBotFullAccessState(
         confirmFullChatLevelHostId = confirmFullChatLevelHostId,
         pendingFullGrantPrompt = if (confirmFullChatLevel) null else pendingFullGrants.firstOrNull(),
         hasUnverifiedFullAccess = hasUnverifiedFullAccess,
+        creating = creating,
         onHomeSwitched = { toHostId ->
             verifiedFullGrantIds = emptySet()
             verifiedFullChatLevel = false
             val targetHostId = toHostId ?: latestHostId
-            val (localFull, kept) = grants.partition { it.isLocalHostGrant() && it.isFullAccess }
-            val stillPendingLocal = pendingFullGrants
-                .map { it.grant }
-                .filter { it.isLocalHostGrant() && it.isFullAccess }
-            val reconfirmQueue = linkedMapOf<String, PendingFullGrant>()
-            stillPendingLocal.forEach { reconfirmQueue[it.id] = PendingFullGrant(it, targetHostId) }
-            localFull.forEach { reconfirmQueue[it.id] = PendingFullGrant(it, targetHostId) }
+            val (localFull, kept) = grants.partition { it.isLocalHostGrant() && it.needsAccessConfirmation }
+            val unconfirmed = pendingFullGrants.map { it.grant }
             grants = kept
-            pendingFullGrants = reconfirmQueue.values.toList()
+            pendingFullGrants = BotGrant.merging(unconfirmed, localFull).map { PendingFullGrant(it, targetHostId) }
             if (defaultChatLevel == BotGrantLevel.FULL) {
                 defaultChatLevel = BotGrantLevel.COMMANDS
                 confirmFullChatLevel = true
@@ -283,16 +366,16 @@ internal fun rememberNewBotFullAccessState(
                 confirmFullChatLevelHostId = null
             }
         },
-        onAddGrant = { added, expectedHostId ->
+        onAddGrant = { added, expectedHostId, verifiedSsh ->
             if (expectedHostId != null && latestHostId != expectedHostId) {
                 return@NewBotFullAccessState
             }
-            if (added.isFullAccess) {
+            if (added.needsAccessConfirmation && !verifiedSsh) {
                 pendingFullGrants = pendingFullGrants.filterNot { it.grant.id == added.id } +
                     PendingFullGrant(added, latestHostId)
             } else {
                 grants = BotGrant.merging(grants, listOf(added))
-                verifiedFullGrantIds = verifiedFullGrantIds - added.id
+                verifiedFullGrantIds = if (verifiedSsh) verifiedFullGrantIds + added.id else verifiedFullGrantIds - added.id
             }
         },
         onRemoveGrant = { grantId ->
@@ -301,7 +384,9 @@ internal fun rememberNewBotFullAccessState(
         },
         onConfirmPendingGrant = { expectedHostId, expectedGrantId ->
             val head = pendingFullGrants.firstOrNull() ?: return@NewBotFullAccessState
-            if (head.grant.id != expectedGrantId || head.hostId != expectedHostId || latestHostId != expectedHostId) {
+            if (head.grant.id != expectedGrantId || expectedHostId == null ||
+                head.hostId != expectedHostId || latestHostId != expectedHostId
+            ) {
                 return@NewBotFullAccessState
             }
             pendingFullGrants = pendingFullGrants.drop(1)
