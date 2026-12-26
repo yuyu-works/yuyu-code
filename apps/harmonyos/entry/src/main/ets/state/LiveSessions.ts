@@ -140,6 +140,7 @@ import type { AutoCompactSettings } from './SessionInfoModel';
 import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
+import type { FileCommand } from './ComposerInput';
 import { withSessionChanges } from './SessionUpdates';
 
 export type { AttachmentRecord } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -511,6 +512,8 @@ export interface LiveSessionUpdate {
   agentChanged?: LiveAgentStatus;
   detectedPrograms?: string[];
   agentStartOptions?: AgentStartOptions[];
+  agentOptionChanged?: AgentStartOptions;
+  fileCommands?: FileCommand[];
   conversationSearch?: ConversationSearch;
   routines?: SearchRoutine[];
   fullRoutines?: Routine[];
@@ -2650,6 +2653,10 @@ export class LiveSessions {
   }
 
   listAgents(): LiveSessionRequest { return this.request('agents.list'); }
+  listCommands(): LiveSessionRequest { return this.request('commands.list', null); }
+  refreshModels(sessionId: string): LiveSessionRequest {
+    return this.request('sessions.refreshModels', { sessionId: identifier(sessionId) });
+  }
   listAgentOptions(): LiveSessionRequest { return this.request('agents.options'); }
   detectedPrograms(): LiveSessionRequest { return this.request('agents.detectedPrograms'); }
   installAgent(agentId: string, method?: string): LiveSessionRequest {
@@ -4639,6 +4646,10 @@ export class LiveSessions {
           ? { installedPlugins: list, pluginsChanged: true, hostEvent }
           : { pluginsChanged: true, hostEvent };
       }
+      if (event.type === 'agent.options') {
+        const option = parseAgentStartOptions([event.options])[0];
+        return option !== undefined ? { agentOptionChanged: option } : {};
+      }
       if (event.type === 'agent.status') {
         const raw = event.agent ?? event.status ?? event;
         const rich = parseRichAgentStatus(raw);
@@ -5004,6 +5015,26 @@ export class LiveSessions {
     }
     if (request.method === 'agents.install') {
       return {};
+    }
+    if (request.method === 'commands.list') {
+      const fileCommands: FileCommand[] = [];
+      for (const item of array(object(result).commands)) {
+        const entry = optionalObject(item);
+        const origin = optionalObject(entry?.origin);
+        const name = text(entry?.name);
+        const description = text(entry?.description);
+        if (!name || /[\s/:#]/.test(name)) continue;
+        if (origin?.kind === 'user') {
+          fileCommands.push({ name, description, qualifier: 'user' });
+        } else if (origin?.kind === 'plugin') {
+          const pluginId = text(origin.id);
+          const qualifier = text(origin.name);
+          if (pluginId && qualifier && !/[\s/:#]/.test(pluginId + qualifier)) {
+            fileCommands.push({ name, description, qualifier, pluginId });
+          }
+        }
+      }
+      return { fileCommands };
     }
     if (request.method === 'agents.options') {
       return { agentStartOptions: parseAgentStartOptions(result) };

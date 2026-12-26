@@ -695,7 +695,7 @@ struct Index {
     this.openSessionWorkbenchTarget({ kind: 'swarm' });
   }
 
-  private triggerSessionAction(action: WorkbenchSessionAction | 'focusComposer' | 'commands'): void {
+  private triggerSessionAction(action: WorkbenchSessionAction | 'focusComposer' | 'commands' | 'addFiles'): void {
     this.sessionActionSeq += 1;
     this.sessionActionSignal = `${this.sessionActionSeq}:${action}`;
   }
@@ -2453,7 +2453,7 @@ struct Index {
         if (this.store.activeSessionId !== null) this.triggerSessionAction('sideChat');
       },
       onAddFiles: (): void => {
-        if (this.store.activeSessionId !== null) this.openSessionWorkbenchTarget({ kind: 'files' });
+        if (this.store.activeSessionId !== null) this.triggerSessionAction('addFiles');
       },
       onOpenAttachMenu: (): void => {
         if (this.store.activeSessionId !== null) this.triggerSessionAction('commands');

@@ -8,6 +8,7 @@ import { sampleOf } from './host-contract.mjs';
 import { hostModule } from './host-source.mjs';
 import { controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
+import { newSessionCommands } from '../../../entry/src/main/ets/state/ComposerInput.ts';
 import * as settingsModel from '../../../entry/src/main/ets/state/AgentSettingsModel.ts';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
 import { parseRichAgentStatus } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
@@ -48,7 +49,7 @@ const { NewSessionAgentBlock, NewSessionAgentSheet, NewSessionProjectSheet, buil
 let projectsMenu;
 let composer;
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...parts, buildAgentDisplayRows,
+  ...parts, buildAgentDisplayRows, newSessionCommands,
   NewSessionProjectSheet: (props) => { projectsMenu = props; },
   ComposerMenuLayer: (props) => { composer = props; },
 });
@@ -116,7 +117,7 @@ function paired(agent, error) {
     hostEnvironmentByHost: {}, textSizeIndex: 2,
     // What the New session page reads besides.
     hostSettingsByHost: {}, noProjectByHost: {},
-    sessions: [], artifacts: [], newTiles: [], threads: {}, allAgentsByHost: {}, agentProvidersByHost: {},
+    sessions: [], artifacts: [], newTiles: [], threads: {}, commandsByHost: {}, allAgentsByHost: {}, agentProvidersByHost: {},
     agentOptionsByHost: {}, newSessionText: () => '', newSessionDraftHost() {}, shouldShowStarPrompt: () => false,
     canUpload: () => false, workflowsForHost: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
   }.report(agent);

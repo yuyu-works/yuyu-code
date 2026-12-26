@@ -1780,7 +1780,7 @@ async function connectedAppFixture(t, resumeFirst = true) {
   const link = store.newLink(host.id);
   store.connections.set(host.id, link);
   store.savedHosts.set(host.id, host);
-  for (const name of ['refreshHostAgents', 'refreshDevices', 'syncRelayPrefer', 'refreshAgentInbox',
+  for (const name of ['refreshCommands', 'refreshAgentOptions', 'refreshHostAgents', 'refreshDevices', 'syncRelayPrefer', 'refreshAgentInbox',
     'readChangingLists', 'loadHostList', 'reportSession', 'refreshBots', 'refreshSshServers',
     'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',
     'reconcileHostUpdateOnConnect', 'scheduleNotificationSync']) store[name] = () => {};

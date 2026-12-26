@@ -7,6 +7,8 @@
 import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
 import type { VoiceDraft } from '../state/VoiceInputController';
 import { LengthMetrics } from '@kit.ArkUI';
+import { modelRefreshFailedText, noSentMessagesText, sentMessagesText } from '../yuyu/YuyuSessionText';
+import type { SentText } from '../state/ComposerInput';
 import { camera } from '@kit.CameraKit';
 import type {
   BotGrantLevel,
@@ -58,7 +60,7 @@ import { attachmentsReady } from '../state/AttachmentDraft';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackStep } from './BackStep';
 
-export type ComposerCardKind = 'none' | 'mode' | 'model' | 'computer' | 'project' | 'commands';
+export type ComposerCardKind = 'none' | 'mode' | 'model' | 'computer' | 'project' | 'commands' | 'history';
 
 /** Where the rows the menus anchor to are, in window coordinates, in vp. */
 export interface ComposerGeometry {
@@ -183,6 +185,7 @@ export struct NewSessionComposer {
       ForEach(this.matchingSlashCommands(), (cmd: SessionCommand) => {
         Row({ space: 8 }) {
           Text(`/${cmd.name}`)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '75%' })
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontFamily(MONO_FONT_FAMILY)
@@ -205,7 +208,7 @@ export struct NewSessionComposer {
           this.caret = filled.length;
           setTimeout((): void => this.editor.caretPosition(filled.length), 0);
         });
-      }, (cmd: SessionCommand): string => cmd.name);
+      }, (cmd: SessionCommand): string => JSON.stringify([cmd.name, cmd.description]));
     }
     .width('100%')
     .padding(4)
@@ -677,6 +680,13 @@ export struct ComposerMenuLayer {
   @Prop baseProvider: SessionProviderView | null = null;
   @Prop officialDisabled: boolean = false;
   @Prop hasTurns: boolean = false;
+  @Prop modelRefreshFailed: boolean = false;
+  @Prop historyRows: SentText[] = [];
+  @Prop hasOlder: boolean = false;
+  @Prop loadingOlder: boolean = false;
+  onHistory?: () => void;
+  onOlder: () => void = () => {};
+  onRecall: (item: SentText) => void = () => {};
   @Prop commands: SessionCommand[] = [];
   @Prop canAttach: boolean = false;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
@@ -745,7 +755,7 @@ export struct ComposerMenuLayer {
           this.ModelCardLayer();
         } else if (this.card === 'computer') {
           this.ComputerCardLayer();
-        } else if (this.card === 'commands') {
+        } else if (this.card === 'commands' || this.card === 'history') {
           this.CommandsCardLayer();
         } else {
           this.ProjectCardLayer();
@@ -813,6 +823,7 @@ export struct ComposerMenuLayer {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
         ModelMenuCard({
+          refreshError: this.modelRefreshFailed ? modelRefreshFailedText(this.strings.language) : '',
           options: this.config,
           agents: this.agents,
           agentId: this.agentId,
@@ -852,6 +863,27 @@ export struct ComposerMenuLayer {
     .padding({ left: 12, right: 12, bottom: this.modeBottomMargin() });
   }
 
+  @Builder
+  private HistoryRows() {
+    Text(sentMessagesText(this.strings.language))
+      .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2).padding(12);
+    if (this.historyRows.length === 0) {
+      Text(noSentMessagesText(this.strings.language))
+        .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3).padding(12);
+    }
+    ForEach(this.historyRows, (item: SentText) => {
+      Text(item.text).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink)
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%').constraintSize({ minHeight: 44 }).padding(12)
+        .onClick((): void => this.onRecall(item));
+    }, (item: SentText): string => item.id);
+    if (this.hasOlder) {
+      Text(this.loadingOlder ? sessionStrings(this.strings.language).loading : sessionStrings(this.strings.language).history)
+        .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.control)
+        .width('100%').padding(12).enabled(!this.loadingOlder).onClick((): void => this.onOlder());
+    }
+  }
+
   /** Attachments and slash commands share the card at the + button. */
   @Builder
   private CommandsCardLayer() {
@@ -859,58 +891,71 @@ export struct ComposerMenuLayer {
       Column() {
         Scroll() {
           Column() {
-            this.AttachmentRow('photos', sessionStrings(this.strings.language).photos, 'artifacts');
-            this.AttachmentRow('camera', sessionStrings(this.strings.language).camera, 'camera');
-            this.AttachmentRow('files', sessionStrings(this.strings.language).files, 'folder');
-            if (this.onInsertMention !== undefined || this.onInsertSlash !== undefined) {
+            if (this.card === 'history') {
+              this.HistoryRows();
+            } else {
+              this.AttachmentRow('photos', sessionStrings(this.strings.language).photos, 'artifacts');
+              this.AttachmentRow('camera', sessionStrings(this.strings.language).camera, 'camera');
+              this.AttachmentRow('files', sessionStrings(this.strings.language).files, 'folder');
+              if (this.onHistory !== undefined) {
+                Row({ space: 11 }) {
+                  YuyuIcon({ icon: 'clock', iconSize: 18, tint: this.palette.iconInk });
+                  Text(sentMessagesText(this.strings.language))
+                    .fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                }
+                .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
+                .onClick((): void => this.onHistory?.());
+              }
+              if (this.onInsertMention !== undefined || this.onInsertSlash !== undefined) {
+                Divider().color(this.palette.line).margin({ top: 6, bottom: 6 });
+                if (this.onInsertMention !== undefined) {
+                  Row({ space: 11 }) {
+                    YuyuIcon({ icon: 'at', iconSize: 18, tint: this.palette.iconInk });
+                    Text(homeNewSessionStrings(this.strings.language).mentionAction)
+                      .fontSize(scaledFont(16, this.textSizeIndex))
+                      .fontColor(this.palette.ink)
+                      .layoutWeight(1);
+                  }
+                  .width('100%')
+                  .constraintSize({ minHeight: 44 })
+                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .borderRadius(12)
+                  .onClick((): void => {
+                    this.onClose();
+                    if (this.onInsertMention !== undefined) this.onInsertMention();
+                  });
+                }
+                if (this.onInsertSlash !== undefined) {
+                  Row({ space: 11 }) {
+                    YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.iconInk });
+                    Text(homeNewSessionStrings(this.strings.language).slashCommandsAction)
+                      .fontSize(scaledFont(16, this.textSizeIndex))
+                      .fontColor(this.palette.ink)
+                      .layoutWeight(1);
+                  }
+                  .width('100%')
+                  .constraintSize({ minHeight: 44 })
+                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .borderRadius(12)
+                  .onClick((): void => {
+                    this.onClose();
+                    if (this.onInsertSlash !== undefined) this.onInsertSlash();
+                  });
+                }
+              }
               Divider().color(this.palette.line).margin({ top: 6, bottom: 6 });
-              if (this.onInsertMention !== undefined) {
-                Row({ space: 11 }) {
-                  YuyuIcon({ icon: 'at', iconSize: 18, tint: this.palette.iconInk });
-                  Text(homeNewSessionStrings(this.strings.language).mentionAction)
-                    .fontSize(scaledFont(16, this.textSizeIndex))
-                    .fontColor(this.palette.ink)
-                    .layoutWeight(1);
-                }
-                .width('100%')
-                .constraintSize({ minHeight: 44 })
-                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                .borderRadius(12)
-                .onClick((): void => {
-                  this.onClose();
-                  if (this.onInsertMention !== undefined) this.onInsertMention();
-                });
+              if (this.commands.length === 0) {
+                Text(sessionStrings(this.strings.language).noCommands)
+                  .fontSize(scaledFont(14, this.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%')
+                  .textAlign(TextAlign.Center)
+                  .padding({ top: 18, bottom: 18 });
               }
-              if (this.onInsertSlash !== undefined) {
-                Row({ space: 11 }) {
-                  YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.iconInk });
-                  Text(homeNewSessionStrings(this.strings.language).slashCommandsAction)
-                    .fontSize(scaledFont(16, this.textSizeIndex))
-                    .fontColor(this.palette.ink)
-                    .layoutWeight(1);
-                }
-                .width('100%')
-                .constraintSize({ minHeight: 44 })
-                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                .borderRadius(12)
-                .onClick((): void => {
-                  this.onClose();
-                  if (this.onInsertSlash !== undefined) this.onInsertSlash();
-                });
-              }
+              ForEach(this.commands, (command: SessionCommand) => {
+                this.CommandRow(command);
+              }, (command: SessionCommand): string => JSON.stringify([command.name, command.description]));
             }
-            Divider().color(this.palette.line).margin({ top: 6, bottom: 6 });
-            if (this.commands.length === 0) {
-              Text(sessionStrings(this.strings.language).noCommands)
-                .fontSize(scaledFont(14, this.textSizeIndex))
-                .fontColor(this.palette.ink3)
-                .width('100%')
-                .textAlign(TextAlign.Center)
-                .padding({ top: 18, bottom: 18 });
-            }
-            ForEach(this.commands, (command: SessionCommand) => {
-              this.CommandRow(command);
-            }, (command: SessionCommand): string => command.name);
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start);

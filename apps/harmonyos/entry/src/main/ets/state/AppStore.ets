@@ -717,6 +717,7 @@ import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, Des
 import { currentHostStorageScope, LiveHost } from './LiveHost';
 import type { NativeHostCallbacks, StoredHosts } from './LiveHost';
 import { finishInBackground } from './BackgroundWork';
+import type { FileCommand } from './ComposerInput';
 import { withSessionChanges, withThread } from './SessionUpdates';
 import { sessionStrings } from '../theme/SessionStrings';
 import type { AppLanguage } from '../theme/Strings';
@@ -909,6 +910,12 @@ export interface PairingFlowState {
   errorMessage: string;
   /** The discovery pairing failure, for a kind 'account' error. */
   failure: string;
+}
+
+interface CommandRead {
+  client: HostSessions;
+  generation: number;
+  changed: boolean;
 }
 
 interface LiveSessionTarget {
@@ -1152,6 +1159,9 @@ export class AppStore implements BotGrantLabelStore {
   /** Tracks `bot_work` sessions whose host rejected direct in-place approvals with `restricted`. */
   botWorkRestrictedSessions: Record<string, boolean> = {};
   agentOptionsByHost: Record<string, AgentStartOptions[]> = {};
+  private optionUpdates: Map<string, Map<string, AgentStartOptions>> = new Map();
+  commandsByHost: Record<string, FileCommand[]> = {};
+  private commandReads: Map<string, CommandRead> = new Map();
   // A prepared session may publish its models after the initial response.
   preparedConfigsByKey: Record<string, SessionConfig[]> = {};
   hostAgentsByHost: Record<string, LiveAgent[]> = {};
@@ -3720,6 +3730,25 @@ export class AppStore implements BotGrantLabelStore {
 
   // MARK: Workflow Library RPCs (mirroring iOS WorkflowLibrary & HostClient+Tasks)
 
+  private workflowChoices(): Record<string, string> {
+    try {
+      const choices = JSON.parse(loadStoredStringPref('project-workflows', '{}')) as Record<string, string>;
+      if (choices !== null && typeof choices === 'object' && !Array.isArray(choices)) return choices;
+    } catch { /* No readable preference. */ }
+    return {};
+  }
+
+  projectWorkflow(hostId: string, path: string, choice?: string): string {
+    if (!hostId || !path) return '';
+    const key = JSON.stringify([currentHostStorageScope(), this.signedInAccount ?? '', hostId, path]);
+    const choices = this.workflowChoices();
+    if (choice !== undefined && choices[key] !== choice) {
+      choices[key] = choice;
+      writeAppearancePref('project-workflows', JSON.stringify(choices));
+    }
+    return typeof choices[key] === 'string' ? choices[key] : '';
+  }
+
   workflowsForHost(hostId: string): WorkflowEntry[] {
     return this.workflows.filter((w: WorkflowEntry): boolean => w.hostId === hostId);
   }
@@ -5521,18 +5550,69 @@ export class AppStore implements BotGrantLabelStore {
     ]);
   }
 
+  private forgetComposerLists(hostId: string): void {
+    this.commandReads.delete(hostId);
+    this.commandsByHost = recordDropKey(this.commandsByHost, hostId);
+    this.optionUpdates.delete(hostId);
+  }
+
+  async refreshCommands(hostId: string, changed: boolean = false): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return;
+    const generation = this.hostConnectionGeneration(hostId);
+    const pending = this.commandReads.get(hostId);
+    if (pending?.client === client && pending.generation === generation) {
+      if (changed) pending.changed = true;
+      return;
+    }
+    const read: CommandRead = { client, generation, changed: false };
+    this.commandReads.set(hostId, read);
+    try {
+      const result = await client.call(client.wire.listCommands());
+      if (this.commandReads.get(hostId) === read && !read.changed && this.clients.get(hostId) === client &&
+        this.hostOnline(hostId) && generation === this.hostConnectionGeneration(hostId) && result.fileCommands !== undefined) {
+        this.commandsByHost = recordSet(this.commandsByHost, hostId, result.fileCommands);
+      }
+    } catch { /* Older hosts have only the agent's commands. */ }
+    finally {
+      if (this.commandReads.get(hostId) === read) {
+        this.commandReads.delete(hostId);
+        if (read.changed) void this.refreshCommands(hostId);
+      }
+    }
+  }
+
+  async refreshModels(sessionId: string): Promise<boolean> {
+    const target = this.target(sessionId);
+    if (!target || this.activeSessionId !== sessionId) return true;
+    try {
+      await target.client.call(target.client.wire.refreshModels(target.id));
+      return true;
+    } catch (error) {
+      return !this.sameSessionConnection(sessionId, target) || this.isMethodUnavailable(error);
+    }
+  }
+
   async refreshAgentOptions(hostId: string): Promise<void> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
+    const generation = this.hostConnectionGeneration(hostId);
+    const changes = new Map<string, AgentStartOptions>();
+    this.optionUpdates.set(hostId, changes);
     try {
       const res = await client.call(client.wire.listAgentOptions());
-      if (this.clients.get(hostId) === client && res.agentStartOptions !== undefined) {
-        const next: Record<string, AgentStartOptions[]> = {};
-        for (const k of Object.keys(this.agentOptionsByHost)) next[k] = this.agentOptionsByHost[k];
-        next[hostId] = res.agentStartOptions;
-        this.agentOptionsByHost = next;
-      }
+      if (this.clients.get(hostId) !== client || generation !== this.hostConnectionGeneration(hostId) ||
+        this.optionUpdates.get(hostId) !== changes || res.agentStartOptions === undefined) return;
+      const rows = res.agentStartOptions.map((option: AgentStartOptions): AgentStartOptions =>
+        changes.get(option.agentId) ?? option);
+      changes.forEach((option: AgentStartOptions): void => {
+        if (!rows.some((row: AgentStartOptions): boolean => row.agentId === option.agentId)) rows.push(option);
+      });
+      this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);
     } catch { /* Older hosts omit agents.options */ }
+    finally {
+      if (this.optionUpdates.get(hostId) === changes) this.optionUpdates.delete(hostId);
+    }
   }
 
   async refreshBotTargets(hostId: string): Promise<void> {
@@ -9629,6 +9709,9 @@ export class AppStore implements BotGrantLabelStore {
     this.sshLeasesLoadedHosts.clear();
     this.sshLeasesInFlight.clear();
     this.agentOptionsByHost = {};
+    this.optionUpdates.clear();
+    this.commandsByHost = {};
+    this.commandReads.clear();
     this.preparedConfigsByKey = {};
     this.hostAgentsByHost = {};
     this.allAgentsByHost = {};
@@ -10081,6 +10164,15 @@ export class AppStore implements BotGrantLabelStore {
     if (update.workflowsChanged === true) {
       void this.refreshWorkflows(hostId);
     }
+    if (update.agentOptionChanged !== undefined) {
+      const option = update.agentOptionChanged;
+      this.optionUpdates.get(hostId)?.set(option.agentId, option);
+      const rows = (this.agentOptionsByHost[hostId] ?? []).slice();
+      const index = rows.findIndex((row: AgentStartOptions): boolean => row.agentId === option.agentId);
+      if (index < 0) rows.push(option);
+      else rows[index] = option;
+      this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);
+    }
     if (update.allAgents !== undefined) {
       this.allAgentsByHost = recordSet(this.allAgentsByHost, hostId, update.allAgents);
     } else if (update.agentChanged !== undefined) {
@@ -10149,6 +10241,7 @@ export class AppStore implements BotGrantLabelStore {
       this.hostSharingByHost = recordSet(this.hostSharingByHost, hostId, update.sharingStatus);
       this.hostAdminRevision++;
     }
+    if (update.pluginsChanged === true) void this.refreshCommands(hostId, true);
     if (update.installedPlugins !== undefined) {
       this.hostPluginsByHost = recordSet(this.hostPluginsByHost, hostId, update.installedPlugins);
       this.hostAdminRevision++;
@@ -10447,6 +10540,8 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private closeClient(hostId: string): void {
+    this.forgetComposerLists(hostId);
+    this.agentOptionsByHost = recordDropKey(this.agentOptionsByHost, hostId);
     this.disconnectGitWatches(hostId, true);
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
@@ -12423,6 +12518,7 @@ export class AppStore implements BotGrantLabelStore {
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
         this.clients.get(id)?.setConnected(false);
+        this.forgetComposerLists(id);
         this.disconnectGitWatches(id);
         if (reason === 'removed' || reason === 'rejected') {
           this.stopReadAhead(id);
@@ -12573,6 +12669,9 @@ export class AppStore implements BotGrantLabelStore {
     }
     if (this.hostConnectionGenByHost.get(host.id) !== nextConnGen) {
       this.hostConnectionGenByHost.set(host.id, nextConnGen);
+      this.forgetComposerLists(host.id);
+      void this.refreshCommands(host.id);
+      void this.refreshAgentOptions(host.id);
       this.notifyHostConnectionChanged(host.id);
     }
     if (this.usageLimitsFeed !== null) {
