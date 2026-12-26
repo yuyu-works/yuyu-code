@@ -247,7 +247,10 @@ export struct WorktreeSetupCard {
         }, (line: string, index: number): string => String(index) + ':' + line);
       }
       .width('100%').layoutWeight(1).cachedCount(1)
-      .onScrollIndex((_first: number, last: number): void => { this.follow = last >= this.output.totalCount() - 1; });
+      .onDidScroll((offset: number, state: ScrollState): void => {
+        if (state !== ScrollState.Idle) this.follow = this.scroller.isAtEnd();
+        else if (offset < 0) this.follow = false;
+      });
     }.width('100%').height('100%').padding(16).backgroundColor(this.palette.card);
   }
 

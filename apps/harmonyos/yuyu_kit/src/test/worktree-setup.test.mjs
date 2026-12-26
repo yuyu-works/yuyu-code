@@ -433,6 +433,38 @@ test('late replacement output cannot overwrite a new failure', async t => {
   assert.doesNotMatch(textOn(card), /stale/);
 });
 
+test('scrolling up within a wrapped last row pauses following until the actual end', async t => {
+  const f = phone(t, 'setup');
+  let atEnd = true;
+  const scrolled = [];
+  const card = f.show({
+    ScrollState: { Idle: 0, Scroll: 1 },
+    Scroller: class {
+      isAtEnd() { return atEnd; }
+      scrollToIndex(index) { scrolled.push(index); }
+    },
+  });
+  const line = 'output'.repeat(2000);
+  await f.reply({ log: line, start: 0, end: line.length });
+  f.press('Show output');
+  function scroll(offset, end) {
+    const list = all(card, 'List')[0];
+    atEnd = end;
+    // The only row remains visible even several screens above the end.
+    list.onScrollIndex?.[0](0, 0);
+    list.onDidScroll?.[0](offset, 1);
+  }
+  scroll(-400, false);
+  await poll(t, f, line + ' more');
+  assert.deepEqual(scrolled, []);
+  scroll(100, false);
+  await poll(t, f, line + ' more output');
+  assert.deepEqual(scrolled, []);
+  scroll(300, true);
+  await poll(t, f, line + ' more output\nlast');
+  assert.deepEqual(scrolled, [1]);
+});
+
 test('only visible rows of a long log are built and matching overlap appends once', async t => {
   const f = phone(t, 'setup');
   const drawn = [];
