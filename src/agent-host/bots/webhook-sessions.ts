@@ -28,6 +28,9 @@ import { lacksOwnCopy } from './work-levels'
 /** The latest redelivery ids each key remembers, to take a repeated call once. */
 const SEEN_KEPT = 200
 
+/** All keys share one runtime file, rewritten on each acceptance. */
+const WAITING_BYTES = 4 * 1024 * 1024
+
 /** The key a call names its session with: `X-Kettu-Key`, then `kettu_key`, then its body's. */
 export function webhookKeyOf(call: Pick<WebhookCall, 'headers' | 'query' | 'body'>): WebhookKeyAsk {
   const key = headerToken(call.headers['x-kettu-key']) ?? queryToken(call.query, 'kettu_key')
@@ -242,6 +245,7 @@ type Fit = 'wait' | 'new' | { level: BotGrantLevel }
 
 export class WebhookSessions {
   private readonly bots = new Map<string, WebhookSessionsState>()
+  private readonly sizes = new WeakMap<WebhookWaitingCall, number>()
   private readonly byRequest = new Map<string, WebhookKeySession>()
   /** One pass at a time per key; a call or change during it runs another. */
   private readonly passes = new Map<WebhookKeySession, Promise<void>>()
@@ -344,6 +348,29 @@ export class WebhookSessions {
     return soonest
   }
 
+  /** Waiting calls are immutable. Count JSON escaping once, including on the first use after load. */
+  private savedBytes(call: WebhookWaitingCall): number {
+    let bytes = this.sizes.get(call)
+    if (bytes === undefined) {
+      bytes = Buffer.byteLength(JSON.stringify(call, null, 2))
+      this.sizes.set(call, bytes)
+    }
+    return bytes
+  }
+
+  private fitsStorage(call: WebhookWaitingCall): boolean {
+    let left = WAITING_BYTES - this.savedBytes(call)
+    for (const { sessions } of this.bots.values()) {
+      for (const { waiting } of sessions) {
+        for (const queued of waiting) {
+          left -= this.savedBytes(queued)
+          if (left < 0) return false
+        }
+      }
+    }
+    return left >= 0
+  }
+
   /**
    * Takes a call for a key and tells what came of it. It is in line, and saved, before anything is
    * awaited that another call could overtake; a call still in line then has no outcome yet.
@@ -366,6 +393,11 @@ export class WebhookSessions {
         t('bot.webhook.conversationFull'),
         { reason: 'conversation_full' },
       )
+    }
+    if (!this.fitsStorage(call)) {
+      throw new HostError('restricted', t('bot.webhook.storageFull'), {
+        reason: 'queue_storage_full',
+      })
     }
     this.bots.set(bot.id, state)
     if (!session) {

@@ -26,7 +26,7 @@ import type { BotTargets } from './bot-targets'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage } from './storage'
-import { webhookKeyOf } from './webhook-sessions'
+import { webhookKeyOf, type WebhookSessions } from './webhook-sessions'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
 const MINUTE = 60_000
@@ -721,6 +721,40 @@ describe('webhook calls with a key', () => {
     await send(hookId, { sessionKey: 'busy', n: 1 })
     await finish(first)
     await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([first]))
+  })
+
+  it('bounds saved calls across keys and keeps every accepted call on overflow', async () => {
+    const { botId, hookId } = await botWith()
+    await send(hookId, { sessionKey: 'first' })
+    await send(hookId, { sessionKey: 'first', n: 1 })
+    const { webhookSessions } = manager as unknown as { webhookSessions: WebhookSessions }
+    const saved = webhookSessions.snapshot()
+    const first = saved[botId]!.sessions[0]!
+    const one = first.waiting[0]!
+    // Ten 64 KiB bodies just fit once the control characters are escaped for JSON.
+    first.waiting = Array.from({ length: 10 }, (_, i) => ({
+      ...one,
+      deliveryId: `wh_saved_${i}`,
+      data: '\0'.repeat(64 * 1024),
+    }))
+    webhookSessions.restore(saved)
+    const large = call(hookId, {}, { 'x-kettu-key': 'second', 'x-kettu-delivery': 'retry' })
+    large.body = Buffer.alloc(64 * 1024)
+    large.headers['x-kettu-signature'] = signWebhookBody(
+      secrets.get(hookId)!,
+      Math.floor(clock / 1000),
+      large.body,
+    )
+    expect(await manager.handleWebhookCall(large)).toMatchObject({
+      status: 'rejected',
+      reason: expect.stringMatching(/queue.*storage/i),
+    })
+    expect((await manager.get(botId)).webhookDeliveries?.[0]?.cause).toBe('queue_storage_full')
+    expect(webhookSessions.snapshot()).toEqual(saved)
+    await finish(created[0]!.sessionId)
+    expect(sent).toHaveLength(1)
+    expect(await manager.handleWebhookCall(large)).toEqual(ACCEPTED)
+    expect(created).toHaveLength(2)
   })
 
   it('counts returning keys that cannot start even with free slots', async () => {

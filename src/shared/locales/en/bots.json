@@ -1212,6 +1212,7 @@
       "private": "A private Bot only takes private chats",
       "grant_gone": "The Bot no longer has a grant for its project",
       "start_failed": "The session could not start",
+      "queue_storage_full": "Webhook queue storage is full. Try again later.",
       "conversation_full": "This conversation’s queue is full",
       "queue_full": "The Bot’s line is full",
       "bad_key": "Its key is not valid",

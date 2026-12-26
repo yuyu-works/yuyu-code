@@ -16917,6 +16917,10 @@ export class BotManager {
     const outcome = this.routeWebhookCall(bot, hook, call, secret)
       .catch((error: unknown): RoutedWebhookCall => {
         const cause = webhookRefusal(error)
+        if (cause === 'queue_storage_full') {
+          const reason = t('bot.webhook.storageFull')
+          return { answer: { status: 'rejected', reason }, cause, detail: reason }
+        }
         const reason = outsideReason(error)
         const detail = this.ownReason(error)
         // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
