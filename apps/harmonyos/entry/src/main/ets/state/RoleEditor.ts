@@ -1,5 +1,6 @@
 import type { EditableRole, EditableRoles, RoleDraft, SaveRoleParams } from '../../../../../yuyu_kit/src/main/ets/index';
 import { utf8Encode } from '../../../../../yuyu_kit/src/main/ets/index';
+import { HostCallError } from './HostSessions';
 import type { RolesProtocol } from './RolesProtocol';
 
 export function roleDraft(source?: RoleDraft): RoleDraft {
@@ -48,7 +49,7 @@ export interface RoleEdit {
   editor: RoleEditor;
   busy: boolean;
   question: '' | 'overwrite' | 'changed';
-  failure: '' | 'save' | 'delete';
+  failure: string;
   notify?: (closed: boolean) => void;
 }
 
@@ -65,6 +66,9 @@ export class RoleEditor {
   private api: RolesProtocol;
   private original: EditableRole | null;
   private attempted?: SaveRoleParams;
+  private targetTitle: string = '';
+  private targetSlug: string = '';
+  filenameTaken: boolean = false;
   latest: EditableRole | null = null;
   private closed: boolean = false;
 
@@ -100,14 +104,21 @@ export class RoleEditor {
     // A lost reply can hide a successful create or rename. Reconcile before generating another slug.
     if (this.attempted !== undefined) {
       const written = userRole(list, this.attempted.slug);
-      if (written !== null && sameRole(written, this.attempted)) {
+      const previous = this.attempted.previousSlug;
+      const oldStillHere = previous !== undefined && previous !== this.attempted.slug &&
+        (userRole(list, previous) !== null || list.occupiedSlugs.includes(previous));
+      if (oldStillHere) this.attempted = undefined;
+      else if (written !== null && sameRole(written, this.attempted)) {
         if (sameRole(written, next)) return written;
         this.original = written;
+        this.attempted = undefined;
       }
     }
     const original = this.original;
     const current = original === null ? null : userRole(list, original.slug);
     const expected = overwrite ? this.latest : original;
+    const allowAnotherName = overwrite && this.filenameTaken;
+    this.filenameTaken = false;
     if (!sameRole(current, expected)) {
       this.latest = current;
       return null;
@@ -115,13 +126,29 @@ export class RoleEditor {
     const taken = list.occupiedSlugs.concat(list.roles.map((r: EditableRole): string => r.slug))
       .filter((slug: string): boolean => slug !== current?.slug);
     const slug = current !== null && next.title === original?.title ? current.slug : roleSlug(next.title, taken);
+    // A previously free destination is now someone else's. Never adopt it as the source.
+    if (!allowAnotherName && next.title === this.targetTitle && this.targetSlug !== current?.slug &&
+      taken.some((name: string): boolean => name.toLowerCase() === this.targetSlug.toLowerCase())) {
+      this.latest = current;
+      this.filenameTaken = true;
+      return null;
+    }
     const params: SaveRoleParams = {
       slug, title: next.title, description: next.description, body: next.body, suggests: next.suggests,
       needs: current?.needs ?? next.needs,
     };
     if (current !== null) params.previousSlug = current.slug;
+    this.targetTitle = next.title;
+    this.targetSlug = slug;
     this.attempted = params;
-    return this.api.save(params);
+    try {
+      const saved = await this.api.save(params);
+      this.attempted = undefined;
+      return saved;
+    } catch (error) {
+      if (error instanceof HostCallError) this.attempted = undefined;
+      throw error;
+    }
   }
 
   async remove(): Promise<boolean> {

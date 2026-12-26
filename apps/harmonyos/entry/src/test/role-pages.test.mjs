@@ -10,7 +10,7 @@ import * as copy from '../main/ets/yuyu/YuyuRoleText.ts';
 import { openApp } from './app-store.mjs';
 
 const parts = {
-  ...kit, ...api, ...editor, ...selection, ...copy, scaledFont: n => n,
+  ...kit, ...api, ...editor, ...selection, ...copy, HostCallError, scaledFont: n => n,
   ...load('theme/HomeNewSessionStrings.ets'), emptyRelaySnapshot: () => ({ rows: [] }),
   attachmentsReady: () => true, NEW_SESSION_DRAFT: 'new', resolveNewWorktree: () => undefined,
 };
@@ -131,6 +131,71 @@ test('a lost save reply can be reconciled after the role page is rebuilt', async
   assert.equal(next.editing, false);
 });
 
+for (const cause of ['offline', 'Request timed out', 'Request cancelled']) {
+  test('role writes with no confirmed outcome report uncertainty for ' + cause, async () => {
+    const page = manage();
+    await settle();
+    press(page, 'Review');
+    page.strings = { language: 'zh-CN' };
+    page.store.requestHost = async (_, method) => {
+      if (method === 'roles.listEditable') return { roles: [user], rolesDir: '/roles' };
+      throw new Error(cause);
+    };
+    press(page, '保存');
+    await settle();
+    assert.match(textOn(page), /没能确认存没存成，修改还在这里。再点一次「保存」，会先和电脑上的核对/);
+    press(page, '删除');
+    press(page, '删除');
+    await settle();
+    assert.match(textOn(page), /没能确认是否已删除/);
+  });
+}
+
+test('a refused deletion shows the computer message or the fallback if empty', async () => {
+  const page = manage();
+  await settle();
+  press(page, 'Review');
+  for (const reason of ['Role is locked', '']) {
+    page.store.requestHost = async (_, method) => {
+      if (method === 'roles.listEditable') return { roles: [user], rolesDir: '/roles' };
+      throw new HostCallError('invalid_params', reason);
+    };
+    press(page, 'Delete');
+    press(page, 'Delete');
+    await settle();
+    assert.match(textOn(page), reason ? /Role is locked/ : /Could not delete/);
+    assert.equal(page.editing, true);
+  }
+});
+
+test('a role filename taken after a refusal requires confirmation before retrying', async () => {
+  const page = manage();
+  await settle();
+  press(page, 'Review');
+  all(page, 'TextInput')[0].onChange[0]('Reader');
+  page.store.requestHost = async (_, method, params) => {
+    if (method === 'roles.listEditable') return { roles: page.store.rows, rolesDir: '/roles' };
+    page.store.writes.push(params);
+    const role = { ...user, ...params, ref: params.slug };
+    if (page.store.writes.length > 1) return { role };
+    page.store.rows.push(role);
+    throw new HostCallError('invalid_params', '');
+  };
+  press(page, 'Save');
+  await settle();
+  assert.match(textOn(page), /Could not save/);
+  const next = rebuild(page);
+  all(next, 'TextArea')[0].onChange[0]('Edited again');
+  press(next, 'Save');
+  await settle();
+  assert.equal(page.store.writes.length, 1);
+  press(next, 'Use another filename');
+  await settle();
+  assert.equal(page.store.writes[1].slug, 'reader-2');
+  assert.equal(page.store.writes[1].previousSlug, 'review');
+  assert.equal(next.editing, false);
+});
+
 test('role page retains a failed draft across refreshes and requires deletion confirmation', async () => {
   const page = manage();
   await settle();
@@ -138,7 +203,7 @@ test('role page retains a failed draft across refreshes and requires deletion co
   all(page, 'TextArea')[0].onChange[0]('Local instructions');
   press(page, 'Save');
   await settle();
-  assert.match(textOn(page), /Could not save/);
+  assert.match(textOn(page), /Could not confirm whether the role was saved/);
   page.store.rows = [{ ...user, body: 'Updated' }];
   page.store.event('mac', { type: 'plugins.changed' });
   await settle();

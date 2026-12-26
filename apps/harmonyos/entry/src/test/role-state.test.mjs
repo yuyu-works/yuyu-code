@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { resolveDraftSessionConfig, startValues } from '@yuyu/kit';
 import * as edit from '../main/ets/state/RoleEditor.ts';
 import * as session from '../main/ets/state/SessionRoles.ts';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
 
 const role = {
   slug: 'review', ref: 'review', title: 'Review', description: '', body: 'Read',
@@ -116,6 +117,58 @@ test('a role created before losing the response is not duplicated on manual retr
   };
   await assert.rejects(editor.save(draft), /offline/);
   assert.equal((await editor.save(draft)).slug, 'review-2');
+  assert.equal(host.calls.length, 1);
+});
+
+function renameAfter(error) {
+  const host = computer();
+  const editor = new edit.RoleEditor(host, role);
+  const draft = { ...edit.roleDraft(role), title: 'Reader' };
+  const save = host.save.bind(host);
+  host.save = async params => {
+    const target = await save(params);
+    host.current.roles.push(target);
+    host.save = save;
+    throw error;
+  };
+  return { host, editor, draft };
+}
+
+test('a rejected rename never claims an identical role created elsewhere, even if the original disappears', async () => {
+  for (const removed of [false, true]) {
+    const { host, editor, draft } = renameAfter(new HostCallError('invalid_params', 'Rejected'));
+    await assert.rejects(editor.save(draft), /Rejected/);
+    if (removed) host.current.roles.shift();
+    draft.body = 'More edits';
+    assert.equal(await editor.save(draft), null);
+    assert.equal(host.calls.length, 1);
+    assert.equal(host.current.roles.at(-1).body, 'Read');
+  }
+});
+
+test('an unconfirmed rename with both names present asks before choosing a free filename', async () => {
+  const { host, editor, draft } = renameAfter(new Error('offline'));
+  await assert.rejects(editor.save(draft), /offline/);
+  assert.equal(await editor.save(draft), null);
+  assert.equal(host.calls.length, 1);
+  assert.equal((await editor.save(draft, true)).slug, 'reader-2');
+  assert.equal(host.calls[1].previousSlug, 'review');
+});
+
+test('an unconfirmed rename needs the old filename to be gone, including unreadable files', async () => {
+  const { host, editor, draft } = renameAfter(new Error('Request timed out'));
+  await assert.rejects(editor.save(draft), /timed out/);
+  host.current.roles.shift();
+  host.current.occupiedSlugs.push('review');
+  assert.equal(await editor.save(draft), null);
+  assert.equal(host.calls.length, 1);
+});
+
+test('an unconfirmed rename with the old name gone does not write twice', async () => {
+  const { host, editor, draft } = renameAfter(new Error('Request cancelled'));
+  await assert.rejects(editor.save(draft), /cancelled/);
+  host.current.roles.shift();
+  assert.equal((await editor.save(draft))?.slug, 'reader');
   assert.equal(host.calls.length, 1);
 });
 

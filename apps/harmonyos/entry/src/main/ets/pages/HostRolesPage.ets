@@ -4,6 +4,7 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { AgentStartOptions, HostWireEvent, LiveAgent } from '../state/LiveSessions';
 import type { RoleEdit } from '../state/RoleEditor';
 import { closeRoleEdit, RoleEditor, roleDraft, roleTooLarge, sameRole } from '../state/RoleEditor';
@@ -36,7 +37,7 @@ export struct HostRolesPage {
   @State draft: RoleDraft = roleDraft();
   @State question: Question = '';
   @State busy: boolean = false;
-  @State failure: '' | 'save' | 'delete' = '';
+  @State failure: string = '';
   private edit: RoleEdit | null = null;
   private readonly notify: (closed: boolean) => void = (closed: boolean): void => {
     if (closed) {
@@ -159,6 +160,7 @@ export struct HostRolesPage {
     if (action === 'delete' && this.question !== 'delete') return;
     const store = this.store;
     const hostId = this.hostId;
+    const words = this.words();
     this.keep();
     edit.busy = true;
     edit.question = '';
@@ -179,8 +181,12 @@ export struct HostRolesPage {
           edit.editor = new RoleEditor(new RolesProtocol(store, hostId), saved);
         }
       }
-    } catch {
-      edit.failure = action;
+    } catch (error) {
+      if (error instanceof HostCallError) {
+        edit.failure = error.message.trim() || (action === 'save' ? words.saveError : words.deleteError);
+      } else {
+        edit.failure = action === 'save' ? words.saveUnknown : words.deleteUnknown;
+      }
     } finally {
       edit.busy = false;
       edit.notify?.(false);
@@ -304,6 +310,7 @@ export struct HostRolesPage {
   private questionText(): string {
     if (this.question === 'delete') return this.words().removeQuestion.replace('{title}', this.source?.title ?? '');
     if (this.question === 'discard') return this.words().discardQuestion;
+    if (this.question === 'overwrite' && this.edit?.editor.filenameTaken) return this.words().filenameTaken;
     return this.edit?.editor.latest === null ? this.words().missing : this.words().changed;
   }
 
@@ -320,11 +327,12 @@ export struct HostRolesPage {
           });
       } else {
         if (this.question === 'overwrite') {
-          Button(this.edit?.editor.latest === null ? this.words().add : this.words().overwrite)
+          Button(this.edit?.editor.filenameTaken ? this.words().anotherName :
+            this.edit?.editor.latest === null ? this.words().add : this.words().overwrite)
             .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.subtle)
             .onClick((): void => { void this.write('save', true); });
         }
-        if (this.edit?.editor.latest !== null) {
+        if (this.edit?.editor.latest !== null && (this.question !== 'overwrite' || !this.edit?.editor.filenameTaken)) {
           Button(this.words().latest).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
             .onClick((): void => this.open(this.edit?.editor.latest ?? undefined));
         }
@@ -397,7 +405,7 @@ export struct HostRolesPage {
       }.layoutWeight(1).align(Alignment.Top).enabled(!this.busy && this.question === '');
       if (this.editing && !this.readOnly() && this.question === '') {
         if (this.failure !== '') {
-          Text(this.failure === 'save' ? this.words().saveError : this.words().deleteError)
+          Text(this.failure)
             .fontColor(this.palette.dangerStrong).padding(12);
         }
         Button(this.busy ? this.words().saving : this.words().save)
