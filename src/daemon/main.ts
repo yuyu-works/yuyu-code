@@ -1001,7 +1001,10 @@ async function account(kind: 'login' | 'logout', data: string, noQr = false): Pr
       live: process.stdout.isTTY === true,
       noQr,
     }
-    return await (kind === 'login' ? login(deps) : logout(deps))
+    const code = await (kind === 'login' ? login(deps) : logout(deps))
+    // An aborted fetch can leave a TLS handshake keeping the event loop alive.
+    if (stop.signal.aborted) process.exit(code)
+    return code
   } finally {
     process.off('SIGINT', abort)
   }
