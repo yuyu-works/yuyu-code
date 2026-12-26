@@ -1526,7 +1526,12 @@ describe('a child session of work a Bot sent out', () => {
     const id = await child(false)
     await expect(tell(host, id, { id: work, now: false })).rejects.toThrow('can message only')
     // Even if a child message reaches the session, it is not a completion report.
-    const from: FromSession = { sessionId: id, title: 'Part', report: false, turnOrigin: 'continued' }
+    const from: FromSession = {
+      sessionId: id,
+      title: 'Part',
+      report: false,
+      turnOrigin: 'continued',
+    }
     await sessions.sendFromTool(work, 'Go on', from, false)
     expect(await askedFor(h, work, 2)).toEqual(BOTH)
     expect(sessions.workReceived(work)).toBe('continued')
