@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest'
 import {
   encodeRemoteDesktopControlMessage,
-  parseRemoteDesktopViewerControl,
   type RemoteDesktopInputEvent,
   type RemoteDesktopViewerToHostControl as Control,
 } from '@shared/remote-desktop'
@@ -171,7 +170,7 @@ it('repeats only the last packet at 20, 50 and 100 ms of idle time', () => {
   expect(packets.slice(2)).toEqual(Array(3).fill(packets[1]))
 })
 
-it('rejects an entire malformed batch and exposes only input to the control parser', () => {
+it('rejects an entire malformed batch without consuming any reliable numbers', () => {
   const { gate, used } = pair()
   gate.reliable({ ...key, n: 1 })
   const good = { n: 2, after: 1, event: { kind: 'text', text: 'ok' } }
@@ -190,15 +189,24 @@ it('rejects an entire malformed batch and exposes only input to the control pars
     bytes([good, { ...good, after: 2 }]),
     bytes([good, { ...good, after: 3 }]),
     bytes([good, { ...good, event: { text: 'x'.repeat(1000) } }]),
+    bytes([good, { n: 3, after: 2, event: { type: 'session.takeOver' } }]),
+    bytes([good, { n: 3, after: 2, event: { kind: 'key', action: 'down', code: '' } }]),
   ])
     gate.copies(bad)
   expect(used).toEqual([key])
-  gate.copies(bytes([good, { n: 3, after: 2, event: { type: 'session.takeOver' } }]))
-  expect(used.slice(1)).toEqual([
-    { type: 'input', event: good.event },
-    { type: 'input', event: { type: 'session.takeOver' } },
-  ])
-  expect(parseRemoteDesktopViewerControl(used[2])).toBeNull()
+  gate.reliable({ ...down, n: 2 })
+  gate.reliable({ ...key, n: 3 })
+  expect(used).toEqual([key, down, key])
+})
+
+it('leaves the same number available to reliable input after an invalid copy', () => {
+  const { gate, used } = pair()
+  gate.reliable({ ...down, n: 1 })
+  gate.copies(bytes([{ n: 3, after: 2, event: { kind: 'text', text: 'held' } }]))
+  gate.copies(bytes([{ n: 2, after: 1, event: { kind: 'unknown' } }]))
+  expect(used).toEqual([down])
+  gate.reliable({ ...key, n: 2 })
+  expect(used).toEqual([down, key, input({ kind: 'text', text: 'held' })])
 })
 
 it('holds 64 distinct copies and still delivers every reliable event exactly once', () => {

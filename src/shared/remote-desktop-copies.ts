@@ -1,5 +1,6 @@
 import {
   isRemoteDesktopCursorShape,
+  sanitizeRemoteDesktopInputEvent,
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopViewerToHostControl as Control,
 } from './remote-desktop'
@@ -120,7 +121,8 @@ function validCopy(value: unknown): value is Copy {
     (c.type === undefined || c.type === 'input') &&
     positive(c.n) &&
     positive(c.after) &&
-    c.after < c.n
+    c.after < c.n &&
+    sanitizeRemoteDesktopInputEvent(c.event) !== null
   )
 }
 
