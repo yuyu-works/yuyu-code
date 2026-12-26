@@ -1853,16 +1853,17 @@ describe('a message that did not run', () => {
   })
 })
 
+const select = (id: string, category: 'model' | 'thought_level', values: string[]) =>
+  ({
+    id,
+    name: id,
+    category,
+    type: 'select',
+    value: values[0]!,
+    choices: values.map((value) => ({ value, name: value })),
+  }) satisfies ConfigOption
+
 describe('a level the owner sets while the agent still takes another setting', () => {
-  const select = (id: string, category: 'model' | 'thought_level', values: string[]) =>
-    ({
-      id,
-      name: id,
-      category,
-      type: 'select',
-      value: values[0]!,
-      choices: values.map((value) => ({ value, name: value })),
-    }) satisfies ConfigOption
   /** The agent runs, and waits for its next message. */
   const connected = async (h: Host) => {
     await h.type('Build it')
@@ -2145,6 +2146,40 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     await h.sessions.setConfigOption(CHAT, 'mode', ASK)
     await goesOnIn(h, ASK)
     expect(h.agent.modes).not.toContain(FULL)
+  })
+
+  it.each([
+    ['the lowered mode', FULL, ASK],
+    ['a wider mode', 'acceptEdits', FULL],
+  ])('keeps %s chosen through switch_session_agent', async (_what, before, wanted) => {
+    const botTurnRestore = { optionId: 'mode', value: before, applied: ASK }
+    const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)
+    await h.sessions.switchAgentFromTool(CHAT, { agentId: 'claude-code', mode: wanted })
+    await goesOnIn(h, wanted)
+    expect(h.inside.live.get(CHAT)!.record.botTurnRestore).toBeUndefined()
+  })
+
+  it('still restores the mode when switch_session_agent changes only the model', async () => {
+    const botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
+    const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)
+    h.agent.more = [select('model', 'model', ['m-1', 'm-2'])]
+    await h.sessions.switchAgentFromTool(CHAT, {
+      agentId: 'claude-code',
+      options: { model: 'm-2' },
+    })
+    expect(h.agent.picked).toContain('m-2')
+    expect(h.inside.live.get(CHAT)!.record.botTurnRestore).toEqual(botTurnRestore)
+    await goesOnIn(h, FULL)
+  })
+
+  it('still restores the mode when switch_session_agent fails', async () => {
+    const botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
+    const h = await setup(ASK, { ...own, botTurnRestore }, EVERY_MODE)
+    h.agent.refuses = ['acceptEdits']
+    await expect(
+      h.sessions.switchAgentFromTool(CHAT, { agentId: 'claude-code', mode: 'acceptEdits' }),
+    ).rejects.toThrow()
+    expect(h.inside.live.get(CHAT)!.record.botTurnRestore).toEqual(botTurnRestore)
   })
 
   it('stays once the message is answered', async () => {

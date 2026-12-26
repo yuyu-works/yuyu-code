@@ -41144,12 +41144,16 @@ export class SessionManager {
     this.noteModeChosen(sessionId, optionId)
     const live = this.live.get(sessionId)
     if (
-      live?.botModeRetry &&
-      live.thread.session.config.some((item) => item.id === optionId && item.category === 'mode')
+      live?.thread.session.config.some((item) => item.id === optionId && item.category === 'mode')
     ) {
-      this.cancelInterSessionTimer(live)
-      this.maybeResumeInterSessionDelivery(live)
+      this.retryAfterModeChoice(live)
     }
+  }
+
+  private retryAfterModeChoice(live: Live): void {
+    if (!live.botModeRetry) return
+    this.cancelInterSessionTimer(live)
+    this.maybeResumeInterSessionDelivery(live)
   }
 
   /** Remembers that the user picked an unranked session's mode, which its start policy yields to. */
@@ -46414,18 +46418,31 @@ export class SessionManager {
           await this.attachClosed(live)
         }
         const appliedIds = new Set<string>()
+        let choseMode = false
         for (const rawKey of startOrder(live.thread.session.config, Object.keys(targetOptions))) {
           const rawVal = targetOptions[rawKey]
           if (rawVal === undefined) continue
           const resolved = resolveStartOption(live.thread.session.config, rawKey, rawVal)
           if (!resolved || appliedIds.has(resolved.option.id)) continue
           appliedIds.add(resolved.option.id)
-          if (resolved.option.value === resolved.value) continue
-          await this.setConfigOptionInternal(sessionId, resolved.option.id, resolved.value, {
-            remember: false,
-          })
-          switched = true
+          const { option, value } = resolved
+          const restore = live.record.botTurnRestore
+          if (option.value !== value) {
+            await this.setConfigOptionInternal(sessionId, option.id, value, { remember: false })
+            switched = true
+          }
+          // A mode explicitly chosen for the session also counts when the Bot left it there.
+          if (option.category !== 'mode') continue
+          const current = live.thread.session.config.find(({ id }) => id === option.id)
+          if ((nextModeOf(live) ?? current?.value) !== value) continue
+          choseMode = true
+          if (restore && live.record.botTurnRestore === restore) {
+            delete live.record.botTurnRestore
+            this.showNextMode(live, option.id, null)
+            this.persist(live)
+          }
         }
+        if (choseMode) this.retryAfterModeChoice(live)
         if (switched) {
           live.errorSeen = true
           if (this.clearUnseenError(live.id, live.record)) this.touch(live.id)
