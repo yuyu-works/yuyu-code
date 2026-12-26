@@ -32,6 +32,21 @@ import { Scrim } from './Scrim';
 import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
+const RECENT_PROJECT_COUNT = 3;
+
+interface ShareProject {
+  host: HostSummary;
+  project: Project;
+}
+
+interface ShareProjects {
+  rows: ShareProject[];
+}
+
+function canShareToProject(project: Project): boolean {
+  return !project.missing && project.archivedAt === undefined && !!project.path;
+}
+
 @Component
 export struct SystemShareSheet {
   @StorageProp(TOP_INSET_KEY) topInset: number = 0;
@@ -48,6 +63,7 @@ export struct SystemShareSheet {
   @State selectedHostId: string = '';
   @State projectPath: string = '';
   @State projects: Project[] = [];
+  @State showAllProjects: boolean = false;
   @State projectStatus: string = '';
   private projectRequest: number = 0;
   private active: boolean = false;
@@ -96,6 +112,7 @@ export struct SystemShareSheet {
     this.selectedHostId = '';
     this.projectPath = '';
     this.projects = [];
+    this.showAllProjects = false;
     this.projectStatus = '';
     this.newSession = item?.newSession ?? false;
     this.selectDefaultTarget();
@@ -120,6 +137,7 @@ export struct SystemShareSheet {
     this.selectedHostId = hostId;
     this.projectPath = restore;
     this.projects = [];
+    this.showAllProjects = false;
     this.submitError = '';
     this.rememberShare();
     if (!hostId || !this.store.isHostConnected(hostId)) {
@@ -130,11 +148,12 @@ export struct SystemShareSheet {
     try {
       const list = await this.store.listProjects(hostId, true);
       if (!this.active || this.projectRequest !== request) return;
-      const active = list.filter((p: Project): boolean => !p.missing && p.archivedAt === undefined && !!p.path);
+      const active = list.filter(canShareToProject);
       const pinned = active.filter((p: Project): boolean => p.pinnedAt !== undefined);
       const recent = active.filter((p: Project): boolean => p.pinnedAt === undefined);
       recent.sort((a: Project, b: Project): number => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
       this.projects = orderPinnedProjects(pinned, this.store.noProjectByHost[hostId]?.pinnedProjectOrder).concat(recent);
+      this.showAllProjects = this.projects.findIndex((p: Project): boolean => p.path === restore) >= RECENT_PROJECT_COUNT;
       this.projectStatus = active.length ? 'ready' : 'empty';
       if (restore && !active.some((p: Project): boolean => p.path === restore)) {
         this.pickProject('');
@@ -145,6 +164,25 @@ export struct SystemShareSheet {
         this.projectStatus = err instanceof Error && err.message === 'projects_unsupported' ? 'unsupported' : 'error';
       }
     }
+  }
+
+  private projectRows(): ShareProject[] {
+    const rows: ShareProject[] = [];
+    if (this.newSession) {
+      const host = this.store.hostById(this.selectedHostId);
+      if (host) {
+        for (const project of this.projects) rows.push({ host, project });
+      }
+      return rows;
+    }
+    // Only suggest cached projects. Choosing one reads it back from its computer.
+    for (const host of this.store.hosts) {
+      if (!this.store.isHostConnected(host.id)) continue;
+      for (const project of this.store.projectsForHost(host.id)) {
+        if (canShareToProject(project)) rows.push({ host, project });
+      }
+    }
+    return rows.sort((a: ShareProject, b: ShareProject): number => b.project.lastOpenedAt - a.project.lastOpenedAt);
   }
 
   private pickProject(path: string): void {
@@ -571,15 +609,31 @@ export struct SystemShareSheet {
             .onClick((): void => { void this.loadProjects(this.selectedHostId, this.projectPath); });
         }
       } else {
-        ForEach(this.projects, (p: Project) => {
+        this.ProjectRows({ rows: this.projectRows() });
+      }
+    }
+    .width('100%')
+    .enabled(!this.submitting);
+  }
+
+  @Builder
+  private ProjectRows($$: ShareProjects) {
+    if ($$.rows.length > 0) {
+      Column({ space: 8 }) {
+        Text(this.copy().shareNewSessionIn)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink3)
+          .width('100%');
+        ForEach(this.showAllProjects ? $$.rows : $$.rows.slice(0, RECENT_PROJECT_COUNT), (row: ShareProject) => {
           Column({ space: 2 }) {
-            Text(p.name)
+            Text(row.project.name)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.projectPath === p.path ? this.palette.control : this.palette.ink)
+              .fontColor(this.newSession && this.projectPath === row.project.path ? this.palette.control : this.palette.ink)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
-            Text((this.store.hostById(this.selectedHostId)?.name ?? '') + ' · ' + p.path)
+            Text(row.host.name + ' · ' + row.project.path)
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.ink2)
               .maxLines(2)
@@ -589,13 +643,25 @@ export struct SystemShareSheet {
           .width('100%')
           .padding(10)
           .borderRadius(12)
-          .backgroundColor(this.projectPath === p.path ? this.palette.controlTint : this.palette.card)
-          .onClick((): void => this.pickProject(p.path));
-        }, (p: Project): string => JSON.stringify([this.selectedHostId, p.path, p.name, this.projectPath]));
+          .backgroundColor(this.newSession && this.projectPath === row.project.path ? this.palette.controlTint : this.palette.card)
+          .onClick((): void => {
+            if (!this.newSession) void this.loadProjects(row.host.id, row.project.path);
+            else if (this.selectedHostId === row.host.id) this.pickProject(row.project.path);
+          });
+        }, (row: ShareProject): string => JSON.stringify([row.host.id, row.host.name, row.project.path,
+          row.project.name, this.newSession, this.projectPath]));
+        if (!this.showAllProjects && $$.rows.length > RECENT_PROJECT_COUNT) {
+          Text(this.copy().shareAllProjects)
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontColor(this.palette.control)
+            .width('100%')
+            .constraintSize({ minHeight: 44 })
+            .onClick((): void => { this.showAllProjects = true; });
+        }
       }
+      .width('100%')
+      .enabled(!this.submitting);
     }
-    .width('100%')
-    .enabled(!this.submitting);
   }
 
   @Builder
@@ -838,6 +904,7 @@ export struct SystemShareSheet {
                     if (this.newSession) {
                       this.projectRequest++;
                       this.newSession = false;
+                      this.showAllProjects = false;
                       this.selectDefaultTarget();
                       this.rememberShare();
                     } else {
@@ -876,6 +943,9 @@ export struct SystemShareSheet {
                   }
                 }
                 .width('100%');
+              }
+              if (!this.newSession) {
+                this.ProjectRows({ rows: this.projectRows() });
               }
               if (!this.newSession && (!this.hasBotTargets() || this.recentSessions().length > 0)) {
                 Column({ space: 8 }) {

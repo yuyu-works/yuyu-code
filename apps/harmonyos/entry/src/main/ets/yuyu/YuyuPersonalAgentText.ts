@@ -148,6 +148,8 @@ export interface YuyuPersonalAgentCopy {
   shareSheetTitle: string;
   shareCancel: string;
   shareNewSession: string;
+  shareNewSessionIn: string;
+  shareAllProjects: string;
   shareEdit: string;
   sharePickHost: string;
   shareChooseOther: string;
@@ -388,6 +390,8 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareSheetTitle: '交给鱼鱼 Code',
   shareCancel: '取消',
   shareNewSession: '新会话',
+  shareNewSessionIn: '新会话开在',
+  shareAllProjects: '全部项目',
   shareEdit: '去编辑草稿',
   sharePickHost: '选择电脑和项目',
   shareChooseOther: '返回选择其他去向',
@@ -628,6 +632,8 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareSheetTitle: 'Hand to Yuyu Code',
   shareCancel: 'Cancel',
   shareNewSession: 'New session',
+  shareNewSessionIn: 'New session in',
+  shareAllProjects: 'All projects',
   shareEdit: 'Edit draft',
   sharePickHost: 'Choose a computer and project',
   shareChooseOther: 'Choose another destination',

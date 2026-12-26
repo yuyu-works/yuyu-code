@@ -727,6 +727,43 @@ test('BotSettingsPage labels cancelled and expired handoffs distinctly instead o
   }
 });
 
+test('sharing shows three recent projects across online computers and rechecks the chosen path', async () => {
+  const mac = paired();
+  const { store } = mac;
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Laptop' },
+    { id: 'h3', name: 'Offline', signal: 'offline', connection: 'offline' });
+  const projects = [1, 3, 5, 7].map(lastOpenedAt => ({
+    name: 'App ' + lastOpenedAt, path: '/' + lastOpenedAt, lastOpenedAt,
+  }));
+  store.hostProjectsByHost = {
+    h1: [{ name: 'Also', path: '/1', lastOpenedAt: 6 }],
+    h2: [...projects, { ...projects[0], missing: true, lastOpenedAt: 9 },
+      { ...projects[1], archivedAt: 1, lastOpenedAt: 8 }],
+    h3: [{ name: 'Hidden', path: '/offline', lastOpenedAt: 10 }],
+  };
+  const reads = [];
+  store.listProjects = async (id, strict) => { reads.push([id, strict]); return projects; };
+  const { page } = sharing(mac, shared([note]));
+  const rows = () => labels(page).filter(label => label.includes(' · /'));
+  assert.deepEqual(rows(), ['App 7 Laptop · /7', 'Also Mac · /1', 'App 5 Laptop · /5']);
+  await press(page, 'All projects');
+  assert.deepEqual(rows().slice(3), ['App 3 Laptop · /3', 'App 1 Laptop · /1']);
+  assert.deepEqual(reads, []);
+  await press(page, 'App 1 Laptop · /1');
+  assert.deepEqual(reads, [['h2', true]]);
+  assert.equal(page.selectedHostId, 'h2');
+  assert.equal(page.projectPath, '/1');
+  assert.ok(rows().includes('App 1 Laptop · /1'));
+  assert.ok(labels(page).includes(copy.shareEdit));
+  assert.ok(!labels(page).includes(HAND));
+  assert.deepEqual(mac.asked, []);
+  await press(page, 'Laptop');
+  assert.equal(rows().length, 3);
+  page.lang = 'zh-CN';
+  await press(page, '全部项目');
+  assert.equal(rows().length, 4);
+});
+
 test('choosing New session with an assistant hides handoff until another destination is chosen', async () => {
   const mac = paired();
   const { page, ends } = sharing(mac, shared([note]));
