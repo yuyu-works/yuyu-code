@@ -368,6 +368,61 @@ for (const reason of ['disconnected', 'waiting', 'replaced', 'answered']) {
   });
 }
 
+async function actionComposer(h) {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { PendingActionTracker } = await import('../main/ets/yuyu/YuyuPendingActions.ts');
+  const { attachmentsReady } = await import('../main/ets/state/AttachmentDraft.ts');
+  const { resolvePromptCacheSnapshot } = await import('../main/ets/state/PromptCacheModel.ts');
+  const { ComposerBar } = load('components/ComposerBar.ets', {
+    ...kit, PendingActionTracker, attachmentsReady, resolvePromptCacheSnapshot,
+  });
+  const { store, fullSessionId: id } = h;
+  store.setDraft(id, 'Instead');
+  const source = readFileSync(new URL('../main/ets/pages/SessionDetailPage.ets', import.meta.url), 'utf8');
+  const binding = /(onDeny: [\s\S]*?),\n\s*onSwitchAgentSend:/.exec(source)[1];
+  const actions = new Function(`return ${stripTypeScriptTypes('({' + binding + '})')};`)
+    .call({ store, sessionId: id, followToEnd() {} });
+  return Object.assign(new ComposerBar.struct(), {
+    session: store.activeSummary, thread: store.activeThread, draft: store.activeDraft,
+    online: store.isLive(id), canSend: store.canSend(id), items: [], queuedSend: '', strings: { language: 'en' },
+  }, actions);
+}
+
+test('Send actions: Send now from the composer while reconnecting goes into the turn', async t => {
+  const h = await actionSession(t, makeSnapshot('s1', { status: 'running' }));
+  h.disconnect();
+  const composer = await actionComposer(h);
+  await composer.sendDraft('now');
+  assert.deepEqual(h.rpcCalls, []);
+  assert.equal(h.store.loadDraft(h.fullSessionId).held[0]?.text, 'Instead');
+  await h.reconnect();
+  await h.store.flushHeld(h.fullSessionId);
+  assert.deepEqual(h.rpcCalls.filter(call => call.method === 'sessions.sendNow').map(call => call.params.itemId), ['queued']);
+});
+
+test('Send actions: a tap on the old button cannot deny the replacement request', async t => {
+  const h = await actionSession(t);
+  const { store, fullSessionId: id } = h;
+  const composer = await actionComposer(h);
+  const tap = composer.primaryClick();
+  const next = approvalSnapshot('replacement');
+  next.seq = 1;
+  next.entries[0].permission.options[0].note = true;
+  const wire = h.client.wire;
+  composer.thread = wire.receive({ type: 'response', id: wire.snapshotSession('s1').id, result: next }).thread;
+  tap();
+  await flushMicrotasks();
+  assert.equal(store.sessionIssue, 'denyChanged');
+  assert.equal(store.loadDraft(id).text, 'Instead');
+  assert.deepEqual(h.rpcCalls, []);
+  composer.primaryClick()();
+  await flushMicrotasks();
+  assert.deepEqual(h.rpcCalls.map(call => call.method), ['permissions.respond']);
+  assert.deepEqual(h.rpcCalls[0].params, { sessionId: 's1', requestId: 'replacement', optionId: 'no', note: 'Instead' });
+  assert.equal(store.loadDraft(id).text, '');
+  assert.deepEqual(store.loadDraft(id).held, []);
+});
+
 test('Send actions: a disconnect during denial never retries the draft as a message', async t => {
   const h = await actionSession(t);
   const { store, fullSessionId: id } = h;

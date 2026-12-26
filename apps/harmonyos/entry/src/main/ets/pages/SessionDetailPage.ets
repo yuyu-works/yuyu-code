@@ -117,7 +117,7 @@ import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { scaledFont } from '../theme/Typography';
 import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
-import { connectionDroppedUnansweredText } from '../yuyu/YuyuSessionText';
+import { connectionDroppedUnansweredText, denyBlockedText } from '../yuyu/YuyuSessionText';
 import { ArchivedBar } from '../components/ArchivedBar';
 import { PanelCover } from '../components/BackStep';
 import { EmptyReplyNotice } from '../components/EmptyReplyNotice';
@@ -2822,6 +2822,7 @@ export struct SessionDetailPage {
         if (this.store.sessionIssue.length > 0) {
           Text(this.store.sessionIssue === 'draft' ? sessionStrings(this.strings.language).draftFailed :
             this.store.sessionIssue === 'delivery' ? sessionStrings(this.strings.language).deliveryUnknown :
+            this.store.sessionIssue.startsWith('deny') ? denyBlockedText(this.strings.language, this.store.sessionIssue) :
             this.store.sessionIssue === 'unanswered'
               ? connectionDroppedUnansweredText(
                 this.strings.language,
@@ -3146,6 +3147,10 @@ export struct SessionDetailPage {
             onDraft: (text: string): void => this.editComposer(text, false),
             onTyped: (text: string): void => this.editComposer(text, true),
             onRefs: (refs: ContentRefItem[]): void => this.store.setDraftRefs(this.sessionId, refs),
+            onDeny: (requestId: string, text: string, refs: ContentRefItem[], compact: boolean): Promise<boolean> => {
+              this.followToEnd();
+              return this.store.sendMessage(this.sessionId, text, 'deny', refs, true, compact, requestId);
+            },
             onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true,
               compact: boolean = false): Promise<boolean> => {
               this.followToEnd();
