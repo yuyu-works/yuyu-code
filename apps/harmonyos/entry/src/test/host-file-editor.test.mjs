@@ -33,6 +33,7 @@ async function editFile() {
     },
     async mount(hostId = 'mac') {
       f.page?.aboutToDisappear();
+      f.hostId = hostId;
       f.page = open(HostFilesPage, { hostId, store, palette: {}, strings: { language: 'zh-CN' } });
       await settle();
     },
@@ -53,12 +54,18 @@ async function editFile() {
       const truncated = f.listing === 'truncated';
       const entries = truncated ? Array.from({ length: 5000 }, (_, i) => ({
         path: params.path + '/a' + i, name: 'a' + i, kind: 'file', readable: true,
-      })) : params.path === '/home/sub' ? [{ name: 'notes.txt', path, kind: 'file', readable: true, writable: true }] : [];
+      })) : params.path === '/home' ? ['sub', 'sub2'].map(name => ({
+        name, path: '/home/' + name, kind: 'dir', readable: true, writable: true,
+      })) : [{ name: 'notes.txt', path: params.path + '/notes.txt', kind: 'file', readable: true, writable: true }];
       return reply({ path: params.path, entries, truncated });
     }
     if (method === 'fs.read') {
       f.reads++;
-      return reply({ kind: 'text', path, text: 'old', version: 'v1', editable: true });
+      return reply({ kind: 'text', path: params.path, text: 'old', version: f.hostId === 'other' ? 'v9' : 'v1', editable: true });
+    }
+    if (method === 'fs.stat') return error('not_found');
+    if (['fs.rename', 'fs.delete', 'fs.mkdir'].includes(method)) {
+      return f.rejectChange ? error('forbidden') : reply(null);
     }
     if (method === 'fs.write') {
       if (f.rejectSend) throw new Error('offline');
@@ -168,7 +175,7 @@ test('a saved draft stays cleared when the folder is rebuilt', async () => {
   assert.equal(f.reads, 1);
 });
 
-test('discarding, undoing and switching computers cannot bring back old edits', async () => {
+test('undo and discard clear edits while switching computers keeps separate drafts', async () => {
   const f = await editFile();
   f.active.performUndo();
   await f.mount();
@@ -184,9 +191,56 @@ test('discarding, undoing and switching computers cannot bring back old edits', 
   await f.mount('other');
   assert.equal(f.page.editing, false);
   assert.equal(f.page.files.path, '/home');
+  await f.page.files.list('/home/sub');
+  await f.page.edit(f.page.files.entries[0]);
+  const other = f.editor();
+  assert.equal(other.text, 'old');
+  other.applyTextChange('other draft', true);
   await f.mount();
-  assert.equal(f.page.editing, false);
+  const first = f.editor();
+  assert.deepEqual([first.text, first.currentVersion, f.page.files.hidden], ['private', 'v1', true]);
+  await f.mount('other');
+  const second = f.editor();
+  assert.deepEqual([second.text, second.currentVersion, f.page.files.hidden], ['other draft', 'v9', false]);
 });
+
+for (const change of ['rename', 'delete']) {
+  test('whole-computer ' + change + ' clears only the old subtree on success', async () => {
+    const f = await editFile();
+    const files = f.page.files;
+    await files.list('/home/sub2');
+    await f.page.edit(files.entries[0]);
+    const second = f.editor();
+    assert.equal(second.text, 'old');
+    second.applyTextChange('', true);
+    await files.list('/home/sub');
+    await f.page.edit(files.entries[0]);
+    const first = f.editor();
+    assert.equal(first.text, 'mine');
+    await files.list('/home');
+    const apply = () => change === 'rename' ? files.name(files.entries[0], 'moved') :
+      files.remove(files.entries[0], async () => true);
+    await files.remove(files.entries[0], async () => false);
+    await files.name(null, 'folder');
+    f.rejectChange = true;
+    await apply();
+    assert.equal(files.error, 'forbidden');
+    await files.list('/home/sub');
+    await f.page.edit(files.entries[0]);
+    assert.equal(f.editor().text, 'mine');
+    await files.list('/home');
+    f.rejectChange = false;
+    await apply();
+    assert.equal(files.error, '');
+    await files.list('/home/sub');
+    first.applyTextChange('late', true);
+    await f.page.edit(files.entries[0]);
+    assert.equal(f.editor().text, 'old');
+    await files.list('/home/sub2');
+    await f.page.edit(files.entries[0]);
+    assert.equal(f.editor().text, '');
+  });
+}
 
 test('a draft edited during a save restores against the returned version', async () => {
   const f = await editFile();
