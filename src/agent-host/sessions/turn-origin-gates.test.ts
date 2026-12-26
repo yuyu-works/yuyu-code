@@ -23,6 +23,7 @@ import { AgentRequestError, type PromptBlock, type SessionTarget } from '../conn
 import { Diagnostics } from '../diagnostics'
 import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
+import { CREATE_ROUTINE, RoutineTools } from '../routines/tools'
 import type { ScratchFolders } from '../scratch'
 import type { MapperEffect } from '../session-updates'
 import { SessionManager } from '../sessions'
@@ -405,6 +406,229 @@ async function setup(
 }
 
 const from = (sessionId: string): FromSession => ({ sessionId, title: sessionId, report: false })
+
+describe('one-time Routine creation while the owner is receiving Bot work reports', () => {
+  const full = 'agent-full-access'
+  const once = { kind: 'once', at: '2030-01-01T09:00' }
+  const bot = {
+    id: 'bot-1',
+    name: 'Ops',
+    handle: 'ops',
+    agentId: 'codex',
+    model: null,
+    effort: null,
+  } as const
+
+  async function chat(
+    mode = full,
+    source: TurnSource = 'user',
+    workOver: Partial<SessionRecord> = {},
+  ) {
+    const main = record('chat', mode, {
+      origin: 'bot_main',
+      agentId: 'codex',
+      botModeChosen: true,
+      bot: { botId: bot.id, role: 'main' },
+    })
+    const work = record('job', full, {
+      origin: 'bot_work',
+      bot: { ...botRef('main'), requestId: 'req' },
+      received: 'owner',
+      ...workOver,
+    })
+    const grant = vi.fn(
+      (id, session, request) => id === bot.id && session === 'job' && request === 'req',
+    )
+    const h = await setup(
+      [main, work],
+      { strictPermissions: true },
+      {
+        botChatName: () => ({ main: true }),
+        // The configured default can be lower than the mode the owner picked in this chat.
+        botChatLevel: () => 'commands',
+        botWorkHasFullAccess: grant,
+      },
+    )
+    const { sessions } = h
+    const ask = vi.fn(() => null)
+    const create = vi.fn(async (draft) => ({ ...draft, id: 'r', nextRunAt: null }))
+    const receipt = vi.fn(() => 'receipt')
+    const lookup = vi.fn(async () => [bot])
+    const tools = new RoutineTools({
+      agents: () => [{ id: 'codex', name: 'Codex' } as AgentStatus],
+      sessionAgent: () => 'codex',
+      sessionProject: () => null,
+      sessionBot: () => bot.id,
+      agentOptions: () => null,
+      readOptions: vi.fn(),
+      project: async (p) => p,
+      listBots: lookup,
+      list: vi.fn(),
+      create,
+      update: vi.fn(),
+      runNow: vi.fn(),
+      delete: vi.fn(),
+      ask,
+      settle: vi.fn(),
+      recordApplied: receipt,
+      gate: (id, action) => sessions.gate(id, action),
+      directApply: (id) => sessions.directConfigAccess(id),
+      routineCreateTurn: (id) => sessions.routineCreateTurn(id),
+      now: () => 1_700_000_000_000,
+    })
+    const call = (over: object = {}) =>
+      tools.call({ sessionId: 'chat', project: '' }, CREATE_ROUTINE, {
+        prompt: 'Check progress',
+        schedule: once,
+        ...over,
+      })
+    const report = async (source: TurnSource, mark: Partial<FromSession> = {}) => {
+      const sender: FromSession = {
+        sessionId: 'job',
+        title: 'Job',
+        turnOrigin: 'owner',
+        ceiling: null,
+        ended: { agent: 'Codex', completedAt: 300, stopReason: 'end_turn' },
+        ...mark,
+      }
+      const count = async () =>
+        (await sessions.snapshot('chat')).entries.filter((e) => e.kind === 'user' && e.from?.ended)
+          .length
+      const before = await count()
+      await h.say('chat', { kettu: true, source, from: sender })
+      await vi.waitFor(async () => expect(await count()).toBe(before + 1), { timeout: 5000 })
+    }
+    await h.say('chat', { source, ...(source !== 'user' ? { kettu: true } : {}) })
+    await h.started('chat')
+    return { ...h, grant, report, call, create, receipt, ask, lookup }
+  }
+
+  it('keeps creation alone through verified reports in the same owner turn', async () => {
+    const h = await chat()
+    expect(h.sessions.gate('chat', 'routine.change')).toBe('allow')
+    await h.report('own_report')
+    expect(h.sessions.turnOrigin('chat')).toBe('owner')
+    expect(h.sessions.workOrigin('chat')).toBe('report')
+    expect(h.sessions.actsForUser('chat')).toBe(false)
+    expect(h.sessions.directConfigAccess('chat')).toBe(false)
+    expect(h.decisions('chat', FOR_THE_OWNER_ALONE)).toEqual(['default'])
+    for (let i = 0; i < 3; i++) await h.call({ name: 'Check ' + i })
+    expect(h.create).toHaveBeenCalledTimes(3)
+    expect(h.receipt).toHaveBeenCalledTimes(3)
+    expect(h.ask).not.toHaveBeenCalled()
+    await h.call({ bot: null })
+    await h.call({ schedule: { kind: 'every', minutes: 60 } })
+    expect(h.ask).toHaveBeenCalledTimes(2)
+    expect(h.create).toHaveBeenCalledTimes(3)
+    await h.finish('chat')
+    expect(h.sessions.routineCreateTurn('chat')).toBeUndefined()
+  })
+
+  it('requires the grant for a verified continuation through the last lookup', async () => {
+    const h = await chat(full, 'user', { received: 'continued' })
+    await h.report('report', { turnOrigin: 'continued' })
+    expect(h.sessions.workOrigin('chat')).toBe('continued')
+    await h.call()
+    expect(h.create).toHaveBeenCalledOnce()
+    h.lookup.mockImplementationOnce(async () => {
+      h.grant.mockReturnValue(false)
+      return [bot]
+    })
+    await h.call()
+    expect(h.create).toHaveBeenCalledOnce()
+    expect(h.ask).toHaveBeenCalledOnce()
+    await h.finish('chat')
+  })
+
+  it('does not borrow a grant that was missing when the report arrived', async () => {
+    const h = await chat()
+    h.grant.mockReturnValue(false)
+    await h.report('own_report')
+    h.grant.mockReturnValue(true)
+    await h.report('own_report')
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+
+  it('asks when another caller can use the tools alongside the owner', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    h.untold.may = true
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+
+  it.each([
+    ['unknown', 'report', { turnOrigin: undefined }],
+    ['unattended', 'report', { turnOrigin: 'unattended' }],
+    ['external', 'report', { turnOrigin: 'outside', outside: true, ceiling: 'read' }],
+    ['a channel', 'own_report', { turnOrigin: 'owner_channel' }],
+    ['no sender', 'own_report', { sessionId: '' }],
+    ['a remote sender', 'own_report', { hostId: 'elsewhere' }],
+    ['an ordinary session', 'session', {}],
+    ['a plugin', 'plugin', {}],
+    ['a notice', 'notice', {}],
+  ] as const)('does not regain permission after %s joins', async (_what, source, mark) => {
+    const h = await chat()
+    await h.report(source, mark)
+    await h.report('own_report')
+    await h.call()
+    expect(h.create).not.toHaveBeenCalled()
+    expect(h.ask).toHaveBeenCalledOnce()
+    await h.finish('chat')
+  })
+
+  it.each([
+    ['a different Bot', { bot: { ...botRef('main'), botId: 'other', requestId: 'req' } }],
+    ['external text', { received: 'outside' }],
+    ['unknown history', { received: undefined }],
+  ] as const)('checks the reporting work itself for %s', async (_what, work) => {
+    const h = await chat(full, 'user', work)
+    await h.report('own_report')
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+
+  it.each([
+    [full, 'own_report'],
+    [full, 'agent'],
+    [full, 'resume'],
+    ['agent', 'user'],
+    ['read-only', 'user'],
+  ] as const)('keeps the boundary for a %s turn started by %s', async (mode, source) => {
+    const h = await chat(mode, source)
+    await h.report('own_report')
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+
+  it('does not carry permission into a new turn or across a pending mode change', async () => {
+    const h = await chat()
+    await h.report('own_report')
+    h.lookup.mockImplementationOnce(async () => {
+      await h.finish('chat')
+      await h.say('chat')
+      await h.started('chat')
+      await h.report('own_report')
+      return [bot]
+    })
+    await h.call()
+    expect(h.ask).toHaveBeenCalledOnce()
+    await h.sessions.setConfigOption('chat', 'mode', 'plan')
+    await h.call()
+    expect(h.ask).toHaveBeenCalledTimes(2)
+    expect(h.create).not.toHaveBeenCalled()
+    await h.finish('chat')
+  })
+})
 
 describe('the Full access tier of delegated work', () => {
   it('keeps the owner path for an old session without a work origin', async () => {

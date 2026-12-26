@@ -410,6 +410,8 @@ export interface RoutineToolsDeps {
    * (interactive / owner-direct session when Strict permissions is off). Never applies to delete.
    */
   directApply?(sessionId: string): boolean
+  /** The same live owner turn must still hold Full access after preparing a one-time Bot run. */
+  routineCreateTurn?(sessionId: string): string | undefined
   /**
    * Kettu's shared gate for the session (`gateFor`): `allow` applies create, update and run
    * directly; `default` keeps `directApply`. Deleting asks whatever it says.
@@ -726,6 +728,10 @@ export class RoutineTools {
       const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
       if (waiting) return await this.follow(caller.sessionId, waiting, deadline)
       const direct = heldSinceCall(() => this.appliesDirectly(caller.sessionId))
+      const ownerTurn =
+        name === CREATE_ROUTINE && !caller.external
+          ? this.deps.routineCreateTurn?.(caller.sessionId)
+          : undefined
       const plan =
         name === CREATE_ROUTINE
           ? await this.planCreate(caller, input)
@@ -735,7 +741,17 @@ export class RoutineTools {
               ? await this.planDelete(caller, input)
               : await this.planRun(caller, input)
       if ('result' in plan) return plan.result
-      if (plan.ask.action !== 'delete' && direct()) {
+      const { action, routine, hold } = plan.ask
+      const keepsCreation =
+        ownerTurn !== undefined &&
+        action === 'create' &&
+        !hold &&
+        routine.schedule.kind === 'once' &&
+        !!routine.botId &&
+        routine.botId === this.deps.sessionBot?.(caller.sessionId) &&
+        this.deps.gate?.(caller.sessionId, 'routine.change') === 'default' &&
+        this.deps.routineCreateTurn?.(caller.sessionId) === ownerTurn
+      if (action !== 'delete' && (direct() || keepsCreation)) {
         return await this.applyDirectly(caller.sessionId, plan)
       }
       return await this.open(caller.sessionId, key, plan)
