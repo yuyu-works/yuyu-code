@@ -2,13 +2,7 @@
 // line where it changes.
 
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
-import {
-  decodeProviderModelChoice,
-  resolveProviderRoute,
-  routedModel,
-  routeUpstreamProtocol,
-} from '@shared/agent-providers'
-import type { ProviderProtocol } from '@shared/providers'
+import { resolveProviderRoute, routedModel, routeUpstreamProtocol } from '@shared/agent-providers'
 import {
   harnessOf,
   type AgentId,
@@ -28,38 +22,23 @@ type Providers = Partial<
 
 export type SwitchTarget = 'agentId' | 'options' | 'provider'
 
-export interface SwitchProvider {
-  provider: SessionProviderView | null | undefined
-  explicitModel?: string
-}
-
-/** Resolve the user's choice before filling in a provider from the current session. */
-export function switchProvider(
+/**
+ * The provider a switch names, null for the agent's own sign-in. When it names none and no model
+ * of the other agent either, the session's own goes along if that agent can use it; undefined
+ * leaves it to the agent's default.
+ */
+export function carriedProvider(
   providers: Providers | undefined,
   record: Pick<SessionRecord, 'agentId' | 'provider'>,
   to: Pick<RetrySwitchAgentParams, SwitchTarget>,
   modelIds: ReadonlySet<string>,
-  inherit = true,
-): SwitchProvider {
+): SessionProviderView | null | undefined {
   const { agentId, options = {}, provider } = to
-  const current = record.provider
-  // The composer also sends the current provider and model when only the agent changed.
-  const carried =
-    provider && provider.providerId === current?.providerId && provider.model === current.model
-  const named = carried ? undefined : provider?.model.trim() || undefined
-  for (const id of modelIds) {
-    const raw = options[id]
-    if (typeof raw !== 'string') continue
-    const model = (decodeProviderModelChoice(raw)?.modelId ?? raw).trim()
-    if (model) return { provider, explicitModel: named ?? model }
-  }
-  if (!inherit || provider !== undefined || !current || agentId === record.agentId) {
-    return { provider, explicitModel: named }
-  }
-  if (Object.keys(options).some((id) => modelIds.has(id))) return { provider }
-  const { providerId, model } = current
+  if (provider !== undefined || !record.provider || agentId === record.agentId) return provider
+  if (Object.keys(options).some((id) => modelIds.has(id))) return undefined
+  const { providerId, model } = record.provider
   const usable = providers?.resolveBoundProviderForModelSync?.(agentId, model, providerId)
-  return { provider: usable?.providerId === providerId ? usable : undefined }
+  return usable?.providerId === providerId ? usable : undefined
 }
 
 export function providerName(
@@ -97,44 +76,26 @@ export function providerLine(
   }
 }
 
-/** Resolves the current upstream protocol of a target provider from live settings. */
-function targetProtocolOf(
-  providers: Providers | undefined,
-  agentId: AgentId,
-  view: SessionProviderView,
-): ProviderProtocol | null {
-  const libraryProvider = providers?.library?.getProviderSync?.(view.providerId)
-  if (!libraryProvider) return null
-  const binding = providers
-    ?.getConfig?.(agentId)
-    ?.bindings.find((b) => b.providerId === view.providerId)
-  const model =
-    view.model?.trim() ||
-    binding?.mainModel?.trim() ||
-    defaultProviderModel(harnessOf(agentId), libraryProvider.models)
-  return routeUpstreamProtocol(
-    resolveProviderRoute(
-      harnessOf(agentId),
-      libraryProvider,
-      binding,
-      routedModel(libraryProvider, model),
-    ),
-  )
-}
-
-/** Whether an earlier native session ran under the same provider and upstream protocol as target. */
+// A ZCode session keeps the model it started on. Compare with the model the provider will launch.
 export function sameEarlierProvider(
   providers: Providers | undefined,
   agentId: AgentId,
   recorded: SessionProviderView | null,
   target: SessionProviderView | null,
 ): boolean {
-  if (recorded === null && target === null) return true
-  if (recorded === null || target === null) return false
-  if (recorded.providerId !== target.providerId) return false
-  const recordedProtocol = recorded.protocol ?? null
-  if (recordedProtocol === null) return false
-  const targetProtocol = targetProtocolOf(providers, agentId, target)
-  if (targetProtocol === null) return false
-  return recordedProtocol === targetProtocol
+  if (!recorded || !target) return recorded === target
+  if (recorded.providerId !== target.providerId || !recorded.protocol) return false
+  const provider = providers?.library?.getProviderSync?.(target.providerId)
+  if (!provider) return false
+  const binding = providers
+    ?.getConfig?.(agentId)
+    ?.bindings.find((b) => b.providerId === target.providerId)
+  const harness = harnessOf(agentId)
+  const model =
+    target.model?.trim() ||
+    binding?.mainModel?.trim() ||
+    defaultProviderModel(harness, provider.models)
+  if (harness === 'zcode' && recorded.model?.trim() !== model) return false
+  const route = resolveProviderRoute(harness, provider, binding, routedModel(provider, model))
+  return recorded.protocol === routeUpstreamProtocol(route)
 }

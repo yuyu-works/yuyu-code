@@ -213,7 +213,7 @@ type OpenCall = { sessionId: string; options: SessionOptions }
 type Prompt = { sessionId: string; text: string; model: string; mode: string }
 
 async function createSwitchBackHarness(params?: {
-  zcodeConfig?: AgentProvidersConfig
+  codexConfig?: AgentProvidersConfig
   piPermissionModes?: boolean
   seedSessions?: (repoDir: string) => SessionRecord[]
   withMemoryThreads?: boolean
@@ -221,7 +221,7 @@ async function createSwitchBackHarness(params?: {
   useRealCodexOutside?: boolean
   outside?: OutsideReader
   now?: () => number
-  claudeCapabilities?: { loadSession: boolean; resumeSession: boolean }
+  noResume?: AgentId
   onEnsureReady?: (agentId: AgentId) => Promise<void>
   onRunningConfig?: () => void
   onCodexNew?: (options: SessionOptions) => Promise<void>
@@ -262,14 +262,14 @@ async function createSwitchBackHarness(params?: {
   const providersList = [providerA, providerB]
 
   const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
-    codex: {
+    codex: params?.codexConfig ?? {
       bindings: [
         { providerId: providerA.id, mainModel: 'gpt-5-a' },
         { providerId: providerB.id, mainModel: 'gpt-5-b' },
       ],
     },
     'claude-code': { bindings: [] },
-    zcode: params?.zcodeConfig ?? {
+    zcode: {
       bindings: [
         { providerId: providerA.id, mainModel: 'gpt-5-a' },
         { providerId: providerB.id, mainModel: 'gpt-5-b' },
@@ -458,7 +458,7 @@ async function createSwitchBackHarness(params?: {
     }
     const capabilities = {
       loadSession: agent === 'codex' || agent === 'claude-code',
-      resumeSession: agent !== 'claude-code' || (params?.claudeCapabilities?.resumeSession ?? true),
+      resumeSession: agent !== params?.noResume,
       closeSession: true,
       prompt: { image: false, audio: false, embeddedContext: false },
     }
@@ -772,20 +772,43 @@ describe('switching back to an earlier agent', () => {
     expect((await h.sessions.snapshot(id)).session.queue).toHaveLength(0)
   })
 
-  it('keeps the earlier ZCode model for both automatic provider paths', async () => {
+  it('retries with history on an agent that can only create sessions', async () => {
+    const { h, id } = await failedReopen({ noResume: 'pi' })
+    await h.sessions.retry(id, 'win', { agentId: 'pi' })
+    expect(h.piNewCalls).toHaveLength(1)
+    expect(h.sessions.summary(id).status).toBe('ready')
+    await h.prompt(id)
+    expect(h.piPrompts[0]?.text).toContain('first question')
+    expect(h.piPrompts[0]?.text).toContain('middle question')
+  })
+
+  it('resumes the original ZCode session for the same model', async () => {
     const h = await createSwitchBackHarness()
     const id = await h.start('zcode', otherModel)
-    for (const provider of [undefined, providerA]) {
-      await h.change(id, codex)
-      await h.change(id, { agentId: 'zcode', provider }, 'back on ZCode')
-      expect(h.zcodeNewCalls).toHaveLength(1)
-      expect(h.zcodeResumeCalls.at(-1)?.options.providerLaunch?.zcodeProvider?.model).toBe(
-        'gpt-5-a2',
-      )
-      expect((await h.saved(id))?.provider?.model).toBe('gpt-5-a2')
-      expect(h.zcodePrompts.at(-1)?.text).not.toContain('first question')
-    }
+    await h.change(id, claude)
+    await h.change(id, { agentId: 'zcode', provider: otherModel }, 'back')
+    expect(h.zcodeResumeCalls[0]?.sessionId).toBe(h.zcodeNewCalls[0]?.sessionId)
+    expect(h.zcodePrompts.at(-1)?.model).toBe(otherModel.model)
+    expect(h.zcodePrompts.at(-1)?.text).not.toContain('first question')
+    expect(h.zcodePrompts.at(-1)?.text).toContain('middle question')
   })
+
+  it.each(['carried', 'selected'])(
+    'starts fresh with the %s ZCode model when it differs',
+    async (source) => {
+      const h = await createSwitchBackHarness()
+      const id = await h.start('zcode', otherModel)
+      await h.change(id, codex)
+      const provider = source === 'selected' ? providerA : undefined
+      await h.change(id, { agentId: 'zcode', provider }, 'back')
+      expect(h.zcodePrompts.at(-1)?.model).toBe(providerA.model)
+      expect(h.zcodeResumeCalls).toHaveLength(0)
+      expect(h.zcodeNewCalls).toHaveLength(2)
+      expect((await h.saved(id))?.provider?.model).toBe(providerA.model)
+      expect(h.zcodePrompts.at(-1)?.text).toContain('first question')
+      expect(h.zcodePrompts.at(-1)?.text).toContain('middle question')
+    },
+  )
 
   it('publishes neither the new id nor the full history offset before renewal succeeds', async () => {
     let renew = false
@@ -927,23 +950,23 @@ describe('switching back to an earlier agent', () => {
     expect(h.codexResumeCalls.map((call) => call.sessionId)).toEqual(['old-implicit'])
   })
 
-  it('keeps a non-default ZCode model unless another was explicitly picked', async () => {
+  it('starts fresh for a legacy entry when the default is a third-party provider', async () => {
     const h = await createSwitchBackHarness({
-      zcodeConfig: {
-        bindings: [{ providerId: 'prov-a', mainModel: '' }],
+      codexConfig: {
+        bindings: [{ providerId: 'prov-a', mainModel: 'gpt-5-a' }],
         defaultSelection: { kind: 'provider', providerId: 'prov-a', model: 'gpt-5-a' },
       },
+      seedSessions: (repo) => [
+        {
+          ...seed('legacy', repo, 'claude-code'),
+          earlier: [{ agentId: 'codex', acpSessionId: 'old', endedAt: 'e1' }],
+        },
+      ],
     })
-    const id = await h.start('zcode', otherModel)
-    await h.change(id, claude)
-    await h.change(id, { agentId: 'zcode' })
-    expect(h.zcodePrompts.at(-1)?.model).toBe(otherModel.model)
-    expect(h.zcodeNewCalls).toHaveLength(1)
-    await h.change(id, claude)
-    await h.change(id, { agentId: 'zcode', provider: providerA })
-    expect(h.zcodeNewCalls).toHaveLength(2)
-    expect(h.zcodePrompts.at(-1)?.model).toBe(providerA.model)
-    expect(h.zcodePrompts.at(-1)?.text).toContain('first question')
+    await h.change('legacy', { agentId: 'codex' })
+    expect(h.codexResumeCalls).toHaveLength(0)
+    expect(h.codexNewCalls).toHaveLength(1)
+    expect((await h.saved('legacy'))?.provider?.providerId).toBe('prov-a')
   })
 
   it.each(['edited', 'deleted', 'deferred'])('checks the Codex rollout when %s', async (action) => {
@@ -993,7 +1016,7 @@ describe('switching back to an earlier agent', () => {
 
   it.each(['held', 'missing'])('starts fresh when a load-only thread is %s', async (reason) => {
     const h = await createSwitchBackHarness({
-      claudeCapabilities: { loadSession: true, resumeSession: false },
+      noResume: 'claude-code',
       outside: {
         lastRequest: async () => null,
         holder: async (agent) =>

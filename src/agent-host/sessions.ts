@@ -1181,8 +1181,7 @@ import { tellOwnPlan } from './sessions/own-plan'
 import { UserActions } from './sessions/user-actions'
 import { keepChoice, refusedChoices, waitsForMessage } from './sessions/kept-choices'
 import {
-  switchProvider,
-  type SwitchProvider,
+  carriedProvider,
   providerLine,
   providerName,
   type SwitchTarget,
@@ -20623,7 +20622,7 @@ export class SessionManager {
       throw this.failStart(live, error, { action: 'load' })
     }
     const useLoad = caps.loadSession
-    if (!useLoad && !caps.resumeSession) {
+    if (acpSessionId !== '' && !useLoad && !caps.resumeSession) {
       throw this.failStart(
         live,
         new HostError(
@@ -23195,7 +23194,7 @@ export class SessionManager {
             ? this.scopedStartValues(switchAgent.agentId, switchAgent.options ?? {})
             : (switchAgent.options ?? {}),
           switchAgent.summarize === true,
-          this.providerFor(live.record, switchAgent, false),
+          switchAgent.provider,
           activeHandoff,
           roleTransition,
         )
@@ -28522,8 +28521,7 @@ export class SessionManager {
     }
     const roleTransition = await this.resolveRoleTransition(live.record, params.role)
     const { status } = live.thread.session
-    const choice = this.providerFor(live.record, params)
-    const { provider } = choice
+    const provider = this.providerFor(live.record, params)
     const providerChanged =
       provider !== undefined &&
       ((live.record.provider?.providerId ?? null) !== (provider?.providerId ?? null) ||
@@ -28566,7 +28564,7 @@ export class SessionManager {
           agentId,
           params.options ?? {},
           params.summarize === true,
-          choice,
+          provider,
           activeHandoff,
           roleTransition,
         )
@@ -28609,12 +28607,11 @@ export class SessionManager {
     agentId: AgentId,
     values: Record<string, string | boolean>,
     summarize: boolean,
-    choice: SwitchProvider,
+    provider?: SessionProviderView | null,
     handoff?: { token: symbol; generation: number },
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
   ): Promise<boolean> {
-    const { provider } = choice
     this.noteOwnerWidened(live)
     const ownsLock = handoff === undefined
     let active: { token: symbol; generation: number }
@@ -28718,8 +28715,9 @@ export class SessionManager {
       const result = await this.switchBack.prepareHandoff(live, {
         agentId,
         entryId,
-        choice,
+        providerHandoff: provider !== undefined,
         target: nextProvider,
+        model: typeof values.model === 'string' ? values.model.trim() : '',
         officialDefault: () => this.resolveInitialProvider(agentId, undefined).provider === null,
         roleChange: isRoleHandoff,
         unprompted: this.isUnpromptedCarry(record),
@@ -28727,7 +28725,6 @@ export class SessionManager {
       })
       assertOwned()
       const { back, earlier, fromTurn } = result
-      nextProvider = result.provider
       // Ensure any prior agent's MCP grant is revoked even when the session was already released,
       // and re-arm the Antigravity MCP-blocked warning for the incoming agent.
       this.deps.mcp?.detached(live.id)
@@ -28920,13 +28917,9 @@ export class SessionManager {
   }
 
   /** The provider a switch names, or else the session's own when the other agent can use it. */
-  private providerFor(
-    record: SessionRecord,
-    to: Pick<RetrySwitchAgentParams, SwitchTarget>,
-    inherit = true,
-  ) {
+  private providerFor(record: SessionRecord, to: Pick<RetrySwitchAgentParams, SwitchTarget>) {
     const modelIds = this.modelOptionIdsOf(to.agentId)
-    return switchProvider(this.deps.agentProviders, record, to, modelIds, inherit)
+    return carriedProvider(this.deps.agentProviders, record, to, modelIds)
   }
 
   /** Binds a per-process bridge token lease to a live session, releasing any prior lease first. */
@@ -46255,12 +46248,11 @@ export class SessionManager {
       }
       break
     }
-    const choice = this.providerFor(live.record, {
+    explicitProvider ??= this.providerFor(live.record, {
       agentId: params.agentId,
       options: validatedOptions,
       provider: explicitProvider,
     })
-    explicitProvider = choice.provider
     const providerChanged =
       explicitProvider !== undefined &&
       ((live.record.provider?.providerId ?? null) !== (explicitProvider?.providerId ?? null) ||
@@ -46328,7 +46320,7 @@ export class SessionManager {
           params.agentId,
           handoffOptions,
           params.summarize === true,
-          choice,
+          explicitProvider,
           activeHandoff,
           undefined,
           effectiveMaxRank,

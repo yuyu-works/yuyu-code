@@ -22,7 +22,7 @@ import {
 } from '../started-mode'
 import { turnsBefore } from './fork'
 import type { Failure, Live } from './live'
-import { sameEarlierProvider, type SwitchProvider } from './provider-line'
+import { sameEarlierProvider } from './provider-line'
 import { workDir } from './worktree-records'
 
 /** What switch-back coordination needs of the session manager. */
@@ -118,7 +118,8 @@ export class SwitchBack {
     params: {
       agentId: AgentId
       entryId: string
-      choice: SwitchProvider
+      providerHandoff: boolean
+      model: string
       target: SessionProviderView | null
       officialDefault: () => boolean
       roleChange: boolean
@@ -127,7 +128,7 @@ export class SwitchBack {
     },
   ) {
     const { record } = live
-    const { agentId, entryId, choice, target, roleChange, unprompted, assertOwned } = params
+    const { agentId, entryId, target, roleChange, unprompted, assertOwned } = params
     const from = record.agentId
     const first =
       live.first !== null ||
@@ -179,22 +180,18 @@ export class SwitchBack {
 
     const fresh = {
       earlier,
-      provider: target,
       fromTurn: 1,
       back: undefined,
       startNew: first,
     }
-    if (first || failedStart || roleChange || (from === agentId && choice.provider !== undefined)) {
+    if (first || failedStart || roleChange || (from === agentId && params.providerHandoff)) {
       return fresh
     }
 
+    // A native ZCode entry has no recorded model to match an explicit request against.
+    if (!target && harnessOf(agentId) === 'zcode' && params.model) return fresh
+
     const open = this.host.deps.agents.runtime(agentId)?.connection.keptOpen
-    const zcode = harnessOf(agentId) === 'zcode'
-    // ZCode binds a thread to one model. Route and launch with that same model.
-    const providerFor = (item: EarlierAgent) =>
-      zcode && !choice.explicitModel && target && item.provider?.model
-        ? { ...target, model: item.provider.model }
-        : target
     const candidate = earlier.findLast((item) => {
       if (
         item.agentId !== agentId ||
@@ -204,18 +201,10 @@ export class SwitchBack {
       ) {
         return false
       }
-      if (zcode && choice.explicitModel && item.provider?.model?.trim() !== choice.explicitModel) {
-        return false
-      }
       if (item.provider === undefined) {
-        return choice.provider === undefined && target === null && params.officialDefault()
+        return !params.providerHandoff && target === null && params.officialDefault()
       }
-      return sameEarlierProvider(
-        this.host.deps.agentProviders,
-        agentId,
-        item.provider,
-        providerFor(item),
-      )
+      return sameEarlierProvider(this.host.deps.agentProviders, agentId, item.provider, target)
     })
     if (!candidate) return fresh
     const usable = await this.canResumeEarlier(live, candidate)
@@ -226,7 +215,6 @@ export class SwitchBack {
     }
     return {
       earlier,
-      provider: providerFor(candidate),
       fromTurn: turnsBefore(live.thread, candidate.endedAt) + 1,
       back: candidate,
       startNew: false,
