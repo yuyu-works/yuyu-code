@@ -235,6 +235,7 @@ import {
   HostDiagnosticsStatus,
   HostEnvironmentInfo,
   HostInboxStatus,
+  HostResponseError,
   HostLoad,
   HostNotificationsPatch,
   HostNotificationsState,
@@ -467,7 +468,7 @@ import {
   extensionChangeWaits,
   matchesPendingConfig,
 } from '@yuyu/kit';
-import type { ExtensionChangeDecision, ExtensionChangeRpcOutcome, ThreadEntry } from '@yuyu/kit';
+import type { ExtensionChangeDecision, ExtensionChangeEntry, ExtensionChangeRpcOutcome, ExtensionUndoState, ThreadEntry } from '@yuyu/kit';
 import { accountSession, accountTransport, daemonRequests, refreshAccount } from './AccountState';
 import {
   appStoreFallbackError,
@@ -546,6 +547,8 @@ import type {
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
   ProjectUpdatePatch, RewoundContentResult, SearchRoutine, SessionFindResult, TaskOutputResult, TaskUpdatePatch,
 } from './LiveSessions';
+import { matchPluginLink, parsePluginLinkResult } from './PluginPanelProtocol';
+import type { PluginLinkTarget, PluginLinkResult } from './PluginPanelProtocol';
 import type { ArtifactTitles } from './ArtifactTitles';
 import {
   MediaAvailabilityCache,
@@ -710,7 +713,7 @@ import {
 } from './BotHelpers';
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import type { ImportCopies } from './HostImportState';
-import { HostCallError, HostSessions } from './HostSessions';
+import { HostCallError, HostSessions, isUnsentHostRequest } from './HostSessions';
 import type { ConfirmDrafts, FileDrafts, HostFilesView } from './FileDrafts';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -1131,6 +1134,7 @@ export class AppStore implements BotGrantLabelStore {
   homeFlatProjectOrder: string[] = [];
   pendingAsksBySession: Record<string, PendingSessionAskState> = {};
   dismissedExtensionChangesBySession: Record<string, string[]> = {};
+  private extensionUndos: Record<string, ExtensionUndoState> = {};
   private pendingAskInFlight: Set<string> = new Set();
   private pendingAskNeedsDrain: boolean = false;
   requestSheetOpen: boolean = false;
@@ -1542,6 +1546,8 @@ export class AppStore implements BotGrantLabelStore {
   promptSuggestionsByHost: Record<string, boolean> = {};
   browserTabsBySession: Record<string, SessionBrowserTab[]> = {};
   pluginRefsByHost: Record<string, PluginRefSource[]> = {};
+  private pluginRefRequests: Map<string, number> = new Map();
+  private pluginLinksUnsupported: Set<string> = new Set();
   activeSessionId: string | null = null;
   // User-chosen device name shown to paired computers; null falls back to the device model.
   chosenDeviceName: string | null = null;
@@ -3529,13 +3535,17 @@ export class AppStore implements BotGrantLabelStore {
         this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
         return;
       }
-      const hasMsg = error instanceof Error && error.message.trim().length > 0;
-      const msg = hasMsg ? error.message : this.fallbackError('load_routines');
-      if (hasMsg) {
-        this.routinesFallbackErrorByHost.delete(hostId);
-      } else {
-        this.routinesFallbackErrorByHost.set(hostId, 'load_routines');
+      let kind: AppStoreFallbackErrorKind | undefined;
+      if (error instanceof HostCallError && error.code === 'routines_problem') {
+        if (error.reason === 'corrupt') kind = 'routines_corrupt';
+        if (error.reason === 'newer') kind = 'routines_newer';
       }
+      const message = error instanceof Error ? error.message : '';
+      if (message.trim().length === 0) kind = 'load_routines';
+      if (kind === undefined) this.routinesFallbackErrorByHost.delete(hostId);
+      else this.routinesFallbackErrorByHost.set(hostId, kind);
+      const msg = kind !== undefined ? this.fallbackError(kind)
+        : error instanceof HostResponseError ? rpcFailureWords(error, this.effectiveAppLanguage()) : message;
       this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, msg);
     }
   }
@@ -4631,16 +4641,66 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  private invalidatePluginRefs(hostId: string): void {
+    this.pluginRefRequests.delete(hostId);
+    this.pluginRefsByHost = recordDropKey(this.pluginRefsByHost, hostId);
+    if (this.activeSessionId?.startsWith(hostId + '/') && this.hostOnline(hostId)) {
+      void this.refreshPluginRefs(hostId);
+    }
+  }
+
   async refreshPluginRefs(hostId: string): Promise<PluginRefSource[]> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return this.pluginRefsByHost[hostId] ?? [];
+    if (client === undefined || !this.hostOnline(hostId)) return [];
+    const generation = this.hostConnectionGeneration(hostId);
     try {
-      const update = await client.call(client.wire.listPluginRefs());
+      const request = client.wire.listPluginRefs();
+      this.pluginRefRequests.set(hostId, request.id);
+      const update = await client.call(request);
+      if (this.clients.get(hostId) !== client || !this.hostOnline(hostId) ||
+        this.hostConnectionGeneration(hostId) !== generation || this.pluginRefRequests.get(hostId) !== request.id) return [];
       const refs = update.pluginRefs ?? [];
       this.pluginRefsByHost = recordSet(this.pluginRefsByHost, hostId, refs);
       return refs;
     } catch {
-      return this.pluginRefsByHost[hostId] ?? [];
+      return [];
+    }
+  }
+
+  pluginLinkFor(sessionId: string, hostId: string, url: string): PluginLinkTarget | undefined {
+    if (this.activeSessionId !== sessionId || !sessionId.startsWith(hostId + '/') ||
+      !this.hostOnline(hostId) || this.pluginLinksUnsupported.has(hostId)) return undefined;
+    return matchPluginLink(this.pluginRefsByHost[hostId] ?? [], url);
+  }
+
+  async readPluginLink(sessionId: string, hostId: string, target: PluginLinkTarget, locale: string,
+    current: () => boolean): Promise<PluginLinkResult> {
+    const client = this.clients.get(hostId);
+    const generation = this.hostConnectionGeneration(hostId);
+    const refs = this.pluginRefsByHost[hostId];
+    const valid = (): boolean => current() && this.activeSessionId === sessionId && this.hostOnline(hostId) &&
+      this.clients.get(hostId) === client && this.hostConnectionGeneration(hostId) === generation &&
+      this.pluginRefsByHost[hostId] === refs;
+    const match = this.pluginLinkFor(sessionId, hostId, target.url);
+    if (!client || !match || match.pluginId !== target.pluginId || match.link !== target.link) {
+      return { error: 'unavailable' };
+    }
+    try {
+      const request = client.wire.request('plugins.linkCard', {
+        pluginId: target.pluginId, link: target.link, url: target.url, locale,
+      });
+      const update = await client.call(request, undefined, valid);
+      return valid() ? parsePluginLinkResult(update.result as Object | null) : { error: 'unavailable' };
+    } catch (error) {
+      if (!valid()) return { error: 'unavailable' };
+      if (error instanceof HostCallError) {
+        if (error.code === 'unknown_method' || error.code === 'method_not_found') {
+          this.pluginLinksUnsupported.add(hostId);
+          return { error: 'unknown_method' };
+        }
+        return { error: error.code };
+      }
+      return { error: error instanceof Error && error.message === 'Request timed out' ? 'timeout' : 'unavailable' };
     }
   }
 
@@ -5193,7 +5253,11 @@ export class AppStore implements BotGrantLabelStore {
     } catch (error) {
       if (this.botOrderSends.get(hostId) !== send) return;
       this.botOrderSends.delete(hostId);
-      // Without an answer it stays unsent, and goes again with the computer's next list.
+      // Once a reply started, the next list must settle the order without writing it again.
+      if (error instanceof HostResponseError) {
+        this.setBotOrderUnsent(hostId, false);
+        return;
+      }
       const refusal = error instanceof HostCallError ? error : undefined;
       if (refusal === undefined) return;
       this.setBotOrderUnsent(hostId, false);
@@ -5326,7 +5390,7 @@ export class AppStore implements BotGrantLabelStore {
   private describeShareError(error: Error): ShareAttemptError {
     if (error instanceof SharedFileError) return { fileMissing: true };
     if (error instanceof HostCallError) return shareRefusal(error);
-    return { message: error.message };
+    return { message: error.message, mayHaveArrived: mayHaveArrived(error) };
   }
 
   /** Why shared content could not be put where the user wanted it. */
@@ -5409,7 +5473,7 @@ export class AppStore implements BotGrantLabelStore {
         );
         // Sending without it would lose the file and still say that everything was handed over.
         if (uploaded.attachment === undefined) {
-          throw new HostCallError('invalid_message', 'The computer did not keep this file.');
+          throw new HostResponseError('invalid_message');
         }
         records.push(uploaded.attachment);
       }
@@ -6206,7 +6270,7 @@ export class AppStore implements BotGrantLabelStore {
   ): Promise<BotSendMainResult> {
     const client = this.requireBotClient(hostId);
     const res = await client.call(client.wire.sendBotChat(botId, chatId, textValue, attachments, start, refs, requestId));
-    if (res.botSendMain === undefined) throw new HostCallError('invalid_message', 'Missing sendChat response');
+    if (res.botSendMain === undefined) throw new HostResponseError('invalid_message');
     this.upsertBot(res.botSendMain.bot);
     return res.botSendMain;
   }
@@ -7778,6 +7842,79 @@ export class AppStore implements BotGrantLabelStore {
     }
   }
 
+  private extensionUndoKey(sessionId: string, entryId: string): string {
+    return sessionId.split('/')[0] + '/' + JSON.stringify([sessionId, entryId]);
+  }
+
+  extensionUndoState(sessionId: string, entryId: string): ExtensionUndoState {
+    return this.extensionUndos[this.extensionUndoKey(sessionId, entryId)] ?? 'idle';
+  }
+
+  async undoExtensionChange(sessionId: string, entryId: string): Promise<void> {
+    const target = this.target(sessionId);
+    const hostId = sessionId.split('/')[0];
+    const state = this.extensionUndoState(sessionId, entryId);
+    if (!target || state === 'busy' || state === 'conflict' || state === 'unsupported' ||
+      sessionId !== hostId + '/' + target.id || this.findSession(sessionId)?.hostId !== hostId) return;
+    const current = (): boolean => this.activeSessionId === sessionId && this.isLive(sessionId) &&
+      this.sameSessionConnection(sessionId, target);
+    const entry = (): ExtensionChangeEntry | undefined => target.client.wire.thread(target.id)?.entries
+      .find((item: ThreadEntry): boolean => item.kind === 'extension_change' && item.id === entryId)?.extensionChange;
+    const canSend = (): boolean => current() && entry()?.canUndo === true;
+    if (!canSend()) return;
+    const key = this.extensionUndoKey(sessionId, entryId);
+    this.extensionUndos = recordSet<ExtensionUndoState>(this.extensionUndos, key, 'busy');
+    let next: ExtensionUndoState = 'uncertain';
+    try {
+      // The host can still be undoing the change while a snapshot says it is undoable.
+      if (state !== 'uncertain') {
+        let passedSendCheck = false;
+        try {
+          const request = target.client.wire.undoExtensionChange(target.id, entryId);
+          await target.client.call(request, undefined, (): boolean => {
+            // The link checks this once, after the app lock and before the first write.
+            passedSendCheck = canSend();
+            return passedSendCheck;
+          });
+        } catch (error) {
+          if (error instanceof HostCallError) {
+            if (error.code === 'permission_denied' || error.code === 'denied' || error.code === 'restricted' || error.code === 'forbidden') {
+              next = 'denied';
+              return;
+            }
+            if (error.code === 'conflict' || error.code === 'stale' || error.reason === 'stale') next = 'conflict';
+            else if (error.code === 'unknown_method' || error.code === 'method_not_found') {
+              next = 'unsupported';
+              return;
+            } else if (error.code === 'unavailable' || error.code === 'invalid_params' || error.code === 'not_found') {
+              next = 'retry';
+            }
+          } else if (!passedSendCheck || isUnsentHostRequest(error as Error)) {
+            next = 'retry';
+            return;
+          }
+        }
+      }
+      if (!current()) return;
+      const live = entry();
+      if (live?.outcome?.undone || live?.outcome?.stale) {
+        next = 'idle';
+        return;
+      }
+      const update = await target.client.call(target.client.wire.snapshotSession(target.id));
+      if (!current() || !update.thread) return;
+      const refreshed = entry();
+      if (refreshed?.outcome?.undone || refreshed?.outcome?.stale) next = 'idle';
+    } catch {
+      // Keep the read-only status check available across a reconnect.
+    } finally {
+      if (this.extensionUndos[key] === 'busy') {
+        this.extensionUndos = next === 'idle' ? recordDropKey(this.extensionUndos, key) :
+          recordSet<ExtensionUndoState>(this.extensionUndos, key, next);
+      }
+    }
+  }
+
   async answerMcpChange(sessionId: string, entryId: string, decision: McpChangeDecision): Promise<void> {
     const target = this.target(sessionId);
     if (target !== undefined) {
@@ -8812,6 +8949,15 @@ export class AppStore implements BotGrantLabelStore {
     });
   }
 
+  restoreHeld(id: string, itemId: string): void {
+    const item = this.loadDraft(id).held.find((entry: HeldMessage): boolean => entry.id === itemId);
+    if (!item?.send?.needsReview || item.sending === true) return;
+    this.dropHeld(id, itemId);
+    this.coordHeldMeta.delete(itemId);
+    this.putBack(id, item.text, item.attachments, item.refs, item.switchTo);
+    this.issue(id, 'delivery');
+  }
+
   async removeHeld(id: string, itemId: string): Promise<void> {
     const removed = await this.sendCoordinator.removeHeld(id, itemId);
     if (removed !== undefined) {
@@ -9616,6 +9762,7 @@ export class AppStore implements BotGrantLabelStore {
     this.publishDeviceJoins();
     this.closeSession();
     this.dismissedExtensionChangesBySession = {};
+    this.extensionUndos = {};
     this.sendCoordinator.disposeAll();
     this.stopAllReadAheads();
     this.hostSummariesByHost.clear();
@@ -9646,6 +9793,8 @@ export class AppStore implements BotGrantLabelStore {
     this.starStateByHost = {};
     this.browserTabsBySession = {};
     this.pluginRefsByHost = {};
+    this.pluginRefRequests.clear();
+    this.pluginLinksUnsupported.clear();
     this.browserTabsUnsupportedHosts.clear();
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
@@ -10232,6 +10381,7 @@ export class AppStore implements BotGrantLabelStore {
       this.hostSharingByHost = recordSet(this.hostSharingByHost, hostId, update.sharingStatus);
       this.hostAdminRevision++;
     }
+    if (update.pluginsChanged === true) this.invalidatePluginRefs(hostId);
     if (update.installedPlugins !== undefined) {
       this.hostPluginsByHost = recordSet(this.hostPluginsByHost, hostId, update.installedPlugins);
       this.hostAdminRevision++;
@@ -11564,6 +11714,10 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   private notifyHostConnectionChanged(hostId: string): void {
+    if (hostId.length > 0) {
+      this.pluginLinksUnsupported.delete(hostId);
+      this.invalidatePluginRefs(hostId);
+    }
     this.hostConnectionRev++;
     this.notifyHostAvailabilityChanged(hostId);
   }
@@ -13417,6 +13571,8 @@ export class AppStore implements BotGrantLabelStore {
     this.starStateByHost = recordDropKey(this.starStateByHost, hostId);
     this.browserTabsBySession = recordDropPrefix(this.browserTabsBySession, hostId + '/');
     this.pluginRefsByHost = recordDropKey(this.pluginRefsByHost, hostId);
+    this.pluginRefRequests.delete(hostId);
+    this.pluginLinksUnsupported.delete(hostId);
     this.browserTabsUnsupportedHosts.delete(hostId);
     this.remoteAccessRevision++;
     this.hostDeviceIds.delete(hostId);
@@ -13492,6 +13648,7 @@ export class AppStore implements BotGrantLabelStore {
     this.hostOfflineSince = recordDropKey(this.hostOfflineSince, hostId);
     this.setHostSlow(hostId, false);
     this.pendingAsksBySession = recordDropPrefix(this.pendingAsksBySession, hostId + '/');
+    this.extensionUndos = recordDropPrefix(this.extensionUndos, hostId + '/');
     this.dismissedExtensionChangesBySession = recordDropPrefix(this.dismissedExtensionChangesBySession, hostId + '/');
     this.tasks = this.tasks.filter((t: TaskSummary): boolean => t.hostId !== hostId);
     this.taskSessions = this.taskSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
@@ -14314,9 +14471,10 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   // Installed Plugins
-  async refreshHostPlugins(hostId: string): Promise<InstalledYuyuPlugin[]> {
+  async refreshHostPlugins(hostId: string, requireFresh: boolean = false): Promise<InstalledYuyuPlugin[]> {
     const client = this.requireHostClient(hostId);
     const res = await client.call(client.wire.listPlugins());
+    if (requireFresh && res.installedPlugins === undefined) throw new Error('Missing plugin list');
     return res.installedPlugins ?? this.hostPlugins(hostId);
   }
 
