@@ -6150,3 +6150,278 @@ describe('BotManager canonical grant display names (enrichCreateProposal & resol
     ])
   })
 })
+
+describe('BotManager queueBehind wake-up when predecessor ends during chat title save', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-queue-behind-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  function holdTitleSave(expectedTitle: string) {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let hit!: () => void
+    const reached = new Promise<void>((resolve) => {
+      hit = resolve
+    })
+    const orig = BotStorage.prototype.saveBotConfig
+    const spy = vi.spyOn(BotStorage.prototype, 'saveBotConfig').mockImplementation(async function (
+      this: BotStorage,
+      bot,
+      recentChats,
+    ) {
+      if (botChats(bot).some((chat) => chat.title === expectedTitle)) {
+        spy.mockRestore()
+        hit()
+        await gate
+      }
+      return orig.call(this, bot, recentChats)
+    })
+    return { reached, release }
+  }
+
+  async function setupBotWithPlainFolders() {
+    const folderA = path.join(tmpDir, 'plain-a')
+    const folderB = path.join(tmpDir, 'plain-b')
+    await mkdir(folderA, { recursive: true })
+    await mkdir(folderB, { recursive: true })
+    const manager = h.makeManager({
+      projects: () => [
+        { path: folderA, name: 'plain-a', missing: false, lastOpenedAt: 1 },
+        { path: folderB, name: 'plain-b', missing: false, lastOpenedAt: 2 },
+      ],
+      sessions: {
+        ...h.bridge,
+        isSessionInFront: () => true,
+      },
+    })
+    const bot = await manager.create({
+      name: 'Queue Bot',
+      handle: 'queue',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: folderA, name: 'plain-a', level: 'commands' },
+        { kind: 'project', hostId: null, path: folderB, name: 'plain-b', level: 'commands' },
+      ],
+    })
+    const { sessionId: mainSessionId } = await manager.sendMain({
+      botId: bot.id,
+      text: 'Track queued work',
+    })
+    return { manager, bot, mainSessionId, folderA, folderB }
+  }
+
+  it('starts work queued behind a same-folder writer that finishes while saving the chat title', async () => {
+    const { manager, bot, mainSessionId, folderA } = await setupBotWithPlainFolders()
+    const first = await manager.dispatch({
+      botId: bot.id,
+      title: 'First write',
+      prompt: 'edit plain-a first',
+      source: { kind: 'main', sessionId: mainSessionId },
+      targetHostId: null,
+      projectPath: folderA,
+    })
+    expect(first.status).toBe('running')
+    expect(first.inPlace).toBe(true)
+
+    const hold = holdTitleSave('Second write')
+    const secondDispatch = manager.dispatch({
+      botId: bot.id,
+      title: 'Second write',
+      prompt: 'edit plain-a next',
+      source: { kind: 'main', sessionId: mainSessionId },
+      targetHostId: null,
+      projectPath: folderA,
+    })
+    try {
+      await hold.reached
+      await manager.onLocalSessionUpdate({
+        sessionId: first.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+        lastTurnReason: 'end_turn',
+      })
+      const finished = (await manager.workOf(bot.id)).find((r) => r.id === first.id)
+      expect(finished?.status).toBe('delivered')
+    } finally {
+      hold.release()
+    }
+
+    const second = await secondDispatch
+    await vi.waitFor(async () => {
+      const updated = (await manager.workOf(bot.id)).find((r) => r.id === second.id)
+      expect(updated?.status).toBe('running')
+      expect(updated?.sessionId).toBeTruthy()
+      expect(updated?.waitsFor).toBeUndefined()
+    })
+    expect(h.bridge.createWorkSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts work queued with after when its predecessor delivers while saving the chat title', async () => {
+    const { manager, bot, mainSessionId, folderA, folderB } = await setupBotWithPlainFolders()
+    const first = await manager.dispatch({
+      botId: bot.id,
+      title: 'First task',
+      prompt: 'do first',
+      source: { kind: 'main', sessionId: mainSessionId },
+      targetHostId: null,
+      projectPath: folderA,
+    })
+    expect(first.status).toBe('running')
+
+    const hold = holdTitleSave('Follow-up task')
+    const secondDispatch = manager.dispatch({
+      botId: bot.id,
+      title: 'Follow-up task',
+      prompt: 'do second after first',
+      source: { kind: 'main', sessionId: mainSessionId },
+      after: first.id,
+      targetHostId: null,
+      projectPath: folderB,
+    })
+    try {
+      await hold.reached
+      await manager.onLocalSessionUpdate({
+        sessionId: first.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+        lastTurnReason: 'end_turn',
+      })
+      const finished = (await manager.workOf(bot.id)).find((r) => r.id === first.id)
+      expect(finished?.status).toBe('delivered')
+    } finally {
+      hold.release()
+    }
+
+    const second = await secondDispatch
+    await vi.waitFor(async () => {
+      const updated = (await manager.workOf(bot.id)).find((r) => r.id === second.id)
+      expect(updated?.status).toBe('running')
+      expect(updated?.sessionId).toBeTruthy()
+      expect(updated?.waitsFor).toBeUndefined()
+    })
+    expect(h.bridge.createWorkSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('fails work queued with after when its predecessor fails while saving the chat title', async () => {
+    const { manager, bot, mainSessionId, folderA, folderB } = await setupBotWithPlainFolders()
+    const first = await manager.dispatch({
+      botId: bot.id,
+      title: 'First task',
+      prompt: 'do first',
+      source: { kind: 'main', sessionId: mainSessionId },
+      targetHostId: null,
+      projectPath: folderA,
+    })
+    expect(first.status).toBe('running')
+
+    const hold = holdTitleSave('Dependent task')
+    const secondDispatch = manager.dispatch({
+      botId: bot.id,
+      title: 'Dependent task',
+      prompt: 'do second after first',
+      source: { kind: 'main', sessionId: mainSessionId },
+      after: first.id,
+      targetHostId: null,
+      projectPath: folderB,
+    })
+    try {
+      await hold.reached
+      await manager.onLocalSessionUpdate({
+        sessionId: first.sessionId!,
+        status: 'failed',
+        permissionCount: 0,
+        error: 'first failed',
+      })
+      expect((await manager.workOf(bot.id)).find((r) => r.id === first.id)?.status).toBe('failed')
+    } finally {
+      hold.release()
+    }
+
+    const second = await secondDispatch
+    await vi.waitFor(async () => {
+      const updated = (await manager.workOf(bot.id)).find((r) => r.id === second.id)
+      expect(updated?.status).toBe('failed')
+      expect(updated?.error).toContain('The work it waited for ("First task") was not done.')
+      expect(updated?.waitsFor).toBeUndefined()
+    })
+    expect(h.bridge.createWorkSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps queued work waiting while its predecessor is still running', async () => {
+    const { manager, bot, mainSessionId, folderA, folderB } = await setupBotWithPlainFolders()
+    const first = await manager.dispatch({
+      botId: bot.id,
+      title: 'Long task',
+      prompt: 'still running',
+      source: { kind: 'main', sessionId: mainSessionId },
+      targetHostId: null,
+      projectPath: folderA,
+    })
+    expect(first.status).toBe('running')
+
+    const holdWriter = holdTitleSave('Queued writer')
+    const writerDispatch = manager.dispatch({
+      botId: bot.id,
+      title: 'Queued writer',
+      prompt: 'waits on plain-a',
+      source: { kind: 'main', sessionId: mainSessionId },
+      targetHostId: null,
+      projectPath: folderA,
+    })
+    try {
+      await holdWriter.reached
+    } finally {
+      holdWriter.release()
+    }
+    const queuedWriter = await writerDispatch
+
+    const holdAfter = holdTitleSave('Queued after')
+    const afterDispatch = manager.dispatch({
+      botId: bot.id,
+      title: 'Queued after',
+      prompt: 'waits after first',
+      source: { kind: 'main', sessionId: mainSessionId },
+      after: first.id,
+      targetHostId: null,
+      projectPath: folderB,
+    })
+    try {
+      await holdAfter.reached
+    } finally {
+      holdAfter.release()
+    }
+    const queuedAfter = await afterDispatch
+
+    const { draining } = manager as unknown as { draining: Map<string, Promise<void>> }
+    const pendingDrain = draining.get(bot.id)
+    if (pendingDrain) await pendingDrain
+
+    const work = await manager.workOf(bot.id)
+    expect(work.find((r) => r.id === queuedWriter.id)).toMatchObject({
+      status: 'queued',
+      sessionId: null,
+      waitsFor: first.id,
+      waitsForWriter: true,
+    })
+    expect(work.find((r) => r.id === queuedAfter.id)).toMatchObject({
+      status: 'queued',
+      sessionId: null,
+      waitsFor: first.id,
+    })
+    expect(h.bridge.createWorkSession).toHaveBeenCalledTimes(1)
+  })
+})

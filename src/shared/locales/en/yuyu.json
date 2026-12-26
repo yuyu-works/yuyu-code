@@ -226,6 +226,7 @@
         "store_full": "the cloud cannot take it right now; it will be tried again",
         "undecryptable": "the copy in the cloud cannot be opened; edit it on any computer to upload it again",
         "blob_missing": "the copy in the cloud is lost; a computer that has it adds it back on its next sync",
+        "plugin_download_failed": "the plugin could not be downloaded. Sync will try again later. You can also install it from the Marketplace.",
         "install_by_hand": "compared with your other computer, its current version may change what it does without asking, the servers it connects to, or the commands and programs it runs on this computer; install it yourself from the Marketplace"
       }
     },

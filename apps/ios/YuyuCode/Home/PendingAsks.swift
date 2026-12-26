@@ -302,8 +302,8 @@ final class PendingAsks {
       isOpenRequest: { [weak self] requestId in
         self?.isOpenRequest(host, sessionId, requestId: requestId) ?? false
       },
-      isOpenEntry: { [weak self] openId in
-        self?.isOpenEntry(host, sessionId, openId: openId) ?? false
+      currentRequest: { [weak self] id in
+        self?.ask(host, sessionId, entryId: id)
       })
   }
 
@@ -319,11 +319,6 @@ final class PendingAsks {
         return false
       }
     }
-  }
-
-  /// Whether `openId` (`OpenRequest.id`) is still an open waiting request for `(host, sessionId)`.
-  func isOpenEntry(_ host: HostModel, _ sessionId: String, openId: String) -> Bool {
-    asks(for: host, sessionId).contains { $0.id == openId }
   }
 
   private typealias Waiting = (

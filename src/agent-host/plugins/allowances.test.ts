@@ -195,6 +195,19 @@ describe('what a newer version adds', () => {
     expect(addedAllowances(before, after)).toEqual([])
   })
 
+  it('requires consent for a server check previously listed as a read', () => {
+    const check = 'mcp__kettu__check_mcp_server'
+    const after = skill('allowed-tools: ' + check)
+    const before = after.map((item) => ({ ...item, high: false }))
+    expect(READ_ONLY_BUILTIN_TOOLS.has('check_mcp_server')).toBe(false)
+    expect(after).toMatchObject([{ what: check, high: true }])
+    expect(addedAllowances(before, after)).toEqual(after)
+    expect(addedAllowances(after, after)).toEqual([])
+    const agreed = (allows: PluginAllowance[]) => agreedAccessOf({ allows, servers: [] }, null)
+    expect(agreed(after)).toEqual(expect.arrayContaining(agreed(before)))
+    expect(agreed(after)).toHaveLength(agreed(before).length + 1)
+  })
+
   it('keeps OWN_READ_TOOLS in exact sync with readOnlyHint built-in tool definitions', () => {
     expect(OWN_READ_TOOLS).toEqual([...READ_ONLY_BUILTIN_TOOLS].sort())
   })

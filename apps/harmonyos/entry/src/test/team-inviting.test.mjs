@@ -1,0 +1,103 @@
+// The pages of an invitation, over a pretend server: what it is for, and what comes of an answer that is late.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readTeamInvitation } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { SHANQUE } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { paymentsTeam } from '../../../yuyu_kit/src/test/team-world.mjs';
+import { TeamInviteFlow } from '../main/ets/yuyu/YuyuTeamInvite.ts';
+import { TeamFlow, teamStep } from '../main/ets/yuyu/YuyuTeamFlow.ts';
+import { calm, newApp, screenOf } from './team-flows.mjs';
+
+/** Somebody has a link of the app into a team that their phone knows nothing of yet, and opens it. */
+async function invited() {
+  const team = await paymentsTeam();
+  const { tang, world } = team;
+  const app = await newApp(world, tang);
+  const screen = await screenOf(app, world);
+  const { flows } = screen;
+  const joined = [];
+  const place = { serverId: SHANQUE.id, accountId: tang.id };
+  const { origin, id } = SHANQUE;
+  const navigation = {
+    servers: () => [{ id, name: '山雀内网', origin, mode: 'self-hosted', instanceId: world.instanceId }],
+    activeId: () => place.serverId, accountId: () => place.accountId, switchTo: () => true, checkServer: () => {},
+    joined: (teamId) => joined.push(teamId),
+  };
+  flows.open(new TeamInviteFlow(flows, navigation, readTeamInvitation(world.invitations.make({ who: tang }).app)));
+  await screen.shows('invite-preview');
+  return { ...team, app, flows, joined, place, screen };
+}
+
+/** Holds back what the server says to an invitation that is used, and tells when it was asked. */
+function late(app) {
+  const answer = Promise.withResolvers();
+  const asked = Promise.withResolvers();
+  const { join } = app.desk;
+  app.desk.join = async (...args) => {
+    asked.resolve();
+    const obstacle = await join.apply(app.desk, args);
+    await answer.promise;
+    return obstacle;
+  };
+  return { asked: asked.promise, answer: () => answer.resolve() };
+}
+
+/** Pages for something else. */
+class Other extends TeamFlow {
+  step() { return teamStep({ id: 'other', title: 'Other' }); }
+  act() {}
+}
+
+test('an invitation says what it is for, and the team opens once it is used', async () => {
+  const { app, joined, screen, world } = await invited();
+  assert.deepEqual(screen.lines.slice(0, 5), ['支付组', '服务器', '山雀内网', '邀请人', '林晓']);
+  assert.deepEqual([world.requests.length, joined], [0, []]);
+  screen.tap('加入团队');
+  await calm();
+  assert.deepEqual([world.requests.length, joined], [1, [world.teamId]]);
+  assert.equal(app.team().asking?.step, 'waiting');
+});
+
+test('an answer to an invitation that comes after leaving opens nothing, and leaves alone what is open since', async () => {
+  const { app, flows, joined, screen } = await invited();
+  const { answer, asked } = late(app);
+  screen.tap('加入团队');
+  await asked;
+  flows.close();
+  flows.open(new Other(flows));
+  answer();
+  await calm();
+  assert.deepEqual([screen.view?.id, joined], ['other', []]);
+});
+
+/** The app locks before the server has said something to the invitation, and that comes behind the lock. */
+async function lockedOut() {
+  const at = await invited();
+  const { answer, asked } = late(at.app);
+  at.screen.tap('加入团队');
+  await asked;
+  at.screen.isBlocked = true;
+  at.flows.update();
+  answer();
+  await calm();
+  assert.deepEqual([at.screen.view, at.joined], [null, []]);
+  return at;
+}
+
+test('the team opens after the lock when the app locks before the answer', async () => {
+  const { flows, joined, screen, world } = await lockedOut();
+  screen.isBlocked = false;
+  flows.update();
+  flows.update();
+  assert.deepEqual(joined, [world.teamId]);
+});
+
+test('the team does not open for somebody else who has signed in since', async () => {
+  const { flows, joined, place, screen } = await lockedOut();
+  place.accountId = 'somebody-else';
+  screen.isBlocked = false;
+  flows.update();
+  await calm();
+  assert.deepEqual(joined, []);
+});

@@ -286,7 +286,7 @@ struct BotTasksView: View {
           Text(verbatim: failure).foregroundStyle(Palette.danger)
         }
       } else if let request, case .botSshAccess(let entry) = request {
-        Text(verbatim: VisibleText.marked(entry.alias.isEmpty ? entry.endpoint : entry.alias))
+        Text(verbatim: entry.serverLabel)
           .yuyuFont(.scaled(15.5, .semibold, relativeTo: .body))
           .foregroundStyle(Palette.ink)
           .fixedSize(horizontal: false, vertical: true)

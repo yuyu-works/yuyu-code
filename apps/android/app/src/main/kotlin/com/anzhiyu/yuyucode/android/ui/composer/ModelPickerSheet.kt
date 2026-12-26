@@ -3319,6 +3319,32 @@ private fun OutputSpeedSection(speed: OutputSpeed) {
                 label = YuyuStrings.t("This session"),
             )
         }
+
+        val generationRate = OutputSpeed.generationSpeed(speed.last)
+        val firstTokenAverageMs = speed.firstToken?.averageMs
+        val firstTokenRequests = speed.firstToken?.requests ?: 0L
+        if (generationRate != null || firstTokenAverageMs != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (generationRate != null) {
+                    InfoKeyValRow(
+                        label = YuyuStrings.t("Generation only"),
+                        value = "${generationRate.roundToInt()} tok/s",
+                    )
+                }
+                if (firstTokenAverageMs != null) {
+                    val seconds = String.format(Locale.US, "%.1f", firstTokenAverageMs / 1000.0)
+                    val value = if (firstTokenRequests == 1L) {
+                        YuyuStrings.tf("%@ s · %lld request", seconds, firstTokenRequests)
+                    } else {
+                        YuyuStrings.tf("%@ s · %lld requests", seconds, firstTokenRequests)
+                    }
+                    InfoKeyValRow(
+                        label = YuyuStrings.t("Average first token"),
+                        value = value,
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -149,3 +149,18 @@ describe('a list of plugins that is damaged or missing', () => {
     expect(await plugins.listForSync()).toEqual([])
   })
 })
+
+it('keeps uninstall records through list damage and clears them on reinstall', async () => {
+  const repos = pluginRepos()
+  const first = pluginsOf(dir, repos)
+  const { id } = await first.install(REVIEW_KIT)
+  await first.plugins.uninstall(id)
+  await first.plugins.flush()
+  await writeFile(path.join(dir, LIST), '{')
+  const next = pluginsOf(dir, repos)
+  expect(await next.plugins.uninstalledForSync()).toEqual([`github:${REVIEW_KIT}`])
+  await next.install('https://github.com/Example/Review-Kit.git')
+  await next.plugins.flush()
+  await writeFile(path.join(dir, LIST), '{')
+  expect(await pluginsOf(dir, repos).plugins.uninstalledForSync()).toEqual([])
+})

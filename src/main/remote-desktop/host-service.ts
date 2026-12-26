@@ -75,6 +75,7 @@ import {
   type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
+import { cursorState, parseCursorImage } from '@shared/remote-desktop-cursor'
 import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
 import type { NativePluginLogger } from '../native-plugins/host'
@@ -198,6 +199,7 @@ interface ViewerRecord {
   mapPrimaryModifier: boolean
   /** The viewer chose `mapPrimaryModifier` itself, so the computer's setting does not replace it. */
   readonly ownModifierMap: boolean
+  readonly cursorImages: boolean
   /** Whether it can take part in sharing the clipboard. */
   clipboard: boolean
   paused: boolean
@@ -2135,6 +2137,7 @@ export class RemoteDesktopHostService {
         ...(typeof meta?.localCursor === 'boolean' ? { localCursor: meta.localCursor } : {}),
         ...(typeof meta?.replaces === 'string' ? { replaces: meta.replaces } : {}),
         clipboard: meta?.clipboard === true,
+        cursorImages: meta?.cursorImages === true,
       }
       // Plugin startup can yield. Reserve the id across all paths until the viewer exists.
       if (requestedViewerId && this.openingViewerIds.has(requestedViewerId)) {
@@ -2586,6 +2589,8 @@ export class RemoteDesktopHostService {
       mapPrimaryModifier,
       ownModifierMap: typeof params.mapPrimaryModifier === 'boolean',
       clipboard: params.clipboard === true,
+      cursorImages:
+        params.cursorImages === true && this.pluginState.capabilities.includes('cursor.image'),
       paused: false,
       width: activeDisplay.width,
       height: activeDisplay.height,
@@ -2665,6 +2670,7 @@ export class RemoteDesktopHostService {
       displayIndex: activeDisplay.index,
       mapPrimaryModifier,
       localCursor,
+      ...(viewer.cursorImages ? { cursorImages: true } : {}),
       transportHint: transportHintFromVia(caller.via),
     }
     viewer.pendingStart = startMsg
@@ -2923,17 +2929,30 @@ export class RemoteDesktopHostService {
           break
         }
 
-        case 'cursor.state':
+        case 'cursor.image': {
+          if (!viewer.cursorImages) break
+          const parsed = parseCursorImage(msg)
+          if (!parsed) break
+          this.emitToViewer(viewer, {
+            type: 'remoteDesktop.cursorImage',
+            viewerId: viewer.viewerId,
+            image: parsed.image,
+          })
+          this.sendDataLaneControl(viewer, parsed.image)
+          break
+        }
+
+        case 'cursor.state': {
+          const state = cursorState(msg, viewer.cursorImages)
+          if (!state) break
           this.emitToViewer(viewer, {
             type: 'remoteDesktop.cursor',
             viewerId: viewer.viewerId,
-            x: msg.x,
-            y: msg.y,
-            visible: msg.visible,
-            shape: msg.shape,
+            ...state,
           })
-          this.sendDataLaneControl(viewer, msg)
+          this.sendDataLaneControl(viewer, { type: 'cursor.state', ...state })
           break
+        }
 
         case 'notice':
           if (msg.code === 'permission_lost' && this.platform === 'darwin') {
@@ -3762,6 +3781,7 @@ export class RemoteDesktopHostService {
       displayIndex: activeDisplay.index,
       mapPrimaryModifier: false,
       ownModifierMap: true,
+      cursorImages: false,
       clipboard: false,
       paused: true,
       width: activeDisplay.width,

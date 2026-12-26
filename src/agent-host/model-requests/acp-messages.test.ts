@@ -411,3 +411,58 @@ describe('a turn longer than what is kept (#9946)', () => {
     ])
   })
 })
+
+describe('acpModelRequests summary', () => {
+  const target = {
+    agentId: AGENT,
+    cwd: '/p',
+    acpSessionId: 's',
+    configDir: null,
+    parentAcpSessionId: null,
+  }
+
+  it('returns null requests when no turns are kept in memory', async () => {
+    const store = new AcpMessages(() => 1_000)
+    const reader = acpModelRequests(store)
+    expect(await reader.summary(target)).toEqual({
+      source: 'acp',
+      requests: null,
+      costUsd: null,
+      tokens: null,
+      system: null,
+      turns: null,
+    })
+
+    // Messages that belong to no turn still leave the request count unknown.
+    store.add(AGENT, 'in', {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 's',
+        update: { sessionUpdate: 'available_commands_update', availableCommands: [] },
+      },
+    })
+    expect((await reader.summary(target))?.requests).toBeNull()
+  })
+
+  it('returns the turn count when turns are recorded', async () => {
+    let now = 1_000
+    const store = new AcpMessages(() => now++)
+    const reader = acpModelRequests(store)
+    store.add(AGENT, 'out', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'session/prompt',
+      params: { sessionId: 's', prompt: [{ type: 'text', text: 'First' }] },
+    })
+    store.add(AGENT, 'in', { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } })
+    store.add(AGENT, 'out', {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'session/prompt',
+      params: { sessionId: 's', prompt: [{ type: 'text', text: 'Second' }] },
+    })
+    store.add(AGENT, 'in', { jsonrpc: '2.0', id: 2, result: { stopReason: 'end_turn' } })
+    expect((await reader.summary(target))?.requests).toBe(2)
+  })
+})

@@ -164,7 +164,15 @@ async function createRaceHarness(options?: { deferSteer?: boolean; steering?: bo
     } as unknown as Projects,
     scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
     attachments: {
-      sent: { use: () => {}, sessionsRemoved: async () => {} },
+      sent: {
+        use: () => {},
+        sessionsRemoved: async () => {},
+        sessionsLeft: () => {},
+        keepSession: () => {},
+        keepHashes: () => {},
+        keepAllUntilSweep: () => {},
+        trackKeep: () => {},
+      },
       get: (id: string) => attachmentRecord(id),
       view: (id: string) => attachmentRecord(id),
       bytes: async (record: { id: string }) => {

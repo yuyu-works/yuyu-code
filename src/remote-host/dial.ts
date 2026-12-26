@@ -4,6 +4,7 @@
 
 import { HandshakeDropped, type DeviceChannel } from '@shared/remote/device-channel'
 import type { RelayProblem } from '@shared/remote/hosts'
+import { CARRY_RATIO, type PathTimes } from '@shared/remote/paths'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
 
@@ -124,10 +125,7 @@ export function dial(options: DialOptions): Promise<DialResult> {
     if (relay) {
       void attempt(async () => {
         const joined = await relay(connecting.signal)
-        return {
-          transport: joined.transport,
-          via: { relay: joined.relay, ...(joined.own !== undefined ? { own: joined.own } : {}) },
-        }
+        return { transport: joined.transport, via: relayViaOf(joined) }
       })
     }
   })
@@ -137,6 +135,30 @@ export function dial(options: DialOptions): Promise<DialResult> {
 export interface Candidate {
   key: string
   open(signal: AbortSignal): Promise<{ transport: Transport; via: Via }>
+}
+
+/** The path to the host at `address`, to try beside the one a session is on. */
+export function addressCandidate(address: DirectAddress, connect: Connect): Candidate {
+  return {
+    key: pathKey({ address }),
+    open: async (signal) => ({ transport: await connect(address, signal), via: { address } }),
+  }
+}
+
+/** The path through the relay at `url`, to try beside the one a session is on. */
+export function relayCandidate({ url, route }: { url: string; route: RelayRoute }): Candidate {
+  return {
+    key: pathKey({ relay: url }),
+    open: async (signal) => {
+      const joined = await route(signal)
+      return { transport: joined.transport, via: relayViaOf(joined) }
+    },
+  }
+}
+
+/** The path through the relay a connection was joined by. */
+function relayViaOf(joined: { relay: string; own?: boolean }): Via {
+  return { relay: joined.relay, ...(joined.own !== undefined ? { own: joined.own } : {}) }
 }
 
 /** A candidate's outcome: its channel past the handshake and its path, or nulls when it failed. */
@@ -206,6 +228,27 @@ export function probe(
       })()
     }
   })
+}
+
+/**
+ * Those of a host's relays that may carry clearly more than `current`: the ones known to, then the
+ * ones nobody knows it of, by their rank. The `standby` is looked at anyway.
+ */
+export function carriers<T extends { url: string }>(
+  routes: readonly T[],
+  times: PathTimes,
+  current: Via,
+  standby?: Via,
+): T[] {
+  const least = (times.pace(pathKey(current)) ?? 0) * CARRY_RATIO
+  const paceOf = ({ url }: T): number => times.pace(pathKey({ relay: url })) ?? 0
+  return routes
+    .filter((route) => {
+      const key = pathKey({ relay: route.url })
+      if (key === pathKey(current) || (standby && key === pathKey(standby))) return false
+      return times.mayTry(key) || paceOf(route) >= least
+    })
+    .sort((a, b) => paceOf(b) - paceOf(a))
 }
 
 /** The key that names a path when ranking. */

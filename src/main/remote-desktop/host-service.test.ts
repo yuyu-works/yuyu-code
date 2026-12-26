@@ -1911,6 +1911,67 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await realBridge.dispose()
   })
 
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])('negotiates cursor images for viewer %s and capture support %s', async (viewer, support) => {
+    const bridge = new MockPluginBridge()
+    bridge.state.capabilities = support ? ['cursor.image'] : []
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'win32',
+      program: '/mock/bin',
+      bridge,
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+    })
+    const port = createMemoryPortPair()
+    service.connectLocalPort(port.host)
+    const { viewerId, capabilities } = (await port.rpc('remoteDesktop.open', {
+      mode: 'control',
+      ...(viewer ? { cursorImages: true } : {}),
+    })) as { viewerId: string; capabilities: string[] }
+    const handle = bridge.viewerHandles.get(viewerId)!
+    const enabled = viewer && support
+    expect(capabilities).toEqual(bridge.state.capabilities)
+    expect(handle.sentControls[0]).toHaveProperty('type', 'session.start')
+    expect('cursorImages' in handle.sentControls[0]!).toBe(enabled)
+    const image = {
+      type: 'cursor.image' as const,
+      id: '0123456789abcdef',
+      width: 4,
+      height: 4,
+      hotX: 1,
+      hotY: 2,
+      png: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAADUlEQVR4nGNgGAUgAAABCAABgukLHQAAAABJRU5ErkJggg==',
+    }
+    handle.emitControl({ ...image, png: 'PHN2Zz4=' })
+    handle.emitControl(image)
+    handle.emitControl({
+      type: 'cursor.state',
+      x: 0,
+      y: 0,
+      visible: true,
+      shape: 'arrow',
+      image: image.id,
+    })
+    const messages = port.clientEvents.filter((e) => e.type.startsWith('remoteDesktop.cursor'))
+    expect(messages).toEqual([
+      ...(enabled ? [{ type: 'remoteDesktop.cursorImage', viewerId, image }] : []),
+      {
+        type: 'remoteDesktop.cursor',
+        viewerId,
+        x: 0,
+        y: 0,
+        visible: true,
+        shape: 'arrow',
+        ...(enabled ? { image: image.id } : {}),
+      },
+    ])
+    await service.dispose()
+  })
+
   it('takes the capabilities of the plugin that runs now, not of the one before it', async () => {
     const socketDir = await makeTempDir()
     // The second plugin is older and has no such field.
@@ -2569,7 +2630,7 @@ describe('Remote Desktop Data Lane', () => {
 
   it('streams binary rd/video + rd/control over P2P Data Lane with video.ack, localCursor, session.stats, ping/pong, and SCTP backpressure protection', async () => {
     const bridge = new MockPluginBridge()
-    bridge.state.capabilities = ['input.clicks']
+    bridge.state.capabilities = ['input.clicks', 'cursor.image']
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
     const service = new RemoteDesktopHostService({
       supported: true,
@@ -2669,7 +2730,13 @@ describe('Remote Desktop Data Lane', () => {
       viaOfficialRelay: false,
       bufferedBytes: () => sctpBuffered,
       target: ctrlTarget,
-      meta: { viewerId: 'rd_p2p_1', mode: 'control', codec: 'h264', localCursor: true },
+      meta: {
+        viewerId: 'rd_p2p_1',
+        mode: 'control',
+        codec: 'h264',
+        localCursor: true,
+        cursorImages: true,
+      },
       initWindow: 262_144,
       accept: () => ctrlMock.stream,
       reject: (err) => {
@@ -2729,6 +2796,7 @@ describe('Remote Desktop Data Lane', () => {
 
     expect(handle.sentControls.find((msg) => msg.type === 'session.start')).toMatchObject({
       localCursor: true,
+      cursorImages: true,
       mapPrimaryModifier,
     })
     expect(decodeRemoteDesktopVideoFrame(vidMock.written[0])).toMatchObject({
@@ -2801,7 +2869,7 @@ describe('Remote Desktop Data Lane', () => {
     ).toBe(true)
     // A viewer on the data lane has no open result and learns them here.
     expect(receivedControls.find((m) => m.type === 'session.ready')).toMatchObject({
-      capabilities: ['input.clicks'],
+      capabilities: ['input.clicks', 'cursor.image'],
     })
     expect(receivedControls.some((m) => m.type === 'session.pong' && m.id === 7)).toBe(true)
     expect(
