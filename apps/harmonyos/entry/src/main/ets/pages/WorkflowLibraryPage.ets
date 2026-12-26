@@ -29,6 +29,7 @@ import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
 import { WorkflowRunSettings } from './WorkflowRunSettings';
+import { WorkflowFileProblem } from './WorkflowFileProblem';
 
 const GROUP_ORDER: WorkflowGroupKind[] = ['official', 'community', 'added', 'yours'];
 
@@ -355,6 +356,17 @@ export struct WorkflowLibraryPage {
 
   @Builder
   private UnreadableTile(row: UnreadableWorkflow) {
+    if (row.fileProblems !== undefined) {
+      WorkflowFileProblem({
+        store: this.store, hostId: row.hostId, rowIndex: row.index, lang: this.lang, palette: this.palette,
+      });
+    } else {
+      this.RetryTile(row);
+    }
+  }
+
+  @Builder
+  private RetryTile(row: UnreadableWorkflow) {
     Row({ space: 12 }) {
       Column({ space: 3 }) {
         if (row.name.length > 0) {

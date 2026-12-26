@@ -443,14 +443,31 @@ export function parseWorkflowList(value: unknown, hostId: string, unreadable: Un
   for (let index = 0; index < list.length; index++) {
     const raw = asObj(list[index]);
     const parsed = parseLibraryEntry(raw, hostId);
-    if (parsed !== undefined) {
+    if (parsed?.workflow !== undefined) {
       out.push(parsed);
     } else {
       const id = str(raw?.id);
-      unreadable.push({
-        index, hostId, name: str(raw?.name), source: parseWorkflowSource(raw?.source),
-        id: /^[a-z0-9][a-z0-9-]{0,63}$/.test(id) ? id : undefined,
-      });
+      const source = parseWorkflowSource(raw?.source);
+      const usableId = /^[a-z0-9][a-z0-9-]{0,63}$/.test(id) ? id : undefined;
+      const row: UnreadableWorkflow = { index, hostId, id: usableId, name: str(raw?.name), source };
+      const file = projectNameFromPath(str(raw?.file));
+      const problems: WorkflowProblem[] = [];
+      for (const item of asArr(raw?.problems)) {
+        const problem = asObj(item);
+        if (problem && str(problem.message).trim()) {
+          problems.push({ at: str(problem.at), message: str(problem.message),
+            hostMessage: hostMessage(problem.code, problem.params) });
+        }
+      }
+      if (file || problems.length > 0) {
+        row.name = file || row.name || id;
+        row.fileProblems = problems;
+        // Only a complete library record can identify a file for removal. Plugin files belong to their plugin.
+        row.removable = !!parsed && raw?.workflow === null && !!usableId && !!file &&
+          parsed.approval !== 'official' && parsed.approval !== 'unknown' && source !== 'official' &&
+          source !== 'unknown' && parsed.origin?.kind !== 'unknown';
+      }
+      unreadable.push(row);
     }
   }
   return out;
