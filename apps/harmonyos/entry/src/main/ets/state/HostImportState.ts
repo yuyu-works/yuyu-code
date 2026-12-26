@@ -3,12 +3,32 @@ import type { FoundSession, StorageHost } from './HostStorageProtocol';
 
 const BATCH_SIZE = 20;
 
+// Per computer, in memory only. A late receipt must not clear a newer attempt.
+export class ImportCopies {
+  readonly uncertain: Map<string, number> = new Map<string, number>();
+  lastAttempt: number = 0;
+  changed?: () => void;
+
+  confirm(rows: FoundSession[], attempt: number): void {
+    let cleared = false;
+    for (const row of rows) {
+      if (this.uncertain.get(row.dedupeKey) === attempt) {
+        this.uncertain.delete(row.dedupeKey);
+        cleared = true;
+      }
+    }
+    if (cleared) this.changed?.();
+  }
+}
+
 export class HostImportState {
   private client: HostStorageClient;
   private changed: () => void;
   private hostId: string = '';
   private connection: number = 0;
   private epoch: number = 0;
+  private copies: ImportCopies = new ImportCopies();
+  private attempt: number = 0;
   private inFlight: FoundSession[] = [];
   private completed: Set<string> = new Set<string>();
   online: boolean = false;
@@ -21,7 +41,6 @@ export class HostImportState {
   total: number = 0;
   rows: FoundSession[] = [];
   selected: Set<string> = new Set<string>();
-  uncertain: Set<string> = new Set<string>();
   errors: Map<string, string> = new Map<string, string>();
 
   constructor(host: StorageHost, changed: () => void) {
@@ -29,20 +48,29 @@ export class HostImportState {
     this.changed = changed;
   }
 
-  async sync(hostId: string, online: boolean, connection: number = 0): Promise<void> {
+  get uncertain(): Map<string, number> {
+    return this.copies.uncertain;
+  }
+
+  async sync(hostId: string, online: boolean, connection: number = 0,
+    byHost?: Map<string, ImportCopies>): Promise<void> {
     if (hostId === this.hostId && online === this.online && connection === this.connection) return;
     this.epoch++;
+    if (this.inFlight.length > 0) this.lostReply();
     if (hostId !== this.hostId) {
+      if (this.copies.changed === this.changed) this.copies.changed = undefined;
+      this.copies = byHost?.get(hostId) ?? new ImportCopies();
+      if (hostId) {
+        this.copies.changed = this.changed;
+        byHost?.set(hostId, this.copies);
+      }
       this.rows = [];
       this.selected.clear();
       this.errors.clear();
-      this.uncertain.clear();
       this.completed.clear();
       this.interrupted = false;
       this.imported = 0;
       this.total = 0;
-    } else if (this.inFlight.length > 0) {
-      this.lostReply();
     }
     this.hostId = hostId;
     this.connection = connection;
@@ -62,7 +90,7 @@ export class HostImportState {
     for (const row of this.inFlight) {
       this.errors.delete(row.dedupeKey);
       if (row.held) {
-        this.uncertain.add(row.dedupeKey);
+        this.uncertain.set(row.dedupeKey, this.attempt);
         this.selected.delete(row.dedupeKey);
       } else {
         this.selected.add(row.dedupeKey);
@@ -156,8 +184,9 @@ export class HostImportState {
 
   async run(onlyFailures: boolean = false): Promise<void> {
     if (!this.ready()) return;
-    const chosen = this.rows.filter((row: FoundSession): boolean => !row.tooLarge &&
-      (onlyFailures ? this.errors.has(row.dedupeKey) : this.selected.has(row.dedupeKey)));
+    const chosen = this.rows.filter((row: FoundSession): boolean => !row.tooLarge && (onlyFailures
+      ? this.errors.has(row.dedupeKey) && !this.uncertain.has(row.dedupeKey)
+      : this.selected.has(row.dedupeKey)));
     if (!chosen.length) return;
     const epoch = this.epoch;
     this.sending = true;
@@ -166,11 +195,18 @@ export class HostImportState {
     this.imported = 0;
     this.total = chosen.length;
     for (let start = 0; start < chosen.length && !this.stopping; start += BATCH_SIZE) {
-      this.inFlight = chosen.slice(start, start + BATCH_SIZE);
+      const batch = chosen.slice(start, start + BATCH_SIZE);
+      const copies = this.copies;
+      const attempt = ++copies.lastAttempt;
+      this.attempt = attempt;
+      this.inFlight = batch;
       this.changed();
       try {
-        const results = await this.client.importBatch(this.hostId, this.inFlight);
-        if (epoch !== this.epoch) return;
+        const results = await this.client.importBatch(this.hostId, batch);
+        if (epoch !== this.epoch) {
+          copies.confirm(batch, attempt);
+          return;
+        }
         this.inFlight = [];
         for (const result of results) {
           const key = result.clientKey;

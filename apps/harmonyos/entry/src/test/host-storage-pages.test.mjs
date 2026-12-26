@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { openApp } from './app-store.mjs';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { formatDiskBytes } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostStorageState, canClean } from '../main/ets/state/HostStorageState.ts';
@@ -20,9 +21,9 @@ function button(page, name) {
 
 const computer = requestHost => ({
   hostId: 'a', palette: {}, strings: { language: 'en' },
-  store: { requestHost, textSizeIndex: 2, hostOnline: () => true, hostConnectionGeneration: () => 1,
+  store: Object.assign(openApp().store, { requestHost, textSizeIndex: 2, hostOnline: () => true, hostConnectionGeneration: () => 1,
     hostDetails: () => ({ storage: true, sessionImportV2: true }),
-    onHostConnectionChange: () => () => {}, refreshHostProjects: async () => {} },
+    onHostConnectionChange: () => () => {}, refreshHostProjects: async () => {} }),
 });
 
 test('computer management follows both capabilities and the current language', () => {
@@ -125,11 +126,101 @@ test('a reconnect redraws uncertain copies and requires a manual choice', async 
   assert.match(textOn(page), /Offline/);
   online = true;
   changed('a');
-  reply.resolve({ results: [{ clientKey: 'fork', ok: true }] });
+  reply.reject(new Error('offline'));
   await setImmediate();
   assert.match(textOn(page), /A copy may already exist/);
   assert.equal(controls(page).some(c => c.label.includes('Select all')), false);
   button(page, 'Other tool').press();
   assert.ok(button(page, 'Import 1'));
   page.aboutToDisappear();
+});
+
+for (const leavePending of [false, true]) {
+  test('reopening skips a fork left ' + (leavePending ? 'mid-send' : 'after a disconnect'), async () => {
+    const { HostImportSessionsPage } = load('pages/HostImportSessionsPage.ets', parts());
+    const reply = Promise.withResolvers();
+    const sessions = ['copy', 'ordinary'].map(key => ({
+      dedupeKey: key, title: key, harnessId: 'codex', acpSessionId: key, held: key === 'copy',
+    }));
+    const writes = [];
+    const props = computer(async (id, method, params) => {
+      if (!params.items) return { sessions };
+      writes.push(params.items);
+      if (writes.length === 1) return reply.promise;
+      return { results: params.items.map(({ clientKey }) => writes.length === 2
+        ? { clientKey, ok: false, error: { code: 'busy' } } : { clientKey, ok: true }) };
+    });
+    const first = open(HostImportSessionsPage, props);
+    await setImmediate();
+    button(first, 'Select all').press();
+    button(first, 'Import 2').press();
+    if (!leavePending) {
+      reply.reject(new Error('offline'));
+      await setImmediate();
+    }
+    first.aboutToDisappear();
+    const other = open(HostImportSessionsPage, { ...props, hostId: 'b' });
+    await setImmediate();
+    button(other, 'Select all').press();
+    assert.ok(button(other, 'Import 2'), 'a different computer inherited the warning');
+    other.aboutToDisappear();
+    const page = open(HostImportSessionsPage, props);
+    await setImmediate();
+    const warning = textOn(page);
+    button(page, 'Select all').press();
+    button(page, 'Import ').press();
+    await setImmediate();
+    assert.equal(writes.flat().filter(item => item.fork).length, 1, 'reopening sent another fork');
+    assert.match(warning, /A copy may already exist/);
+    button(page, 'Retry failed only').press();
+    await setImmediate();
+    assert.deepEqual(writes.slice(1).map(batch => batch.map(item => item.acpSessionId)), [['ordinary'], ['ordinary']]);
+    button(page, 'copy').press();
+    button(page, 'Import 1').press();
+    await setImmediate();
+    assert.equal(writes.at(-1)[0].fork, true);
+    page.aboutToDisappear();
+    const next = open(HostImportSessionsPage, props);
+    await setImmediate();
+    assert.doesNotMatch(textOn(next), /A copy may already exist/, 'confirmed fork still marked');
+    next.aboutToDisappear();
+    if (leavePending) reply.reject(new Error('timeout'));
+    await setImmediate();
+  });
+}
+
+test('a late receipt clears only its own pending copy after leaving', async () => {
+  const { HostImportSessionsPage } = load('pages/HostImportSessionsPage.ets', parts());
+  const replies = [Promise.withResolvers(), Promise.withResolvers()];
+  const sessions = ['one', 'two'].map(key => ({
+    dedupeKey: key, title: key, harnessId: 'codex', acpSessionId: key, held: true,
+  }));
+  const writes = [];
+  const props = computer(async (id, method, params) => {
+    if (!params.items) return { sessions };
+    writes.push(params.items);
+    return replies[writes.length - 1].promise;
+  });
+  const first = open(HostImportSessionsPage, props);
+  await setImmediate();
+  button(first, 'Select all').press();
+  button(first, 'Import 2').press();
+  first.aboutToDisappear();
+  const second = open(HostImportSessionsPage, props);
+  await setImmediate();
+  assert.equal(second.model.uncertain.size, 2, 'leaving forgot in-flight copies');
+  second.model.toggle('two');
+  button(second, 'Import 1').press();
+  second.aboutToDisappear();
+  const third = open(HostImportSessionsPage, props);
+  await setImmediate();
+  const revision = third.revision;
+  replies[0].resolve({ results: writes[0].map(({ clientKey }) => ({ clientKey, ok: true })) });
+  await setImmediate();
+  assert.ok(third.revision > revision, 'the open page did not redraw');
+  assert.deepEqual([...third.model.uncertain.keys()], ['two'], 'late success cleared the newer attempt');
+  replies[1].resolve({ results: [{ clientKey: writes[1][0].clientKey, ok: false, error: { code: 'busy' } }] });
+  await setImmediate();
+  assert.doesNotMatch(textOn(third), /A copy may already exist/, 'late rejection kept a warning');
+  third.aboutToDisappear();
 });

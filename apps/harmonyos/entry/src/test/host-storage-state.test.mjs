@@ -141,7 +141,7 @@ test('a dropped second batch is reconciled before retry, including forks that ar
   await state.sync('a', false);
   await state.run();
   await state.sync('a', true);
-  second.resolve();
+  second.reject(new Error('offline'));
   await pending;
   assert.equal(reads, 2, 'reconnect skipped discovery');
   assert.equal(sends.length, 2, 'batch resent without a user action');

@@ -42,7 +42,8 @@ export struct HostImportSessionsPage {
   }
 
   private sync(): void {
-    void this.model.sync(this.hostId, this.store.hostOnline(this.hostId), this.store.hostConnectionGeneration(this.hostId));
+    void this.model.sync(this.hostId, this.store.hostOnline(this.hostId),
+      this.store.hostConnectionGeneration(this.hostId), this.store.importCopiesByHost);
   }
 
   private data(): HostImportState {
