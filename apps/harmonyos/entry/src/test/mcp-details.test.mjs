@@ -558,3 +558,44 @@ test('an empty MCP project selection and unreadable scope are distinct from all 
   page.displayServer(detail().server);
   assert.doesNotMatch(textOn(page), /No projects on this computer/);
 });
+
+test('MCP history and running processes open only sessions still known on the owning computer', async () => {
+  const { page, store } = detail();
+  const opened = [];
+  const sessions = new Map(['A/a', 'B/a', 'B/b'].map(id => [id, { id, hostId: id[0], title: 'Review on ' + id }]));
+  store.findSession = id => sessions.get(id);
+  page.onOpenSession = id => opened.push(id);
+  const row = { id: 'p', sessionId: 'a', sharing: 'session', folder: 'Work', running: true };
+  store.fetchMcpInstances = async () => [row, { ...row, id: 'q', sessionId: 'b' }];
+  const call = { serverId: 'test', sessionId: 'a', at: 100, tool: 'run', ms: 2, result: 'error', error: 'Unavailable' };
+  store.fetchMcpCalls = async () => [
+    call, { ...call, sessionId: 'b' }, { ...call, sessionId: 'B/a' },
+    { ...call, sessionId: undefined, app: 'Terminal' }, { ...call, serverId: 'other', tool: 'unrelated' },
+  ];
+  await page.loadAll();
+  const links = () => controls(page).filter(c => c.label.includes('Review on '));
+  assert.equal(links().length, 1);
+  const instance = links()[0].press;
+  instance();
+  assert.deepEqual(opened, ['A/a']);
+  page.tab = 'calls';
+  await page.loadCalls();
+  assert.match(textOn(page), /Review on A\/a.*A session.*Terminal/);
+  assert.doesNotMatch(textOn(page), /Review on B|unrelated/);
+  const source = links().find(c => !c.label.includes('Unavailable')).press;
+  source();
+  controls(page).find(c => c.label.includes('Unavailable')).press();
+  const errorLink = controls(page).find(c => c.label === 'Open in session').press;
+  errorLink();
+  assert.deepEqual(opened, ['A/a', 'A/a', 'A/a']);
+  sessions.delete('A/a');
+  source();
+  assert.equal(links().length, 0);
+  page.hostId = 'B';
+  page.targetChanged();
+  await settle();
+  source();
+  instance();
+  errorLink();
+  assert.equal(opened.length, 3);
+});

@@ -33,6 +33,7 @@ import type {
   McpTerminalRow,
   McpToolChangesFull,
   McpToolInfo,
+  SessionSummary,
 } from '@yuyu/kit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { AgentBubble } from '../components/AgentMark';
@@ -177,6 +178,7 @@ export struct McpServerPage {
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+  onOpenSession: (fullId: string) => void = () => {};
   onViewInDiscover?: (serverId: string) => void;
 
   @State private tab: InspectorTab = 'overview';
@@ -508,7 +510,10 @@ export struct McpServerPage {
       const days = range === '30d' ? 30 : (range === '7d' ? 7 : 1);
       const spanMs = (range === '1h' ? 1 : days * 24) * 3600 * 1000;
       const list = await this.store.fetchMcpCalls(host, id, failed, Date.now() - spanMs, query);
-      if (current()) this.calls = list.slice().sort((a: McpCallRecord, b: McpCallRecord): number => b.at - a.at);
+      if (current()) {
+        this.calls = list.filter(call => !call.serverId || call.serverId === id)
+          .sort((a: McpCallRecord, b: McpCallRecord): number => b.at - a.at);
+      }
     } catch {
       if (current()) this.callsReadFailed = true;
     } finally {
@@ -1242,6 +1247,29 @@ export struct McpServerPage {
     }, (revision: number): string => String(revision));
   }
 
+  private sourceSession(id?: string): SessionSummary | undefined {
+    if (!id || !this.hostId || id.includes('/')) return undefined;
+    const fullId = `${this.hostId}/${id}`;
+    const session = this.store.findSession(fullId);
+    return session?.hostId === this.hostId && session.id === fullId ? session : undefined;
+  }
+
+  private sessionAction(id?: string): () => void {
+    const host = this.hostId;
+    const server = this.serverId;
+    const connection = this.store.hostConnectionGeneration(host);
+    return (): void => {
+      if (!this.alive || host !== this.hostId || server !== this.serverId || this.server?.id !== server ||
+        !this.store.hostOnline(host) || this.store.hostConnectionGeneration(host) !== connection) return;
+      const session = this.sourceSession(id);
+      if (session) this.onOpenSession(session.id);
+    };
+  }
+
+  private sessionName(id: string): string {
+    return this.sourceSession(id)?.title || marketControls(this.strings.language).mcpSession;
+  }
+
   private instanceTimes(instance: McpInstanceInfo): string {
     const words = marketControls(this.strings.language);
     const times: string[] = [];
@@ -1273,13 +1301,17 @@ export struct McpServerPage {
         ForEach(this.instances.filter(item => item.running), (instance: McpInstanceInfo) => {
           Row({ space: 8 }) {
             Column({ space: 4 }) {
-              Text([instance.folder, instance.sessionId || instance.id].filter(part => part.length > 0).join(' · '))
-                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+              Text([instance.sessionId ? this.sessionName(instance.sessionId) : instance.id, instance.folder]
+                .filter(part => part.length > 0).join(' · '))
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.sourceSession(instance.sessionId) ? this.palette.control : this.palette.ink);
               Text(this.instanceTimes(instance))
                 .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
             }
             .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1);
+            .layoutWeight(1)
+            .enabled(this.sourceSession(instance.sessionId) !== undefined)
+            .onClick(this.sessionAction(instance.sessionId));
             Button(this.ms().stopInstance)
               .fontColor(this.palette.danger).backgroundColor(this.palette.dangerTint)
               .enabled(!this.stopping && !this.loading && !this.saving && !this.loadFailed)
@@ -2055,7 +2087,8 @@ export struct McpServerPage {
   }
 
   private callSource(call: McpCallRecord): string {
-    const source = call.app || (call.agentId ? this.agentName(call.agentId) : call.folder);
+    const source = call.sessionId ? this.sessionName(call.sessionId)
+      : call.app || (call.agentId ? this.agentName(call.agentId) : call.folder);
     const time = new Date(call.at).toLocaleTimeString();
     return source ? `${time} · ${source}` : time;
   }
@@ -2159,11 +2192,21 @@ export struct McpServerPage {
             }
             .width('100%');
 
-            Text(this.callSource(call))
-              .fontSize(scaledFont(12, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.sourceSession(call.sessionId)) {
+              Text(this.callSource(call))
+                .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.control)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .onClick(this.sessionAction(call.sessionId));
+              if (call.result !== 'ok' && this.expandedCallKey === `${call.at}:${idx}`) {
+                Button(marketControls(this.strings.language).mcpOpenSession)
+                  .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                  .onClick(this.sessionAction(call.sessionId));
+              }
+            } else {
+              Text(this.callSource(call))
+                .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
             if (call.error !== undefined && call.error.length > 0) {
               Text(call.error)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))

@@ -73,6 +73,8 @@ export interface MarketControls {
   mcpStops: string;
   instancesUnread: string;
   scopeOnComputer: string;
+  mcpSession: string;
+  mcpOpenSession: string;
   scopeUnread: string;
   scopeEmpty: string;
   noHostProjects: string;
@@ -120,6 +122,8 @@ const CONTROLS_EN: MarketControls = {
   mcpStops: "Stops if idle",
   instancesUnread: "Could not read running instances.",
   scopeOnComputer: "Change project access on your computer.",
+  mcpSession: "A session",
+  mcpOpenSession: "Open in session",
   scopeUnread: "Couldn’t read project scope",
   scopeEmpty: "No projects selected",
   noHostProjects: "No projects on this computer yet.",
@@ -167,6 +171,8 @@ const CONTROLS_ZH: MarketControls = {
   mcpStops: "空闲时停止于",
   instancesUnread: "未能读取运行中的进程。",
   scopeOnComputer: "请在电脑上修改适用项目。",
+  mcpSession: "一个会话",
+  mcpOpenSession: "在会话里打开",
   scopeUnread: "无法读取适用项目",
   scopeEmpty: "未选择项目",
   noHostProjects: "这台电脑上还没有项目。",
