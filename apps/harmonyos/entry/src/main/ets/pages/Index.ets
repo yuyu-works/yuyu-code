@@ -55,6 +55,7 @@ import type {
   Routine,
   RoutineExample,
   SessionSummary,
+  PendingSystemShare,
   ShareArrival,
   ShareEnding,
   ShareSheetView,
@@ -162,7 +163,9 @@ import type {
 } from '../components/SessionWorkbenchSheet';
 import { TabTopBar } from '../components/TabTopBar';
 import { SystemShareSheet } from '../components/SystemShareSheet';
-import { cleanupStagedShareFiles } from '../state/OfflineShareStore';
+import {
+  cleanupStagedShareFiles, nextShareSequence, pendingShares, removePendingShare, savePendingShare, shareOwner,
+} from '../state/OfflineShareStore';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
@@ -446,9 +449,14 @@ struct Index {
   @State showingShortcuts: boolean = false;
   @State sessionActionSignal: string = '';
   @State shareView: ShareSheetView = closedShareSheet();
+  private inboxOwner: string = '';
+  private restoredInbox: boolean = false;
   private shareIntake: ShareIntake = new ShareIntake(
     (uris: string[]): void => cleanupStagedShareFiles(uris),
-    (view: ShareSheetView): void => { this.shareView = view; },
+    (view: ShareSheetView): void => {
+      if (view.open && !this.shareView.open) backSteps.notifyCover();
+      this.shareView = view;
+    },
   );
   @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
   @StorageLink(TEAM_INVITE_ARRIVAL_KEY) @Watch('consumeTeamInvite') teamInviteArrival: number = 0;
@@ -841,7 +849,7 @@ struct Index {
       return true;
     }
     if (this.shareView.open) {
-      this.shareIntake.close('cancelled');
+      this.shareIntake.close('paused');
       return true;
     }
     if (this.isGated()) {
@@ -1935,6 +1943,7 @@ struct Index {
 
   syncHostAccount(): void {
     this.store.accountChanged();
+    this.consumeSystemShare();
     if (this.linkHostsReady) this.consumeDeepLink();
     const accountId = accountSession.state.reading?.account.id ?? '';
     if (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId) {
@@ -1983,6 +1992,7 @@ struct Index {
       this.store.finishOnboarding();
     }
     if (!this.isGated() && this.linkHostsReady) this.consumeDeepLink();
+    this.consumeSystemShare();
     const alert = this.instanceState.certAlert;
     if (alert === null) {
       this.dismissedCertAlertAtMs = 0;
@@ -2232,17 +2242,44 @@ struct Index {
   }
 
   consumeSystemShare(): void {
-    // With no server open there is no computer to send it to; it waits for one.
-    if (this.security.locked || this.isGated() || this.pendingSystemShare.length === 0) return;
-    const raw = this.pendingSystemShare;
-    this.pendingSystemShare = '';
-    let arrival: ShareArrival | null = null;
-    try {
-      arrival = JSON.parse(raw) as ShareArrival;
-    } catch {
-      return;
+    const owner = shareOwner();
+    if (this.inboxOwner !== owner) {
+      this.inboxOwner = owner;
+      this.restoredInbox = false;
+      this.shareIntake.reset();
     }
-    if (arrival !== null) this.shareIntake.arrived(arrival);
+    if (!owner || this.security.locked || securityLock.isLocked || this.isGated()) return;
+    const raw = this.pendingSystemShare;
+    if (raw) {
+      this.restoredInbox = true;
+      this.pendingSystemShare = '';
+      try {
+        const arrival = JSON.parse(raw) as ShareArrival;
+        if (arrival.owner === owner) this.shareIntake.arrived(arrival);
+      } catch { /* Nothing to show. */ }
+    } else if (!this.restoredInbox) {
+      this.restoredInbox = true;
+      const shares = pendingShares();
+      if (shares.length > 0) this.resumeShare(shares[shares.length - 1].payload.id);
+    }
+  }
+
+  private savedShare(id: string): PendingSystemShare | undefined {
+    return pendingShares().find((item: PendingSystemShare): boolean => item.payload.id === id);
+  }
+
+  private resumeShare(id: string): void {
+    const item = this.savedShare(id);
+    if (!item || this.security.locked || securityLock.isLocked || this.isGated()) return;
+    this.shareIntake.arrived({ seq: nextShareSequence(), owner: item.owner, loading: false, payload: item.payload });
+  }
+
+  private closeShare(ending: ShareEnding, id: string): void {
+    if (id !== (this.shareView.payload?.id ?? '')) return;
+    if (!this.shareIntake.close(ending)) return;
+    if (id && (ending === 'handed_over' || ending === 'drafted' || ending === 'discarded')) {
+      removePendingShare(id, ending !== 'handed_over');
+    }
   }
 
   private async openArtifactDeepLink(link: ExternalDeepLink): Promise<void> {
@@ -3722,7 +3759,7 @@ struct Index {
 
         // System Share intake bottom sheet (#408 Personal Agent). It stays under the app lock, so that
         // locking the app ends no upload and loses no note.
-        if (this.shareView.open) {
+        if (this.shareView.open && !this.isGated() && !this.security.locked) {
           SystemShareSheet({
             store: this.store,
             loading: this.shareView.loading,
@@ -3731,7 +3768,10 @@ struct Index {
             palette: this.palette(),
             lang: this.strings().language,
             isDark: this.isDark(),
-            onClose: (ending: ShareEnding): void => { this.shareIntake.close(ending); },
+            saved: (id: string): PendingSystemShare | undefined => this.savedShare(id),
+            save: (item: PendingSystemShare): boolean => item.owner === shareOwner() &&
+              item.payload.id === this.shareView.payload?.id && savePendingShare(item),
+            onClose: (ending: ShareEnding, id: string): void => this.closeShare(ending, id),
             onBusyChange: (busy: boolean): void => this.shareIntake.setBusy(busy),
             onPairComputer: (): void => {
               this.store.openPairingSheet();

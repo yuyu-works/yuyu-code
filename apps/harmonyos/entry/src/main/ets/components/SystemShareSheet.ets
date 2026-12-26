@@ -14,6 +14,7 @@ import type {
   HostSummary,
   IncomingShareItem,
   IncomingSharePayload,
+  PendingSystemShare,
   SessionSummary,
   SharedDraftState,
   SharedItemKind,
@@ -52,7 +53,9 @@ export struct SystemShareSheet {
 
   private shownPayloadId: string = '';
 
-  onClose: (ending: ShareEnding) => void = () => {};
+  saved: (id: string) => PendingSystemShare | undefined = () => undefined;
+  save: (item: PendingSystemShare) => boolean = () => false;
+  onClose: (ending: ShareEnding, id: string) => void = () => {};
   /** While true the files are in use: the sheet must stay, and a newer share has to wait. */
   onBusyChange: (busy: boolean) => void = () => {};
   onPairComputer: () => void = () => {};
@@ -60,8 +63,8 @@ export struct SystemShareSheet {
   onOpenSession: (fullSessionId: string) => void = () => {};
 
   aboutToAppear(): void {
-    this.shownPayloadId = this.payload?.id ?? '';
     this.selectDefaultTarget();
+    this.onPayloadChanged();
   }
 
   /** A newer share replaced the one shown; the note and the error were about the old one. */
@@ -69,8 +72,17 @@ export struct SystemShareSheet {
     const id = this.payload?.id ?? '';
     if (id === this.shownPayloadId) return;
     this.shownPayloadId = id;
-    this.noteText = '';
+    this.noteText = this.saved(id)?.note ?? '';
     this.submitError = '';
+  }
+
+  private rememberShare(): void {
+    const item = this.saved(this.shownPayloadId);
+    if (!item) return;
+    if (!this.save({ owner: item.owner, payload: item.payload, note: this.noteText,
+      hostId: item.hostId, projectPath: item.projectPath, newSession: item.newSession })) {
+      this.submitError = this.copy().shareNotStored;
+    }
   }
 
   private copy(): YuyuPersonalAgentCopy {
@@ -281,7 +293,7 @@ export struct SystemShareSheet {
           .replace('{host}', this.selectedBotHost()?.name ?? '')
           .replace('{name}', bot.name), '', undefined, 'clock');
       }
-      this.onClose('handed_over');
+      this.onClose('handed_over', p.id);
       this.onOpenBot(bot.hostId, bot.id);
     } catch {
       this.submitError = c.shareNotStored;
@@ -311,7 +323,7 @@ export struct SystemShareSheet {
         this.fileKindsOf(p),
       );
       this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
-      this.onClose('drafted');
+      this.onClose('drafted', p.id);
       if (bot !== undefined) this.onOpenBot(bot.hostId, bot.id);
       else if (session !== undefined) this.onOpenSession(session.id);
     } catch (error) {
@@ -421,7 +433,7 @@ export struct SystemShareSheet {
       Scrim({
         tint: this.palette.scrim,
         onBack: (): void => {
-          this.onClose('cancelled');
+          this.onClose('paused', this.shownPayloadId);
         },
       });
 
@@ -445,7 +457,7 @@ export struct SystemShareSheet {
               .padding({ top: 4, bottom: 4, right: 8 })
               .accessibilityText(this.copy().shareCancel)
               .onClick((): void => {
-                this.onClose('cancelled');
+                this.onClose('paused', this.shownPayloadId);
               });
             Blank();
             Text(this.copy().shareSheetTitle)
@@ -511,7 +523,7 @@ export struct SystemShareSheet {
                   .fontColor(this.palette.primaryInk)
                   .backgroundColor(this.palette.primaryBg)
                   .onClick((): void => {
-                    this.onClose('cancelled');
+                    this.onClose('cancelled', this.shownPayloadId);
                     this.onPairComputer();
                   });
               }
@@ -521,7 +533,7 @@ export struct SystemShareSheet {
             } else if (this.payload === null || this.payload.items.length === 0) {
               Column({ space: 8 }) {
                 YuyuIcon({ icon: 'alert', iconSize: 24, tint: this.palette.warning });
-                Text(this.loadError.length > 0 ? this.copy().shareReadFailed : this.copy().shareNothingUsable)
+                Text(this.loadError === 'storage' ? this.copy().shareNotStored : this.loadError.length > 0 ? this.copy().shareReadFailed : this.copy().shareNothingUsable)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink2)
                   .textAlign(TextAlign.Center);
@@ -632,6 +644,19 @@ export struct SystemShareSheet {
                   .width('100%');
               }
 
+              if (this.payload.droppedNames?.length || this.payload.unreadableNames?.length) {
+                Text((this.payload.droppedNames ?? []).concat(this.payload.unreadableNames ?? []).join('、'))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.warning)
+                  .width('100%');
+              }
+              if (this.payload.unreadableNames?.length) {
+                Text(this.copy().shareReadFailed)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.warning)
+                  .width('100%');
+              }
+
               TextInput({ text: this.noteText, placeholder: this.copy().shareNotePlaceholder })
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink)
@@ -641,7 +666,7 @@ export struct SystemShareSheet {
                 .padding({ left: 12, right: 12, top: 11, bottom: 11 })
                 .width('100%')
                 .enabled(!this.submitting)
-                .onChange((val: string): void => { this.noteText = val; });
+                .onChange((val: string): void => { this.noteText = val; this.rememberShare(); });
 
               // Handing over also works while the computer is not there: the share waits for it.
               if (this.hasPersonalAgentMode() && !this.selectedBotIsOnline()) {

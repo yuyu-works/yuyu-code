@@ -20,6 +20,7 @@ export interface RawIncomingShareRecord {
   description?: string;
   mimeType?: string;
   sizeBytes?: number;
+  skipped?: 'unreadable' | 'limit' | 'oversized';
 }
 
 export interface IncomingShareItem {
@@ -39,6 +40,8 @@ export interface IncomingSharePayload {
   items: IncomingShareItem[];
   oversizedNames: string[];
   droppedCount: number;
+  droppedNames?: string[];
+  unreadableNames?: string[];
   combinedText: string;
   fileItems: IncomingShareItem[];
   imageCount: number;
@@ -46,7 +49,7 @@ export interface IncomingSharePayload {
   textCount: number;
 }
 
-function fileNameFromUri(uri: string): string {
+export function fileNameFromUri(uri: string): string {
   const stripped = uri.split('?')[0].split('#')[0];
   const parts = stripped.replace(/[\\/]+$/, '').split(/[\\/]/);
   const raw = parts.length > 0 ? parts[parts.length - 1] : '';
@@ -58,9 +61,9 @@ function fileNameFromUri(uri: string): string {
   }
 }
 
-function isLikelyHttpUrl(text: string): boolean {
+export function isLikelyHttpUrl(text: string): boolean {
   const trimmed = text.trim();
-  return /^https?:\/\/\S+$/i.test(trimmed);
+  return /^https?:\/\/[^/?#\s\\]+(?:[/?#][^\s\\]*)?$/i.test(trimmed);
 }
 
 const IMAGE_EXT_RE: RegExp = /\.(?:png|jpe?g|gif|webp|heic|heif|bmp|svg|avif)$/i;
@@ -118,17 +121,42 @@ export function normalizeIncomingShareRecords(
   const textParts: string[] = [];
   const seenUris: Set<string> = new Set();
   const seenTexts: Set<string> = new Set();
-  let droppedCount = 0;
+  const droppedNames: string[] = [];
+  const unreadableNames: string[] = [];
   let imageCount = 0;
   let fileCount = 0;
   let textCount = 0;
 
-  for (let i = 0; i < records.length; i++) {
-    const rec = records[i];
+  const recordsToRead: RawIncomingShareRecord[] = [];
+  for (const rec of records) {
+    const uri = (rec.uri ?? '').trim();
+    if (isLikelyHttpUrl(uri)) {
+      if (rec.content?.trim() && rec.content.trim() !== uri) {
+        recordsToRead.push({ content: rec.content });
+      }
+      recordsToRead.push({ utd: 'general.hyperlink', title: rec.title, description: rec.description, content: uri });
+      continue;
+    }
+    recordsToRead.push(rec);
+  }
+  for (let i = 0; i < recordsToRead.length; i++) {
+    const rec = recordsToRead[i];
     const cleanUri = (rec.uri ?? '').trim();
     const cleanContent = (rec.content ?? '').trim();
     const cleanTitle = (rec.title ?? '').trim();
     const cleanDesc = (rec.description ?? '').trim();
+    if (rec.skipped !== undefined) {
+      if (rec.skipped === 'oversized') oversizedNames.push(cleanTitle);
+      else if (rec.skipped === 'limit') droppedNames.push(cleanTitle);
+      else unreadableNames.push(cleanTitle);
+      if (cleanContent && !seenTexts.has(cleanContent)) {
+        seenTexts.add(cleanContent);
+        textParts.push(cleanContent);
+        items.push({ id: `${id}-t-${i}`, kind: 'text', title: cleanContent.slice(0, 120), text: cleanContent });
+        textCount++;
+      }
+      continue;
+    }
     if (cleanUri.length === 0 && cleanContent.length === 0 && cleanTitle.length === 0) {
       continue;
     }
@@ -143,7 +171,7 @@ export function normalizeIncomingShareRecords(
         continue;
       }
       if (fileItems.length >= SHARED_ATTACHMENT_MAX_COUNT) {
-        droppedCount += 1;
+        droppedNames.push(name);
         continue;
       }
       seenUris.add(cleanUri);
@@ -189,7 +217,7 @@ export function normalizeIncomingShareRecords(
     }
   }
 
-  if (items.length === 0 && oversizedNames.length === 0) {
+  if (items.length === 0 && oversizedNames.length === 0 && unreadableNames.length === 0 && droppedNames.length === 0) {
     return null;
   }
 
@@ -198,7 +226,9 @@ export function normalizeIncomingShareRecords(
     receivedAt,
     items,
     oversizedNames,
-    droppedCount,
+    droppedCount: droppedNames.length,
+    droppedNames,
+    unreadableNames,
     combinedText: textParts.join('\n\n'),
     fileItems,
     imageCount,
@@ -317,8 +347,18 @@ export function isForeignShareUri(uri: string, ownBundle: string): boolean {
   return !owner.includes(own);
 }
 
-/** A share on its way to the sheet, at first without content while its files are copied. */
+/** A private copy, including the choices made before leaving the sheet. */
+export interface PendingSystemShare {
+  owner: string;
+  payload: IncomingSharePayload;
+  note: string;
+  newSession: boolean;
+  hostId: string;
+  projectPath: string;
+}
+
 export interface ShareArrival {
+  owner?: string;
   seq: number;
   loading: boolean;
   payload: IncomingSharePayload | null;
@@ -332,8 +372,8 @@ export interface ShareSheetView {
   error: string;
 }
 
-/** `cancelled` by the user, `handed_over` to the queue, which owns the files then, or `drafted`. */
-export type ShareEnding = 'cancelled' | 'handed_over' | 'drafted';
+/** A pause or a trip to the editor keeps the private copy. Only the Bot queue takes ownership. */
+export type ShareEnding = 'cancelled' | 'handed_over' | 'drafted' | 'paused' | 'editing' | 'discarded';
 
 export function closedShareSheet(): ShareSheetView {
   return { open: false, loading: false, payload: null, error: '' };
@@ -354,7 +394,7 @@ export class ShareIntake {
   }
 
   arrived(arrival: ShareArrival): void {
-    if (arrival.seq <= this.closedSeq) {
+    if (arrival.seq <= this.closedSeq || arrival.seq < (this.next?.seq ?? this.shown?.seq ?? 0)) {
       this.drop(arrival);
       return;
     }
@@ -377,12 +417,18 @@ export class ShareIntake {
     this.arrived(next);
   }
 
-  /** Closes the sheet for good, also when its files are still being copied. The user cannot while busy. */
+  reset(): void {
+    this.next = null;
+    this.shown = null;
+    this.busy = false;
+    this.show();
+  }
+
   close(ending: ShareEnding): boolean {
-    if (this.busy && ending === 'cancelled') return false;
+    if (this.busy && (ending === 'cancelled' || ending === 'paused' || ending === 'discarded')) return false;
     const shown = this.shown;
     if (shown === null) return true;
-    if (ending !== 'handed_over') this.drop(shown);
+    if (ending === 'drafted' || ending === 'discarded' || ending === 'cancelled') this.drop(shown);
     this.closedSeq = shown.seq;
     this.shown = null;
     this.show();
@@ -390,6 +436,8 @@ export class ShareIntake {
   }
 
   private drop(arrival: ShareArrival | null): void {
+    // The inbox owns these files until it has durably transferred or discarded the record.
+    if (arrival?.owner !== undefined) return;
     const uris: string[] = [];
     const files = arrival?.payload?.fileItems ?? [];
     for (let i = 0; i < files.length; i++) {

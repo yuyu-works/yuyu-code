@@ -119,3 +119,21 @@ test("an app cannot share this app's own files", () => {
     assert.equal(isForeignShareUri(uri, own), false, uri);
   }
 });
+
+test('saved shares survive closing, replacement and late copies, even during a handoff', () => {
+  const { intake, seen } = sheet();
+  const saved = (seq) => ({ ...ready(seq, seq + '.png'), owner: 'one' });
+  intake.arrived(saved(1));
+  intake.setBusy(true);
+  intake.arrived(saved(3));
+  intake.arrived(saved(2));
+  assert.equal(intake.close('paused'), false);
+  intake.close('editing');
+  intake.setBusy(false);
+  assert.equal(seen.view.payload.id, 'share-3');
+  intake.arrived(saved(2));
+  assert.equal(seen.view.payload.id, 'share-3');
+  intake.close('paused');
+  assert.deepEqual(seen.removed, []);
+  assert.equal(seen.view.open, false);
+});

@@ -2,6 +2,7 @@
 // temporary grants, so each file is copied while the Want is alive. The copies stay in the files
 // directory until they are sent or removed, as the system may empty the cache at any time.
 
+import type { BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
@@ -9,9 +10,13 @@ import { fileIo, fileUri } from '@kit.CoreFileKit';
 import {
   orphanStagedShareFiles,
   parseStoredBotShares,
+  shareAccountOf,
+  utf8Encode,
   SHARED_ATTACHMENT_MAX_BYTES,
 } from '@yuyu/kit';
-import type { QueuedBotShare } from '@yuyu/kit';
+import type { IncomingShareItem, PendingSystemShare, QueuedBotShare } from '@yuyu/kit';
+import { accountSession } from './AccountState';
+import { currentHostStorageScope } from './LiveHost';
 
 const PREFS_NAME: string = 'kettu-offline-bot-shares';
 const PREFS_KEY_QUEUE: string = 'queue';
@@ -19,6 +24,86 @@ const STAGE_SUBDIR: string = 'shared-intake';
 
 let sharePrefs: preferences.Preferences | undefined;
 let stageDir: string = '';
+let inboxPath: string = '';
+let inbox: PendingSystemShare[] | undefined;
+let arrivalSequence: number = 0;
+
+export function nextShareSequence(): number { return ++arrivalSequence; }
+
+export function shareOwner(): string {
+  const account = shareAccountOf(accountSession.state);
+  return account.known ? JSON.stringify([currentHostStorageScope(), account.id]) : '';
+}
+
+export function pendingShares(): PendingSystemShare[] {
+  const owner = shareOwner();
+  return !owner ? [] : (inbox ?? []).filter((share: PendingSystemShare): boolean => share.owner === owner);
+}
+
+function stagedPath(uri: string): string {
+  if (!stageDir || !uri) return '';
+  const path = new fileUri.FileUri(uri).path;
+  const name = path.slice(stageDir.length + 1);
+  return path.startsWith(stageDir + '/') && /^[a-f0-9]{12}-[^/\\]+$/.test(name) &&
+    fileUri.getUriFromPath(path) === uri ? path : '';
+}
+
+function validShare(share: PendingSystemShare): boolean {
+  const p = share.payload;
+  return typeof share.owner === 'string' && typeof share.note === 'string' && typeof share.hostId === 'string' &&
+    typeof share.projectPath === 'string' && typeof share.newSession === 'boolean' && /^share-[a-z0-9-]+$/i.test(p.id) &&
+    typeof p.combinedText === 'string' && Array.isArray(p.items) && Array.isArray(p.fileItems) &&
+    Array.isArray(p.oversizedNames) && p.fileItems.every((item: IncomingShareItem): boolean =>
+      (item.kind === 'file' || item.kind === 'image') && typeof item.title === 'string' && !!stagedPath(item.uri ?? ''));
+}
+
+function readInbox(): PendingSystemShare[] | undefined {
+  try {
+    const saved = JSON.parse(fileIo.readTextSync(inboxPath)) as PendingSystemShare[];
+    return Array.isArray(saved) && saved.every(validShare) ? saved : undefined;
+  } catch (error) {
+    return (error as BusinessError).code === 13900002 ? [] : undefined;
+  }
+}
+
+function writeInbox(next: PendingSystemShare[]): boolean {
+  if (inbox === undefined) return false;
+  const temp = inboxPath + '.tmp';
+  try {
+    const bytes = utf8Encode(JSON.stringify(next));
+    const file = fileIo.openSync(temp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+    try {
+      if (fileIo.writeSync(file.fd, bytes.buffer) !== bytes.byteLength) return false;
+      fileIo.fsyncSync(file.fd);
+    } finally {
+      fileIo.closeSync(file);
+    }
+    fileIo.renameSync(temp, inboxPath);
+    inbox = next;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function savePendingShare(share: PendingSystemShare): boolean {
+  if (inbox === undefined) return false;
+  try {
+    if (!validShare(share)) return false;
+    const next = inbox.filter((item: PendingSystemShare): boolean => item.payload.id !== share.payload.id);
+    next.push(share);
+    return writeInbox(next);
+  } catch {
+    return false;
+  }
+}
+
+export function removePendingShare(id: string, discard: boolean): boolean {
+  const share = pendingShares().find((item: PendingSystemShare): boolean => item.payload.id === id);
+  if (!share || !inbox || !writeInbox(inbox.filter((item: PendingSystemShare): boolean => item !== share))) return false;
+  if (discard) cleanupStagedShareFiles(share.payload.fileItems.map((item: IncomingShareItem): string => item.uri ?? ''));
+  return true;
+}
 let persistTail: Promise<void> = Promise.resolve();
 
 export interface StagedShareFileResult {
@@ -35,13 +120,21 @@ export function initializeOfflineShares(context: common.Context): void {
   } catch {
     sharePrefs = undefined;
   }
+  inboxPath = context.filesDir + '/shared-inbox.json';
+  inbox = readInbox();
   sweepStagedFiles();
 }
 
 /** Removes copies left by a share that was never handed over. Runs before a new share is staged. */
 function sweepStagedFiles(): void {
   try {
-    const orphans = orphanStagedShareFiles(fileIo.listFileSync(stageDir), readOfflineShares());
+    if (inbox === undefined) return;
+    const kept = new Set<string>();
+    for (const share of inbox) {
+      for (const item of share.payload.fileItems) kept.add(stagedPath(item.uri ?? ''));
+    }
+    const names = fileIo.listFileSync(stageDir).filter((name: string): boolean => !kept.has(stageDir + '/' + name));
+    const orphans = orphanStagedShareFiles(names, readOfflineShares());
     for (let i = 0; i < orphans.length; i++) {
       fileIo.unlink(`${stageDir}/${orphans[i]}`).catch((): void => {});
     }
@@ -144,8 +237,8 @@ export function cleanupStagedShareFiles(uris: ReadonlyArray<string>): void {
     const uri = uris[i];
     if (uri.length === 0) continue;
     try {
-      const resolvedPath = new fileUri.FileUri(uri).path;
-      if (resolvedPath.startsWith(stageDir + '/')) {
+      const resolvedPath = stagedPath(uri);
+      if (resolvedPath) {
         fileIo.unlinkSync(resolvedPath);
       }
     } catch {
