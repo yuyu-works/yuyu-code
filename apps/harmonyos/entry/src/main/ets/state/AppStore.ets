@@ -2049,12 +2049,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async requestHost(hostId: string, method: string, params: Object | null = null,
-    onStart?: (cancel: () => void) => void, canSend?: () => boolean): Promise<Object | null> {
+    onStart?: (cancel: () => void) => void, canSend?: () => boolean, mode?: 'noReplay'): Promise<Object | null> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
     const request = client.wire.request(method, params);
     onStart?.((): void => client.cancelRequest(request.id));
-    const update = await client.call(request, undefined, canSend);
+    const update = await client.call(request, undefined, canSend, mode);
     return update.result as Object | null;
   }
 
@@ -3824,11 +3824,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
-  async retryTaskStep(hostId: string, taskId: string, stepId: string, note?: string): Promise<TaskViewSummary> {
+  async retryTaskStep(hostId: string, taskId: string, stepId: string, note?: string,
+    canSend?: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.retryTaskStep(taskId, stepId, note));
+    const res = await client.call(client.wire.retryTaskStep(taskId, stepId, note), undefined, canSend,
+      canSend ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
+      // HostSessions already published this reply. A successful retry invalidates its own send guard.
+      if (canSend) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
       return res.taskView;
@@ -15377,7 +15381,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return result.installedPlugins ?? await this.refreshHostPlugins(hostId, true);
   }
 
-  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin): Promise<void> {
+  async applyHostPluginUpdate(hostId: string, shown: InstalledYuyuPlugin, canSend?: () => boolean): Promise<void> {
     const client = this.requireHostClient(hostId);
     const held = shown.held;
     const availableRevision = shown.availableUpdate?.revision;
@@ -15402,8 +15406,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try {
       await client.call(client.wire.applyPluginUpdate(shown.id, held?.updateToken), undefined, (): boolean => {
         const latest = currentOffer();
-        return latest !== undefined && !pluginUpdateNeedsComputer(latest);
-      });
+        return latest !== undefined && !pluginUpdateNeedsComputer(latest) && (!canSend || canSend());
+      }, canSend ? 'noReplay' : undefined);
     } catch (error) {
       if (error instanceof HostCallError && (error.code === 'conflict' || error.code === 'restricted')) {
         await this.refreshHostPlugins(hostId).catch((): void => {});
