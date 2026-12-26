@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, HostMethod, HostParams } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { BotGrantLevel, BotRequest } from '@shared/bots'
+import { pluginCallerId } from '@shared/plugin-caller'
 import type { FromPort } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import { SESSION_AUTHORIZED_ROOT_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
@@ -30,6 +31,10 @@ import { handleHostBridgeCall } from '../../main/host-bridge'
 import { SESSION_FLAG_META } from '../acp/agy-access'
 import type { AgentLauncher } from '../agent-manager/deps'
 import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../connection'
+import type { ArtifactServiceDeps } from '../artifacts/service'
+import { isBotToolAllowedForRole } from '../bots/tools'
+import type { ComputerUseDeps } from '../computer/service'
+import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
 import type { MapperEffect } from '../session-updates'
 import { FakeAppServer } from '../testing/fake-app-server'
 import {
@@ -145,6 +150,7 @@ function forward(port: TestPort, id: string, to: TestHost): void {
 }
 
 interface SetUp {
+  surfaces?: boolean
   userDataPath?: string
   scenario?: string
   modes?: string
@@ -161,6 +167,12 @@ async function setUp(options: SetUp = {}) {
   const start = async (other: ReturnType<typeof peer>, self: string, userDataPath?: string) => {
     const host = await startTestHost({
       fakeAs: ['antigravity', 'grok'],
+      ...(options.surfaces
+        ? {
+            hasMainBrowser: true,
+            computer: { driverPath: 'unused', selfPid: process.pid, selfIds: [] },
+          }
+        : {}),
       launcher: await agents(options),
       ...(options.fakeAppServer ? { fakeAppServer: options.fakeAppServer() } : {}),
       ...(userDataPath ? { userDataPath } : {}),
@@ -1250,6 +1262,250 @@ const TURN_OF: Record<string, (host: TestHost, id: string) => Promise<unknown>> 
     })
   },
 }
+
+describe('Full access for local work under Strict permissions', () => {
+  // Role restrictions apply before the shared gate. Only direct user turns can change a Bot
+  // or Routine, and the tools still ask about deletion and changes that weaken security.
+  const decisions = {
+    'settings.change': 'allow',
+    'extension.install': 'allow',
+    'mcp.add': 'allow',
+    'mcp.switch': 'allow',
+    'marketplace.unlist': 'ask',
+    'marketplace.publish': 'ask',
+    'marketplace.publish.public': 'ask',
+    'marketplace.delete': 'ask',
+    'repo.config': 'ask',
+    'workflow.approve': 'ask',
+    'routine.change': 'default',
+    'bot.change': 'default',
+    'project.register': 'allow',
+    'memory.global': 'allow',
+    'browser.upload': 'allow',
+    'device.physical': 'allow',
+    'device.erase': 'ask',
+    'ssh.access': 'allow',
+    'ssh.access.production': 'allow',
+    'ssh.exec': 'allow',
+    'ssh.exec.risky': 'ask',
+  } satisfies Record<GateAction, GateDecision>
+
+  async function surfaces({ host, sent, project }: TestHost, sessionId: string) {
+    const { deps } = host.artifactService as unknown as { deps: ArtifactServiceDeps }
+    const { computer } = host as unknown as { computer: { deps: ComputerUseDeps } }
+    const callId = sent.length + 1
+    const call = host.browserCall({
+      callId,
+      sessionId,
+      tool: 'browser_navigate',
+      args: { url: 'https://example.com/' },
+      projectPath: project,
+    })
+    const message = sent.findLast(
+      (item) => item.type === 'host:browser-call' && item.callId === callId,
+    )
+    host.browserResult(callId, undefined, { code: 'unavailable', message: 'Test' })
+    await call
+    if (message?.type !== 'host:browser-call') throw new Error('Missing browser call')
+    return {
+      apps: computer.deps.allowAppsDirectly!(sessionId),
+      tabs: deps.browserAccess!.fullAccess(sessionId),
+      devices: deps.devices!.fullAccess!(sessionId),
+      terminals: deps.terminals!.accessOf(sessionId).fullAccess,
+      strictOrigins: message.strictOrigins,
+    }
+  }
+
+  async function strictHost() {
+    const h = await setUp({ modes: FULL_ACCESS, surfaces: true })
+    const { host } = h.home
+    const { settings } = host as unknown as { settings: { strictPermissions: boolean } }
+    settings.strictPermissions = true
+    return h
+  }
+
+  it.each([
+    ['bot_work', 'continued', true, true, true],
+    ['routine', 'routine', false, false, true],
+    ['user', 'continued', false, false, false],
+    ['bot_main', 'report', true, false, false],
+  ] as const)(
+    'checks every gate and surface for %s',
+    async (origin, source, projects, refusesSetup, refusesSsh) => {
+      const h = await strictHost()
+      const { sessions } = h.home.host
+      let id: string
+      if (origin === 'bot_work') {
+        id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+      } else if (origin === 'routine') {
+        id = await runNow(h, (await addRoutine(h)).id)
+        await turnsEnded(h.home, id, 1)
+        await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+      } else if (origin === 'user') {
+        const starter = await ownSession(h.home, h.window)
+        const part = { agent: 'fake-agent', title: 'Child', prompt: 'Look', report: false }
+        id = (await callTool(h.home, starter, 'start_session', part)).id as string
+        await turnsEnded(h.home, id, 1)
+        await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+      } else {
+        id = await h.say('Check')
+        await turnsEnded(h.home, id, 1)
+        await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+        const content = [{ type: 'text' as const, text: '/cancel' }]
+        await sessions.queue(id, content, undefined, undefined, undefined, {
+          kettu: true,
+          source: 'own_report',
+        })
+        await expect.poll(() => sessions.workOrigin(id), PATIENT).toBe('report')
+      }
+      expect(sessions.sessionOrigin(id)).toBe(origin)
+      expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+      expect(sessions.workOrigin(id)).toBe(source)
+      expect(sessions.actsForUser(id)).toBe(false)
+      expect(sessions.isSessionFullAccess(id)).toBe(false)
+      expect(sessions.directConfigAccess(id)).toBe(false)
+      const role = { origin, isDerived: sessions.isSubOrDerivedSession(id) }
+      for (const tool of ['register_project', 'unregister_project']) {
+        expect(isBotToolAllowedForRole(tool, role)).toBe(projects)
+      }
+      expect(sessions.isBotWork(id)).toBe(refusesSetup)
+      expect(sessions.sshSessionMode(id).unattended).toBe(refusesSsh)
+      for (const action of Object.keys(decisions) as GateAction[]) {
+        expect.soft(sessions.gate(id, action), action).toBe(decisions[action])
+      }
+      expect(await surfaces(h.home, id)).toEqual({
+        apps: true,
+        tabs: true,
+        devices: true,
+        terminals: true,
+        strictOrigins: false,
+      })
+    },
+  )
+
+  it('keeps all five surfaces gated for plugins and the sessions they start', async () => {
+    const h = await strictHost()
+    const { sessions } = h.home.host
+    const id = await sessions.steering.start('plugin-ext', {
+      agentId: 'fake-agent',
+      projectPath: h.home.project,
+      title: 'Check',
+      prompt: 'Check',
+    })
+    await turnsEnded(h.home, id, 1)
+    await sessions.setConfigOption(id, 'mode', FULL_ACCESS)
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+    expect(sessions.workOrigin(id)).toBe('unattended')
+    const gated = {
+      apps: false,
+      tabs: false,
+      devices: false,
+      terminals: false,
+      strictOrigins: true,
+    }
+    expect(await surfaces(h.home, id)).toEqual(gated)
+    // Exercise the caller checks independently of the absence of a session record.
+    vi.spyOn(sessions, 'accessTier').mockReturnValue('full')
+    expect(await surfaces(h.home, pluginCallerId('plugin-ext', 1))).toEqual(gated)
+  })
+
+  it.each(['lowered', 'revoked', 'paused'])('checks the grant again when %s', async (change) => {
+    const h = await setUp()
+    const { sessions } = h.home.host
+    const id = await startWork(h, await h.say('Check'), 'local', { prompt: '/cancel' })
+    const check = () => sessions.gatePasses(id, 'browser.upload')
+    const held = heldSinceCall(check)
+    expect(held()).toBe(true)
+    const botId = h.botId
+    if (change === 'paused') await h.window.request('bots.setPaused', { botId, paused: true })
+    else {
+      const grant = { kind: 'computer', hostId: null, level: 'commands' } as const
+      const changes = { grants: change === 'lowered' ? [grant] : [] }
+      await h.window.request('bots.update', { botId, changes })
+    }
+    expect(held()).toBe(false)
+    expect(sessions.accessTier(id)).toBe('ask')
+  })
+})
+
+describe('a child session of work a Bot sent out', () => {
+  async function start(there = false) {
+    const h = await setUp()
+    const chat = await h.say('Check the project')
+    const work = await startWork(h, chat, 'project', { there })
+    const host = there ? h.far : h.home
+    expect(await askedFor(h, work)).toEqual([])
+    const child = async (report: boolean) => {
+      const part = { agent: 'fake-agent', title: 'Part', prompt: 'Look', report }
+      const { id } = await callTool(host, work, 'start_session', part)
+      await turnsEnded(host, id as string, 1)
+      return id as string
+    }
+    return { h, work, host, child, sessions: host.host.sessions }
+  }
+
+  it.each([false, true])(
+    'keeps Full access on the completion report (remote work: %s)',
+    async (there) => {
+      const { h, work, host, child, sessions } = await start(there)
+      const id = await child(true)
+      if (there) {
+        await expect.poll(() => sessions.workReceived(work), PATIENT).toBe('continued')
+        h.tellHome(work)
+      }
+      const asked = await askedFor(h, work, 2)
+      const { entries } = await host.host.sessions.snapshot(work)
+      expect(
+        entries.some(
+          (entry) => entry.kind === 'user' && entry.from?.sessionId === id && entry.from.ended,
+        ),
+      ).toBe(true)
+      expect([sessions.workOrigin(work), sessions.workReceived(work)]).toEqual([
+        'continued',
+        'continued',
+      ])
+      expect(asked).toEqual([])
+      expect(sessions.accessTier(work)).toBe(there ? 'ask' : 'full')
+    },
+  )
+
+  it.each(Object.keys(TURN_OF))('asks after a child heard from %s', async (who) => {
+    const { h, work, host, child, sessions } = await start()
+    const id = await child(false)
+    if (who === 'someone outside') {
+      await hearFromOutside(host, id, 'Check', 'full')
+      await turnsEnded(host, id, 2)
+    } else await TURN_OF[who]!(host, id)
+    await tell(host, work, { id, report: true })
+    expect(await askedFor(h, work, 2)).toEqual(BOTH)
+    expect(sessions.workReceived(work)).toBe('unattended')
+    expect(sessions.accessTier(work)).toBe('ask')
+  })
+
+  it('asks when the child writes a message of its own', async () => {
+    const { h, work, host, child, sessions } = await start()
+    await tell(host, await child(false), { id: work, now: false })
+    expect(await askedFor(h, work, 2)).toEqual(BOTH)
+    expect(sessions.workReceived(work)).toBe('continued')
+    expect(sessions.accessTier(work)).toBe('ask')
+  })
+
+  it('does not raise a lower Bot turn on a completion report', async () => {
+    const { h, work, child, sessions } = await start()
+    const from: FromSession = {
+      sessionId: 'other',
+      title: 'Other',
+      report: false,
+      turnOrigin: 'routine',
+      bot: { id: h.botId, name: 'Dev', level: 'commands' },
+    }
+    await sessions.sendFromTool(work, 'Check again', from, false)
+    expect(await askedFor(h, work, 2)).toEqual(BOTH)
+    await child(true)
+    expect(await askedFor(h, work, 3)).toEqual(BOTH)
+    expect(sessions.accessTier(work)).toBe('ask')
+  })
+})
 
 it.each(Object.keys(TURN_OF))(
   "asks from a turn of %s on, also after a report of the user's own work, until they write",
