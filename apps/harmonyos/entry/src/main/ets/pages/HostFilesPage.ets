@@ -91,6 +91,13 @@ export struct HostFilesPage {
       this.revision++;
     });
     this.files = files;
+    const draft = files.draft;
+    if (draft !== undefined) {
+      this.selected = draft.entry;
+      this.access = files.editor(draft.entry);
+      this.content = { kind: 'text', path: draft.entry.path, text: draft.savedText, version: draft.version };
+      this.editing = true;
+    }
     void files.start();
   }
 
@@ -353,6 +360,7 @@ export struct HostFilesPage {
           access: this.access, initialText: this.content?.text ?? '', initialVersion: this.content?.version ?? '',
           palette: this.palette, language: this.strings.language, isDark: this.isDark,
           onClose: (): void => {
+            this.model().clearDraft();
             this.editing = false;
             this.content = undefined;
             this.access = undefined;

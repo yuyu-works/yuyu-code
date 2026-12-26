@@ -705,6 +705,7 @@ import {
 } from './BotHelpers';
 import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
+import type { HostFilesView } from './HostFilesState';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
@@ -1560,6 +1561,7 @@ export class AppStore implements BotGrantLabelStore {
   private savedHosts: Map<string, PairedHost> = new Map();
   private connections: Map<string, LiveHost> = new Map();
   private clients: Map<string, HostSessions> = new Map();
+  hostFilesView?: HostFilesView;
   private demoHosts: Set<string> = new Set();
   private demoResponders: Map<string, DemoHostResponder> = new Map();
   private usageFeed: UsageFeed | null = null;
@@ -12839,6 +12841,7 @@ export class AppStore implements BotGrantLabelStore {
       this.hostStorageError = true;
       return;
     }
+    if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
     this.stopReadAhead(hostId);
     this.hostSummariesByHost.delete(hostId);
     this.deletedSessionsByHost.delete(hostId);

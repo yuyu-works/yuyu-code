@@ -14,6 +14,25 @@ import { decodeFlexibleBase64 } from './MediaProtocol';
 export interface FileEditorIO {
   read(): Promise<HostFileContent>;
   write(text: string, version: string | null): Promise<FileWritten>;
+  draftText?: string;
+  remember?: (text: string, savedText: string, version: string) => void;
+}
+
+interface HostFileDraft {
+  entry: HostFsEntry;
+  text: string;
+  savedText: string;
+  version: string;
+}
+
+// Only the active browser survives a layout change. Never retain a connection or an overwrite grant.
+export interface HostFilesView {
+  hostId: string;
+  path: string;
+  hidden: boolean;
+  roots: HostFsRoot[];
+  platform: HostFolderPlatform;
+  draft?: HostFileDraft;
 }
 
 export interface HostFileSink {
@@ -23,6 +42,7 @@ export interface HostFileSink {
 }
 
 interface HostFileStore {
+  hostFilesView?: HostFilesView;
   requireHostClient(hostId: string): HostSessions;
   projectsForHost(hostId: string): Project[];
   hostById(hostId: string): HostSummary | undefined;
@@ -97,17 +117,19 @@ function problem(error: Error): string {
 }
 
 export class HostFilesState {
-  path: string = '';
-  roots: HostFsRoot[] = [];
+  private readonly view: HostFilesView;
+  get path(): string { return this.view.path; }
+  get roots(): HostFsRoot[] { return this.view.roots; }
+  get hidden(): boolean { return this.view.hidden; }
+  get draft(): HostFileDraft | undefined { return this.view.draft; }
   entries: HostFsEntry[] = [];
-  hidden: boolean = false;
   truncated: boolean = false;
   loading: boolean = false;
   listed: boolean = false;
   busy: boolean = false;
   uncertain: boolean = false;
   error: string = '';
-  private platform: HostFolderPlatform = 'linux';
+  private get platform(): HostFolderPlatform { return this.view.platform; }
   private readonly store: HostFileStore;
   private readonly host: string;
   private readonly changed: () => void;
@@ -121,6 +143,10 @@ export class HostFilesState {
     this.store = store;
     this.host = host;
     this.changed = changed;
+    const saved = store.hostFilesView;
+    this.view = saved?.hostId === host ? { ...saved } :
+      { hostId: host, path: '', hidden: false, roots: [], platform: 'linux' };
+    store.hostFilesView = this.view;
   }
 
   async start(): Promise<void> {
@@ -137,7 +163,6 @@ export class HostFilesState {
     this.unsubscribe = undefined;
     this.visit++;
     this.entries = [];
-    this.roots = [];
   }
 
   private async reconnect(): Promise<void> {
@@ -148,7 +173,7 @@ export class HostFilesState {
   }
 
   private current(visit: number): boolean {
-    return this.unsubscribe !== undefined && this.visit === visit &&
+    return this.unsubscribe !== undefined && this.store.hostFilesView === this.view && this.visit === visit &&
       this.generation === this.store.hostConnectionGeneration(this.host);
   }
 
@@ -161,11 +186,14 @@ export class HostFilesState {
   }
 
   async list(path: string, hidden: boolean = this.hidden): Promise<void> {
-    if (this.unsubscribe === undefined) return;
+    if (this.unsubscribe === undefined || this.store.hostFilesView !== this.view) return;
     const visit = ++this.visit;
-    if (path !== this.path) this.uncertain = false;
-    this.path = path;
-    this.hidden = hidden;
+    if (path !== this.path) {
+      this.uncertain = false;
+      this.clearDraft();
+    }
+    this.view.path = path;
+    this.view.hidden = hidden;
     this.entries = [];
     this.truncated = false;
     this.listed = false;
@@ -179,10 +207,10 @@ export class HostFilesState {
       if (!path) {
         const result = parseHostFsRoots((await client.call(client.wire.fsRoots())).result);
         if (!this.current(visit)) return;
-        this.roots = result.roots;
-        this.path = result.home || this.roots[0]?.path || '';
+        this.view.roots = result.roots;
+        this.view.path = result.home || this.roots[0]?.path || '';
         if (!this.path) throw new Error('failed');
-        this.platform = result.sep === '\\' ? 'windows' :
+        this.view.platform = result.sep === '\\' ? 'windows' :
           detectHostFolderPlatform(this.store.hostById(this.host)?.platform, this.path);
       }
       const update = await client.call(client.wire.fsListDir(this.path, hidden, 5000));
@@ -193,7 +221,7 @@ export class HostFilesState {
         entry.name === '.' || entry.name === '..' || entry.name.includes('/') ||
         (this.platform === 'windows' && entry.name.includes('\\')) ||
         entry.path !== hostFolderJoin(listing.path, entry.name))) throw new Error('failed');
-      this.path = listing.path;
+      this.view.path = listing.path;
       this.entries = listing.entries;
       this.truncated = listing.truncated;
       this.listed = true;
@@ -321,6 +349,10 @@ export class HostFilesState {
     });
   }
 
+  clearDraft(): void {
+    this.view.draft = undefined;
+  }
+
   editor(entry: HostFsEntry): FileEditorIO {
     const folder = this.path;
     const path = entry.path;
@@ -333,6 +365,11 @@ export class HostFilesState {
       return this.store.requireHostClient(this.host);
     };
     return {
+      draftText: this.draft?.entry.path === path ? this.draft?.text : undefined,
+      remember: (text: string, savedText: string, version: string): void => {
+        if (this.unsubscribe === undefined || this.path !== folder || this.store.hostFilesView !== this.view) return;
+        this.view.draft = text === savedText ? undefined : { entry, text, savedText, version };
+      },
       read: async (): Promise<HostFileContent> => {
         conflict = -1;
         const visit = this.visit;

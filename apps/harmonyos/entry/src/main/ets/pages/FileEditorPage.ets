@@ -138,7 +138,7 @@ export struct FileEditorPage {
   private suppressUndoPush: boolean = false;
 
   aboutToAppear(): void {
-    this.text = this.initialText;
+    this.text = this.access?.draftText ?? this.initialText;
     this.savedText = this.initialText;
     this.currentVersion = this.initialVersion;
   }
@@ -153,6 +153,10 @@ export struct FileEditorPage {
 
   private isDirty(): boolean {
     return this.text !== this.savedText;
+  }
+
+  private rememberDraft(): void {
+    this.access?.remember?.(this.text, this.savedText, this.currentVersion);
   }
 
   private lineChanges(): EditorLineChanges {
@@ -204,6 +208,7 @@ export struct FileEditorPage {
       this.redoStack = [];
     }
     this.text = next;
+    this.rememberDraft();
     this.errorText = '';
   }
 
@@ -214,6 +219,7 @@ export struct FileEditorPage {
     this.redoStack = this.redoStack.concat([this.text]);
     this.suppressUndoPush = true;
     this.text = prev;
+    this.rememberDraft();
     this.suppressUndoPush = false;
   }
 
@@ -224,6 +230,7 @@ export struct FileEditorPage {
     this.undoStack = this.undoStack.concat([this.text]);
     this.suppressUndoPush = true;
     this.text = next;
+    this.rememberDraft();
     this.suppressUndoPush = false;
   }
 
@@ -322,6 +329,7 @@ export struct FileEditorPage {
       const nextSize = written.size;
       this.currentVersion = nextVersion;
       this.savedText = submittedText;
+      this.rememberDraft();
       this.conflictConfirmOpen = false;
       this.unsavedConfirmOpen = false;
       if (this.isDirty()) this.closeAfterSave = false;
@@ -358,6 +366,7 @@ export struct FileEditorPage {
       this.text = nextText;
       this.savedText = nextText;
       this.currentVersion = nextVersion;
+      this.rememberDraft();
       this.undoStack = [];
       this.redoStack = [];
       this.suppressUndoPush = false;

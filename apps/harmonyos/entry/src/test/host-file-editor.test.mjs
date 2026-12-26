@@ -128,3 +128,82 @@ test('a stale overwrite returns to a versioned save without telling the user to 
   await f.active.saveFile(true);
   assert.deepEqual(f.writes.map(w => w.version), ['v1', 'v1', null]);
 });
+
+test('rebuilding the files page keeps the folder, draft and original version', async () => {
+  const f = await editFile();
+  await f.mount();
+  const restored = f.editor();
+  assert.equal(f.page.files.path, '/home/sub');
+  assert.equal(f.page.files.hidden, true);
+  assert.equal(restored.text, 'mine');
+  assert.equal(restored.savedText, 'old');
+  assert.equal(restored.currentVersion, 'v1');
+  assert.equal(f.reads, 1);
+  await restored.saveFile(false);
+  assert.deepEqual(f.writes, [{ path, text: 'mine', version: 'v1' }]);
+  assert.equal(restored.isDirty(), false);
+});
+
+test('a saved draft stays cleared when the folder is rebuilt', async () => {
+  const f = await editFile();
+  await f.active.saveFile(false);
+  assert.equal(f.active.isDirty(), false);
+  await f.mount();
+  assert.equal(f.page.files.path, '/home/sub');
+  assert.equal(f.page.editing, false);
+  assert.equal(f.reads, 1);
+});
+
+test('discarding, undoing and switching computers cannot bring back old edits', async () => {
+  const f = await editFile();
+  f.active.performUndo();
+  await f.mount();
+  assert.equal(f.page.editing, false);
+  await f.page.edit(f.page.files.entries[0]);
+  const editor = f.editor();
+  editor.applyTextChange('discard', true);
+  editor.onClose();
+  await f.mount();
+  assert.equal(f.page.editing, false);
+  await f.page.edit(f.page.files.entries[0]);
+  f.editor().applyTextChange('private', true);
+  await f.mount('other');
+  assert.equal(f.page.editing, false);
+  assert.equal(f.page.files.path, '/home');
+  await f.mount();
+  assert.equal(f.page.editing, false);
+});
+
+test('a draft edited during a save restores against the returned version', async () => {
+  const f = await editFile();
+  const saving = f.active.saveFile(false);
+  f.active.applyTextChange('', true);
+  await saving;
+  await f.mount();
+  const restored = f.editor();
+  assert.equal(restored.text, '');
+  assert.equal(restored.savedText, 'mine');
+  assert.equal(restored.currentVersion, 'v2');
+  await restored.saveFile(false);
+  assert.deepEqual(f.writes.at(-1), { path, text: '', version: 'v2' });
+});
+
+test('offline rebuild keeps the draft but not a previous overwrite approval', async () => {
+  const f = await editFile();
+  f.conflict = true;
+  await f.active.saveFile(false);
+  await f.connect(false);
+  await f.mount();
+  const restored = f.editor();
+  assert.equal(restored.text, 'mine');
+  assert.equal(restored.conflictConfirmOpen, false);
+  await f.connect(true);
+  await restored.saveFile(true);
+  assert.deepEqual(f.writes.map(w => w.version), ['v1']);
+  await restored.saveFile(false);
+  assert.deepEqual(f.writes.map(w => w.version), ['v1', 'v1']);
+  assert.equal(restored.conflictConfirmOpen, true);
+  await restored.reloadLatestFromHost();
+  await f.mount();
+  assert.equal(f.page.editing, false);
+});
