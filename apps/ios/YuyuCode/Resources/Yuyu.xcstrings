@@ -5580,6 +5580,50 @@
         }
       }
     },
+    "Invalid Marketplace link. Check the author and listing name.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "市场链接无效，请检查作者和条目名。"
+          }
+        }
+      }
+    },
+    "Connect a computer to open this Marketplace listing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接电脑后即可打开这条市场链接。"
+          }
+        }
+      }
+    },
+    "The Marketplace is unavailable on this server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前服务器不支持市场。"
+          }
+        }
+      }
+    },
+    "Marketplace listing not found.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到这个市场条目。"
+          }
+        }
+      }
+    },
     "Invalid artifact link.": {
       "extractionState": "manual",
       "localizations": {
