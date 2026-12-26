@@ -169,6 +169,26 @@ it('retries a failed plugin download immediately on manual sync and clears the i
   expect((await b.sync.getStatus()).issues).toEqual([])
 })
 
+it('retries a fresh install despite an earlier uninstall on this computer', async () => {
+  const { a, b, id, repos, settle } = await setup()
+  await settle()
+  await a.host().plugins.uninstall(id)
+  await settle()
+  expect(await b.names()).toEqual([])
+
+  await b.host().install(REVIEW_KIT)
+  await b.sync.sync()
+  delete repos.files[REVIEW_KIT]
+  await a.sync.sync({ automatic: true })
+  expect((await a.sync.getStatus()).issues).toMatchObject([{ reason: 'plugin_download_failed' }])
+
+  repos.files[REVIEW_KIT] = pluginPackage('review-kit')
+  await settle()
+  expect(await a.names()).toEqual(['review-kit'])
+  expect(await b.names()).toEqual(['review-kit'])
+  expect((await a.sync.getStatus()).issues).toEqual([])
+})
+
 it('leaves an incompatible plugin to the user without retrying the download', async () => {
   const { a, b, repos } = await setup()
   await a.sync.sync()
