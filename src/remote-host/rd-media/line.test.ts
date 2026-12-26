@@ -20,6 +20,7 @@ interface Path {
   dip?: number
   jitter?: number
   sway?: number
+  wifi?: boolean
 }
 
 function random(seed: number) {
@@ -74,7 +75,13 @@ function direction(path: Path, seed: number, now: () => number) {
     if (drop(t) || queue.length >= limit || (path.queue && available - t > path.queue * duration))
       return
     available = Math.max(t, available) + duration
-    arrival = Math.max(arrival, available + HALF_RTT + extra)
+    let at = available + HALF_RTT + extra
+    if (path.wifi) {
+      // A short pause every 525 ms, then drain the backlog at 60 Mbps.
+      const phase = at % 525
+      if (phase < 100) at += 100 - phase
+    }
+    arrival = Math.max(arrival, at) + (path.wifi ? ((packet.length + 64) * 8) / 60_000 : 0)
     queue.push({ at: arrival, packet })
   }
 
@@ -94,6 +101,7 @@ function simulate(path: Path, seed: number, limits?: { bps: number; fps: number 
   let last = FROM
   const delays: number[] = []
   let fresh = Infinity
+  let lowest = Infinity
   const originals = new Map<number, Uint8Array>()
   const receiver = new MediaReceiver({
     now,
@@ -117,8 +125,10 @@ function simulate(path: Path, seed: number, limits?: { bps: number; fps: number 
   while (time < END) {
     time = Math.min(tx, rx, out.next(), back.next())
     if (time === out.next()) receiver.receive(out.take())
-    else if (time === back.next()) sender.receive(back.take())
-    else if (time === tx) {
+    else if (time === back.next()) {
+      sender.receive(back.take())
+      if (time >= FROM && time < CUT) lowest = Math.min(lowest, sender.target.bps)
+    } else if (time === tx) {
       if (time >= capture) {
         const { bps, fps, key, ready } = sender.target
         capture = Math.max(time, capture + 1000 / fps)
@@ -158,6 +168,7 @@ function simulate(path: Path, seed: number, limits?: { bps: number; fps: number 
     delay: delays.sort((a, b) => a - b)[Math.floor(delays.length / 2)] ?? Infinity,
     gap: Math.max(gap, CUT - last),
     fresh,
+    lowest,
   }
 }
 
@@ -178,11 +189,14 @@ const scenarios: Scenario[] = [
   { name: 'variable', mbps: 5, loss: 3, jitter: 20, sway: 0.3, minimum: 2.2, maximumGap: 700 },
 ]
 
+const nineSeeds = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+
 for (const path of scenarios) {
   it('delivers fresh pictures over a 230 ms path: ' + path.name, () => {
-    const results = [1, 2, 3].map((seed) => simulate(path, seed))
+    const seeds = path.name === 'variable' ? nineSeeds : [1, 2, 3]
+    const results = seeds.map((seed) => simulate(path, seed))
     const median = (key: keyof (typeof results)[number]) =>
-      results.map((row) => row[key]).sort((a, b) => a - b)[1]
+      results.map((row) => row[key]).sort((a, b) => a - b)[Math.floor(results.length / 2)]
     const summary = [
       median('mbps').toFixed(2) + ' Mbps',
       Math.round(median('delay')) + ' ms median delay',
@@ -213,4 +227,13 @@ it('raises the frame rate on a wide path without increasing delay or the longest
   expect(fast.mbps).toBeGreaterThan(10)
   expect(fast.delay).toBeLessThanOrEqual(standard.delay)
   expect(fast.gap).toBeLessThanOrEqual(standard.gap)
+})
+
+it('keeps the encoder rate up through short Wi-Fi pauses followed by a burst', () => {
+  const rates = nineSeeds.map(
+    (seed) => simulate({ mbps: 20, loss: 4, wifi: true }, seed).lowest / 1e6,
+  )
+  console.info('Wi-Fi minimum Mbps by seed', rates)
+  expect(rates.every(Number.isFinite)).toBe(true)
+  expect(Math.min(...rates)).toBeGreaterThanOrEqual(7)
 })

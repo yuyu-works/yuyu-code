@@ -191,7 +191,10 @@ export class MediaRate {
     // A growing queue and a stretched packet train together can signal a
     // sudden capacity drop before the first full segment has been reported.
     const tail = latest.remote
-    const span = tail.last - tail.first
+    // Wi-Fi goes quiet for about 100 ms now and then and delivers the backlog in
+    // a burst. A narrower path spreads the packets out instead.
+    const spread = tail.last - tail.first
+    const span = spread - (tail.idle * tail.count > 4 * spread ? tail.idle : 0)
     const offered = tail.lastSent - tail.firstSent
     const carried = span > 0 ? this.delivered(tail.bytes, span) : 0
     const severe = offered < span * 0.4 && carried < this.width * 0.45
@@ -260,7 +263,11 @@ export class MediaRate {
     this.baseline = this.baseline.filter((s) => now - s.at <= 10_000)
     this.baseline.push({ at: now, low: sample.delay })
     const queue = this.queue(sample.delay)
-    const full = queue > this.normal + Math.max(40, 3 * this.variation)
+    // The queue of a segment caught in such a silence is gone by the time the
+    // backlog has arrived. A narrower path still has it in the latest report.
+    const newest = this.recent.at(-1)
+    const gone = !!newest && this.queue(newest.low) < this.normal + Math.max(10, this.variation)
+    const full = !gone && queue > this.normal + Math.max(40, 3 * this.variation)
     const delivered = this.delivered(sample.bytes, sample.last - sample.first)
     this.observeLoss(local, sample, full)
     if (full && this.draining && now - this.draining.at > Math.max(1000, 4 * this.rtt)) {
