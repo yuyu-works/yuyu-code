@@ -752,7 +752,7 @@ import {
   type WorktreeRecord,
 } from './storage'
 import type { HeldItem, RunningSessionSnapshot, RunningSessionsFile } from './sessions/running-file'
-import { RunningTurns } from './sessions/running-turns'
+import { requeuedSource, RunningTurns } from './sessions/running-turns'
 import { SUMMARY_RETRY_MS } from './outline-titles'
 import {
   inspectLightAgent,
@@ -12278,6 +12278,7 @@ export class SessionManager {
       originSaved: null,
       workOriginBefore: undefined,
       ownSinceBefore: undefined,
+      unsentOwnEntryId: null,
       workOriginAsked: null,
       askedBy: undefined,
       titlePrompt: null,
@@ -25471,11 +25472,13 @@ export class SessionManager {
     if (!turn) return
     this.finishTurn(live, turn, null)
     const now = this.now()
+    const entry = turn.entryId === null ? undefined : live.thread.byId[turn.entryId]
     const item: QueuedPrompt = {
       id: randomUUID(),
       content: turn.content,
       at: now,
-      ...originOf(turn.entryId === null ? undefined : live.thread.byId[turn.entryId]),
+      ...originOf(entry),
+      ...requeuedSource(turn, entry),
     }
     this.update(live, {
       status: 'ready',
@@ -31017,7 +31020,9 @@ export class SessionManager {
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): Turn {
-    this.workOrigins.noteWorkOrigin(live, prompts)
+    const retriesOwn = entryId !== null && entryId === live.unsentOwnEntryId
+    live.unsentOwnEntryId = null
+    this.workOrigins.noteWorkOrigin(live, retriesOwn ? [{ own: true, source: 'user' }] : prompts)
     const account = this.deps.agents.has(live.record.agentId)
       ? (this.deps.agents.status(live.record.agentId).account ?? null)
       : null
@@ -36274,6 +36279,7 @@ export class SessionManager {
       live.record.ownSince === undefined
     )
       return
+    live.unsentOwnEntryId = turn.entryId
     delete live.record.ownSince
     this.workOrigins.saveOrigin(live, live.record, true, undefined)
   }

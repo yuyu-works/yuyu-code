@@ -661,6 +661,8 @@ export interface Live {
   workOriginBefore: TurnOrigin | undefined
   /** When the uninterrupted stretch of the user's own work began before the last turn. */
   ownSinceBefore: number | undefined
+  /** The prompt that can start the user's work again if its very next turn retries it. */
+  unsentOwnEntryId: string | null
   /** That of the running turn without what its agent went on with by itself; null before that. */
   workOriginAsked: { origin: TurnOrigin | undefined; stillOwn: boolean } | null
   /**

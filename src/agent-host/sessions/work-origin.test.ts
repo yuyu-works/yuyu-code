@@ -1476,6 +1476,28 @@ describe('what a session sends out', () => {
         await h.ended('own')
       })
 
+      it('restores the origin at the start of a held turn while a user command still runs', async () => {
+        const on = { it: false }
+        const h = await setup([record('own')], {
+          plugins: pluginsOf(on, { rewrite: async () => refusal }),
+        })
+        await h.turn('own', () => h.tell('own', outside))
+        await h.turn(
+          'own',
+          () => h.say('own', 'user'),
+          () => h.effect('own', { kind: 'backgroundRunning', running: true, listed: true }),
+        )
+        on.it = true
+        await h.say('own', 'user', 'Thanks')
+        await vi.waitFor(async () => {
+          const { entries } = await h.sessions.snapshot('own')
+          expect(entries.some(({ kind }) => kind === 'notice')).toBe(true)
+        }, PATIENT)
+        on.it = false
+        await h.turn('own', () => h.say('own', 'user'))
+        expect(h.sessions.workOrigin('own')).toBe('owner')
+      })
+
       it('saves the previous origin at once when a plugin holds the message', async () => {
         const on = { it: false }
         const h = await setup([record('own')], {
@@ -1519,6 +1541,28 @@ describe('what a session sends out', () => {
         }, PATIENT)
         on.it = false
         expect(await goesOnAs(h)).toEqual(held)
+      })
+
+      it('keeps the user origin when a lost mode puts the message back in the queue', async () => {
+        const h = await setup([record('own')])
+        await h.turn('own', () => h.tell('own', outside))
+        const sessions = h.sessions as unknown as { modeLost(live: unknown, lost: unknown[]): void }
+        vi.spyOn(h.sessions.runningTurns, 'give').mockImplementationOnce(async (live) => {
+          sessions.modeLost(live, [
+            { type: 'select', option: 'Mode', wanted: 'Plan', actual: 'Default' },
+          ])
+        })
+        await h.say('own', 'user', 'My queued message')
+        await vi.waitFor(async () => {
+          const { session } = await h.sessions.snapshot('own')
+          expect(session.queuePaused).toBe(true)
+          expect(session.queue).toHaveLength(1)
+        }, PATIENT)
+        await h.turn('own', () => h.sessions.resumeQueue('own'))
+        expect(h.got.at(-1)!.text).toContain('My queued message')
+        expect(h.sessions.workOrigin('own')).toBe('owner')
+        await h.turn('own', () => h.say('own', 'own_report'))
+        expect(h.sessions.workOrigin('own')).toBe('report')
       })
 
       it('asks after the user stops the message before dispatch', async () => {
@@ -1582,6 +1626,35 @@ describe('what a session sends out', () => {
         expect(h.got).toHaveLength(1)
         await h.turn('own', () => h.tell('own', from('owner')))
         expect(h.sessions.workOrigin('own')).toBe('unattended')
+      })
+
+      it('trusts later reports only after retrying the same unsent user message', async () => {
+        const fresh = () => setup([record('own', { workOrigin: undefined, ownSince: undefined })])
+        const h = await fresh()
+        const sessions = h.sessions as unknown as { connect(): Promise<unknown> }
+        vi.spyOn(sessions, 'connect').mockRejectedValueOnce(new Error('Lost the connection'))
+        await h.say('own', 'user', 'My first message')
+        await vi.waitFor(() => expect(h.sessions.summary('own').status).toBe('failed'), PATIENT)
+        await h.turn('own', () => h.sessions.retry('own'))
+        expect(h.got[0]!.text).toContain('My first message')
+        await h.turn('own', () => h.say('own', 'own_report'))
+        expect(h.sessions.workOrigin('own')).toBe('report')
+
+        const later = await failBeforeSending('sending')
+        await later.turn('own', () => later.tell('own', from('owner')))
+        await later.sessions.retry('own')
+        expect(later.sessions.summary('own').status).toBe('ready')
+        await later.turn('own', () => later.say('own', 'own_report'))
+        expect(later.sessions.workOrigin('own')).toBe('unattended')
+
+        const peer = await fresh()
+        vi.spyOn(peer.sessions.runningTurns, 'give').mockRejectedValueOnce(new Error('Offline'))
+        await peer.tell('own', from('owner'), 'From a peer')
+        await vi.waitFor(() => expect(peer.sessions.summary('own').status).toBe('ready'), PATIENT)
+        await peer.turn('own', () => peer.sessions.retry('own'))
+        expect(peer.got[0]!.text).toContain('From a peer')
+        await peer.turn('own', () => peer.say('own', 'own_report'))
+        expect(peer.sessions.workOrigin('own')).toBe('unattended')
       })
 
       it("keeps the user's own origin on retry after a failure before dispatch", async () => {

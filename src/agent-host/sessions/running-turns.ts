@@ -2,7 +2,8 @@
 // the message of each its agent had not got. A message is on disk before it goes to the agent, and
 // noted again right before it goes, so after a restart it is sent as it is or never twice.
 
-import type { FromSession, QueuedPrompt, UserContent } from '@shared/thread'
+import type { FromSession, QueuedPrompt, ThreadEntry, UserContent } from '@shared/thread'
+import { isPluginRewritten } from '@shared/thread-plugins'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { JsonFile, SessionRecord, SessionsFile } from '../storage'
 import { queuedSource } from '../turn-origin'
@@ -49,6 +50,19 @@ function isResume(from: FromSession | undefined): boolean {
 function openingOf(live: Live, turn: Turn) {
   const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
   return entry?.kind === 'user' ? entry : undefined
+}
+
+/** A rewrite stays with the text even if the plugin is gone when the message goes out. */
+export function requeuedSource(
+  turn: Turn,
+  entry: ThreadEntry | undefined,
+): Pick<QueuedPrompt, 'source' | 'madeAt'> {
+  const source =
+    entry?.kind === 'user' && isPluginRewritten(entry.rewritten)
+      ? 'plugin'
+      : queuedSource(turn.source)
+  if (source === 'answer' && turn.madeAt !== undefined) return { source, madeAt: turn.madeAt }
+  return source ? { source } : {}
 }
 
 export class RunningTurns {
@@ -174,9 +188,7 @@ export class RunningTurns {
                 ...(entry.kettu ? { kettu: entry.kettu } : {}),
                 ...(entry.channel ? { channel: entry.channel } : {}),
                 ...(turn.interSession ? { interSessionKind: turn.interSession } : {}),
-                // It waits again, so what goes before it may be anyone's.
-                ...(turn.source ? { source: queuedSource(turn.source)! } : {}),
-                ...(turn.madeAt !== undefined ? { madeAt: turn.madeAt } : {}),
+                ...requeuedSource(turn, entry),
               },
               entryId: entry.id,
               ...(turn.handover === 'giving' ? { giving: true as const } : {}),

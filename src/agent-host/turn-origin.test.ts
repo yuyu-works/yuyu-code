@@ -167,6 +167,7 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'host.ts sessions.prompt',
     'host.ts sessions.queue',
     'host.ts sessions.switchAgent',
+    'sessions.ts openTurn',
     'sessions.ts queue',
   ],
   routine: ['sessions.ts createRun'],
@@ -222,6 +223,7 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'sessions.ts resumeInterrupted',
     'sessions.ts sendFromTool',
     'sessions.ts startFromTool',
+    'sessions/running-turns.ts requeuedSource',
   ],
   notice: [
     'bots/manager.ts handleWorkPermissionRequested',
@@ -264,6 +266,7 @@ const FILES = [
   'sessions.ts',
   'sessions/decision-cards.ts',
   'sessions/genui-cards.ts',
+  'sessions/running-turns.ts',
   'sessions/work-origins.ts',
 ]
 const FEEDS = [
