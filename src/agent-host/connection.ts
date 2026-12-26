@@ -834,7 +834,9 @@ export interface SessionOptions {
   workspace?: string
   /** Bot main conversation context block (role, memory, authorized targets, active work). */
   botContext?: string
-  /** Extra authorized directories outside `cwd` granted to this session. */
+  /** Canonical session directory when `cwd` uses a Windows mapped drive letter, for permission checks. */
+  canonicalCwd?: string
+  /** Canonical roots granted to the session, never their mapped launch aliases. */
   additionalDirectories?: readonly string[]
   /** Remote session ID carried by a Tier B imported session (for example ZCode `zcodeSid`). */
   importedRemoteSessionId?: string
