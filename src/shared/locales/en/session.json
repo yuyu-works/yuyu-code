@@ -1025,6 +1025,7 @@
       "out_of_credit": "Out of credit",
       "rate_limit": "Rate limited",
       "auth_required": "Sign-in required",
+      "subscription_stopped": "Subscription stopped",
       "context_overflow": "Context limit reached",
       "service_unavailable": "Service temporarily unavailable",
       "agent_stopped": "Agent stopped unexpectedly",

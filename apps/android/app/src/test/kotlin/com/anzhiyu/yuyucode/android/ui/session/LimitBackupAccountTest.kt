@@ -120,6 +120,11 @@ class LimitBackupAccountTest {
         assertNull(backup(account("a", used(100.0, resetsAt = null)) to offer))
         assertNull(backup(ready.copy(signIn = "required") to offer))
         assertNull(backup(ready.copy(credentialExpired = true) to offer))
+        // #1484: a subscription past its day still runs until the vendor refuses it.
+        val past = AgentStatus.Subscription(date = AgentStatus.Subscription.Day("2020-01-31", "user"))
+        val stopped = past.copy(stopped = AgentStatus.Subscription.Stopped(1_798_000_000_000.0))
+        assertEquals("claude-code~a", backup(ready.copy(subscription = past) to offer)?.agentId)
+        assertNull(backup(ready.copy(subscription = stopped) to offer))
         assertNull(backup(ready.copy(disabled = true) to offer))
         assertNull(backup(ready.copy(id = "claude-code") to offer))
         assertNull(backup(ready.copy(id = "codex") to offer))

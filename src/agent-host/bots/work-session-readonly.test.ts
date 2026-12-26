@@ -5,7 +5,7 @@
 // - BotTools exposure and validation for answer_work_request / escalate_work_request
 // - Shared BotWorkRequestEntry and isBotWorkSession helpers
 
-import { mkdir, realpath, symlink } from 'node:fs/promises'
+import { mkdir, readFile, realpath, symlink } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -261,6 +261,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     ) => void
     cancelStopReason?: StopReason
     superseded?: () => boolean
+    nativeFork?: boolean
     failInitialStart?: boolean
     narrowBackup?: boolean
     checkRemoteWorkRetry?: () => Promise<boolean>
@@ -312,6 +313,11 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       unregister: (acpId: string) => {
         targets.delete(acpId)
       },
+      forkSession: async () => ({
+        sessionId: 'native-copy',
+        config: makeClaudeConfig(),
+        commands: [],
+      }),
       newSession: async () => {
         const sessionId = `acp-${acpSeq++}`
         const config = makeClaudeConfig()
@@ -368,7 +374,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         capabilities: {
           loadSession: true,
           closeSession: true,
-          forkSession: false,
+          forkSession: !!options?.nativeFork,
           prompt: { image: false, audio: false, embeddedContext: false },
         },
       },
@@ -622,6 +628,41 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(h.sessions.summary(workId).bot?.botId).toBe(bot.id)
     expect(() => h.sessions.assertUserWritable(copied.id)).not.toThrow()
   })
+
+  it.each([false, true])(
+    'clears the work scope on copy and detach (native fork: %s)',
+    async (nativeFork) => {
+      const h = createSessionHarness({ nativeFork })
+      await h.sessions.load()
+      const { sessionId } = await h.sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Review the project',
+        title: 'Review',
+        level: 'read',
+        bot: { botId: makeBot().id, role: 'work', sourceKind: 'main' },
+      })
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+      h.finishPrompt()
+      await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+      const saved = async () => {
+        await h.sessions.flush()
+        const text = await readFile(sessionsFile(tmpDir, () => {}).file, 'utf8')
+        return (JSON.parse(text) as { sessions: { id: string; botWorkScope?: unknown }[] }).sessions
+      }
+      const copy = await h.sessions.copyBotWorkSession(sessionId)
+      expect(copy.acpSessionId === 'native-copy').toBe(nativeFork)
+      expect((await saved()).find((r) => r.id === sessionId)?.botWorkScope).toBeDefined()
+      expect(h.sessions.detachSession(sessionId)).toBe(true)
+      const records = await saved()
+      for (const id of [copy.id, sessionId]) {
+        const record = records.find((r) => r.id === id)
+        expect(record).toMatchObject({ origin: 'user' })
+        expect.soft(record).not.toHaveProperty('botWorkScope')
+      }
+    },
+  )
 
   it('allows project-side archive and unarchive of finished bot_work while blocking archive of running bot_work (#4449)', async () => {
     const h = createSessionHarness()
