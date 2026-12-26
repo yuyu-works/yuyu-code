@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
@@ -162,7 +163,7 @@ internal fun HomeMarkTile(
                                 fallbackIcon = YuyuIcon.Message, useTwoToneFolder = false,
                             )
                         } else if (channel.equals("tg", true) || channel.startsWith("tele", true)) {
-                            YuyuIconView(YuyuIcon.Send, size = 12.dp, tint = Color.White)
+                            TelegramPlane()
                         } else {
                             val first = channel.substring(0, channel.offsetByCodePoints(0, 1))
                             Text(first.uppercase(), fontSize = 11.sp, color = Color.White, maxLines = 1)
@@ -173,6 +174,27 @@ internal fun HomeMarkTile(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TelegramPlane() {
+    Canvas(Modifier.size(12.dp)) {
+        val unit = size.minDimension / 12f
+        val plane = Path().apply {
+            moveTo(0.6f * unit, 5.5f * unit)
+            lineTo(11.5f * unit, 1.1f * unit)
+            lineTo(9.5f * unit, 11f * unit)
+            lineTo(5.3f * unit, 7.8f * unit)
+            lineTo(9.4f * unit, 3.3f * unit)
+            lineTo(3.8f * unit, 6.6f * unit)
+            close()
+            moveTo(4.2f * unit, 7.1f * unit)
+            lineTo(4.7f * unit, 10.1f * unit)
+            lineTo(6.1f * unit, 8.9f * unit)
+            close()
+        }
+        drawPath(plane, Color.White)
     }
 }
 
