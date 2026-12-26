@@ -155,7 +155,7 @@ const sampleMoveBundle: BotMoveBundle = {
 }
 
 describe('Daemon Hosts.runBotRemoteCall', () => {
-  it('routes all 18 remote Bot calls and preserves the requester', async () => {
+  it('routes all remote Bot calls and preserves the requester', async () => {
     const hosts = makeDaemonHosts(async () => 'daemon-access-token')
     const internal = hosts as unknown as HostsTestView
     const socketPath = await internal.hostPool.start()
@@ -217,6 +217,9 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             id: msg.id,
             result: { id: 'work-remote-created', branch: 'bot/patch' },
           })
+          return
+        case 'bots.list':
+          remote.send({ type: 'response', id: msg.id, result: { requests: [] } })
           return
         case 'bots.checkFolder':
           remote.send({
@@ -405,6 +408,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         botId: 'bot-1',
         requestId: 'req-1',
       },
+      count_bot_requests: { kind: 'count_bot_requests', hostId: HOST_ONLINE },
       move_bot: {
         kind: 'move_bot',
         hostId: HOST_ONLINE,
@@ -420,7 +424,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(20)
+    expect(kinds).toHaveLength(21)
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])

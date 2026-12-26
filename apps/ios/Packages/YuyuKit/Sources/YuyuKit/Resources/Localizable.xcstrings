@@ -229,10 +229,16 @@
     },
     "Routines paused": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routines on hold"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "定时任务已暂停"
+            "value": "定时任务先停着"
           }
         }
       }
@@ -359,10 +365,16 @@
     },
     "Routines paused near a plan limit": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routines on hold near a plan limit"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "定时任务因接近套餐上限已暂停"
+            "value": "套餐额度快用完了，定时任务先停着"
           }
         }
       }

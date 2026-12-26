@@ -376,5 +376,8 @@ private final class RecordingChannel: HostChannel {
     #expect(try await off.cloudEnabled() == false)
     #expect(try await on.cloudEnabled())
     #expect(try await older.cloudEnabled())
+    let host = HostClient(channel: RecordingChannel(["settings.get": ["agentOrder": ["codex~work", "codex"]]]))
+    #expect(try await host.cloudAndAgentOrder().agentOrder == ["codex~work", "codex"])
+    #expect(try await older.cloudAndAgentOrder().agentOrder.isEmpty)
   }
 }

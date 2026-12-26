@@ -40,7 +40,7 @@ func runNode(logf func(string, ...any)) error {
 	updates.Off = !cfg.AutoUpdate
 	n, err := node.New(node.Options{
 		Account: cfg.Node, Dir: cfg.DataDir, Listen: cfg.Listen, Port: cfg.NodePort, Version: version, Logf: logf,
-		STUNListen: cfg.STUNListen, Updates: updates, MemoryLimit: memoryLimit,
+		STUNListen: cfg.STUNListen, RDUDP: cfg.RDUDP, Updates: updates, MemoryLimit: memoryLimit,
 		Relay: relay.Options{
 			ConnectionsPerMinute:     cfg.ConnectionsPerMinute,
 			DevicesPerMinute:         cfg.DevicesPerMinute,

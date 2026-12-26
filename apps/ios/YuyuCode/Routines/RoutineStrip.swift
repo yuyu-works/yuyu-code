@@ -161,7 +161,7 @@ struct RoutineCard: View {
 
   private func when(_ now: Date) -> Text {
     if routine.state == .done { return Text("Done") }
-    if off { return Text("Off") }
+    if off { return Text("Off (routine)", tableName: "Yuyu") }
     guard let at = routine.nextRunAt else { return Text(verbatim: "") }
     return Text(verbatim: "\(RoutineFormat.soon(at, now: now)) · \(RoutineFormat.away(at, now: now))")
   }

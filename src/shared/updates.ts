@@ -351,6 +351,7 @@ export interface UpdateStatus {
   offSystemVolume?: true // readOnly is for a volume other than the system's
   current: string // the running version
   updatedFrom: string | null // set for the first launch after an update
+  missedUpdate?: string // restart requested this version but the previous copy opened again
   dismissed: string | null // the version whose notice was dismissed
   /** The version the user skipped on this computer, null for none; absent only from older hosts. */
   skipped?: string | null
@@ -396,6 +397,11 @@ export function isUpdateSkipped(
 /** Whether nothing should remind of `version`: its notice was dismissed, or it was skipped. */
 export function isUpdateSilenced(status: UpdateStatus, version: string): boolean {
   return status.dismissed === version || isUpdateSkipped(status, version)
+}
+
+/** Only an actionable notice for the same release can describe a missed restart. */
+export function isMissedUpdate({ state, missedUpdate }: UpdateStatus): boolean {
+  return (state.kind === 'ready' || state.kind === 'available') && state.version === missedUpdate
 }
 
 /** The version found or downloaded, when it is the one the user skipped. */

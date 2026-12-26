@@ -30,7 +30,7 @@ data class RdRelayBinding(
     )
 }
 
-/** Owned by a single authenticated connection, including while its data lane is live. */
+/** Bound to the authenticated connection until the opened desktop moves into the resumable session. */
 internal class RdPreparation(val binding: RdRelayBinding, val lost: () -> Unit) {
     data class Reply(val reason: String?)
     val reply = CompletableDeferred<Reply>()
