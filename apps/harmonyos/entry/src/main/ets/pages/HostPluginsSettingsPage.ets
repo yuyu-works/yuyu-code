@@ -42,6 +42,7 @@ import {
   yuyuPluginAllowsHeading,
   yuyuPluginAllowsUnknown,
   yuyuPluginHighRisk,
+  yuyuPluginNotInstalled,
   yuyuPluginUpdateOnComputer,
   yuyuPluginNativeHeading,
   yuyuPluginNativeNote,
@@ -52,6 +53,7 @@ export struct HostPluginsSettingsPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
+  @Prop pluginId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -68,6 +70,7 @@ export struct HostPluginsSettingsPage {
   private loadSeq: number = 0;
 
   aboutToAppear(): void {
+    this.expandedPluginId = this.pluginId;
     void this.load();
   }
 
@@ -76,7 +79,7 @@ export struct HostPluginsSettingsPage {
     this.loading = true;
     this.loadFailure = null;
     try {
-      await this.store.refreshHostPlugins(this.hostId);
+      await this.store.refreshHostPlugins(this.hostId, this.pluginId.length > 0);
     } catch (err) {
       if (seq === this.loadSeq) {
         this.loadFailure = classifyHostLoadFailure(err);
@@ -91,7 +94,8 @@ export struct HostPluginsSettingsPage {
   private plugins(): InstalledYuyuPlugin[] {
     const _rev = this.store.hostAdminRevision;
     void _rev;
-    return this.store.hostPluginsByHost[this.hostId] ?? [];
+    const plugins = this.store.hostPluginsByHost[this.hostId] ?? [];
+    return this.pluginId ? plugins.filter((plugin: InstalledYuyuPlugin): boolean => plugin.id === this.pluginId) : plugins;
   }
 
   /** The plugin as the computer has it now; a row keeps the one it was made with. */
@@ -278,7 +282,7 @@ export struct HostPluginsSettingsPage {
 
       Scroll() {
         Column({ space: 14 }) {
-          if (this.loadFailure?.kind !== 'older') {
+          if (!this.pluginId && this.loadFailure?.kind !== 'older') {
             Button(this.checking ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).pluginsCheckUpdates)
               .width('100%').height(40)
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
@@ -332,7 +336,8 @@ export struct HostPluginsSettingsPage {
             }.padding({ top: 32 }).justifyContent(FlexAlign.Center).width('100%');
           } else if (this.plugins().length === 0) {
             if (this.loadFailure === null) {
-              Text(hostAdminStrings(this.strings.language).pluginsEmpty)
+              Text(this.pluginId ? yuyuPluginNotInstalled(this.strings.language) :
+                hostAdminStrings(this.strings.language).pluginsEmpty)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .padding({ top: 24 })

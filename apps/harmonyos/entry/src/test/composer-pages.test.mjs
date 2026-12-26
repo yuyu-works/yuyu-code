@@ -92,7 +92,7 @@ test('both slash popups fill the selected qualified invocation without sending',
     'h2/s': { sessionId: 'h2/s', agentId: 'pi', commands: [{ name: 'run-b', description: '' }] } };
   store.activeThread = store.threads['h1/s'];
   store.activeSessionId = 'h1/s';
-  store.commandsByHost = { h1: [{ name: 'run', qualifier: 'kit', pluginId: 'one', description: '' }] };
+  store.commandsByHost = { h1: [{ name: 'run', qualifier: 'kit', pluginId: 'one', inputHint: '<target>', description: '' }] };
   const next = Object.assign(pageWithMethods('NewSessionPage', ['availableSlashCommands', 'lang']),
     { strings, store, hostId: 'h1', agentId: 'pi' });
   const { ComposerBar } = load('components/ComposerBar.ets', parts);
@@ -107,9 +107,26 @@ test('both slash popups fill the selected qualified invocation without sending',
     });
     bar.build = bar.SlashPopup;
     assert.deepEqual(bar.matchingSlashCommands().map(c => c.name), ['run', 'kit:run']);
-    controls(bar).find(row => row.label.includes('/kit:run')).press();
+    const row = controls(bar).find(row => row.label.includes('/kit:run'));
+    assert.ok(row.label.includes('<target>'));
+    row.press();
     assert.equal(filled, '/kit:run ');
+    bar.commands = bar.commands.map(command => ({ ...command, inputHint: '<branch>' }));
+    assert.ok(controls(bar).find(row => row.label.includes('/kit:run')).label.includes('<branch>'));
   }
+});
+
+test('the commands card displays the argument hint separately from the invocation', () => {
+  const { ComposerMenuLayer } = load('components/NewSessionComposer.ets', parts);
+  const command = { name: 'ship', description: 'Publish a build', inputHint: '<version>' };
+  let picked;
+  const menu = Object.assign(new ComposerMenuLayer.struct(), {
+    palette: {}, onPickCommand: c => { picked = c; }, build() { this.CommandRow(command); },
+  });
+  const row = controls(menu).find(row => row.label.includes('/ship'));
+  assert.ok(row.label.includes('<version>'));
+  row.press();
+  assert.equal(picked.name, 'ship');
 });
 
 test('history selection keeps attachments and the original until edited, with no send', async () => {

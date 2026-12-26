@@ -723,6 +723,17 @@ struct Index {
     this.phoneWorkbenchOpen = true;
   }
 
+  private openWorkbenchPlugins(pluginId?: string): void {
+    const hostId = this.activeSessionHostId();
+    if (hostId.length === 0 || pluginId === '') return;
+    this.phoneWorkbenchOpen = false;
+    if (pluginId === undefined) {
+      this.openMarketplace('discover', 'plugin', hostId);
+    } else {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'host_plugins', hostId, pluginId });
+    }
+  }
+
   private isSwarmPanelOpen(): boolean {
     if (this.isSplitLayout()) {
       return this.workbenchOpen && this.workbenchTarget?.kind === 'swarm';
@@ -3272,6 +3283,7 @@ struct Index {
     } else if (route.kind === 'host_plugins') {
       HostPluginsSettingsPage({
         store: this.store,
+        pluginId: route.pluginId ?? '',
         hostId: route.hostId ?? '',
         palette: this.palette(),
         isDark: this.isDark(),
@@ -3933,18 +3945,8 @@ struct Index {
                   this.phoneWorkbenchOpen = false;
                   this.handoffToActiveComposer(prompt);
                 },
-                onOpenPluginSettings: (_pluginId: string): void => {
-                  this.phoneWorkbenchOpen = false;
-                  const hId = this.activeSessionHostId();
-                  if (hId.length > 0) this.openHostManage(hId, 'plugins');
-                },
-                onOpenMarketplace: (): void => {
-                  this.phoneWorkbenchOpen = false;
-                  const hId = this.activeSessionHostId();
-                  if (hId.length > 0) {
-                    this.pushRoute({ id: this.nextRouteId(), kind: 'market', hostId: hId });
-                  }
-                },
+                onOpenPluginSettings: (pluginId: string): void => this.openWorkbenchPlugins(pluginId),
+                onOpenMarketplace: (): void => this.openWorkbenchPlugins(),
               });
             }
             .width('100%')
@@ -4934,16 +4936,8 @@ struct Index {
         onSessionAction: (action: WorkbenchSessionAction): void => this.triggerSessionAction(action),
         onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
         onHandoffToComposer: (prompt: string): void => this.handoffToActiveComposer(prompt),
-        onOpenPluginSettings: (_pluginId: string): void => {
-          const hId = this.activeSessionHostId();
-          if (hId.length > 0) this.openHostManage(hId, 'plugins');
-        },
-        onOpenMarketplace: (): void => {
-          const hId = this.activeSessionHostId();
-          if (hId.length > 0) {
-            this.pushRoute({ id: this.nextRouteId(), kind: 'market', hostId: hId });
-          }
-        },
+        onOpenPluginSettings: (pluginId: string): void => this.openWorkbenchPlugins(pluginId),
+        onOpenMarketplace: (): void => this.openWorkbenchPlugins(),
       });
     } else if (this.workbenchContextKind() === 'bot') {
       TabletWorkbenchColumn({
