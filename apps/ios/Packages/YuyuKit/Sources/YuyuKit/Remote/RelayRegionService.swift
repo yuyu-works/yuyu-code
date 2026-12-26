@@ -2003,7 +2003,8 @@ public actor RelayRegionService {
         }
       }
     }
-    return selected.isEmpty ? nil : RelayRegions.preferMessage(selected, list: signed)
+    guard !selected.isEmpty else { return nil }
+    return RelayRegions.preferMessage(selected, list: signed)
   }
 
   /// What this device tells a host that reads it, `relay.prefer-sponsor`: its fastest sponsor nodes
@@ -2021,7 +2022,8 @@ public actor RelayRegionService {
       legs = RelayRegions.legs(
         list, isTimed: { times[$0.origin] != nil }, deviceRtt: { times[$0.origin]?.rtt }, isCoolingDown: cooling)
     }
-    return selected.isEmpty ? nil : RelayRegions.preferMessage(selected, list: signed, sponsors: true, legs: legs)
+    guard !selected.isEmpty else { return nil }
+    return RelayRegions.preferMessage(selected, list: signed, sponsors: true, legs: legs)
   }
 
   /// Records an unexpected connection drop or dial/probe failure on `origin`, activating the
