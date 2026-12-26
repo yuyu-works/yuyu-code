@@ -141,6 +141,18 @@ for (const remove of ['clear', 'uninstall']) {
   });
 }
 
+test('switching roles keeps an applicable manual effort off the preparation', async () => {
+  const { app, page } = roleStart();
+  page.chooseRole({ ...user, suggests: { model: 'b', effort: 'high' } });
+  await page.pick('depth', 'medium');
+  page.chooseRole({ ...user, ref: 'another', suggests: { model: 'a', effort: 'low' } });
+  assert.deepEqual(page.effectiveConfig().map(o => o.value), ['a', 'medium']);
+  await page.start();
+  assert.equal(app.calls[0].method, 'sessions.create');
+  assert.equal(app.calls[0].params.role, 'another');
+  assert.deepEqual(app.calls[0].params.options, { engine: 'a', depth: 'medium' });
+});
+
 test('an effort only the role model takes never goes to the prepared model', async () => {
   for (const keep of [true, false]) {
     const { app, page } = roleStart(['low']);

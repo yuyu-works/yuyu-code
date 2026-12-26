@@ -100,6 +100,7 @@ class NewSessionPreparedSessionControllerTest {
 
         val prepareCalls = mutableListOf<PrepareCall>()
         val setOptionCalls = mutableListOf<SetOptionCall>()
+        val createCalls = mutableListOf<JsonObject>()
         val setProviderCalls = mutableListOf<Pair<String, String?>>()
         val discardCalls = mutableListOf<String>()
 
@@ -143,6 +144,10 @@ class NewSessionPreparedSessionControllerTest {
                 prepareCalls += call
                 val summary = onPrepare(call, prepareCalls.size)
                 YuyuJson.encodeToJsonElement(summary)
+            }
+            "sessions.create" -> {
+                createCalls += params
+                YuyuJson.encodeToJsonElement(preparedSummary("warm", "sonnet").copy(prepared = null))
             }
             "sessions.setConfigOption" -> {
                 val call = SetOptionCall(
@@ -239,6 +244,12 @@ class NewSessionPreparedSessionControllerTest {
                 assertEquals(if (compatible) medium else ConfigValue.Text("low"), start.options["depth"])
                 val expected = if (compatible) listOf(SetOptionCall("warm", "depth", "medium")) else emptyList()
                 assertEquals(expected, channel.setOptionCalls)
+                host.client.createSession("claude-code", "/work/repo", start.options, null, start.preparedId)
+                val sent = channel.createCalls.single()
+                assertEquals("warm", sent["preparedId"]?.jsonPrimitive?.content)
+                assertTrue("role" !in sent && "requestId" !in sent)
+                val depth = sent["options"]?.jsonObject?.get("depth")?.jsonPrimitive?.content
+                assertEquals(if (compatible) "medium" else "low", depth)
             }
         }
     }
