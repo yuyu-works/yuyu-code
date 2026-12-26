@@ -354,7 +354,7 @@ struct RoutineChangeDock: View {
     case .name:
       return routine.name
     case .enabled:
-      return routine.enabled ? String(localized: "On") : String(localized: "Off")
+      return routine.enabled ? String(localized: "On") : String(localized: "Off (routine)", table: "Yuyu")
     case .schedule:
       return RoutineFormat.words(routine.schedule)
     case .project:
