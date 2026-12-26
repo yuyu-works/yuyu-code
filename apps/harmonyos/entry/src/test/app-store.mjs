@@ -64,7 +64,7 @@ export function openApp(disk = new Map(), system = {}) {
     },
     fullAccessVerifyPrompt, yuyuSecurityText,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
-    securityLock: { confirmRoutineFullAccess: async () => true },
+    securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },
     ...system,
   };
   const store = new Function(...Object.keys(deps), `${SOURCE}\nreturn new AppStore();`)(...Object.values(deps));

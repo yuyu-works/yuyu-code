@@ -65,7 +65,7 @@ import {
   offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
   ConfigChoice,
-  isBotFullAccessMode,
+  picksFullAccess,
   PermissionRequest,
   SessionProviderView,
   appendLiveLoad,
@@ -91,6 +91,7 @@ import {
   BotDispatchParams,
   BotDraft,
   BotExportResult,
+  botGrantIsFullAccess,
   BotGrantLabelStore,
   BotGrantLevel,
   BotHandoffView,
@@ -5794,6 +5795,18 @@ export class AppStore implements BotGrantLabelStore {
     return res.botArchivedCount ?? 0;
   }
 
+  private botApproval(sessionId: string, entryId: string): ThreadEntry | PendingBotAsk | undefined {
+    const thread = this.getThread(sessionId).entries.find((item: ThreadEntry): boolean => item.id === entryId);
+    if (thread !== undefined) return thread;
+    const ask = this.botPendingAsks[sessionId];
+    if (ask?.requestId === entryId) return ask;
+    for (const request of this.pendingAsksBySession[sessionId]?.requests ?? []) {
+      const entry = request.asks?.entry ?? request.entry;
+      if (entry?.id === entryId) return entry;
+    }
+    return undefined;
+  }
+
   async answerBotChange(
     fullSessionId: string,
     entryId: string,
@@ -5801,9 +5814,21 @@ export class AppStore implements BotGrantLabelStore {
     keepSessions?: boolean,
     createdBotId?: string,
     shown?: string[],
+    check?: AnswerCheck,
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
+    const entry = this.botApproval(fullSessionId, entryId)?.botChange;
+    if (decision === 'confirm' && createdBotId === undefined && entry?.action !== 'delete' &&
+      (entry === undefined || entry.bot.grants?.some(botGrantIsFullAccess))) {
+      const before = JSON.stringify(entry);
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage())) ||
+        this.target(fullSessionId)?.client !== target.client || entry?.outcome !== undefined ||
+        JSON.stringify(this.botApproval(fullSessionId, entryId)?.botChange) !== before) {
+        throw new Error(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
+      }
+    }
+    check?.(entryId);
     await target.client.call(
       target.client.wire.answerBotChange(target.id, entryId, decision, keepSessions, createdBotId, shown),
     );
@@ -5818,9 +5843,20 @@ export class AppStore implements BotGrantLabelStore {
     level?: BotGrantLevel,
     registerProject?: boolean,
     shown?: string[],
+    check?: AnswerCheck,
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
+    const entry = this.botApproval(fullSessionId, entryId)?.botTargetAccess;
+    if (decision !== 'decline' && (level ?? entry?.level) === 'full') {
+      const before = JSON.stringify(entry);
+      if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage())) ||
+        this.target(fullSessionId)?.client !== target.client || entry?.outcome !== undefined ||
+        JSON.stringify(this.botApproval(fullSessionId, entryId)?.botTargetAccess) !== before) {
+        throw new Error(yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired);
+      }
+    }
+    check?.(entryId);
     await target.client.call(
       target.client.wire.answerBotTargetAccess(
         target.id,
@@ -6711,12 +6747,13 @@ export class AppStore implements BotGrantLabelStore {
       await this.resolvePermission(targetFullSessionId, ask.requestId, optionId, undefined, check);
       this.clearPendingBotAsk(ask.fullSessionId);
     } else if (ask.kind === 'bot_change') {
-      await sendAnswer(ask.requestId, check, (): Promise<void> => this.answerBotChange(
+      await this.answerBotChange(
         ask.fullSessionId,
         ask.requestId,
         approve ? 'confirm' : 'decline',
         ask.botChange?.bot.keepSessions,
-      ));
+        undefined, undefined, check,
+      );
       this.clearPendingBotAsk(ask.fullSessionId);
     } else if (ask.kind === 'bot_target_access' && ask.botTargetAccess !== undefined) {
       const ta = ask.botTargetAccess;
@@ -6730,7 +6767,7 @@ export class AppStore implements BotGrantLabelStore {
       const mode: BotHostProjectMode | undefined = approve
         ? (paths !== undefined ? 'selected_projects' : 'all_projects')
         : undefined;
-      await sendAnswer(ask.requestId, check, (): Promise<void> => this.answerBotTargetAccess(
+      await this.answerBotTargetAccess(
         ask.fullSessionId,
         ask.requestId,
         decision,
@@ -6738,7 +6775,8 @@ export class AppStore implements BotGrantLabelStore {
         paths,
         approve ? (ta.level ?? 'read') : undefined,
         approve && registerOnly ? true : undefined,
-      ));
+        undefined, check,
+      );
       this.clearPendingBotAsk(ask.fullSessionId);
     }
   }
@@ -8731,16 +8769,13 @@ export class AppStore implements BotGrantLabelStore {
       option.pending.wait !== 'restarting' && value === option.value;
     if (option === undefined || (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
     if (matchesPendingConfig(option, value)) return;
-    if (option.category === 'mode' && typeof value === 'string' && (value !== option.value || cancellingPending)) {
-      const choice = option.choices.find((item: ConfigChoice): boolean => item.value === value);
-      if (isBotFullAccessMode(value) || isBotFullAccessMode(choice?.name ?? '')) {
-        const client = this.target(id)?.client;
-        if (client === undefined || !this.isLive(id) || this.activeSessionId !== id) return;
-        const allowed = await securityLock.confirmRoutineFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()));
-        if (!allowed || this.activeSessionId !== id || this.target(id)?.client !== client ||
-          this.getThread(id).config?.find((item: SessionConfig): boolean => item.id === optionId) !== option ||
-          (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
-      }
+    if (picksFullAccess(option, value)) {
+      const client = this.target(id)?.client;
+      if (client === undefined || !this.isLive(id) || this.activeSessionId !== id) return;
+      const allowed = await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()));
+      if (!allowed || this.activeSessionId !== id || this.target(id)?.client !== client ||
+        this.getThread(id).config?.find((item: SessionConfig): boolean => item.id === optionId) !== option ||
+        (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
     }
     const target = this.target(id);
     if (target === undefined || !this.isLive(id)) return;

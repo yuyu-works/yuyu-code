@@ -277,6 +277,10 @@ class SecurityLockStore {
     return result;
   }
 
+  async mayChooseFullAccess(promptTitle: string): Promise<boolean> {
+    return !this.confirmFullAccess || (await this.verifySensitiveAction(promptTitle)) === 'success';
+  }
+
   async confirmRoutineFullAccess(promptTitle: string): Promise<boolean> {
     if (!this.config.enabled && !this.confirmFullAccess) return true;
     return (await this.verifySensitiveAction(promptTitle)) === 'success';

@@ -7,7 +7,7 @@
 
 import { wordedText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
-import type { ConfigChoice, PermissionRequest, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
+import type { ConfigChoice, PermissionRequest, SessionConfig, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
 import type { BotLimits } from './BotLimits';
@@ -545,6 +545,14 @@ export function isBotFullAccessMode(mode: string): boolean {
     lower.includes('yolo') ||
     lower.includes('danger')
   );
+}
+
+/** Only an explicit change to a Full access mode needs the mode picker check. */
+export function picksFullAccess(option: SessionConfig | undefined, value: string | boolean,
+  current: string | boolean | undefined = option?.value): boolean {
+  if (option?.category !== 'mode' || typeof value !== 'string' || value === current) return false;
+  const choice = option.choices.find((item: ConfigChoice): boolean => item.value === value);
+  return isBotFullAccessMode(value) || isBotFullAccessMode(choice?.name ?? '');
 }
 
 export function isBotPermissionModeAllowed(

@@ -596,11 +596,15 @@ test('verification settings default off and Full access still honors app lock', 
   h.emitAuthResult(USER_AUTH_CANCELED);
   assert.equal(await disable, 'canceled');
   assert.equal(h.store.snapshot().confirmFullAccess, true);
+  const mode = h.store.mayChooseFullAccess('Mode');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await mode, false);
   const pick = h.store.confirmRoutineFullAccess('Grant');
   h.emitAuthResult(USER_AUTH_CANCELED);
   assert.equal(await pick, false);
   const locked = createSecurityLockHarness();
   await unlockFreshStore(locked);
+  assert.equal(await locked.store.mayChooseFullAccess('Mode'), true);
   const existing = locked.store.confirmRoutineFullAccess('Grant');
   locked.emitAuthResult(USER_AUTH_CANCELED);
   assert.equal(await existing, false);

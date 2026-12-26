@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { cancelPendingConfigValue, modeMenuPickAction } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { setImmediate } from 'node:timers/promises';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import {
   cancelModeSwitchText,
@@ -9,6 +12,8 @@ import {
   modePendingShortHintText,
 } from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
+
+const { cancelPendingConfigValue, modeMenuPickAction } = kit;
 
 function wireModeOption(value = 'default', pending = undefined) {
   const option = {
@@ -503,7 +508,10 @@ test('HarmonyOS mode menu dismisses pending choice without sending and ComposerB
 test('verify before sending Full access and discard a result for a different session', async () => {
   const prompts = [];
   const app = openApp(new Map(), {
-    securityLock: { confirmRoutineFullAccess: () => new Promise((resolve) => prompts.push(resolve)) },
+    securityLock: {
+      mayChooseFullAccess: () => new Promise((resolve) => prompts.push(resolve)),
+      confirmRoutineFullAccess: async () => false,
+    },
   });
   const { store } = app;
   const id = 'h1/s';
@@ -573,4 +581,169 @@ test('sensitive approvals verify every Allow, leave Deny alone and stop on cance
   await store.resolvePermission('h1/task', 'work', 'two');
   assert.equal(verifies, 3);
   assert.equal(app.calls.at(-1).params.optionId, 'two');
+});
+
+const full = 'dangerously-skip-permissions';
+const folder = { kind: 'folder', hostId: 'h1', path: '/data', level: 'full' };
+
+function gate() {
+  const lock = {
+    enabled: true, verified: false, prompts: 0,
+    async mayChooseFullAccess() {
+      if (!this.enabled) return true;
+      this.prompts++;
+      return this.verified;
+    },
+    confirmRoutineFullAccess: async () => false,
+  };
+  return lock;
+}
+
+function modePage(name, lock, props = {}, parts = {}) {
+  const deps = {
+    ...kit, fullAccessVerifyPrompt, securityLock: lock, scaledFont: (size) => size,
+    sessionStrings: () => ({}), botV2Strings: () => ({}), grantLevelShort: (level) => level,
+    ...parts,
+  };
+  const Page = load('pages/' + name + '.ets', deps)[name];
+  return Object.assign(new Page.struct(), {
+    strings: { language: 'en' }, palette: {}, hostId: 'h1', visible: true, botId: 'bot',
+    lang: () => 'en', ...props,
+  });
+}
+
+for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
+  test(name + ' only stores an explicit Full access pick after verification', async () => {
+    const lock = gate();
+    const sent = [];
+    const mode = wireModeOption();
+    const config = () => [mode];
+    const store = {
+      setPreparedConfig: (...args) => sent.push(args), providersForHost: () => [],
+      hostAgentsByHost: {}, projectFor: () => undefined,
+    };
+    let pick;
+    const page = modePage(name, lock, {
+      store, parentId: 'h1/s', preparedId: 'draft', isOutsideGroupCapped: () => false,
+      agentId: name === 'NewSubSessionPage' ? () => 'codex' : 'codex',
+      hostId: name === 'NewSubSessionPage' ? () => 'h1' : 'h1',
+      effectiveConfig: config, currentPreparedConfig: config, config, modeConfig: () => mode,
+      isModeChoiceLocked: () => false, keepFirstOptions: () => sent.push(page.pickedMode),
+      effectiveAgentId: () => 'codex', children: () => [], parent: () => undefined, host: () => undefined,
+      canAttach: () => false, canStart: () => false, effectiveProvider: () => null, activeProviderName: () => '',
+      activeProviderModelName: () => '', isOfficialDisabled: () => false, boundProviders: () => [],
+    }, { ComposerMenuLayer: (props) => { pick = props.onPick; } });
+    if (name === 'NewSubSessionPage') {
+      controls(page);
+    } else if (name === 'BotChatPage') {
+      page.build = page.FirstModeMenu;
+      pick = (_, value) => controls(page).find((item) =>
+        item.label.includes(mode.choices.find((c) => c.value === value).name)).press();
+    } else {
+      pick = (id, value) => page.pick(id, value);
+    }
+    const selected = () => name === 'BotChatPage' ? page.pickedMode : page.picks.get('mode') ?? '';
+    const choose = async (value) => { pick('mode', value); await setImmediate(); };
+    await choose(full);
+    assert.equal(selected(), '');
+    assert.deepEqual(sent, []);
+    assert.equal(lock.prompts, 1);
+    mode.value = full;
+    await choose(full);
+    await choose('auto');
+    assert.equal(lock.prompts, 1);
+    assert.equal(selected(), 'auto');
+    mode.value = 'auto';
+    lock.enabled = false;
+    await choose(full);
+    assert.equal(selected(), full);
+    assert.equal(lock.prompts, 1);
+  });
+}
+
+for (const kind of ['resource level', 'default chat level', 'added resource']) {
+  test('Bot settings verify a new Full access ' + kind + ' before updating', async () => {
+    const lock = gate();
+    const sent = [];
+    const bot = { id: 'bot', chatLevel: 'read', grants: [{ ...folder, level: 'read' }] };
+    const page = modePage('BotSettingsPage', lock, {
+      store: {
+        isHostConnected: () => true, botById: () => bot, agentNameForHost: () => '',
+        updateBot: async (...args) => sent.push(args),
+      },
+      SectionHeading() {}, AgentMenu() {}, modelChoices: () => [], effortChoices: () => [],
+      getUIContext: () => ({ showAlertDialog: (dialog) => dialog.secondaryButton.action() }),
+    });
+    page.build = page.ModelSection;
+    async function pick() {
+      if (kind === 'resource level') page.updateGrantLevel(bot, bot.grants[0], 'full');
+      if (kind === 'added resource') page.addGrants(bot, [{ ...folder, path: '/other' }]);
+      if (kind === 'default chat level') controls(page).find((item) => item.label === 'full').press();
+      await setImmediate();
+    }
+    await pick();
+    assert.equal(sent.length, 0);
+    assert.equal(lock.prompts, 1);
+    lock.enabled = false;
+    await pick();
+    assert.equal(sent.length, 1);
+    assert.equal(lock.prompts, 1);
+  });
+}
+
+for (const kind of ['target', 'create', 'update']) {
+  test('Bot approval verifies Full access for ' + kind + ' and keeps a canceled request pending', async () => {
+    const lock = gate();
+    const { store, calls } = openApp(new Map(), { securityLock: lock });
+    const id = 'h1/s';
+    const entry = kind === 'target'
+      ? { id: 'e', kind: 'bot_target_access', botTargetAccess: { id: 'e', level: 'full' } }
+      : { id: 'e', kind: 'bot_change', botChange: { id: 'e', action: kind, bot: { grants: [folder] } } };
+    store.installThread(id, { sessionId: id, status: 'ready', entries: [entry] });
+    const approve = (level) => kind === 'target'
+      ? store.answerBotTargetAccess(id, 'e', 'allow_once', 'all_projects', [], level)
+      : store.answerBotChange(id, 'e', 'confirm');
+    await assert.rejects(approve('full'));
+    assert.equal(calls.length, 0);
+    assert.equal(lock.prompts, 1);
+    if (kind === 'target') {
+      await approve('read');
+      await assert.rejects(approve(undefined));
+      assert.equal(lock.prompts, 2);
+    } else {
+      await store.answerBotChange(id, 'e', 'decline');
+      assert.equal(lock.prompts, 1);
+    }
+    assert.equal(calls.length, 1);
+    lock.enabled = false;
+    await approve('full');
+    assert.equal(calls.length, 2);
+  });
+}
+
+test('a quick Bot approval rechecks the card after verification and never clears a failed answer', async () => {
+  const lock = gate();
+  const { store, calls } = openApp(new Map(), { securityLock: lock });
+  const ask = {
+    kind: 'bot_change', fullSessionId: 'h1/s', requestId: 'e',
+    botChange: { id: 'e', action: 'create', bot: { grants: [folder] } },
+  };
+  store.botPendingAsks['h1/s'] = ask;
+  await assert.rejects(store.answerPendingBotAsk(ask, true));
+  assert.equal(calls.length, 0);
+  assert.equal(store.botPendingAsks['h1/s'], ask);
+  lock.verified = true;
+  await assert.rejects(store.answerPendingBotAsk(ask, true, undefined, () => {
+    assert.equal(lock.prompts, 2);
+    throw new Error('Card changed');
+  }), /Card changed/);
+  assert.equal(calls.length, 0);
+  await store.answerPendingBotAsk(ask, true);
+  assert.equal(calls.length, 1);
+  assert.equal(store.botPendingAsks['h1/s'], undefined);
+  ask.botChange.action = 'delete';
+  store.botPendingAsks['h1/s'] = ask;
+  await store.answerPendingBotAsk(ask, true);
+  assert.equal(lock.prompts, 3);
+  assert.equal(calls.length, 2);
 });
