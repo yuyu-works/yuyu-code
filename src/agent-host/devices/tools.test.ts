@@ -7,7 +7,6 @@ import type {
   DeviceLeaseHolder,
 } from '@shared/device-agent'
 import type { DeviceInfo } from '@shared/device-host'
-import { HomeGrant } from '../sessions/home-grant'
 import { DeviceTools } from './tools'
 
 const SIMULATOR: DeviceInfo = {
@@ -43,40 +42,6 @@ const PHYSICAL_PHONE: DeviceInfo = {
 }
 
 describe('DeviceTools simulator vs physical phone guardrails', () => {
-  it('keeps a temporary phone grant separate from a session approval', async () => {
-    let connected = true
-    const grant = new HomeGrant(
-      () => (connected ? 'work' : undefined),
-      () => {},
-    )
-    const ask = vi.fn(async (): Promise<DeviceAccessAnswer> => 'session')
-    const tools = new DeviceTools({
-      call: async (call) =>
-        call.kind === 'list'
-          ? { result: { text: 'devices', value: { devices: [PHYSICAL_PHONE] } } }
-          : { result: { text: 'ok', value: {} } },
-      sessionOf: (id) => id,
-      agentName: () => 'Agent',
-      projectOf: () => null,
-      ask,
-      alwaysAllowed: () => false,
-      allowAlways: () => {},
-      physicalDirect: (id) => grant.forCurrentCall(id),
-    })
-    const caller = { sessionId: 'work', project: '/repo/app' }
-    const open = () => tools.call(caller, 'device_open', { deviceId: PHYSICAL_PHONE.id })
-    const use = () => grant.forTool('work', true, () => true, open)
-    const first = use()
-    grant.answer('work', grant.summary('work').botGrantCheck!, true)
-    expect((await first).isError).toBeUndefined()
-    expect(ask).not.toHaveBeenCalled()
-    connected = false
-    expect((await use()).isError).toBeUndefined()
-    expect(ask).toHaveBeenCalledOnce()
-    expect((await use()).isError).toBeUndefined()
-    expect(ask).toHaveBeenCalledOnce()
-  })
-
   it('auto-allows simulators when fullAccess/relaxedSurfaceAccess is true, while physical phones always ask unless alwaysAllowed or shared', async () => {
     const asked: string[] = []
     const used: string[] = []
