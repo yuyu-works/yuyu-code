@@ -258,7 +258,7 @@ it('switches at a fresh key over a lossy 230 ms path, ignoring delayed video acr
   s.close()
 })
 
-it('returns to video within three seconds of a total outage and starts with a config and key', () => {
+it('returns to video within five seconds of a total outage and starts with a config and key', () => {
   const s = setup()
   s.run(40)
   s.connect()
@@ -267,11 +267,11 @@ it('returns to video within three seconds of a total outage and starts with a co
   const cut = s.now()
   // Capture at 30 Hz. Once stopped, it can restart on the first frame boundary
   // following the request for a key.
-  for (let i = 0; i < 110; i++) {
+  for (let i = 0; i < 170; i++) {
     s.run(1, cut + Math.round(((i + 1) * 1000) / 30) - s.now())
   }
   const back = s.events.find((e) => e.kind === 'auto')!
-  expect(back.at - cut).toBeLessThanOrEqual(2000)
+  expect(back.at - cut).toBeLessThanOrEqual(4000)
   expect(s.reasons).toEqual(['silent'])
   const first = s.shown.find((frame) => frame.at >= back.at)!
   console.info(
@@ -281,10 +281,10 @@ it('returns to video within three seconds of a total outage and starts with a co
     first.at - cut,
     'ms',
   )
-  expect(first.at - cut).toBeLessThanOrEqual(3000)
+  expect(first.at - cut).toBeLessThanOrEqual(5000)
   expect(first.key).toBe(true)
   expect(s.video).toContain(first.seq)
-  expect(s.shown.at(-1)!.at).toBeGreaterThan(cut + 3300)
+  expect(s.shown.at(-1)!.at).toBeGreaterThan(cut + 5300)
   s.close()
 })
 
@@ -303,6 +303,28 @@ it('recovers on the same track after a one second outage and resumes after an id
   s.run(40)
   expect(s.shown.at(-1)!.at).toBeGreaterThan(s.now() - 600)
   expect(s.reasons).toEqual([])
+  s.close()
+})
+
+it('resumes on the same track within 500 ms after a three second outage', () => {
+  const s = setup()
+  s.connect()
+  s.run(90)
+  s.link.loss = 1
+  s.run(100, 30)
+  expect(s.events.at(-1)?.fps).toBe(0)
+  expect(s.reasons).toEqual([])
+  const restored = s.now()
+  const before = s.shown.length
+  s.link.loss = 0.1
+  s.run(30)
+  expect(s.events.some((e) => e.kind === 'auto')).toBe(false)
+  expect(s.reasons).toEqual([])
+  expect(s.link.closed).toBe(0)
+  const first = s.shown[before]
+  expect(first.key).toBe(true)
+  expect(first.at - restored).toBeLessThanOrEqual(500)
+  console.info('First picture after a three second outage', first.at - restored, 'ms')
   s.close()
 })
 
@@ -467,7 +489,9 @@ it('stops on missing feedback even if pings continue to reach the viewer', () =>
   s.link.dropReports = true
   s.run(45)
   expect(s.events.at(-1)?.fps).toBe(0)
-  s.run(30)
+  s.run(45)
+  expect(s.reasons).toEqual([])
+  s.run(45)
   expect(s.events.filter((e) => e.kind === 'auto')).toHaveLength(1)
   expect(s.reasons).toEqual(['silent'])
   s.close()
@@ -502,6 +526,8 @@ it('keeps the legacy path going when the track never gets its first report', () 
   s.link.dropReports = true
   s.connect()
   s.run(100)
+  expect(s.reasons).toEqual([])
+  s.run(30)
   expect(s.reasons).toEqual(['silent'])
   expect(s.events).toEqual([])
   expect(s.shown.at(-1)!.seq).toBeGreaterThan(65)

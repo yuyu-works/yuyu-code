@@ -1,5 +1,6 @@
 import type { RemoteDesktopVideoPacket } from '@shared/remote-desktop'
 import {
+  MEDIA_SILENCE_MS,
   MediaLine,
   systemClock,
   type MediaClock,
@@ -105,7 +106,8 @@ export class MediaViewer {
     const receiver = this.receiver
     if (!receiver) return false
     const now = this.clock.now()
-    if (now - (receiver.lastReceived ?? this.openedAt) >= 2000) this.line?.back('silent')
+    if (now - (receiver.lastReceived ?? this.openedAt) >= MEDIA_SILENCE_MS)
+      this.line?.back('silent')
     else if (receiver.waitingSince !== null && now - receiver.waitingSince >= 5000)
       this.line?.back('stuck')
     else receiver.tick(this.hidden)

@@ -14,6 +14,8 @@ import {
 import { MTU } from './packet'
 
 export const MEDIA_CHANNEL = 'rd/media'
+// A fresh key on the reliable stream can take longer than a brief media outage.
+export const MEDIA_SILENCE_MS = 4000
 const MID = 'v'
 const RTP_HEADER = 12
 const PAYLOAD_TYPE = 96
