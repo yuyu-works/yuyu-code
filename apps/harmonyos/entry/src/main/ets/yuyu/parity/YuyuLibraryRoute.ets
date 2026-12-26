@@ -78,7 +78,7 @@ export struct YuyuLibraryRoute {
   onBack: () => void = () => {};
   onCreate: () => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
-  onOpenArtifacts: (destination: ArtifactDestination) => void = () => {};
+  onOpenArtifacts: (destination: ArtifactDestination, hostId?: string, project?: string) => void = () => {};
   onOpenTasks: () => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onTaskActions: (hostId: string, taskId: string) => void = () => {};
@@ -170,18 +170,12 @@ export struct YuyuLibraryRoute {
         this.hosts.set(id, host);
         const initial: LibraryRead = { hostId: id, revision: ++this.revision };
         this.reads = this.reads.concat(initial);
-        if (store.hostOnline(id)) this.tasks(host, h.name);
+        if (store.hostOnline(id) && !store.tasks.some(t => t.hostId === id)) this.tasks(host, h.name);
       }
       const row = this.reads.find(r => r.hostId === id);
       if (!row || !store.hostOnline(id)) continue;
-      // Once the live store takes over, removing its last task must not reveal an older fallback.
-      if ((row.taskRows || row.tasks !== 'ready') && store.tasks.some(t => t.hostId === id)) {
-        host.cancel('tasks');
-        this.update(id, r => {
-          r.taskRows = undefined;
-          r.tasks = 'ready';
-          r.retryStep = true;
-        });
+      if (row.tasks !== 'loading' && row.tasks !== 'ready' && store.tasks.some(t => t.hostId === id)) {
+        this.update(id, r => { r.tasks = 'ready'; r.retryStep = true; });
       }
       if (this.allTasks && row.artifacts) {
         host.cancel('artifacts');
@@ -217,22 +211,38 @@ export struct YuyuLibraryRoute {
     host.artifacts(force, state => this.update(host.id, r => { r.artifacts = state; }));
   }
 
-  private tasks(host: CatalogHost, name: string): void {
+  private tasks(host: CatalogHost, name: string, checking: boolean = false): void {
     const id = host.id;
-    if (this.store.tasks.some(t => t.hostId === id)) {
-      this.update(id, r => { r.tasks = 'ready'; r.retryStep = true; });
-      return;
-    }
+    const before = this.store.tasks;
     this.update(id, r => { r.tasks = 'loading'; r.retryStep = false; });
     void host.read('tasks', async () => {
       const value = await this.store.requestHost(id, 'tasks.list');
       if (!Array.isArray(value)) throw new Error('Missing task list');
       return parseTaskList(value, id, name);
-    }, (state, tasks) => this.update(id, r => {
-      r.tasks = state;
-      r.taskRows = tasks;
-      r.retryStep = state === 'ready';
-    }));
+    }, (state, tasks) => {
+      // Publish once into the same list that receives task changes and removals. A live change
+      // may already have supplied a newer version of a row while this list was in flight.
+      const current = this.store.tasks;
+      const rows = current.filter(t => t.hostId === id);
+      const live = new Set(rows.map(t => t.id));
+      const missing = tasks?.filter(t => !live.has(t.id)) ?? [];
+      if (missing.length && before !== current) {
+        // Removing a not-yet-listed task replaces the array without changing any visible row.
+        // Recheck once in that case or if this computer's list changed during the request.
+        const sameRows = before.length === current.length && before.every((t, i) => t === current[i]);
+        const previous = before.filter(t => t.hostId === id);
+        if (sameRows || previous.length !== rows.length || previous.some((t, i) => t !== rows[i])) {
+          if (!checking) this.tasks(host, name, true);
+          else this.update(id, r => { r.tasks = 'failed'; r.retryStep = false; });
+          return;
+        }
+      }
+      if (missing.length) this.store.tasks = current.concat(missing);
+      this.update(id, r => {
+        r.tasks = state;
+        r.retryStep = r.tasks === 'ready';
+      });
+    });
   }
 
   private market(host: CatalogHost): void {
