@@ -1141,6 +1141,7 @@ export class MemoryService {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
+    verify?: (current: MemoryEntry | null) => void,
   ): Promise<{ entry: MemoryEntry; undo: string | null }> {
     const clean = this.clean(draft)
     return this.exclusive(async () => {
@@ -1160,6 +1161,8 @@ export class MemoryService {
         )
       }
       const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
+      // Compare the reviewed target inside the same writer queue as edits from other devices.
+      if (verify) verify(id === null ? null : await driver.get(driverScope, id).catch(() => null))
       if (driver.isBuiltin) {
         const layer = this.builtin.layerFor(driverScope)
         const { entry, existing, before, after } = await this.builtin.saveWithRaw(
