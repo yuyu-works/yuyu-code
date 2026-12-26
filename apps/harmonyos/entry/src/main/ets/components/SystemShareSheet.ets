@@ -533,8 +533,8 @@ export struct SystemShareSheet {
       }
       this.onClose('handed_over', p.id);
       if (this.canShowResult(p.id)) this.onOpenBot(bot.hostId, bot.id);
-    } catch {
-      this.submitError = c.shareNotStored;
+    } catch (error) {
+      this.submitError = (error as Error).message === 'share_claim_changed' ? c.shareClaimChanged : c.shareNotStored;
     } finally {
       this.setSubmitting(false, p.id);
     }

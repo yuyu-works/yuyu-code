@@ -769,6 +769,7 @@ import {
   pendingShares,
   removePendingShare,
   shareOwner,
+  readOfflineShareClaims,
   readOfflineShares,
   writeOfflineShares,
 } from './OfflineShareStore';
@@ -865,6 +866,11 @@ import {
 import { i18n } from '@kit.LocalizationKit';
 
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
+
+interface BotShareClaim {
+  item: QueuedBotShare;
+  result: Promise<boolean>;
+}
 
 interface PendingHostSwitch {
   field: string;
@@ -1259,7 +1265,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   private queuedBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
-  private readonly botShareClaims: Map<string, Promise<boolean>> = new Map();
+  private readonly botShareClaims: Map<string, BotShareClaim> = new Map();
   private sharesPaused: boolean = false;
   private shareWaiters: Set<() => void> = new Set();
   private botChatsOrder: BotChatsOrder = new BotChatsOrder();
@@ -6010,8 +6016,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   loadOfflineBotShares(): void {
-    this.botShareQueue().load(readOfflineShares() ?? []);
+    const saved = readOfflineShares() ?? [];
+    // Restore ownership before a host connects and drains the queue.
+    for (const item of saved.concat(readOfflineShareClaims())) {
+      if (!this.botShareClaims.has(item.id)) {
+        this.botShareClaims.set(item.id, { item, result: Promise.resolve(true) });
+      }
+    }
+    this.botShareQueue().load(saved);
     this.botShareQueue().accountChanged();
+  }
+
+  finishBotShare(shareId: string): void {
+    if (!removePendingShare(shareId, false)) return;
+    const account = shareAccountOf(accountSession.state);
+    this.botShareClaims.delete(JSON.stringify([currentHostStorageScope(), account.id, shareId]));
   }
 
   /**
@@ -6030,12 +6049,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const account = shareAccountOf(accountSession.state);
     const id = shareId ? JSON.stringify([currentHostStorageScope(), account.id, shareId]) : util.generateRandomUUID();
     const claimed = this.botShareClaims.get(id);
-    if (claimed) return claimed;
-    // A restart can leave both the incoming share and its saved queue entry.
-    if (this.queuedBotShares.some(item => item.id === id)) {
-      const saved = Promise.resolve(true);
-      this.botShareClaims.set(id, saved);
-      return saved;
+    const original = claimed?.item ?? this.queuedBotShares.find(item => item.id === id);
+    if (original) {
+      if (original.hostId !== bot.hostId || original.botId !== bot.id || !this.sameShareRecipient(original) ||
+        original.promptText !== promptText || JSON.stringify(original.fileUris) !== JSON.stringify(fileUris) ||
+        JSON.stringify(original.fileNames) !== JSON.stringify(fileNames) ||
+        JSON.stringify(original.fileKinds) !== JSON.stringify(fileKinds)) {
+        return Promise.reject(new Error('share_claim_changed'));
+      }
+      return claimed?.result ?? Promise.resolve(true);
     }
     const item: QueuedBotShare = {
       id,
@@ -6047,9 +6069,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       botName: bot.name,
       promptText,
       previewTitle,
-      fileUris,
-      fileNames,
-      fileKinds,
+      fileUris: fileUris.slice(),
+      fileNames: fileNames.slice(),
+      fileKinds: fileKinds.slice(),
       createdAt: Date.now(),
       status: 'waiting_host',
     };
@@ -6065,7 +6087,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
       return this.enqueueBotShare(item);
     });
-    this.botShareClaims.set(id, result);
+    this.botShareClaims.set(id, { item, result });
     return result;
   }
 

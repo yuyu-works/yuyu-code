@@ -65,11 +65,17 @@ function inbox(t) {
   const filesDir = fs.mkdtempSync(join(tmpdir(), 'yuyu-share-'));
   t.after(() => fs.rmSync(filesDir, { recursive: true, force: true }));
   const accountSession = { state: { status: 'signedOut' } };
+  const prefs = new Map();
   let scope = 'official';
   const deps = {
     ...kit, accountSession, currentHostStorageScope: () => scope,
     util: { generateRandomUUID: randomUUID },
-    preferences: { getPreferencesSync: () => ({ getSync: () => '' }) },
+    preferences: { getPreferencesSync: () => ({
+      getSync: (key, fallback) => prefs.get(key) ?? fallback,
+      putSync: (key, value) => prefs.set(key, value),
+      deleteSync: key => prefs.delete(key),
+      flush: async () => {},
+    }) },
     fileUri: {
       getUriFromPath: (path) => pathToFileURL(path).href,
       FileUri: class { constructor(uri) { this.path = fileURLToPath(uri); } },
@@ -92,7 +98,9 @@ function inbox(t) {
   };
   const restart = () => {
     const store = new Function(...Object.keys(deps), SOURCE + '\nreturn { initializeOfflineShares, stageSharedFileUri,' +
-      ' shareOwner, pendingShares, savePendingShare, removePendingShare, stagedShareFileExists, cleanupStagedShareFiles };')(...Object.values(deps));
+      ' readOfflineShares, writeOfflineShares, claims: () => readOfflineShareClaims(), shareOwner, pendingShares,' +
+      ' savePendingShare, removePendingShare,' +
+      ' stagedShareFileExists, cleanupStagedShareFiles };')(...Object.values(deps));
     store.initializeOfflineShares({ filesDir });
     return store;
   };
@@ -135,6 +143,40 @@ test('the inbox survives a sweep, belongs to one account and server, and deletes
   assert.equal(second.stagedShareFileExists(file.stagedUri), false);
   assert.equal(fs.existsSync(new URL(file.stagedUri)), false);
   assert.deepEqual(restart().pendingShares(), []);
+});
+
+test('a failed inbox removal keeps the Bot claim across delivery and another restart', async (t) => {
+  const { restart, filesDir, deps, accountSession } = inbox(t);
+  const first = restart();
+  const payload = JSON.parse(JSON.stringify(kit.normalizeIncomingShareRecords('share-one', 1, [{ content: 'Hello' }])));
+  const record = { payload, owner: first.shareOwner(), note: '', hostId: '', projectPath: '', newSession: false };
+  assert.ok(first.savePendingShare(record));
+  const id = JSON.stringify(['official', '', payload.id]);
+  await first.writeOfflineShares([{ id, scope: 'official', hostId: 'h1', botId: 'bot-a', promptText: 'Hello' }]);
+  deps.fileIo.renameSync = () => { throw new Error('full'); };
+  assert.equal(first.removePendingShare(payload.id, false), false);
+  assert.deepEqual(first.pendingShares(), []);
+  const second = restart();
+  assert.deepEqual(second.pendingShares(), []);
+  assert.deepEqual(second.readOfflineShares().map(item => item.id), [id]);
+  await second.writeOfflineShares([]);
+  const third = restart();
+  assert.deepEqual(third.readOfflineShares(), []);
+  assert.deepEqual(third.pendingShares(), []);
+  assert.deepEqual(third.claims().map(item => [item.id, item.botId, item.promptText]), [[id, 'bot-a', 'Hello']]);
+  const path = join(filesDir, 'shared-inbox.json');
+  assert.equal(JSON.parse(fs.readFileSync(path, 'utf8')).length, 1);
+  deps.fileIo.renameSync = fs.renameSync;
+  accountSession.state = { status: 'signedIn', reading: { account: { id: 'two' } } };
+  const other = { ...record, owner: third.shareOwner(), note: 'Another account' };
+  assert.ok(third.savePendingShare(other));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path, 'utf8')), [record, other]);
+  const recovered = restart();
+  assert.deepEqual(recovered.pendingShares(), [other]);
+  assert.deepEqual(recovered.claims(), []);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path, 'utf8')), [other]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(deps.preferences.getPreferencesSync().getSync('claims', ''), '');
 });
 
 test('startup removes ownerless shares and their copies only after saving the remaining inbox', (t) => {
