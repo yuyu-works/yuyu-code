@@ -229,6 +229,7 @@ export struct MarketplaceYouPage {
       .width('100%');
 
       TextInput({ text: this.handleDraft, placeholder: this.ms().youEditHandlePlaceholder })
+        .placeholderColor(this.palette.faint)
         .height(44)
         .borderRadius(14)
         .backgroundColor(this.palette.card)

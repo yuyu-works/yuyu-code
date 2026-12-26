@@ -759,6 +759,7 @@ export struct TerminalPage {
       if (!this.agentHolds() && !this.isEnded() && !this.locked) {
         Row({ space: 8 }) {
           TextInput({ text: this.inputDraft, placeholder: this.copy().sendCommandPlaceholder })
+            .placeholderColor(this.palette.faint)
             .type(this.info?.waiting === 'password' ? InputType.Password : InputType.Normal)
             .fontSize(13.5).fontFamily(themeCodeFontFamily()).fontColor(this.palette.ink)
             .backgroundColor(this.palette.card).borderRadius(10).padding({ left: 10, right: 10, top: 7, bottom: 7 })

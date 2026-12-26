@@ -9,7 +9,8 @@ export class SearchArtifactAction {
   private lastTap: number = 0;
 
   open(store: AppStore, host: CatalogHost | undefined, read: SearchRead | undefined,
-    row: SearchRow, language: string, navigate: (artifact: ArtifactSummary) => void): boolean {
+    row: SearchRow, language: string, navigate: (artifact: ArtifactSummary) => void,
+    preview: (artifact: ArtifactSummary) => boolean): boolean {
     if (!host?.current() || !read || read.revision !== row.revision) return false;
     const key = JSON.stringify([row.hostId, row.revision, row.id]);
     const now = Date.now();
@@ -17,13 +18,14 @@ export class SearchArtifactAction {
     this.lastKey = key;
     this.lastTap = now;
     const words = searchWords(language);
-    if (!store.hostOnline(row.hostId)) {
-      store.showToast(words.offline, '', undefined, 'alert');
-      return false;
-    }
     const artifact = store.artifacts.find(a => a.hostId === row.hostId && a.id === row.id && a.deletedAt === undefined);
     if (!artifact || read.artifacts === 'unsupported') {
       store.showToast(words.artifactGone, '', undefined, 'alert');
+      return false;
+    }
+    if (!store.hostOnline(row.hostId)) {
+      if (preview(artifact)) return true;
+      store.showToast(words.noOfflinePreview, '', undefined, 'alert');
       return false;
     }
     navigate(artifact);
