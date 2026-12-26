@@ -268,6 +268,27 @@ test('a failed status read does not authorize a write and a check is read-only',
   assert.equal(box('A').enabled[0], true);
 });
 
+test('a bundle can be prepared after the only eligible computer recovers from a failed status read', async () => {
+  const { page, state, pick, box } = await sheet('mcp', {
+    mode: 'mcp_bundle', unreadable: 'B', denied: new Set(['A', 'C', 'D']),
+  });
+  assert.equal(box('B').enabled[0], false);
+  state.unreadable = '';
+  controls(page).find(item => item.label.includes('Check Desk B')).press();
+  await settle();
+  assert.equal(box('B').enabled[0], true);
+  assert.equal(box('B').select[0], false);
+  assert.deepEqual(state.writes, []);
+  pick('B');
+  await settle();
+  assert.equal(page.bundlePlan?.token, 'plan-B');
+  assert.deepEqual(state.writes, []);
+  page.inputValues = { path: '/work', token: 'sample' };
+  await page.submitInstall();
+  assert.deepEqual(state.done, ['B']);
+  assert.ok(state.writes.every(([id]) => id === 'B'));
+});
+
 test('a lost connection on a queued computer stops later installs even after it reconnects', async () => {
   const { state, page, pick } = await sheet('theme');
   pick('B');

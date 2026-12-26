@@ -762,6 +762,11 @@ export struct MarketplaceInstallSheet {
     target.selected = !target.selected;
     this.installTargets = this.installTargets.slice();
     if (this.allAgentsMode) this.initAgentSelection();
+    // An unreadable computer can become the first choice after a status check.
+    if (target.selected && this.mode === 'mcp_bundle' && this.bundlePlan === null) {
+      this.selectedHostId = id;
+      void this.loadBundlePlan();
+    }
   }
 
   private chosenTargets(): PluginTarget[] {
