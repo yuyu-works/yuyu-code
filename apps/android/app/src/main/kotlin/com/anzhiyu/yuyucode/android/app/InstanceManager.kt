@@ -481,11 +481,12 @@ class InstanceManager(
         )
 
         val guardedRelayFetcher = InstanceEgressGuard.wrapFetcher(
-            delegate = AccountService.defaultFetcher,
+            delegate = RelayRegionService.defaultFetcher,
             category = EgressCategory.RELAY,
             instanceProvider = instanceProvider,
             policyProvider = policyProvider,
         )
+        val relayPrefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
         val desktopPrefs = context.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
         val consentKey = "remoteDesktopSponsorApproval.v1"
         val regions = RelayRegionService(
@@ -501,6 +502,8 @@ class InstanceManager(
             rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
             accountSession = { account.sessionGeneration },
             initialPreference = initialRelayPreferenceProvider(),
+            readRelayRest = { relayPrefs.getString("relayRest", null) },
+            writeRelayRest = { relayPrefs.edit().putString("relayRest", it).apply() },
             initialOfficialOnly = initialOfficialOnlyProvider(),
             allowActivation = { policyProvider().allowOfficialRelay },
         )

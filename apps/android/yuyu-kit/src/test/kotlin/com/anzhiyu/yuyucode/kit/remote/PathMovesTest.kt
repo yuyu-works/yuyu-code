@@ -775,6 +775,35 @@ class PathMovesTest {
         }
     }
 
+    @Test
+    fun `only an unexpected drop before ten stable minutes rests the session relay`() {
+        val nodes = YuyuNodesTest()
+        for (stable in listOf(false, true)) nodes.withProNodes { catalog, _ ->
+            val main = Line(catalog.main, 300)
+            val premium = Line(catalog.ordinary, 40)
+            val ordinary = Line(catalog.secondOrdinary, 200)
+            relays = listOf(main, premium, ordinary)
+            val relay = HostRelay(id = relayId, urls = listOf(main.name))
+            val hostId = peer.testHost(hostKey, emptyList(), relay).id
+            nodes.tellDistances(catalog, hostId)
+            val service = catalog.service
+            onTestClock {
+                connect(
+                    by = premium, relay = relay,
+                    access = RemoteChannel.RelayAccess(main = main.name, token = { service.token(it) }, regions = service),
+                )
+                repeat(2) { service.failed(premium.name) }
+                service.clearTransientCooldowns()
+                if (stable) delay(600_000)
+                premium.end.close()
+                until { path() == ordinary.name || path() == main.name }
+                service.clearTransientCooldowns()
+                val available = checkNotNull(service.ranked(hostId)).map { it.origin }
+                assertEquals(stable, premium.name in available)
+            }
+        }
+    }
+
     /**
      * For Pro the premium node ranks first, though it would save too little to move for. The ordinary
      * one would save enough, so it is tried first, as the desktop does.
