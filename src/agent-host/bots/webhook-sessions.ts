@@ -23,7 +23,7 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { outsideReason, outsideWorkError, webhookRemoved } from './outside-reasons'
 import { headerToken, isHostOutdated, queryToken, webhookRefusal } from './webhook-fields'
-import { webhookBodyKey, type WebhookCall, type WebhookKeyAsk } from './webhooks'
+import { webhookAuthHeader, webhookBodyKey, type WebhookCall, type WebhookKeyAsk } from './webhooks'
 import { lacksOwnCopy } from './work-levels'
 
 /** The latest redelivery ids each key remembers, to take a repeated call once. */
@@ -32,9 +32,24 @@ const SEEN_KEPT = 200
 /** All keys share one runtime file, rewritten on each acceptance. */
 const WAITING_BYTES = 4 * 1024 * 1024
 
-/** The key a call names its session with: `X-Kettu-Key`, then `kettu_key`, then its body's. */
-export function webhookKeyOf(call: Pick<WebhookCall, 'headers' | 'query' | 'body'>): WebhookKeyAsk {
-  const key = headerToken(call.headers['x-kettu-key']) ?? queryToken(call.query, 'kettu_key')
+// A configured credential must never become a stored routing key or a callback field.
+function routingToken(call: Pick<WebhookCall, 'headers'>, name: string, authHeader?: string) {
+  return webhookAuthHeader(authHeader) === name ? null : headerToken(call.headers[name])
+}
+
+export function webhookDeliveryOf(call: WebhookCall, authHeader?: string): string | null {
+  return (
+    routingToken(call, 'x-github-delivery', authHeader) ??
+    routingToken(call, 'x-kettu-delivery', authHeader)
+  )
+}
+
+/** The key a call names its session with: header, then query, then body. */
+export function webhookKeyOf(
+  call: Pick<WebhookCall, 'headers' | 'query' | 'body'>,
+  authHeader?: string,
+): WebhookKeyAsk {
+  const key = routingToken(call, 'x-kettu-key', authHeader) ?? queryToken(call.query, 'kettu_key')
   const body = webhookBodyKey(call)
   return key ? { ...(body.kind === 'key' ? body : {}), kind: 'key', key } : body
 }

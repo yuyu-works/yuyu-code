@@ -11,6 +11,7 @@ import {
   type BotWebhookAuthMode,
 } from '@shared/bots'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { YUYU_WEBHOOK_NAMES as yuyu } from '@shared/yuyu/webhook-names'
 import { writeFileAtomic } from '../storage'
 
 /** How far a Kettu or Gitee signature's timestamp may be from this computer's clock. */
@@ -40,6 +41,52 @@ const MAX_QUERY_CHARS = 4 * 1024
 /** A forwarded body is at most 64 KiB, so its base64 is a little over 87 KB. */
 const MAX_BODY_BASE64 = 96 * 1024
 const DELIVERY_ID_RE = /^wh_[A-Za-z0-9-]{1,64}$/
+
+// Keep one internal spelling so old and new senders share signature and delivery caches.
+const YUYU_TIMESTAMP = yuyu.timestamp.toLowerCase()
+const YUYU_SIGNATURE = yuyu.signature.toLowerCase()
+const HEADER_ALIASES = new Map([
+  [yuyu.key.toLowerCase(), 'x-kettu-key'],
+  [YUYU_TIMESTAMP, 'x-kettu-timestamp'],
+  [YUYU_SIGNATURE, 'x-kettu-signature'],
+  [yuyu.delivery.toLowerCase(), 'x-kettu-delivery'],
+  [yuyu.token.toLowerCase(), 'x-kettu-token'],
+])
+
+/** The custom header stays as configured on disk, but calls have already been normalized. */
+export function webhookAuthHeader(name?: string): string | undefined {
+  const lower = name?.toLowerCase()
+  return lower && (HEADER_ALIASES.get(lower) ?? lower)
+}
+
+function normalizeHeaders(headers: Record<string, string>): void {
+  // Never complete a partial signature with a value from the other pair.
+  if (headers[YUYU_TIMESTAMP] !== undefined || headers[YUYU_SIGNATURE] !== undefined) {
+    delete headers['x-kettu-timestamp']
+    delete headers['x-kettu-signature']
+  }
+  for (const [name, legacy] of HEADER_ALIASES) {
+    if (headers[name] === undefined) continue
+    headers[legacy] = headers[name]
+    delete headers[name]
+  }
+}
+
+function normalizeQuery(query: string): string {
+  if (!query) return query
+  const params = new URLSearchParams(query)
+  if (!params.has(yuyu.keyParam) && !params.has(yuyu.tokenParam)) return query
+  for (const [name, legacy] of [
+    [yuyu.keyParam, 'kettu_key'],
+    [yuyu.tokenParam, 'kettu_token'],
+  ]) {
+    if (!params.has(name)) continue
+    params.delete(legacy)
+    for (const value of params.getAll(name)) params.append(legacy, value)
+    params.delete(name)
+  }
+  return params.toString()
+}
 
 /** Common third-party webhook headers that carry a static shared secret. */
 const STATIC_TOKEN_HEADERS = [
@@ -116,6 +163,18 @@ function hmacHex(secret: string, parts: readonly Buffer[]): string {
 /** Kettu's signature of a body at a time in Unix seconds, as `X-Kettu-Signature` carries it. */
 export function signWebhookBody(secret: string, timestamp: number, body: Buffer): string {
   return `sha256=${hmacHex(secret, [Buffer.from(`${timestamp}.`, 'utf8'), body])}`
+}
+
+export function webhookCallbackHeaders(secret: string, timestamp: number, body: Buffer) {
+  const stamp = String(timestamp)
+  const signature = signWebhookBody(secret, timestamp, body)
+  return {
+    'content-type': 'application/json',
+    [YUYU_TIMESTAMP]: stamp,
+    [YUYU_SIGNATURE]: signature,
+    'x-kettu-timestamp': stamp,
+    'x-kettu-signature': signature,
+  }
 }
 
 function sameSignature(given: string, expected: string): boolean {
@@ -208,8 +267,9 @@ export function checkWebhookAuth(
   if (signed) return { kind: signed }
   if (options.authMode !== 'token') return null
 
-  const candidates = options.authHeader
-    ? [options.authHeader, ...STATIC_TOKEN_HEADERS.filter((name) => name !== options.authHeader)]
+  const authHeader = webhookAuthHeader(options.authHeader)
+  const candidates = authHeader
+    ? [authHeader, ...STATIC_TOKEN_HEADERS.filter((name) => name !== authHeader)]
     : STATIC_TOKEN_HEADERS
   for (const name of candidates) {
     const raw = call.headers[name]
@@ -267,7 +327,8 @@ function parseCall(o: Record<string, unknown>): WebhookCall | null {
     if (chars > MAX_HEADER_CHARS) return null
     kept[name.toLowerCase()] = value
   }
-  const cleanQuery = typeof query === 'string' ? query.replace(/^\?/, '') : ''
+  normalizeHeaders(kept)
+  const cleanQuery = typeof query === 'string' ? normalizeQuery(query.replace(/^\?/, '')) : ''
   return {
     deliveryId,
     entryId,
@@ -415,10 +476,11 @@ function visibleHeaders(
 ): Record<string, string> | null {
   const out: Record<string, string> = {}
   let count = 0
+  const authHeader = webhookAuthHeader(options?.authHeader)
   for (const [rawName, value] of Object.entries(headers)) {
     const name = rawName.toLowerCase()
     if (ATTRIBUTE_HEADERS.has(name)) continue
-    if (isSensitiveHeader(name, options?.authHeader)) continue
+    if (isSensitiveHeader(name, authHeader)) continue
     if (matchesSecretValue(value, options?.redactSecret)) continue
     out[name] = value
     count++
