@@ -1450,6 +1450,9 @@ export class AgentHost {
 
   private receive(message: HostToMain): void {
     switch (message.type) {
+      case 'host:main-ping':
+        this.host.postSilent({ type: 'host:main-pong' })
+        break
       case 'host:browser-call': {
         this.browserCall(message)
         break

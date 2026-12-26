@@ -149,6 +149,18 @@ function sharing(mac, payload) {
 
 const { sharePrimaryHandToIt: HAND, shareSecondaryDraft: DRAFT, shareCancel: CANCEL } = copy;
 
+test('an all-oversized share counts equal filenames from different folders', () => {
+  const files = pdfs(3).map((file, index) => ({
+    ...file, title: index < 2 ? 'same.pdf' : 'other.pdf', sizeBytes: 30 * 1024 * 1024,
+  }));
+  const payload = shared(files);
+  assert.deepEqual(payload.oversizedNames, ['same.pdf', 'same.pdf', 'other.pdf']);
+  const { page } = sharing(paired(), payload);
+  const text = textOn(page);
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'same.pdf') + ' × 2'));
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'other.pdf')));
+});
+
 test('discard names the edited share and only removes the version the user confirmed', async () => {
   for (const change of ['none', 'note', 'text', 'files', 'newer', 'owner']) {
     const { store } = paired();
