@@ -87,6 +87,14 @@ node ../../tools/yuyu/bot-felt.mjs
 
 The first also writes the names of the sets, outfits and characters into `Resources/Yuyu.xcstrings`, and CI checks its output. The second paints the felt in Chrome, whose canvas drawing differs a little between machines, so it runs by hand when the felt or a plush shape changes.
 
+### Check Bot avatars during navigation
+
+Launch a Debug build on an iPhone with `-KettuGallery bots -KettuBotsLong YES`.
+
+1. In All, expand Dev's chats and open **Widget ideas**. Swipe back from the left edge and hold a third of the way across. Each avatar should stay with its own page, with no extra avatar over the messages.
+2. Drag back to the left to cancel. Check that the header avatar stays in place and tapping it opens About. Return to the chat and finish a back swipe. Check that the row still shows Dev's avatar and expression.
+3. Open Dev's main chat and drag the messages up to collapse the header. Repeat the partial swipe and cancel, then drag the messages down to expand the header and use the back button. Repeat with Reduce Motion on.
+
 ## Host messages
 
 A host sends most of the text it writes for the user, such as a failure's notice, a notification or what an always-allow remembers, with the key and params of that text beside it. `HostMessage` words it in the language the app shows, when it is shown, so it follows a switch of language; a key the app does not know, or one that lacks a param, leaves the host's own words. The text is in `Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json`, written from the desktop's catalogs. After that text changes, write it again from the Yuyu Code repository with desktop dependencies installed; CI checks it:
