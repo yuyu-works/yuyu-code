@@ -81,7 +81,7 @@ import {
   type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
-import { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
+import { CursorCopies, InputGate, usesInputSequence } from '@shared/remote-desktop-copies'
 import { cursorState, parseCursorImage } from '@shared/remote-desktop-cursor'
 import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { systemClock } from '../../remote-host/rd-media/line'
@@ -2233,6 +2233,11 @@ export class RemoteDesktopHostService {
     const parsed = parseRemoteDesktopViewerControl(msg)
     if (!parsed) return
 
+    // Resume in arrival order on the same promise. Clipboard writes extend the chain below.
+    if (this.clipboardWork && parsed.type !== 'clipboard' && usesInputSequence(parsed.type)) {
+      await this.clipboardWork
+    }
+
     switch (parsed.type) {
       case 'clipboard': {
         if (viewer.mode !== 'control' || !viewer.clipboard || this.screenLock.locked) return
@@ -2248,7 +2253,6 @@ export class RemoteDesktopHostService {
         break
       }
       case 'input': {
-        if (this.clipboardWork) await this.clipboardWork
         if (viewer.mode !== 'control') return
         if (viewer.clipboard) this.clipboard?.noteInput(parsed.event)
         await this.forwardViewerInput(viewer, parsed.event).catch(() => {})

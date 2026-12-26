@@ -7359,6 +7359,7 @@ describe('input and cursor copies across the desktop bridge', () => {
 
   async function setup(mode: 'control' | 'view' = 'control', rpc = false) {
     const bridge = new MockPluginBridge()
+    bridge.state.version = '1.2.0' // Supports input.releaseAll.
     bridge.state.capabilities = ['video.rate', 'cursor.image']
     const paste = Promise.withResolvers<void>()
     const writing = Promise.withResolvers<void>()
@@ -7660,6 +7661,48 @@ describe('input and cursor copies across the desktop bridge', () => {
     s.resume()
     expect(s.inputs()).toHaveLength(2)
   })
+
+  it.each(['reliable', 'copied'])(
+    'keeps a %s key and later controls in order behind an unfinished paste',
+    async (route) => {
+      const s = await setup()
+      if (route === 'copied') await s.connect()
+      s.viewer.write({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'paste', paste: true })
+      await s.writing.promise
+      const from = s.capture.sentControls.length
+      const writes = () => s.capture.sentControls.slice(from).filter((m) => m.type !== 'video.rate')
+      const press = { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'down' } } as const
+      if (route === 'copied') s.stall()
+      s.viewer.write(press)
+      if (route === 'copied') {
+        s.deliver()
+        expect(s.copies()).toBeGreaterThan(0)
+        s.resume()
+      }
+      const later = [
+        { type: 'input.releaseAll' },
+        { type: 'session.selectDisplay', displayIndex: 1 },
+        { type: 'video.pause', paused: true },
+        { type: 'session.setMode', mode: 'view' },
+      ] as const
+      for (const message of later) s.viewer.write(message)
+      s.viewer.write({ type: 'session.takeOver' })
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      expect(writes()).toEqual([])
+      s.paste.resolve()
+      await vi.waitFor(() =>
+        expect(writes()).toEqual([
+          {
+            type: 'input',
+            event: { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['ctrl'] },
+          },
+          press,
+          ...later,
+          { type: 'session.setMode', mode: 'control' },
+        ]),
+      )
+    },
+  )
 
   it('ignores late copies after control ends while the RPC viewer and video survive', async () => {
     const s = await setup('control', true)
