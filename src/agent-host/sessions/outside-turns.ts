@@ -139,6 +139,7 @@ export interface OutsideTurnsHost {
   tellUnheld(live: Live): void
   /** Sends what waits in the session next, once it is free. */
   drain(live: Live): void
+  resumeAfterWait(live: Live): void
   persist(live: Live): void
   log(message: string): void
 }
@@ -218,7 +219,19 @@ export class OutsideTurns {
   /** Kept once the turn is over as well, until one opens for a message of its own. */
   private readonly onTheirWay = new WeakMap<Live, OnTheirWay>()
 
+  /** A wake during a steer is published with the new message, or on its own if the steer misses. */
+  private readonly resumed = new WeakSet<Turn>()
+
   constructor(private readonly host: OutsideTurnsHost) {}
+
+  deferResume(live: Live, waiting: boolean): boolean {
+    const { turn } = live
+    if (!turn || turn.ended) return false
+    if (waiting) this.resumed.delete(turn)
+    if (waiting || (!live.autoSteering && !live.deliveringInterSession)) return false
+    if (live.thread.session.waitingBackground) this.resumed.add(turn)
+    return true
+  }
 
   /** The level someone outside's turn runs at now, or left background work at. */
   levelOf(live: Live): BotGrantLevel | null {
@@ -415,6 +428,7 @@ export class OutsideTurns {
 
   /** The open turn took `prompt`, so it stays with its sender. */
   joined(live: Live, prompt: LevelPrompt): void {
+    if (live.turn) this.resumed.delete(live.turn)
     const sent = this.onTheirWay.get(live)
     if (!sent?.prompts.delete(prompt)) return
     sent.before = null
@@ -425,7 +439,14 @@ export class OutsideTurns {
    * `prompt` did not get in: the open turn goes on for whom it answered before, unless another
    * message of the same sender did, or still may.
    */
-  async unjoin(live: Live, prompt: LevelPrompt): Promise<void> {
+  unjoin(live: Live, prompt: LevelPrompt): void {
+    void this.withdraw(live, prompt)
+    if (live.turn && !this.onTheirWay.get(live)?.prompts.size && this.resumed.delete(live.turn)) {
+      this.host.resumeAfterWait(live)
+    }
+  }
+
+  private async withdraw(live: Live, prompt: LevelPrompt): Promise<void> {
     const open = live.outsideTurn && this.joinedOwnTurns.get(live.outsideTurn)
     if (open?.prompts.delete(prompt) && open.prompts.size === 0) this.release(live)
     const sent = this.onTheirWay.get(live)

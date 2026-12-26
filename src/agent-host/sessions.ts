@@ -2117,6 +2117,7 @@ export class SessionManager {
       showNextMode: (live, optionId, mode) => this.showNextMode(live, optionId, mode),
       tellUnheld: (live) => this.tellUnheld(live),
       drain: (live) => queueMicrotask(() => this.drainAfterRestore(live)),
+      resumeAfterWait: (live) => this.resumeAfterWait(live),
       persist: (live) => this.persist(live),
       log: (message) => this.deps.diagnostics.log('warn', message),
     })
@@ -22724,7 +22725,7 @@ export class SessionManager {
     return this.retryInternal(sessionId, portId, { recoverGoneWorktree: true, switchAgent })
   }
 
-  private resumeBackgroundQueue(live: Live): void {
+  private resumeAfterWaitQueue(live: Live): void {
     const { queue, queuePaused } = live.thread.session
     if (!queuePaused || queue.length === 0) return
     // A direct Bot message or an inbox answer can carry channel or system metadata.
@@ -22832,7 +22833,7 @@ export class SessionManager {
       ) {
         return false
       }
-      this.resumeBackgroundQueue(live)
+      this.resumeAfterWaitQueue(live)
       live.used = true
       // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
       delete live.record.cancelledLimit
@@ -22881,7 +22882,7 @@ export class SessionManager {
       ) {
         return false
       }
-      this.resumeBackgroundQueue(live)
+      this.resumeAfterWaitQueue(live)
       live.used = true
       // 用户主动重试截断页末尾的失败回合时，同样清除已取消的限额窗口标记。
       delete live.record.cancelledLimit
@@ -22987,7 +22988,7 @@ export class SessionManager {
           )
           return true
         }
-        this.resumeBackgroundQueue(live)
+        this.resumeAfterWaitQueue(live)
         this.retryUnsentPrompt(live, failure, portId, options?.recoverGoneWorktree)
         return true
       case 'load':
@@ -30003,7 +30004,7 @@ export class SessionManager {
     language?: string,
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
-      void this.outsideTurns.unjoin(live, item)
+      this.outsideTurns.unjoin(live, item)
       // Archived or deleted while the message was being steered: it is refused, not lost.
       this.refuseIfClosing(live.id)
       if (!this.has(live.id) || this.isArchived(live.record)) {
@@ -30817,7 +30818,7 @@ export class SessionManager {
         if (!isAutomatic(item)) this.skipQuestions(live)
         return 'steered'
       } finally {
-        if (!taken) void this.outsideTurns.unjoin(live, item)
+        if (!taken) this.outsideTurns.unjoin(live, item)
         if (attempts.get(itemId) === attempt) attempts.delete(itemId)
         // The turn may have ended while this steer still blocked the queue.
         if (taken && canSend(live.thread.session.status)) this.drainQueue(live)
@@ -30831,7 +30832,7 @@ export class SessionManager {
   /** Puts `item`, which is not in the open turn, first in the queue, and sends it once free. */
   private queueFirst(live: Live, item: QueuedPrompt): void {
     // Whom that turn answered decides whether it waits for helpers that are still at work.
-    void this.outsideTurns.unjoin(live, item)
+    this.outsideTurns.unjoin(live, item)
     const { queue } = live.thread.session
     this.update(live, { queue: [item, ...queue.filter((i) => i.id !== item.id)] })
     this.persist(live)
@@ -34552,6 +34553,7 @@ export class SessionManager {
 
   /** Updates whether this running turn is idle waiting on background tasks, sub-agents, or timers. */
   private setWaitingBackground(live: Live, waiting: boolean): void {
+    if (this.outsideTurns.deferResume(live, waiting)) return
     if (waiting) {
       if (
         !live.turn ||
@@ -34564,8 +34566,8 @@ export class SessionManager {
       this.closeStreamingEntries(live)
     }
     if ((live.thread.session.waitingBackground === true) === waiting) return
-    const now = this.now()
     if (waiting) {
+      const now = this.now()
       // Its agent has done what it was asked for, and goes on by itself once that work ends.
       this.noteAskedBy(live, [BY_AGENT], { joins: true })
       const turn = live.turn && !live.turn.ended ? live.turn : null
@@ -34637,10 +34639,12 @@ export class SessionManager {
       }
       return
     }
-    // While auto-steering a follow-up out of waitingBackground, let `tryAutoSteer` / `steerItem`
-    // emit the new user entry and clear `waitingBackground` in the same patch batch so clients
-    // never see a running frame before the user message arrives.
-    if (live.autoSteering || live.deliveringInterSession) return
+    this.resumeAfterWait(live)
+  }
+
+  private resumeAfterWait(live: Live): void {
+    if (!live.thread.session.waitingBackground) return
+    const now = this.now()
     const activeTurn = live.turn !== null && !live.turn.ended
     if (activeTurn && live.turn) {
       live.turn.segmentStartedAt = now
@@ -35442,7 +35446,7 @@ export class SessionManager {
       return
     }
     if (queue.length > 0) {
-      this.resumeBackgroundQueue(live)
+      this.resumeAfterWaitQueue(live)
       this.drainQueue(live)
       if (live.turn) return
     }
@@ -45331,7 +45335,7 @@ export class SessionManager {
     try {
       outcome = await this.steerBatchInto(live, batch, now, check)
     } finally {
-      if (outcome === 'promptRequired') void this.outsideTurns.unjoin(live, batch[0]!)
+      if (outcome === 'promptRequired') this.outsideTurns.unjoin(live, batch[0]!)
       else this.outsideTurns.joined(live, batch[0]!)
     }
     return outcome

@@ -1020,9 +1020,10 @@ describe('a message the agent does not take into a turn that waits for a command
   /** Has the next message wait in the queue until it is sent into the turn by itself. */
   const queued = async (h: Host, send: () => Promise<{ itemId: string | null }>) => {
     const live = h.inside.live.get(CHAT)!
+    const waiting = live.thread.session.waitingBackground
     live.thread.session.waitingBackground = false
     const { itemId } = await send()
-    live.thread.session.waitingBackground = true
+    live.thread.session.waitingBackground = waiting
     return () => h.sessions.steer(CHAT, itemId!)
   }
   /** Has what is sent into the turn answered only as these are called, in turn. */
@@ -1040,6 +1041,47 @@ describe('a message the agent does not take into a turn that waits for a command
   const type = (h: Host, text: string) => h.type(text)
   const wider = (h: Host, text: string) => h.hear(text, 'act', { role: 'maintainer' })
   const ask = (h: Host) => h.hear('And who?', 'ask', { role: 'member' })
+
+  it.each(['at once', 'from the queue'])(
+    'keeps the sender when the agent resumes during a missed report and the owner writes %s',
+    async (how) => {
+      const h = await waiting()
+      const told = answers(h)
+      const sent = h.report('It is done', { access: 'ask', role: 'member' })
+      await vi.waitFor(() => expect(told).toHaveLength(1))
+      waits(h, false)
+      told[0]!('promptRequired')
+      await sent
+      h.agent.steers = null
+      if (how === 'from the queue') await (await queued(h, () => h.type('Ship it')))()
+      else await h.type('Ship it')
+      await settled()
+      expect(whose(h)).toEqual(theirs)
+      expect(h.inside.live.get(CHAT)!.thread.session.waitingBackground).toBe(false)
+    },
+  )
+
+  it.each([false, true])(
+    'honors the latest background wait during a refused steer (waiting: %s)',
+    async (again) => {
+      const h = await waiting()
+      const told = answers(h)
+      const sent = ask(h)
+      await vi.waitFor(() => expect(told).toHaveLength(1))
+      waits(h, false)
+      if (again) waits(h, true)
+      told[0]!('promptRequired')
+      await sent
+      expect(h.inside.live.get(CHAT)!.thread.session.waitingBackground).toBe(again)
+      if (again) {
+        h.agent.steers = null
+        await (
+          await queued(h, () => h.type('Ship it'))
+        )()
+        expect(h.agent.mode).toBe(FULL)
+      }
+    },
+  )
 
   it('drains the queue after a steer succeeds just after its turn ends', async () => {
     const h = await setup(FULL)
