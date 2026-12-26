@@ -2050,7 +2050,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16))
     vi.stubGlobal('cancelAnimationFrame', clearTimeout)
     attachRemoteDesktopWheel('pointer', canvas, { local, remote, zoom: () => zoom })
-    return (deltaY: number, flags: Partial<WheelEvent> & { wheelDeltaY?: number } = {}) => {
+    return (deltaY: number, flags: Partial<WheelEvent> & { wheelDeltaY?: number; momentum?: boolean } = {}) => {
       const event = Object.assign(new Event('wheel', { cancelable: true }), {
         deltaX: 0, deltaY, clientX: 100, clientY: 50, ...flags,
       })
@@ -2124,6 +2124,48 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   const command = { ...ctrl, ctrlKey: false, metaKey: true }
   const physicalCtrl = () => window.dispatchEvent(Object.assign(new Event('keydown'), ctrl))
+
+  it('keeps a plain glide scrolling when Command goes down', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas('darwin', 'win32')
+    wheel(12)
+    frame()
+    wheel(8, { momentum: true })
+    frame()
+    const key = { ...command, code: 'MetaLeft' }
+    window.dispatchEvent(Object.assign(new Event('keydown'), key))
+    sendRemoteDesktopKeyEvent('pointer', 'down', key)
+    wheel(4, { ...command, momentum: true })
+    vi.advanceTimersByTime(300)
+    expect(t.inputs()).toMatchObject([
+      { kind: 'wheel', deltaY: 12 },
+      { kind: 'wheel', deltaY: 8 },
+      { kind: 'wheel', deltaY: 4 },
+    ])
+  })
+
+  it('drops the rest of a modified glide after Command goes up', () => {
+    const t = cursorSession()
+    const wheel = wheelCanvas('darwin', 'win32')
+    wheel(-8, command)
+    frame()
+    wheel(-6, { ...command, momentum: true })
+    frame()
+    window.dispatchEvent(new Event('keyup'))
+    wheel(-4, { momentum: true })
+    vi.advanceTimersByTime(300)
+    wheel(-2, { momentum: true })
+    frame()
+    wheel(7)
+    frame()
+    expect(t.inputs()).toMatchObject([
+      { kind: 'key', action: 'down', code: 'ControlLeft' },
+      { kind: 'wheel', deltaY: -8 },
+      { kind: 'wheel', deltaY: -6 },
+      { kind: 'key', action: 'up', code: 'ControlLeft' },
+      { kind: 'wheel', deltaY: 7 },
+    ])
+  })
 
   it('uses zoom for physical Windows Ctrl-wheel on a Mac that announced it', () => {
     const t = cursorSession()

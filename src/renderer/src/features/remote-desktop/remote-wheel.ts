@@ -31,6 +31,7 @@ type Turn = 'scroll' | 'ctrl' | 'cmd' | 'pinch' | 'steps' | 'ctrlZoom'
 export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSession) {
   const { local, remote, send, keys } = session
   let physicalCtrl = false
+  let plainGlide = false
   let turn: Turn | null = null
   let borrowed: 'ControlLeft' | 'MetaLeft' | null = null
   let point = { x: 0, y: 0 }
@@ -70,7 +71,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
     send({ kind: 'wheel', deltaX, deltaY: turn === 'steps' ? units * WINDOWS_STEP : units, ...point })
   }
 
-  function stop(): void {
+  function endTurn(): void {
     clearTimeout(idle)
     if (frame !== undefined) cancelAnimationFrame(frame)
     frame = undefined
@@ -87,7 +88,12 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
       cancelAnimationFrame(frame)
       flush()
     }
-    stop()
+    endTurn()
+  }
+
+  function stop(): void {
+    plainGlide = false
+    endTurn()
   }
 
   function kind(event: WheelEvent): Turn | null {
@@ -106,7 +112,13 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
   function onWheel(event: WheelEvent): void {
     event.preventDefault()
     if (!event.ctrlKey) physicalCtrl = false
-    const next = kind(event)
+    const { momentum, wheelDeltaY } = event as WheelEvent & { momentum?: boolean; wheelDeltaY?: number }
+    let next = kind(event)
+    // A glide belongs to the fingers that started it. A newly pressed key cannot turn
+    // scrolling into zoom, and releasing a zoom modifier discards the remaining glide.
+    if (!momentum) plainGlide = next === 'scroll'
+    else if (plainGlide) next = 'scroll'
+    else if (turn !== next) next = null
     if (turn !== next) finish()
     if (!next) return
     session.reconcile({
@@ -120,7 +132,7 @@ export function attachRemoteWheel(canvas: HTMLCanvasElement, session: WheelSessi
     turn = next
     if (first && zooming()) send({ kind: 'zoom', phase: 'begin', amount: 0, ...point })
     const notches = local === 'win32' && (remote === 'win32' || turn === 'ctrlZoom')
-      ? wheelNotches((event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY ?? 0, session.zoom())
+      ? wheelNotches(wheelDeltaY ?? 0, session.zoom())
       : 0
     if (turn === 'ctrlZoom') {
       dy -= notches ? Math.sign(event.deltaY) * notches / 10 : event.deltaY / 1000
