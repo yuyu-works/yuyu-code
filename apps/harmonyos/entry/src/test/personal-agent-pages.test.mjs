@@ -104,6 +104,7 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
   }, () => {});
   store.clients.set('h1', client);
   store.hosts = [{ id: 'h1', name: 'Mac', connection: signal === 'offline' ? 'offline' : 'direct', signal }];
+  store.hostAgentsByHost = { h1: [{ id: 'pi', name: 'Pi' }] };
   store.connections.set('h1', { carriesBytes: true, personalAgentSupported: supported });
   store.personalAgentSupportedByHost = { h1: supported };
   store.personalBotIdByHost = { h1: personal };
@@ -725,6 +726,90 @@ test('BotSettingsPage labels cancelled and expired handoffs distinctly instead o
     assert.equal(page.handoffStatusTint(handoffs[3]), palette.dangerTint);
     page.aboutToDisappear?.();
   }
+});
+
+test('sharing shows three recent projects across online computers and rechecks the chosen path', async () => {
+  const mac = paired();
+  const { store } = mac;
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Laptop' },
+    { id: 'h3', name: 'Offline', signal: 'offline', connection: 'offline' });
+  store.hostAgentsByHost.h2 = [];
+  const projects = [1, 3, 5, 7].map(lastOpenedAt => ({
+    name: 'App ' + lastOpenedAt, path: '/' + lastOpenedAt, lastOpenedAt,
+  }));
+  store.hostProjectsByHost = {
+    h1: [{ name: 'Also', path: '/1', lastOpenedAt: 6 }],
+    h2: [...projects, { ...projects[0], missing: true, lastOpenedAt: 9 },
+      { ...projects[1], archivedAt: 1, lastOpenedAt: 8 }],
+    h3: [{ name: 'Hidden', path: '/offline', lastOpenedAt: 10 }],
+  };
+  const reads = [];
+  store.listProjects = async (id, strict) => { reads.push([id, strict]); return projects; };
+  const { page } = sharing(mac, shared([note]));
+  const rows = () => labels(page).filter(label => label.includes(' · /'));
+  assert.deepEqual(rows(), ['App 7 Laptop · /7', 'Also Mac · /1', 'App 5 Laptop · /5']);
+  await press(page, 'All projects');
+  assert.deepEqual(rows().slice(3), ['App 3 Laptop · /3', 'App 1 Laptop · /1']);
+  assert.deepEqual(reads, []);
+  await press(page, 'App 1 Laptop · /1');
+  assert.deepEqual(reads, [['h2', true]]);
+  assert.equal(page.selectedHostId, 'h2');
+  assert.equal(page.projectPath, '/1');
+  assert.ok(rows().includes('App 1 Laptop · /1'));
+  assert.ok(labels(page).includes(copy.shareEdit));
+  assert.ok(!labels(page).includes(HAND));
+  assert.deepEqual(mac.asked, []);
+  await press(page, 'Laptop');
+  assert.equal(rows().length, 3);
+  page.lang = 'zh-CN';
+  await press(page, '全部项目');
+  assert.equal(rows().length, 4);
+});
+
+test('a share picks an agent per computer and ignores actions from the previous menu', async () => {
+  const mac = paired();
+  const { store } = mac;
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Laptop' });
+  store.listProjects = async () => [{ name: 'App', path: '/app' }];
+  store.hostAgentsByHost = {
+    h1: [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }],
+    h2: [{ id: 'other', name: 'Other' }],
+  };
+  const payload = shared([note]);
+  let record = { owner: 'me', payload, note: '', hostId: '', projectPath: '', newSession: false };
+  const openShare = () => open(SystemShareSheet, {
+    store, palette: {}, lang: 'en', payload, saved: () => record,
+    save: next => { record = next; return true; },
+  });
+  const page = openShare();
+  const menu = () => all(page, 'Row').find(row => row.bindMenu)?.bindMenu[0];
+  await press(page, copy.shareNewSession);
+  await press(page, 'Mac');
+  assert.equal(menu(), undefined);
+  await press(page, 'App Mac · /app');
+  const choices = menu();
+  assert.deepEqual(choices?.map(item => item.value), ['Pi', 'Codex']);
+  choices[1].action();
+  assert.equal(record.agentId, 'codex');
+  assert.ok(textOn(page).includes('Codex'));
+  await press(page, 'Laptop');
+  await press(page, 'App Laptop · /app');
+  choices[0].action();
+  assert.equal(menu(), undefined);
+  assert.equal(record.agentId, 'other');
+  await press(page, 'Mac');
+  await press(page, 'App Mac · /app');
+  assert.equal(record.agentId, 'codex');
+  page.aboutToDisappear();
+  // The cached list can be older than the choice. It must not silently replace the agent on disk.
+  const available = store.hostAgentsByHost.h1;
+  store.hostAgentsByHost = { h1: available.slice(0, 1) };
+  const restored = openShare();
+  await settled();
+  assert.equal(record.agentId, 'codex');
+  store.hostAgentsByHost = { h1: available };
+  assert.ok(textOn(restored).includes('Codex'));
+  assert.deepEqual(mac.asked, []);
 });
 
 test('choosing New session with an assistant hides handoff until another destination is chosen', async () => {

@@ -2529,12 +2529,22 @@ struct Index {
     return pendingShares().find((item: PendingSystemShare): boolean => item.payload.id === id);
   }
 
+  private changeShareAgent(route: NavRoute, agentId: string): boolean {
+    if (!route.shareId || this.topRoute()?.id !== route.id || this.shareView.open ||
+      this.security.locked || securityLock.isLocked || this.isGated()) return false;
+    const item = this.store.shareTarget(route.shareId, route.hostId ?? '', route.projectPath ?? '');
+    if (!item || item.owner !== shareOwner()) return false;
+    return item.agentId === agentId || savePendingShare({ owner: item.owner, payload: item.payload,
+      note: item.note, newSession: true, hostId: item.hostId, projectPath: item.projectPath, agentId });
+  }
+
   private resumeShare(id: string, hostId?: string, path?: string): void {
     const item = this.savedShare(id);
     if (!item || this.shareView.open || this.security.locked || securityLock.isLocked || this.isGated()) return;
     if (hostId !== undefined) {
       if (this.topRoute()?.shareId !== id || !savePendingShare({ owner: item.owner, payload: item.payload,
-        note: item.note, newSession: true, hostId, projectPath: path ?? '' })) return;
+        note: item.note, newSession: true, hostId, projectPath: path ?? '',
+        agentId: hostId === item.hostId ? item.agentId : undefined })) return;
       this.popRoute();
     }
     this.shareIntake.arrived({ seq: nextShareSequence(), owner: item.owner, loading: false, payload: item.payload });
@@ -3064,6 +3074,7 @@ struct Index {
         initialNoProject: route.noProject === true,
         initialWorkflowId: route.workflowId ?? '',
         shareId: route.shareId ?? '',
+        onShareAgentChange: (agentId: string): boolean => this.changeShareAgent(route, agentId),
         inbox: this.shareInbox,
         onResumeShare: (id: string, hId?: string, path?: string): void => this.resumeShare(id, hId, path),
         onBack: (): void => { this.popRoute(); },
