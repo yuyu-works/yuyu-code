@@ -12,7 +12,7 @@ import {
 import { Progress as ProgressPrimitive } from '@base-ui/react/progress'
 import { ArrowRight01Icon, Cancel01Icon, Clock01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { AgentId } from '@shared/thread'
-import { skippableVersion } from '@shared/updates'
+import { skippableVersion, type UpdateState } from '@shared/updates'
 import { useTranslation } from 'react-i18next'
 import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
@@ -35,6 +35,7 @@ import {
 import { dismissFleetTasks, restoreFleetDismissed } from '@renderer/stores/fleet-updates'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
+  checkForUpdates,
   dismissUpdatedNotice,
   registerUpdateListSurface,
   setSettingsDot,
@@ -464,6 +465,38 @@ function UpdatedLine({ text }: { text: string }) {
       <Glyph icon={Tick02Icon} size={12} className="text-success" />
       <span className="truncate">{text}</span>
     </div>
+  )
+}
+
+/** A fresh process must check again before it can use a cached download. */
+export function MissedUpdateCard({ state }: { state: UpdateState }) {
+  const { t } = useTranslation('updates')
+  const title = t('app.missed')
+  const note = state.kind === 'error' ? state.message : t('app.missedNote')
+  const action = state.kind === 'ready' ? t('app.restart') : t('app.retry')
+  const retry = async () => {
+    if (state.kind === 'ready') return runAppAction('restart')
+    if (state.kind !== 'available') await checkForUpdates()
+    const status = useUpdatesStore.getState().status
+    if (status?.missedUpdate && status.state.kind === 'available') runAppAction('update')
+  }
+  const hit = () =>
+    void retry().catch((error: unknown) => console.warn('Could not retry update', error))
+  return (
+    <CardFrame
+      failed
+      label={title}
+      icon={<UpdateMark agentId={null} size={ONE_MARK} />}
+      title={title}
+      note={<span title={note}>{note}</span>}
+      action={
+        <CardButton primary onClick={hit}>
+          {action}
+        </CardButton>
+      }
+      hit={hitButton(action, hit)}
+      onClose={() => void window.kettu.updates.dismiss()}
+    />
   )
 }
 

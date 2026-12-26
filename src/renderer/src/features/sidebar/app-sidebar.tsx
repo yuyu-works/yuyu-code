@@ -98,7 +98,7 @@ import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { isBetaPromptEligible } from '@shared/updates'
 import { BetaVerifyCard } from '@renderer/features/updates/beta-verify-card'
-import { UpdateCardView } from '@renderer/features/updates/update-card'
+import { MissedUpdateCard, UpdateCardView } from '@renderer/features/updates/update-card'
 import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
@@ -3079,8 +3079,19 @@ export function SidebarNotices() {
   const offer = useRemoteOffer()
   const idleBots = useIdleBots()
   const beta = useUpdatesStore((s) => s.beta)
+  const missed = useUpdatesStore(({ status }) =>
+    !isWeb &&
+    status?.missedUpdate &&
+    !status.restartWhenIdle &&
+    (status.state.kind === 'idle' ||
+      status.state.kind === 'error' ||
+      status.state.kind === 'available' ||
+      status.state.kind === 'ready')
+      ? status.state
+      : null,
+  )
   const [betaHolding, setBetaHolding] = useState(false)
-  const hasUpdateCard = Boolean(fleet || card)
+  const hasUpdateCard = Boolean(missed || fleet || card)
   const betaEligible = BETA_VERIFICATION && !isWeb && isBetaPromptEligible(beta)
   // Only active local downloads/restarts/confirmations or active batches supersede an eligible
   // beta confirmation card; passive post-update notices, remote-only offers, and harness updates
@@ -3111,7 +3122,9 @@ export function SidebarNotices() {
       {signIn.length > 0 && <SignInCard agents={signIn} />}
       {offer && <RemoteOfferCard offer={offer} />}
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
-      {showBetaCard ? (
+      {missed && !fleet?.batchActive ? (
+        <MissedUpdateCard state={missed} />
+      ) : showBetaCard ? (
         <BetaVerifyCard onHoldChange={setBetaHolding} />
       ) : fleet ? (
         <FleetSidebarCard fleet={fleet} />

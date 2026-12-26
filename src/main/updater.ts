@@ -80,6 +80,8 @@ import {
 import {
   clearUpdateHandoff,
   isSafeWindowsExecutableName,
+  macAppBundle,
+  writeUpdateHandoff,
   writeUpdateHandoffSync,
 } from './update-handoff'
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
@@ -407,12 +409,14 @@ type BaseUpdateStatus = Pick<
   | 'offSystemVolume'
   | 'current'
   | 'updatedFrom'
+  | 'missedUpdate'
   | 'dismissed'
   | 'restartWhenIdle'
 >
 
 export interface UpdaterDeps {
   appState: AppStateStore
+  missedUpdate?: string
   settings(): SettingsFile
   /**
    * Restarts through the quit flow, which asks about running work unless `confirmed`, and then
@@ -669,6 +673,7 @@ export class Updater {
       readOnly: false,
       current,
       updatedFrom: this.buildBlock ? null : updatedFrom(lastRunVersion, current),
+      missedUpdate: deps.missedUpdate,
       dismissed: dismissedUpdate,
       restartWhenIdle: null,
     })
@@ -1693,10 +1698,10 @@ export class Updater {
   }
 
   dismiss(): void {
-    const target = dismissTarget(this.status)
-    if (!target || target === this.status.dismissed) return
+    const target = this.status.missedUpdate ?? dismissTarget(this.status)
+    if (!target || (target === this.status.dismissed && !this.status.missedUpdate)) return
     this.deps.appState.update({ dismissedUpdate: target })
-    this.publish({ ...this.status, dismissed: target })
+    this.publish({ ...this.status, dismissed: target, missedUpdate: undefined })
   }
 
   /**
@@ -2499,7 +2504,7 @@ export class Updater {
     }
     await this.flush()
     const targetVersion = this.targetVersion()
-    let wroteWindowsHandoff = false
+    let wroteHandoff = false
     if (this.platform === 'win32' && targetVersion) {
       const nsis = updater as AppUpdater & NsisUpdaterInternals
       const installerPath = nsis.installerPath ?? nsis.downloadedUpdateHelper?.file ?? null
@@ -2511,14 +2516,32 @@ export class Updater {
         installerName: this.windowsInstallerName(installerPath),
         relaunchAfterInstall: true,
       })
-      wroteWindowsHandoff = true
+      wroteHandoff = true
+    } else if (this.platform === 'darwin' && this.mode === 'install' && targetVersion) {
+      const bundle = macAppBundle(app.getPath('exe'))
+      if (bundle) {
+        try {
+          await writeUpdateHandoff(this.userDataDir(), {
+            fromVersion: app.getVersion(),
+            toVersion: targetVersion,
+            startedAt: this.now(),
+            installerPid: null,
+            installerName: null,
+            relaunchAfterInstall: true,
+            macRelaunch: { bundle, deferred: false },
+          })
+          wroteHandoff = true
+        } catch (error) {
+          log.warn(`Could not record the Mac update restart: ${errorMessage(error)}`)
+        }
+      }
     }
     try {
       // Silent, and start the new version afterwards.
       if (this.platform === 'linux') await this.installOnLinux(updater)
       else updater.quitAndInstall(true, true)
     } catch (error) {
-      if (wroteWindowsHandoff) {
+      if (wroteHandoff) {
         await clearUpdateHandoff(this.userDataDir())
       }
       this.restartingPhase = false
@@ -3812,7 +3835,11 @@ export class Updater {
         break
     }
     if (state !== this.status.state || lifecycleChanged) {
-      this.publish({ ...this.status, state })
+      const missedUpdate =
+        event.type === 'channel-reset' || (event.type === 'not-available' && state.kind === 'idle')
+          ? undefined
+          : this.status.missedUpdate
+      this.publish({ ...this.status, state, missedUpdate })
     }
   }
 
@@ -3847,6 +3874,12 @@ export class Updater {
       ...(base.offSystemVolume ? { offSystemVolume: true } : {}),
       current: base.current,
       updatedFrom: base.updatedFrom,
+      ...(base.missedUpdate &&
+      state.kind !== 'off' &&
+      (!('version' in state) || state.version === base.missedUpdate) &&
+      !this.isSkipped(base.missedUpdate)
+        ? { missedUpdate: base.missedUpdate }
+        : {}),
       dismissed: base.dismissed,
       skipped: this.skippedVersion(),
       ...(state.kind === 'ready' &&

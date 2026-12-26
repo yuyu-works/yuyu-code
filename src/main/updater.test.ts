@@ -8,6 +8,7 @@ import { CancellationToken } from 'electron-updater'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import { isUpdateSilenced, shownSkippedVersion } from '@shared/updates'
 import type { AppState, AppStateStore } from './app-state'
+import { readUpdateHandoff } from './update-handoff'
 import { GITHUB_SOURCE, SourceRun, type UpdateSource } from './update-sources'
 
 const requireFromUpdater = createRequire(createRequire(import.meta.url).resolve('electron-updater'))
@@ -71,7 +72,10 @@ vi.mock('electron', async () => {
       name: 'Kettu',
       isPackaged: true,
       getVersion: () => '0.1.81',
-      getPath: () => '/tmp/kettu-updater-test',
+      getPath: (name: string) =>
+        name === 'exe'
+          ? '/Applications/Yuyu Code.app/Contents/MacOS/Yuyu Code'
+          : '/tmp/kettu-updater-test',
       quit: vi.fn(),
       hide: vi.fn(),
       relaunch: vi.fn(),
@@ -176,6 +180,8 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
 
   function createUpdater(options?: {
     platform?: 'win32' | 'darwin' | 'linux'
+    userDataDir?: string
+    missedUpdate?: string
     requestRestart?: () => boolean
     source?: 'auto' | 'github'
     cacheDir?: string
@@ -194,6 +200,8 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
         }
       },
       platform: options?.platform ?? 'win32',
+      userDataDir: options?.userDataDir,
+      missedUpdate: options?.missedUpdate,
       cacheDir: options?.cacheDir,
       requestRestart,
       waitableSessions: async () => 0,
@@ -736,6 +744,62 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(updater.getStatus().outcome?.kind).toBe('cancelled')
     expect(requestRestart).not.toHaveBeenCalled()
   })
+
+  it('records a Mac restart before handing off and clears it if quitAndInstall throws', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mac-update-'))
+    try {
+      const { updater } = createUpdater({ platform: 'darwin', userDataDir: dir })
+      const auto = mockState.autoUpdater
+      if (!auto) throw new Error('Missing test updater')
+      await updater.check()
+      auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+      mockState.squirrel?.emit('update-downloaded')
+      updater.recordPendingQuitInstall()
+      expect(await readUpdateHandoff(dir)).toBeNull()
+      await updater.installNow()
+      expect(auto.quitAndInstall).toHaveBeenCalledWith(true, true)
+      expect(await readUpdateHandoff(dir)).toMatchObject({
+        fromVersion: '0.1.81',
+        toVersion: '0.1.82',
+        relaunchAfterInstall: true,
+        macRelaunch: { bundle: '/Applications/Yuyu Code.app', deferred: false },
+      })
+      auto.quitAndInstall.mockImplementationOnce(() => {
+        throw new Error('cancelled')
+      })
+      await expect(updater.installNow()).rejects.toThrow('cancelled')
+      expect(await readUpdateHandoff(dir)).toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports a missed Mac update before the first check and when ready until dismissed', async () => {
+    const missedUpdate = '0.1.82'
+    const { updater } = createUpdater({ platform: 'darwin', missedUpdate })
+    expect(updater.getStatus()).toMatchObject({ missedUpdate, state: { kind: 'idle' } })
+    await updater.check()
+    mockState.autoUpdater?.emit('update-downloaded', { version: missedUpdate, releaseNotes: null })
+    mockState.squirrel?.emit('update-downloaded')
+    expect(updater.getStatus()).toMatchObject({ missedUpdate, state: { kind: 'ready' } })
+    updater.dismiss()
+    expect(updater.getStatus().missedUpdate).toBeUndefined()
+    expect(isUpdateSilenced(updater.getStatus(), missedUpdate)).toBe(true)
+  })
+
+  it.each(['update-not-available', 'update-available'])(
+    'retires the missed version on %s for a different release',
+    async (event) => {
+      const { updater } = createUpdater({ platform: 'darwin', missedUpdate: '0.1.82' })
+      await updater.check()
+      expect(updater.getStatus().missedUpdate).toBe('0.1.82')
+      mockState.autoUpdater?.emit(event, {
+        version: event === 'update-available' ? '0.1.83' : '0.1.81',
+        files: [],
+      })
+      expect(updater.getStatus().missedUpdate).toBeUndefined()
+    },
+  )
 
   it('still reports genuine Squirrel.Mac errors while preparing a ready macOS update', async () => {
     const { updater } = createUpdater({ platform: 'darwin' })

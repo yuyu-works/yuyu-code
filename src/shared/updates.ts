@@ -351,6 +351,7 @@ export interface UpdateStatus {
   offSystemVolume?: true // readOnly is for a volume other than the system's
   current: string // the running version
   updatedFrom: string | null // set for the first launch after an update
+  missedUpdate?: string // restart requested this version but the previous copy opened again
   dismissed: string | null // the version whose notice was dismissed
   /** The version the user skipped on this computer, null for none; absent only from older hosts. */
   skipped?: string | null
