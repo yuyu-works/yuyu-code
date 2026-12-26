@@ -11,7 +11,14 @@ import {
   type PlanAccountKeys,
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
-import { accountPlan, planAccountPlacement, type AccountPlan } from '@shared/plan-subscriptions'
+import {
+  accountPlan,
+  planAccountPlacement,
+  planReadTarget,
+  type AccountPlan,
+  type PlanReads,
+  type PlanTarget,
+} from '@shared/plan-subscriptions'
 import { localDay } from '@shared/remote/relay-report'
 import { windowParts } from '@shared/plan-limits'
 import {
@@ -104,6 +111,9 @@ export type CardPlace = PlanAccountPlace
 export interface UsageCard {
   key: string
   accountPlan?: AccountPlan
+  /** Recovery belongs to the agent that was checked, not necessarily the card's first one. */
+  failureTarget?: PlanTarget
+  recheck?: 'reading' | 'failed'
   agentId: AgentId
   /** The harness this card belongs to. */
   harnessId: HarnessId
@@ -205,9 +215,6 @@ export function externalUsageCard(entry: ReconciledExternalCard, now: number): U
   }
 }
 
-/** How the page's own read of a card's limits went, by the card's key. */
-export type LimitRead = 'reading' | 'failed'
-
 const normalizeName = (name: string): string => name.trim().toLowerCase()
 
 /**
@@ -257,9 +264,8 @@ export function usageCards(
   readings: ReadonlyMap<string, PlanReading>,
   /** Each host's agents with usage, by host id, '' for this computer. */
   used: Readonly<Record<string, readonly AgentId[]>>,
-  reads: Readonly<Partial<Record<string, LimitRead>>>,
+  reads: PlanReads,
   now: number,
-  readErrors: Readonly<Partial<Record<string, string>>> = {},
   subscriptions = false,
 ): { cards: UsageCard[]; unreported: AgentStatus[]; limitsOff: AgentStatus[] } {
   const cards: UsageCard[] = []
@@ -366,14 +372,22 @@ export function usageCards(
       }
       const rings = cardRings(limits, now)
       const unmeasured = limits.filter((l) => l.usedPercent === null && l.amount !== undefined)
-      const read = reads[key]
-      const localError = read === 'failed' ? (readErrors[key] ?? null) : null
+      const places = (account === null ? undefined : agentsByAccount.get(account)) ?? [
+        { hostId, agent },
+      ]
+      const plan = subscriptions ? accountPlan(places, localDay(now)) : undefined
+      const request = reads[key]
+      const checked = request?.target
+      const source = plan && planReadTarget(plan, places, checked)
+      const read = checked && !source ? undefined : request?.state
+      const localError = read === 'failed' ? request?.error : undefined
+      const errorAgent = source?.agent ?? agent
       const state: CardState =
         read === 'reading'
           ? rings.length > 0 || unmeasured.length > 0 || balances.length > 0
             ? 'ready'
             : 'reading'
-          : read === 'failed' || Boolean(agent.limitsError) || balanceError !== null
+          : read === 'failed' || Boolean(errorAgent.limitsError) || balanceError !== null
             ? 'failed'
             : rings.length > 0 || unmeasured.length > 0 || balances.length > 0
               ? 'ready'
@@ -381,20 +395,19 @@ export function usageCards(
                 ? 'reading'
                 : 'notYet'
       const limitsError =
-        state === 'failed' ? (localError ?? agent.limitsError ?? balanceError) : null
+        state === 'failed' ? (localError ?? errorAgent.limitsError ?? balanceError) : null
       const limitsErrorAction =
         state === 'failed' &&
-        agent.limitsErrorAction &&
-        (!localError || agent.limitsError === localError)
-          ? agent.limitsErrorAction
+        errorAgent.limitsErrorAction &&
+        (!localError || errorAgent.limitsError === localError)
+          ? errorAgent.limitsErrorAction
           : null
       const signedIn = agent.account?.kind === 'account' ? agent.account : null
-      const places = account === null ? undefined : agentsByAccount.get(account)
       const card: UsageCard = {
         key,
-        ...(subscriptions
-          ? { accountPlan: accountPlan(places ?? [{ hostId, agent }], localDay(now)) }
-          : {}),
+        ...(plan ? { accountPlan: plan } : {}),
+        ...(source && state === 'failed' ? { failureTarget: source } : {}),
+        ...(checked && read ? { recheck: read } : {}),
         agentId: agent.id,
         harnessId: agent.harnessId,
         hostId,
@@ -437,7 +450,7 @@ export function usageCards(
         if ((card.balances?.length ?? 0) === 0) card.balances = accountBalances(sibling.agent)
         // Another agent of the account still reads it, so nothing waits.
         if (!sibling.agent.limitsAwaitRun) delete card.awaitsRun
-        if (card.state === 'failed') {
+        if (card.state === 'failed' && !card.failureTarget) {
           if (!card.limitsError && sibling.agent.limitsError) {
             card.limitsError = sibling.agent.limitsError
             if (sibling.agent.limitsErrorAction) {

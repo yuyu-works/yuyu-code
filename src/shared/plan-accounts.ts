@@ -419,9 +419,10 @@ export function selectPlanLimitReads(input: {
       const subscribed =
         input.subscriptions &&
         agent.subscription &&
+        !agent.subscription.stopped &&
         !agent.plugin &&
         !agent.credentialExpired &&
-        agent.signIn !== 'required' &&
+        agent.signIn === 'signed-in' &&
         !paysPerRequest(agent)
       const shown =
         subscribed ||

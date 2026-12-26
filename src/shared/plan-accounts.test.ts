@@ -494,6 +494,10 @@ describe('selectPlanLimitReads (#6321)', () => {
     expect(select(false).size).toBe(0)
     expect([...select(true).values()]).toEqual([[{ hostId: 'remote', agentId: 'codex' }]])
     expect(select(true, { ...agent, signIn: 'required', credentialExpired: true }).size).toBe(0)
+    expect(select(true, { ...agent, signIn: 'unknown' }).size).toBe(0)
+    expect(
+      select(true, { ...agent, subscription: { renews: false, stopped: { at: 1 } } }).size,
+    ).toBe(0)
     expect(select(true, { ...agent, subscription: undefined }).size).toBe(0)
   })
 

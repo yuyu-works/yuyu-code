@@ -852,7 +852,8 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
               sortHintId={sortable ? sortHintId : undefined}
               dragging={draggedCards !== null}
               onMove={handleMove}
-              onRetry={() => quota.retryCard(model.key)}
+              onRetry={() => quota.retryCard(model.key, model.card.failureTarget)}
+              onRecheck={() => quota.retryCard(model.key, model.card.accountPlan?.target)}
             />
           </Fragment>
         ))}
@@ -1142,6 +1143,7 @@ function QuotaAccountCard({
   onMove,
   onManage,
   onRetry,
+  onRecheck,
 }: {
   model: QuotaCardModel
   index: number
@@ -1155,6 +1157,7 @@ function QuotaAccountCard({
   onMove: (from: number, to: number) => void
   onManage?: () => void
   onRetry: () => void
+  onRecheck?: () => void
 }) {
   const { t } = useTranslation('usage')
   const hostName = useHostName()
@@ -1173,6 +1176,7 @@ function QuotaAccountCard({
   })
 
   const failed = card.state === 'failed'
+  const blocked = model.attention === 'stopped' || model.attention === 'login'
   const failure = useMemo(() => (failed ? formatCardFailure(card, t) : null), [card, failed, t])
   const reading = card.state === 'reading'
   const where = [...new Set(card.places.map((place) => hostName(place.hostId)))]
@@ -1220,12 +1224,14 @@ function QuotaAccountCard({
     onMove(index, target)
   }
 
-  const unmeasured = card.unmeasured ?? []
-  const balances = [
-    ...(card.totals ?? []).map((total) => ({ label: 'Balance', ...total })),
-    ...(card.balances ?? []),
-  ]
-  const resets = card.resets
+  const unmeasured = blocked ? [] : (card.unmeasured ?? [])
+  const balances = blocked
+    ? []
+    : [
+        ...(card.totals ?? []).map((total) => ({ label: 'Balance', ...total })),
+        ...(card.balances ?? []),
+      ]
+  const resets = blocked ? null : card.resets
   const hasUncoveredReached = windows.some((w) => w.analysis.reached && !w.analysis.covered)
   const hasWindowBody =
     reading || card.state === 'notYet' || windows.length > 0 || unmeasured.length > 0
@@ -1238,7 +1244,7 @@ function QuotaAccountCard({
     balances.length === 0
       ? (awaitsRun ?? t(card.noPlanUsage ? 'quota.noPlanUsage' : 'quota.notYetLong'))
       : null
-  const footNote = nothingYet === null ? awaitsRun : null
+  const footNote = blocked || nothingYet === null ? awaitsRun : null
   const hasFooter = resets !== null || balances.length > 0 || failed || footNote !== null
 
   const shortcuts = sortable ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : undefined
@@ -1290,7 +1296,7 @@ function QuotaAccountCard({
       failed={failed}
       failure={failure}
       note={footNote}
-      hasBodyAbove={hasWindowBody}
+      hasBodyAbove={blocked || hasWindowBody}
       hasUncoveredReached={hasUncoveredReached}
       now={now}
       away={away}
@@ -1301,7 +1307,6 @@ function QuotaAccountCard({
 
   if (SUBSCRIPTION_ACCOUNTS) {
     const target = card.accountPlan?.target
-    const blocked = model.attention === 'stopped' || model.attention === 'login'
     const detected = card.accountPlan?.subscription?.stopped
     const settings =
       onManage ??
@@ -1374,6 +1379,9 @@ function QuotaAccountCard({
                 {detected && (
                   <small>{t('subscription.detected', { time: monthDayTime(detected.at) })}</small>
                 )}
+                {!failed && !footNote && card.readAt !== null && (
+                  <small>{t('limits.lastRead', { ago: longAgo(card.readAt, now) })}</small>
+                )}
               </>
             ) : reading ? (
               <div className="k-plan-main k-plan-reading" aria-busy="true">
@@ -1393,16 +1401,22 @@ function QuotaAccountCard({
                 />
               )
             )}
-            {!blocked && footer}
+            {footer}
           </div>
           <Placeholder value={null}>
             <SubscriptionControls
               plan={card.accountPlan}
-              key={JSON.stringify([card.key, target?.hostId, target?.agent.id])}
+              key={
+                target?.agent.account?.id
+                  ? card.key
+                  : JSON.stringify([target?.hostId, target?.agent.id])
+              }
               name={card.name}
               now={now}
               away={away}
               onSettings={settings}
+              onRecheck={onRecheck}
+              recheck={card.recheck}
               onUsage={canJumpUsage ? () => openUsage() : undefined}
               external={!!card.externalSource}
               action={
@@ -1608,6 +1622,8 @@ function failureHelp(
 ): ReactNode {
   if (!failure) return null
   const isNativeAgent = !card.externalSource
+  const hostId = card.failureTarget ? card.failureTarget.hostId : card.hostId
+  const agentId = card.failureTarget?.agent.id ?? card.agentId
   if (failure.kind === 'network' && isNativeAgent) {
     return (
       <Trans
@@ -1618,7 +1634,7 @@ function failureHelp(
             <button
               type="button"
               className="k-u-qfoot__link"
-              onClick={() => openHostSettingsRow(card.hostId, 'agents', card.agentId, 'proxy')}
+              onClick={() => openHostSettingsRow(hostId, 'agents', agentId, 'proxy')}
             />
           ) : (
             <span />
@@ -1663,7 +1679,7 @@ function failureHelp(
         <button
           type="button"
           className="k-u-qfoot__link"
-          onClick={() => openHostSettingsItem(card.hostId, 'agents', card.agentId)}
+          onClick={() => openHostSettingsItem(hostId, 'agents', agentId)}
         >
           {t('quota.failure.openAgentSettings')}
         </button>
@@ -1675,7 +1691,7 @@ function failureHelp(
       <button
         type="button"
         className="k-u-qfoot__link"
-        onClick={() => openHostSettingsItem(card.hostId, 'agents', card.agentId)}
+        onClick={() => openHostSettingsItem(hostId, 'agents', agentId)}
       >
         {t('quota.failure.openAgentSettings')}
       </button>
@@ -1720,10 +1736,13 @@ function QuotaCardFooter({
   )
 
   const failureGuidance = failureHelp(card, failure, away, t)
+  const blocked =
+    card.accountPlan?.attention === 'stopped' || card.accountPlan?.attention === 'login'
+  const inlineRetry = blocked && !away
 
   const lastReadNote =
     failed && card.readAt !== null
-      ? card.rings.length > 0
+      ? !blocked && card.rings.length > 0
         ? t('quota.failedLastReadKept', { ago: longAgo(card.readAt, now) })
         : t('limits.lastRead', { ago: longAgo(card.readAt, now) })
       : null
@@ -1791,11 +1810,16 @@ function QuotaCardFooter({
             <span className="k-u-qfoot__reason" data-tone="bad" title={failure?.title ?? undefined}>
               {failure?.summary ?? t('limits.failedNote')}
             </span>
-            {(failureGuidance || lastReadNote) && (
+            {(failureGuidance || lastReadNote || inlineRetry) && (
               <span className="k-u-qfoot__hint">
                 {failureGuidance && <span>{failureGuidance}</span>}
                 {failureGuidance && lastReadNote && <span aria-hidden>·</span>}
                 {lastReadNote && <span>{lastReadNote}</span>}
+                {inlineRetry && (
+                  <button type="button" className="k-u-qfoot__link" onClick={onRetry}>
+                    {t('error.retry')}
+                  </button>
+                )}
               </span>
             )}
           </div>

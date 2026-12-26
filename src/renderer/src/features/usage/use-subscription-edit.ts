@@ -1,11 +1,16 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { SubscriptionChange } from '@shared/agent-subscription'
 import {
+  canEditSubscription,
+  outstandingChange,
+  retrySubscriptionWrites,
   samePlanOwner,
   saveSubscription,
   subscriptionTargets,
   type AccountPlan,
+  type FailedSubscriptionWrite,
   type PlanTarget,
+  type SubscriptionIO,
 } from '@shared/plan-subscriptions'
 import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
 import { hostAt } from '@renderer/lib/host'
@@ -15,7 +20,7 @@ import {
 } from '@renderer/stores/agent-providers'
 import { agentsOn, listedAgents, useAgentsStore } from '@renderer/stores/agents'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import { reachable, refreshLimits } from '@renderer/stores/usage'
+import { reachable } from '@renderer/stores/usage'
 
 function targetsFor(anchor: PlanTarget) {
   const state = useAgentsStore.getState()
@@ -32,18 +37,14 @@ function stillSignedIn({ agent, hostId }: PlanTarget) {
   return samePlanOwner(agent, agentsOn(useAgentsStore.getState(), hostId).byId[agent.id])
 }
 
-interface FailedEdit {
-  targets: PlanTarget[]
-  change?: SubscriptionChange
-}
-
 /** Keep in-flight edits scoped to this account and computer selection. The host publishes
  * agent.status for successful writes. A void reply never replaces the displayed subscription. */
 export function useSubscriptionEdit(plan: AccountPlan | undefined) {
   const anchor = plan?.target
   const active = useRef<object | null>(null)
   const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<FailedEdit | null>(null)
+  const [failed, setFailed] = useState<FailedSubscriptionWrite[]>([])
+  const [unavailable, setUnavailable] = useState<SubscriptionChange>()
   // The editor is keyed by account and computer. Drop late replies on unmount.
   useLayoutEffect(
     () => () => {
@@ -52,27 +53,17 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
     [],
   )
 
-  async function apply(change?: SubscriptionChange, retry?: PlanTarget[]) {
+  async function apply(change?: SubscriptionChange) {
     if (!SUBSCRIPTION_ACCOUNTS || !anchor || active.current || !stillSignedIn(anchor)) return
-    if (change && !plan?.subscription) return
+    if (!plan?.subscription || !canEditSubscription(anchor.agent)) return
     const operation = {}
     active.current = operation
     const current = (target: PlanTarget) =>
       active.current === operation && stillSignedIn(anchor) && stillSignedIn(target)
     setBusy(true)
-    setFailure(null)
     try {
-      const targets = change ? (retry ?? targetsFor(anchor)) : [anchor]
-      if (!targets.length) {
-        setFailure({ targets: [], change })
-        return
-      }
-      if (!change) {
-        if (!reachable(anchor.hostId)) throw new Error()
-        await refreshLimits(anchor.agent.id, anchor.hostId, { force: true })
-        return
-      }
-      const failed = await saveSubscription(targets, change, {
+      const targets = targetsFor(anchor)
+      const io: SubscriptionIO = {
         enabled: SUBSCRIPTION_ACCOUNTS,
         current,
         async read(target) {
@@ -87,10 +78,17 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
           return agents.find((a) => a.id === target.agent.id)
         },
         write: (hostId, params) => hostAt(hostId, 'agents.setSubscription', params),
-      })
-      if (current(anchor) && failed.length) setFailure({ targets: failed, change })
-    } catch {
-      if (current(anchor)) setFailure({ targets: [anchor], change })
+      }
+      const remaining = change
+        ? await saveSubscription(targets, change, io, failed)
+        : await retrySubscriptionWrites(failed, io)
+      if (current(anchor)) {
+        setFailed(remaining)
+        if (change)
+          setUnavailable(
+            targets.length ? outstandingChange(unavailable, change) : { ...unavailable, ...change },
+          )
+      }
     } finally {
       if (active.current === operation) {
         active.current = null
@@ -101,11 +99,9 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
 
   return {
     busy,
-    failure,
+    failed,
+    unavailable,
     change: (patch: SubscriptionChange) => void apply(patch),
-    recheck: () => void apply(),
-    retry: () => {
-      if (failure) void apply(failure.change, failure.targets.length ? failure.targets : undefined)
-    },
+    retry: () => void apply(),
   }
 }

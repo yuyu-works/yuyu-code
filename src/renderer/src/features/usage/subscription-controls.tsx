@@ -3,7 +3,7 @@ import { ArrowUpRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-ico
 import { enUS, zhCN } from 'react-day-picker/locale'
 import { useTranslation } from 'react-i18next'
 import type { AgentSubscription } from '@shared/agent-subscription'
-import type { AccountPlan } from '@shared/plan-subscriptions'
+import { canEditSubscription, type AccountPlan } from '@shared/plan-subscriptions'
 import { localDay } from '@shared/remote/relay-report'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideList } from '@renderer/components/glide-list'
@@ -237,6 +237,8 @@ export function SubscriptionControls({
   away,
   onUsage,
   onSettings,
+  onRecheck,
+  recheck,
   action,
   external,
 }: {
@@ -246,6 +248,8 @@ export function SubscriptionControls({
   away: boolean
   onUsage?: () => void
   onSettings: () => void
+  onRecheck?: () => void
+  recheck?: 'reading' | 'failed'
   external?: boolean
   action?: ReactNode
 }) {
@@ -258,9 +262,10 @@ export function SubscriptionControls({
   const edit = useSubscriptionEdit(plan)
   const subscription = plan?.subscription
   const today = localDay(now)
-  const disabled = away || edit.busy
-  const canEdit = subscription && plan?.attention !== 'login'
-  const failed = edit.failure?.targets.map(({ hostId }) => hostName(hostId))
+  const disabled = away || edit.busy || recheck === 'reading'
+  const canEdit =
+    subscription && plan?.attention !== 'login' && canEditSubscription(plan.target.agent)
+  const failed = edit.failed.map(({ target }) => hostName(target.hostId))
   const showDate = plan && (subscription || plan.attention)
   return (
     <Popover
@@ -359,14 +364,16 @@ export function SubscriptionControls({
                 {plan.target.agent.harnessId === 'codex' && (
                   <p className="px-2.5">{t('subscription.chatgptBilling')}</p>
                 )}
-                <button
-                  type="button"
-                  className="k-sub-item"
-                  disabled={disabled}
-                  onClick={edit.recheck}
-                >
-                  {t('subscription.recheck')}
-                </button>
+                {onRecheck && (
+                  <button
+                    type="button"
+                    className="k-sub-item"
+                    disabled={disabled}
+                    onClick={onRecheck}
+                  >
+                    {t('subscription.recheck')}
+                  </button>
+                )}
                 <hr />
               </>
             )}
@@ -395,17 +402,31 @@ export function SubscriptionControls({
             </button>
           </GlideList>
         )}
-        {failed && (
+        {recheck === 'failed' && plan && (
           <div role="alert" className="k-sub-error">
-            {failed.length
-              ? t(edit.failure?.change ? 'subscription.failed' : 'subscription.recheckFailed', {
-                  hosts: [...new Set(failed)].join(', '),
-                })
-              : t('subscription.unavailable')}
+            {t('subscription.recheckFailed', { hosts: hostName(plan.target.hostId) })}
+          </div>
+        )}
+        {edit.unavailable && (
+          <div role="alert" className="k-sub-error">
+            {t('subscription.unavailable')}
             <button
               type="button"
               className="k-u-qfoot__link"
-              disabled={disabled}
+              disabled={disabled || !canEdit}
+              onClick={() => edit.unavailable && edit.change(edit.unavailable)}
+            >
+              {t('error.retry')}
+            </button>
+          </div>
+        )}
+        {failed.length > 0 && (
+          <div role="alert" className="k-sub-error">
+            {t('subscription.failed', { hosts: [...new Set(failed)].join(', ') })}
+            <button
+              type="button"
+              className="k-u-qfoot__link"
+              disabled={disabled || !canEdit}
               onClick={edit.retry}
             >
               {t('error.retry')}

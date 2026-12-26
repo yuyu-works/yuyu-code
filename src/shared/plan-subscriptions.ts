@@ -9,8 +9,8 @@ import {
 import {
   paysPerRequest,
   planAccountKey,
-  planAccountKeys,
   type PlanAccountAgent,
+  type PlanLimitReadWay,
 } from './plan-accounts'
 import { classifyQuotaReadError } from './plan-quota'
 import type { AgentId } from './thread'
@@ -128,12 +128,9 @@ export function livePlanWindows<T>(windows: T[], plan?: AccountPlan): T[] {
   return plan?.attention === 'stopped' || plan?.attention === 'login' ? [] : windows
 }
 
-function writable(agent: PlanAgent): boolean {
+export function canEditSubscription(agent: PlanAgent): boolean {
   return (
-    eligible(agent) &&
-    !!agent.subscription &&
-    agent.signIn !== 'required' &&
-    !agent.credentialExpired
+    eligible(agent) && !!agent.subscription && agent.signIn === 'signed-in' && !loginExpired(agent)
   )
 }
 
@@ -147,8 +144,8 @@ export function samePlanOwner(before: PlanAgent, after: PlanAgent | undefined): 
   )
 }
 
-/** Resolve the account across all known computers before dropping offline or legacy hosts.
- * An unnamed account can only ever be edited through its own profile. */
+/** Display aliases can group an email with a workspace. Only a matching vendor id
+ * authorizes writing through a different profile, even on the same computer. */
 export function subscriptionTargets(
   anchor: PlanTarget,
   hosts: readonly PlanHost[],
@@ -157,38 +154,63 @@ export function subscriptionTargets(
   const source = hosts
     .find((host) => host.hostId === anchor.hostId)
     ?.agents.find((a) => a.id === anchor.agent.id)
-  if (!source?.subscription || !samePlanOwner(anchor.agent, source) || !eligible(source)) return []
-  const keys = planAccountKeys(hosts.flatMap((host) => host.agents))
-  const owner = keys.of(source)
+  if (
+    !source ||
+    !samePlanOwner(anchor.agent, source) ||
+    !canEditSubscription(anchor.agent) ||
+    !canEditSubscription(source)
+  )
+    return []
+  const workspace = source.account?.kind === 'account' ? source.account.id : undefined
   return hosts.flatMap(({ hostId, agents }) =>
     !online(hostId)
       ? []
       : agents
           .filter(
             (agent) =>
-              writable(agent) &&
-              (owner
-                ? keys.of(agent) === owner
-                : hostId === anchor.hostId && agent.id === source.id),
+              canEditSubscription(agent) &&
+              ((hostId === anchor.hostId && agent.id === source.id) ||
+                (workspace?.trim() &&
+                  agent.harnessId === source.harnessId &&
+                  agent.account?.kind === 'account' &&
+                  agent.account.id === workspace)),
           )
           .map((agent) => ({ hostId, agent })),
   )
 }
 
-interface SubscriptionIO {
+export interface SubscriptionIO {
   enabled: boolean
   current(target: PlanTarget): boolean
   read(target: PlanTarget): Promise<PlanAgent | undefined>
   write(host: string | null, params: SubscriptionChange & { agentId: AgentId }): Promise<void>
 }
 
+export interface FailedSubscriptionWrite {
+  target: PlanTarget
+  change: SubscriptionChange
+}
+
+/** A later edit supersedes just the fields it specifies, including explicit resets. */
+export function outstandingChange(
+  pending: SubscriptionChange | undefined,
+  change: SubscriptionChange,
+): SubscriptionChange | undefined {
+  if (!pending) return
+  const patch = { ...pending }
+  if (change.day !== undefined) delete patch.day
+  if (change.renews !== undefined) delete patch.renews
+  return patch.day !== undefined || patch.renews !== undefined ? patch : undefined
+}
+
 /** Revalidate the sign-in immediately before writing. Only agent.status updates the displayed
- * data. Return the failed places for an explicit retry, never error messages or account data. */
+ * data. Unsent fields stay local to the editor until an explicit retry or a newer edit. */
 export async function saveSubscription(
   targets: readonly PlanTarget[],
   change: SubscriptionChange,
   io: SubscriptionIO,
-): Promise<PlanTarget[]> {
+  pending: readonly FailedSubscriptionWrite[] = [],
+): Promise<FailedSubscriptionWrite[]> {
   const { day, renews } = change
   if (
     !io.enabled ||
@@ -196,14 +218,15 @@ export async function saveSubscription(
     (day != null && !isCalendarDay(day)) ||
     (renews != null && typeof renews !== 'boolean')
   )
-    return []
+    return [...pending]
   const results = await Promise.all(
     targets.map(async (target) => {
-      if (!io.current(target) || !writable(target.agent)) return
+      if (!io.current(target) || !canEditSubscription(target.agent)) return
       try {
         const agent = await io.read(target)
         if (!io.current(target)) return
-        if (!agent || !samePlanOwner(target.agent, agent) || !writable(agent)) return target
+        if (!agent || !samePlanOwner(target.agent, agent) || !canEditSubscription(agent))
+          return target
         await io.write(target.hostId, {
           agentId: agent.id,
           ...(day !== undefined ? { day } : {}),
@@ -215,5 +238,91 @@ export async function saveSubscription(
       return undefined
     }),
   )
-  return results.filter((result): result is PlanTarget => !!result && io.current(result))
+  // An edit replaces that field across the account. Never replay an older value
+  // after its computer went offline, or clear a failure for the other field.
+  const remaining: FailedSubscriptionWrite[] = []
+  for (const item of pending) {
+    if (!io.current(item.target)) continue
+    const patch = outstandingChange(item.change, change)
+    if (patch) remaining.push({ target: item.target, change: patch })
+  }
+  for (const target of results) {
+    if (!target || !io.current(target)) continue
+    const existing = remaining.find(
+      (item) =>
+        item.target.hostId === target.hostId && samePlanOwner(item.target.agent, target.agent),
+    )
+    if (existing) existing.change = { ...existing.change, ...change }
+    else remaining.push({ target, change })
+  }
+  return remaining
+}
+
+export async function retrySubscriptionWrites(
+  pending: readonly FailedSubscriptionWrite[],
+  io: SubscriptionIO,
+): Promise<FailedSubscriptionWrite[]> {
+  const results = await Promise.all(
+    pending.map(({ target, change }) => saveSubscription([target], change, io)),
+  )
+  return results.flat().filter(({ target }) => io.current(target))
+}
+
+export interface PlanRead {
+  state: 'reading' | 'failed'
+  error?: string
+  /** A manual check is pinned to the affected computer, even for a merged account. */
+  target?: PlanLimitReadWay
+}
+export type PlanReads = Readonly<Partial<Record<string, PlanRead>>>
+
+/** Keep the recovery action with its own sign-in when several computers share a card. */
+export function planReadTarget(
+  plan: AccountPlan,
+  places: readonly PlanTarget[],
+  checked?: PlanLimitReadWay,
+): PlanTarget | undefined {
+  if (checked) {
+    return places.find(
+      (place) => place.hostId === checked.hostId && place.agent.id === checked.agentId,
+    )
+  }
+  return plan.attention === 'stopped' || plan.attention === 'login' ? plan.target : undefined
+}
+
+/** Keep request order separate from visible state: background reads do not show a spinner. */
+export class PlanReadRequests {
+  private readonly latest = new Map<string, object>()
+
+  start(key: string): () => boolean {
+    const request = {}
+    this.latest.set(key, request)
+    return () => {
+      if (this.latest.get(key) !== request) return false
+      this.latest.delete(key)
+      return true
+    }
+  }
+
+  clear(): void {
+    this.latest.clear()
+  }
+}
+
+export function finishPlanRead(
+  reads: PlanReads,
+  key: string,
+  error?: string,
+  target?: PlanLimitReadWay,
+): PlanReads {
+  if (error === undefined && !reads[key]) return reads
+  const next = { ...reads }
+  if (error === undefined) delete next[key]
+  else next[key] = { target, state: 'failed', error }
+  return next
+}
+
+/** A host timeout can contain the agent's display name, including an email address. */
+export function planReadWarning(message: string): string {
+  return `Could not read the plan limits: ${classifyQuotaReadError(message)?.kind ?? 'unknown'}`
 }
