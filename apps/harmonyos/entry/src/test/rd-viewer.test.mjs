@@ -356,6 +356,7 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
             assert.ok(result.ok);
             f.messages.push(...result.messages);
             if (result.messages[0]?.type === 'clipboard') await f.hold;
+            if (result.messages[0]?.type === 'input' && f.inputHold) await f.inputHold;
           },
         };
       },
@@ -1661,4 +1662,153 @@ test('a display change preserves an incoming copy and the shared text', async t 
   f.paste('firstsecond');
   await setImmediate();
   assert.equal(f.actions()[0].event?.code, 'KeyV');
+});
+
+test('held Shift and mouse buttons go up immediately while new pairs stay behind the read', async t => {
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  f.viewer.input(keyEvent('ShiftLeft', 'down'));
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input(keyEvent('ShiftLeft', 'up'));
+  f.viewer.input(buttonEvent('up'));
+  const pairs = [keyEvent('KeyA', 'down'), buttonEvent('down'), keyEvent('KeyA', 'up'), buttonEvent('up')];
+  for (const event of pairs) f.viewer.input(event);
+  assert.deepEqual(f.actions().map(m => m.event.action), ['down', 'down', 'up', 'up']);
+  read.resolve({ text: 'paste', shareable: true });
+  await setImmediate();
+  assert.equal(f.actions()[4].type, 'clipboard');
+  assert.deepEqual(f.actions().slice(5).map(m => m.event), pairs);
+});
+
+test('a ten-second pasteboard timeout frees Enter and a new paste, ignoring the late text', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input(enterKey);
+  t.mock.timers.tick(9999);
+  await setImmediate();
+  assert.deepEqual(f.notices, []);
+  assert.equal(f.actions().length, 0);
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.deepEqual(f.notices, ['readFailed']);
+  assert.deepEqual(f.actions().map(m => m.event), [enterKey]);
+  f.paste('fresh');
+  await setImmediate();
+  read.resolve({ text: 'late', shareable: true });
+  await setImmediate();
+  assert.deepEqual(f.actions().map(m => m.text ?? m.event.code), ['Enter', 'fresh']);
+});
+
+test('a million-unit paste coalesces 300 moves before the click and Enter', async t => {
+  const f = await heldPaste(t, 1000000);
+  for (let i = 1; i <= 300; i++) f.viewer.input({ kind: 'mouseMove', x: i / 300, y: 0 });
+  const click = buttonEvent('click');
+  f.viewer.input(click);
+  f.viewer.input(enterKey);
+  await f.resume();
+  const actions = f.actions();
+  assert.equal(actions.length, 103);
+  assert.deepEqual(actions.slice(0, 100).map(m => m.part), Array.from({ length: 100 }, (_, i) => i));
+  assert.deepEqual(actions.slice(100).map(m => m.event), [{ kind: 'mouseMove', x: 1, y: 0 }, click, enterKey]);
+  assert.equal(f.state.phase, 'live');
+});
+
+test('queued relative moves and wheels preserve totals, limits and click boundaries', async t => {
+  const f = await heldPaste(t);
+  for (let i = 0; i < 300; i++) f.viewer.input({ kind: 'mouseMoveRel', dx: 91, dy: -3 });
+  f.viewer.input(buttonEvent('click'));
+  f.viewer.input({ kind: 'mouseMoveRel', dx: 5, dy: 1 });
+  for (let i = 1; i <= 300; i++) f.viewer.input({ kind: 'wheel', deltaX: 1, deltaY: -42, x: i / 300, y: 0 });
+  f.viewer.input(enterKey);
+  f.viewer.input({ kind: 'wheel', deltaX: 8, deltaY: 9 });
+  await f.resume();
+  const events = f.actions().slice(5).map(m => m.event);
+  assert.equal(events.length, 9);
+  assert.deepEqual(events.map(e => e.kind), ['mouseMoveRel', 'mouseMoveRel', 'mouseMoveRel', 'mouseButton',
+    'mouseMoveRel', 'wheel', 'wheel', 'key', 'wheel']);
+  const sum = (batch, key) => batch.reduce((total, event) => {
+    assert.ok(Math.abs(event[key]) <= 10000);
+    return total + event[key];
+  }, 0);
+  assert.equal(sum(events.slice(0, 3), 'dx'), 27300);
+  assert.equal(sum(events.slice(0, 3), 'dy'), -900);
+  assert.equal(sum(events.slice(5, 7), 'deltaX'), 300);
+  assert.equal(sum(events.slice(5, 7), 'deltaY'), -12600);
+  assert.equal(events[6].x, 1);
+  assert.equal(events[8].deltaY, 9);
+  assert.equal(f.state.phase, 'live');
+});
+
+test('waiting input drains one write at a time and preserves the next paste position', async t => {
+  const f = await heldPaste(t);
+  const gate = Promise.withResolvers();
+  f.inputHold = gate.promise;
+  f.viewer.input(keyEvent('KeyA', 'press'));
+  f.viewer.input(keyEvent('KeyB', 'press'));
+  f.paste('next');
+  await f.resume();
+  assert.equal(f.actions().length, 6);
+  f.viewer.input(enterKey);
+  gate.resolve();
+  await setImmediate();
+  assert.deepEqual(f.actions().slice(5).map(m => m.event?.code ?? m.text), ['KeyA', 'KeyB', 'next', 'Enter']);
+});
+
+test('a full paste queue retains accepted input and suppresses both halves of rejected holds', async t => {
+  const f = await heldPaste(t);
+  for (let i = 0; i < 128; i++) f.viewer.input(enterKey);
+  f.viewer.input(keyEvent('KeyB', 'down'));
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.input(keyEvent('KeyB', 'up'));
+  await f.resume();
+  f.viewer.input(buttonEvent('up'));
+  const events = f.actions().slice(5).map(m => m.event);
+  assert.equal(events.length, 128);
+  assert.ok(events.every(e => e.code === 'Enter'));
+  assert.equal(f.state.phase, 'live');
+});
+
+test('a waiting down reserves room for its up when the queue fills', async t => {
+  const f = await heldPaste(t);
+  f.viewer.input(keyEvent('KeyA', 'down'));
+  for (let i = 0; i < 130; i++) f.viewer.input(enterKey);
+  f.viewer.input(keyEvent('KeyA', 'up'));
+  await f.resume();
+  const events = f.actions().slice(5).map(m => m.event);
+  assert.equal(events.length, 128);
+  assert.deepEqual([events[0].action, events.at(-1).action], ['down', 'up']);
+});
+
+test('a repeated key during a paste cannot remain down after the physical release', async t => {
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  f.viewer.input(keyEvent('KeyA', 'down'));
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input(keyEvent('KeyA', 'down'));
+  f.viewer.input(keyEvent('KeyA', 'up'));
+  assert.equal(f.actions().at(-1).event.action, 'up');
+  read.resolve({ text: 'paste', shareable: true });
+  await setImmediate();
+  assert.equal(f.actions().filter(m => m.event).at(-1).event.action, 'up');
+});
+
+test('closing cancels both active and queued pasteboard reads without later notices', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await clipboardLane(t);
+  const active = [];
+  const held = Promise.withResolvers();
+  const read = valid => { active.push(valid); return held.promise; };
+  f.viewer.paste('darwin', read);
+  f.viewer.paste('darwin', read);
+  assert.ok(active.length === 2 && active.every(valid => valid()));
+  f.viewer.close('paused');
+  assert.ok(active.every(valid => !valid()));
+  t.mock.timers.tick(10000);
+  held.resolve({ text: 'late', shareable: true });
+  await setImmediate();
+  assert.deepEqual(f.notices, []);
+  assert.equal(f.actions().length, 0);
 });

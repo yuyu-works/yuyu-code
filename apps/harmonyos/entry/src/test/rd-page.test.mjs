@@ -360,7 +360,7 @@ function pastePanel() {
     showAppToast: message => notices.push(message),
   };
   const f = desktop({}, true, system);
-  f.stage.viewer.paste = (platform, read) => pastes.push({ platform, held: read() });
+  f.stage.viewer.paste = (platform, read) => pastes.push({ platform, held: read(() => true) });
   const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
     ...parts, ...system, ...load('yuyu/RemoteDesktopStrings.ets'),
   });
@@ -405,4 +405,14 @@ test('an empty, failed or dismissed paste never hands text to the desktop', asyn
   tap(1);
   panel.aboutToDisappear();
   assert.equal(await pastes[2].held, undefined);
+});
+
+test('a timed-out paste uses the existing paste failure message in the current language', () => {
+  const notices = [];
+  const f = desktop({}, true, { showAppToast: message => notices.push(message) });
+  f.output.clipboardNotice('readFailed');
+  f.stage.language = 'zh-CN';
+  f.output.clipboardNotice('readFailed');
+  const { desktopControlsStrings } = load('yuyu/RemoteDesktopStrings.ets');
+  assert.deepEqual(notices, ['en', 'zh-CN'].map(lang => desktopControlsStrings(lang).pasteFailed));
 });

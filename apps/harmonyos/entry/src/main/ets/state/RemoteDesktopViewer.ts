@@ -6,7 +6,7 @@ import {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ViewerNetwork, DataLaneRoute, RdNode, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
-  RemoteDesktopMode, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
+  RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
 import { toolbarMacro, toolbarText } from './RemoteDesktopToolbarInput';
@@ -123,8 +123,8 @@ export interface DesktopPaste {
   shareable: boolean;
 }
 
-export type DesktopPasteReader = () => Promise<DesktopPaste | undefined>;
-export type DesktopClipboardNotice = 'tooLong' | 'writeFailed';
+export type DesktopPasteReader = (active: () => boolean) => Promise<DesktopPaste | undefined>;
+export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed';
 
 export interface DesktopOutput {
   writeClipboard(text: string): Promise<void>;
@@ -194,6 +194,7 @@ function legacyFrame(e: DesktopEvent): RemoteDesktopVideoPacket | undefined {
 export class RemoteDesktopViewer {
   private readonly state = new DesktopViewState();
   private readonly keys = new RemoteDesktopKeyTracker();
+  private readonly buttons = new Set<RemoteDesktopMouseButton>();
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
   private readonly output: DesktopOutput;
   private readonly version?: string;
@@ -523,6 +524,7 @@ export class RemoteDesktopViewer {
       name(operator?.agentName) || name(owner?.agentName) || name(owner?.deviceName);
     if (!this.state.control) {
       this.keys.clear();
+      this.buttons.clear();
       this.cancelPaste();
       this.resetClipboard();
     }
@@ -743,7 +745,7 @@ export class RemoteDesktopViewer {
   paste(platform: string, read: DesktopPasteReader): void {
     if (!this.canInput()) return;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();
-    queue.paste(platform, read());
+    queue.paste(platform, read, () => this.output.clipboardNotice('readFailed'));
     if (this.pasting) return;
     this.pasting = queue;
     this.send(this.drainPaste(queue));
@@ -763,7 +765,7 @@ export class RemoteDesktopViewer {
         if (data && current()) await this.sendPaste(next.platform, data, current);
       }
     } finally {
-      if (this.pasting === queue) this.pasting = undefined;
+      if (this.pasting === queue) this.cancelPaste();
     }
   }
 
@@ -792,11 +794,21 @@ export class RemoteDesktopViewer {
 
   input(event: RemoteDesktopInputEvent): void {
     if (!this.canInput()) return;
-    if (this.pasting) this.pasting.input(event);
+    // Release a hold already sent even while the pasteboard is still being read.
+    if ((event.kind === 'key' || event.kind === 'mouseButton') && event.action === 'up') {
+      const held = event.kind === 'key' ? (this.binary?.keys ?? this.keys).has(event.code) : this.buttons.has(event.button);
+      if (held) this.send(this.writeInput(event));
+      // A key repeat can also have a down waiting behind the paste.
+      this.pasting?.input(event);
+    } else if (this.pasting) this.pasting.input(event);
     else this.send(this.writeInput(event));
   }
 
   private async writeInput(event: RemoteDesktopInputEvent): Promise<void> {
+    if (event.kind === 'mouseButton') {
+      if (event.action === 'down') this.buttons.add(event.button);
+      if (event.action === 'up') this.buttons.delete(event.button);
+    }
     if (this.binary) await this.binary.input(event);
     else if (this.legacy && this.id && this.client) {
       this.keys.recordEvent(event);
@@ -806,6 +818,7 @@ export class RemoteDesktopViewer {
 
   release(): void {
     this.pasting?.release();
+    this.buttons.clear();
     if (this.closed || !this.state.control) return;
     if (this.binary) this.send(this.binary.releaseAll());
     else if (this.legacy && this.id) {
@@ -820,6 +833,7 @@ export class RemoteDesktopViewer {
     if (mode === 'view' && this.legacy) this.release();
     this.cancelPaste();
     this.resetClipboard();
+    this.buttons.clear();
     this.locked = mode === 'view';
     this.choices.viewOnly = this.locked;
     this.state.control = false;
@@ -872,6 +886,7 @@ export class RemoteDesktopViewer {
     if (this.closed || !this.ready || !this.streaming() || index === this.state.screen ||
         !this.state.screens.includes(index)) return;
     this.cancelPaste();
+    this.buttons.clear();
     this.selecting = index;
     this.state.phase = 'opening';
     this.clearStartupRecovery();

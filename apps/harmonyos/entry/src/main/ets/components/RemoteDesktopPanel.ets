@@ -160,10 +160,10 @@ export struct RemoteDesktopPanel {
   }
 
   // Only called by the system PasteButton, after a tap on it.
-  private async readPaste(): Promise<DesktopPaste | undefined> {
+  private async readPaste(active: () => boolean): Promise<DesktopPaste | undefined> {
     try {
       const data = await pasteboard.getSystemPasteboard().getData();
-      if (!this.open || !this.control || !this.live) return undefined;
+      if (!active() || !this.open || !this.control || !this.live) return undefined;
       const text = data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN) ? data.getPrimaryText() : '';
       if (!text) {
         showAppToast(this.copy().noText);
@@ -171,7 +171,7 @@ export struct RemoteDesktopPanel {
       }
       return { text, shareable: data.getProperty().shareOption === pasteboard.ShareOption.CROSSDEVICE };
     } catch {
-      if (this.open) showAppToast(this.copy().pasteFailed);
+      if (active() && this.open) showAppToast(this.copy().pasteFailed);
       return undefined;
     }
   }
@@ -298,7 +298,7 @@ export struct RemoteDesktopPanel {
           .constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16 }).borderRadius(13)
           .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
             if (result === PasteButtonOnClickResult.SUCCESS && this.open && this.live && this.control) {
-              this.onPaste((): Promise<DesktopPaste | undefined> => this.readPaste());
+              this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
             }
           });
       }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 2 });
