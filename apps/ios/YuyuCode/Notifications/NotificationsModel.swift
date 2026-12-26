@@ -23,6 +23,8 @@ final class NotificationsModel {
   private(set) var authorization: UNAuthorizationStatus = .notDetermined
   /// Each host's notifications as it last said them, by host id.
   private(set) var states: [String: NotificationsState] = [:]
+  private(set) var savingExpiry: Set<String> = []
+  @ObservationIgnored private var expiryRevision: [String: Int] = [:]
   /// The hosts that cannot tell whether the user is at them, as the daemon, which has no screen.
   private(set) var screenless: Set<String> = []
   /// Device-local notification sound preferences shared with `YuyuNotifications` and hosts.
@@ -368,8 +370,40 @@ final class NotificationsModel {
   /// Changes this device's choices on a host, as its notifications page sets them.
   func setChoices(_ update: NotificationsUpdate, on host: HostModel) async throws {
     guard let remote = host.remote else { return }
-    states[host.id] = try await remote.setNotifications(update)
+    if let choice = update.subscriptionExpiry {
+      guard YuyuBrand.SUBSCRIPTION_DATES, host.state.isConnected,
+        let before = states[host.id], before.choices.subscriptionExpiry != nil,
+        savingExpiry.insert(host.id).inserted
+      else { throw PushError.unsupported }
+      expiryRevision[host.id, default: 0] += 1
+      defer {
+        savingExpiry.remove(host.id)
+        expiryRevision[host.id, default: 0] += 1
+      }
+      let generation = host.welcomeGeneration
+      let response = try await remote.setNotifications(update)
+      guard host.state.isConnected, generation == host.welcomeGeneration, app?.host(host.id) === host,
+        states[host.id]?.hostId == response.hostId, response.hostId == before.hostId,
+        response.choices.subscriptionExpiry == choice
+      else { throw PushError.invalidState }
+      states[host.id]?.choices.subscriptionExpiry = choice
+    } else {
+      let revision = expiryRevision[host.id]
+      let response = try await remote.setNotifications(update)
+      accept(response, on: host, since: revision)
+    }
     keepPushHosts()
+  }
+
+  /// A refresh or a change to another switch may have read the previous expiry choice.
+  private func accept(_ state: NotificationsState, on host: HostModel, since revision: Int?) {
+    var next = state
+    if YuyuBrand.SUBSCRIPTION_DATES, savingExpiry.contains(host.id) || expiryRevision[host.id] != revision,
+      let existing = states[host.id], existing.hostId == state.hostId, state.choices.subscriptionExpiry != nil
+    {
+      next.choices.subscriptionExpiry = existing.choices.subscriptionExpiry
+    }
+    states[host.id] = next
   }
 
   /// Mutes a session on its host, or unmutes it.
@@ -440,8 +474,12 @@ final class NotificationsModel {
   private func sync(_ host: HostModel?) async {
     guard let host, let remote = host.remote, host.features.contains(Push.feature) else { return }
     do {
+      let revision = expiryRevision[host.id]
+      let generation = host.welcomeGeneration
       var state = try await remote.notifications()
-      states[host.id] = state
+      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      else { return }
+      accept(state, on: host, since: revision)
       keepPushHosts()
       // The desktop app can turn remote access off; the daemon, which has no screen, cannot.
       if let info = try? await host.client.channel.request("host.info", .null),
@@ -465,7 +503,9 @@ final class NotificationsModel {
       }
       guard update != NotificationsUpdate() else { return }
       state = try await remote.setNotifications(update)
-      states[host.id] = state
+      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      else { return }
+      accept(state, on: host, since: revision)
       sent[host.id] = target
       sentLiveActivitySound[host.id] = liveActivitySound
       sentLiveActivitySounds[host.id] = soundMap

@@ -1,7 +1,7 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
-/// One computer's notifications to this device: all 8 notification kinds with toggles,
+/// One computer's notifications to this device: the available notification kinds with toggles,
 /// "Only while I'm away" where supported, and muted sessions with a visible Unmute button
 /// (replacing swipe-to-unmute for discoverability).
 struct HostNotificationsSettingsPage: View {
@@ -20,7 +20,7 @@ struct HostNotificationsSettingsPage: View {
             Toggle(isOn: binding(kind, state)) {
               TwoLineLabel(title: Text(kind.title), note: kind.note(host), icon: kind.icon)
             }
-            .disabled(!editable)
+            .disabled(!editable || (kind == .subscriptionExpiry && notifications.savingExpiry.contains(host.id)))
           }
         } footer: {
           FormFootnoteMark {
