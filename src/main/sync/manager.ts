@@ -714,7 +714,7 @@ interface StagedExecutableEntry {
  */
 type Unanswered = string[]
 
-interface PersistedItemState extends BesideItem, PendingApply {
+interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.ProjectDeletionState {
   /** Before editing client preferences, so a retry can still tell which fields both sides changed. */
   preferenceBase?: Record<string, unknown>
   etag: string | null
@@ -734,8 +734,6 @@ interface PersistedItemState extends BesideItem, PendingApply {
   unanswered?: Unanswered
   /** Deleted because its project goes by another key now, where the content already is. */
   moved?: boolean
-  /** The project was away. Only the tombstone's baseChecksum may be deleted on its return. */
-  pendingMemoryDelete?: true
   /** True while an unresolved conflict holds this item from automatic reconcile, upload, or tombstone. */
   conflictHold?: boolean
   /**
@@ -2851,6 +2849,7 @@ export class ConfigSyncManager {
       item.revision = 0
       delete item.remoteItemId
       delete item.unanswered
+      delete item.keptAfterDeparture
       item.record.baseChecksum = null
       if (held || item.gated || item.pendingApply) delete item.pendingUpload
       else item.pendingUpload = true
@@ -3230,7 +3229,8 @@ export class ConfigSyncManager {
     }
     for (const [key, entry] of Object.entries(state.items)) {
       // An explicit uninstall still has a baseline even when the list of installations was lost.
-      if (entry.pendingMemoryDelete || wasUninstalled(entry.record, local)) continue
+      if (entry.pendingMemoryDelete || entry.keptAfterDeparture) continue
+      if (wasUninstalled(entry.record, local)) continue
       if (!isKept(entry.record.itemId)) delete state.items[key]
     }
     state.lastSyncAt = null
@@ -3628,8 +3628,10 @@ export class ConfigSyncManager {
     for (const item of local.gaps.listItems()) learn(item.domain, item.itemId)
 
     let undecryptable = 0
-    const left = projectDeletes.projectDepartures(metas, (m) =>
-      wireToLogical.get(itemKey(m.domain, m.itemId)),
+    const handleDeparture = projectDeletes.projectDepartures(
+      metas,
+      (m) => wireToLogical.get(itemKey(m.domain, m.itemId)),
+      (m, id) => this.hasUnresolvedConflict(m.domain, id, state),
     )
     // Deletions come last: whether one only follows a project to its new key shows in the rest.
     const ordered = [...metas.filter((meta) => !meta.deleted), ...metas.filter((m) => m.deleted)]
@@ -3637,12 +3639,7 @@ export class ConfigSyncManager {
       this.checkLive()
       const logical =
         wireToLogical.get(itemKey(meta.domain, meta.itemId)) ?? decodeSyncItemId(meta.itemId)
-      if (logical && left(meta, logical, state, local.ranges)) {
-        const entry = state.items[itemKey(meta.domain, logical)]
-        const held = this.hasUnresolvedConflict(meta.domain, logical, state)
-        projectDeletes.noteDroppedKey(entry, meta.revision, held)
-        continue
-      }
+      if (logical && handleDeparture(meta, logical, state, local.ranges)) continue
       if (
         !this.isItemEnabled(
           meta.domain,
@@ -5518,6 +5515,8 @@ export class ConfigSyncManager {
           delete entry.pendingUpload
           continue
         }
+        if (entry.keptAfterDeparture && mayStillExist(entry.record, local.exported, state.items))
+          continue
         const optionalKey = domain === 'optional' ? optionalDomainKeyOf(itemId) : null
         if (
           (entry.etag === null && !entry.unanswered) ||
@@ -5909,6 +5908,7 @@ export class ConfigSyncManager {
       return
     }
 
+    if (existing.keptAfterDeparture && projectDeletes.unchanged(existing, value, checksum)) return
     if (existing.record.deleted || existing.record.checksum !== checksum) {
       if (domain === 'client-prefs' && itemId === PREFS_ITEM && !existing.pendingUpload) {
         existing.preferenceBase = (existing.record.value as PortableClientPrefsItem | null)?.fields
@@ -5919,6 +5919,7 @@ export class ConfigSyncManager {
       delete existing.keyTargets
       if (keyTargets) existing.keyTargets = keyTargets
       delete existing.moved
+      delete existing.keptAfterDeparture
       delete existing.encryptedValue
       delete existing.preservedLocalChecksum
       delete existing.writtenChecksum

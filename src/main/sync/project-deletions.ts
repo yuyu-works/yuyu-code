@@ -4,11 +4,12 @@ import { deletedChecksum, isProjectLeft, projectsLeft } from './deletions'
 import type { SyncApplyItemOutcome } from './manager'
 import { computeSyncChecksum, type CollectionItemRecord } from './merge'
 import type { ExportedSyncItems } from './provider'
-import type { KnownPlace, SyncRanges } from './read-ranges'
+import { contentOf, type KnownPlace, type SyncRanges } from './read-ranges'
 
 export function projectDepartures(
   metas: readonly SyncRemoteItemMeta[],
   lookup: (meta: SyncRemoteItemMeta) => string | undefined,
+  unresolved: (meta: SyncRemoteItemMeta, id: string) => boolean,
 ) {
   const left = projectsLeft(metas, lookup)
   return (meta: SyncRemoteItemMeta, id: string, state: Places, ranges: SyncRanges) => {
@@ -17,32 +18,59 @@ export function projectDepartures(
     // settle the old key when a second one is known to hold the same item.
     const item = state.items[`${meta.domain}\0${id}`]
     const home = ranges.homeOf(id, item?.record.value, state.places ?? {})
-    return !home || !staysElsewhere(state, ranges, meta.domain, id, home.itemId)
+    if (home && staysElsewhere(state, ranges, meta.domain, id, home.itemId)) return false
+    noteDroppedKey(item, meta.revision, { held: unresolved(meta, id) })
+    return true
   }
 }
 
-interface PlacedItem {
+export interface ProjectDeletionState {
+  /** The project was away. Only the tombstone's baseChecksum may be deleted on its return. */
+  pendingMemoryDelete?: true
+  /** An older peer left the project. Keep this copy here until the user edits it. */
+  keptAfterDeparture?: true
+}
+
+interface PlacedItem extends ProjectDeletionState {
   record: CollectionItemRecord
   revision: number
   etag: string | null
   remoteItemId?: string
   pendingUpload?: boolean
   conflictHold?: boolean
-  pendingMemoryDelete?: true
+  unanswered?: string[]
 }
 
-/** Recreate a key still used here without trying to match the version the cloud dropped. */
+/** A move needs the key back. An older peer that left would just delete an unchanged copy again. */
 export function noteDroppedKey(
   entry: PlacedItem | undefined,
   revision: number,
-  unresolved = false,
+  departure?: { held: boolean },
 ) {
   if (!entry || entry.record.deleted) return
   entry.etag = null
   entry.revision = revision
-  if (entry.conflictHold || unresolved) return
-  entry.pendingUpload = true
+  if (entry.conflictHold || departure?.held) return
   delete entry.remoteItemId
+  if (departure) {
+    delete entry.unanswered
+    if (!entry.pendingUpload || entry.record.checksum === entry.record.baseChecksum) {
+      delete entry.pendingUpload
+      entry.keptAfterDeparture = true
+      return
+    }
+  }
+  delete entry.keptAfterDeparture
+  entry.pendingUpload = true
+}
+
+/** Renaming the project changes the reference exported with every memory, not its content. */
+export function unchanged(entry: PlacedItem, value: unknown, checksum: string | null): boolean {
+  if (entry.record.checksum === checksum) return true
+  return (
+    entry.record.domain === 'memory' &&
+    computeSyncChecksum(contentOf(value)) === computeSyncChecksum(contentOf(entry.record.value))
+  )
 }
 
 interface Places<T extends PlacedItem = PlacedItem> {
