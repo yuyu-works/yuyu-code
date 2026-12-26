@@ -16,6 +16,8 @@ import { MediaTicks } from './ticks'
 interface ViewerOptions {
   show(packet: RemoteDesktopVideoPacket): void
   clock?: MediaClock
+  open?(): void
+  side?(data: Uint8Array): void
   back?(reason: BackReason): void
 }
 
@@ -56,7 +58,9 @@ export class MediaViewer {
           })
           this.ticks.wake()
           this.receiver.tick()
+          if (this.line === line) this.options.open?.()
         },
+        side: this.options.side,
         packet: (bytes) => {
           const receiver = this.receiver
           if (!receiver) return
@@ -76,6 +80,10 @@ export class MediaViewer {
     )
     this.line = line
     line.start('viewer', stream)
+  }
+
+  sendSide(data: Uint8Array): boolean {
+    return this.line?.sendSide(data) ?? false
   }
 
   /** Feed the existing rd/video decoder's output here before handing it to the window. */

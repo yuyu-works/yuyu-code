@@ -11,7 +11,7 @@ import {
   encodeRemoteDesktopControlMessage,
   RemoteDesktopControlDecoder,
 } from '@shared/remote-desktop'
-import { MTU } from './packet'
+import { encodeSide, MTU, SIDE } from './packet'
 
 export const MEDIA_CHANNEL = 'rd/media'
 // A fresh key on the reliable stream can take longer than a brief media outage.
@@ -46,6 +46,7 @@ export interface MediaConnection {
 interface Events {
   open(): void
   packet(bytes: Uint8Array): void
+  side?(data: Uint8Array): void
   back(reason: BackReason): void
 }
 type Candidate = { type: 'media.candidate'; candidate: string; mid: string }
@@ -284,13 +285,20 @@ export class MediaLine {
         packet[1] !== PAYLOAD_TYPE
       )
         return
-      this.events.packet(packet.subarray(RTP_HEADER))
+      // Side traffic must not count as media activity or wake either poller.
+      if (packet[RTP_HEADER] === SIDE) this.events.side?.(packet.subarray(RTP_HEADER + 1))
+      else this.events.packet(packet.subarray(RTP_HEADER))
     })
     if (track.isOpen()) open()
   }
 
-  send(bytes: Uint8Array): void {
-    if (this.closed || !this.opened || !bytes.length || bytes.length > MTU) return
+  sendSide(data: Uint8Array): boolean {
+    const packet = encodeSide(data)
+    return packet !== null && this.send(packet)
+  }
+
+  send(bytes: Uint8Array): boolean {
+    if (this.closed || !this.opened || !bytes.length || bytes.length > MTU) return false
     const packet = Buffer.allocUnsafe(RTP_HEADER + bytes.length)
     packet[0] = 0x80
     packet[1] = PAYLOAD_TYPE
@@ -300,9 +308,10 @@ export class MediaLine {
     packet.set(bytes, RTP_HEADER)
     try {
       // A full socket queue can refuse one datagram without closing the track.
-      this.track?.sendMessageBinary(packet)
+      return this.track?.sendMessageBinary(packet) ?? false
     } catch {
       this.back('failed')
+      return false
     }
   }
 
