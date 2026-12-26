@@ -3774,13 +3774,15 @@ export class AppStore implements BotGrantLabelStore {
 
   // MARK: Full Workflow Task actions (mirroring iOS TaskPageModel & HostClient+Tasks)
 
-  async startTask(hostId: string, input: TaskStartInput): Promise<TaskViewSummary> {
+  async startTask(hostId: string, input: TaskStartInput, draftId: string): Promise<TaskViewSummary> {
+    const sent = this.loadDraft(draftId);
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
     const res = await client.call(client.wire.startTask(input));
     if (res.taskView === undefined) throw new Error('Missing started task');
     this.upsertTask(res.taskView.summary);
     this.upsertTaskView(hostId, res.taskView);
+    if (sent.text.trim() === input.text && this.loadDraft(draftId) === sent) this.setDraft(draftId, '');
     return res.taskView;
   }
 

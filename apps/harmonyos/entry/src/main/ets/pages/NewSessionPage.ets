@@ -1109,8 +1109,7 @@ export struct NewSessionPage {
           pins: Object.keys(mergedPins).length > 0 ? mergedPins : undefined,
           worktree,
         };
-        const started = await this.store.startTask(host.id, input);
-        this.store.setDraft(NEW_SESSION_DRAFT, '');
+        const started = await this.store.startTask(host.id, input, this.draftId());
         if (this.visible) {
           if (this.onCreatedTask !== undefined) {
             this.onCreatedTask(host.id, started.summary.id);
