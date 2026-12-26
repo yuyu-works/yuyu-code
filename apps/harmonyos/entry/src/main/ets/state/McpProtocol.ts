@@ -1,6 +1,7 @@
 // Pure TS wire protocol builders & parsers for Pillar 5 — Full MCP Library, Server Inspector,
 // Tool-Diff Review, Terminal & Apps Sync, Keys/OAuth, Session MCP, and real-time `market.*` events.
 
+import { orderedContents } from '../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
 import type {
   McpAgentCost,
   McpCallRecord,
@@ -211,6 +212,34 @@ export function parseMcpLibraryServer(raw: unknown): McpLibraryServer | null {
     terminal,
     raw: o as Object,
   };
+}
+
+export interface McpInstallChange {
+  hostId: string;
+  id: string;
+  previous: Object | null;
+  written: Object;
+}
+
+/** The host carries key targets forward independently of the submitted server. */
+export function matchesMcpInstall(written: Object, submitted: Object): boolean {
+  const saved = written as Record<string, Object>;
+  const fields: Record<string, Object> = {};
+  for (const key of Object.keys(saved)) {
+    if (key !== 'keyTargets') fields[key] = saved[key];
+  }
+  return orderedContents(fields) === orderedContents(submitted);
+}
+
+/** An incomplete list cannot prove absence or be sent back as a legacy full patch. */
+export function mcpInstallServers(settings: Object | null): McpLibraryServer[] | null {
+  const list = obj(obj(settings)?.marketplace)?.mcp;
+  if (!Array.isArray(list)) return null;
+  const servers = parseMcpLibraryServersFromSettings(settings);
+  if (servers.length !== list.length || new Set(servers.map((s: McpLibraryServer): string => s.id)).size !== list.length) {
+    return null;
+  }
+  return servers;
 }
 
 export function parseMcpLibraryServersFromSettings(rawSettings: unknown): McpLibraryServer[] {

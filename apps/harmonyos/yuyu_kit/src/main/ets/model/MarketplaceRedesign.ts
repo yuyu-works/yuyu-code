@@ -1314,8 +1314,7 @@ function extractProgramLabel(raw: unknown): string {
   }
 }
 
-/** Decodes `plugins.inspect` response (`PluginPlan`). */
-function orderedContents(value: Object | null): string {
+export function orderedContents(value: Object | null): string {
   if (Array.isArray(value)) return '[' + value.map(orderedContents).join(',') + ']';
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   const record = value as Record<string, Object | null>;
