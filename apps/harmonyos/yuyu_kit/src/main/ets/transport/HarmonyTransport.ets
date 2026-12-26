@@ -157,9 +157,10 @@ class PinnedSocket {
         hilog.warn(0x0000, 'YuyuCode', 'pinned TLS error %{public}d %{public}s', err?.code ?? -1, err?.message ?? '');
         this.die(new Error('pinned TLS failed'));
       });
+      const secureOptions: socket.TLSSecureOptions = { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] };
       const connectOptions: socket.TLSConnectOptions = {
         address,
-        secureOptions: { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] },
+        secureOptions,
         ALPNProtocols: ['http/1.1'],
         // System validation is off deliberately: the node is at a bare IP with a self-signed
         // certificate, so the SPKI pin checked right after connecting is the only trust anchor.
@@ -170,7 +171,7 @@ class PinnedSocket {
       if (this.closed) throw new Error('pinned TLS closed');
       // The TLS layer answered no certificate or the wrong one: nothing was sent yet, so
       // closing here leaks nothing but a TCP connection.
-      const raw = await tls.getRemoteCertificate();
+      const raw: socket.X509CertRawData = await tls.getRemoteCertificate();
       if (this.closed) throw new Error('pinned TLS closed');
       if (!await certificateMatchesPin(raw.data, pin)) {
         throw new Error('pinned relay certificate mismatch');
@@ -213,16 +214,17 @@ class PinnedSocket {
       hilog.warn(0x0000, 'YuyuCode', 'instance TLS error %{public}d %{public}s', err?.code ?? -1, err?.message ?? '');
       this.die(new Error('instance TLS failed'));
     });
+    const secureOptions: socket.TLSSecureOptions = { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] };
     const connectOptions: socket.TLSConnectOptions = {
       address,
-      secureOptions: { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] },
+      secureOptions,
       ALPNProtocols: ['http/1.1'],
       skipRemoteValidation,
       timeout: timeoutMs,
     };
     await tls.connect(connectOptions);
     if (this.closed) throw new Error('pinned TLS closed');
-    const raw = await tls.getRemoteCertificate();
+    const raw: socket.X509CertRawData = await tls.getRemoteCertificate();
     if (this.closed) throw new Error('pinned TLS closed');
     return raw.data.slice();
   }
@@ -827,6 +829,7 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
         transport.drainHandler = onDrain !== undefined ? onDrain : null;
         await transport.handshake(desktop ? '/v1/rd/hosts/' + hostId + '/connect' : connectSocketPath(hostId));
         transport.upgraded = true;
+        if (options?.canSend?.() === false) throw new Error('Relay credential no longer valid');
         await transport.awaitJoin(token);
         if (desktop) {
           checkRdAccess(desktop, desktop.grant);
@@ -1113,6 +1116,10 @@ class HarmonyRelayTransport extends BufferedTransport {
         }
         opened = true;
         this.opened = true;
+        if (options?.canSend?.() === false) {
+          fail('Relay credential no longer valid');
+          return;
+        }
         const safeToken = trustedRelay(relayOrigin, RELAY_URL) ? token : null;
         try {
           ws.send(JSON.stringify(connectMessage(safeToken))).then((sent: boolean): void => {
@@ -1416,7 +1423,7 @@ export class HarmonyTransportDialer implements TransportDialer {
     if (signal?.aborted) {
       throw new Error('Direct connection cancelled');
     }
-    const tcp = socket.constructTCPSocketInstance();
+    const tcp: socket.TCPSocket = socket.constructTCPSocketInstance();
     const transport = new HarmonyDirectTcpTransport(tcp);
     let unsub: (() => void) | null = signal !== undefined
       ? signal.onCancel((): void => transport.close()) : null;
