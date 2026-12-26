@@ -2,6 +2,7 @@
 
 import type { StartNotice } from '@shared/agent-host'
 import { canonicalClaudeModel, type HarnessId } from '@shared/agents'
+import { workflowPermissionOfGrantLevel } from '@shared/bot-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import { workflowPermissionRank } from '@shared/permission-modes'
 import { askingModeForScope } from '@shared/routines'
@@ -12,8 +13,10 @@ import { OMP_MODE_OPTION } from '../acp/omp-access'
 import { CONFIG as PI_CONFIG } from '../pi/options'
 import {
   isValueOf,
+  mergeStartValues,
   resolveModelChoiceValue,
   resolveStartOption,
+  startModeIn,
   type ReplacedValue,
 } from '../agent-options'
 import {
@@ -24,8 +27,15 @@ import { MODE_ID as CODEX_MODE_ID } from '../codex/config'
 import { CONFIG as DSH_CONFIG } from '../dsh/options'
 import { isInactiveWhenMissing } from '../config-notice'
 import type { LastRequest } from '../outside-sessions'
-import { FULL_ACCESS_RANK, isRanked, modeRank, unrankedModeAllowed } from '../started-mode'
+import {
+  FULL_ACCESS_RANK,
+  isRanked,
+  modeRank,
+  STARTED_MAX,
+  unrankedModeAllowed,
+} from '../started-mode'
 import type { OutsideValues, PendingCarry } from '../storage'
+import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { stricterRank, takeoverMode } from './switch-back'
 
@@ -222,26 +232,66 @@ export function modeOptionId(agentId: AgentId): string | null {
   }
 }
 
+/** The switch composer sends only the changed values. Supply the target's own defaults first. */
+function firstStartValues(
+  live: Live,
+  picks: Record<string, string | boolean>,
+  deps: Pick<SessionManagerDeps, 'options' | 'settings'>,
+): Record<string, string | boolean> {
+  const { agentId, provider } = live.record
+  const entry = deps.options?.get(agentId)
+  const config = entry?.config ?? []
+  const mode = config.find((option) => option.category === 'mode' && option.type === 'select')
+  const configured = startModeIn(deps.settings(), agentId)
+  const remembered = deps.options?.rememberedOf(agentId) ?? {}
+  const defaults: Record<string, string | boolean> = {}
+  for (const option of config) {
+    if (option.category === 'mode' || (option.category === 'model' && !provider)) {
+      defaults[option.id] = option.value
+      const value = remembered[option.id]
+      if (value !== undefined && !isValueOf(option, value)) delete remembered[option.id]
+    }
+    if (provider && option.category === 'model') delete remembered[option.id]
+  }
+  if (provider) delete remembered.model
+  const start =
+    configured && (!mode || isValueOf(mode, configured))
+      ? { [mode?.id ?? modeOptionId(agentId) ?? 'mode']: configured }
+      : undefined
+  return mergeStartValues(config, defaults, remembered, start, picks)
+}
+
 /** A pending first prompt has no history to hand over. Only the new agent's picks apply. */
 export function resetFirstStart(
   live: Live,
   carry: PendingCarry,
-  scoped: Record<string, string | boolean>,
+  deps: Pick<SessionManagerDeps, 'options' | 'settings'>,
+  stripModes: (values: Record<string, string | boolean>) => Record<string, string | boolean>,
   allowFullAccess: boolean,
 ): void {
   const { record, startedMode: hold, routineScope: scope } = live
   const { agentId } = record
   const harness = harnessOf(agentId)
   const policy = live.taskPermission ?? record.permissionPolicy
+  const from = live.first?.from
   const tier = policy?.level ? workflowPermissionRank(policy.level) : undefined
   let limit = stricterRank(carry.maxRank, policy?.readOnly ? 1 : tier)
+  // Remote starts may omit permissionMode even on a ranked agent. A mode pick is no grant.
+  if (!tier && (record.remoteStartedBy || (from?.hostId && !hold))) limit = 1
+  if (hold?.scope === 'cross-scope') limit = stricterRank(limit, STARTED_MAX)
+  if (from?.ceiling) {
+    const senderRank = workflowPermissionRank(workflowPermissionOfGrantLevel(from.ceiling))
+    limit = stricterRank(limit, senderRank)
+  }
   limit = stricterRank(limit, hold?.starter ?? undefined)
   limit = stricterRank(limit, hold?.ceiling ?? undefined)
   const read = scope?.level === 'read' || policy?.readOnly
   const level = read ? 'read' : scope?.level
   const asking = level ? askingModeForScope(agentId, level) : null
   // scopedStartValues removed the target's mode keys, including cached and synthetic ids.
-  const values = carry.values ?? {}
+  const picks = carry.values ?? {}
+  const values = firstStartValues(live, picks, deps)
+  const scoped = stripModes(values)
   const key = Object.keys(values).findLast((id) => id === 'mode' || !(id in scoped))
   const raw = key ? values[key] : undefined
   let mode = typeof raw === 'string' && raw ? raw : asking
@@ -256,7 +306,7 @@ export function resetFirstStart(
       mode,
       limit ?? FULL_ACCESS_RANK,
       allowFullAccess,
-      carry,
+      { ...carry, values },
       new Set([key ?? 'mode']),
     )
   } else if (mode && limit && !unrankedModeAllowed(mode, limit)) {
@@ -272,10 +322,17 @@ export function resetFirstStart(
   live.sessionAlwaysAllow = false
   delete record.sessionAlwaysAllow
   live.startValues = { ...scoped }
-  if (read) live.startValues = readStartValues(agentId, live.startValues)
+  if (limit && limit < FULL_ACCESS_RANK) {
+    live.startValues = readStartValues(agentId, live.startValues)
+    if ('auto_approve' in live.startValues) live.startValues.auto_approve = false
+  }
   delete live.startValues.mode
   if (mode) live.startValues[modeOptionId(agentId) ?? key ?? 'mode'] = mode
   live.explicitStartKeys = new Set(Object.keys(live.startValues))
+  live.skipRememberKeys = new Set(
+    Object.keys(live.startValues).filter((id) => picks[id] !== live.startValues[id]),
+  )
+  if (typeof picks.model === 'string') live.explicitStartCategories = new Set(['model'])
   live.routineMode = level ? mode : null
   if (hold || (limit && !scope)) {
     live.startedMode = {

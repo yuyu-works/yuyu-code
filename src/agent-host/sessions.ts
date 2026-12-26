@@ -28637,8 +28637,13 @@ export class SessionManager {
         ...(maxRank !== undefined ? { maxRank } : {}),
       }
       if (first) {
-        const scoped = this.scopedStartValues(agentId, effectiveValues)
-        resetFirstStart(live, carry, scoped, this.allowsAgentFullAccess(agentId))
+        resetFirstStart(
+          live,
+          carry,
+          this.deps,
+          (values) => this.scopedStartValues(agentId, values),
+          this.allowsAgentFullAccess(agentId),
+        )
       } else record.carry = carry
       // As a fork does: a title of its own, so one the new agent gives its session does not replace it.
       const title = record.customTitle ?? live.thread.session.title
