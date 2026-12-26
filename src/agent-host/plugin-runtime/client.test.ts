@@ -441,6 +441,53 @@ describe('the plugin host over its port', () => {
     expect(await hang()).toEqual([])
   })
 
+  it('replaces a plugin during its third hang before the restored status arrives', async () => {
+    const { client, add, crashHost, agentEnd } = setup()
+    add('wild', 'exports.version = () => 1')
+    await client.activate('wild', 'command:run')
+    for (let i = 0; i < 2; i++) {
+      crashHost('wild')
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    crashHost('wild')
+    // The new port is attached but restore is still waiting in the other end's queue.
+    await Promise.resolve()
+    expect(agentEnd().sent).toContainEqual(
+      expect.objectContaining({
+        type: 'restore',
+        hung: { id: 'wild', at: [expect.any(Number), expect.any(Number), expect.any(Number)] },
+      }),
+    )
+    expect(client.status()).toEqual([])
+    await client.unregister('wild')
+    add('wild', 'exports.version = () => 2')
+    await new Promise((resolve) => setImmediate(resolve))
+    await client.activate('wild', 'command:run')
+    expect(await client.call('wild', 'version', [])).toBe(2)
+    client.stop()
+  })
+
+  it('does not restore an unregistered plugin when the port changes during forget', async () => {
+    const client = new PluginHostClient({ want: () => {}, functions: {}, log: () => {} })
+    client.register({ id: 'wild', scriptPath: '/wild.js', activation: ['command:run'] })
+    const starting = client.start()
+    const [agent, host] = pair()
+    client.attach(agent)
+    await starting
+    host.raw({
+      type: 'status',
+      plugins: [{ id: 'wild', state: 'disabled', crashes: 3, reason: 'hang' }],
+    })
+    await Promise.resolve()
+    expect(client.status()[0]?.state).toBe('disabled')
+    const removing = client.unregister('wild')
+    const [next] = pair()
+    client.attach(next)
+    await removing
+    expect(next.sent).not.toContainEqual(expect.objectContaining({ type: 'restore' }))
+    client.stop()
+  })
+
   it('recovers a crash-disabled plugin after unregister/register while another plugin keeps plugin-host alive', async () => {
     const { client, add } = setup()
     add('steady', `let calls = 0; exports.next = () => ++calls`)

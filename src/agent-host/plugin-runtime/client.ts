@@ -182,7 +182,9 @@ export class PluginHostClient {
     this.optional.delete(pluginId)
     this.hangs.delete(pluginId)
     this.heard.clear()
-    const needsUnload = this.statuses.has(pluginId) || this.inFlightActivations.has(pluginId)
+    // The host can already have restored a hang before its first status reaches us.
+    const needsUnload =
+      hadPlugin || this.statuses.has(pluginId) || this.inFlightActivations.has(pluginId)
     try {
       if (this.port && needsUnload) {
         this.deactivatedGeneration.set(pluginId, generation)
@@ -195,7 +197,7 @@ export class PluginHostClient {
     } finally {
       const hadStatus = this.statuses.delete(pluginId)
       this.activeGeneration.delete(pluginId)
-      if (hadPlugin || hadStatus || needsUnload) {
+      if (hadStatus || needsUnload) {
         this.changed([pluginId])
       }
       this.settleIdle()
@@ -655,8 +657,12 @@ export class PluginHostClient {
     this.inFlightActivations.clear()
     this.deactivatedGeneration.clear()
     this.invocations.clear()
-    // Only a disabled plugin outlives the process that held it.
-    this.statuses = new Map([...this.statuses].filter(([, plugin]) => plugin.state === 'disabled'))
+    // A port can change while the previous host is still acknowledging a removal.
+    this.statuses = new Map(
+      [...this.statuses].filter(
+        ([id, plugin]) => plugin.state === 'disabled' && this.plugins.has(id),
+      ),
+    )
     for (const id of this.statuses.keys()) dropped.delete(id)
     this.changed([...dropped])
   }
