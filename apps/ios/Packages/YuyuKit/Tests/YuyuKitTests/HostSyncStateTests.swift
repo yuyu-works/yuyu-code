@@ -105,6 +105,7 @@ import Testing
     #expect(try Set(Self.entry("coreDomains").keys) == core)
     // The page has a row for each.
     #expect(try Set(HostConfigSyncState.domainKeys) == core.union(Self.fields(of: "SyncOptionalDomains").keys))
+    #expect(try Set(Self.standings.map(\.0)) == Self.choices("export type SyncStateKind ="))
   }
 
   @Test func readsAnOlderComputersStateWithoutTheListsThatCameLater() throws {
@@ -118,21 +119,29 @@ import Testing
 
   // MARK: Where sync stands
 
+  private static let standings: [(String, HostSyncStanding)] = [
+    ("idle", .synced), ("syncing", .syncing), ("account_confirm", .waiting), ("generation_mismatch", .waiting),
+    ("locked", .waiting), ("pro_required", .notSynced), ("disabled", .off), ("error", .failed),
+  ]
+
+  @Test(arguments: HostSyncStateTests.standings)
+  func readsEachSyncStatus(_ status: String, _ standing: HostSyncStanding) throws {
+    #expect(try state(["status": .string(status)]).standing == standing)
+  }
+
+  @Test func anUnrecognizedStatusIsUnknownEvenAfterASuccessfulSync() throws {
+    #expect(try state(["status": "a_status_from_a_later_version"]).standing == .unknown)
+    let future = try state(["status": "a_status_from_a_later_version", "error": "internal_code"])
+    #expect(future.standing == .unknown)
+    #expect(future.detail == nil)
+  }
+
   @Test func onlyAFinishedSyncReadsAsSynced() throws {
-    let standings: [String: HostSyncStanding] = [
-      "idle": .synced, "syncing": .syncing, "account_confirm": .waiting, "generation_mismatch": .waiting,
-      "locked": .waiting, "pro_required": .notSynced, "disabled": .off, "error": .failed,
-    ]
-    #expect(try Set(standings.keys) == Self.choices("export type SyncStateKind ="))
-    for (status, standing) in standings {
-      #expect(try state(["status": .string(status)]).standing == standing, "\(status)")
-    }
     #expect(try state(["lastSyncAt": nil]).standing == .notSynced)
     #expect(try state(["error": "No network"]).standing == .failed)
     for status in ["locked", "disabled"] {
       #expect(try state(["status": .string(status), "keyInitialized": false]).standing == .noKey, "\(status)")
     }
-    #expect(try state(["status": "a_status_from_a_later_version"]).standing == .unknown)
   }
 
   @Test func saysWhatToDoOnTheComputerInsteadOfItsInternalWords() async throws {
@@ -151,7 +160,8 @@ import Testing
         "The cloud content has a new recovery code. Enter it on the computer."
       ),
       ("pro_required", "pro_required", "The current account plan does not include cloud sync."),
-      ("error", "No network", "No network"),
+      ("error", "No network [network]", "see why on the Cloud sync page of the computer"),
+      ("idle", "No network [network]", "see why on the Cloud sync page of the computer"),
       // The last failure, sent again while the computer retries and once sync is off.
       ("syncing", "No network", nil), ("disabled", "No network", nil),
     ]
@@ -172,6 +182,8 @@ import Testing
     #expect(some.isOn("routines") == false)
     #expect(some.isOn("memory") == nil)
     #expect(some.isOn("botPersonas") == nil)
+    let missing = try state(["coreDomains": nil, "optionalDomains": nil])
+    #expect(HostConfigSyncState.domainKeys.allSatisfy { missing.isOn($0) == nil })
 
     await ShownLanguageTestGate.withLanguage("en") {
       let keys = HostConfigSyncState.domainKeys + ["optional", "a_kind_from_a_later_version"]
@@ -212,26 +224,44 @@ import Testing
     }
   }
 
+  @Test func missingComputerAndStorageNamesHaveAPlaceholder() async throws {
+    let peer = try Self.entry("onlinePeers", ["name": ""])
+    let backend = try Self.entry("availableBackends", ["name": "  "])
+    let unnamed = try state(["onlinePeers": [.object(peer)], "availableBackends": [.object(backend)]])
+    let named = try state()
+    await ShownLanguageTestGate.withLanguage("en") {
+      #expect(unnamed.onlinePeers.first?.shownName == "No name")
+      #expect(unnamed.availableBackends.first?.shownName == "No name")
+      #expect(named.onlinePeers.first?.shownName == "MacBook Air")
+      #expect(named.availableBackends.first?.shownName == "Home")
+      #expect(named.conflicts.first?.shownRemoteDevice == "The other computer")
+    }
+  }
+
   // MARK: The key
 
   @Test func aKeyTransferSaysWhoAsksWhomAndWhereToConfirm() async throws {
     func handoff(_ changes: JSONObject = [:]) throws -> HostSyncKeyHandoffRequest {
       try #require(state(["handoff": .object(try Self.entry("handoff", changes))]).activeHandoff)
     }
-    let (asked, asks) = (try handoff(), try handoff(["direction": "outgoing"]))
+    let asked = try handoff(["viaLabel": "direct"])
+    let outgoing = try Self.entry("handoff", ["direction": "outgoing"])
+    let receiving = try state(["status": "locked", "keyInitialized": false, "handoff": .object(outgoing)])
+    #expect(receiving.standing == .noKey)
+    let asks = try #require(receiving.activeHandoff)
     #expect(!asked.isOutgoing)
     #expect(asks.isOutgoing)
     try await ShownLanguageTestGate.withLanguage("en") {
       #expect(asked.request(on: "Mac Studio") == "MacBook Air asks Mac Studio for the sync key")
-      #expect(asked.confirmThere == nil)
+      #expect(asked.confirmation(on: "Mac Studio") == "Check that Mac Studio shows the same code, and confirm there.")
       #expect(asks.request(on: "Mac Studio") == "Mac Studio asks MacBook Air for the sync key")
-      #expect(asks.confirmThere == "Check that MacBook Air shows the same code, and confirm there.")
+      #expect(asks.confirmation(on: "Mac Studio") == "Check that MacBook Air shows the same code, and confirm there.")
       let unnamed = try handoff(["peerDeviceName": ""])
       #expect(unnamed.request(on: "Mac Studio") == "The other computer asks Mac Studio for the sync key")
       #expect(unnamed.shownPeer == "your other computer")
     }
     // How the key travels comes as a code. The app does not keep it, so no page can show it.
-    #expect(!String(describing: asked).contains("noise"))
+    #expect(try handoff(["viaLabel": "noise"]) == asked)
   }
 
   @Test func countsWhatWaitsForTheUser() throws {

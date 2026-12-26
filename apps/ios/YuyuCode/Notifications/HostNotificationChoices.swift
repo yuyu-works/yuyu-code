@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What a host just added notifies this device about, chosen on the spot with the defaults on.
 /// Kettu explains them here before iOS asks for permission, so its prompt makes sense.
@@ -37,7 +37,7 @@ struct HostNotificationChoices: View {
     case .permission: Text("When a session waits for your answer")
     case .turnEnded: Text("When you are away")
     case .errors: Text("When a turn or a Routine fails")
-    case .routines, .updates, .planLimits, .tasks, .devices, .onlyAway: nil
+    case .routines, .updates, .planLimits, .subscriptionExpiry, .tasks, .devices, .onlyAway: nil
     }
   }
 

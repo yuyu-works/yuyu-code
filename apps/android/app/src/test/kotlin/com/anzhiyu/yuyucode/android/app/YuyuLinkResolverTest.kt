@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.android.ui.common.parseInlineMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.parseMarkdownBlocks
 import com.anzhiyu.yuyucode.android.ui.common.parsePlainTextLinks
 import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
+import com.anzhiyu.yuyucode.kit.client.MarketplaceLinkResult
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -78,6 +79,14 @@ class YuyuLinkResolverTest {
             sessionsPending = false
         }
 
+        val listings = mutableListOf<String>()
+
+        override suspend fun lookupListing(link: YuyuLink.Marketplace): MarketplaceLinkResult {
+            listings.add(link.address)
+            check(isOnline && answers)
+            return if (link.slug == "report") MarketplaceLinkResult.Found("abcdefgh23") else MarketplaceLinkResult.Gone
+        }
+
         override suspend fun hasArtifact(artifactId: String): Boolean {
             asked += 1
             delay(answersAfterMs)
@@ -113,6 +122,43 @@ class YuyuLinkResolverTest {
 
     private fun words(resolution: YuyuLinkResolution): Pair<String, String?> =
         (resolution as YuyuLinkResolution.Notice).let { it.messageKey to it.arg }
+
+    @Test
+    fun `marketplace waits for startup then opens the public item on the chosen computer`() = runTest {
+        val host = FakeHost("laptop", "Laptop", isOnline = false, isConnecting = true)
+        val uri = "yuyu://marketplace/%40alex/rep%6Frt"
+        val computers = mutableListOf<FakeHost>()
+        launch {
+            delay(200)
+            computers += host
+            delay(200)
+            host.connect()
+        }
+        awaitLinkHosts(YuyuLink.parse(uri), { computers }, hostsInitialized = { computers.isNotEmpty() })
+        assertTrue(host.isOnline)
+        val expected = YuyuLinkResolution.OpenRoute(AppRoute.MarketItem(host.id, "community", "abcdefgh23"))
+        assertEquals(expected, resolveYuyuLink(uri, computers))
+        val other = FakeHost("other", "Other")
+        assertEquals(expected, resolveYuyuLink(uri, listOf(other, host), hostFilter = host.id))
+        assertTrue(other.listings.isEmpty())
+        assertEquals(listOf("@alex/report", "@alex/report"), host.listings)
+    }
+
+    @Test
+    fun `marketplace failures keep the current screen and distinguish a failed read`() = runTest {
+        val host = FakeHost("laptop", "Laptop")
+        val prefix = "yuyu://marketplace/@alex/"
+        val invalid = resolveYuyuLink(prefix + "report?code=x", listOf(host))
+        assertTrue(invalid is YuyuLinkResolution.Notice)
+        assertTrue(host.listings.isEmpty())
+        val missing = resolveYuyuLink(prefix + "missing", listOf(host))
+        assertEquals(YuyuLinkResolution.Notice("Marketplace listing not found."), missing)
+        host.goOffline()
+        val offline = resolveYuyuLink(prefix + "report", listOf(host))
+        assertTrue(offline is YuyuLinkResolution.Notice && offline.canRetry)
+        val failed = resolveYuyuLink(prefix + "report", listOf(FakeHost("other", "Other", answers = false)))
+        assertTrue(failed is YuyuLinkResolution.Notice && failed.canRetry)
+    }
 
     @Test
     fun `message frame links stay on the source computer even when another has the same id`() = runTest {

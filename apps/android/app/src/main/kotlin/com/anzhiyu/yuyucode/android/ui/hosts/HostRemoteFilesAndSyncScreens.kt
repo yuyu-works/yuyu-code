@@ -729,6 +729,7 @@ fun HostCloudSyncScreen(
                                 Spacer(Modifier.height(8.dp))
                                 HostBanner(
                                     text = detail,
+                                    icon = null,
                                     tone = when (standing) {
                                         HostSyncStanding.FAILED -> "danger"
                                         HostSyncStanding.WAITING -> "warn"
@@ -751,7 +752,7 @@ fun HostCloudSyncScreen(
                                     style = YuyuType.facts,
                                     color = colors.ink3,
                                 )
-                                if (st.onlinePeers.isNotEmpty()) {
+                                if (st.activeHandoff == null && st.onlinePeers.isNotEmpty()) {
                                     YuyuButton(
                                         text = YuyuStrings.t("Transfer key from paired computer"),
                                         icon = YuyuIcon.Key,
@@ -780,6 +781,7 @@ fun HostCloudSyncScreen(
                         HostBanner(
                             title = title,
                             text = st.issuesDetail,
+                            icon = null,
                             tone = "warn",
                             actionLabel = YuyuStrings.t("View"),
                             onAction = { showIssues = true },
@@ -804,13 +806,15 @@ fun HostCloudSyncScreen(
                                 )
                             }
 
-                            if (st.activePendingApprovals.isNotEmpty()) {
+                            val approvals = st.activePendingApprovals
+                            if (approvals.isNotEmpty()) {
+                                val instruction = YuyuStrings.tf(
+                                    "Synced MCP servers, workflows, or native plugins stay paused until you review and approve them locally on %@ in Settings › Cloud sync.",
+                                    hostUi.name,
+                                )
                                 HostBanner(
-                                    title = YuyuStrings.tf("%lld executable items awaiting approval", st.activePendingApprovals.size),
-                                    text = YuyuStrings.tf(
-                                        "Synced MCP servers, workflows, or native plugins stay paused until you review and approve them locally on %@ in Settings › Cloud sync.",
-                                        hostUi.name,
-                                    ),
+                                    title = YuyuStrings.tf("%lld executable items awaiting approval", approvals.size),
+                                    text = instruction + "\n\n" + approvals.joinToString("\n") { it.shownName },
                                     icon = YuyuIcon.Shield,
                                     tone = "warn",
                                 )
