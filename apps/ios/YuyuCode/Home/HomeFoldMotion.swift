@@ -36,10 +36,7 @@ final class HomeFoldMotion {
     if reduceMotion {
       list.setContentOffset(position, animated: false)
     } else {
-      UIView.animate(.homeFold) {
-        list.contentOffset = position
-        list.layoutIfNeeded()
-      }
+      UIView.animate(.homeFold) { list.contentOffset = position }
     }
   }
 }
