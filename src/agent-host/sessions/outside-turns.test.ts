@@ -598,7 +598,7 @@ describe('MCP server checks in a Bot chat', () => {
   })
 
   it('respects a read-only Bot even when the native mode only asks', async () => {
-    const h = await setup(ASK, { botModeChosen: false }, EVERY_MODE, undefined, 'read')
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, undefined, 'read')
     await h.type('Check')
     await h.reached('Check')
     expect(h.sessions.canCheckMcpServer(CHAT)).toBe(false)
