@@ -376,6 +376,9 @@ final class RemoteDesktopCanvasUIView: UIView {
       case .trackpad(let steps):
         performTrackpad(steps)
 
+      case .trackpadEnd:
+        stream.endTrackpadInteraction()
+
       case .directClick(let point, let order):
         click(
           .left, .click, at: CGPoint(x: point.x, y: point.y), order: order,
@@ -505,7 +508,6 @@ final class RemoteDesktopCanvasUIView: UIView {
         syncCursorOverlayFromStream()
       }
     }
-    if !surfaceGesture.isTrackpadFollowing { stream.endTrackpadInteraction() }
   }
 
   /// Clicks where the pointer is, or under the finger in direct touch, where there is nothing to click

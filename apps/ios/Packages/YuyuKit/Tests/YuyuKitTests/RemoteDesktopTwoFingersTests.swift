@@ -324,6 +324,7 @@ import Testing
     var context: Context
     var time: TimeInterval = 10.0
     var actions: [Action] = []
+    var canvasTrackpadFollowing = false
     private var active: [Finger] = []
 
     init(
@@ -358,6 +359,10 @@ import Testing
       for action in emitted {
         actions.append(action)
         switch action {
+        case .trackpad:
+          if engine.isTrackpadFollowing { canvasTrackpadFollowing = true }
+        case .trackpadEnd:
+          canvasTrackpadFollowing = false
         case .pinch(let anchor, let factor, let dx, let dy):
           var next = context.viewport
           let stageAnchor = Point(x: anchor.x, y: anchor.y + context.lift)
@@ -1278,7 +1283,7 @@ import Testing
     pad.wait(0.2)
     let beforePadSwitch = pad.actions.count
     pad.environmentChange(displayChanged: true)
-    #expect(Array(pad.actions.dropFirst(beforePadSwitch)) == [.trackpad([.release])])
+    #expect(Array(pad.actions.dropFirst(beforePadSwitch)) == [.trackpad([.release]), .trackpadEnd])
     #expect(!pad.engine.hasActiveFingers)
   }
 
@@ -1366,6 +1371,212 @@ import Testing
     finger.wait(0.02)
     finger.move([Finger(id: 1, point: Point(x: 225, y: 200), kind: .finger)])
     #expect(finger.actions.isEmpty)
+  }
+
+  @Test func trackpadFollowingAlwaysEndsOnStationaryLiftCancelSecondFingerAndDisplayChange() {
+    // 1. Trackpad slide 40 pt, rest 0.2 s, lift in place: emits `.trackpadEnd` once at the end,
+    //    and once cursor sync ends interaction and hold-off passes, host cursor updates apply.
+    var h = Harness(isTrackpad: true)
+    var cursorSync = RemoteDesktopTrackpadCursorSync()
+    var syncedUpTo = 0
+    func syncCursor() {
+      for action in h.actions[syncedUpTo...] {
+        switch action {
+        case .trackpad(let steps):
+          if h.engine.isTrackpadFollowing { cursorSync.beginInteraction() }
+          for step in steps {
+            if case .move(let dx, let dy, let dt) = step {
+              _ = cursorSync.applyTrackpadDelta(
+                dx: dx, dy: dy, dt: dt, logicalWidth: 1600, logicalHeight: 900, at: h.time
+              )
+            }
+          }
+        case .trackpadEnd:
+          cursorSync.endInteraction(at: h.time)
+        default:
+          break
+        }
+      }
+      syncedUpTo = h.actions.count
+    }
+
+    h.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    syncCursor()
+    h.slide(to: [Finger(id: 1, point: Point(x: 240, y: 200))], duration: 0.15)
+    syncCursor()
+    #expect(h.engine.isTrackpadFollowing)
+    #expect(h.canvasTrackpadFollowing)
+    #expect(cursorSync.isInteracting)
+
+    h.wait(0.2)
+    syncCursor()
+    let beforeLift = h.actions.count
+    h.up()
+    syncCursor()
+
+    let liftActions = Array(h.actions.dropFirst(beforeLift))
+    #expect(liftActions == [.trackpadEnd])
+    #expect(h.actions.filter { $0 == .trackpadEnd }.count == 1)
+    #expect(h.actions.last == .trackpadEnd)
+    #expect(!h.engine.isTrackpadFollowing)
+    #expect(!h.canvasTrackpadFollowing)
+    #expect(!cursorSync.isInteracting)
+
+    let afterHoldOff = h.time + RemoteDesktopTrackpadCursorSync.holdOffDuration(rttMs: nil) + 0.05
+    let hostCursor = RemoteDesktopCursorState(x: 0.12, y: 0.84, visible: true, shape: .arrow)
+    let outcome = cursorSync.receiveHostCursor(hostCursor, at: afterHoldOff, rttMs: nil, canControl: true)
+    #expect(outcome == .applied)
+    #expect(cursorSync.cursor.x == 0.12 && cursorSync.cursor.y == 0.84)
+
+    // 2. Cancel while following emits `.trackpadEnd` once.
+    var cancelled = Harness(isTrackpad: true)
+    cancelled.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    cancelled.slide(to: [Finger(id: 1, point: Point(x: 240, y: 200))], duration: 0.15)
+    #expect(cancelled.engine.isTrackpadFollowing)
+    cancelled.cancel()
+    #expect(cancelled.actions.filter { $0 == .trackpadEnd }.count == 1)
+    #expect(cancelled.actions.last == .trackpadEnd)
+    #expect(!cancelled.engine.isTrackpadFollowing && !cancelled.canvasTrackpadFollowing)
+
+    // 3. Second finger landing while following emits `.trackpadEnd` once.
+    var secondFinger = Harness(isTrackpad: true)
+    secondFinger.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    secondFinger.slide(to: [Finger(id: 1, point: Point(x: 240, y: 200))], duration: 0.15)
+    #expect(secondFinger.engine.isTrackpadFollowing)
+    secondFinger.down([Finger(id: 2, point: Point(x: 280, y: 200))])
+    #expect(secondFinger.actions.filter { $0 == .trackpadEnd }.count == 1)
+    #expect(secondFinger.actions.last == .trackpadEnd)
+    #expect(!secondFinger.engine.isTrackpadFollowing && !secondFinger.canvasTrackpadFollowing)
+    secondFinger.up()
+    #expect(secondFinger.actions.filter { $0 == .trackpadEnd }.count == 1)
+
+    // 4. Display change while following emits `.trackpadEnd` once.
+    var displaySwitch = Harness(isTrackpad: true)
+    displaySwitch.down([Finger(id: 1, point: Point(x: 200, y: 200))])
+    displaySwitch.slide(to: [Finger(id: 1, point: Point(x: 240, y: 200))], duration: 0.15)
+    #expect(displaySwitch.engine.isTrackpadFollowing)
+    displaySwitch.environmentChange(displayChanged: true)
+    #expect(displaySwitch.actions.filter { $0 == .trackpadEnd }.count == 1)
+    #expect(displaySwitch.actions.last == .trackpadEnd)
+    #expect(!displaySwitch.engine.isTrackpadFollowing && !displaySwitch.canvasTrackpadFollowing)
+  }
+
+  @Test func randomizedTrackpadSequenceAlwaysMatchesCanvasFollowingState() {
+    struct DeterministicRNG {
+      var state: UInt64
+      mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+      }
+      mutating func int(in range: Range<Int>) -> Int {
+        range.lowerBound + Int(next() % UInt64(range.count))
+      }
+      mutating func double(in range: ClosedRange<Double>) -> Double {
+        let unit = Double(next() >> 11) / Double(1 << 53)
+        return range.lowerBound + (range.upperBound - range.lowerBound) * unit
+      }
+    }
+
+    var rng = DeterministicRNG(state: 0x1522_F011_0AE0_5A1E)
+    var h = Harness(isTrackpad: true, canControl: true)
+    var downIds: [Int] = []
+    var positions: [Int: Point] = [:]
+    var nextId = 1
+    var stationaryLiftHits = 0
+
+    func checkFollowing(_ step: Int) {
+      #expect(
+        h.canvasTrackpadFollowing == h.engine.isTrackpadFollowing,
+        "step=\(step) canvas=\(h.canvasTrackpadFollowing) engine=\(h.engine.isTrackpadFollowing)"
+      )
+      if downIds.isEmpty {
+        #expect(!h.engine.isTrackpadFollowing, "still following with no fingers at step \(step)")
+        #expect(!h.canvasTrackpadFollowing, "canvas still following with no fingers at step \(step)")
+      }
+    }
+
+    for step in 0..<2000 {
+      let op = rng.int(in: 0..<12)
+      switch op {
+      case 0, 1:
+        if downIds.count < 3 {
+          let id = nextId
+          nextId += 1
+          let p = Point(x: rng.double(in: 60...340), y: rng.double(in: 110...290))
+          downIds.append(id)
+          positions[id] = p
+          h.down([Finger(id: id, point: p)])
+        }
+      case 2, 3, 4:
+        if !downIds.isEmpty {
+          h.wait(rng.double(in: 0.04...0.18), frameStep: 0.016)
+          let moved = downIds.map { id -> Finger in
+            let p = Point(x: rng.double(in: 40...360), y: rng.double(in: 100...300))
+            positions[id] = p
+            return Finger(id: id, point: p)
+          }
+          h.move(moved)
+        }
+      case 5, 6:
+        // Stationary lift after pausing while following, or ordinary partial/full lift.
+        if !downIds.isEmpty {
+          h.wait(rng.double(in: 0.05...0.25), frameStep: 0.016)
+          checkFollowing(step)
+          let wasFollowingSingle = downIds.count == 1 && h.engine.isTrackpadFollowing
+          if rng.int(in: 0..<3) == 0 && downIds.count > 1 {
+            let idx = rng.int(in: 0..<downIds.count)
+            let id = downIds.remove(at: idx)
+            positions.removeValue(forKey: id)
+            h.up([id])
+          } else {
+            let ids = downIds
+            downIds.removeAll()
+            positions.removeAll()
+            h.up(ids)
+            if wasFollowingSingle {
+              stationaryLiftHits += 1
+            }
+          }
+        }
+      case 7:
+        if !downIds.isEmpty {
+          let ids = downIds
+          downIds.removeAll()
+          positions.removeAll()
+          h.cancel(ids)
+        }
+      case 8:
+        h.context.holdsMouseKey.toggle()
+      case 9:
+        downIds.removeAll()
+        positions.removeAll()
+        h.environmentChange(displayChanged: true)
+      case 10:
+        h.context.countsClicks.toggle()
+        if rng.int(in: 0..<2) == 0 {
+          downIds.removeAll()
+          positions.removeAll()
+          h.environmentChange(countsChanged: true)
+        }
+      default:
+        h.wait(rng.double(in: 0.02...0.22), frameStep: 0.016)
+      }
+      checkFollowing(step)
+    }
+
+    if !downIds.isEmpty {
+      h.up(downIds)
+      downIds.removeAll()
+      positions.removeAll()
+    }
+    h.wait(0.5)
+    checkFollowing(2000)
+
+    #expect(stationaryLiftHits >= 5, "stationaryLiftHits=\(stationaryLiftHits)")
+    #expect(!h.engine.hasActiveFingers)
   }
 }
 

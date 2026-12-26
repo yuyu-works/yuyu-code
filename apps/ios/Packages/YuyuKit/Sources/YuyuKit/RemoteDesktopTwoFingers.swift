@@ -366,6 +366,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
 
   public enum Action: Hashable, Sendable {
     case trackpad([RemoteDesktopTrackpadTouch.Action])
+    case trackpadEnd
     case directClick(point: Point, order: RemoteDesktopMouseButtons.Order)
     case directDoubleClick(point: Point)
     case directRightClick(point: Point, isLongPress: Bool)
@@ -483,6 +484,24 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [Action] {
+    trackingFollowing {
+      $0.performEnvironmentChange(
+        modeChanged: modeChanged,
+        countsChanged: countsChanged,
+        controlLost: controlLost,
+        displayChanged: displayChanged,
+        countsClicks: countsClicks
+      )
+    }
+  }
+
+  private mutating func performEnvironmentChange(
+    modeChanged: Bool,
+    countsChanged: Bool,
+    controlLost: Bool,
+    displayChanged: Bool,
+    countsClicks: Bool
+  ) -> [Action] {
     guard modeChanged || countsChanged || controlLost || displayChanged else { return [] }
     stopGlide()
     self.countsClicks = countsClicks
@@ -518,6 +537,17 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   public mutating func touchesBegan(
     _ added: [Finger],
     existing: [Finger] = [],
+    at time: TimeInterval,
+    in context: Context
+  ) -> [Action] {
+    trackingFollowing {
+      $0.performTouchesBegan(added, existing: existing, at: time, in: context)
+    }
+  }
+
+  private mutating func performTouchesBegan(
+    _ added: [Finger],
+    existing: [Finger],
     at time: TimeInterval,
     in context: Context
   ) -> [Action] {
@@ -604,6 +634,16 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   }
 
   public mutating func touchesMoved(
+    _ moved: [Finger],
+    at time: TimeInterval,
+    in context: Context
+  ) -> [Action] {
+    trackingFollowing {
+      $0.performTouchesMoved(moved, at: time, in: context)
+    }
+  }
+
+  private mutating func performTouchesMoved(
     _ moved: [Finger],
     at time: TimeInterval,
     in context: Context
@@ -734,6 +774,17 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   public mutating func touchesEnded(
     _ ended: [Finger],
     remaining: [Finger] = [],
+    at time: TimeInterval,
+    in context: Context
+  ) -> [Action] {
+    trackingFollowing {
+      $0.performTouchesEnded(ended, remaining: remaining, at: time, in: context)
+    }
+  }
+
+  private mutating func performTouchesEnded(
+    _ ended: [Finger],
+    remaining: [Finger],
     at time: TimeInterval,
     in context: Context
   ) -> [Action] {
@@ -868,6 +919,16 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     at time: TimeInterval,
     in context: Context
   ) -> [Action] {
+    trackingFollowing {
+      $0.performTouchesCancelled(cancelled, at: time, in: context)
+    }
+  }
+
+  private mutating func performTouchesCancelled(
+    _ cancelled: [Finger],
+    at time: TimeInterval,
+    in context: Context
+  ) -> [Action] {
     guard !cancelled.isEmpty else { return [] }
     let cancelledIds = Set(cancelled.map(\.id))
     fingers.removeAll { cancelledIds.contains($0.id) }
@@ -903,6 +964,12 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   /// Advances time-driven actions (join window expiry, trackpad timers, direct long press,
   /// direct single-tap settle, and inertial scroll glide).
   public mutating func tick(at time: TimeInterval, in context: Context) -> [Action] {
+    trackingFollowing {
+      $0.performTick(at: time, in: context)
+    }
+  }
+
+  private mutating func performTick(at time: TimeInterval, in context: Context) -> [Action] {
     guard time.isFinite else { return [] }
     var out: [Action] = []
 
@@ -957,6 +1024,17 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   }
 
   // MARK: - Private Helpers
+
+  /// Emits `.trackpadEnd` after the step's actions whenever `isTrackpadFollowing` turns from true
+  /// to false, so the canvas always ends its cursor-sync interaction even on a stationary lift.
+  private mutating func trackingFollowing(_ step: (inout Self) -> [Action]) -> [Action] {
+    let wasFollowing = isTrackpadFollowing
+    var out = step(&self)
+    if wasFollowing && !isTrackpadFollowing {
+      out.append(.trackpadEnd)
+    }
+    return out
+  }
 
   private mutating func syncCountsClicks(_ next: Bool) {
     guard countsClicks != next else { return }
