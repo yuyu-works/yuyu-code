@@ -6361,9 +6361,10 @@ export class AppStore implements BotGrantLabelStore {
     sessionId: string,
     entryId: string,
     remember: boolean,
+    digest?: string,
   ): Promise<void> {
     const client = this.requireBotClient(hostId);
-    await client.call(client.wire.answerBotMemoryProposal(botId, sessionId, entryId, remember));
+    await client.call(client.wire.answerBotMemoryProposal(botId, sessionId, entryId, remember, digest));
     const key = `${hostId}/${botId}`;
     const current = this.botMemoryProposalsByKey[key];
     if (current !== undefined) {
