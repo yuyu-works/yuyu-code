@@ -10,7 +10,7 @@ import { mayHaveArrived } from '../main/ets/state/PendingSend.ts';
 import { shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 import { shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { openApp } from './app-store.mjs';
-import { parseStoredBotShares } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { BOT_SHARE_QUEUE_MAX, parseStoredBotShares } from '../../../yuyu_kit/src/main/ets/index.ts';
 
 const bot = (overrides = {}) => parseBotView({
   id: 'bot-pa', name: 'My Assistant', handle: 'me', agentId: 'claude-code', targets: [],
@@ -596,10 +596,131 @@ for (const change of ['same', 'login', 'logout', 'logout before hosts', 'compute
     }
     await next.store.flushOfflineBotShares('h1');
     assert.deepEqual(next.calls.map(call => call.method), ['same', 'login'].includes(change) ? ['bots.sendMain'] : []);
+    if (change === 'pairing') {
+      assert.deepEqual(next.store.offlineBotShares.map(item => [item.promptText, item.status]), [['offline', 'failed']]);
+      const [stale] = next.store.offlineBotShares;
+      await next.store.retryOfflineBotShare(stale.id);
+      assert.deepEqual(next.calls, []);
+      assert.equal(await next.store.cancelOfflineBotShare(stale.id), true);
+      assert.deepEqual(parseStoredBotShares(disk), []);
+    }
     assert.deepEqual(next.store.offlineBotShares, []);
     if (change.startsWith('logout')) assert.deepEqual(parseStoredBotShares(disk), []);
   });
 }
+
+function storedShare(id, accountId = 'one', scope = 'official') {
+  return { id, hostId: 'h1', botId: 'bot-pa', accountId, hostAccountId: 'one',
+    pairingKey: JSON.stringify([scope, 'h1', 'original']), promptText: id, status: 'waiting_host' };
+}
+
+function restoredShares(items, status = 'signedIn') {
+  const accountSession = { state: { status, reading: { account: { id: 'one' } } } };
+  const state = { disk: JSON.stringify(items), scope: 'official', version: 'original', removed: [] };
+  const app = sharingApp({
+    accountSession, currentHostStorageScope: () => state.scope,
+    LiveHost: { pairingKey: id => JSON.stringify([state.scope, id, state.version]) },
+    readOfflineShares: () => parseStoredBotShares(state.disk),
+    writeOfflineShares: async shares => { state.disk = JSON.stringify(shares); },
+    cleanupStagedShareFiles: files => state.removed.push(...files),
+  });
+  app.store.hosts[0].signal = 'offline';
+  const host = { id: 'h1', account: 'one' };
+  app.store.savedHosts.set('h1', host);
+  return { ...app, state, accountSession, host };
+}
+
+for (const change of ['computer account', 'pairing', 'legacy']) {
+  test('a changed recipient stays visible and removable after ' + change, async () => {
+    const old = storedShare('original note');
+    old.fileUris = ['file:///staged/old.png'];
+    if (change === 'legacy') {
+      delete old.pairingKey;
+      delete old.hostAccountId;
+    }
+    const { store, state, host, calls } = restoredShares([old]);
+    if (change === 'pairing') state.version = 'new';
+    if (change === 'computer account') host.account = 'two';
+    store.loadOfflineBotShares();
+    await settleShares();
+    assert.deepEqual(store.offlineBotShares.map(item => [item.promptText, item.status]), [['original note', 'failed']]);
+    const [item] = parseStoredBotShares(state.disk);
+    assert.equal(item.status, 'failed');
+    assert.deepEqual(state.removed, []);
+    state.version = 'original';
+    host.account = 'one';
+    store.loadOfflineBotShares();
+    store.hosts[0].signal = 'connected';
+    await store.flushOfflineBotShares('h1');
+    await store.retryOfflineBotShare(item.id);
+    assert.deepEqual(calls, []);
+    assert.equal(store.offlineBotShares[0].status, 'failed');
+    assert.equal(await store.cancelOfflineBotShare(item.id), true);
+    assert.deepEqual(state.removed, old.fileUris);
+    assert.deepEqual(parseStoredBotShares(state.disk), []);
+  });
+}
+
+test('a new pairing keeps the warning to check an unconfirmed message before sharing again', async () => {
+  const { store, state, calls } = restoredShares([{ ...storedShare('sent'), status: 'sending' }]);
+  state.version = 'new';
+  store.loadOfflineBotShares();
+  const [item] = store.offlineBotShares;
+  assert.equal(item.failure.kind, 'uncertain');
+  assert.match(shareFailureText(item, 'Assistant', 'en'), /Check the conversation/);
+  assert.match(shareFailureText(item, 'Assistant', 'zh'), /先看看对话/);
+  await store.retryOfflineBotShare(item.id);
+  assert.equal(store.offlineBotShares[0].status, 'failed');
+  assert.deepEqual(calls, []);
+  await settleShares();
+});
+
+for (const wait of ['phone', 'hosts']) {
+  test('a changed pairing waits for the ' + wait + ' to load before reporting a failure', async () => {
+    const { store, accountSession, host, state } = restoredShares([storedShare('first')], wait === 'phone' ? 'loading' : 'signedIn');
+    state.version = 'new';
+    if (wait === 'hosts') store.savedHosts.clear();
+    store.loadOfflineBotShares();
+    await store.flushOfflineBotShares('h1');
+    assert.deepEqual(store.offlineBotShares, []);
+    assert.equal(parseStoredBotShares(state.disk)[0].status, 'waiting_host');
+    store.savedHosts.set('h1', host);
+    accountSession.state.status = 'signedIn';
+    store.botShareQueue().accountChanged();
+    assert.deepEqual(store.offlineBotShares.map(item => item.status), ['failed']);
+  });
+}
+
+test('a new phone account clears its own server only and leaves the other server intact', async () => {
+  const { store, state } = restoredShares([storedShare('mine'), storedShare('old', 'two'), storedShare('other', 'two', 'private')]);
+  store.loadOfflineBotShares();
+  await settleShares();
+  assert.deepEqual(store.offlineBotShares.map(item => item.id), ['mine']);
+  assert.deepEqual(parseStoredBotShares(state.disk).map(item => item.id), ['mine', 'other']);
+});
+
+test('only visible items fill the queue, including local shares awaiting removal', async () => {
+  const foreign = Array.from({ length: BOT_SHARE_QUEUE_MAX }, (_, index) => storedShare('item-' + index, 'one', 'private'));
+  const { store, hand, state, calls } = restoredShares(foreign);
+  store.loadOfflineBotShares();
+  assert.deepEqual(store.offlineBotShares, []);
+  assert.equal(await hand('local'), true);
+  store.botShareQueue().removeHost('h1');
+  await settleShares();
+  state.scope = 'private';
+  state.version = 'new';
+  store.loadOfflineBotShares();
+  assert.equal(store.offlineBotShares.length, BOT_SHARE_QUEUE_MAX);
+  assert.ok(store.offlineBotShares.every(item => item.status === 'failed'));
+  assert.equal(await hand('full'), false);
+  assert.equal(await store.cancelOfflineBotShare('item-0'), true);
+  assert.equal(await hand('fits'), true);
+  assert.deepEqual(calls, []);
+  state.scope = 'official';
+  assert.deepEqual(store.offlineBotShares, []);
+  state.scope = 'private';
+  assert.equal(store.offlineBotShares.length, BOT_SHARE_QUEUE_MAX);
+});
 
 for (const status of ['signedOut', 'loading', 'storage', 'signedIn']) {
   test('a paired local share respects the phone account while ' + status, async () => {

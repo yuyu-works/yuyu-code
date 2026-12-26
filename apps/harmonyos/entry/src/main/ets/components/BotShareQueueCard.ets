@@ -111,9 +111,11 @@ export struct BotShareQueueCard {
         if (item.status !== 'sending') {
           Flex({ wrap: FlexWrap.Wrap }) {
             if (item.status === 'failed') {
-              this.Action(this.copy().shareQueueRetry, true, (): void => {
-                void this.store.retryOfflineBotShare(item.id);
-              });
+              if (!item.recipientChange) {
+                this.Action(this.copy().shareQueueRetry, true, (): void => {
+                  void this.store.retryOfflineBotShare(item.id);
+                });
+              }
               if (item.promptText.trim().length > 0) {
                 this.Action(this.copy().shareQueueCopyText, false, (): void => this.copyText(item));
               }
@@ -149,7 +151,7 @@ export struct BotShareQueueCard {
       ForEach(this.shares, (item: QueuedBotShare) => {
         this.Item(item);
       }, (item: QueuedBotShare): string =>
-        `${item.id}:${item.status}:${this.store.isHostConnected(item.hostId) ? 1 : 0}:${this.lang}:${this.store.textSizeIndex}`);
+        `${item.id}:${item.status}:${item.recipientChange ?? ''}:${this.store.isHostConnected(item.hostId) ? 1 : 0}:${this.lang}:${this.store.textSizeIndex}`);
     }
     .width('100%')
     .padding(12)

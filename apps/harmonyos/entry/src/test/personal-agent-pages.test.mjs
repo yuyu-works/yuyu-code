@@ -18,7 +18,7 @@ import { notificationPermissionOption } from '../main/ets/state/NotificationActi
 import * as noticeAnswers from '../main/ets/state/NotificationAnswers.ts';
 import { movedBotChatsText } from '../main/ets/yuyu/YuyuBotMoveText.ts';
 import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
-import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { personalAgentCopy, shareFailureReason, shareFailureText, shareFailureTitle } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { teamForPage, teamInFront } from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import { teamOverviewRows } from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
@@ -250,6 +250,27 @@ test('a failed draft write keeps the share open and retries without repeating te
     assert.equal(writes[1].attachments.length, 20);
     assert.equal(mac.asked.filter(([method]) => method === 'attachments.add').length, 20);
   }
+});
+
+test('a replaced computer offers removal and explains how to share again in both languages', async () => {
+  const mac = paired({ signal: 'offline' });
+  const { store } = mac;
+  store.savedHosts.set('h1', { id: 'h1' });
+  await sharing(mac, shared([note])).page.submitHandToIt();
+  store.hostPairingKey = () => JSON.stringify(['official', 'h1', 'repaired']);
+  await store.flushOfflineBotShares('h1');
+  const { BotShareQueueCard } = load('components/BotShareQueueCard.ets', { ...parts, shareFailureReason, shareFailureTitle });
+  for (const lang of ['en', 'zh']) {
+    const card = open(BotShareQueueCard, { store, palette: {}, lang, shares: store.offlineBotShares });
+    const words = personalAgentCopy(lang);
+    assert.match(textOn(card), lang === 'zh' ? /没送到/ : /not delivered/i);
+    assert.match(textOn(card), lang === 'zh' ? /这台电脑重新配对过，请重新分享/ : /paired again.*share/i);
+    assert.ok(!labels(card).includes(words.shareQueueRetry));
+    assert.ok(labels(card).includes(words.shareQueueRemove));
+    if (lang === 'zh') await press(card, words.shareQueueRemove);
+  }
+  assert.deepEqual(store.offlineBotShares, []);
+  assert.deepEqual(mac.asked, []);
 });
 
 test('a share goes to the assistant while its computer is there', async () => {

@@ -173,6 +173,7 @@ import {
   resolveBotWorkApprovalRoute,
   selectTurnCompletionRequest,
   ShareAccount,
+  ShareRecipient,
   shareAccountOf,
   isShareRefusal,
   ShareAttemptError,
@@ -5724,8 +5725,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       item.hostAccountId === (this.savedHosts.get(item.hostId)?.account ?? '');
   }
 
+  private shareRecipient(item: QueuedBotShare): ShareRecipient {
+    if (this.sameShareRecipient(item)) {
+      return item.accountId && item.hostAccountId && item.accountId !== item.hostAccountId ? 'account' : 'same';
+    }
+    if (!this.savedHosts.has(item.hostId) && (!item.scope || !this.hostsRead || this.hostsUnread ||
+      this.unreadableHostIds.includes(item.hostId))) return 'loading';
+    if (!item.pairingKey) return 'legacy';
+    return item.pairingKey === this.hostPairingKey(item.hostId) ? 'account' : 'pairing';
+  }
+
   get offlineBotShares(): QueuedBotShare[] {
-    return this.queuedBotShares.filter(item => this.botShareQueue().ofThisAccount(item));
+    return this.queuedBotShares.filter(item => this.botShareQueue().visible(item));
   }
 
   /** Built on first use from the observed store, so that what it reports reaches the screen. */
@@ -5741,7 +5752,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         online: (hostId: string): boolean => this.hostOnline(hostId),
         canProcess: (): boolean => this.canProcessShares(),
         account: (): ShareAccount => shareAccountOf(accountSession.state),
-        sameRecipient: (item: QueuedBotShare): boolean => this.sameShareRecipient(item),
+        scope: (): string => currentHostStorageScope(),
+        recipient: (item: QueuedBotShare): ShareRecipient => this.shareRecipient(item),
         botGone: (hostId: string, botId: string): boolean =>
           this.botListsRead.has(hostId) && this.botById(hostId, botId) === undefined,
         deliver: (item: QueuedBotShare, onDispatch: () => void, current: () => boolean): Promise<void> =>
@@ -5816,6 +5828,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const item: QueuedBotShare = {
       id,
       hostId: bot.hostId,
+      scope: currentHostStorageScope(),
       pairingKey: this.hostPairingKey(bot.hostId),
       hostAccountId: this.savedHosts.get(bot.hostId)?.account ?? '',
       botId: bot.id,
@@ -13830,6 +13843,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private showHost(host: PairedHost, signal: HostSignal, reason?: string): void {
+    this.botShares?.checkRecipients();
     const previous = this.hosts.find((row: HostSummary): boolean => row.id === host.id);
     if (signal === 'connected') {
       if (this.hostOfflineSince[host.id] !== undefined) {
@@ -14399,6 +14413,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       void this.reconnect(host.id);
     }
     this.hostsRead = true;
+    this.botShares?.accountChanged();
     this.onSessionCardChange?.();
     // Apply pending personal computer selection after switching back from a company server.
     if (currentHostStorageScope() === 'official') {

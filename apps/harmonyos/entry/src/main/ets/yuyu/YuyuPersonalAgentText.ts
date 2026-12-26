@@ -216,6 +216,10 @@ export interface YuyuPersonalAgentCopy {
   shareAttachmentUncertain: string;
   shareAttachmentUncertainHint: string;
   shareQueueNotSent: string;
+  shareNotDelivered: string;
+  sharePairingChanged: string;
+  shareAccountChanged: string;
+  sharePairingUnknown: string;
   shareQueueCancel: string;
   shareCancelFailed: string;
   shareQueueRemove: string;
@@ -451,6 +455,10 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareAttachmentUncertain: '不确定电脑是否收到了给 {name} 的附件',
   shareAttachmentUncertainHint: '文件还在这台设备上，不会自动重传。请先在电脑上核实，再决定是否重发。',
   shareQueueNotSent: '没交给 {name}',
+  shareNotDelivered: '没送到',
+  sharePairingChanged: '这台电脑重新配对过，请重新分享。',
+  shareAccountChanged: '这台电脑换了账号，请重新分享。',
+  sharePairingUnknown: '无法确认这台电脑原来的配对，请重新分享。',
   shareQueueCancel: '取消',
   shareCancelFailed: '没能保存取消操作。请再试一次移除这条分享。',
   shareQueueRemove: '移除',
@@ -687,6 +695,10 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareAttachmentUncertain: 'The computer may have received the attachments for {name}',
   shareAttachmentUncertainHint: 'The files are still on this device and won’t upload again automatically. Check the computer before deciding whether to resend.',
   shareQueueNotSent: 'Couldn’t hand this to {name}',
+  shareNotDelivered: 'Not delivered',
+  sharePairingChanged: 'This computer was paired again. Please share this item again.',
+  shareAccountChanged: 'The account on this computer changed. Please share this item again.',
+  sharePairingUnknown: 'The original pairing could not be verified. Please share this item again.',
   shareQueueCancel: 'Cancel',
   shareCancelFailed: 'The cancellation could not be saved. Try removing this share again.',
   shareQueueRemove: 'Remove',
@@ -725,6 +737,7 @@ export function personalAgentCopy(language: string): YuyuPersonalAgentCopy {
 export function shareFailureTitle(item: QueuedBotShare, botName: string, language: string): string {
   const c = personalAgentCopy(language);
   if (item.failure?.kind === 'attachment_uncertain') return c.shareAttachmentUncertain.replace('{name}', botName);
+  if (item.recipientChange && item.failure?.kind !== 'uncertain') return c.shareNotDelivered;
   const title = item.failure?.kind === 'uncertain' ? c.shareQueueUncertain : c.shareQueueNotSent;
   return title.replace('{name}', botName);
 }
@@ -734,6 +747,9 @@ export function shareFailureReason(item: QueuedBotShare, botName: string, langua
   const failure = item.failure;
   if (failure?.kind === 'attachment_uncertain') return c.shareAttachmentUncertainHint;
   if (failure?.kind === 'uncertain') return c.shareQueueUncertainHint;
+  if (item.recipientChange === 'pairing') return c.sharePairingChanged;
+  if (item.recipientChange === 'account') return c.shareAccountChanged;
+  if (item.recipientChange === 'legacy') return c.sharePairingUnknown;
   if (failure?.kind === 'file_missing') return c.shareFileMissing;
   if (failure?.kind === 'not_saved') return c.shareNotStored;
   if (failure?.kind === 'cancel_failed') return c.shareCancelFailed;

@@ -9,6 +9,8 @@ import type { HostMessage } from '../yuyu/HostMessage';
 export const BOT_SHARE_QUEUE_MAX: number = 20;
 
 export type QueuedBotShareStatus = 'waiting_host' | 'sending' | 'failed';
+type RecipientChange = 'pairing' | 'account' | 'legacy';
+export type ShareRecipient = 'same' | 'loading' | RecipientChange;
 
 /**
  * An upload can be uncertain before the message itself leaves. `refused` was answered
@@ -44,6 +46,9 @@ export interface QueuedBotShare {
   /** Includes the server, computer and local pairing identity. */
   pairingKey?: string;
   hostAccountId?: string;
+  scope?: string;
+  /** Once stopped for a different recipient, only a new share may send the content. */
+  recipientChange?: RecipientChange;
 }
 
 /** What went wrong in an attempt; `code` only when the computer answered. */
@@ -77,7 +82,8 @@ export interface BotShareQueueIo {
   online: (hostId: string) => boolean;
   canProcess?: () => boolean;
   account: () => ShareAccount;
-  sameRecipient?: (item: QueuedBotShare) => boolean;
+  scope?: () => string;
+  recipient?: (item: QueuedBotShare) => ShareRecipient;
   /** True only when the computer's own list was read and has no such Bot. */
   botGone: (hostId: string, botId: string) => boolean;
   /** Uploads the files and sends the message, calling `onDispatch` right before the message. */
@@ -122,6 +128,8 @@ function withStatus(
   if (item.accountId !== undefined) next.accountId = item.accountId;
   if (item.pairingKey !== undefined) next.pairingKey = item.pairingKey;
   if (item.hostAccountId !== undefined) next.hostAccountId = item.hostAccountId;
+  if (item.scope !== undefined) next.scope = item.scope;
+  if (item.recipientChange !== undefined) next.recipientChange = item.recipientChange;
   return next;
 }
 
@@ -155,7 +163,7 @@ export class BotShareQueue {
   private readonly cancelling: Set<QueuedBotShare> = new Set();
   private writeTail: Promise<void> = Promise.resolve();
   private readonly again: Set<string> = new Set();
-  private lastAccount: string = '';
+  private readonly lastAccounts: Map<string, string> = new Map();
 
   constructor(io: BotShareQueueIo) {
     this.io = io;
@@ -171,7 +179,7 @@ export class BotShareQueue {
 
   /** Stores a share for the next `flush`: false when the queue is full, rejects when not written. */
   async add(item: QueuedBotShare): Promise<boolean> {
-    if (this.items.length >= BOT_SHARE_QUEUE_MAX) return false;
+    if (this.items.filter(other => this.visible(other)).length >= BOT_SHARE_QUEUE_MAX) return false;
     this.adding.add(item.id);
     this.set(this.items.concat([item]));
     try {
@@ -188,7 +196,8 @@ export class BotShareQueue {
   /** Removes a share the user no longer wants; one being sent is out of reach. */
   async cancel(id: string): Promise<boolean> {
     const item = this.find(id);
-    if (item === undefined || item.status === 'sending' || this.cancelling.has(item) || this.adding.has(id)) return false;
+    if (item === undefined || !this.visible(item) || item.status === 'sending' ||
+      this.cancelling.has(item) || this.adding.has(id)) return false;
     this.cancelling.add(item);
     try {
       await this.save(item);
@@ -208,7 +217,7 @@ export class BotShareQueue {
   /** Sends a stopped share again, because the user asked for it. */
   async retry(id: string): Promise<void> {
     const item = this.find(id);
-    if (item === undefined || item.status !== 'failed' || this.cancelling.has(item) ||
+    if (item === undefined || item.status !== 'failed' || !this.canDeliver(item) || this.cancelling.has(item) ||
       this.io.canProcess?.() === false) return;
     this.replace(withStatus(item, 'waiting_host'));
     await this.trySave();
@@ -217,6 +226,7 @@ export class BotShareQueue {
 
   /** Sends what waits for a computer, one share at a time. */
   async flush(hostId: string): Promise<void> {
+    this.checkRecipients();
     if (this.running.has(hostId)) {
       this.again.add(hostId);
       return;
@@ -232,6 +242,7 @@ export class BotShareQueue {
       } while (this.again.has(hostId));
     } finally {
       this.running.delete(hostId);
+      this.checkRecipients();
     }
   }
 
@@ -240,49 +251,81 @@ export class BotShareQueue {
     const account = this.io.account();
     if (!account.known) return;
     // The phone can sign out before the paired computers finish loading.
-    const signedOut = this.lastAccount.length > 0 && this.lastAccount !== account.id;
-    this.lastAccount = account.id;
+    const scope = this.io.scope?.() ?? '';
+    const previous = this.lastAccounts.get(scope);
+    const signedOut = !!previous && previous !== account.id;
+    this.lastAccounts.set(scope, account.id);
     this.discard(this.items.filter((item: QueuedBotShare): boolean =>
-      item.accountId === undefined ? signedOut : item.accountId !== account.id));
-    // A local share can follow the first matching login, but cannot outlive its logout.
-    if (!account.id) return;
-    let bound = false;
-    for (const item of this.items) {
-      if (item.accountId === undefined && this.ofThisAccount(item)) {
+      this.onServer(item) && (item.accountId === undefined ? signedOut : item.accountId !== account.id)));
+    this.checkRecipients();
+  }
+
+  /** Restore and sign-in can finish in either order. Never adopt a replacement as the destination. */
+  checkRecipients(): void {
+    if (!this.items.length) return;
+    const account = this.io.account();
+    if (!account.known) return;
+    let changed = false;
+    const checked = this.items.map((item: QueuedBotShare): QueuedBotShare => {
+      if (!this.belongsTo(item, account) || this.cancelling.has(item)) return item;
+      const recipient = this.io.recipient?.(item) ?? 'same';
+      if (recipient === 'loading') return item;
+      if (account.id && item.accountId === undefined) {
         item.accountId = account.id;
-        bound = true;
+        changed = true;
       }
+      if (recipient === 'same' || item.recipientChange || item.status === 'sending') return item;
+      const failed = withStatus(item, 'failed', item.failure);
+      failed.recipientChange = recipient;
+      failed.scope = this.io.scope?.();
+      changed = true;
+      return failed;
+    });
+    if (changed) {
+      this.set(checked);
+      void this.trySave();
     }
-    if (bound) void this.trySave();
   }
 
   removeHost(hostId: string): void {
-    this.discard(this.items.filter((item: QueuedBotShare): boolean => item.hostId === hostId));
+    this.discard(this.items.filter((item: QueuedBotShare): boolean => item.hostId === hostId && this.onServer(item)));
   }
 
   removeBot(hostId: string, botId: string): void {
     this.discard(this.items.filter((item: QueuedBotShare): boolean =>
-      item.hostId === hostId && item.botId === botId));
+      item.hostId === hostId && item.botId === botId && this.canDeliver(item)));
   }
 
   private nextFor(hostId: string): QueuedBotShare | undefined {
     const next = this.items.find((item: QueuedBotShare): boolean =>
-      item.hostId === hostId && item.status === 'waiting_host' && !this.cancelling.has(item) && this.ofThisAccount(item));
+      item.hostId === hostId && item.status === 'waiting_host' && !this.cancelling.has(item) && this.canDeliver(item));
     return next && !this.adding.has(next.id) ? next : undefined;
   }
 
-  ofThisAccount(item: QueuedBotShare): boolean {
-    const account = this.io.account();
-    return account.known && (item.accountId === undefined || item.accountId === account.id) &&
-      (!item.hostAccountId || !account.id || item.hostAccountId === account.id) &&
-      this.io.sameRecipient?.(item) !== false;
+  private onServer(item: QueuedBotShare): boolean {
+    return item.scope === undefined || item.scope === this.io.scope?.();
+  }
+
+  private belongsTo(item: QueuedBotShare, account: ShareAccount): boolean {
+    if (!account.known || !this.onServer(item)) return false;
+    if (item.accountId !== undefined) return item.accountId === account.id;
+    return !item.hostAccountId || !account.id || item.hostAccountId === account.id;
+  }
+
+  visible(item: QueuedBotShare): boolean {
+    return this.belongsTo(item, this.io.account()) && this.io.recipient?.(item) !== 'loading';
+  }
+
+  private canDeliver(item: QueuedBotShare): boolean {
+    return !item.recipientChange && this.belongsTo(item, this.io.account()) &&
+      (this.io.recipient?.(item) ?? 'same') === 'same';
   }
 
   /** True when the next share may follow, false when the computer is out of reach. */
   private async send(item: QueuedBotShare): Promise<boolean> {
     if (this.io.botGone(item.hostId, item.botId)) {
       const orphans = this.items.filter((other: QueuedBotShare): boolean =>
-        other.hostId === item.hostId && other.botId === item.botId && !this.cancelling.has(other));
+        other.hostId === item.hostId && other.botId === item.botId && !this.cancelling.has(other) && this.canDeliver(other));
       this.discard(orphans);
       this.io.dropped(orphans);
       return true;
@@ -297,7 +340,7 @@ export class BotShareQueue {
       return true;
     }
     if (!current()) return true;
-    if (this.io.canProcess?.() === false || !this.ofThisAccount(item)) {
+    if (this.io.canProcess?.() === false || !this.canDeliver(item)) {
       this.replace(item);
       await this.trySave();
       return false;
@@ -306,10 +349,10 @@ export class BotShareQueue {
     try {
       await this.io.deliver(item, (): void => {
         // Its account, computer or Bot can go while the files upload.
-        if (!current() || !this.ofThisAccount(item)) throw new Error('This share was removed.');
+        if (!current() || !this.canDeliver(item)) throw new Error('This share was removed.');
         if (this.io.canProcess?.() === false) throw new Error('offline');
         dispatched = true;
-      }, (): boolean => current() && this.ofThisAccount(item));
+      }, (): boolean => current() && this.canDeliver(item));
     } catch (error) {
       if (!current()) return true;
       const next = shareAfterFailure(item, this.io.describe(error as Error), dispatched);
@@ -322,13 +365,13 @@ export class BotShareQueue {
     this.remove([item]);
     await this.trySave();
     this.io.discardFiles(item.fileUris);
-    if (this.ofThisAccount(item) && this.io.canProcess?.() !== false) this.io.delivered(item);
+    if (this.canDeliver(item) && this.io.canProcess?.() !== false) this.io.delivered(item);
     return true;
   }
 
   private stop(item: QueuedBotShare): void {
     this.replace(item);
-    if (this.ofThisAccount(item) && this.io.canProcess?.() !== false) this.io.stopped(item);
+    if (this.canDeliver(item) && this.io.canProcess?.() !== false) this.io.stopped(item);
   }
 
   private find(id: string): QueuedBotShare | undefined {
@@ -425,6 +468,20 @@ export function parseStoredBotShares(raw: string): QueuedBotShare[] | undefined 
     if (typeof item.accountId === 'string') read.accountId = item.accountId;
     if (typeof item.pairingKey === 'string') read.pairingKey = item.pairingKey;
     if (typeof item.hostAccountId === 'string') read.hostAccountId = item.hostAccountId;
+    if (typeof item.scope === 'string') read.scope = item.scope;
+    else if (read.pairingKey) {
+      // Earlier queues stored the server only in LiveHost.pairingKey.
+      try {
+        const parts = JSON.parse(read.pairingKey) as string[];
+        if (Array.isArray(parts) && typeof parts[0] === 'string') read.scope = parts[0];
+      } catch {
+        // A missing identity cannot be used to send.
+      }
+    }
+    if (item.recipientChange === 'pairing' || item.recipientChange === 'account' || item.recipientChange === 'legacy') {
+      read.recipientChange = item.recipientChange;
+      read.status = 'failed';
+    }
     items.push(read);
   }
   return items;
