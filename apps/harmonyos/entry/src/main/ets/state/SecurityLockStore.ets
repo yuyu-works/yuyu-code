@@ -169,7 +169,7 @@ class SecurityLockStore {
 
   snapshot(): SecurityLockSnapshot {
     return {
-      loaded: this.loaded && !this.readFailed,
+      loaded: this.loaded,
       readFailed: this.readFailed,
       confirmFullAccess: this.confirmFullAccess,
       enabled: this.config.enabled,
