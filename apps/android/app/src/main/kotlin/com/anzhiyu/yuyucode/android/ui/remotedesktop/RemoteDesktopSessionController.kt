@@ -1063,6 +1063,7 @@ internal class RemoteDesktopSessionController(
             }
 
             is RemoteDesktopHostToViewerControl.Notice -> {
+                clipboard?.notice(message.code)
                 takeNotice(message.code, message.message)
             }
 

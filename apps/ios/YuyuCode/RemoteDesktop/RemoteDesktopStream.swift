@@ -698,6 +698,10 @@ final class RemoteDesktopStream {
     switch clipboard.paste(change: pasteboard.hasStrings ? pasteboard.changeCount : nil, read: { pasteboard.string }) {
     case .shortcut: return false
     case .tooLong: sayTextIsTooLong()
+    case .type(let pieces):
+      settleTap()
+      settleLeftKey()
+      for piece in pieces { enqueueInput(.text(piece)) }
     case .carry(let parts):
       flushPendingBinaryInputs()
       for part in parts { session.send(.clipboard(part)) }
@@ -1268,6 +1272,7 @@ final class RemoteDesktopStream {
       if nextMode == .control { touchLocked = false }
 
     case .notice(let code, let rawCode, let message):
+      clipboard.notice(code)
       switch code.effect(on: notice?.code, message: message) {
       case .clear:
         take(code, rawCode, message)
