@@ -1,9 +1,28 @@
 package com.anzhiyu.yuyucode.android.ui.home.cards
 
-import com.anzhiyu.yuyucode.android.app.*
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.chatDisplayTitle
-import com.anzhiyu.yuyucode.android.ui.home.*
-import com.anzhiyu.yuyucode.kit.model.*
+import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
+import com.anzhiyu.yuyucode.android.ui.home.HomeNode
+import com.anzhiyu.yuyucode.android.ui.home.HomeProject
+import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
+import com.anzhiyu.yuyucode.android.ui.home.activeRunPlan
+import com.anzhiyu.yuyucode.android.ui.home.formatAbnormalTurnLine
+import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
+import com.anzhiyu.yuyucode.android.ui.home.runningSession
+import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
+import com.anzhiyu.yuyucode.kit.model.BotChat
+import com.anzhiyu.yuyucode.kit.model.LastTurn
+import com.anzhiyu.yuyucode.kit.model.SessionSort
+import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
 
 internal data class CardHomeRow(
     val key: String,
@@ -15,6 +34,7 @@ internal data class CardHomeRow(
     val bot: HomeBotItem? = null,
     val project: HomeProject? = null,
     val channel: String? = null,
+    val channelIcon: String? = null,
     val batch: List<CardHomeRow> = emptyList(),
     val waiting: Int = 0,
     val request: String? = null,
@@ -71,11 +91,17 @@ internal data class CardHomeSection(
     val bot: HomeBotItem? = null,
     val project: HomeProject? = null,
     val dispatched: List<CardHomeRow> = emptyList(),
+    val count: Int = rows.sumOf { it.batch.size.coerceAtLeast(1) } + (project?.nodes?.count { it.pinnedAt != null } ?: 0),
 ) {
-    val count = rows.sumOf { it.batch.size.coerceAtLeast(1) } + (project?.nodes?.count { it.pinnedAt != null } ?: 0)
     val running = rows.sumOf { it.running } + dispatched.sumOf { it.running }
     val waiting = rows.sumOf { it.waiting } + dispatched.sumOf { it.waiting }
-    val active = rows.any { it.priority < 3 } || dispatched.any { it.priority < 3 }
+    fun activeOnly(): CardHomeSection? {
+        if (rows.none { it.priority < 3 } && dispatched.none { it.priority < 3 }) return null
+        return copy(
+            rows = rows.filterIndexed { index, row -> row.priority < 3 || (bot != null && index == 0) },
+            dispatched = dispatched.filter { it.priority < 3 },
+        )
+    }
 }
 
 internal data class CardHomeRows(
@@ -85,41 +111,30 @@ internal data class CardHomeRows(
 )
 
 /** Use the same deduplicated questions as the waiting bar, including locally answered requests. */
-internal class Questions(items: List<HomeNeedsYouItem>) {
-    val sessions = mutableMapOf<String, String>()
-    val tasks = mutableMapOf<String, String>()
-    val bots = mutableMapOf<String, String>()
-
-    init {
-        for (item in items) when (val kind = item.kind) {
-            is HomeNeedsYouItem.Kind.Session -> sessions["${item.hostId}/${kind.sessionId}"] = item.summary
-            is HomeNeedsYouItem.Kind.BotMain -> {
-                if (kind.sessionId == null) bots["${item.hostId}/${kind.bot.id}"] = item.summary
-                else sessions["${item.hostId}/${kind.sessionId}"] = item.summary
-            }
-            is HomeNeedsYouItem.Kind.Task -> tasks["${item.hostId}/${kind.task.id}"] = item.summary
-            is HomeNeedsYouItem.Kind.Run -> sessions["${item.hostId}/${kind.sessionId}"] = item.summary
-        }
+internal class Questions(entries: List<WaitingRequestEntry>) {
+    private val byNode = entries.groupBy { it.needItem.node?.stableListKey }
+    private val sessions = entries.filter { it.sessionId != null }.groupBy { "${it.host.id}/${it.sessionId}" }
+    private val bots = entries.filter { it.needItem.kind is NeedItem.Kind.BotMain }.groupBy {
+        "${it.host.id}/${(it.needItem.kind as NeedItem.Kind.BotMain).bot.id}"
     }
 
-    fun forNode(node: HomeNode): List<String> = buildList {
-        fun include(session: SessionSummary) {
-            sessions["${node.host.id}/${session.id}"]?.let { add(it) }
-        }
-        node.session?.let(::include)
-        node.task?.let { tasks["${node.host.id}/${it.id}"]?.let { summary -> add(summary) } }
-        node.subagents.forEach(::include)
-        node.children.forEach { child ->
-            if (child.step == null) child.session?.let(::include)
-            child.subagents.forEach(::include)
-        }
-    }
+    fun forNode(node: HomeNode) = byNode[node.stableListKey] ?: sessions[node.id].orEmpty()
+    fun forChat(item: HomeBotItem, chat: BotChat, main: Boolean): List<WaitingRequestEntry> =
+        chat.sessionId?.let { sessions["${item.host.id}/$it"] }
+            ?: if (main) bots[item.key].orEmpty() else emptyList()
+}
+
+internal fun List<WaitingRequestEntry>.firstHeadline(): String? {
+    val entry = firstOrNull() ?: return null
+    entry.request?.let { return requestHeadline(it, entry.hostState.name) }
+    entry.suggestion?.let { return YuyuStrings.tf("Suggests a workflow: %@", it.title ?: it.task) }
+    return entry.needItem.node?.task?.steps?.firstOrNull { it.state == StepState.NEEDS_YOU }?.name
 }
 
 internal fun cardHomeRows(
     snapshot: HomeProjectsSnapshot,
     bots: List<HomeBotItem>,
-    needs: List<HomeNeedsYouItem>,
+    needs: List<WaitingRequestEntry>,
 ): CardHomeRows {
     val questions = Questions(needs)
     val dispatch = CardHomeDispatch(snapshot, bots, questions)
@@ -133,7 +148,7 @@ internal fun cardHomeRows(
                 agent = node.session?.agentId ?: node.task?.steps?.firstNotNullOfOrNull { it.agentId }.orEmpty(),
                 route = if (node.isTask) AppRoute.Task(TaskRef(project.host.id, node.parentId))
                     else AppRoute.Session(SessionRef(project.host.id, node.parentId)),
-                waiting = asks.size, request = asks.firstOrNull(),
+                waiting = asks.size, request = asks.firstHeadline(),
             )
             if (node.pinnedAt == null) row else {
                 pinned.add(row)
@@ -154,21 +169,22 @@ internal fun cardHomeRows(
         val bot = item.bot
         val main = bot.defaultChat?.id
         val byId = sessions[item.host.id].orEmpty()
-        val rows = bot.allChats.filterNot { it.archived }.distinctBy { it.id }.sortedBy { it.id != main }.map { chat ->
+        val chats = bot.allChats.filterNot { it.archived }.distinctBy { it.id }
+            .sortedWith(compareBy<BotChat> { it.id != main }.thenByDescending { it.updatedAt })
+        val rows = chats.map { chat ->
             val session = chat.sessionId?.let(byId::get)
-            val summary = chat.sessionId?.let { questions.sessions["${item.host.id}/$it"] }
-                ?: questions.bots[item.key]?.takeIf { chat.id == main }
-            val channel = chat.channel?.channelKey?.let { key ->
-                item.hostState.botChannels.firstOrNull { it.channelKey == key }?.displayShortLabel ?: key.substringAfterLast(':')
-            }
+            val asks = questions.forChat(item, chat, chat.id == main)
+            val channelKey = chat.channel?.channelKey
+            val channel = channelKey?.let { key -> item.hostState.botChannels.firstOrNull { it.channelKey == key } }
             CardHomeRow(
                 key = "chat:${item.key}/${chat.id}", chat = chat, bot = item,
                 node = HomeNode(item.host, item.hostState, session = session),
                 title = if (chat.id == main) YuyuStrings.t("Main chat") else chatDisplayTitle(chat, bot, byId),
                 agent = session?.agentId?.takeIf { it.isNotBlank() } ?: bot.agentId,
-                channel = channel,
+                channel = channel?.displayShortLabel ?: channelKey?.substringAfterLast(':'),
+                channelIcon = channel?.pluginIcon,
                 route = AppRoute.BotChat(item.host.id, bot.id, chat.id),
-                waiting = if (summary != null || session?.isWaitingUser == true) 1 else 0, request = summary,
+                waiting = asks.size, request = asks.firstHeadline(),
             )
         }
         // A pinned chat is a shortcut. Its Bot still needs the main chat first and the same count as its page.

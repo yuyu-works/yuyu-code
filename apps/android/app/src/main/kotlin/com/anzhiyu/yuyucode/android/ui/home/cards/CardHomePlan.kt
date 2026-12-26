@@ -97,7 +97,7 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
             val project = section.project
             val title = when {
                 project != null -> YuyuStrings.tf("All ^[%lld session](inflect: true)", section.count)
-                stack != null -> YuyuStrings.tf("All ^[%lld chat](inflect: true)", section.rows.size)
+                stack != null -> YuyuStrings.tf("All ^[%lld chat](inflect: true)", section.count)
                 else -> YuyuStrings.tf("^[%lld dispatched session](inflect: true)", section.dispatched.size)
             }
             val tail = stackDetail(stack, list, section.dispatched)

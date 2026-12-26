@@ -1,35 +1,53 @@
 package com.anzhiyu.yuyucode.android.ui.home.cards
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.anzhiyu.yuyucode.android.app.*
-import com.anzhiyu.yuyucode.android.theme.Palette
-import com.anzhiyu.yuyucode.android.theme.YuyuIcon
-import com.anzhiyu.yuyucode.android.theme.YuyuIconView
-import com.anzhiyu.yuyucode.android.ui.common.*
-import com.anzhiyu.yuyucode.android.ui.home.*
-import com.anzhiyu.yuyucode.kit.model.*
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.share.PendingBotShare
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
+import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.ui.bots.PendingBotSharesStrip
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
+import com.anzhiyu.yuyucode.android.ui.home.HomeHostEmptyProjectsNote
+import com.anzhiyu.yuyucode.android.ui.home.HomeHostNoProjectsHint
+import com.anzhiyu.yuyucode.android.ui.home.HomeHostProjectGroup
+import com.anzhiyu.yuyucode.android.ui.home.HomeProject
+import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
+import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
+import com.anzhiyu.yuyucode.android.ui.home.compactHeaderConnection
+import com.anzhiyu.yuyucode.android.ui.home.homeHostFoldKey
+import com.anzhiyu.yuyucode.kit.model.HOME_BOTS_FOLD_KEY
+import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
+import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
+import com.anzhiyu.yuyucode.kit.model.HomeTreeProjectMeta
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.resolveHomeTreeExpanded
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import kotlinx.coroutines.launch
 
@@ -68,7 +86,7 @@ internal class CardHomeState(
 internal fun CardHome(
     app: AppModel,
     snapshot: HomeProjectsSnapshot,
-    needs: List<HomeNeedsYouItem>,
+    needs: List<WaitingRequestEntry>,
     nowMs: Long,
     bots: List<HomeBotItem>,
     showBots: Boolean,
@@ -80,6 +98,7 @@ internal fun CardHome(
     region: RelayRegionService.Snapshot,
     shares: List<Pair<String, List<PendingBotShare>>>,
     sidebar: Boolean,
+    transparentBackground: Boolean,
     listState: LazyListState,
     reorder: VerticalDragReorderState,
     top: Dp,
@@ -94,11 +113,12 @@ internal fun CardHome(
     }
     var activeOnly by rememberSaveable { mutableStateOf(false) }
     val sections = remember(rows, showBots, activeOnly) {
-        (if (showBots) rows.bots + rows.projects else rows.projects).filter { !activeOnly || it.active }
+        val all = if (showBots) rows.bots + rows.projects else rows.projects
+        if (activeOnly) all.mapNotNull { it.activeOnly() } else all
     }
-    val pinned = rows.pinned.filter { !activeOnly || it.priority < 3 }
+    val pinned = rows.pinned.filter { (showBots || it.chat == null) && (!activeOnly || it.priority < 3) }
     val expanded = resolveHomeTreeExpanded(
-        rows.projects.map { HomeTreeProjectMeta(it.key, it.rows.isEmpty(), it.running + it.waiting > 0) }, folds,
+        sections.filter { it.project != null }.map { HomeTreeProjectMeta(it.key, it.rows.isEmpty(), it.running + it.waiting > 0) }, folds,
     )
     val opened = remember(grouped) { mutableStateOf<String?>(null) }
     LaunchedEffect(listState, opened) {
@@ -117,7 +137,9 @@ internal fun CardHome(
     LazyColumn(
         state = listState,
         userScrollEnabled = reorder.draggingItemKey == null,
-        modifier = Modifier.fillMaxSize().padding(top = top),
+        modifier = Modifier.fillMaxSize().then(
+            if (transparentBackground) Modifier else Modifier.background(Palette.colors.desk),
+        ).padding(top = top),
         contentPadding = PaddingValues(top = if (sidebar) 0.dp else 6.dp, bottom = bottom),
     ) {
         item("home-notices") { Column { header() } }
@@ -180,7 +202,8 @@ internal fun CardHome(
                         name = host?.name ?: YuyuStrings.t(if (botList) "Bots" else "Projects"),
                         detail = host?.compactHeaderConnection(region, app.regions.main, nowMs).orEmpty(),
                         running = children.sumOf { it.running } + ownPins.sumOf { it.running },
-                        waiting = children.sumOf { it.waiting } + ownPins.sumOf { it.waiting },
+                        waiting = if (group != null) needs.count { it.host.id == group.id }
+                            else children.sumOf { it.waiting } + ownPins.sumOf { it.waiting },
                         expanded = open, offline = offline,
                         reconnecting = visual == HostLinkVisual.Reconnecting || visual == HostLinkVisual.Connecting,
                         onClick = { app.setHomeFold(key, !open) },
