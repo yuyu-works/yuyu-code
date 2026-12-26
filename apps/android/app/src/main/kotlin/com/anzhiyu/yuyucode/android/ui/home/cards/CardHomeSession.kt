@@ -142,7 +142,7 @@ internal fun CardSessionTree(
                 step?.name ?: if (item.startedHere) YuyuStrings.t("Started here") else item.session?.displayTitle.orEmpty()
 
             @Composable
-            fun render(item: HomeChild) {
+            fun render(item: HomeChild, last: Boolean) {
                 val step = item.step
                 val sid = item.sessionId
                 val summary = item.session
@@ -152,7 +152,7 @@ internal fun CardSessionTree(
                     else -> step?.state
                 }
                 ChildLine(
-                    title = child(item), level = item.level,
+                    title = child(item), level = item.level, last = last,
                     onClick = sid?.takeIf { it.isNotBlank() }?.let { { onSession(it) } },
                     detail = if (step != null && step.rounds > 1) YuyuStrings.tf("Round %lld", step.rounds)
                         else summary?.currentWorkText(),
@@ -170,9 +170,7 @@ internal fun CardSessionTree(
                     }
                 }
             }
-            if (steps.isEmpty()) {
-                node.children.forEach { render(it) }
-            } else {
+            val children = if (steps.isEmpty()) node.children else buildList {
                 // The existing tree contains only started steps. Fill in human and upcoming steps in workflow order.
                 val started = node.children.filter { it.step != null }.associateBy { it.step?.id }
                 val nested = mutableMapOf<String?, MutableList<HomeChild>>()
@@ -181,15 +179,18 @@ internal fun CardSessionTree(
                     if (child.step != null) after = child.step.id
                     else nested.getOrPut(after) { mutableListOf() }.add(child)
                 }
-                nested[null].orEmpty().forEach { render(it) }
+                addAll(nested[null].orEmpty())
                 for (step in steps) {
-                    render(started[step.id] ?: HomeChild(step = step))
-                    nested[step.id].orEmpty().forEach { render(it) }
+                    add(started[step.id] ?: HomeChild(step = step))
+                    addAll(nested[step.id].orEmpty())
                 }
             }
-            members.forEach { member ->
+            children.forEachIndexed { index, item ->
+                render(item, last = members.isEmpty() && index == children.lastIndex)
+            }
+            members.forEachIndexed { index, member ->
                 ChildLine(
-                    title = member.name,
+                    title = member.name, last = index == members.lastIndex,
                     status = when {
                         member.needsYou -> StepState.NEEDS_YOU
                         member.working -> StepState.RUNNING
@@ -212,6 +213,7 @@ internal fun CardSessionTree(
 @Composable
 private fun ChildLine(
     title: String,
+    last: Boolean,
     status: StepState?,
     onClick: (() -> Unit)?,
     level: Int = 1,
@@ -229,7 +231,7 @@ private fun ChildLine(
             .drawBehind {
                 val x = 33.dp.toPx()
                 val width = 1.5.dp.toPx()
-                drawLine(rail, Offset(x, 0f), Offset(x, size.height), width)
+                drawLine(rail, Offset(x, 0f), Offset(x, if (last) center.y else size.height), width)
                 if (level > 1) drawLine(rail, Offset(x, center.y), Offset(x + inset.toPx(), center.y), width)
             }
             .padding(start = 20.dp + inset, end = 16.dp),
