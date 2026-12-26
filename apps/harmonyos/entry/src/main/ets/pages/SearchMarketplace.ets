@@ -1527,27 +1527,31 @@ export struct SearchMarketplace {
   @Builder
   private InstalledAddMenu() {
     Menu() {
-      MenuItem({ content: this.ms().installedAddMcp })
-        .onClick((): void => {
-          this.addMcpOpen = true;
-        });
-      MenuItem({ content: this.ms().installedAddGitHub })
-        .onClick((): void => {
-          this.addGitHubOpen = true;
-        });
-      MenuItem({ content: this.ms().installedAddFolder.replace('{host}', this.currentHostName()) })
-        .onClick((): void => {
-          this.addFolderOpen = true;
-        });
-      MenuItem({ content: this.ms().installedAddImport })
-        .onClick((): void => {
-          this.importAllOpen = true;
-        });
-      MenuItem({ content: this.ms().themeImportAction })
-        .onClick((): void => {
-          this.installedCategory = 'theme';
-          this.selectPrimarySpace('installed');
-        });
+      if (this.isCurrentHostOnline()) {
+        MenuItem({ content: this.ms().installedAddMcp })
+          .onClick((): void => {
+            this.addMcpOpen = true;
+          });
+        MenuItem({ content: this.ms().installedAddGitHub })
+          .onClick((): void => {
+            this.addGitHubOpen = true;
+          });
+        MenuItem({ content: this.ms().installedAddFolder.replace('{host}', this.currentHostName()) })
+          .onClick((): void => {
+            this.addFolderOpen = true;
+          });
+        MenuItem({ content: this.ms().installedAddImport })
+          .onClick((): void => {
+            this.importAllOpen = true;
+          });
+      }
+      if (this.primarySpace === 'installed') {
+        MenuItem({ content: this.ms().themeImportAction })
+          .onClick((): void => {
+            this.installedCategory = 'theme';
+            this.selectPrimarySpace('installed');
+          });
+      }
     }
   }
 
@@ -1590,18 +1594,16 @@ export struct SearchMarketplace {
       .alignItems(HorizontalAlign.Center);
 
       Row({ space: 8 }) {
-        if (this.primarySpace === 'installed') {
+        if (this.primarySpace === 'installed' ||
+          (this.pendingAddress.length === 0 && this.instanceState.policy.allowPublicMarketplace)) {
           Button({ type: ButtonType.Circle }) {
             YuyuIcon({ icon: 'plus', iconSize: 18, tint: this.palette.ink });
           }
           .width(40)
           .height(40)
           .backgroundColor(this.palette.card)
-          .transition(
-            TransitionEffect.OPACITY
-              .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 }))
-              .animation({ duration: this.store.reduceMotion ? 0 : 180, curve: Curve.EaseOut }),
-          )
+          .accessibilityText(this.ms().searchFooterAddManually)
+          .enabled(!this.locked && (this.primarySpace === 'installed' || this.isCurrentHostOnline()))
           .bindMenu(this.InstalledAddMenu);
         }
 

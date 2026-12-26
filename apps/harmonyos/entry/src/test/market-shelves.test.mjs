@@ -54,3 +54,19 @@ test('installed tools follow MCP servers before skills and workflows', () => {
     'Sample workflow', 'Cloud'].map(name => words.indexOf(name));
   assert.ok(positions.every((at, i) => at >= 0 && (!i || at > positions[i - 1])), words);
 });
+
+test('Discover offers the same host additions and disables them offline', () => {
+  const page = shelf('TopBar');
+  const ms = page.ms();
+  for (const [label, key] of [[ms.installedAddMcp, 'addMcpOpen'], [ms.installedAddGitHub, 'addGitHubOpen'],
+    [ms.installedAddFolder.replace('{host}', 'Work'), 'addFolderOpen'], [ms.installedAddImport, 'importAllOpen']]) {
+    controls(page).find(c => c.label === label).press();
+    assert.equal(page[key], true);
+    page[key] = false;
+  }
+  page.store.hosts[0].connection = 'offline';
+  assert.ok(!controls(page).some(c => c.label === ms.installedAddMcp));
+  page.primarySpace = 'installed';
+  assert.ok(controls(page).some(c => c.label === ms.themeImportAction));
+  assert.ok(!controls(page).some(c => c.label === ms.installedAddMcp));
+});
