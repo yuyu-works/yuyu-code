@@ -48,6 +48,8 @@ import type { AttachmentSource } from '../state/AttachmentPicker';
 import type { PendingSystemShare } from '@yuyu/kit';
 import type { AttachmentDraft, DraftTile } from '../state/AttachmentDraft';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { HostCallError } from '../state/HostSessions';
 import { ATTACHMENT_COUNT, attachmentsReady } from '../state/AttachmentDraft';
 import { buildGitProjectPathParams } from '../state/GitFilesProtocol';
 import { newSessionCommands } from '../state/ComposerInput';
@@ -202,7 +204,7 @@ export struct NewSessionPage {
   @State starting: boolean = false;
   @State failed: boolean = false;
   @State shareUnconfirmed: boolean = false;
-  @State shareWriteFailed: boolean = false;
+  @State private shareFailure: string = '';
   @State card: ComposerCardKind = 'none';
   @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
 
@@ -650,7 +652,8 @@ export struct NewSessionPage {
     this.discardCurrentPrepared(previousHost);
     this.picks = new Map();
     this.worktreeChoice = { mode: 'local', base: '', branch: '' };
-    this.failed = false;
+    // A connection change can arrive just after the send failed.
+    if (!this.shareFailure) this.failed = false;
     this.loading = this.hostOnline;
     if (!this.hostOnline) return;
 
@@ -1078,7 +1081,7 @@ export struct NewSessionPage {
 
   private editPrompt(text: string): void {
     if (!this.visible || !this.shareCurrent() || (this.shareId && this.starting)) return;
-    this.failed = false;
+    this.clearStartFailure();
     this.prompt = text;
     this.store.setDraft(this.draftId(), text);
     if (this.shareId) this.shareUnconfirmed = this.store.sharedSendUnconfirmed(this.shareId);
@@ -1109,6 +1112,23 @@ export struct NewSessionPage {
       this.tiles().length === 0 && this.prompt.trim().length > 0 && this.selectedWorkflow() !== undefined;
   }
 
+  private clearStartFailure(): void {
+    this.failed = false;
+    this.shareFailure = '';
+  }
+
+  private shareFailureText(error: Error): string {
+    const copy = personalAgentCopy(this.lang());
+    if (error.message === 'share_draft_write') return copy.shareDraftNotSent;
+    let reason = this.strings.nsStartFailed;
+    if (error instanceof HostCallError) {
+      reason = rpcFailureWords(error, this.lang(), copy.shareSendRejected);
+    } else if (error.message === 'offline' || error.message === 'Host is offline' || !this.store.hostOnline(this.hostId)) {
+      reason = copy.shareHostOffline;
+    }
+    return copy.shareNotSent.replace('{reason}', reason);
+  }
+
   private async start(): Promise<void> {
     if (!this.shareCurrent()) return;
     if (this.shareId && (!this.visible || !this.optionsReady || !this.project() ||
@@ -1119,8 +1139,7 @@ export struct NewSessionPage {
     if (host === undefined || this.agentId.length === 0) return;
     if (this.modeTab === 'workflow' ? !this.canStartWorkflow() : !this.canStartSession()) return;
     this.starting = true;
-    this.failed = false;
-    this.shareWriteFailed = false;
+    this.clearStartFailure();
     const text = this.prompt.trim();
     const options = startValues(this.effectiveConfig(), this.picks);
     const preparedId = this.currentPreparedConfig() !== undefined ? this.preparedId : '';
@@ -1165,10 +1184,12 @@ export struct NewSessionPage {
         this.onCreated(id);
       }
     } catch (error) {
-      this.shareUnconfirmed = !!this.shareId && ((error as Error).message === 'share_unconfirmed' ||
-        this.store.sharedSendUnconfirmed(this.shareId));
-      this.shareWriteFailed = !!this.shareId && (error as Error).message === 'share_draft_write';
-      this.failed = !this.shareUnconfirmed;
+      const uncertain = !!this.shareId && (error as Error).message === 'share_unconfirmed';
+      this.failed = !uncertain;
+      if (this.shareId) {
+        this.shareUnconfirmed = uncertain || this.store.sharedSendUnconfirmed(this.shareId);
+        if (!uncertain) this.shareFailure = this.shareFailureText(error as Error);
+      }
     } finally {
       this.starting = false;
     }
@@ -1549,9 +1570,15 @@ export struct NewSessionPage {
                 .onClick((): void => { void this.reuploadSharedFile(tile.key); });
             }, (tile: DraftTile): string => tile.key);
 
-            if (this.shareUnconfirmed || this.failed) {
-              Text(this.shareUnconfirmed ? personalAgentCopy(this.lang()).shareSendUnconfirmed :
-                this.shareWriteFailed ? personalAgentCopy(this.lang()).shareNotStored : this.strings.nsStartFailed)
+            if (this.failed) {
+              Text(this.shareFailure || this.strings.nsStartFailed)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.dangerStrong)
+                .textAlign(TextAlign.Center)
+                .width('100%');
+            }
+            if (this.shareUnconfirmed) {
+              Text(personalAgentCopy(this.lang()).shareSendUnconfirmed)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontColor(this.palette.dangerStrong)
                 .textAlign(TextAlign.Center)
@@ -1611,7 +1638,7 @@ export struct NewSessionPage {
           workflowMode: this.modeTab === 'workflow',
           canAttach: this.canAttach(),
           onRemoveAttachment: (key: string): void => {
-            this.failed = false;
+            this.clearStartFailure();
             this.store.removeAttachment(this.draftId(), key);
           },
           palette: this.palette,

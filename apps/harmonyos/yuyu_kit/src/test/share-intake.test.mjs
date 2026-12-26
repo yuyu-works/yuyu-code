@@ -5,11 +5,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../main/ets/index.ts';
-import { load, open } from './ets-page.mjs';
+import { load, open, textOn } from './ets-page.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
-import { attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
+import { ATTACHMENT_COUNT, attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 
 const { isForeignShareUri, sharedDraftState, ShareIntake } = kit;
 
@@ -148,7 +149,9 @@ test('saved shares survive closing, replacement and late copies, even during a h
 const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 'new-session',
   ...load('theme/HomeNewSessionStrings.ets') };
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
-const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
+const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+  ...parts, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, scaledFont: size => size,
+});
 const tick = () => new Promise(setImmediate);
 const photo = { uri: 'file:///staged/a.jpg', title: 'a.jpg' };
 
@@ -193,7 +196,8 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
     onNewSession: (...args) => state.routes.push(args),
   });
   const editor = () => open(NewSessionPage, {
-    store, hosts: store.hosts, strings: { language: 'en' },
+    store, hosts: store.hosts, palette: {}, strings: { language: 'en' },
+    agentDisplayRows: () => [], availableSlashCommands: () => [],
     shareId: record.payload.id, initialHostId: state.record.hostId, initialProjectPath: state.record.projectPath,
     loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {},
     onResumeShare: (...args) => { state.reselect = args; },
@@ -315,7 +319,7 @@ test('a failed pending write cannot start a shared session', async () => {
   await page.start();
   assert.deepEqual(app.writes, []);
   assert.equal(app.removed, undefined);
-  assert.equal(page.shareWriteFailed, true);
+  assert.ok(textOn(page).includes(personalAgentCopy('en').shareDraftNotSent));
   assert.equal(app.store.sharedSendUnconfirmed(page.shareId), false);
 });
 
@@ -450,6 +454,43 @@ test('a receipt for edited text leaves both original requests available until ea
   const last = await atDestination(disk, 'h2');
   assert.equal(await last.send(true), second);
   assert.equal(last.app.removed, 'share-one');
+});
+
+test('an unsent edit shows its reason alongside the earlier unanswered share', async () => {
+  for (const failure of ['storage', 'offline', 'refused']) {
+    const { app, page, send } = await atDestination(new Map(), 'h1');
+    page.strings.language = failure === 'storage' ? 'zh-CN' : 'en';
+    const copy = personalAgentCopy(page.strings.language);
+    const original = await send();
+    page.editPrompt('edited');
+    if (failure === 'storage') {
+      app.store.draftStorage.write = async () => { throw new Error('Disk full'); };
+    } else if (failure === 'offline') {
+      app.store.clients.delete('h1');
+    } else {
+      app.create = () => { throw new HostCallError('forbidden', 'Project is read-only.'); };
+    }
+    await page.start();
+    assert.equal(app.writes.length, failure === 'refused' ? 2 : 1);
+    assert.equal(app.created, undefined);
+    assert.equal(app.removed, undefined);
+    assert.equal(page.failed, true, failure);
+    const expected = failure === 'storage' ? copy.shareDraftNotSent :
+      copy.shareNotSent.replace('{reason}', failure === 'offline' ? copy.shareHostOffline : 'Project is read-only.');
+    const shown = textOn(page);
+    assert.ok(shown.includes(expected), shown);
+    assert.ok(shown.includes(copy.shareSendUnconfirmed), shown);
+    assert.deepEqual(app.store.loadDraft(page.draftId()).shareSends.map(send => send.requestId), [original]);
+    if (failure === 'offline') {
+      page.hosts = page.hosts.map(host => host.id === 'h1' ? { ...host, connection: 'offline' } : host);
+      assert.ok(textOn(page).includes(expected));
+    }
+    page.editPrompt('first');
+    const editing = textOn(page);
+    assert.ok(editing.includes(copy.shareSendUnconfirmed));
+    assert.ok(!editing.includes(expected));
+    assert.equal(page.failed, false);
+  }
 });
 
 test('editing keeps the warning but only matching content can reuse a request', async () => {
