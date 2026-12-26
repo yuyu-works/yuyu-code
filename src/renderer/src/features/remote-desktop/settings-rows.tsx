@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
+import { remoteDesktopSwitch, type RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import type { GroupDef, RowDef } from '@renderer/features/settings/model'
 import { GroupNote } from '@renderer/features/settings/rows'
 import { isMac } from '@renderer/lib/platform'
@@ -17,9 +17,8 @@ const PERMISSION_POLL_MS = 1_500
 type Status = RemoteDesktopHostStatus | null
 
 /** This computer's own state, read while the page shows. */
-function useOwnStatus(here: boolean): [Status, (status: Status) => void] {
+function useOwnStatus(here: boolean, on: boolean): [Status, (status: Status) => void] {
   const shown = useViewStore((s) => here && s.settings.open && s.settings.section === 'remote')
-  const on = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
   const [status, setStatus] = useState<Status>(null)
   const waiting = on && isMac && status !== null && status.installed && !status.permissionsReady
 
@@ -54,9 +53,9 @@ function useOwnStatus(here: boolean): [Status, (status: Status) => void] {
 /** The rows, on a Mac or a Windows computer's own page. The rest follow once it is on. */
 export function useRemoteDesktopRows(here: boolean): RowDef[] {
   const { t } = useTranslation('settings')
-  const on = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
+  const on = useSettingsStore((s) => s.loaded && remoteDesktopSwitch(s.settings) === true)
   const reachable = useSettingsStore((s) => s.settings.remote.enabled)
-  const [status, setStatus] = useOwnStatus(here)
+  const [status, setStatus] = useOwnStatus(here, on)
   if (!here) return []
 
   const noProgram = status !== null && !status.installed

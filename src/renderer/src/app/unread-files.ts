@@ -52,9 +52,16 @@ async function retry(): Promise<void> {
 export async function watchUnreadFiles(): Promise<void> {
   const api = window.kettu.unreadFiles
   if (!api) return
+  const checkDesktop = async (): Promise<void> => {
+    if (await api.takeRemoteDesktopNotice().catch(() => false)) {
+      toast(i18n.t('remoteDesktop:turnedOff'), undefined, { tone: 'warning' })
+    }
+  }
   // While trying again, the files read one after the other and only the end counts.
   api.onChanged((names) => {
     if (!trying) show(names)
+    if (!names.includes(SETTINGS_FILE_NAME)) void checkDesktop()
   })
   show(await api.list().catch(() => []))
+  await checkDesktop()
 }
