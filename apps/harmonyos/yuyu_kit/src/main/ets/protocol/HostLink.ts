@@ -744,11 +744,15 @@ export class HostLink {
   }
 
   cancelRequest(id: number): void {
+    this.cancelPending(id, 'Request cancelled');
+  }
+
+  private cancelPending(id: number, reason: string): void {
     const request = this.requests.get(id);
     if (request === undefined) return;
     this.requests.delete(id);
     this.inFlight.delete(request.wire);
-    request.reject(new Error('Request cancelled'));
+    request.reject(new Error(reason));
     request.sentOn?.cancelDownload(request.wire);
     this.connection?.setWaiting(this.requests.size > 0);
   }
@@ -1317,7 +1321,9 @@ export class HostLink {
   // Once queued the outcome is uncertain, even if the next welcome reports the request as unread.
   private cancelNonReplayableRequests(): void {
     for (const [id, request] of this.requests) {
-      if (isNonReplayable(request.message)) this.cancelRequest(id);
+      if (!isNonReplayable(request.message)) continue;
+      // Only a request still waiting for its first wire ID is definitely unsent.
+      this.cancelPending(id, request.wire === 0 ? 'offline' : 'Request cancelled');
     }
   }
 

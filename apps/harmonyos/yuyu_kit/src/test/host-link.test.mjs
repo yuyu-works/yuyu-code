@@ -591,7 +591,7 @@ test('connection actions behind an upload are cancelled when moving and refused 
   await target.prepare(f.host, f.key, from.routes(f.host, false));
   const moving = f.link.move(from, target, false);
   await until(() => f.rounds[1]?.hello);
-  await checkActions(queued, 'Request cancelled');
+  await checkActions(queued, 'offline');
   await checkActions(sendActions(f.link, 101), 'offline');
   welcome.resolve({ features: ['bytes'], resumed: { request: 0 } });
   assert.equal(await moving, true);
@@ -603,6 +603,30 @@ test('connection actions behind an upload are cancelled when moving and refused 
   for (const { id } of f.rounds[1].requests) await f.rounds[1].send({ type: 'response', id, result: {} });
   await barrier;
   assert.equal(await upload, undefined);
+});
+
+test('a failed move refuses only the SSH import still queued behind an attachment', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const peer = f.rounds[0];
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  peer.onMessage = msg => msg.kind === 'bytes' ? blocked.promise : undefined;
+  const upload = f.link.send(attachment(500), Uint8Array.of(1)).catch(error => error.message);
+  await until(() => peer.wireMessages.some(m => m.kind === 'bytes'));
+  const submit = id => f.link.send(JSON.stringify({ type: 'request', id, method: 'sshVault.importServers',
+    params: { candidates: [{ alias: 'web' }] } })).catch(error => error.message);
+  const queued = submit(41);
+  const target = f.link.makeConnection();
+  target.connectPrepared = async () => { throw new Error('Failed to switch paths'); };
+  assert.equal(await f.link.move(f.link.connection, target, false), false);
+  blocked.resolve();
+  const sent = submit(42);
+  await until(() => peer.requests.length === 2);
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add', 'sshVault.importServers']);
+  peer.drop();
+  assert.equal(await sent, 'Request cancelled');
+  assert.equal(await queued, 'offline');
+  await upload;
 });
 
 test('closing a link cancels connection actions even without a drop callback', async t => {
@@ -625,7 +649,7 @@ test('resuming a link never replays an SSH import, even when the host reports it
   await f.rounds[1].send({ type: 'response', id: requests.at(-1).id, result: { servers: [] } });
   await read;
   assert.deepEqual(requests.map(r => r.method), ['sshVault.get']);
-  assert.ok(await write instanceof Error);
+  assert.equal((await write).message, 'Request cancelled');
 });
 
 test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {
