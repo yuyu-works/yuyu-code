@@ -5081,6 +5081,55 @@ describe('holding a running Codex turn to a lower level', () => {
     await finish()
   })
 
+  it.each([
+    ['shared directories', {}, true],
+    ['stricter temporary directories', { excludeTmpdirEnvVar: true, excludeSlashTmp: true }, true],
+    ['an unshared directory', { writableRoots: ['/other'] }, false],
+    ['an unknown TMPDIR policy', { excludeTmpdirEnvVar: undefined }, false],
+    ['an unknown /tmp policy', { excludeSlashTmp: undefined }, false],
+    ['an unknown network policy', { networkAccess: undefined }, false],
+  ] as const)('checks the actual turn request with %s', async (_, overrides, held) => {
+    const { connection, server } = await connect()
+    server.on('thread/start', () => ({
+      ...threadResponse(threadId),
+      approvalsReviewer: 'auto_review',
+      sandbox: {
+        type: 'workspaceWrite',
+        networkAccess: false,
+        writableRoots: [],
+        excludeTmpdirEnvVar: false,
+        excludeSlashTmp: false,
+        ...overrides,
+      },
+    }))
+    server.on('turn/settings/update', () => ({ status: 'applied' }))
+    await connection.newSession('/project', { additionalDirectories: ['/shared'] })
+    connection.register(threadId, threadTarget().target)
+    const answer = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(held)
+    expect(server.sent('turn/settings/update')).toHaveLength(held ? 1 : 0)
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+    await answer
+  })
+
+  it('uses the requested sandbox even when an earlier thread setting was constrained', async () => {
+    const { connection, server } = await connect()
+    server.on('thread/start', () => threadResponse(threadId, { approvalPolicy: 'never' }))
+    await connection.newSession('/project', { fullAccess: true })
+    connection.register(threadId, threadTarget().target)
+    const answer = connection.prompt(threadId, [{ type: 'text', text: 'go' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0].sandboxPolicy).toEqual({ type: 'dangerFullAccess' })
+    server.notify('turn/started', { threadId, turn: turn(turnId) })
+    await connection.setConfigOption(threadId, 'mode', 'workspace-write')
+    expect(await connection.holdTurn(threadId)).toBe(false)
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+    await answer
+  })
+
   it('changes only the reviewer and remembers the answer for this turn', async () => {
     const { server, connection, finish } = await running('agent')
     server.on('turn/settings/update', () => ({ status: 'applied' }))

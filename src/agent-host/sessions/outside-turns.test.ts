@@ -11,6 +11,8 @@ import type { BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotGrantLevel } from '@shared/bots'
 import type { CommandRun, ConfigOption, FromChannel, FromSession } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import { CodexConnection } from '../codex/connection'
+import { FakeAppServer, threadResponse, turn } from '../testing/fake-app-server'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -57,6 +59,7 @@ async function setup(
   ceiling?: (sender: TurnSender | null) => BotGrantLevel,
   chatLevel: BotGrantLevel = 'full',
   chatCeiling = chatLevel,
+  codex?: CodexConnection,
 ) {
   const store = sessionsFile(dir, () => {})
   store.save({
@@ -198,7 +201,7 @@ async function setup(
     steering: true,
     prompt: { image: false, audio: false, embeddedContext: false },
   }
-  const runtime = { init: { capabilities }, connection }
+  const runtime = { init: { capabilities }, connection: codex ?? connection }
   const sessions = new SessionManager({
     platform: 'darwin',
     agents: {
@@ -365,6 +368,17 @@ async function setup(
     release,
     ask,
   }
+}
+
+async function openCodex(server: FakeAppServer) {
+  const connection = new CodexConnection(server.transport, {
+    log: () => {},
+    traffic: () => {},
+    ignored: () => {},
+    account: () => {},
+  })
+  await connection.initialize('1.0.0')
+  return connection
 }
 
 /** Work a webhook gave the Bot. */
@@ -1697,6 +1711,63 @@ describe('a stricter mode the agent stays out of', () => {
   describe('checking the running turn', () => {
     const full = 'agent-full-access'
     const warning = 'notice.levelAfterTurn.title'
+
+    it.each([
+      ['network access', true, null, false],
+      ['another writable directory', false, '/extra', false],
+      ['the same limits', false, null, true],
+    ] as const)(
+      'checks a local Codex sandbox with %s before a group steer',
+      async (_, networkAccess, extra, held) => {
+        const server = new FakeAppServer()
+        server.on('thread/resume', () =>
+          threadResponse(ACP, {
+            cwd: repo,
+            approvalsReviewer: 'auto_review',
+            sandbox: {
+              type: 'workspaceWrite',
+              networkAccess,
+              writableRoots: extra ? [extra] : [],
+              excludeTmpdirEnvVar: false,
+              excludeSlashTmp: false,
+            },
+          }),
+        )
+        server.on('turn/settings/update', () => ({ status: 'applied' }))
+        let level: BotGrantLevel = 'commands'
+        const h = await setup(
+          'agent',
+          { agentId: 'codex', config: {} },
+          CODEX_MODES,
+          () => level,
+          'full',
+          'full',
+          await openCodex(server),
+        )
+        await h.hear('Start work', 'act')
+        await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+        expect(server.sent('turn/start')[0]).not.toHaveProperty('sandboxPolicy')
+        server.notify('turn/started', { threadId: ACP, turn: turn('turn-1') })
+        level = 'write'
+        await h.sessions.capBotChat(CHAT)
+        const { itemId } = await h.hear('Follow up', 'act')
+        await h.sessions.steer(CHAT, itemId!)
+        expect(server.sent('turn/steer')).toHaveLength(held ? 1 : 0)
+        expect(await noticesOf(h)).toEqual(held ? [] : [warning])
+        expect(server.sent('turn/settings/update')).toHaveLength(held ? 1 : 0)
+        expect(server.sent('turn/interrupt')).toEqual([])
+        server.notify('turn/completed', { threadId: ACP, turn: turn('turn-1', 'completed') })
+        if (!held) {
+          await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+          expect(server.sent('turn/start')[1]).toMatchObject({
+            approvalsReviewer: 'user',
+            sandboxPolicy: { type: 'workspaceWrite', networkAccess: false, writableRoots: [] },
+          })
+          server.notify('turn/completed', { threadId: ACP, turn: turn('turn-2', 'completed') })
+        }
+        await h.idle()
+      },
+    )
 
     it('warns once and queues even the same sender until the next read-only turn', async () => {
       let level: BotGrantLevel = 'full'

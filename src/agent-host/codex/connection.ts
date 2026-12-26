@@ -215,6 +215,7 @@ import type {
   TokenUsageBreakdown,
   Turn,
   TurnError,
+  TurnStartParams,
   UserInput,
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
@@ -3552,7 +3553,7 @@ export class CodexConnection implements AgentConnection {
     if (
       forSettingsUpdate &&
       record.activeTurnPolicy !== null &&
-      record.activeTurnPolicy.sandbox !== 'dangerFullAccess'
+      record.activeTurnPolicy.sandbox?.type !== 'dangerFullAccess'
     ) {
       return 'on-request'
     }
@@ -3599,8 +3600,12 @@ export class CodexConnection implements AgentConnection {
     const record = this.threads.get(sessionId)
     const active = record?.activeTurnPolicy
     if (!record || !active) return false
-    const wanted = modeOf(record.settings.mode)
-    if (!wanted) return false
+    const mode = modeOf(record.settings.mode)
+    if (!mode) return false
+    const wanted = {
+      sandbox: sandboxPolicyFor(mode, record.additionalDirectories),
+      approvalsReviewer: mode.approvalsReviewer,
+    }
     const turnId = record.prompting?.turnId ?? record.running?.id ?? null
     const held = await holdTurnPolicy(this.rpc, sessionId, turnId, active, wanted, signal)
     // Changing the parent's reviewer does not establish the policy of a running child.
@@ -3618,7 +3623,7 @@ export class CodexConnection implements AgentConnection {
       mode.approvalPolicy === 'never' &&
       !record.sandboxConstrained &&
       record.activeTurnPolicy !== null &&
-      record.activeTurnPolicy.sandbox !== 'dangerFullAccess'
+      record.activeTurnPolicy.sandbox?.type !== 'dangerFullAccess'
     record.deferredModeSync = midTurnRestrictedUpgrade
     const approvalPolicy = this.approvalPolicyFor(record, mode, true)
     try {
@@ -4914,7 +4919,10 @@ export class CodexConnection implements AgentConnection {
   // Turns.
 
   /** The session's settings as Codex takes them, for a turn or for the thread's next turns. */
-  private settingsParams(record: ThreadRecord, forSettingsUpdate = false): Record<string, unknown> {
+  private settingsParams(
+    record: ThreadRecord,
+    forSettingsUpdate = false,
+  ): Omit<TurnStartParams, 'input'> {
     const { settings } = record
     const mode = modeOf(settings.mode) ?? modeOf(DEFAULT_MODE)!
     const collaborationMode: CollaborationMode | null = settings.model
@@ -4929,7 +4937,7 @@ export class CodexConnection implements AgentConnection {
       : null
     const model = findModel(this.knownModels, settings.model)
     const serviceTier = serviceTierParam(settings, model)
-    const permissionOverrides: Record<string, unknown> = record.followConfigPolicy
+    const permissionOverrides = record.followConfigPolicy
       ? (() => {
           const extraSandbox = record.nativePolicy
             ? sandboxPolicyWithAdditionalDirs(
@@ -4954,10 +4962,6 @@ export class CodexConnection implements AgentConnection {
       ...(serviceTier !== undefined ? { serviceTier } : {}),
       ...(collaborationMode ? { collaborationMode } : {}),
     }
-  }
-
-  private turnParams(record: ThreadRecord, input: UserInput[]): Record<string, unknown> {
-    return { ...this.settingsParams(record, false), input }
   }
 
   async prompt(
@@ -5006,15 +5010,14 @@ export class CodexConnection implements AgentConnection {
     const undoTrack = this.trackSentUserInputs(record, input)
     try {
       return await this.skillLists.startTurn(record.id, () => {
-        const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
-        const policy = record.followConfigPolicy ? record.nativePolicy : mode
-        const sandbox = policy?.sandbox.type ?? mode.sandbox.type
+        const params = { ...this.settingsParams(record), input }
+        const native = record.followConfigPolicy ? record.nativePolicy : null
         record.activeTurnPolicy = {
-          sandbox: record.sandboxConstrained ? 'workspaceWrite' : sandbox,
-          reviewer: policy?.approvalsReviewer ?? null,
+          sandbox: params.sandboxPolicy ?? native?.sandbox ?? null,
+          reviewer: params.approvalsReviewer ?? native?.approvalsReviewer ?? null,
         }
         record.deferredModeSync = false
-        return this.call<{ turn: Turn }>('turn/start', this.turnParams(record, input))
+        return this.call<{ turn: Turn }>('turn/start', params)
       })
     } catch (error) {
       undoTrack()
