@@ -397,3 +397,39 @@ test('Requests about plugins, agents and the shell use the names the computer re
     'agents.providerAction', { agentId: 'a1', providerId: 'openrouter', action: 'set-key', key: 'k' },
   ]);
 });
+
+test('files.list keeps empty folders and distinguishes ignored entries from an older host', () => {
+  const live = new LiveSessions();
+  function list(extra) {
+    const { id } = live.listFiles('/p');
+    return live.receive({ type: 'response', id, result: { paths: ['main.ts'], ...extra } }).fileList;
+  }
+  assert.equal(list({}).ignored, undefined);
+  assert.equal(list({}).ignoredFolders, undefined);
+  assert.deepEqual(list({ ignored: [], ignoredFolders: [] }).ignoredFolders, []);
+  assert.deepEqual(list({ folders: ['empty'], ignored: ['.env', null], ignoredFolders: ['out'] }), {
+    paths: ['main.ts'], folders: ['empty'], ignored: ['.env'], ignoredFolders: ['out'], truncated: false,
+  });
+});
+
+test('files.listFolder uses a project-relative path and leaves path completion alone', () => {
+  const live = new LiveSessions();
+  assert.equal(live.listFolder('/p').method, 'paths.complete');
+  const request = live.listProjectFolder('/p', 'out/lib');
+  assert.equal(request.method, 'files.listFolder');
+  assert.deepEqual(request.params, { projectPath: '/p', path: 'out/lib' });
+  const result = { folders: ['out/lib/sub'], files: ['out/lib/a.js'], truncated: true };
+  assert.deepEqual(live.receive({ type: 'response', id: request.id, result }).projectFolder, result);
+  const { id } = live.listProjectFolder('/p', 'out');
+  assert.ok(live.receive({ type: 'response', id, result: {} }).error);
+});
+
+test('fs.roots takes the home entry by kind and leaves a missing home unknown', () => {
+  const live = new LiveSessions();
+  function home(roots) {
+    const { id } = live.fsRoots();
+    return live.receive({ type: 'response', id, result: { roots } }).homeFolder;
+  }
+  assert.equal(home([{ kind: 'root', path: '/' }, { kind: 'home', path: '/me' }]), '/me');
+  assert.equal(home([{ kind: 'root', path: '/' }]), undefined);
+});

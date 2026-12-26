@@ -528,6 +528,12 @@ export function isValidGitHubRepoName(name: string): boolean {
 
 // MARK: - Files Tree & Path Validation Helpers
 
+export interface ProjectFolderList {
+  files: string[];
+  folders: string[];
+  truncated: boolean;
+}
+
 export interface FileTreeRow {
   path: string;
   name: string;

@@ -289,6 +289,7 @@ import {
   PendingPairingCard,
   ProblemReportOutcome,
   Project,
+  ProjectFolderList,
   ProjectHooksChoice,
   ProjectIcon,
   ProjectMcpChoice,
@@ -11001,6 +11002,14 @@ export class AppStore implements BotGrantLabelStore {
     return files ?? { paths: [], truncated: false };
   }
 
+  async listProjectFolder(hostId: string, folder: string, path: string): Promise<ProjectFolderList> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const list = (await client.call(client.wire.listProjectFolder(folder, path))).projectFolder;
+    if (!list) throw new Error('Missing folder listing');
+    return list;
+  }
+
   async readProjectFile(hostId: string, folder: string, path: string): Promise<HostFileContent> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
@@ -14468,6 +14477,16 @@ export class AppStore implements BotGrantLabelStore {
   // ============================================================================
   // HM-7 Pillar 4: Interactive VT100 Terminal (`terminals.*`) & Mobile Devices (`devices.*`)
   // ============================================================================
+
+  async terminalHomeFolder(hostId: string): Promise<string | undefined> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return undefined;
+    try {
+      return (await client.call(client.wire.fsRoots())).homeFolder;
+    } catch {
+      return undefined;
+    }
+  }
 
   async listTerminalsFull(hostId: string, projectPath?: string): Promise<TerminalInfoFull[]> {
     const raw = await this.requestHost(hostId, 'terminals.list', buildTerminalsListParams(projectPath));
