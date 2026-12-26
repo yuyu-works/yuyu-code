@@ -92,6 +92,9 @@ export struct SurfacesPage {
   @State @Watch('syncDeviceListWatch') private loading: boolean = true;
   @State private busy: boolean = false;
   @State private terminals: TerminalInfoFull[] = [];
+  @State private unreadTerminals: string[] = [];
+  private tabScroller: ListScroller = new ListScroller();
+  private tabScrollTimer: number = -1;
   @State private devices: MobileDeviceInfo[] = [];
   @State private deviceLoad: 'loading' | 'failed' | 'ready' = 'loading';
   @State private environment: MobileDeviceEnvironment | null = null;
@@ -147,6 +150,7 @@ export struct SurfacesPage {
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.tabScrollTimer);
     this.pageGeneration++;
     this.isOnScreen = false;
     this.reloadVersion++;
@@ -186,6 +190,7 @@ export struct SurfacesPage {
     this.keptFolder = undefined;
     this.home = undefined;
     this.terminals = [];
+    this.unreadTerminals = [];
     this.selectedKind = 'none';
     this.selectedId = '';
     this.busy = false;
@@ -282,6 +287,33 @@ export struct SurfacesPage {
   selectionChanged(): void {
     this.syncTerminalLock();
     this.syncDeviceListWatch('selectedKind');
+  }
+
+  private selectTab(kind: 'terminal' | 'device', id: string): void {
+    this.selectedKind = kind;
+    this.selectedId = id;
+    if (kind === 'terminal' && this.unreadTerminals.includes(id)) {
+      this.unreadTerminals = this.unreadTerminals.filter((item: string): boolean => item !== id);
+    }
+    // A newly opened tab needs to be in the list before it can scroll into view.
+    clearTimeout(this.tabScrollTimer);
+    this.tabScrollTimer = setTimeout((): void => {
+      if (!this.isOnScreen || this.selectedKind !== kind || this.selectedId !== id) return;
+      const index = kind === 'terminal'
+        ? this.terminals.findIndex((term: TerminalInfoFull): boolean => term.id === id)
+        : this.openDevices().findIndex((device: MobileDeviceInfo): boolean => device.id === id);
+      if (index < 0) return;
+      const offset = kind === 'device' ? this.terminals.length : 0;
+      this.tabScroller.scrollToIndex(offset + index, !this.store.reduceMotion, ScrollAlign.AUTO);
+    }, 16);
+  }
+
+  private replaceTerminals(list: TerminalInfoFull[]): void {
+    this.terminals = list;
+    if (this.unreadTerminals.length > 0) {
+      this.unreadTerminals = this.unreadTerminals.filter((id: string): boolean =>
+        list.some((term: TerminalInfoFull): boolean => term.id === id));
+    }
   }
 
   syncDeviceListWatch(changedProperty?: string): void {
@@ -385,7 +417,7 @@ export struct SurfacesPage {
           this.reloadVersion++;
           this.loading = false;
           this.listReady = false;
-          this.terminals = [];
+          this.replaceTerminals([]);
           if (this.terminalOnly || this.selectedKind === 'terminal') {
             this.selectedKind = 'none';
             this.store.showToast(this.copy().terminalTurnedOff);
@@ -397,7 +429,13 @@ export struct SurfacesPage {
         return;
       }
       if (this.terminalOnly && !this.terminalAllowed()) return;
-      if (tEv.kind === 'terminal.info' && tEv.info !== undefined) {
+      if (tEv.kind === 'terminal.data' && tEv.id !== undefined && tEv.data) {
+        const id = tEv.id;
+        if ((this.selectedKind !== 'terminal' || this.selectedId !== id) && !this.unreadTerminals.includes(id) &&
+          this.terminals.some((term: TerminalInfoFull): boolean => term.id === id)) {
+          this.unreadTerminals = this.unreadTerminals.concat([id]);
+        }
+      } else if (tEv.kind === 'terminal.info' && tEv.info !== undefined) {
         const info = tEv.info;
         if (this.terminalOnly && this.projectPath.length > 0 && info.projectPath !== this.projectPath) return;
         if (this.terminalOnly && !this.listReady) this.pendingChanges.set(info.id, info);
@@ -415,7 +453,7 @@ export struct SurfacesPage {
         }
       } else if (tEv.kind === 'terminal.removed' && tEv.id !== undefined) {
         if (this.terminalOnly && !this.listReady) this.pendingChanges.set(tEv.id, null);
-        this.terminals = this.terminals.filter((t: TerminalInfoFull): boolean => t.id !== tEv.id);
+        this.replaceTerminals(this.terminals.filter((t: TerminalInfoFull): boolean => t.id !== tEv.id));
         if (this.killConfirmTerminalId === tEv.id) {
           this.killConfirmOpen = false;
           this.killConfirmTerminalId = '';
@@ -509,7 +547,7 @@ export struct SurfacesPage {
       this.pendingChanges.forEach((info: TerminalInfoFull | null): void => {
         if (info !== null) list.push(info);
       });
-      this.terminals = list;
+      this.replaceTerminals(list);
       this.home = results[1];
       this.keptFolder = this.startFolder();
       if (this.selectedTerminal() === null) this.pickDefaultSelection();
@@ -559,7 +597,7 @@ export struct SurfacesPage {
         this.loadError = terminalPageText(this.language).unconfirmed;
         return;
       }
-      this.terminals = results[0] ?? [];
+      this.replaceTerminals(results[0] ?? []);
       this.terminalListReady();
       this.environment = results[2];
       if (applyInitialFocus || this.selectedKind === 'none') {
@@ -577,8 +615,7 @@ export struct SurfacesPage {
       const target = this.initialDeviceId.length > 0
         ? openedDevs.find((d: MobileDeviceInfo): boolean => d.id === this.initialDeviceId) : openedDevs[0];
       if (target && this.deviceLoad === 'ready') {
-        this.selectedKind = 'device';
-        this.selectedId = target.id;
+        this.selectTab('device', target.id);
       } else {
         if (this.initialDeviceId && this.deviceLoad === 'ready') this.store.showToast(devicePreviewText(this.language).refreshOwner);
         this.selectedKind = 'picker';
@@ -588,30 +625,25 @@ export struct SurfacesPage {
     }
     if (this.initialFocus === 'terminal') {
       if (this.terminals.length > 0) {
-        this.selectedKind = 'terminal';
-        this.selectedId = this.terminals[0].id;
+        this.selectTab('terminal', this.terminals[0].id);
         return;
       }
     }
     // Auto: prefer an agent-driven surface first, then first terminal, then first open device
     const activeTerm = this.terminals.find((t: TerminalInfoFull): boolean => t.control?.kind === 'agent');
     if (activeTerm !== undefined) {
-      this.selectedKind = 'terminal';
-      this.selectedId = activeTerm.id;
+      this.selectTab('terminal', activeTerm.id);
       return;
     }
     const activeDev = openedDevs.find((d: MobileDeviceInfo): boolean => d.operator !== undefined && !d.operator.user);
     if (activeDev !== undefined) {
-      this.selectedKind = 'device';
-      this.selectedId = activeDev.id;
+      this.selectTab('device', activeDev.id);
       return;
     }
     if (this.terminals.length > 0) {
-      this.selectedKind = 'terminal';
-      this.selectedId = this.terminals[0].id;
+      this.selectTab('terminal', this.terminals[0].id);
     } else if (openedDevs.length > 0) {
-      this.selectedKind = 'device';
-      this.selectedId = openedDevs[0].id;
+      this.selectTab('device', openedDevs[0].id);
     } else {
       this.selectedKind = 'none';
       this.selectedId = '';
@@ -664,8 +696,7 @@ export struct SurfacesPage {
         if (this.terminalOnly && !this.listReady) this.pendingChanges.set(created.id, created);
         const exists = this.terminals.some((t: TerminalInfoFull): boolean => t.id === created.id);
         if (!exists) this.terminals = this.terminals.concat([created]);
-        this.selectedKind = 'terminal';
-        this.selectedId = created.id;
+        this.selectTab('terminal', created.id);
       }
     } catch (err) {
       if (terminalWriteUnconfirmed(err)) {
@@ -711,8 +742,7 @@ export struct SurfacesPage {
       this.deviceLoad = 'ready';
       this.devices = this.devices.filter((d: MobileDeviceInfo): boolean =>
         d.id !== device.id && d.id !== opened.id).concat([opened]);
-      this.selectedId = opened.id;
-      this.selectedKind = 'device';
+      this.selectTab('device', opened.id);
     } catch (err) {
       if (generation === this.pageGeneration) this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1071,25 +1101,25 @@ export struct SurfacesPage {
 
       // Unified horizontal Terminals + Devices tab bar with pinned `+` button
       Row({ space: 8 }) {
-        Scroll() {
-          Row({ space: 6 }) {
-            ForEach(this.terminals, (term: TerminalInfoFull) => {
+        List({ space: 6, scroller: this.tabScroller }) {
+          ForEach(this.terminals, (term: TerminalInfoFull) => {
+            ListItem() {
               SurfaceTabPill({
                 icon: 'terminal',
                 title: terminalDisplayName(term),
+                subtitle: this.unreadTerminals.includes(term.id) ? terminalPageText(this.language).newOutput : '',
                 tabState: resolveTerminalTabState(term, this.selectedKind === 'terminal' && this.selectedId === term.id),
                 selected: this.selectedKind === 'terminal' && this.selectedId === term.id,
                 busy: term.busy && term.exitCode === undefined && term.stale !== true,
                 palette: this.palette,
                 isDark: this.isDark,
-                onSelect: (): void => {
-                  this.selectedKind = 'terminal';
-                  this.selectedId = term.id;
-                },
+                onSelect: (): void => this.selectTab('terminal', term.id),
               });
-            }, (term: TerminalInfoFull): string => `t:${term.id}:${term.control?.kind ?? ''}:${term.busy ? '1' : '0'}:${terminalDisplayName(term)}`);
+            }
+          }, (term: TerminalInfoFull): string => `t:${term.id}:${term.control?.kind ?? ''}:${term.busy ? '1' : '0'}:${terminalDisplayName(term)}`);
 
-            ForEach(this.openDevices(), (dev: MobileDeviceInfo) => {
+          ForEach(this.openDevices(), (dev: MobileDeviceInfo) => {
+            ListItem() {
               SurfaceTabPill({
                 icon: 'phone',
                 title: dev.name,
@@ -1098,16 +1128,15 @@ export struct SurfacesPage {
                 busy: this.openingDeviceId === dev.id || dev.state === 'booting',
                 palette: this.palette,
                 isDark: this.isDark,
-                onSelect: (): void => {
-                  this.selectedKind = 'device';
-                  this.selectedId = dev.id;
-                },
+                onSelect: (): void => this.selectTab('device', dev.id),
               });
-            }, (dev: MobileDeviceInfo): string => `d:${this.pickerKey(dev)}:${dev.operator?.user ? 'u' : (dev.operator !== undefined ? 'a' : '')}`);
-          }
-          .padding({ left: 12, right: 6 });
+            }
+          }, (dev: MobileDeviceInfo): string => `d:${this.pickerKey(dev)}:${dev.operator?.user ? 'u' : (dev.operator !== undefined ? 'a' : '')}`);
         }
-        .scrollable(ScrollDirection.Horizontal)
+        .listDirection(Axis.Horizontal)
+        .contentStartOffset(12)
+        .contentEndOffset(6)
+        .height(34)
         .scrollBar(BarState.Off)
         .layoutWeight(1);
 
@@ -1217,7 +1246,7 @@ export struct SurfacesPage {
             agentName: this.agentName(),
             hostName: this.hostName(),
             onClose: (): void => {
-              this.terminals = this.terminals.filter((t: TerminalInfoFull): boolean => t.id !== this.selectedId);
+              this.replaceTerminals(this.terminals.filter((t: TerminalInfoFull): boolean => t.id !== this.selectedId));
               this.pickDefaultSelection();
             },
             onInfoChange: (updated: TerminalInfoFull): void => {
