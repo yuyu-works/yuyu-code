@@ -213,6 +213,15 @@ export interface InPlaceHandle {
   sync(): Promise<void>
 }
 
+interface InPlaceOptions {
+  /** Revalidate the file opened after waiting for another name of the same inode. */
+  checkHandle?: (handle: FileHandle) => Promise<void>
+  /** Refuse to modify a file unless all its bytes can be restored. */
+  backupTooLarge?: () => Error
+  /** Report a failed restore separately from the error that triggered it. */
+  rollbackFailed?: () => Error
+}
+
 interface InPlaceBackup {
   bytes: Buffer
   complete: boolean
@@ -275,6 +284,7 @@ async function readInPlaceBackup(
   handle: Pick<InPlaceHandle, 'stat' | 'read'>,
   writeLength: number,
   maxBackupBytes: number,
+  options: InPlaceOptions,
 ): Promise<InPlaceBackup> {
   const before = await handle.stat()
   if (before.size <= maxBackupBytes) {
@@ -303,6 +313,7 @@ async function readInPlaceBackup(
     }
     return { bytes: combined.subarray(0, Math.min(writeLength, total)), complete: false }
   }
+  if (options.backupTooLarge) throw options.backupTooLarge()
   const prefixLength = Math.min(writeLength, before.size)
   const bytes = prefixLength === 0 ? Buffer.alloc(0) : await readBytes(handle, prefixLength)
   return { bytes, complete: prefixLength > 0 && bytes.byteLength < prefixLength }
@@ -311,6 +322,7 @@ async function readInPlaceBackup(
 async function rollbackInPlace(
   handle: Pick<InPlaceHandle, 'stat' | 'write' | 'truncate' | 'sync'>,
   backup: InPlaceBackup,
+  verifySize: boolean,
 ): Promise<void> {
   try {
     let needsFinalTruncate = backup.complete
@@ -331,21 +343,27 @@ async function rollbackInPlace(
       await handle.truncate(backup.bytes.byteLength)
     }
   } finally {
-    await handle.sync().catch(() => {})
+    await handle.sync()
+  }
+  if (verifySize && backup.complete && (await handle.stat()).size !== backup.bytes.length) {
+    throw new Error('Restored file size mismatch')
   }
 }
 
 /**
  * Overwrites an already-open file handle in place without pre-truncating: snapshots original bytes,
  * writes the full payload, trims any old tail only after all bytes land, syncs, verifies the synced
- * size on disk, and rolls back on failure without masking the original error.
+ * size on disk, and rolls back on failure. By default the original error takes precedence.
  */
 export async function writeHandleInPlace(
   handle: InPlaceHandle,
   bytes: Uint8Array,
   maxBackupBytes: number,
+  options: InPlaceOptions = {},
 ): Promise<FileWritten> {
-  const backup = await readInPlaceBackup(handle, bytes.byteLength, maxBackupBytes)
+  const backup = await readInPlaceBackup(handle, bytes.byteLength, maxBackupBytes, options)
+  // The file may also have grown beyond the limit while we were reading it.
+  if (!backup.complete && options.backupTooLarge) throw options.backupTooLarge()
   let truncated = false
   try {
     await writeAll(handle, bytes, 0)
@@ -361,20 +379,39 @@ export async function writeHandleInPlace(
     return { version: versionOf(bytes), size: synced.size }
   } catch (error) {
     if (backup.complete || !truncated) {
-      await rollbackInPlace(handle, backup).catch(() => {})
+      try {
+        await rollbackInPlace(handle, backup, !!options.rollbackFailed)
+      } catch {
+        if (options.rollbackFailed) throw options.rollbackFailed()
+      }
     }
     throw error
   }
 }
 
+// Keep the handle open so its inode cannot be reused. A symlink to that inode
+// is a different directory entry and must survive as well.
+async function unlinkIfSameFile(at: string, handle: FileHandle): Promise<void> {
+  const opened = await handle.stat({ bigint: true })
+  const entry = await lstat(at, { bigint: true })
+  if (opened.ino !== 0n && entry.isFile() && opened.dev === entry.dev && opened.ino === entry.ino) {
+    await unlink(at)
+  }
+}
+
 /** Writes `bytes` to a new file at `at`, which fails when anything is there, a link included. */
-export async function writeNew(at: string, bytes: Uint8Array): Promise<void> {
+export async function writeNew(
+  at: string,
+  bytes: Uint8Array,
+  options: { verifyBeforeUnlink?: boolean } = {},
+): Promise<void> {
   const handle = await open(at, 'wx', 0o666)
   try {
     await handle.writeFile(bytes)
   } catch (error) {
+    if (options.verifyBeforeUnlink) await unlinkIfSameFile(at, handle).catch(() => {})
     await handle.close().catch(() => {})
-    await unlink(at).catch(() => {})
+    if (!options.verifyBeforeUnlink) await unlink(at).catch(() => {})
     throw error
   }
   await handle.close()
@@ -393,6 +430,11 @@ export function atomicWriteTempPathFor(
   return paths.join(paths.dirname(real), `.kettu-${randomBytes(8).toString('hex')}.kettu-tmp`)
 }
 
+// Watch events can give a slash-separated relative path instead of a basename.
+export function isAtomicWriteTempName(name: string): boolean {
+  return /(?:^|\/)\.kettu-[0-9a-f]{16}\.kettu-tmp$/.test(name)
+}
+
 function macosXattrs(deps: FileWriteDeps): MacosExtendedAttributesOps | null {
   if (deps.platform !== 'darwin') return null
   if (deps.macosExtendedAttributes) return deps.macosExtendedAttributes
@@ -406,7 +448,7 @@ export async function replaceFile(
   bytes: Buffer,
   mode: number,
   maxBackupBytes: number,
-  options: {
+  options: InPlaceOptions & {
     check?: () => Promise<void>
     fallbackOnTempDenied?: boolean
     preserveOwner?: Pick<Stats, 'uid' | 'gid'>
@@ -422,7 +464,7 @@ export async function replaceFile(
   const openMode = preserveXattrs ? (fileMode || 0o666) | 0o600 : fileMode || 0o666
   const fallback = async (): Promise<FileWritten> => {
     await check?.()
-    return writeInPlace(deps, real, bytes, maxBackupBytes)
+    return writeInPlace(deps, real, bytes, maxBackupBytes, options)
   }
   let handle: FileHandle
   try {
@@ -491,6 +533,7 @@ export async function writeInPlace(
   real: string,
   bytes: Buffer,
   maxBackupBytes: number,
+  options: InPlaceOptions = {},
 ): Promise<FileWritten> {
   const rawHandle = await open(real, 'r+')
   const handle: InPlaceHandle = deps.wrapInPlaceHandle
@@ -498,7 +541,8 @@ export async function writeInPlace(
     : rawHandle
   let written: FileWritten
   try {
-    written = await writeHandleInPlace(handle, bytes, maxBackupBytes)
+    if (options.checkHandle) await options.checkHandle(rawHandle)
+    written = await writeHandleInPlace(handle, bytes, maxBackupBytes, options)
   } catch (error) {
     await rawHandle.close().catch(() => {})
     throw error
