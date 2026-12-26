@@ -46,8 +46,8 @@ export interface ChannelHandlers {
   /** Takes each transport message to send, in order. */
   write: (frame: Uint8Array) => void
   message: (message: ChannelMessage) => void
-  /** A frame came of a message longer than one. */
-  part?: () => void
+  /** A frame came of a message longer than one; `long` once as much came as a full one carries. */
+  part?: (long: boolean) => void
   /** The channel has ended for good, for the caller to close its connection. */
   end: (error: Error) => void
 }
@@ -344,12 +344,13 @@ export class Channel {
     partial.length += end - HEADER
     if (partial.length > MAX_MESSAGE) throw new Error('Channel message is longer than 32 MiB')
     partial.parts.push(frame.subarray(HEADER, end))
+    const long = partial.length >= BYTES_PER_FRAME
     if (flags & MORE) {
       this.partial = partial
-      this.handlers.part?.()
+      this.handlers.part?.(long)
       return
     }
-    if (this.partial) this.handlers.part?.()
+    if (this.partial) this.handlers.part?.(long)
     this.partial = null
     this.handlers.message(await decode(kind, concat(partial.parts, partial.length)))
   }

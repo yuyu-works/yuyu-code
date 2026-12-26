@@ -865,7 +865,12 @@ import {
   type IdleArchiveHold,
 } from './sessions/idle-archive'
 import { hasMoreToCome, isFromUser, someoneWrote } from './sessions/run-retention'
-import { listStatus, sessionSentRefs } from './sessions/sent-refs'
+import {
+  listStatus,
+  liveHoldsWhole,
+  sessionOwnSentRefs,
+  sessionSentRefs,
+} from './sessions/sent-refs'
 import { parentOrFormer, placedUnder } from './sessions/top-level'
 import { originOf, originText, type StoredOrigin } from './threads/origins'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
@@ -1148,7 +1153,7 @@ import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
-import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
+import { assertHeldToRead, assertReadHold, assertRunHold, mcpReadHold } from './sessions/read-hold'
 import { SessionImports, type TitledImportParams } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
@@ -1793,6 +1798,7 @@ export class SessionManager {
       clearPromptPrefix: (record, scheduleSweep) => this.clearPromptPrefix(record, scheduleSweep),
       startFirst: (live, first) => this.startFirst(live, first),
       letGo: (live, restarting) => this.letGo(live, restarting),
+      keepReplacedUpstreamSent: (live) => this.keepReplacedUpstreamSent(live),
       drainQueue: (live, chosen) => this.drainQueue(live, chosen),
       runLightTask: (...args) => this.runLightTask(...args),
       isArchived: (record) => this.isArchived(record),
@@ -2072,6 +2078,7 @@ export class SessionManager {
       takeBackSubSessions: (record) => this.takeBackSubSessions(record),
       syncUpstreamArchive: (items, archive) => this.syncUpstreamArchive(items, archive),
       removeThreads: (sessionIds) => this.removeThreads(sessionIds),
+      keepSessionSent: (record) => this.keepSessionSent(record),
       refuseHeld: (agentId, acpSessionId, configDir) =>
         this.refuseHeld(agentId, acpSessionId, configDir),
     })
@@ -20909,6 +20916,7 @@ export class SessionManager {
               }
             }
             if (replayedForHandoff) {
+              if (live.record.acpSessionId !== '') this.keepReplacedUpstreamSent(live)
               connection.unregister(acpSessionId, live.target)
               if (caps.closeSession && !connection.isClosed) {
                 await connection.closeSession(acpSessionId).catch(() => {})
@@ -23426,6 +23434,7 @@ export class SessionManager {
           }
           const oldAcpSessionId = live.record.acpSessionId
           const oldConnection = live.connection
+          if (oldAcpSessionId) this.keepReplacedUpstreamSent(live)
           if (oldAcpSessionId && oldConnection) {
             oldConnection.unregister(oldAcpSessionId, live.target)
           }
@@ -26935,6 +26944,9 @@ export class SessionManager {
       if (runtime) await this.removeUnlisted(live.id, runtime, setup.sessionId).catch(() => {})
       throw attach.signal.reason ?? new Error('Aborted')
     }
+    if (live.record.acpSessionId !== '' && live.record.acpSessionId !== setup.sessionId) {
+      this.keepReplacedUpstreamSent(live)
+    }
     if (this.clearPromptPrefix(live.record) && this.records.get(live.id) === live.record) {
       this.saveIndex(live.id)
     }
@@ -28008,6 +28020,7 @@ export class SessionManager {
       // fresh thread on the next turn and carry conversation history when turns exist.
       await this.letGo(live)
       if (!live.record.imported || hasTurns) {
+        if (live.record.acpSessionId !== '') this.keepReplacedUpstreamSent(live)
         live.record.acpSessionId = ''
         delete live.record.codexStuckCompactionModel
         live.codexLastCompletedModel = null
@@ -32996,6 +33009,7 @@ export class SessionManager {
               live.thread.order.some(
                 (id) => id !== turn.entryId && live.thread.byId[id]?.kind === 'user',
               )
+            this.keepReplacedUpstreamSent(live)
             live.record.acpSessionId = ''
             delete live.record.codexStuckCompactionModel
             delete live.record.cache
@@ -37848,6 +37862,7 @@ export class SessionManager {
       delete record.memorySentAt
     }
     if (cut.sessionId !== from) {
+      if (from !== '') this.keepReplacedUpstreamSent(live)
       await this.letGo(live)
       record.acpSessionId = cut.sessionId
       live.scope = newTurnScope()
@@ -38048,6 +38063,7 @@ export class SessionManager {
         attach,
         () => {
           if (!live || !this.isLiveCurrent(sessionId, live)) return
+          this.keepReplacedUpstreamSent(live)
           before = this.replays.remember(live)
           // Drop prior replay keeper so Kettu-only entries from the previous branch are not grafted
           // onto the newly active branch.
@@ -41418,6 +41434,7 @@ export class SessionManager {
             delete live.record.provider
             live.record.explicitOfficial = true
             if (!live.record.imported || hasTurns) {
+              if (live.record.acpSessionId !== '') this.keepReplacedUpstreamSent(live)
               live.record.acpSessionId = ''
               this.clearPromptPrefix(live.record)
               if (hasTurns) {
@@ -42979,6 +42996,8 @@ export class SessionManager {
     const error = this.sessionErrorForTool(record, live)
     const waitingRequests = this.waitingRequestsOf(record, live)
     const stillRunning = live ? this.stillRunning(live) : null
+    const plan = live ? this.planProgressOf(live) : null
+    const lastActivityAt = live?.turn && !live.turn.ended ? live.turn.lastActivityAt : undefined
     return {
       id: record.id,
       ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
@@ -42992,6 +43011,8 @@ export class SessionManager {
       live.thread.session.modelWait
         ? { modelWait: live.thread.session.modelWait }
         : {}),
+      ...(plan ? { plan } : {}),
+      ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
       ...(waitingRequests > 0 ? { waitingRequests } : {}),
       ...(stillRunning ? { stillRunning } : {}),
       ...(error ? { error } : {}),
@@ -43082,6 +43103,9 @@ export class SessionManager {
     const permission = this.toolPermission(sessionId)
     const summary = this.summary(sessionId)
     const runningWork = this.runningWork([sessionId])
+    const currentLive = this.live.get(sessionId)
+    const lastActivityAt =
+      currentLive?.turn && !currentLive.turn.ended ? currentLive.turn.lastActivityAt : undefined
     return {
       summary,
       lastReply,
@@ -43092,6 +43116,7 @@ export class SessionManager {
       held: this.firstHeld(sessionId),
       outside: this.turnOrigin(sessionId) === 'outside',
       ...(runningWork.length > 0 ? { runningWork } : {}),
+      ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
     }
   }
 
@@ -43302,6 +43327,12 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     const config = await this.toolConfig(record)
     return this.starterRankFromConfig(record.agentId, config)
+  }
+
+  canCheckMcpServer(sessionId: string): boolean {
+    const record = this.toolRecord(sessionId)
+    const held = mcpReadHold(this, this.deps, this.live, (id) => this.isReadOnlyOrPlanMode(id))
+    return !!record && !held(record) && !this.hasAncestor(record, held)
   }
 
   /** Whether the session's current effective permission mode is read-only or plan. */
@@ -48475,6 +48506,9 @@ export class SessionManager {
         this.continueRetries.delete(item.id)
         this.nonLimitFailedTurns.delete(item.id)
       }
+      const ownSentById = new Map(
+        all.map((item) => [item.id, sessionOwnSentRefs(item, this.live.get(item.id))]),
+      )
       await this.closeAll(all, false)
       const deletingByItem = new Map<
         string,
@@ -48560,7 +48594,11 @@ export class SessionManager {
             }
             this.saveIndex([])
             this.deps.agentInbox?.removeForSessions(removedIds)
-            this.removeThreads(removedIds)
+            this.removeThreads(
+              removedIds,
+              false,
+              removedIds.flatMap((id) => ownSentById.get(id) ?? []),
+            )
           }
           throw agentError(itemFailed)
         }
@@ -48575,7 +48613,12 @@ export class SessionManager {
       }
       this.saveIndex([])
       this.deps.agentInbox?.removeForSessions(deletedIds)
-      this.removeThreads(deletedIds, importable === 0 && record.origin !== 'bot_main')
+      const files = importable === 0 && record.origin !== 'bot_main'
+      this.removeThreads(
+        deletedIds,
+        files,
+        files ? [] : deletedIds.flatMap((id) => ownSentById.get(id) ?? []),
+      )
     } finally {
       leaveTeardown()
     }
@@ -48672,25 +48715,80 @@ export class SessionManager {
   }
 
   /**
+   * Keeps the sent copies a session's replaced upstream session may still refer to until a later
+   * start's sweep, since that upstream session stays with its agent and can be imported again.
+   */
+  private keepReplacedUpstreamSent(live: Live): void {
+    this.keepSessionSent(live.record, live)
+  }
+
+  /**
+   * Keeps the sent copies a listed session refers to (in memory or stored in `threads.db`) until
+   * a later start's sweep, for cases where another branch or an unopened copy still links to them.
+   */
+  private keepSessionSent(
+    record: SessionRecord,
+    live: Live | undefined = this.live.get(record.id),
+  ): void {
+    const sent = this.deps.attachments?.sent
+    if (!sent) return
+    sent.keepSession(record.id, sessionOwnSentRefs(record, live))
+    if (liveHoldsWhole(live)) return
+    const threads = this.deps.threads
+    if (live?.partial || live?.emptyReplay || typeof threads?.sentRefsOf !== 'function') {
+      sent.keepAllUntilSweep()
+      return
+    }
+    sent.trackKeep(
+      threads.sentRefsOf([record.id]).then((hashes) => {
+        sent.keepHashes(hashes)
+      }),
+    )
+  }
+
+  private ownSentRefsOf(records: Iterable<SessionRecord>): string[] {
+    const hashes = new Set<string>()
+    for (const record of records) {
+      for (const hash of sessionOwnSentRefs(record, this.live.get(record.id))) hashes.add(hash)
+    }
+    return [...hashes]
+  }
+
+  /**
    * Drops the stored threads of removed sessions and, when those are gone for good (`files`), the
    * files only they had sent. One whose agent still has the conversation can be imported again,
    * and a Bot's chats are deleted too when it moves to another computer, so the files of these
-   * wait for the clean-up of a later start.
+   * are remembered and wait for the clean-up of a later start.
    */
-  private removeThreads(sessionIds: string[], files = false): void {
+  private removeThreads(
+    sessionIds: string[],
+    files = false,
+    ownSent: readonly string[] = [],
+  ): void {
     if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
-    this.deps.threads
-      ?.remove(sessionIds)
-      .then((sent) => {
-        if (files) return this.deps.attachments?.sent.sessionsRemoved(sessionIds, sent ?? [])
-      })
-      .catch((error: unknown) => {
+    const sentCopies = this.deps.attachments?.sent
+    if (!files) sentCopies?.sessionsLeft(sessionIds, ownSent)
+    const threads = this.deps.threads
+    if (!threads) {
+      if (!files) sentCopies?.keepAllUntilSweep()
+      return
+    }
+    const removed = threads.remove(sessionIds).then(
+      (sent) => {
+        if (files) return sentCopies?.sessionsRemoved(sessionIds, sent ?? [])
+        sentCopies?.keepHashes(sent ?? [])
+        return undefined
+      },
+      (error: unknown) => {
+        if (!files) sentCopies?.keepAllUntilSweep()
         this.deps.diagnostics.log(
           'warn',
           `Could not remove stored threads: ${(error as Error).message}`,
         )
-      })
+      },
+    )
+    if (!files) sentCopies?.trackKeep(removed)
   }
 
   /** Forgets a deleted session, with the live one a read or a send brought back meanwhile. */
@@ -48757,6 +48855,7 @@ export class SessionManager {
     await Promise.allSettled([...this.reviving.values(), ...this.releasing.values()])
     await Promise.all([...this.live.values()].map((l) => this.dropPrepared(l)))
     const live = [...this.live.values()]
+    const ownSent = this.ownSentRefsOf([...this.records.values(), ...live.map((l) => l.record)])
     await this.closeAll(
       live.filter((l) => l.record.origin !== 'subagent').map((l) => l.record),
       false,
@@ -48765,7 +48864,7 @@ export class SessionManager {
     const ids = new Set([...this.records.keys(), ...this.lastSummaries.keys()])
     for (const id of ids) this.forget(id)
     this.saveIndex([])
-    this.removeThreads([...ids])
+    this.removeThreads([...ids], false, ownSent)
   }
 
   /** Whether a session belongs to the project rooted at `projectPath` under primary-path precedence. */
@@ -48909,6 +49008,7 @@ export class SessionManager {
       this.nonLimitFailedTurns.delete(record.id)
     }
     if (orderedRemoved.length > 0) {
+      const ownSent = this.ownSentRefsOf(orderedRemoved)
       await this.closeAll(orderedRemoved, false)
       const removedIds = orderedRemoved.map((record) => record.id)
       this.deps.events.ended(removedIds)
@@ -48917,7 +49017,7 @@ export class SessionManager {
       }
       this.saveIndex([])
       this.deps.agentInbox?.removeForSessions(removedIds)
-      this.removeThreads(removedIds)
+      this.removeThreads(removedIds, false, ownSent)
     }
   }
 

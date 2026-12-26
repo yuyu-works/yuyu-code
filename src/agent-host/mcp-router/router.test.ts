@@ -20,6 +20,7 @@ import type { Platform } from '@shared/platform'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { ArtifactService, type AgentProcess, type ArtifactServiceDeps } from '../artifacts/service'
 import { createPublicFetch } from '../marketplace/mcp-fetch'
+import { serverHeaders } from '../marketplace/servers'
 import { publicLookup } from '../plugin-runtime/network'
 import { Answers, specDigest } from './answers'
 import {
@@ -543,6 +544,38 @@ describe('a remote Streamable HTTP server', () => {
     expect(remote.seen.length).toBeGreaterThan(0)
     expect(remote.seen.every((seen) => seen === 'Bearer fresh')).toBe(true)
   })
+})
+
+it('sends no request until every header can be filled', async () => {
+  const remote = await streamableServer('fresh')
+  const notes: MarketServer = {
+    ...echo,
+    id: 'manual:notes',
+    name: 'notes',
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url: remote.url,
+      headers: [
+        { name: 'Authorization', value: 'Bearer fresh' },
+        { name: 'X-Team', value: '${TEAM}' },
+      ],
+    },
+  }
+  const env: Record<string, string> = {}
+  const { access, router } = await setup([notes], {}, [notes], undefined, undefined, {
+    headers: (server) => serverHeaders(server, new Map(), { env, platform: 'linux' }),
+  })
+  const url = `${access.origin}${serverPath(notes.id)}`
+  await expect(agentClient(url, access.token)).rejects.toThrow(/missing a required value/)
+  expect(remote.seen).toEqual([])
+  expect(router.state(notes)).toMatchObject({ state: 'error' })
+
+  env.TEAM = 'one'
+  router.serversChanged(new Set([notes.id]))
+  const client = await agentClient(url, access.token)
+  expect((await client.listTools()).tools).toHaveLength(2)
+  expect(remote.seen[0]).toBe('Bearer fresh')
 })
 
 describe('a remote server whose keys wait to be confirmed', () => {

@@ -13,6 +13,7 @@ import {
 import { BOTTOM_INSET_KEY, HOST_NETWORK_KEY } from '../entryability/EntryAbility';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { TurnDots } from '../components/TurnDots';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
 import {
@@ -278,7 +279,15 @@ export struct InstanceServerPage {
           this.onOpenVerifyCert(record.origin, true);
         });
 
-        if (!this.instanceState.managedLocked) {
+        if (record.id === this.instanceState.leavingId) {
+          TurnDots({
+            phase: 'fetch',
+            color: this.palette().ink3,
+            dotGridSize: 16,
+            reduceMotion: this.store.reduceMotion,
+          })
+            .margin({ left: 10, right: 10 });
+        } else if (!this.instanceState.managedLocked) {
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().serverRemoveAction)
               .fontSize(this.ts(13))
@@ -407,7 +416,8 @@ export struct InstanceServerPage {
       }
       .width('100%')
       .constraintSize({ maxWidth: 620 })
-      .padding({ left: 16, right: 16, top: 14, bottom: 36 + this.bottomInset });
+      .padding({ left: 16, right: 16, top: 14, bottom: 36 + this.bottomInset })
+      .enabled(this.instanceState.leavingId.length === 0);
     }
     .layoutWeight(1)
     .width('100%')

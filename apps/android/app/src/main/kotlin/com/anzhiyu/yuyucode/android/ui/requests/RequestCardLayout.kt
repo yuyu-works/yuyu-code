@@ -78,10 +78,10 @@ internal data class PermissionRequestPresentation(
             if (toolName != null || !saysRequestWhole(text)) return false
             return when (toolKind) {
                 ToolEntry.Kind.EXECUTE -> !previewsCommand(text)
-                ToolEntry.Kind.READ, ToolEntry.Kind.EDIT -> text.length <= ONE_LINE_PATH_MAX
-                // The input may say more than the file: where it moves to, what else goes.
-                ToolEntry.Kind.DELETE, ToolEntry.Kind.MOVE ->
-                    inputText == null && text.length <= ONE_LINE_PATH_MAX
+                // A single path is complete only when the input has nothing else to review.
+                ToolEntry.Kind.READ, ToolEntry.Kind.EDIT, ToolEntry.Kind.DELETE, ToolEntry.Kind.MOVE ->
+                    inputText == null && text == targetText && text.length <= ONE_LINE_PATH_MAX &&
+                        !text.startsWith('{') && !text.startsWith('[')
                 ToolEntry.Kind.SEARCH,
                 ToolEntry.Kind.FETCH,
                 -> text.length <= ONE_LINE_COMMAND_MAX
