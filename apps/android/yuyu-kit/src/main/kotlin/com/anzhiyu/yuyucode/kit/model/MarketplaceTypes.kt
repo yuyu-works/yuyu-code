@@ -2536,17 +2536,57 @@ data class PluginPermission(
     val domain: String? = null,
     val subdomains: Boolean = false,
 ) {
-    enum class Kind(val rawValue: String) {
-        SESSIONS_SUMMARY("sessions.summary"),
-        TOOLS("tools"),
-        PROMPT_ATTACH("prompt.attach"),
-        REQUESTS_CHECK("requests.check"),
+    enum class Kind(val rawValue: String, val risk: PluginRisk = PluginRisk.HIGH) {
+        SESSIONS_SUMMARY("sessions.summary", PluginRisk.NORMAL),
         SESSIONS_CONTENT("sessions.content"),
-        REQUESTS_ANSWER("requests.answer"),
         SESSIONS_START("sessions.start"),
-        BOTS_BRIDGE("bots.bridge"),
+        SESSIONS_CONTROL("sessions.control"),
+        PROMPT_ATTACH("prompt.attach", PluginRisk.CAUTION),
+        PROMPT_REWRITE("prompt.rewrite"),
+        REQUESTS_CHECK("requests.check", PluginRisk.CAUTION),
+        REQUESTS_ANSWER("requests.answer"),
+        REQUESTS_DECIDE("requests.decide"),
+        FILES_READ("files.read"),
+        FILES_WRITE("files.write"),
+        FILES_ANYWHERE("files.anywhere"),
+        PROCESS_RUN("process.run"),
+        NATIVE("native"),
+        TERMINAL("terminal"),
+        GIT_READ("git.read", PluginRisk.CAUTION),
+        GIT_WRITE("git.write"),
+        SYSTEM_NOTIFY("system.notify", PluginRisk.NORMAL),
+        SYSTEM_OPEN("system.open", PluginRisk.NORMAL),
+        SYSTEM_CLIPBOARD("system.clipboard", PluginRisk.CAUTION),
+        SYSTEM_SHORTCUTS("system.shortcuts", PluginRisk.CAUTION),
+        BACKGROUND("background", PluginRisk.CAUTION),
         NETWORK_CUSTOM("network.custom"),
+        NETWORK_LISTEN("network.listen"),
+        MODELS_ASK("models.ask", PluginRisk.CAUTION),
+        PROVIDERS_READ("providers.read", PluginRisk.NORMAL),
+        PROVIDERS_REGISTER("providers.register"),
+        AGENTS_REGISTER("agents.register"),
+        TOOLS("tools", PluginRisk.NORMAL),
+        EXTENSIONS_REGISTER("extensions.register"),
+        PLUGINS_CALL("plugins.call", PluginRisk.CAUTION),
+        WORKSPACE_READ("workspace.read", PluginRisk.NORMAL),
+        PROJECTS_PATHS("projects.paths", PluginRisk.CAUTION),
+        PROJECTS_ADD("projects.add", PluginRisk.CAUTION),
+        ARTIFACTS("artifacts", PluginRisk.CAUTION),
+        MEMORY("memory"),
+        AUTOMATION("automation"),
+        BOTS_BRIDGE("bots.bridge"),
+        BOTS_MANAGE("bots.manage"),
+        SETTINGS_WRITE("settings.write"),
+        USAGE_READ("usage.read", PluginRisk.NORMAL),
+        BROWSER_CONTROL("browser.control"),
+        DEVICES_CONTROL("devices.control"),
+        COMPUTER_CONTROL("computer.control"),
+        SSH("ssh"),
+        REMOTE_HOSTS("remote.hosts", PluginRisk.NORMAL),
+        REMOTE_STREAM("remote.stream"),
+        REMOTE_FORWARD("remote.forward"),
         KETTU_CONNECTOR("kettu.connector"),
+        DESKTOP_CONTROL("desktop.control"),
         NETWORK("network"),
         OTHER("other");
 
@@ -2558,14 +2598,15 @@ data class PluginPermission(
     val id: String get() = raw
 
     val risk: PluginRisk
-        get() = when (kind) {
-            Kind.SESSIONS_SUMMARY, Kind.TOOLS -> PluginRisk.NORMAL
-            Kind.PROMPT_ATTACH, Kind.REQUESTS_CHECK -> PluginRisk.CAUTION
-            Kind.NETWORK -> if (domain.isNullOrBlank() || domain == "*") PluginRisk.HIGH else PluginRisk.NORMAL
-            else -> PluginRisk.HIGH
+        get() = if (kind == Kind.NETWORK && domain != null && networkDomain.matches(domain)) {
+            PluginRisk.NORMAL
+        } else {
+            kind.risk
         }
 
     companion object {
+        private val networkDomain = Regex("""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}""")
+
         fun parse(raw: String): PluginPermission {
             if (raw.startsWith("network:")) {
                 var domain = raw.removePrefix("network:")

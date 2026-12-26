@@ -14,6 +14,19 @@ import java.io.File
 class PluginConsentGuardTest {
 
     @Test
+    fun ordinaryUpdatesWorkWithOlderAndCurrentPermissionLists() {
+        val plugin = InstalledYuyuPlugin(
+            id = "example", source = PluginSource.Yuyu("example"),
+            contents = PluginContents(name = "Demo", permissions = listOf("git.read")),
+        )
+        val held = Json.decodeFromString<PluginHeldUpdate>("""{"revision":"next","permissions":["system.notify"]}""")
+        assertFalse(plugin.copy(held = held).updateNeedsComputer())
+        assertFalse(plugin.copy(held = held.copy(declared = listOf("git.read", "system.notify"))).updateNeedsComputer())
+        assertTrue(plugin.copy(held = held.copy(permissions = listOf("future.permission"))).updateNeedsComputer())
+        assertTrue(plugin.copy(held = held.copy(declared = listOf("git.write"))).updateNeedsComputer())
+    }
+
+    @Test
     fun heldUpdateRetainsDesktopReviewRequirement() {
         val json = Json { ignoreUnknownKeys = true }
         val held = json.decodeFromString<PluginHeldUpdate>("""{"revision":"next","updateToken":"review"}""")
