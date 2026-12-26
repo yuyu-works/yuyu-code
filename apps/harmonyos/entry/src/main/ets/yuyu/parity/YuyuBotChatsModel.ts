@@ -68,6 +68,7 @@ function dispatched(input: BotChatsInput, language: string): ListRow[] {
     const row = workRow(session, input.home);
     if (!scoped) {
       row.project = session.scratch || !session.projectPath ? homeWords(language).noProject :
+        input.home.projectsByHost[session.hostId]?.find(project => project.path === session.projectPath)?.name ||
         session.projectName || session.projectPath;
     }
     rows.set(session.id, row);

@@ -501,3 +501,20 @@ test('waiting takes precedence over running for individual sessions, chats, desc
   const updated = project.projectListView(input, '', now).groups[0].rows.find(r => r.kind === 'batch');
   assert.deepEqual([updated.waiting, updated.running], [2, 0]);
 });
+
+test('dispatched work uses the project name on the work computer for rows, headings and search', () => {
+  const old = { projectName: 'web', updatedAt: now - 10 * day };
+  const input = chatInput({ home: snapshot([], [
+    work('Local', old),
+    work('Remote', { ...old, id: 'b/Remote', hostId: 'b', bot: { botId: 'bot', role: 'work', homeHostId: 'a' } }),
+    work('Missing', { ...old, projectPath: '/other', projectName: 'Fallback' }),
+  ]) });
+  input.home.projectsByHost.b[0].name = 'Website';
+  const view = botView(input, 'sent');
+  assert.deepEqual(view.groups.map(g => g.project), ['Site', 'Website', 'Fallback']);
+  assert.deepEqual(rowsOf(view).map(r => r.project), ['Site', 'Website', 'Fallback']);
+  assert.deepEqual(rowsOf(botView(input, 'sent', 'Website')).map(r => r.id), ['b/Remote']);
+  const page = botPage({ input, initialTab: 'sent' });
+  press(page, 'Website 1');
+  assert.equal(textNodes(page).find(n => n.text === 'Website').set.fontWeight[0], 600);
+});

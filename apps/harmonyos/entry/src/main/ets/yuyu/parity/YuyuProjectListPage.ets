@@ -214,9 +214,10 @@ export struct YuyuSessionList {
     if (section.title) {
       Row({ space: 8 }) {
         Text(section.title).fontSize(scaledFont(this.folded(section) ? 16 : 15, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium).flexShrink(1)
+          .fontWeight(this.folded(section) ? FontWeight.Medium : 600).flexShrink(1)
           .fontColor(section.waiting ? this.palette.att : this.folded(section) ? this.palette.ink : this.palette.ink2);
-        Text(String(section.count)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink3);
+        Text(String(section.count)).fontSize(scaledFont(15, this.textSizeIndex))
+          .fontWeight(FontWeight.Regular).fontColor(this.palette.ink3);
         Blank();
         if (section.foldable && !this.query.trim()) {
           YuyuIcon({ icon: this.folded(section) ? 'chevron-right' : 'chevron-down', iconSize: 14, tint: this.palette.ink3 });
