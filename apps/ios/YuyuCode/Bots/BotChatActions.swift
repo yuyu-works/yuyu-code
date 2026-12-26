@@ -68,7 +68,7 @@ struct BotChatTarget {
     let chat = target.chat
     let offline = !host.state.isConnected || busy
     var items: [PopItem] = []
-    if !chat.archived && target.canRemove {
+    if target.canRemove {
       items.append(
         .row(String(localized: "Rename"), icon: .rename, disabled: offline) {
           self.name = target.title
